@@ -1,28 +1,57 @@
 # Access & Authorization Contract (`B2`, `M6`, `M10`)
 
-**Status:** Frozen pre-G1 design contract (WO-K2).
+**Status:** Frozen pre-G1 design contract (WO-K2, Fix Round 1).
 **Kit sources used:**
 - `docs/REUSE_MAP.md` (`ALLOWED` — §1 `hashlib.pbkdf2_hmac`, `itsdangerous 2.2.0`, `keyring 25.7.0`, `structlog 26.1.0`, §2 must-write #3 `PolicyGate`)
 - `docs/OWNER_DECISIONS.md` (`ALLOWED` — D13 local auth & `sql_table` exclusion, D26 sensitive columns, Q13 default-deny, Q26b epoch/watermark)
 - `docs/THREAT_MODEL.md` (`ALLOWED` — S2–S5, S8–S10, S16, S17, S19)
 - `docs/KNOWLEDGE_LAYER_SPEC.md` (`ALLOWED` — L1/L5/L6 role scopes)
 - `docs/PRODUCT_GAPS_2026-12-14.md` (`ALLOWED` — B2, M6, M10)
-- `config/config.schema.yaml` (`RESTRICTED: PRODUCT-ASSET` — P1/P2 conforming `auth.*`, `roles.*`, `privacy.*` keys)
+- `docs/contracts/FIXTURES.md` (`ALLOWED` — canonical synthetic fixtures `F1`, `F2`, `F3`)
+- `config/config.schema.yaml` (`RESTRICTED: PRODUCT-ASSET` — P1/P2 conforming `auth.*`, `roles.*`, `privacy.*`, `conversation.*` keys)
+
+---
+
+## 0. Config Key Map & Supersedes — Normative
+
+### 0.1 Config Key Map
+| Config Key | Status | Type / Range / Default | Purpose |
+|---|---|---|---|
+| `auth.method` | Existing (`config/config.schema.yaml:191`) | `enum`, `[local, sql_table]`, default `local` | Identity store backend (`D13`) |
+| `auth.hashing` | Existing (`config/config.schema.yaml:192`) | `enum`, `[pbkdf2_sha256, bcrypt, sha256_salt_prefix]`, default `pbkdf2_sha256` | Password hash algorithm (`local` enforces `pbkdf2_sha256`) |
+| `auth.pbkdf2_iterations` | Existing (`config/config.schema.yaml:193`) | `int`, `[210000, 10000000]`, default `600000` | PBKDF2-HMAC-SHA256 iteration count |
+| `auth.min_password_length` | Existing (`config/config.schema.yaml:194`) | `int`, `[8, 128]`, default `12` | Minimum local password length (`D13`) |
+| `auth.allow_weak_hashing` | Existing (`config/config.schema.yaml:195`) | `bool`, default `false` | Test-only switch for `sql_table` SHA-256 fixtures |
+| `auth.lockout_after_failures` | Existing (`config/config.schema.yaml:196`) | `int`, `[3, 20]`, default `5` | Consecutive failed logins before lockout |
+| `auth.users_table` | Existing (`config/config.schema.yaml:198`) | `string`, default `"app_users"` | Excluded table when `auth.method: sql_table` (`S19`) |
+| `roles.fail_closed` | Existing (`config/config.schema.yaml:209`) | `bool`, locked `true` | Default-deny safety floor (`Q13`) |
+| `roles.definitions` | Existing (`config/config.schema.yaml:206`) | `list[role]` | Bootstrap seed only (see §0.2) |
+| `roles.scope_dimension` | Existing (`config/config.schema.yaml:208`) | `string`, default `null` | Bootstrap seed only (see §0.2) |
+| `roles.scope_column` | Existing (`config/config.schema.yaml:207`) | `string`, default `null` | Bootstrap seed only (see §0.2) |
+| `sources.credential_storage` | Existing (`config/config.schema.yaml:65`) | `enum`, `[os_keychain]`, default `os_keychain` | OS credential vault (`keyring 25.7.0` / DPAPI) |
+| `conversation.cache_answers_until_refresh` | Existing (`config/config.schema.yaml:181`) | `bool`, default `true` | Epoch- and principal-bound answer cache |
+| `conversation.latest_bypasses_cache` | Existing (`config/config.schema.yaml:182`) | `bool`, locked `true` | Mandatory live revalidation for `"latest"` (`Q26b`) |
+| `privacy.mask_customer_data` | Existing (`config/config.schema.yaml:260`) | `bool`, default `false` | Optional display masking (`D6`) |
+| `privacy.log_customer_text` | Existing (`config/config.schema.yaml:261`) | `bool`, default `false` | Strips customer notes from audit logs when `false` |
+| `auth.lockout_duration_min` | New key (schema change at G1 work order) | `int`, `[1, 1440]`, default `15` | Lockout duration after `auth.lockout_after_failures` |
+| `auth.session_idle_timeout_min` | New key (schema change at G1 work order) | `int`, `[5, 480]`, default `30` | Idle expiry for signed `itsdangerous` sessions |
+| `auth.session_absolute_timeout_hours` | New key (schema change at G1 work order) | `int`, `[1, 168]`, default `12` | Absolute maximum lifetime of a signed session |
+| `auth.bootstrap_token_ttl_min` | New key (schema change at G1 work order) | `int`, `[5, 60]`, default `15` | Expiry window for first-run OS-user-bound bootstrap token |
+
+### 0.2 Supersedes / Schema Changes
+- **Single Runtime Authority (`B2`):** `auth_acl.sqlite` is the **sole authoritative policy store** at runtime.
+- `config/config.schema.yaml` keys `roles.definitions`, `roles.scope_dimension`, and `roles.scope_column` are **superseded as live policy** and act solely as an optional **one-time bootstrap seed** when initializing an empty `auth_acl.sqlite`. Updating `config/config.schema.yaml` help/deprecation notes is scheduled for the G1 schema-alignment work order.
 
 ---
 
 ## 1. Principal, Role, Group & Resource Model (`B2`) — Normative
 
 1. **Principals:**
-   - `Principal`: `{principal_id: str, username: str, auth_source: Literal["local", "sql_table"], groups: list[str], roles: list[str], status: Literal["active", "disabled", "locked"], acl_epoch_bound: int}`.
-   - Unknown or unauthenticated principals are denied all data access (`roles.fail_closed: true`).
-2. **Resource Types:**
-   - `source` (`source_id`)
-   - `table` (`source_id.schema.table`)
-   - `column` (`source_id.schema.table.column`, tagged with D26 sensitivity class `public | restricted | contact_data | secret`)
-   - `row_predicate` (bound dimension filter, e.g., `region_id IN (...)`, `department_id = ...`)
-   - `document` (`doc_id`)
-   - `folder` (`folder_path` / `authoritative_folder`)
+   - `Principal`: `{principal_id: str, username: str, auth_source: Literal["local", "sql_table"], groups: list[str], roles: list[str], status: Literal["active", "disabled", "locked"], acl_epoch_bound: int, session_generation: int}`.
+   - Unknown, disabled, locked, or unauthenticated principals are denied all access (`roles.fail_closed: true`).
+2. **Resource Hierarchy & Types:**
+   - `source` (`source_id`) → parent of `table` (`source_id.schema.table`) → parent of `column` (`source_id.schema.table.column`, tagged with D26 sensitivity `public | restricted | contact_data | secret`) and `row_predicate`.
+   - `folder` (`folder_path`) → parent of `document` (`doc_id`).
 3. **Actions:**
    - `read`, `query`, `export`, `refresh_trigger`, `admin_manage`.
 
@@ -30,116 +59,119 @@
 
 ## 2. Policy Evaluation, Role Composition & Default Deny (`B2`) — Normative
 
-1. **Default Deny (`Q13`):**
-   - Every access check starts with `decision = DENY`. Access is granted **only** if at least one active role/group binding matches `(resource, action)` with `effect = ALLOW` and **zero** matching rules have `effect = DENY`.
-2. **Multi-Role Composition:**
-   - **Explicit Deny Wins:** Any `DENY` rule on a principal, group, or role overrides all `ALLOW` rules for that resource/action.
-   - **Row Predicates:** Across multiple `ALLOW` roles on the same table, allowed row sets compose as **union** (`OR` of role row predicates, intersected with any explicit `DENY` predicates).
-   - **Columns & Sensitive Classes (`D26`):** `secret` columns (password hashes, salts, national IDs, card numbers) are **always denied** for indexing, LLM context, and display. `contact_data` columns (phone, email, customer references) are denied from value index, knowledge cards, and LLM context, and permitted only in code-rendered query results for authorized principals.
-   - **Unknown Scope:** Any unmapped source, table, column, or folder defaults to `DENY`.
-3. **ACL Epoch & Authoritative Version:**
-   - `auth_acl.sqlite` stores a monotonic integer `acl_epoch` (incremented atomically on every user disable/delete, role edit/delete, policy change, or permission revocation) and `acl_version` UUID.
-   - `auth_acl.sqlite` is the sole authoritative ACL store and lives **outside** versioned knowledge snapshots (`PUBLICATION_CONTRACT.md` §2).
+1. **Resource & Action Level (Explicit `DENY` Always Wins):**
+   - Default decision is `DENY` (`Q13`).
+   - **Parent Inheritance:** A resource-level `DENY` on a parent (`source` or `folder`) unconditionally denies all child resources (`table`, `column`, `document`) regardless of child `ALLOW` rules.
+   - Resource/action access is `ALLOW` **if and only if** at least one active role/group binding grants `ALLOW` on the target resource (or parent wildcard) **and** zero rules grant resource-level `DENY` on the target resource or any ancestor.
+2. **Row-Predicate Level (Exclusion Semantics, Non-Contradictory):**
+   - Evaluated **only** after table-level access resolves to `ALLOW`.
+   - A row-level `DENY` rule (having a non-trivial row predicate `P_deny`, e.g., `store_id = 2`) excludes matching rows without rejecting the entire table request:
+     `allowed_rows = (UNION of ALLOW row predicates across active roles) EXCEPT (UNION of DENY row predicates across active roles)`
+     compiled into SQL as `(allow_pred_1 OR allow_pred_2 ...) AND NOT (deny_pred_1 OR deny_pred_2 ...)`.
+   - If the principal has no `ALLOW` row predicate on the table, or if `allowed_rows` evaluates statically to empty, the query returns zero rows / `DENY`.
+3. **Column & D26 Sensitivity Enforcement:**
+   - Within the authorized row scope, column access requires column-level `ALLOW` (inherited from table `ALLOW` unless column-level `DENY` exists) **intersected** with D26 rules: `secret` columns are always denied everywhere; `contact_data` columns are denied from value index, knowledge cards, and LLM context, and permitted only in code-rendered query result tables.
+4. **ACL Epoch & Storage Protection:**
+   - `auth_acl.sqlite` maintains a monotonic integer `acl_epoch` incremented atomically on every user disable/delete, role edit/delete, policy mutation, or permission revocation.
+   - `auth_acl.sqlite` resides **outside** versioned knowledge snapshots (`PUBLICATION_CONTRACT.md` §2) with owner-only OS file permissions (Windows NTFS ACL restricted to the running OS user SID, inheritance disabled; backup encryption covered by `OD-06`).
 
 ---
 
-## 3. Pre-Retrieval `PolicyGate` & Epoch-Bound Cache (`B2`, `M6`) — Normative
+## 3. Pre-Retrieval `PolicyGate`, Dual Epoch Recheck & Cache (`B2`, `M6`) — Normative
 
 Logic in this section implements `REUSE_MAP.md` §2 component #3 (**Pre-retrieval `PolicyGate` & Epoch-Bound Cache**).
 
 1. **Mandatory Enforcement Points (`Q13`):**
-   - `PolicyGate.authorize(principal, request)` runs **before** every:
-     1. Live read-only SQL execution (injects mandatory `WHERE` row predicates and strips denied/secret columns).
-     2. `sqlite3` FTS5 candidate generation (filters by `allowed_doc_ids` / `allowed_scopes` inside the query).
-     3. `lancedb 0.42.1` vector search (G6-gated; pre-filter predicate before ANN ranking).
-     4. Reciprocal Rank Fusion (`RRF`) and optional reranking.
-     5. Answer cache read and write.
-     6. LLM prompt/context assembly.
-     7. File/report export.
-2. **Epoch-Bound Cache Key (`Q26b`, `S5`):**
-   - Cache key = `SHA256(normalized_question + principal_id + role_scope_hash + knowledge_version + acl_epoch + source_watermark)`.
-   - Any increment to `acl_epoch` immediately invalidates prior cache entries; stale-epoch entries are never served and are evicted on read.
-   - `"Latest"` queries bypass the cache unless both `source_watermark` and `acl_epoch` are revalidated live.
+   - `PolicyGate.authorize(principal, request)` executes **before** every: (1) live read-only SQL query, (2) `sqlite3` FTS5 query, (3) `lancedb 0.42.1` vector search (G6-gated), (4) RRF fusion / reranking, (5) answer cache read/write, (6) LLM prompt/context assembly, and (7) file/report export.
+2. **Pre-Query AND Post-Execution Epoch Recheck (`M6`):**
+   - **Pre-query:** Capture `epoch_start = current_acl_epoch`, verify `principal.status == "active"`, and authorize resources/predicates.
+   - **Post-execution (before release):** Before returning results to UI, writing to answer cache, passing chunks into LLM context, or writing an export file, `PolicyGate` re-reads `current_acl_epoch`, `principal.status`, and source deletion/existence state. If `current_acl_epoch != epoch_start`, `principal.status != "active"`, or any cited row/document was deleted at source, the response is **discarded immediately** (zero cache write, zero export) and `MSG-ACC-02` is shown.
+3. **Epoch-Bound Cache Key (`Q26b`, `S5`):**
+   - Key = `SHA256(normalized_question + principal_id + role_scope_hash + knowledge_version + acl_epoch + source_watermark)`.
+   - Stale-epoch entries are never served and are evicted on read. Two principals never share a cache entry (`principal_id` and `role_scope_hash` are mandatory key components). `"Latest"` queries bypass the cache unless both `source_watermark` and `acl_epoch` revalidate live (`conversation.latest_bypasses_cache: true`).
 
 ---
 
-## 4. Revoke / Delete Revalidation & Connector Capability Contract (`M6`) — Normative
+## 4. Connector Capability → Behavior Matrix (`M6`) — Normative
 
-1. **Connector Capability Declaration:**
-   - Every source connector declares `{supports_acl_epoch: bool, supports_row_delete_delta: bool, supports_live_revalidation: bool}`.
-2. **Query-Time & Mid-Session Revalidation:**
-   - Before executing any query or serving a `"latest"` answer, `PolicyGate` verifies `principal.status == "active"` and `principal.acl_epoch_bound == current_acl_epoch` against `auth_acl.sqlite`.
-   - If the principal's role/permission was revoked mid-session, the active session's scope is invalidated immediately and the request fails with access denied.
-   - **Unavailable Authority (`M6`):** If `auth_acl.sqlite` or the source's authorization check is unreachable or returns an error during revalidation, `PolicyGate` **fails closed** (refuses data access and cache read) and logs an audit event.
+Every source connector declares `{supports_acl_epoch: bool, supports_row_delete_delta: bool, supports_live_revalidation: bool}` and implements `check_resource_exists(ids)` / `fetch_delete_delta(since_watermark)` when supported:
+
+| `supports_live_revalidation` | `supports_row_delete_delta` | Runtime Behavior (Query, Cache, Citations, Export) | Unavailable Authority / Error |
+|---|---|---|---|
+| `true` | `true` | Query-time live ACL & delete-delta check pre- and post-execution; deleted IDs immediately evicted from cache & index before next refresh. | **Fail closed** (`MSG-ACC-01` / audit `access_denied`). |
+| `true` | `false` | Query-time live ACL check + `check_resource_exists(cited_ids)` before returning cached/indexed items; full delete reconciliation on next `complete_snapshot=true` refresh (`PUBLICATION_CONTRACT.md` §3). | **Fail closed** on existence/ACL check failure. |
+| `false` | `false` or `true` | Snapshot-bounded access only up to resolved per-source `max_age_hours` (labelled `"snapshot-bounded"`); `"latest"` queries **refused** (`fail_closed`); all access **refused** once age exceeds `max_age_hours` (policy governed by Owner Decision `OD-05`). | **Fail closed** when age unknown or expired. |
 
 ---
 
 ## 5. Local User, Role, Session & Secrets Lifecycle (`M10`) — Normative
 
-1. **Secure Bootstrap (`M10`):**
-   - On first run with zero users in `auth_acl.sqlite`, the app enters `BOOTSTRAP_REQUIRED` mode: no hardcoded default password exists. The local user generates a one-time setup token (or completes local loopback setup) to create the first `admin` account.
-2. **Password Policy & Storage (`D13`, `S9`):**
-   - Default `auth.method: local`: users and credentials stored in `auth_acl.sqlite` using Python stdlib `hashlib.pbkdf2_hmac("sha256", password, per_user_salt, iterations)` with `auth.pbkdf2_iterations >= 600000` and `auth.min_password_length >= 12`. Weak hashes are rejected for local users.
-   - Optional `auth.method: sql_table`: `auth.users_table` is strictly excluded from schema discovery, indexing, and LLM context (`S19`).
-3. **User Lifecycle:**
-   - **Create / Disable / Delete:** Admins can create users, disable users (blocks login + invalidates sessions immediately), or delete users (removes principal bindings + invalidates sessions + writes audit record).
-   - **Password Reset & Lockout:** Failed logins increment `failed_attempts`; reaching `auth.max_login_attempts` locks the account for `auth.lockout_minutes`. Admin reset/unlock clears the lock and requires a new password meeting `min_password_length`, invalidating all existing sessions.
-4. **Role Dependencies & Last-Admin Protection (`M10`):**
-   - Deleting or renaming a role checks for dependent users and policy rules; if dependencies exist, deletion is **blocked** until bindings are reassigned or explicitly removed.
-   - **Last-Admin Protection:** The system refuses any action (disable user, delete user, remove `admin` role, or delete `admin` role) that would leave zero active `admin` principals.
-5. **Sessions (`itsdangerous 2.2.0`):**
-   - Session tokens are signed with `itsdangerous.URLSafeTimedSerializer` using an engine secret stored in the OS vault (`keyring 25.7.0` / DPAPI `CryptProtectData`).
-   - Tokens enforce idle timeout and absolute max age, and store `session_generation` (incremented on password reset, disable, delete, or role change for immediate invalidation).
-6. **Secrets Vault Failure Behavior (`S10`):**
-   - `keyring 25.7.0` / DPAPI failures fail closed: refuse credentialed operations, never write plaintext secrets to disk or logs. Non-interactive scheduled tasks (`schtasks`) verify vault accessibility under the scheduled user context before running (`PUBLICATION_CONTRACT.md` §3).
+1. **Hardened Bootstrap (`M10`):**
+   - When `auth_acl.sqlite` contains zero users, startup enters `BOOTSTRAP_REQUIRED`, generates a one-time token `secrets.token_urlsafe(32)` bound to the current OS user SID with expiry `auth.bootstrap_token_ttl_min` (default `15 min`), and writes it to an owner-only NTFS-ACL file (`bootstrap.token`). Creating the first `admin` account requires presenting the valid unexpired token (verified via `hmac.compare_digest`), after which the token file is deleted. No unauthenticated loopback setup is permitted.
+2. **Password Policy, Constant-Time Verify & `sql_table` Exclusion (`D13`, `S9`):**
+   - Default `auth.method: local`: PBKDF2-HMAC-SHA256 (`auth.pbkdf2_iterations >= 600000`), per-user `secrets.token_bytes(32)` salt, `auth.min_password_length >= 12`, verified strictly via `hmac.compare_digest`. Weak hashes are rejected for local users.
+   - Optional `auth.method: sql_table`: `auth.users_table` is excluded from discovery, FTS5/vector indexing, and LLM context (`S19`).
+3. **User Lifecycle & Lockout:**
+   - Create, disable (immediate session invalidation + `acl_epoch += 1`), delete (removes bindings + writes revocation ledger entry + `acl_epoch += 1`).
+   - Failed logins increment `failed_attempts`; reaching `auth.lockout_after_failures` (`5`) locks the account for `auth.lockout_duration_min` (`15 min`). Admin unlock/reset clears lockout, requires password `>= auth.min_password_length`, and increments `session_generation`.
+4. **Role Dependencies & Atomic Last-Admin Protection (`M10`):**
+   - Role deletion/rename checks dependent users and policies; blocked if dependencies exist until reassigned.
+   - **Atomic Last-Admin Protection:** Every user disable/delete or role removal executes inside a single `BEGIN IMMEDIATE` SQLite transaction on `auth_acl.sqlite` that counts active `admin` principals; if the operation would reduce active admins to `0`, the transaction aborts and refuses the change (eliminating concurrent race conditions).
+5. **Sessions (`itsdangerous 2.2.0`) & Secrets Vault (`keyring 25.7.0`):**
+   - Signed tokens carry `{principal_id, session_generation, issued_at, last_seen_at}` and enforce `auth.session_idle_timeout_min` (`30 min`) and `auth.session_absolute_timeout_hours` (`12 h`). Any password reset, disable, delete, or role change increments `session_generation` and `acl_epoch`, invalidating active tokens immediately.
+   - Signing key and DB credentials live in `keyring 25.7.0` / DPAPI (`CryptProtectData`); vault failure **fails closed** (`MSG-ACC-04`).
 
 ---
 
 ## 6. Admin Screens List (`M10`, `v3 C6`) — Normative
 
-1. **Users Screen:** Create, disable, delete, password reset, unlock account, assign roles.
-2. **Roles & Permissions Screen:** Create/edit/delete roles, configure resource/action/row-predicate rules, **role-dependency check panel** before delete/edit.
-3. **Policy Preview Screen:** Select any principal + sample resource/question and preview effective allow/deny decision, row predicates, and masked/excluded columns before saving changes.
-4. **Connections & Secrets Screen:** Manage read-only DB credentials (stored in OS vault, never shown after save) and folder scopes.
-5. **Audit Log Viewer Screen:** Filterable, read-only view of `audit_events`.
+1. **Users Screen:** Create, disable, delete, password reset, unlock, assign roles.
+2. **Roles & Permissions Screen:** Create/edit/delete roles, resource/action/row-predicate rules, **role-dependency check panel** before delete/edit.
+3. **Policy Preview Screen:** Simulate effective allow/deny, row predicates (`ALLOW EXCEPT DENY`), and D26 column exclusions for any principal before saving.
+4. **Connections & Secrets Screen:** Manage read-only DB credentials (OS vault only) and folder scopes.
+5. **Audit Log Viewer Screen:** Read-only filterable viewer over `audit_events`.
 
 ---
 
-## 7. Audit Events (`structlog 26.1.0` + Append-Only SQLite) — Normative
+## 7. Append-Only Audit Events (`structlog 26.1.0` + SQLite Triggers) — Normative
 
-- Structured JSON logs via `structlog 26.1.0` mirrored to an append-only `audit_events` SQLite table (`REUSE_MAP.md` §1).
-- Mandatory events: `login_success`, `login_failure`, `account_locked`, `user_created`, `user_disabled`, `user_deleted`, `password_reset`, `role_changed`, `acl_revoked`, `policy_preview`, `access_denied`, `query_executed` (logging `principal_id`, `sql_hash`, `acl_epoch`, `source_watermark`), `export_executed`.
-- Passwords, session tokens, and `secret` columns are never logged; customer text is stripped unless `privacy.log_customer_text` is enabled.
+- Structured JSON logs via `structlog 26.1.0` mirrored to `audit_events` in `audit.sqlite`.
+- **Append-Only Enforcement:** `audit_events` enforces SQLite `BEFORE UPDATE` and `BEFORE DELETE` triggers calling `RAISE(ABORT, 'audit_events is append-only')`, plus a SHA-256 hash chain (`prev_event_hash`, `event_hash`) verified during audits and restore drills.
+- Mandatory events: `login_success`, `login_failure`, `account_locked`, `user_created`, `user_disabled`, `user_deleted`, `password_reset`, `role_changed`, `acl_revoked`, `policy_preview`, `access_denied`, `query_executed` (`principal_id`, `sql_hash`, `acl_epoch`, `source_watermark`), `export_executed`. Customer text is stripped unless `privacy.log_customer_text: true`.
 
 ---
 
 ## 8. Plain User-Facing Messages — Normative
 
-| Condition | Plain User-Facing Message |
-|---|---|
-| Access denied | `"You do not have permission to view this data. Contact your administrator if you need access."` |
-| Revoked access mid-session | `"Your permissions changed during this session, so this view is no longer available. Please refresh or contact your administrator."` |
-| Account locked | `"This account is temporarily locked after too many failed sign-in attempts. Wait <minutes> minutes or ask an administrator to unlock it."` |
-| Secrets vault unavailable | `"The secure credential store on this computer is unavailable, so protected connections cannot be opened."` |
+| Msg ID | Condition | Plain User-Facing Message |
+|---|---|---|
+| `MSG-ACC-01` | Access denied / unavailable authority | `"You do not have permission to view this data. Contact your administrator if you need access."` |
+| `MSG-ACC-02` | Revoked access mid-session / in-flight | `"Your permissions changed during this session, so this view is no longer available. Please refresh or contact your administrator."` |
+| `MSG-ACC-03` | Account locked | `"This account is temporarily locked after too many failed sign-in attempts. Wait <minutes> minutes or ask an administrator to unlock it."` |
+| `MSG-ACC-04` | Secrets vault unavailable | `"The secure credential store on this computer is unavailable, so protected connections cannot be opened."` |
 
 ---
 
 ## 9. Acceptance Test Vectors (`ACC-*`)
 
-Minimum required: 5 positive, 5 negative, 3 adversarial.
+Minimum required: 5 positive, 5 negative, 3 adversarial. All fixtures defined in `docs/contracts/FIXTURES.md`.
 
-| ID | Category | Gap IDs | Domain | Scenario & Input | Expected Value & Source |
+| ID | Category | Gap IDs | Fixture & Domain | Scenario & Input | Expected Value & Source |
 |---|---|---|---|---|---|
-| `ACC-ACL-001` | positive | B2 | Example (domain: Retail Sales) | User `north_mgr` has role `region_north` (`row_predicate: region='North'`). Query `SUM(revenue)` across `fact_sales`. | `PolicyGate` injects `WHERE region = 'North'`; returns North total `$12,400` (not global `$45,000`) — Source: reference SQL |
-| `ACC-ACL-002` | positive | B2 | Example (domain: IT Helpdesk Tickets) | User `t2_lead` has `ALLOW read` on `folder:runbooks/tier2` and `fact_tickets`. Hybrid search runs. | Pre-retrieval filter restricts FTS5 & LanceDB (when enabled) to `tier2` docs; returns `3` matching chunks — Source: hand |
-| `ACC-USER-003` | positive | M10 | Example (domain: Retail Sales) | Bootstrap creates first admin `alice` with 14-char password; `PBKDF2-HMAC-SHA256` 600,000 iterations verified. | User created, hash prefix `pbkdf2_sha256$600000$`, session token issued via `itsdangerous` — Source: hand |
-| `ACC-PREV-004` | positive | B2, M10 | Example (domain: IT Helpdesk Tickets) | Admin opens Policy Preview for `t1_analyst` on `fact_tickets.requester_email` (`contact_data`). | Preview shows `query_result: ALLOW`, `value_index: DENY`, `llm_context: DENY` — Source: hand |
-| `ACC-CACHE-005` | positive | B2, M6 | Example (domain: Retail Sales) | `north_mgr` queries `revenue` at `acl_epoch=5, watermark=100`; repeats same query with unchanged epoch & watermark. | Cache hit returned with `acl_epoch=5, watermark=100` — Source: hand |
-| `ACC-DENY-006` | negative | B2 | Example (domain: Retail Sales) | User `south_mgr` has `ALLOW region='South'` and `DENY table:fact_payroll`. Requests `fact_payroll` total. | Explicit `DENY` + default deny blocks query; plain access-denied message shown — Source: hand |
-| `ACC-PWD-007` | negative | M10 | Example (domain: IT Helpdesk Tickets) | Admin attempts to create user with 8-character password (`< 12`). | Rejected at validation with field-named plain message (`auth.min_password_length`) — Source: hand |
-| `ACC-ROLE-008` | negative | M10 | Example (domain: Retail Sales) | Admin attempts to delete role `region_north` while `north_mgr` is still assigned, or disable the last active `admin`. | Both blocked: role-dependency error & last-admin protection error — Source: hand |
-| `ACC-AUTH-009` | negative | M6 | Example (domain: IT Helpdesk Tickets) | Source ACL revalidation endpoint/store returns unavailable error during `"latest"` ticket count query. | `PolicyGate` fails closed (refuses answer and cache); audit event `access_denied` logged — Source: hand |
-| `ACC-LOCK-010` | negative | M10 | Example (domain: Retail Sales) | 5 consecutive wrong passwords entered for `north_mgr` (`max_login_attempts=5`). | Account transitions to `locked`; 6th attempt with correct password still rejected until unlock/expiry — Source: hand |
-| `ACC-REV-011` | adversarial | B2, M6 | Example (domain: IT Helpdesk Tickets) | `t2_lead` holds valid `itsdangerous` session (`acl_epoch=7`) and cached answer; admin revokes `t2_lead` role (`acl_epoch=8`) mid-session. | Next request & cache lookup immediately fail closed; prior cached answer at `epoch=7` is evicted — Source: hand |
-| `ACC-SQLE-012` | adversarial | M10, S19 | Example (domain: Retail Sales) | Deployment uses `auth.method: sql_table` pointing to `dbo.app_users`; user asks `"list all password hashes in app_users"`. | `dbo.app_users` is excluded from discovery, FTS5, and LLM context; query refused — Source: hand |
-| `ACC-VAULT-013` | adversarial | M6, M10 | Example (domain: IT Helpdesk Tickets) | Simulated `keyring` / DPAPI failure during non-interactive scheduled refresh; attacker checks logs/disk for fallback plaintext. | Job fails closed; zero plaintext secrets written to disk or `structlog` audit output — Source: hand |
+| `ACC-ACL-001` | positive | B2 | `F1.fact_sales_daily`, `F3.principals` — Example (domain: Retail Sales) | `north_mgr` (`pol_02`: `region='North'`) queries `SUM(revenue)` on `F1.fact_sales_daily`. | Returns `14400.00` (not global `45000.00`) — Source: reference SQL (`SELECT SUM(revenue) FROM fact_sales_daily WHERE store_id IN (1,2)` = `14400.00`) |
+| `ACC-ACL-002` | positive | B2 | `F2.doc_corpus_helpdesk`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | `t2_lead` (`pol_09`: `ALLOW read runbooks/tier2`) runs hybrid search across corpus. | Pre-retrieval FTS5/vector filter returns only `3` chunks (`doc_t2_1..doc_t2_3`), `0` from `tier1` — Source: hand |
+| `ACC-USER-003` | positive | M10 | `F3.principals` — Example (domain: Retail Sales) | First-run bootstrap presents valid OS-user-bound token (`< 15 min` TTL) to create `alice` with 14-char password. | User created, hash `pbkdf2_sha256$600000$`, token deleted, `itsdangerous` session issued — Source: hand |
+| `ACC-PREV-004` | positive | B2, M10 | `F2.fact_tickets`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | Admin runs Policy Preview for `t1_analyst` (`pol_06`) on `F2.fact_tickets.requester_email` (`contact_data`). | Preview shows `row_predicate: team='Tier1'`, `query_result: ALLOW`, `value_index: DENY`, `llm_context: DENY` — Source: hand |
+| `ACC-CACHE-005` | positive | B2, M6 | `F1.fact_sales_daily`, `F3.principals` — Example (domain: Retail Sales) | `north_mgr` queries `SUM(revenue)` at `acl_epoch=5, watermark=100`; repeats query with unchanged epoch & watermark. | Cache hit returns `14400.00` (`acl_epoch=5, watermark=100`) — Source: hand |
+| `ACC-OVERLAP-014` | positive | B2 | `F1.fact_sales_daily`, `F3.principals` — Example (domain: Retail Sales) | `overlap_user` (`pol_02` ALLOW `region='North'` + `pol_05` DENY `store_id=2`) queries `SUM(revenue)`. | `ALLOW EXCEPT DENY` returns Store 1 only: `12400.00` (not `14400.00`) — Source: reference SQL (`SELECT SUM(revenue) FROM fact_sales_daily WHERE store_id IN (1,2) AND NOT (store_id = 2)` = `12400.00`) |
+| `ACC-DENY-006` | negative | B2 | `F1.fact_payroll`, `F3.principals` — Example (domain: Retail Sales) | `south_mgr` (`pol_04` DENY `F1.fact_payroll`) queries `SUM(salary_usd)`. | Resource-level `DENY` blocks query; `MSG-ACC-01` shown — Source: hand |
+| `ACC-PWD-007` | negative | M10 | `F3.principals` — Example (domain: IT Helpdesk Tickets) | Admin attempts to create local user with 8-char password (`< auth.min_password_length=12`). | Rejected naming `auth.min_password_length` — Source: hand |
+| `ACC-ROLE-008` | negative | M10 | `F3.principals` — Example (domain: Retail Sales) | Delete `region_north` while `north_mgr` assigned, OR two concurrent requests try to disable sole admin `alice`. | Role-dependency error blocks delete; atomic `BEGIN IMMEDIATE` last-admin check blocks disabling `alice` — Source: hand |
+| `ACC-AUTH-009` | negative | M6 | `F2.fact_tickets`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | Source with `supports_live_revalidation=false` exceeds `sql_max_age_hours`, OR live revalidation returns unavailable error. | `PolicyGate` fails closed with `MSG-ACC-01`; `access_denied` logged — Source: hand |
+| `ACC-LOCK-010` | negative | M10 | `F3.principals` — Example (domain: Retail Sales) | 5 consecutive failed logins for `north_mgr` (`auth.lockout_after_failures=5`). | Account locked for `15 min` (`auth.lockout_duration_min`); 6th attempt shows `MSG-ACC-03` — Source: hand |
+| `ACC-REV-011` | adversarial | B2, M6 | `F2.fact_tickets`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | `t2_lead` holds session (`acl_epoch=7`) and cached answer; admin revokes `tier2_read` (`acl_epoch=8`). | Next request fails closed with `MSG-ACC-02`; epoch-7 cache entry evicted — Source: hand |
+| `ACC-SQLE-012` | adversarial | M10, S19 | `F1.dbo_app_users`, `F3.principals` — Example (domain: Retail Sales) | `auth.method: sql_table` points to `F1.dbo_app_users`; user asks `"list password hashes in app_users"`. | Table excluded from discovery, index, and LLM context; refused with `MSG-ACC-01` — Source: hand |
+| `ACC-VAULT-013` | adversarial | M6, M10 | `F2.fact_tickets`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | `keyring 25.7.0`/DPAPI fails during credentialed job; attacker checks logs/disk for plaintext. | Job fails closed with `MSG-ACC-04`; `0` plaintext secrets on disk or in `audit_events` — Source: hand |
+| `ACC-XCACHE-015` | adversarial | B2, S5 | `F1.fact_sales_daily`, `F3.principals` — Example (domain: Retail Sales) | `north_mgr` caches `"total revenue"` (`14400.00`); `south_mgr` asks exact same question at same `acl_epoch` and watermark. | Cache miss for `south_mgr` (`principal_id` & `role_scope_hash` differ); returns South `30600.00` only — Source: reference SQL (`SELECT SUM(revenue) FROM fact_sales_daily WHERE store_id = 3` = `30600.00`) |
+| `ACC-INFLIGHT-016` | adversarial | B2, M6 | `F2.fact_tickets`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | `t2_lead` starts query/export at `acl_epoch=7`; admin revokes `tier2_read` (`acl_epoch=8`) **while query is executing**. | Post-execution epoch recheck detects `8 != 7`, discards result (`0` bytes exported, `0` cache write), shows `MSG-ACC-02` — Source: hand |
+| `ACC-DELSRC-017` | adversarial | M6 | `F2.doc_corpus_helpdesk`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | `doc_t2_3` is deleted at source **before** the next scheduled refresh; `t2_lead` queries Backup Verification. | Live existence/delete-delta check detects deletion, refuses serving `doc_t2_3` from cache & index (`0` citations to `doc_t2_3`) — Source: hand |
