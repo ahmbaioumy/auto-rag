@@ -115,7 +115,7 @@ Added in WO-B2a (3 `contact_center_wfm` plugins + unit tests + `plugins/SPEC.md`
 - **Product contract gaps (`docs/PRODUCT_GAPS_2026-12-14.md`):** Ranked findings `B1–B3`, `M1–M11`, `N1` with `file:line` evidence and fix proposals — **to resolve in design work order WO-K2 before G1**.
 - **Reuse map & PM decisions (`docs/REUSE_MAP.md`):** Pinned library/model choices, 6 must-be-written components, licence/offline traps, and binding `D-REUSE-01..05` decisions.
 - **AI team & 2-tier process (`docs/AI_TEAM_ROLE_SHEET.md`):** Role sheet (with 8 installed skills), active Tier-S (`OWN-09`) vs Tier-F review path, and human-only G8/G10 gates.
-- **Checker follow-up (`OWN-09`, P2):** Update `tools/check_review_record.py` to accept the `OWN-09` Tier-S sequence (code work order; until updated, Tier-S records are checked manually by the PM).
+- **Checker follow-up (`OWN-09`, P2):** Update `tools/check_review_record.py` to accept the `OWN-09` Tier-S sequence (DONE in setup batch 2026-12-14: the checker validates `tier: S`).
 
 ## Core Design Contracts (WO-K2, pre-G1)
 

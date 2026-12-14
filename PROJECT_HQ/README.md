@@ -9,7 +9,7 @@ Durable project base for **Auto-RAG** — a 100% offline, domain-agnostic local 
 4. [04_AI_TEAM.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/04_AI_TEAM.md) — Role sheet, model ladder, Tier-S/Tier-F review, human gates
 5. [05_SKILLS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/05_SKILLS.md) — 23 kit skills, 8 installed skills, invocation rules
 6. [06_KIT_USAGE.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/06_KIT_USAGE.md) — Kit usage policy, file counts, top 10 files
-7. [07_DECISIONS_LOG.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/07_DECISIONS_LOG.md) — Owner principles, Q1–Q5, D-REUSE-01..05, overrides
+7. [07_DECISIONS_LOG.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/07_DECISIONS_LOG.md) — Owner principles, Q1–Q5, D-REUSE-01..06, overrides
 8. [08_UPDATES_LOG.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/08_UPDATES_LOG.md) — Dated activity log and backup folders
 9. [09_BACKGROUND.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/09_BACKGROUND.md) — Project history, current state, and main gaps
 10. [10_KNOWLEDGE.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/10_KNOWLEDGE.md) — Index of core kit specs, ADRs, and research

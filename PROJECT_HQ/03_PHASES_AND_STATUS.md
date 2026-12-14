@@ -18,7 +18,8 @@
 - **Re-audit:** Claude Sonnet FAIL (4 majors); Gemini Neon (emergency same-family exception) FAIL (2 majors).
 - **Fix2** `859472b`: worker reports 11/11 `CHECKS.md` checks, 82 vectors, 84 config rows with 0 code-only, 81 tests OK (worker report only; not independently re-verified).
 - **Not run:** round-3 re-audit (quota / usage gate); challenger; client_proxy; area_manager.
-- **Git commits so far:** `be29099` baseline, `d4953bd` hq-fix1, `472be51`, `efaba9c`, `859472b`.
+- **Git commits so far:** `be29099` baseline, `d4953bd` hq-fix1, `472be51` K2-contracts, `efaba9c` K2-fix1, `859472b` K2-fix2, `29cc413` setup-pending-batch, `6914dbc` kit-restamp-2026-12-14, then `setup-final-fix` (the commit after `6914dbc`; see `git log`).
+- **Final setup audit (Gemini Neon, `WORK_ORDERS\HQ-final-audit.md`):** FAIL on `6914dbc` (8 majors, 6 minors, plus G0/G1 readiness list); all fixed in `setup-final-fix`; no re-audit run yet. Build readiness: still HOLD (K2 challenger/client_proxy/area_manager, owner decisions `OD-04` and `11_TOKEN_FLOW.md`, frozen `WO-G0` scope are open).
 - **Setup batch (2026-12-14, owner order, one round, no review):** launcher GPT 40% gate, K2 archive, HQ status update, `11_TOKEN_FLOW.md` (proposed), review-record checker (Tier-S, skills/sources, OWN-10). Full re-audit of the project base comes later.
 
 ### Owner Decisions Pending (`OD-01..OD-07`)

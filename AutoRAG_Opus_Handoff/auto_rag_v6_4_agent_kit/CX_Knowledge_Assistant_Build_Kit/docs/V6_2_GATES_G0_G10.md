@@ -18,7 +18,7 @@ These are ordered decision gates, not calendar commitments. A gate advances only
 
 - **G10 human acceptance:** product owner (not an agent) — required separately per P4 rollout stage below.
 
-> **Review-record consistency (`tools/check_review_record.py:12`):** Every full work-order exit (`FINAL_STEPS`) requires `independent-auditor`, `independent-challenger`, and `area-manager` alongside `test-validator` and `PM/orchestrator` (see `docs/AI_TEAM_ROLE_SHEET.md`; Tier-S is ACTIVE per OWN-09 (owner 2026-12-14); PM checks Tier-S records manually until the checker supports it). G8 usability study and G10 pilot acceptance are **human-only** gates that cannot be filled by any model.
+> **Review-record consistency (`tools/check_review_record.py:12`):** Every full work-order exit (`FINAL_STEPS`) requires `independent-auditor`, `independent-challenger`, and `area-manager` alongside `test-validator` and `PM/orchestrator` (see `docs/AI_TEAM_ROLE_SHEET.md`; Tier-S is ACTIVE per OWN-09 (owner 2026-12-14); `tools/check_review_record.py` validates Tier-S records via `tier: S`). G8 usability study and G10 pilot acceptance are **human-only** gates that cannot be filled by any model.
 
 **P4 rollout-stage gating (owner principles 2026-12-14):** G10 is run per stage: (1) WFM team pilot, (2) contact center, (3) whole company. Each stage is its own gate with named pilot users and exit criteria (TBD by the owner); a later stage does not start until the earlier stage gate is passed with real user acceptance.
 

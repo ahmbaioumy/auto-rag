@@ -8,7 +8,7 @@ Sources: [OWNER_DECISIONS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
 - **P2:** Domain-agnostic builder; `contact_center_wfm` is only the first use case / test pack (no core special-casing).
 - **P3:** Scheduled per-source refresh is critical (`refresh.mode: scheduled`, per-source schedule, max age, retries, `fail_closed` stale behavior; proven at G5).
 - **P4:** Staged rollout: (1) WFM team pilot → (2) contact center → (3) whole company, each as a separate G10 gate with named users and owner-defined exit criteria.
-- **OWN-09:** Approved lighter **Tier-S** review path (5 AI steps) for small/use-case tasks not touching data, ACL/security, dependencies, offline, permissions, packaging, UI, or gate exits. Big/risky work keeps full Q28 (**Tier-F**). PM checks Tier-S records manually until `tools/check_review_record.py` is updated.
+- **OWN-09:** Approved lighter **Tier-S** review path (5 AI steps) for small/use-case tasks not touching data, ACL/security, dependencies, offline, permissions, packaging, UI, or gate exits. Big/risky work keeps full Q28 (**Tier-F**). `tools/check_review_record.py` validates Tier-S records (`tier: S`) since 2026-12-14 (`29cc413`, hardened in `setup-final-fix`).
 - **OWN-10 (2026-12-14, Owner-Approved, Binding):** App configured and run by a non-technical admin; zero hard-coded values (every parameter, threshold, schedule, path, and label editable on an in-app settings page with current value, default, recommended value, plain-language hover help, and validated safe range; locked safety floors shown read-only with explanation); built-in manual with index and glossary covering every feature and setting; simple UI.
 
 ## Owner Q1–Q5 Answers (2026-12-14)

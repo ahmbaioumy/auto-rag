@@ -7,11 +7,11 @@ The Auto-RAG build kit (`auto_rag_v6_4_agent_kit`, handoff `OPUS-20261214-R1`) w
 ## What the Product Is (and Is Not Yet)
 
 - **Target product:** A 100% offline, domain-agnostic local connector bridging (1) existing company SQL Server databases and documents, (2) an independently versioned company knowledge layer with scheduled per-source refresh, and (3) interchangeable user-supplied local models (`127.0.0.1` loopback), with a simple English UI.
-- **Current state:** **No product runtime code, UI, SQL Server integration, live model runner, or executing scheduler exists yet.** The workspace contains specifications, ADRs, configuration schemas, 3 WFM pack-local calculation plugins (`erlang_c`, `driver_decomposition`, `backlog_flow`), and synthetic SQLite/golden fixtures (`81` unit tests).
+- **Current state:** **No product runtime code, UI, SQL Server integration, live model runner, or executing scheduler exists yet.** The workspace contains specifications, ADRs, configuration schemas, 3 WFM pack-local calculation plugins (`erlang_c`, `driver_decomposition`, `backlog_flow`), and synthetic SQLite/golden fixtures (`109` unit tests after `setup-final-fix`).
 
 ## Main Known Gaps
 
-Phase-2 specification review identified 3 blockers (`B1–B3`), 11 majors (`M1–M11`), and 1 minor (`N1`) that must be closed in design work order `WO-K2` before G1:
+Phase-2 specification review identified 3 blockers (`B1–B3`), 11 majors (`M1–M11`), and 1 minor (`N1`) that must be closed in design work order `WO-K2` before G1. **K2 is built** (`472be51`, `efaba9c`, `859472b`); final checks (round-3 re-audit, challenger, client_proxy, area_manager) are deferred to the HQ full re-audit by owner order. The gaps:
 - **B1:** Semantic execution contract (typed AST, formula/metric/grain/additivity rules) incomplete.
 - **B2:** Granular ACL policy model cannot be represented by the current single-dimension role schema.
 - **B3:** Atomic generation publication & crash recovery lack a durable commit/rollback design.

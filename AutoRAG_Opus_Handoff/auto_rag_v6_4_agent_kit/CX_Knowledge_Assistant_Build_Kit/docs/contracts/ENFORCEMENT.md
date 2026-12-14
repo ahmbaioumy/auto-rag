@@ -3,7 +3,7 @@
 **Status:** Frozen pre-G1 design contract (WO-K2, Fix Round 2).
 **Kit sources used:**
 - `docs/KIT_USAGE_POLICY.md` (`ALLOWED` — precedence & ALLOWED/RESTRICTED/HISTORICAL rules)
-- `docs/KIT_FILE_MAP.md` (`ALLOWED` — authoritative status map of all 239 kit files)
+- `docs/KIT_FILE_MAP.md` (`ALLOWED` — authoritative status map of every kit file)
 - `docs/REUSE_MAP.md` (`ALLOWED` — §1 pinned libraries, §2 6 must-write components, §3 licence traps)
 - `docs/OWNER_DECISIONS.md` (`ALLOWED` — P1 offline, P2 domain-agnostic, P3 scheduled refresh, OWN-09 Tier-S/Tier-F)
 - `docs/DOMAIN_PACK_CONTRACT.md` (`ALLOWED` — D-01–D-10 pack load validation)

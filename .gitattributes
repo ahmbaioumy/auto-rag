@@ -1,0 +1,9 @@
+# The kit is stamped by raw bytes (MANIFEST.sha256, INDEX.md, ZIP and its .sha256 sidecar).
+# Never convert line endings inside it, whatever core.autocrlf is on the machine.
+AutoRAG_Opus_Handoff/** -text
+*.sha256 -text
+*.zip binary
+*.sqlite binary
+*.png binary
+*.jpg binary
+*.pdf binary

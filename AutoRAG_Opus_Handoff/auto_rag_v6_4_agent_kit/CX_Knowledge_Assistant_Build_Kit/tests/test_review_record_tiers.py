@@ -153,5 +153,78 @@ class TierAndTraceabilityTests(unittest.TestCase):
         self.assertIn("OWN-10 check failed", " ".join(check(record)))
 
 
+    # --- final-audit bypass regressions (setup-final-fix) ---
+
+    def test_tier_s_rejects_normalized_risk_strings(self):
+        for flag in ("ACL/security", "gate exits", "Gate-Exit", "DATA", "acl", "security", "Dependencies", "ACL / Security", "UI"):
+            record = self.tier_s()
+            record["work_order"]["risk_dimensions"] = [flag]
+            rehash(record)
+            self.assertIn("use Tier-F", " ".join(check(record)), flag)
+
+    def test_tier_f_security_risk_variants_need_security_dimension(self):
+        for flag in ("acl", "security", "acl_security", "ACL/security", "DATA", "Dependencies", "Offline"):
+            record = copy.deepcopy(self.good)
+            record["work_order"]["risk_dimensions"] = [flag]
+            record["reviews"] = [r for r in record["reviews"] if r["dimensions"] != ["security_offline"]]
+            rehash(record)
+            self.assertIn("security/offline coverage", " ".join(check(record)), flag)
+
+    def test_placeholder_sources_rejected(self):
+        for bad in ("N/A", "n/a", "TBD", "none", "x", "a/b", "docs/", "/etc/passwd.txt", "docs//x.md"):
+            record = copy.deepcopy(self.good)
+            record["sources_used"] = [bad]
+            self.assertIn("kit file paths", " ".join(check(record)), bad)
+
+    def test_real_paths_accepted(self):
+        record = copy.deepcopy(self.good)
+        record["sources_used"] = ["docs/contracts/ACCESS_CONTRACT.md", "tools\\check_review_record.py", "docs/OPEN_ITEMS.md:118", "README.md#intro"]
+        self.assertEqual(check(record), [])
+
+    def test_placeholder_strings_rejected_in_every_text_field(self):
+        for bad in ("TBD", "TODO", "N/A", "none", "placeholder", "   "):
+            for key in ("skills_required", "skills_applied"):
+                record = copy.deepcopy(self.good)
+                record[key] = [bad]
+                self.assertIn(f"{key} must be a non-empty list", " ".join(check(record)), (key, bad))
+            record = copy.deepcopy(self.good)
+            record["own10_check"]["evidence"] = [bad]
+            self.assertIn("own10_check.evidence", " ".join(check(record)), bad)
+            record = copy.deepcopy(self.good)
+            record["evidence"] = [bad]
+            self.assertIn("no direct evidence", " ".join(check(record)), bad)
+            record = copy.deepcopy(self.good)
+            record["reviews"][0]["evidence"] = [bad]
+            self.assertIn("missing direct evidence", " ".join(check(record)), bad)
+
+    def test_whitespace_or_placeholder_work_order_fields_rejected(self):
+        for key in ("id", "need", "value_target", "no_value_condition"):
+            for bad in ("   ", "TBD", "N/A"):
+                record = copy.deepcopy(self.good)
+                record["work_order"][key] = bad
+                self.assertIn(f"missing work_order.{key}", " ".join(check(record)), (key, bad))
+
+    def test_empty_review_dimensions_rejected(self):
+        record = copy.deepcopy(self.good)
+        record["reviews"][0]["dimensions"] = []
+        self.assertIn("dimensions are malformed", " ".join(check(record)))
+
+    def test_real_acceptance_needs_meaningful_user_evidence(self):
+        for bad in ([""], ["  "], ["TBD"], [], "evidence"):
+            record = copy.deepcopy(self.good)
+            record["client_acceptance"] = "real"
+            record["real_user_evidence"] = bad
+            self.assertTrue(any("real_user_evidence" in e or "lacks real user evidence" in e for e in check(record)), bad)
+        record = copy.deepcopy(self.good)
+        record["client_acceptance"] = "real"
+        record["real_user_evidence"] = ["pilot-session-notes.md"]
+        self.assertEqual(check(record), [])
+
+    def test_malformed_real_user_evidence_rejected_even_if_simulated(self):
+        record = copy.deepcopy(self.good)
+        record["real_user_evidence"] = [""]
+        self.assertIn("real_user_evidence must be a list", " ".join(check(record)))
+
+
 if __name__ == "__main__":
     unittest.main()

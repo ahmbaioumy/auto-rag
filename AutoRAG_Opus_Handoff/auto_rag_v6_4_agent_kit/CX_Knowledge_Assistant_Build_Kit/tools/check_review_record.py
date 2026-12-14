@@ -15,15 +15,31 @@ FINAL_STEPS = HANDOFF_STEPS + ["worker", "validator", "auditor", "challenger", "
 FINAL_STEPS_S = HANDOFF_STEPS + ["worker", "validator", "auditor_challenger", "pm_last"]
 TIERS = {"S", "F"}  # missing "tier" means Tier-F (full Q28 chain)
 # Tier-S may not touch these areas (OWN-09): such work must use Tier-F.
-TIER_F_TRIGGERS = {"data", "acl", "security", "acl_security", "dependency", "dependencies", "offline", "permissions", "packaging", "ui", "gate_exit"}
 REQUIRED_DIMENSIONS = {"technical_reuse", "value"}
 VALID_DIMENSIONS = REQUIRED_DIMENSIONS | {"security_offline"}
-NEED_SECURITY = {"data", "dependency", "offline", "permissions", "packaging"}
+# Risk strings are normalized (lowercase; any run of non-alphanumerics -> "_") before matching, so
+# "ACL/security", "gate exits", "Gate-Exit" and "DATA" all match; each word of a phrase is matched too.
+NEED_SECURITY = {"data", "dependency", "dependencies", "offline", "permission", "permissions", "packaging", "acl", "security", "acl_security"}
+TIER_F_TRIGGERS = NEED_SECURITY | {"ui", "gate", "gate_exit", "gate_exits"}
+PLACEHOLDERS = {"tbd", "tba", "todo", "n/a", "na", "n_a", "none", "null", "nil", "placeholder", "unknown", "tbc", "x", "xx", "xxx", "-", "--", "?", "??", "...", "test", "string", "foo", "bar"}
 FORBIDDEN = {"production_access", "source_write", "runtime_network", "credentials_in_prompt", "publish", "system_setting_change"}
 
 
 def _nonempty(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+    """A real string: not blank/whitespace and not a placeholder such as TBD, N/A or none."""
+    return isinstance(value, str) and bool(value.strip()) and value.strip().lower() not in PLACEHOLDERS
+
+
+def _norm_risk(value: Any) -> set[str]:
+    """Normalized forms of one risk string: the whole phrase plus each word."""
+    if not isinstance(value, str):
+        return set()
+    words = [w for w in re.split(r"[^a-z0-9]+", value.lower()) if w]
+    return ({"_".join(words)} | set(words)) if words else set()
+
+
+def _risk_hits(risk: list, wanted: set[str]) -> bool:
+    return any(_norm_risk(x) & wanted for x in risk)
 
 
 def _tier(record: dict) -> str:
@@ -36,7 +52,14 @@ def _final_steps(record: dict) -> list[str]:
 
 
 def _pathlike(value: Any) -> bool:
-    return _nonempty(value) and re.search(r"[\\/]|\.[A-Za-z0-9]+$", value.strip()) is not None
+    """Kit-style file path: every segment real, last segment has a file extension (so 'N/A' fails)."""
+    if not _nonempty(value):
+        return False
+    text = re.sub(r"(?::\d+(?:[-,]\d+)*|#\S*)$", "", value.strip().replace("\\", "/"))
+    segments = text.split("/")
+    if any(not seg.strip() or seg.strip().lower() in PLACEHOLDERS for seg in segments):
+        return False
+    return re.search(r"\.[A-Za-z0-9]+$", segments[-1]) is not None and not text.startswith("/")
 
 
 def _validate_traceability(record: dict) -> list[str]:
@@ -83,7 +106,7 @@ def _validate_common(record: dict, expected_steps: list[str], phase: str) -> lis
     if not isinstance(wo, dict):
         return ["work_order must be a JSON object"]
     for key in ("id", "need", "value_target", "no_value_condition", "reuse_search", "security_review", "artifact_hashes"):
-        if key not in wo or wo[key] in (None, "", [], {}):
+        if key not in wo or wo[key] in (None, "", [], {}) or (isinstance(wo[key], str) and not _nonempty(wo[key])):
             errors.append(f"missing work_order.{key}")
     artifact_hashes = wo.get("artifact_hashes")
     if not isinstance(artifact_hashes, dict) or not artifact_hashes or any(not _hash(v) for v in artifact_hashes.values()):
@@ -136,7 +159,7 @@ def _validate_common(record: dict, expected_steps: list[str], phase: str) -> lis
         else:
             contexts.append(context)
         review_dims = review.get("dimensions")
-        if not isinstance(review_dims, list) or not all(x in VALID_DIMENSIONS for x in review_dims):
+        if not isinstance(review_dims, list) or not review_dims or not all(x in VALID_DIMENSIONS for x in review_dims):
             errors.append(f"review {idx} dimensions are malformed")
         else:
             dims.update(review_dims)
@@ -153,11 +176,11 @@ def _validate_common(record: dict, expected_steps: list[str], phase: str) -> lis
         errors.append("reviewer contexts are reused; role labels in one context are not independent")
     if not REQUIRED_DIMENSIONS <= dims:
         errors.append("committee lacks technical/reuse or value coverage")
-    if tier == "S" and {str(x).lower() for x in risk} & TIER_F_TRIGGERS:
+    if tier == "S" and _risk_hits(risk, TIER_F_TRIGGERS):
         errors.append("Tier-S cannot cover data/ACL/security/dependency/offline/permissions/packaging/UI/gate-exit work; use Tier-F")
     if tier == "S" and "security_offline" in dims:
         errors.append("Tier-S panel is technical_reuse + value only")
-    if set(risk) & NEED_SECURITY and "security_offline" not in dims:
+    if _risk_hits(risk, NEED_SECURITY) and "security_offline" not in dims:
         errors.append("committee lacks required security/offline coverage")
     if record.get("no_value_condition_met") not in (None, False, True):
         errors.append("no_value_condition_met must be boolean when present")
@@ -300,7 +323,10 @@ def check(record: dict) -> list[str]:
     repeats = {a for a in actors if actors.count(a) > 1}
     if repeats - {allowed_repeat} or any(actors.count(a) != 2 for a in repeats):
         errors.append("workflow actors are reused outside the PM authorization/pm_last pair")
-    if record.get("client_acceptance") == "real" and not record.get("real_user_evidence"):
+    rue = record.get("real_user_evidence")
+    if rue is not None and (not isinstance(rue, list) or not all(_nonempty(x) for x in rue)):
+        errors.append("real_user_evidence must be a list of meaningful strings")
+    if record.get("client_acceptance") == "real" and not (isinstance(rue, list) and rue and all(_nonempty(x) for x in rue)):
         errors.append("real client acceptance lacks real user evidence")
     if record.get("client_acceptance") not in {"simulated", "real", "not_run"}:
         errors.append("client acceptance must be explicitly simulated/real/not_run")

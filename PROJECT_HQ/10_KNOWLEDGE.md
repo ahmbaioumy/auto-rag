@@ -17,7 +17,7 @@ Key specifications, ADRs, and research under `AutoRAG_Opus_Handoff\auto_rag_v6_4
 | **Threat Model** | `I\docs\THREAT_MODEL.md` | Security threats and controls across auth, ACLs, SQL, cache, LLM context, and egress. |
 | **Refresh Research** | `AutoRAG_Knowledge_Layer_Refresh_Research.md` | v6.4 research delta on per-source scheduled refresh, watermarks, revocation, and proposed gate thresholds. |
 | **Preimplementation Ref** | `AutoRAG_Preimplementation_Reference.md` | Pre-implementation research synthesis and OSS/benchmark reference baseline. |
-| **Reuse Map** | `I\docs\REUSE_MAP.md` | Pinned OSS choices, `D-REUSE-01..05`, 6 must-be-written components, and licence traps. |
+| **Reuse Map** | `I\docs\REUSE_MAP.md` | Pinned OSS choices, `D-REUSE-01..06`, 6 must-be-written components, and licence traps. |
 | **Product Gaps** | `I\docs\PRODUCT_GAPS_2026-12-14.md` | Ranked Phase-2 review findings (`B1–B3`, `M1–M11`, `N1`) to close in `WO-K2` before G1. |
 | **Diagnostic Validation** | `I\docs\DIAGNOSTIC_VALIDATION.md` | Reference vectors (`P1–P5`) and edge cases (`DV-01..19`) for diagnostic/WFM calculation primitives. |
 | **WFM Pack** | `I\domain\packs\contact_center_wfm\` | First use-case pack (`definitions.yaml` v2.0.1, `manifest.yaml`, `plugins/SPEC.md`, 3 plugins) — test/use-case only (P2). |

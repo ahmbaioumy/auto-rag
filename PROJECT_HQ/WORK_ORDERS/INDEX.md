@@ -25,3 +25,4 @@ Preserved work-order scopes, handoffs, briefs, panel reviews, kit policy/map, an
 | **Project HQ + audits** | `brief-HQ.md`, `run-HQ/`, `run-HQ-audit/`, `run-HQ-audit2/`, `hq-audit-findings.md`, `run-HQ-fix1/` | ✔ Built; audit 1 `FAIL` (5 major, 3 minor); fix1 commit `d4953bd` (`hq-fix1`); audit 2 `PASS` (3 minors, fixed in setup batch) |
 | **Git baseline** | `run-git/` | ✔ Baseline commit `be29099`, 427 files |
 | **Launcher fix (non-git cwd)** | `run-launcherfix/` | ✔ PASS (GPT runs add `--skip-git-repo-check` outside git). GPT 40% gate fixed later in the setup batch (tooling, outside the repo) |
+| **Final setup audit** | `HQ-final-audit.md` | ✘ FAIL on `6914dbc` (Gemini Neon, read-only): 8 majors, 6 minors, G0/G1 readiness list; all fixed in `setup-final-fix` (no re-audit run yet) |

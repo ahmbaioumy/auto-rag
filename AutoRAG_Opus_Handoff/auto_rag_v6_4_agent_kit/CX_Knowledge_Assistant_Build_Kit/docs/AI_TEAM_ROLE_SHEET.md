@@ -34,10 +34,10 @@
   - *Governance status:* Approved by the product owner (`OWN-09`), narrowing `Q28` for Tier-S small/use-case tasks only.  
   - *Scope:* Small/use-case tasks whose `risk_dimensions` do **not** touch `data`, `ACL/security`, `dependencies`, `offline`, `permissions`, `packaging`, `UI`, or gate exits (`docs/V6_2_REVIEW_PROTOCOL.md:24`, `tools/check_review_record.py:15`, `:67`).  
   - *Flow (5 AI steps):* **2-reviewer panel** (`technical_reuse` + `value`) → PM handoff → **1 Worker** → **1 Validator** (isolated Bash) → **1 Combined Auditor+Challenger** (different model family, read-only) → **PM-last** (skip `end_user_advocate` on non-UI tasks; fold `client_proxy` + `area_manager` into PM-last/committee value check).  
-  - *Checker status (manual PM check required):* `tools/check_review_record.py:12,242` (`FINAL_STEPS`) does **not yet support** the Tier-S sequence. Until a later code work order updates `tools/check_review_record.py` to accept the `OWN-09` Tier-S sequence, **Tier-S records are checked manually by the PM**.
+  - *Checker status:* `tools/check_review_record.py` supports the Tier-S sequence (`FINAL_STEPS_S`, `tier: S`) since setup batch 2026-12-14; structural validity is never approval.
 
 - **Tier-F (Full Q28 — Binding for Big/Risky Work: data, ACL/security, dependencies, offline, UI, or gate exits):**  
-  - *Flow:* **3–4 reviewer committee** (`technical_reuse`, `value`, `security_offline`) → PM handoff → **1 Worker** → **1 Validator** → separate **Auditor** + **Challenger** → **Client Proxy** + **End-User Advocate** (UI) → **Area Manager** → **PM-last**.
+  - *Flow:* **2–4 reviewer committee** (`technical_reuse` + `value` always; `security_offline` required, making 3–4, whenever the work touches data, dependencies, offline, permissions or packaging) → PM handoff → **1 Worker** → **1 Validator** → separate **Auditor** + **Challenger** → **Client Proxy** + **End-User Advocate** (UI) → **Area Manager** → **PM-last**.
 
 ---
 

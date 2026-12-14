@@ -1,14 +1,14 @@
 ﻿# KIT FILE MAP
 
-Kit inventory: 237 files mapped as of 2026-12-14 before this map and KIT_USAGE_POLICY.md were added; kit now has 239 (grouping avoided except package-level contents represented by the archive file itself).
+Kit inventory (updated 2026-12-14, setup-final-fix: now 248 files after adding the 8 `docs/contracts/*` files and `tests/test_review_record_tiers.py`): 237 files mapped as of 2026-12-14 before this map and KIT_USAGE_POLICY.md were added; kit had 239 (grouping avoided except package-level contents represented by the archive file itself).
 
 ## Counts by status
 
 | Status | Files |
 |---|---:|
-| ALLOWED | 40 |
+| ALLOWED | 48 |
 | HISTORICAL | 50 |
-| RESTRICTED | 149 |
+| RESTRICTED | 150 |
 
 ## Counts by use type
 
@@ -18,8 +18,8 @@ Kit inventory: 237 files mapped as of 2026-12-14 before this map and KIT_USAGE_P
 | HISTORY | 50 |
 | PRODUCT-ASSET | 16 |
 | REFERENCE | 44 |
-| SPEC | 25 |
-| TEST-ASSET | 40 |
+| SPEC | 33 |
+| TEST-ASSET | 41 |
 
 ## File map (grouped by folder)
 | `00_OPUS_HANDOFF.md` | Current workflow, precedence, owner decisions, gates, or build-time procedure | Keeps implementation scoped, reviewed, offline, and evidence-gated | Apply before each work order and at named gate | BUILD-RULE | ALLOWED | Follow 2026-12-14 P1–P4 and v6.4 handoff precedence; embedded old sections are history |
@@ -290,6 +290,14 @@ CX_Knowledge_Assistant_Build_Kit\docs
 
 | Path | What it is | Benefit to the builder | How we use it (gate/module) | Use type | Status | Condition / why |
 |---|---|---|---|---|---|---|
+| `CX_Knowledge_Assistant_Build_Kit/docs/contracts/ACCESS_CONTRACT.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | WO-K2 core design contract (built; final checks deferred to the HQ full re-audit); apply P1–P4 and OWN-10 |
+| `CX_Knowledge_Assistant_Build_Kit/docs/contracts/CHECKS.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | WO-K2 core design contract (built; final checks deferred to the HQ full re-audit); apply P1–P4 and OWN-10 |
+| `CX_Knowledge_Assistant_Build_Kit/docs/contracts/ENFORCEMENT.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | WO-K2 core design contract (built; final checks deferred to the HQ full re-audit); apply P1–P4 and OWN-10 |
+| `CX_Knowledge_Assistant_Build_Kit/docs/contracts/FIXTURES.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | WO-K2 core design contract (built; final checks deferred to the HQ full re-audit); apply P1–P4 and OWN-10 |
+| `CX_Knowledge_Assistant_Build_Kit/docs/contracts/OFFLINE_RUNTIME_CONTRACT.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | WO-K2 core design contract (built; final checks deferred to the HQ full re-audit); apply P1–P4 and OWN-10 |
+| `CX_Knowledge_Assistant_Build_Kit/docs/contracts/PUBLICATION_CONTRACT.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | WO-K2 core design contract (built; final checks deferred to the HQ full re-audit); apply P1–P4 and OWN-10 |
+| `CX_Knowledge_Assistant_Build_Kit/docs/contracts/SEMANTIC_CONTRACT.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | WO-K2 core design contract (built; final checks deferred to the HQ full re-audit); apply P1–P4 and OWN-10 |
+| `CX_Knowledge_Assistant_Build_Kit/docs/contracts/TRACEABILITY.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | WO-K2 core design contract (built; final checks deferred to the HQ full re-audit); apply P1–P4 and OWN-10 |
 | `CX_Knowledge_Assistant_Build_Kit/docs/ADR-001-tech-stack.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | Where legacy v5/v6 text conflicts, apply P1–P4, Q01–Q28 latest clarifications and active guide |
 | `CX_Knowledge_Assistant_Build_Kit/docs/ADR-002-auto-rag-stack.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | Where legacy v5/v6 text conflicts, apply P1–P4, Q01–Q28 latest clarifications and active guide |
 | `CX_Knowledge_Assistant_Build_Kit/docs/ADR-003-reuse-and-licences.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | Where legacy v5/v6 text conflicts, apply P1–P4, Q01–Q28 latest clarifications and active guide |
@@ -560,6 +568,7 @@ CX_Knowledge_Assistant_Build_Kit\tests
 |---|---|---|---|---|---|---|
 | `CX_Knowledge_Assistant_Build_Kit/tests/test_agent_skills.py` | Synthetic fixture, golden, test harness, checker, or generator | Provides repeatable structural and synthetic regression evidence | Use in matching gate on disposable synthetic copy; read scripts before any run | TEST-ASSET | RESTRICTED | Inspect first: may execute code or write outputs; run only with explicit work-order scope on disposable synthetic data |
 | `CX_Knowledge_Assistant_Build_Kit/tests/test_review_record.py` | Synthetic fixture, golden, test harness, checker, or generator | Provides repeatable structural and synthetic regression evidence | Use in matching gate on disposable synthetic copy; read scripts before any run | TEST-ASSET | RESTRICTED | Inspect first: may execute code or write outputs; run only with explicit work-order scope on disposable synthetic data |
+| `CX_Knowledge_Assistant_Build_Kit/tests/test_review_record_tiers.py` | Synthetic fixture, golden, test harness, checker, or generator | Provides repeatable structural and synthetic regression evidence | Use in matching gate on disposable synthetic copy; read scripts before any run | TEST-ASSET | RESTRICTED | Inspect first: may execute code or write outputs; run only with explicit work-order scope on disposable synthetic data |
 | `CX_Knowledge_Assistant_Build_Kit/tests/test_upstream_regressions.py` | Synthetic fixture, golden, test harness, checker, or generator | Provides repeatable structural and synthetic regression evidence | Use in matching gate on disposable synthetic copy; read scripts before any run | TEST-ASSET | RESTRICTED | Inspect first: may execute code or write outputs; run only with explicit work-order scope on disposable synthetic data |
 | `CX_Knowledge_Assistant_Build_Kit/tests/test_v63_readiness.py` | Synthetic fixture, golden, test harness, checker, or generator | Provides repeatable structural and synthetic regression evidence | Use in matching gate on disposable synthetic copy; read scripts before any run | TEST-ASSET | RESTRICTED | Inspect first: may execute code or write outputs; run only with explicit work-order scope on disposable synthetic data |
 | `CX_Knowledge_Assistant_Build_Kit/tests/test_wfm_plugins.py` | Synthetic fixture, golden, test harness, checker, or generator | Provides repeatable structural and synthetic regression evidence | Use in matching gate on disposable synthetic copy; read scripts before any run | TEST-ASSET | RESTRICTED | Inspect first: may execute code or write outputs; run only with explicit work-order scope on disposable synthetic data |

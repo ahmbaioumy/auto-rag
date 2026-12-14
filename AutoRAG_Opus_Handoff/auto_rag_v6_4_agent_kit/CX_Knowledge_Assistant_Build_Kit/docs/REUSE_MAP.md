@@ -53,7 +53,7 @@
 
 ---
 
-## 4. Binding PM Reuse Decisions (D-REUSE-01..05, 2026-12-14)
+## 4. Binding PM Reuse Decisions (D-REUSE-01..06, 2026-12-14)
 
 - **D-REUSE-01 (SQL driver):** `pymssql` is the default read-only SQL Server driver (no admin required). `pyodbc` is used only if IT has pre-installed Microsoft ODBC Driver 17/18 on the target host.
 - **D-REUSE-02 (Offline weights & zero egress):** All weights and models (`fastembed` + `bge-m3`, `docling`/`rapidocr`, GGUF) must be staged once with SHA-256 + licence verification; runtime must enforce `HF_HUB_OFFLINE=1` and pass a zero-egress test.

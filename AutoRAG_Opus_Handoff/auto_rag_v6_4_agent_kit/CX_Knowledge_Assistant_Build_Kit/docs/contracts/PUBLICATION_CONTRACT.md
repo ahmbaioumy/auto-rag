@@ -40,7 +40,7 @@ Per `OWNER_DECISIONS.md` `OWN-10`, zero operational values may be hard-coded; ev
 | `backup.daily_time` | Existing (`config/config.schema.yaml:281`) | Daily backup time | Time of day (24-hour clock) to capture an automated coordinated backup. | `time` | `"03:30"` | `"03:30"` | `"00:00"`–`"23:59"` | Settings > Backup |
 | `backup.keep_count` | Existing (`config/config.schema.yaml:282`) | Backups kept | Number of historical backup bundles retained before oldest bundles are rotated out. | `int` | `14` | `14` | `[1, 365]` | Settings > Backup |
 | `refresh.lease_ttl_sec` | New key (schema change at G1 work order) | Refresh worker lease timeout (sec) | Seconds without a worker heartbeat before a stalled refresh lock is reclaimed. | `int` | `300` | `300` | `[60, 3600]` | Refresh > Advanced |
-| `refresh.heartbeat_interval_sec` | New key (schema change at G1 work order) | Worker heartbeat interval (sec) | Seconds between worker lease heartbeats during an active refresh run. | `int` | `30` | `30` | `[10, 300]` | Refresh > Advanced |
+| `refresh.heartbeat_interval_sec` | New key (schema change at G1 work order) | Worker heartbeat interval (sec) | Seconds between worker lease heartbeats during an active refresh run. | `int` | `30` | `30` | `[10, 300]`; must be <= `refresh.lease_ttl_sec` / 3 (cross-key rule: the settings page rejects a larger value) | Refresh > Advanced |
 
 ---
 
