@@ -1,0 +1,15 @@
+{
+  "proof": "offline_soak",
+  "timestamp_utc": "2026-12-14T23:48:01.449142+00:00",
+  "engine_pid": 25636,
+  "child_pid": 9792,
+  "duration_min_requested": 30.0,
+  "elapsed_sec": 1800.24,
+  "poll_interval_ms": 200,
+  "total_polls": 8365,
+  "non_allowlisted_sockets": 0,
+  "violations": [],
+  "evidence_scope": "bounded_detect_and_kill",
+  "residual_risk": "<250 ms native short-burst residual risk retained",
+  "status": "PASS"
+}
