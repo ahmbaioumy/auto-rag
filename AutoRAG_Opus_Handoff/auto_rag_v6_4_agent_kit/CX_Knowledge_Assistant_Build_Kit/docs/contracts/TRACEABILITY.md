@@ -27,3 +27,4 @@
 | `M10` | Major | `docs/contracts/ACCESS_CONTRACT.md` §5, §6, §7 | `ACC-USER-003`, `ACC-PREV-004` | `ACC-PWD-007`, `ACC-ROLE-008`, `ACC-LOCK-010` | `ACC-SQLE-012`, `ACC-VAULT-013` | `G4` / `G7` (admin UI & sessions) |
 | `M11` | Major | `docs/contracts/PUBLICATION_CONTRACT.md` §4, §5 | `PUB-REST-005` | `PUB-P4-010` | `PUB-DRILL-013`, `PUB-DR-015` | `G9` (restore drill), `G10` (P4 stages) |
 | `N1` | Minor | `docs/contracts/OFFLINE_RUNTIME_CONTRACT.md` §4; `docs/contracts/ENFORCEMENT.md` §5 | `OFF-CFG-004`, `ENF-START-003` | `OFF-N1-009`, `ENF-CFG-006`, `ENF-OWN10-009` | `OFF-CONF-013`, `ENF-PACK-008` | `G0` / `G1` (startup config), `G7`/`G8` (`OWN-10`) |
+| `OWN-10` | Owner rule | `docs/contracts/ENFORCEMENT.md` §3, §5; `docs/V6_3_START_HERE.md` G7/G8 | `ENF-OWN10-010`, `OFF-WIZ-018`, `ACC-ADMUI-020` | `ENF-OWN10-009`, `ACC-SCOPE-021` | `ENF-OWN10-011` | `G7` / `G8` (`OWN-10` exit and hold criteria) |

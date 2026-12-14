@@ -70,8 +70,9 @@ Per `OWNER_DECISIONS.md` `OWN-10`, zero operational values may be hard-coded; ev
    - A row-level `DENY` rule (having a non-trivial row predicate `P_deny`, e.g., `store_id = 2`) excludes matching rows without rejecting the entire table request:
      `allowed_rows = (UNION of ALLOW row predicates across active roles) EXCEPT (UNION of DENY row predicates across active roles)`
      compiled into SQL with **fail-safe `NULL` semantics** as:
-     `COALESCE((allow_pred_1 OR allow_pred_2 ...), FALSE) AND NOT COALESCE((deny_pred_1 OR deny_pred_2 ...), TRUE)`.
-     Under SQL three-valued logic, any row whose scoped column is `NULL` evaluates to `UNKNOWN`, which `COALESCE(..., FALSE)` on `ALLOW` and `COALESCE(..., TRUE)` on `DENY` both resolve strictly as **denied** (fail-closed).
+     `CASE WHEN (allow_pred_1 OR allow_pred_2 ...) THEN 1 ELSE 0 END = 1 AND CASE WHEN (deny_pred_1 OR deny_pred_2 ...) THEN 1 WHEN NOT (deny_pred_1 OR deny_pred_2 ...) THEN 0 ELSE 1 END = 0`
+     (dialect-agnostic, final challenge #1b: no boolean literals and no boolean value inside `COALESCE`, so it is valid T-SQL, SQLite and PostgreSQL). When the principal has **no row-level `DENY` rule**, the second `CASE` term is omitted entirely (an empty `DENY` never denies every row).
+     Under SQL three-valued logic a `NULL`/`UNKNOWN` allow predicate falls to `ELSE 0` (denied) and an `UNKNOWN` deny predicate falls to `ELSE 1` (treated as denied), so both fail closed.
    - If the principal has no `ALLOW` row predicate on the table, or if `allowed_rows` evaluates statically to empty, the query returns zero rows / `DENY`.
 3. **Column & D26 Sensitivity Enforcement:**
    - Within the authorized row scope, column access requires column-level `ALLOW` (inherited from table `ALLOW` unless column-level `DENY` exists) **intersected** with D26 rules: `secret` columns are always denied everywhere; `contact_data` columns are denied from value index, knowledge cards, and LLM context, and permitted only in code-rendered query result tables.
@@ -111,7 +112,7 @@ Every source connector declares `{supports_acl_epoch: bool, supports_row_delete_
 ## 5. Local User, Role, Session & Secrets Lifecycle (`M10`) — Normative
 
 1. **Hardened Bootstrap (`M10`):**
-   - When `auth_acl.sqlite` contains zero users, startup enters `BOOTSTRAP_REQUIRED`, generates a one-time token `secrets.token_urlsafe(32)` bound to the current OS user SID with expiry `auth.bootstrap_token_ttl_min` (default `15 min`), and writes it to an owner-only NTFS-ACL file (`bootstrap.token`). Creating the first `admin` account requires presenting the valid unexpired token (verified via `hmac.compare_digest`), after which the token file is deleted. No unauthenticated loopback setup is permitted.
+   - When `auth_acl.sqlite` contains zero users, startup enters `BOOTSTRAP_REQUIRED`, generates a one-time token `secrets.token_urlsafe(32)` bound to the current OS user SID with expiry `auth.bootstrap_token_ttl_min` (default `15 min`), and writes it to an owner-only NTFS-ACL file (`bootstrap.token`). Creating the first `admin` account requires presenting the valid unexpired token (verified via `hmac.compare_digest`), after which the token file is deleted. No unauthenticated loopback setup is permitted. **Guided first run (OWN-10):** the setup wizard (screen 6 in §6) shows the token itself, only to a browser on the local machine, with one "Copy and continue" button; if the admin cannot see it the wizard shows the token file location with an "Open folder" button. The admin never has to find or type a file path (`MSG-ACC-05`).
 2. **Password Policy, Constant-Time Verify & `sql_table` Exclusion (`D13`, `S9`):**
    - Default `auth.method: local`: PBKDF2-HMAC-SHA256 (`auth.pbkdf2_iterations >= 600000`), per-user `secrets.token_bytes(32)` salt, `auth.min_password_length >= 12`, verified strictly via `hmac.compare_digest`. Weak hashes are rejected for local users.
    - Optional `auth.method: sql_table`: `auth.users_table` is excluded from discovery, FTS5/vector indexing, and LLM context (`S19`).
@@ -134,6 +135,11 @@ Every source connector declares `{supports_acl_epoch: bool, supports_row_delete_
 3. **Policy Preview Screen:** Simulate effective allow/deny, row predicates (`ALLOW EXCEPT DENY`), and D26 column exclusions for any principal before saving.
 4. **Connections & Secrets Screen:** Manage read-only DB credentials (OS vault only) and folder scopes.
 5. **Audit Log Viewer Screen:** Read-only filterable viewer over `audit_events`.
+6. **First-Run Setup Wizard (final challenge #3d):** shows the one-time token on the local machine with one button to continue and create the first administrator (`MSG-ACC-05`).
+7. **Scope Picker (inside Roles & Permissions, #3b):** admin chooses a dimension (for example "store"), a plain-word operator ("is one of") and ticks values from a list; the app compiles the choice to a `PredicateNode` and shows the matching plain-language sentence. No SQL is typed. An empty selection is refused with `MSG-ACC-06`.
+8. **Import & Verify Model Wizard (#3c):** stages a local model file, checks SHA-256 and licence against `offline_manifest.json` and registers it under the vault (`OFFLINE_RUNTIME_CONTRACT.md` §2; `MSG-OFF-04`, `MSG-OFF-02`).
+9. **Enable Scheduled Refresh Wizard (#3c):** `PUBLICATION_CONTRACT.md` §3 (host mode, visual schedule picker, test refresh; `MSG-PUB-05`).
+10. **Settings Page & Built-In Manual (`OWN-10`):** every setting with current value, default, recommended value, hover help, validated range and Basic/Advanced tier; locked safety floors are shown read-only with the plain reason and can never be lowered; manual with index and glossary.
 
 ---
 
@@ -153,6 +159,8 @@ Every source connector declares `{supports_acl_epoch: bool, supports_row_delete_
 | `MSG-ACC-02` | Revoked access mid-session / in-flight | `"Your permissions changed during this session, so this view is no longer available. Please refresh or contact your administrator."` |
 | `MSG-ACC-03` | Account locked | `"This account is temporarily locked after too many failed sign-in attempts. Wait <minutes> minutes or ask an administrator to unlock it."` |
 | `MSG-ACC-04` | Secrets vault unavailable | `"The secure credential store on this computer is unavailable, so protected connections cannot be opened."` |
+| `MSG-ACC-05` | First-run setup | `"Create the first administrator for this app. Your one-time setup code is <code> and works for <minutes> minutes. Click Continue to use it."` |
+| `MSG-ACC-06` | Scope picker saved with no value | `"Choose at least one value for <dimension> before saving. A rule without a value would give access to nothing or to everything."` |
 
 ---
 
@@ -180,3 +188,6 @@ Minimum required: 5 positive, 5 negative, 3 adversarial. All fixtures defined in
 | `ACC-XCACHE-015` | adversarial | B2, S5 | `F1.fact_sales_daily`, `F3.principals` — Example (domain: Retail Sales) | `north_mgr` caches `"total revenue"` (`14400.00`); `south_mgr` asks exact same question at same `acl_epoch` and watermark. | Cache miss for `south_mgr` (`principal_id` & `role_scope_hash` differ); returns South `30600.00` only — Source: reference SQL (`SELECT SUM(revenue) FROM fact_sales_daily WHERE store_id = 3` = `30600.00`) |
 | `ACC-INFLIGHT-016` | adversarial | B2, M6 | `F2.fact_tickets`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | `t2_lead` starts query/export at `acl_epoch=7`; admin revokes `tier2_read` (`acl_epoch=8`) **while query is executing**. | Post-execution epoch recheck detects `8 != 7`, discards result (`0` bytes exported, `0` cache write), shows `MSG-ACC-02` — Source: hand |
 | `ACC-DELSRC-017` | adversarial | M6 | `F2.doc_corpus_helpdesk`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | `doc_t2_3` is deleted at source **before** the next scheduled refresh; `t2_lead` queries Backup Verification. | Live existence/delete-delta check detects deletion, refuses serving `doc_t2_3` from cache & index (`0` citations to `doc_t2_3`) — Source: hand |
+| `ACC-CASE-019` | positive | B2, M6 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Role `south_mgr` has an ALLOW row predicate `store_id = 2` and no DENY rule; the compiled query is built for the T-SQL dialect. | Compiled SQL contains `CASE WHEN`, no `TRUE`/`FALSE` literal and no deny term; it returns only `store_id = 2` rows and 0 rows whose `store_id` is NULL — Source: hand |
+| `ACC-ADMUI-020` | positive | M10, OWN-10 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Fresh app with 0 users; admin opens the browser on the same PC and uses the first-run wizard without opening any file. | `MSG-ACC-05` shows the code; the admin account is created; the token file is deleted; a code older than 15 minutes is refused — Source: hand |
+| `ACC-SCOPE-021` | negative | B2, OWN-10 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Admin opens the Scope Picker for `north_mgr`, picks dimension `store`, ticks no value and presses Save. | Save refused with `MSG-ACC-06`; role unchanged; ticking `store 1` compiles to the same `PredicateNode` as typing `store_id IN (1)` — Source: hand |

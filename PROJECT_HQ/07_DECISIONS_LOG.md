@@ -34,5 +34,7 @@ Sources: [OWNER_DECISIONS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
 - **Model ladder rule:** Workers follow `Gemini Hydrogen → DeepSeek free → GLM/DeepSeek-pro → GPT Luna → claude-alt/main Sonnet` (Sonnet main account is last resort; if used, Claude Sonnet/Opus cannot audit/challenge that task).
 - **Reviewer rule (owner, 2026-12-14):** Reviewers, auditors and challengers only read and judge (read-only viewing commands allowed); all running (tests, scripts, probes) goes to GPT Luna or agy Hydrogen through RUN REQUESTS.
 - **Setup batch order (owner, 2026-12-14):** all pending setup items in one round with no review; a full re-audit of the project base comes later. K2 final checks (round-3 re-audit, challenger, client_proxy, area_manager) are deferred to that re-audit.
-- **Pending owner decisions:** `OD-01..OD-07` (see `03_PHASES_AND_STATUS.md`); defaults are provisional until the owner decides.
-- **Token flow (`11_TOKEN_FLOW.md`):** PROPOSED, owner approval pending.
+- **Pending owner decisions:** `OD-01, OD-02, OD-04..OD-07` (`OD-03` resolved by `OWN-11`) (see `03_PHASES_AND_STATUS.md`); defaults are provisional until the owner decides.
+- **Token flow (`11_TOKEN_FLOW.md`):** BINDING, approved by the owner 2026-12-14.
+- **OWN-11 (2026-12-14, Owner-Approved, Binding; resolves `OD-03`):** refresh host mode is an admin setting (`refresh.host_mode`). DEFAULT `catch_up_on_wake`: refresh runs while the user is signed in or the PC is awake, missed runs catch up automatically, and the screen shows data age. Option `always_on_host` on the settings page with hover help.
+- **K2 closure (owner order 2026-12-14):** `client_proxy` and `area_manager` steps are covered by the final challenge (`WORK_ORDERS\final-challenge.md`) plus the `challenge-fix` commit; `WO-K2` is CLOSED when that commit lands.

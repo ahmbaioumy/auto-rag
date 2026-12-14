@@ -13,4 +13,5 @@
 - **Core first:** Domain-agnostic core engine (P2) and design contracts (`WO-K2`) come before use-case work.
 - **Owner boundary:** Owner is final judge of correctness/definitions; escalate only target/end-state changes to the owner.
 - **Offline & safety:** 100% offline at runtime (P1); never run `build_golden.py`, `run_core_harness.py`, or `build_v64_bundle.py` (without `--check`).
-- **TOKEN-FLOW (proposed, owner approval pending):** see `PROJECT_HQ/11_TOKEN_FLOW.md`; never skip skills, reuse/search or rules to save tokens.
+- **TOKEN-FLOW (binding, owner 2026-12-14):** see `PROJECT_HQ/11_TOKEN_FLOW.md`; never skip skills, reuse/search or rules to save tokens.
+- **OWN-11:** refresh host is an admin setting; default "catch up on wake", option "always-on host".

@@ -1,21 +1,18 @@
 """Tier-S (OWN-09), skills/sources traceability and OWN-10 checks for tools/check_review_record.py."""
 import copy
-import hashlib
 import json
 import unittest
 from pathlib import Path
 
-from tools.check_review_record import check, check_handoff, check_preflight
+from tools.check_review_record import check, check_handoff, check_preflight, scope_hash_of
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def rehash(record):
-    """Re-freeze the scope hash everywhere after a test edits the work order."""
-    wo = record["work_order"]
-    body = {k: v for k, v in wo.items() if k != "scope_hash"}
-    new = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
-    wo["scope_hash"] = new
+    """Re-freeze the scope hash everywhere after a test edits the work order, tier, skills_required or sources_used."""
+    new = scope_hash_of(record)
+    record["work_order"]["scope_hash"] = new
     for review in record["reviews"]:
         review["scope_hash"] = new
     for event in record["events"]:
@@ -91,6 +88,8 @@ class TierAndTraceabilityTests(unittest.TestCase):
     def test_tier_s_preflight_and_handoff_use_same_prework_steps(self):
         record = self.tier_s()
         record["events"] = record["events"][:5]
+        record.pop("skills_applied")
+        record.pop("own10_check")
         self.assertEqual(check_handoff(record), [])
 
     def test_missing_traceability_fields_rejected(self):
@@ -122,15 +121,32 @@ class TierAndTraceabilityTests(unittest.TestCase):
         record["sources_used"] = ["just some words"]
         self.assertIn("kit file paths", " ".join(check(record)))
 
-    def test_traceability_required_in_preflight_and_handoff_too(self):
+    def test_skills_required_and_sources_required_in_every_phase(self):
         pre = json.loads((ROOT / "examples" / "preflight-record-example.json").read_text(encoding="utf-8"))
         hand = json.loads((ROOT / "examples" / "handoff-record-example.json").read_text(encoding="utf-8"))
         self.assertEqual(check_preflight(pre), [])
         self.assertEqual(check_handoff(hand), [])
         del pre["sources_used"]
-        del hand["skills_applied"]
+        del hand["skills_required"]
         self.assertIn("sources_used", " ".join(check_preflight(pre)))
-        self.assertIn("skills_applied", " ".join(check_handoff(hand)))
+        self.assertIn("skills_required", " ".join(check_handoff(hand)))
+
+    def test_phase_aware_final_only_fields_rejected_if_preclaimed(self):
+        pre = json.loads((ROOT / "examples" / "preflight-record-example.json").read_text(encoding="utf-8"))
+        hand = json.loads((ROOT / "examples" / "handoff-record-example.json").read_text(encoding="utf-8"))
+        for record, fn in ((pre, check_preflight), (hand, check_handoff)):
+            claimed = copy.deepcopy(record)
+            claimed["skills_applied"] = ["work-protocol"]
+            self.assertIn("skills_applied cannot be pre-claimed", " ".join(fn(claimed)))
+            claimed = copy.deepcopy(record)
+            claimed["own10_check"] = {"no_hardcoded_values": True, "all_settings_admin_editable": True, "evidence": ["x.md"]}
+            self.assertIn("own10_check cannot be pre-claimed", " ".join(fn(claimed)))
+
+    def test_final_record_requires_skills_applied_and_own10(self):
+        for key in ("skills_applied", "own10_check"):
+            record = copy.deepcopy(self.good)
+            del record[key]
+            self.assertIn(key, " ".join(check(record)))
 
     def test_own10_check_shape(self):
         record = copy.deepcopy(self.good)
@@ -179,6 +195,7 @@ class TierAndTraceabilityTests(unittest.TestCase):
     def test_real_paths_accepted(self):
         record = copy.deepcopy(self.good)
         record["sources_used"] = ["docs/contracts/ACCESS_CONTRACT.md", "tools\\check_review_record.py", "docs/OPEN_ITEMS.md:118", "README.md#intro"]
+        rehash(record)
         self.assertEqual(check(record), [])
 
     def test_placeholder_strings_rejected_in_every_text_field(self):
@@ -224,6 +241,91 @@ class TierAndTraceabilityTests(unittest.TestCase):
         record = copy.deepcopy(self.good)
         record["real_user_evidence"] = [""]
         self.assertIn("real_user_evidence must be a list", " ".join(check(record)))
+
+
+    # --- final-challenge regressions (challenge-fix) ---
+
+    def test_risk_dimensions_required_and_non_empty(self):
+        for bad in ([], None, [""], ["TBD"], "data"):
+            record = self.tier_s()
+            if bad is None:
+                del record["work_order"]["risk_dimensions"]
+            else:
+                record["work_order"]["risk_dimensions"] = bad
+            rehash(record)
+            self.assertIn("risk_dimensions must be a non-empty list", " ".join(check(record)), bad)
+
+    def test_tier_tamper_after_votes_invalidates_scope_hash(self):
+        record = copy.deepcopy(self.good)
+        record["tier"] = "S"
+        self.assertIn("changed after scope hash", " ".join(check(record)))
+
+    def test_skills_required_tamper_after_votes_invalidates_scope_hash(self):
+        record = copy.deepcopy(self.good)
+        record["skills_required"] = record["skills_required"][:1]
+        record["skills_applied"] = record["skills_applied"][:1]
+        self.assertIn("changed after scope hash", " ".join(check(record)))
+
+    def test_sources_used_tamper_after_votes_invalidates_scope_hash(self):
+        record = copy.deepcopy(self.good)
+        record["sources_used"] = record["sources_used"][:1]
+        self.assertIn("changed after scope hash", " ".join(check(record)))
+
+    def test_model_family_required_on_worker_and_reviewers(self):
+        for step in ("worker", "auditor", "challenger"):
+            record = copy.deepcopy(self.good)
+            for e in record["events"]:
+                if e["step"] == step:
+                    del e["model_family"]
+            self.assertIn(f"{step} event is missing model_family", " ".join(check(record)), step)
+
+    def test_same_family_auditor_or_challenger_rejected(self):
+        for step in ("auditor", "challenger"):
+            record = copy.deepcopy(self.good)
+            for e in record["events"]:
+                if e["step"] == step:
+                    e["model_family"] = "deepseek"
+            self.assertIn("same model_family as the worker", " ".join(check(record)), step)
+
+    def test_same_family_allowed_with_owner_exception_or_emergency_flag(self):
+        record = copy.deepcopy(self.good)
+        for e in record["events"]:
+            if e["step"] == "auditor":
+                e["model_family"] = "DeepSeek"
+        record["owner_exception"] = "owner order 2026-12-14: no other family available"
+        self.assertEqual(check(record), [])
+        del record["owner_exception"]
+        record["emergency_same_family"] = True
+        self.assertEqual(check(record), [])
+        record["emergency_same_family"] = "yes"
+        self.assertIn("emergency_same_family must be true or false", " ".join(check(record)))
+        record["emergency_same_family"] = False
+        self.assertIn("same model_family as the worker", " ".join(check(record)))
+
+    def test_tier_s_combined_event_needs_independent_family(self):
+        record = self.tier_s()
+        for e in record["events"]:
+            if e["step"] == "auditor_challenger":
+                e["model_family"] = "DeepSeek"
+        self.assertIn("auditor_challenger has the same model_family", " ".join(check(record)))
+
+    def test_sources_checked_against_kit_file_map(self):
+        for bad, text in (("docs/AUTO_RAG_ARCHITECTURE_v5.md", "HISTORICAL"), ("docs/does_not_exist.md", "does not exist"), ("docs/worklog_missing.md:3", "does not exist")):
+            record = copy.deepcopy(self.good)
+            record["sources_used"] = record["sources_used"] + [bad]
+            rehash(record)
+            self.assertIn(text, " ".join(check(record)), bad)
+
+    def test_existing_file_missing_from_map_rejected(self):
+        extra = ROOT / "docs" / "_unmapped_probe_file.md"
+        extra.write_text("probe", encoding="utf-8")
+        try:
+            record = copy.deepcopy(self.good)
+            record["sources_used"] = record["sources_used"] + ["docs/_unmapped_probe_file.md"]
+            rehash(record)
+            self.assertIn("not listed in KIT_FILE_MAP.md", " ".join(check(record)))
+        finally:
+            extra.unlink()
 
 
 if __name__ == "__main__":

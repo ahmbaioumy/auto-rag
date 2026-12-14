@@ -62,21 +62,70 @@ def _pathlike(value: Any) -> bool:
     return re.search(r"\.[A-Za-z0-9]+$", segments[-1]) is not None and not text.startswith("/")
 
 
-def _validate_traceability(record: dict) -> list[str]:
-    """Skills and kit sources used (every phase) plus the OWN-10 check object."""
+KIT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _kit_map(kit_root: Path) -> dict[str, str]:
+    """Kit path -> status (ALLOWED/RESTRICTED/HISTORICAL) from docs/KIT_FILE_MAP.md; empty if unreadable."""
+    try:
+        text = (kit_root / "docs" / "KIT_FILE_MAP.md").read_text(encoding="utf-8-sig")
+    except OSError:
+        return {}
+    found = {}
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        status = next((c for c in cells if c in ("ALLOWED", "RESTRICTED", "HISTORICAL")), None)
+        if status and line.lstrip().startswith("|"):
+            for path in re.findall(r"`CX_Knowledge_Assistant_Build_Kit/([^`]+)`", cells[0]):
+                found[path] = status
+    return found
+
+
+def _clean_source(value: str) -> str:
+    return re.sub(r"(?::\d+(?:[-,]\d+)*|#\S*)$", "", value.strip().replace("\\", "/"))
+
+
+def _validate_sources_in_map(sources: list, kit_root: Path) -> list[str]:
     errors: list[str] = []
-    for key in ("skills_required", "skills_applied", "sources_used"):
+    kit_map = _kit_map(kit_root)
+    if not kit_map:
+        return ["docs/KIT_FILE_MAP.md is missing or unreadable; sources_used cannot be verified"]
+    for src in sources:
+        rel = _clean_source(src)
+        if not (kit_root / rel).is_file():
+            errors.append(f"sources_used path does not exist in the kit: {rel}")
+        elif rel not in kit_map:
+            errors.append(f"sources_used path is not listed in KIT_FILE_MAP.md: {rel}")
+        elif kit_map[rel] == "HISTORICAL":
+            errors.append(f"sources_used cites a HISTORICAL file (never build from it): {rel}")
+    return errors
+
+
+def _validate_traceability(record: dict, final: bool, kit_root: Path = KIT_ROOT) -> list[str]:
+    """skills_required + sources_used on every phase; skills_applied + own10_check only in final records
+    (rejected as pre-claims in preflight/handoff/no-build packets)."""
+    errors: list[str] = []
+    for key in ("skills_required", "sources_used") + (("skills_applied",) if final else ()):
         value = record.get(key)
         if not isinstance(value, list) or not value or not all(_nonempty(x) for x in value):
             errors.append(f"{key} must be a non-empty list of non-empty strings")
+    sources = record.get("sources_used")
+    if isinstance(sources, list) and sources:
+        if not all(_pathlike(x) for x in sources):
+            errors.append("sources_used entries must be kit file paths")
+        else:
+            errors.extend(_validate_sources_in_map(sources, kit_root))
+    if not final:
+        if record.get("skills_applied") not in (None, []):
+            errors.append("skills_applied cannot be pre-claimed before the worker has run (final record only)")
+        if "own10_check" in record:
+            errors.append("own10_check cannot be pre-claimed before the worker has run (final record only)")
+        return errors
     required, applied = record.get("skills_required"), record.get("skills_applied")
     if isinstance(required, list) and isinstance(applied, list):
         missing = sorted(x for x in required if _nonempty(x) and x not in applied)
         if missing:
             errors.append("skills_required not in skills_applied: " + ", ".join(missing))
-    sources = record.get("sources_used")
-    if isinstance(sources, list) and sources and not all(_pathlike(x) for x in sources):
-        errors.append("sources_used entries must be kit file paths")
     own10 = record.get("own10_check")
     if not isinstance(own10, dict):
         errors.append("own10_check must be an object with no_hardcoded_values, all_settings_admin_editable and evidence")
@@ -90,6 +139,21 @@ def _validate_traceability(record: dict) -> list[str]:
     return errors
 
 
+def scope_body(record: dict) -> dict:
+    """What scope_hash covers: the work order plus tier, skills_required and sources_used (no post-vote tampering)."""
+    wo = record.get("work_order") if isinstance(record.get("work_order"), dict) else {}
+    return {
+        "work_order": {k: v for k, v in wo.items() if k != "scope_hash"},
+        "tier": record.get("tier", "F"),
+        "skills_required": record.get("skills_required"),
+        "sources_used": record.get("sources_used"),
+    }
+
+
+def scope_hash_of(record: dict) -> str:
+    return hashlib.sha256(json.dumps(scope_body(record), sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def _hash(value: Any) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
@@ -101,7 +165,7 @@ def _validate_common(record: dict, expected_steps: list[str], phase: str) -> lis
     if record.get("tier", "F") not in TIERS:
         errors.append("tier must be S or F when present")
     tier = _tier(record)
-    errors.extend(_validate_traceability(record))
+    errors.extend(_validate_traceability(record, expected_steps in (FINAL_STEPS, FINAL_STEPS_S)))
     wo = record.get("work_order")
     if not isinstance(wo, dict):
         return ["work_order must be a JSON object"]
@@ -115,9 +179,8 @@ def _validate_common(record: dict, expected_steps: list[str], phase: str) -> lis
     if not _hash(scope_hash):
         errors.append("scope_hash must be lowercase SHA-256")
     else:
-        canonical = json.dumps({k: v for k, v in wo.items() if k != "scope_hash"}, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if hashlib.sha256(canonical).hexdigest() != scope_hash:
-            errors.append("work-order content changed after scope hash; re-freeze and re-review")
+        if scope_hash_of(record) != scope_hash:
+            errors.append("work-order content changed after scope hash (the hash covers work_order, tier, skills_required and sources_used); re-freeze and re-review")
     reuse = wo.get("reuse_search")
     if not isinstance(reuse, dict) or reuse.get("status") != "complete":
         errors.append("reuse search is not complete")
@@ -132,9 +195,9 @@ def _validate_common(record: dict, expected_steps: list[str], phase: str) -> lis
         errors.append("unsafe review flags are present or malformed")
     if isinstance(unsafe, list) and set(x for x in unsafe if isinstance(x, str)) & FORBIDDEN:
         errors.append("forbidden security flags are present")
-    risk = wo.get("risk_dimensions", [])
-    if not isinstance(risk, list) or not all(_nonempty(x) for x in risk):
-        errors.append("risk_dimensions must be a list of nonempty strings")
+    risk = wo.get("risk_dimensions")
+    if not isinstance(risk, list) or not risk or not all(_nonempty(x) for x in risk):
+        errors.append("risk_dimensions must be a non-empty list of nonempty strings (use [\"docs\"] for Tier-S docs-only work)")
         risk = []
 
     reviews = record.get("reviews")
@@ -292,6 +355,34 @@ def check_handoff(record: dict) -> list[str]:
     return errors
 
 
+FAMILY_STEPS = ("worker", "auditor", "challenger", "auditor_challenger")
+
+
+def _validate_families(record: dict) -> list[str]:
+    """Worker and auditor/challenger events carry model_family; they must differ unless an explicit exception is recorded."""
+    errors: list[str] = []
+    fam = {}
+    for event in record.get("events", []):
+        if isinstance(event, dict) and event.get("step") in FAMILY_STEPS:
+            if not _nonempty(event.get("model_family")):
+                errors.append(f"{event.get('step')} event is missing model_family")
+            else:
+                fam[event["step"]] = event["model_family"].strip().lower()
+    if errors or "worker" not in fam:
+        return errors
+    exc = record.get("owner_exception")
+    emergency = record.get("emergency_same_family")
+    if emergency is not None and not isinstance(emergency, bool):
+        errors.append("emergency_same_family must be true or false when present")
+    if exc is not None and not _nonempty(exc):
+        errors.append("owner_exception must be a meaningful string (owner order or evidence) when present")
+    allowed = emergency is True or _nonempty(exc)
+    for step in ("auditor", "challenger", "auditor_challenger"):
+        if step in fam and fam[step] == fam["worker"] and not allowed:
+            errors.append(f"{step} has the same model_family as the worker (no model reviews its own work); record owner_exception or emergency_same_family")
+    return errors
+
+
 def check(record: dict) -> list[str]:
     """Validate the complete post-work record; structural validity is never approval."""
     no_build = record.get("decision") == "no_build"
@@ -311,6 +402,7 @@ def check(record: dict) -> list[str]:
     own10 = record.get("own10_check", {})
     if own10.get("no_hardcoded_values") is not True or own10.get("all_settings_admin_editable") is not True:
         errors.append("OWN-10 check failed: hard-coded values or settings not admin-editable")
+    errors.extend(_validate_families(record))
     downstream = [e for e in record["events"] if e["step"] in set(_final_steps(record)[len(HANDOFF_STEPS):])]
     change_hashes = [e.get("change_hash") for e in downstream]
     if any(not _hash(h) for h in change_hashes):

@@ -20,6 +20,8 @@ class ReviewRecordTests(unittest.TestCase):
         record["worker_authorization"] = copy.deepcopy(self.prework_example["worker_authorization"])
         record.pop("decision", None)
         record.pop("no_value_condition_met", None)
+        record.pop("skills_applied", None)
+        record.pop("own10_check", None)
         return record
 
     def handoff(self):

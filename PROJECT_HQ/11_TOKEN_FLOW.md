@@ -1,6 +1,6 @@
-# Token-Flow Rules — PROPOSED — owner approval pending
+# Token-Flow Rules — BINDING (owner approved 2026-12-14)
 
-Goal: maximum value per run across GPT, agy and Claude, with zero waste. Not binding until the owner approves. Never skip skills, reuse/search or governance rules to save tokens.
+Goal: maximum value per run across GPT, agy and Claude, with zero waste. Binding since the owner approved it on 2026-12-14. Never skip skills, reuse/search or governance rules to save tokens.
 
 ## Evidence (2026-12-14, from `WORK_ORDERS\`)
 - K2 scope needed 4 versions and many votes (v1 `6eabc851…` -> v4 `9b04a853…`; `K2-panel-v4-votes.md`): each reviewer round found new points the previous scope could have carried.
@@ -22,5 +22,5 @@ Goal: maximum value per run across GPT, agy and Claude, with zero waste. Not bin
 11. **Never skip** skills reading, the reuse/search step, family independence, or the review chain to save tokens. Savings come from rules 1 to 10 only.
 
 ## Open points for the owner
-- Approve, change or reject these rules.
+- None: approved by the owner on 2026-12-14.
 - The 400k-token figure is not backed by a file in the archive; unknown until measured.

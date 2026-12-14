@@ -13,6 +13,7 @@
 | `_backup_before_K1\` | Full kit backup before Kit Fix K1 (14 Dec 2026) | Read-only |
 | `_backup_before_K2\` | Full kit backup before K2 (14 Dec 2026) | Read-only |
 | `_backup_before_restamp\` | Full kit backup before the kit re-stamp (14 Dec 2026) | Read-only |
+| `_backup_before_challengefix\` | Full kit backup before the challenge fixes (14 Dec 2026) | Read-only |
 | `_backup_before_setupfinal\` | Kit copy (from `6914dbc`) before the final setup fixes (14 Dec 2026) | Read-only |
 | `PROJECT_HQ\tools\restamp_kit.py` | Re-stamps INDEX, MANIFEST, ZIP and sidecar (never the harness) | Active |
 | `.gitattributes` | Keeps kit bytes exact (`AutoRAG_Opus_Handoff/** -text`) so MANIFEST hashes survive checkout | Active |

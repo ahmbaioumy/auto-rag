@@ -33,7 +33,7 @@
     "artifact_hashes": {
       "spec.md": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     },
-    "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+    "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
   },
   "reviews": [
     {
@@ -43,7 +43,7 @@
         "technical_reuse"
       ],
       "vote": "yes",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
       "evidence": [
         "existing query harness",
         "scope spec"
@@ -56,7 +56,7 @@
         "security_offline"
       ],
       "vote": "yes",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
       "evidence": [
         "read-only synthetic fixture",
         "no-egress requirement"
@@ -69,7 +69,7 @@
         "value"
       ],
       "vote": "yes",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
       "evidence": [
         "workflow baseline",
         "measurable task target"
@@ -80,74 +80,77 @@
     {
       "step": "need_value",
       "actor": "analyst",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
     },
     {
       "step": "reuse_search",
       "actor": "researcher",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
     },
     {
       "step": "security_review",
       "actor": "security-lead",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
     },
     {
       "step": "committee",
       "actor": "committee-chair",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
     },
     {
       "step": "authorization",
       "actor": "pm-orchestrator",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce"
     },
     {
       "step": "worker",
       "actor": "implementer",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
-      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "model_family": "DeepSeek"
     },
     {
       "step": "validator",
       "actor": "test-validator",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
       "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     },
     {
       "step": "auditor",
       "actor": "read-only-auditor",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
-      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "model_family": "GPT"
     },
     {
       "step": "challenger",
       "actor": "adversarial-reviewer",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
-      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "model_family": "Claude"
     },
     {
       "step": "client_proxy",
       "actor": "simulated-client",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
       "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     },
     {
       "step": "end_user_advocate",
       "actor": "simulated-end-user-advocate",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
       "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     },
     {
       "step": "area_manager",
       "actor": "area-manager",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
       "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     },
     {
       "step": "pm_last",
       "actor": "pm-orchestrator",
-      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
       "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
     }
   ],
@@ -161,7 +164,7 @@
     "actor_role": "pm_orchestrator",
     "at_utc": "2026-12-14T10:00:00Z",
     "work_order_id": "SYNTHETIC-DEMO-01",
-    "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+    "scope_hash": "fa30bfcfc51e539e9585733b396b47da23846856e2398e6b5a47169d3ba28dce",
     "worker_actor": "implementer",
     "status": "pm_authorized_prework_complete"
   },
@@ -181,7 +184,7 @@
     "security-baseline"
   ],
   "sources_used": [
-    "docs/V6_2_REVIEW_PROTOCOL.md",
+    "docs/OWNER_DECISIONS.md",
     "docs/V6_3_REVIEW_RECORD_SCHEMA.json",
     "docs/contracts/ENFORCEMENT.md",
     "tools/check_review_record.py"
