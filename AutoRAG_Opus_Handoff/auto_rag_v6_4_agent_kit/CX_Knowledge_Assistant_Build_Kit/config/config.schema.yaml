@@ -188,23 +188,23 @@ uploads:                 # DEFERRED past G8 (PM ruling 2026-12-15, OI-33); Attac
   keep_user_uploads:      {type: bool, default: false, screen: Settings > Uploads, help: "Phase 1 keeps no attachments after the chat."}
 
 auth:                    # OWN-18 (2026-12-15): local app accounts always, no Active Directory
-  method:                 {type: enum, allowed: [local, sql_table], default: local, screen: Users > Login, help: "Where usernames and passwords are kept. local = app-managed accounts always (OWN-18; includes CSV bulk import, forced password change on first login, and admin reset; no Active Directory). sql_table = optional database users-table adapter."}
+  method:                 {type: enum, allowed: [local], default: local, locked: true, screen: Users > Login, help: "Where usernames and passwords are kept. Locked to local = app-managed accounts always (OWN-18; includes CSV bulk import, forced password change on first login, and admin reset; no Active Directory). auth.method=sql_table is rejected at startup/save."}
   hashing:                {type: enum, allowed: [pbkdf2_sha256, bcrypt, sha256_salt_prefix], default: pbkdf2_sha256, screen: Users > Login, help: "How passwords are stored. Local users are always stored with pbkdf2_sha256 (strong, salted, slow). For the sql_table method this names the method your users table already uses. sha256_salt_prefix is for POC test data only."}
   pbkdf2_iterations:      {type: int, default: 600000, range: [600000, 10000000], screen: Users > Login > Advanced, help: "How many times a password is scrambled before it is stored. Higher is safer and slightly slower at login. The default follows current industry guidance for PBKDF2-SHA256; do not lower it."}
   min_password_length:    {type: int, default: 12, range: [12, 128], screen: Users > Login, help: "Shortest password the Users screen accepts for local users."}
-  allow_weak_hashing:     {type: bool, default: false, screen: Users > Login > Advanced, help: "Test only, and only for the sql_table method. When off, the app refuses to start with SHA-256 password hashes. Local users can never use a weak method."}
+  allow_weak_hashing:     {type: bool, default: false, screen: Users > Login > Advanced, help: "Legacy fixture-only switch (OWN-18; sql_table is rejected at startup/save). Local users can never use a weak method."}
   lockout_after_failures: {type: int, default: 5, range: [3, 20], screen: Users > Login, help: "Failed logins before a short lockout."}
-  users_connection:       {type: string, default: null, screen: Users > Login, help: "Only for sql_table. Which saved database connection holds the users table."}
-  users_table:            {type: string, default: "app_users", screen: Users > Login, help: "Only for sql_table. Table with usernames and passwords. The build never reads this table."}
-  column_username:        {type: string, default: "username", screen: Users > Login, help: "Only for sql_table. Username column."}
-  column_password_hash:   {type: string, default: "password_hash", screen: Users > Login, help: "Only for sql_table. Password column (hashed)."}
-  column_salt:            {type: string, default: "password_salt", screen: Users > Login, help: "Only for sql_table. Salt column, if used."}
-  column_role:            {type: string, default: "role", screen: Users > Login, help: "Only for sql_table. Role column."}
-  column_active:          {type: string, default: "is_active", screen: Users > Login, help: "Only for sql_table. Active flag column."}
+  users_connection:       {type: string, default: null, screen: Users > Login, help: "Legacy fixture-only (OWN-18). Saved database connection name for legacy sql_table fixtures."}
+  users_table:            {type: string, default: "app_users", screen: Users > Login, help: "Legacy fixture-only (OWN-18). Table with usernames and passwords. The build never reads this table."}
+  column_username:        {type: string, default: "username", screen: Users > Login, help: "Legacy fixture-only (OWN-18). Username column."}
+  column_password_hash:   {type: string, default: "password_hash", screen: Users > Login, help: "Legacy fixture-only (OWN-18). Password column (hashed)."}
+  column_salt:            {type: string, default: "password_salt", screen: Users > Login, help: "Legacy fixture-only (OWN-18). Salt column, if used."}
+  column_role:            {type: string, default: "role", screen: Users > Login, help: "Legacy fixture-only (OWN-18). Role column."}
+  column_active:          {type: string, default: "is_active", screen: Users > Login, help: "Legacy fixture-only (OWN-18). Active flag column."}
 
 roles:
   definitions:            {type: "list[role]", default: [{name: admin, data_scope: ALL, can_admin: true}, {name: user, data_scope: FROM_USER, can_admin: false}], screen: Users > Roles, help: "Each role: name, data it can see (ALL, FROM_USER = the list on each user's own record, or a fixed list of values of the scoping dimension), admin rights."}
-  scope_column:           {type: string, default: null, screen: Users > Roles, help: "Only for the sql_table login method: column in the users table listing the values a user may see, or ALL. With local users the admin sets each user's values on the Users screen."}
+  scope_column:           {type: string, default: null, screen: Users > Roles, help: "Legacy fixture-only (OWN-18). With local users the admin sets each user's values on the Users screen."}
   scope_dimension:        {type: string, default: null, screen: Users > Roles, help: "Which dimension limits data access (for example a team, branch or queue). Chosen from the dimensions the build found."}
   fail_closed:            {type: bool, default: true, locked: true, screen: Users > Roles, help: "Always on. Until data access by role is set up, only admin accounts can chat. Setting this up is the one setup step that blocks chat."}
 

@@ -10,9 +10,9 @@ app:
   today_override: "2026-11-27"         # golden answers assume 'yesterday' = 26 Nov 2026
 
 auth:
-  method: sql_table                    # the POC database carries a test users table (app_users); production default is local users
-  hashing: sha256_salt_prefix          # POC users table (app_users) uses SHA-256 test hashes
-  allow_weak_hashing: true             # needed for the test users only; refused in production and never allowed for local users
+  method: local                        # OWN-18: locked to local; legacy sql_table fixture isolated below
+  hashing: pbkdf2_sha256               # local users always use PBKDF2-HMAC-SHA256
+  allow_weak_hashing: false            # weak hashing rejected for local users
 
 web_reader:
   allowed_schemes: [http, https]       # the mock intranet runs on plain http on this computer

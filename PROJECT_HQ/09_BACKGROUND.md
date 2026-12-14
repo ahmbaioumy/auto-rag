@@ -11,7 +11,7 @@ The Auto-RAG build kit (`auto_rag_v6_4_agent_kit`, handoff `OPUS-20261214-R1`) w
 
 ## Main Known Gaps
 
-Phase-2 specification review identified 3 blockers (`B1–B3`), 11 majors (`M1–M11`), and 1 minor (`N1`) that must be closed in design work order `WO-K2` before G1. **K2 is closed by owner order** (`472be51`, `efaba9c`, `859472b`, `361cda9`, updated in `stamp-fix` to close start-stamp audits A & B and record `OWN-14..OWN-18`). The gaps:
+Phase-2 specification review identified 3 blockers (`B1–B3`), 11 majors (`M1–M11`), and 1 minor (`N1`) that must be closed in design work order `WO-K2` before G1. **K2 is closed by owner order** (`472be51`, `efaba9c`, `859472b`, `361cda9`, updated in `stamp-fix` to close start-stamp audits A & B and record `OWN-14..OWN-19`). The gaps:
 - **B1:** Semantic execution contract (typed AST, formula/metric/grain/additivity rules) incomplete.
 - **B2:** Granular ACL policy model cannot be represented by the current single-dimension role schema.
 - **B3:** Atomic generation publication & crash recovery lack a durable commit/rollback design.
