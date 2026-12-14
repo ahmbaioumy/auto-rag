@@ -1,0 +1,15 @@
+{
+  "proof": "zero_egress_guard",
+  "timestamp_utc": "2026-12-14T23:17:05.904666+00:00",
+  "evidence_scope": "bounded_detect_and_kill",
+  "residual_risk": "<250 ms native short-burst residual risk retained (user-mode psutil polling)",
+  "poll_interval_ms": 50,
+  "checks": {
+    "python_socket_guard": true,
+    "engine_own_pid_off_native_015": true,
+    "child_pid_tcp_udp_off_child_011": true,
+    "synchronous_halt_log_off_halt_017": true,
+    "fail_closed_watchdog_abort": true
+  },
+  "status": "PASS"
+}
