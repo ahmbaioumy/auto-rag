@@ -24,7 +24,7 @@ sources:
   require_read_only_account: true
   credential_storage: os_keychain
   sql_driver: pyodbc
-  query_timeout_sec: 60
+  query_timeout_sec: 30
   max_parallel_queries: 2
   max_rows_per_query: 50000
   selected_tables: []
@@ -243,7 +243,7 @@ retrieval:
   inline_values_max: 10
   contextual_prefix: true
 privacy:
-  mask_customer_data: false
+  mask_customer_data: true
   log_customer_text: false
 temp_files:
   folder: work/tmp

@@ -50,10 +50,10 @@ app:
   theme:                  {type: enum, allowed: [light, dark, system], default: system, screen: Settings > General, help: "Screen colours."}
 
 network:
-  allowed_hosts:          {type: "list[string]", default: ["127.0.0.1"], screen: Settings > Network, help: "Computer names the app may connect to. Default is this computer only (owner principle P1, 2026-12-14: runtime is 100% offline, no external APIs). Add a source SQL server by name only when the owner authorises it; internet addresses are always blocked. The earlier private-LAN model and one-shot public import allowances are superseded at runtime."}
+  allowed_hosts:          {type: "list[string]", default: ["127.0.0.1"], screen: Settings > Network, help: "Computer names the app may connect to. Default is this computer only (P1 / OWN-14: NO internet ever; admin-approved company LAN services such as read-only SQL servers, backup share, or company model API are allowed). Internet addresses are always blocked."}
   allowed_cidrs:          {type: "list[string]", default: [], screen: Settings > Network, help: "Extra local address ranges the app may connect to. Empty by default: add only the ranges you need. Internet addresses are always blocked."}
   resolve_and_check_ip:   {type: bool, default: true, screen: Settings > Network, help: "Check the real address a name resolves to before connecting, so a name cannot point outside the allowed list."}
-  engine_host:            {type: string, default: "127.0.0.1", screen: Settings > Network, help: "Where the engine listens. 127.0.0.1 = this computer only (POC). Network access needs TLS and per-user sessions (production)."}
+  engine_host:            {type: string, default: "127.0.0.1", screen: Settings > Network, help: "Where the engine listens. Locked to 127.0.0.1 only (OWN-15: NO LAN web hosting; shared PC uses Remote Desktop or Run-from-share with IT NTFS folders)."}
   engine_port:            {type: int, default: 8765, range: [1024, 65535], screen: Settings > Network, help: "Port desktop apps use to reach the engine."}
   engine_address_for_clients: {type: string, default: "http://127.0.0.1:8765", screen: Settings > Network, help: "Address desktop apps use to reach the engine machine."}
   tls_enabled:            {type: bool, default: false, screen: Settings > Network, help: "Encrypt traffic between desktop apps and the engine. Required before allowing network access."}
@@ -64,7 +64,7 @@ sources:
   require_read_only_account: {type: bool, default: true, locked: true, screen: Sources > Databases, help: "Always on. The app refuses accounts that can change data."}
   credential_storage:     {type: enum, allowed: [os_keychain], default: os_keychain, screen: Sources > Databases > Advanced, help: "Passwords are kept in the computer's protected store, never in files or profiles."}
   sql_driver:             {type: enum, allowed: [pyodbc, pymssql], default: pyodbc, screen: Sources > Databases > Advanced, help: "How the app talks to SQL Server."}
-  query_timeout_sec:      {type: int, default: 60, range: [5, 600], screen: Sources > Databases, help: "Longest time one query may run."}
+  query_timeout_sec:      {type: int, default: 30, range: [5, 600], screen: Sources > Databases, help: "Longest time one query may run (PM DBA load cap default: 30s)."}
   max_parallel_queries:   {type: int, default: 2, range: [1, 16], screen: Sources > Databases > Advanced, help: "Most queries the app runs on a source at the same time, to protect the source system."}
   max_rows_per_query:     {type: int, default: 50000, range: [100, 1000000], screen: Sources > Databases, help: "Safety limit on rows returned by one query."}
   selected_tables:        {type: "list[string]", default: [], screen: Sources > Tables, help: "Tables the app reads. Tick or untick on the Tables screen."}
@@ -182,13 +182,13 @@ conversation:            # the app's question-and-answer feature (generic; not t
   latest_bypasses_cache:  {type: bool, default: true, locked: true, screen: Settings > Chat, help: "Always on (Q26b). Questions that need the latest or current data bypass the answer cache unless the source watermark and ACL epoch are revalidated live."}
   show_confidence:        {type: bool, default: true, screen: Settings > Chat, help: "Show high, medium or low confidence with the reason."}
 
-uploads:
-  user_upload_types:      {type: "list[string]", default: [xlsx, csv, pdf, docx], screen: Settings > Uploads, help: "File types users can attach in chat."}
+uploads:                 # DEFERRED past G8 (PM ruling 2026-12-15, OI-33); Attach button hidden in UI
+  user_upload_types:      {type: "list[string]", default: [xlsx, csv, pdf, docx], screen: Settings > Uploads, help: "Deferred past G8 (OI-33): Attach button is hidden until an upload & prompt-injection contract is added."}
   max_file_mb:            {type: int, default: 20, range: [1, 500], screen: Settings > Uploads, help: "Largest file a user can attach."}
   keep_user_uploads:      {type: bool, default: false, screen: Settings > Uploads, help: "Phase 1 keeps no attachments after the chat."}
 
-auth:                    # architect decision D13 (under D10): users are managed inside the app by default
-  method:                 {type: enum, allowed: [local, sql_table], default: local, screen: Users > Login, help: "Where usernames and passwords are kept. local = users created inside the app on the Users screen (default; nothing is read from your business database). sql_table = check logins against a users table in a database you connect (optional adapter). Active Directory is planned for a later version and is not a choice yet."}
+auth:                    # OWN-18 (2026-12-15): local app accounts always, no Active Directory
+  method:                 {type: enum, allowed: [local, sql_table], default: local, screen: Users > Login, help: "Where usernames and passwords are kept. local = app-managed accounts always (OWN-18; includes CSV bulk import, forced password change on first login, and admin reset; no Active Directory). sql_table = optional database users-table adapter."}
   hashing:                {type: enum, allowed: [pbkdf2_sha256, bcrypt, sha256_salt_prefix], default: pbkdf2_sha256, screen: Users > Login, help: "How passwords are stored. Local users are always stored with pbkdf2_sha256 (strong, salted, slow). For the sql_table method this names the method your users table already uses. sha256_salt_prefix is for POC test data only."}
   pbkdf2_iterations:      {type: int, default: 600000, range: [600000, 10000000], screen: Users > Login > Advanced, help: "How many times a password is scrambled before it is stored. Higher is safer and slightly slower at login. The default follows current industry guidance for PBKDF2-SHA256; do not lower it."}
   min_password_length:    {type: int, default: 12, range: [12, 128], screen: Users > Login, help: "Shortest password the Users screen accepts for local users."}
@@ -257,7 +257,7 @@ retrieval:               # one retrieval layer for data knowledge and documents
   contextual_prefix:      {type: bool, default: true, screen: Knowledge > Documents, help: "Add a short sentence to each document piece saying where it comes from in its document. Improves search; uses the local model during the build."}
 
 privacy:
-  mask_customer_data:     {type: bool, default: false, screen: Settings > Privacy, help: "Hide customer names, phone numbers and IDs in answers, exports and evidence panels. Off by owner decision D6 (11 Dec 2026, internal use); can be switched on later without code changes."}
+  mask_customer_data:     {type: bool, default: true, screen: Settings > Privacy, help: "Hide customer names, phone numbers, emails and IDs in answers, exports and evidence panels. ON by default (OWN-17, 2026-12-15); disabling shows a privacy warning that the admin must confirm."}
   log_customer_text:      {type: bool, default: false, screen: Settings > Privacy, help: "Never log notes text unless switched on for troubleshooting."}
 
 temp_files:

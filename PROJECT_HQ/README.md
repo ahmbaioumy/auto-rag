@@ -16,6 +16,7 @@ Durable project base for **Auto-RAG** — a 100% offline, domain-agnostic local 
 11. [11_TOKEN_FLOW.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/11_TOKEN_FLOW.md) — BINDING token-flow rules (owner 2026-12-14)
 12. `12_START_CHECKLIST.md` (placeholder) — Start stamp: pending skill-based validation
 13. [WORK_ORDERS/INDEX.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/INDEX.md) — Preserved work-order briefs, scopes, panels, and run results
+14. [13_USER_DISCOVERY.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/13_USER_DISCOVERY.md) — Client & user discovery: personas, top 30 asks, open questions, contract gaps, and G10 user criteria
 
 ## Key Locations
 

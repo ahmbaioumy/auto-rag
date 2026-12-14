@@ -12,6 +12,8 @@
 - **OWN-10:** App is run by a non-technical admin: zero hard-coded values (all settings editable on an in-app settings page), built-in manual + glossary, simple UI.
 - **Core first:** Domain-agnostic core engine (P2) and design contracts (`WO-K2`) come before use-case work.
 - **Owner boundary:** Owner is final judge of correctness/definitions; escalate only target/end-state changes to the owner.
-- **Offline & safety:** 100% offline at runtime (P1); never run `build_golden.py`, `run_core_harness.py`, or `build_v64_bundle.py` (without `--check`).
+- **Offline & safety:** Zero internet ever at runtime (`P1`/`OWN-14`; approved LAN services allowed; engine binds `127.0.0.1` only — NO LAN web hosting per `OWN-15`); never run `build_golden.py`, `run_core_harness.py`, or `build_v64_bundle.py` (without `--check`).
 - **TOKEN-FLOW (binding, owner 2026-12-14):** see `PROJECT_HQ/11_TOKEN_FLOW.md`; never skip skills, reuse/search or rules to save tokens.
-- **OWN-11:** refresh host is an admin setting; default "catch up on wake", option "always-on host".
+- **OWN-11 / OWN-15:** refresh host is an admin setting (`refresh.host_mode`, default `catch_up_on_wake` for `single_pc`, recommend `always_on_host` for shared PC); `app.deployment_mode` supports `single_pc`, `shared_pc_remote_desktop` (preferred), and `shared_pc_run_from_share` (requires IT NTFS role folders, `OD-08` before Stage 2).
+- **OWN-12 / OWN-13:** no fake/stub model (real ~0.5B GGUF on `127.0.0.1` via `llama-server`; G0 selects & pins SHA-256 + licence); private GitHub Actions Windows runner from G1 (owner OK before first push); Colab synthetic quality only.
+- **OWN-14 / OWN-16 / OWN-17 / OWN-18:** `model.source` (`local` default | `company_model_api` | `local_first_with_company_fallback`, LAN TLS + vault key + pre-send ACL + audit); English-only questions (`MSG-SEM-05`); `privacy.mask_customer_data` ON by default (`true`, warning to disable); local app accounts always (no AD, CSV bulk import + forced first-login change + admin reset).

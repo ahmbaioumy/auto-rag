@@ -327,6 +327,51 @@ class TierAndTraceabilityTests(unittest.TestCase):
         finally:
             extra.unlink()
 
+    def test_outer_kit_sources_and_active_gate_doc_validated(self):
+        record = copy.deepcopy(self.good)
+        record["sources_used"] = record["sources_used"] + ["00_OPUS_HANDOFF.md", "docs/V6_2_GATES_G0_G10.md"]
+        rehash(record)
+        self.assertEqual(check(record), [])
+
+        bad_hist = copy.deepcopy(self.good)
+        bad_hist["sources_used"] = bad_hist["sources_used"] + ["build_v63_bundle.py"]
+        rehash(bad_hist)
+        self.assertIn("HISTORICAL", " ".join(check(bad_hist)))
+
+    def test_preflight_accepts_active_gate_and_protocol_docs(self):
+        preflight = copy.deepcopy(self.good)
+        preflight.pop("skills_applied", None)
+        preflight.pop("own10_check", None)
+        preflight.pop("client_acceptance", None)
+        preflight.pop("real_user_evidence", None)
+        preflight["decision"] = "not_authorized_preflight_only"
+        preflight["worker_authorization"] = {
+            "authorized": False,
+            "actor": "",
+            "actor_role": "",
+            "at_utc": "",
+            "work_order_id": preflight["work_order"]["id"],
+            "scope_hash": preflight["work_order"]["scope_hash"],
+            "worker_actor": "",
+            "status": "not_authorized_preflight_only",
+        }
+        preflight["events"] = [e for e in preflight["events"] if e["step"] in ("need_value", "reuse_search", "security_review", "committee")]
+        preflight["sources_used"] = ["00_OPUS_HANDOFF.md", "docs/V6_2_GATES_G0_G10.md", "docs/V6_2_REVIEW_PROTOCOL.md"]
+        rehash(preflight)
+        from tools.check_review_record import check_preflight
+        self.assertEqual(check_preflight(preflight), [])
+
+    def test_own10_manual_and_glossary_verified_required_for_ui_or_gate_exit(self):
+        for dim in ("ui", "gate_exit"):
+            record = copy.deepcopy(self.good)
+            record["work_order"]["risk_dimensions"] = [dim]
+            rehash(record)
+            self.assertIn("manual_and_glossary_verified", " ".join(check(record)), dim)
+            record["own10_check"]["manual_and_glossary_verified"] = False
+            self.assertIn("manual_and_glossary_verified", " ".join(check(record)), dim)
+            record["own10_check"]["manual_and_glossary_verified"] = True
+            self.assertEqual(check(record), [], dim)
+
 
 if __name__ == "__main__":
     unittest.main()

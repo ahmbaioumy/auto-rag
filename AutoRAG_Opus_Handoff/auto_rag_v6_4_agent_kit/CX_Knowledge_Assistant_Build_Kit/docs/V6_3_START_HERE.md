@@ -67,7 +67,7 @@ Freeze a change hash after the worker; validator, auditor, challenger, proxy, ma
 
 | Gate | First implementation target | Required named test families | Client-visible exit |
 |---|---|---|---|
-| G0 | Verify host/runtime and dependency policy; reuse current stdlib proof harness | clean extraction/build; Python/OS/resource inventory; SBOM/license/provenance/offline check | Owner can see what is available and what must be staged without admin/network changes. |
+| G0 | Verify host/runtime and dependency policy; reuse current stdlib proof harness | clean extraction/build; Python/OS/resource inventory; SBOM/license/provenance/offline check; **`OWN-12`** (~0.5B GGUF selection + licence + SHA-256); **`PUB-FEAS-023`** (4-state Windows `schtasks` + `keyring` proof); **`OFF-FWD-016`** (`pymssql`/forwarder TLS proof); **`OI-02`** (`tools/check_kit.py`) | Owner can see what is available and what must be staged without admin/network changes. |
 | G1 | One local model API plus one synthetic SQL read-only connector | query allowlist; permission identity; no-write; model swap; credentials absent from model | User can test one approved local model and source connection and see a trustworthy status. |
 | G2 | Read-only schema discovery with provisional evidenced links | metadata coverage; renamed/unseen schema; sensitive-field exclusion; ambiguous joins; safe query samples | Business owner can review tables, definitions and proposed joins without guessed relationships silently accepted. |
 | G3 | Separate versioned company knowledge layer | scope/date/authority/grain conflict; formula/nonadditive metrics; atomic publish/rollback | Owner can inspect and update business meaning without modifying source data. |

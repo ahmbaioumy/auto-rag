@@ -65,20 +65,30 @@ def _pathlike(value: Any) -> bool:
 KIT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _kit_map(kit_root: Path) -> dict[str, str]:
-    """Kit path -> status (ALLOWED/RESTRICTED/HISTORICAL) from docs/KIT_FILE_MAP.md; empty if unreadable."""
+def _kit_maps(kit_root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Return (inner_map, outer_map) of path -> status (ALLOWED/RESTRICTED/HISTORICAL) from docs/KIT_FILE_MAP.md."""
     try:
         text = (kit_root / "docs" / "KIT_FILE_MAP.md").read_text(encoding="utf-8-sig")
     except OSError:
-        return {}
-    found = {}
+        return {}, {}
+    inner: dict[str, str] = {}
+    outer: dict[str, str] = {}
     for line in text.splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         status = next((c for c in cells if c in ("ALLOWED", "RESTRICTED", "HISTORICAL")), None)
         if status and line.lstrip().startswith("|"):
-            for path in re.findall(r"`CX_Knowledge_Assistant_Build_Kit/([^`]+)`", cells[0]):
-                found[path] = status
-    return found
+            for path in re.findall(r"`([^`]+)`", cells[0]):
+                if path.startswith("CX_Knowledge_Assistant_Build_Kit/"):
+                    inner[path.removeprefix("CX_Knowledge_Assistant_Build_Kit/")] = status
+                else:
+                    outer[path] = status
+    return inner, outer
+
+
+def _kit_map(kit_root: Path) -> dict[str, str]:
+    """Kit path -> status (ALLOWED/RESTRICTED/HISTORICAL) from docs/KIT_FILE_MAP.md; empty if unreadable."""
+    inner, outer = _kit_maps(kit_root)
+    return {**outer, **inner}
 
 
 def _clean_source(value: str) -> str:
@@ -87,17 +97,27 @@ def _clean_source(value: str) -> str:
 
 def _validate_sources_in_map(sources: list, kit_root: Path) -> list[str]:
     errors: list[str] = []
-    kit_map = _kit_map(kit_root)
-    if not kit_map:
+    inner_map, outer_map = _kit_maps(kit_root)
+    if not inner_map and not outer_map:
         return ["docs/KIT_FILE_MAP.md is missing or unreadable; sources_used cannot be verified"]
     for src in sources:
         rel = _clean_source(src)
-        if not (kit_root / rel).is_file():
-            errors.append(f"sources_used path does not exist in the kit: {rel}")
-        elif rel not in kit_map:
-            errors.append(f"sources_used path is not listed in KIT_FILE_MAP.md: {rel}")
-        elif kit_map[rel] == "HISTORICAL":
-            errors.append(f"sources_used cites a HISTORICAL file (never build from it): {rel}")
+        outer_rel = rel.removeprefix("../") if rel.startswith("../") else rel
+        if rel in inner_map:
+            if not (kit_root / rel).is_file():
+                errors.append(f"sources_used path does not exist in the kit: {rel}")
+            elif inner_map[rel] == "HISTORICAL":
+                errors.append(f"sources_used cites a HISTORICAL file (never build from it): {rel}")
+        elif outer_rel in outer_map:
+            if not (kit_root.parent / outer_rel).is_file():
+                errors.append(f"sources_used path does not exist in the kit: {rel}")
+            elif outer_map[outer_rel] == "HISTORICAL":
+                errors.append(f"sources_used cites a HISTORICAL file (never build from it): {rel}")
+        else:
+            if not (kit_root / rel).is_file() and not (kit_root.parent / outer_rel).is_file():
+                errors.append(f"sources_used path does not exist in the kit: {rel}")
+            else:
+                errors.append(f"sources_used path is not listed in KIT_FILE_MAP.md: {rel}")
     return errors
 
 
@@ -133,6 +153,8 @@ def _validate_traceability(record: dict, final: bool, kit_root: Path = KIT_ROOT)
         for key in ("no_hardcoded_values", "all_settings_admin_editable"):
             if not isinstance(own10.get(key), bool):
                 errors.append(f"own10_check.{key} must be true or false")
+        if "manual_and_glossary_verified" in own10 and not isinstance(own10.get("manual_and_glossary_verified"), bool):
+            errors.append("own10_check.manual_and_glossary_verified must be true or false")
         ev = own10.get("evidence")
         if not isinstance(ev, list) or not ev or not all(_nonempty(x) for x in ev):
             errors.append("own10_check.evidence must be a non-empty list of strings")
@@ -402,6 +424,10 @@ def check(record: dict) -> list[str]:
     own10 = record.get("own10_check", {})
     if own10.get("no_hardcoded_values") is not True or own10.get("all_settings_admin_editable") is not True:
         errors.append("OWN-10 check failed: hard-coded values or settings not admin-editable")
+    risk = record.get("work_order", {}).get("risk_dimensions", [])
+    if isinstance(risk, list) and _risk_hits(risk, {"ui", "gate", "gate_exit", "gate_exits"}):
+        if own10.get("manual_and_glossary_verified") is not True:
+            errors.append("OWN-10 check failed: manual_and_glossary_verified must be true when risk_dimensions includes ui or gate_exit")
     errors.extend(_validate_families(record))
     downstream = [e for e in record["events"] if e["step"] in set(_final_steps(record)[len(HANDOFF_STEPS):])]
     change_hashes = [e.get("change_hash") for e in downstream]

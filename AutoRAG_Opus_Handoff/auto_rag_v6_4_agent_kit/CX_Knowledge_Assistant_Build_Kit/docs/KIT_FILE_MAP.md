@@ -6,18 +6,18 @@ Kit inventory (updated 2026-12-14, setup-final-fix: now 248 files after adding t
 
 | Status | Files |
 |---|---:|
-| ALLOWED | 48 |
-| HISTORICAL | 50 |
-| RESTRICTED | 150 |
+| ALLOWED | 54 |
+| HISTORICAL | 42 |
+| RESTRICTED | 152 |
 
 ## Counts by use type
 
 | Use type | Files |
 |---|---:|
-| BUILD-RULE | 64 |
-| HISTORY | 50 |
+| BUILD-RULE | 70 |
+| HISTORY | 42 |
 | PRODUCT-ASSET | 16 |
-| REFERENCE | 44 |
+| REFERENCE | 46 |
 | SPEC | 33 |
 | TEST-ASSET | 41 |
 
@@ -340,15 +340,15 @@ CX_Knowledge_Assistant_Build_Kit\docs
 | `CX_Knowledge_Assistant_Build_Kit/docs/V6_1_REUSE_AND_BENCHMARK_MATRIX.md` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
 | `CX_Knowledge_Assistant_Build_Kit/docs/V6_1_ROW_REFERENCE_INDEX.md` | Release inventory/checker or repository housekeeping file | Detects package drift and supports reproducible release checking | Read/check only when authorized; release generation from outer root | BUILD-RULE | RESTRICTED | Builder writes index, manifest, archive, and temp extraction; never run without work-order authorization |
 | `CX_Knowledge_Assistant_Build_Kit/docs/V6_1_UI_FLOW.html` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
-| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
-| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_MODULE_STAFFING.md` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
-| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_REVIEW_PROTOCOL.md` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
-| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_REVIEW_RECORD_SCHEMA.json` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
-| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_ROLE_CATALOG.md` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
-| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_SAMPLE_REVIEW_ROUND.md` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
-| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_SKILL_GAP_AUDIT.md` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
-| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_TEAM_PLAYBOOK.md` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
-| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_WORK_ORDER_TEMPLATE.json` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded; use active v6.4 docs and current owner overlay |
+| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md` | Current workflow, precedence, owner decisions, gates, or build-time procedure | Defines authoritative G0–G10 stage gates, test families, and exit criteria | Apply before each work order and at named gate | BUILD-RULE | ALLOWED | Follow 2026-12-14 P1–P4, OWN-09..18, and v6.4 handoff precedence; embedded old v6.1/v6.2 clauses are history |
+| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_MODULE_STAFFING.md` | Agent role, skill procedure, work-order or review protocol asset | Assigns module staffing cards and role boundaries | Apply when staffing authorized build-time work orders | BUILD-RULE | ALLOWED | Follow 2026-12-14 P1–P4, OWN-09..18, and v6.4 handoff precedence; embedded old v6.1/v6.2 clauses are history |
+| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_REVIEW_PROTOCOL.md` | Current workflow, precedence, owner decisions, gates, or build-time procedure | Defines active Q28 review chain, voting, and independence rules | Apply before each work order and at named gate | BUILD-RULE | ALLOWED | Follow 2026-12-14 P1–P4, OWN-09..18, and v6.4 handoff precedence; embedded old v6.1/v6.2 clauses are history |
+| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_REVIEW_RECORD_SCHEMA.json` | Superseded version, frozen provenance, prior audit, or baseline | Explains decisions and lineage; may identify regression context | Cite only to understand provenance or migration; never implement from it | HISTORY | HISTORICAL | Superseded by V6_3_REVIEW_RECORD_SCHEMA.json; use active v6.4 docs and current owner overlay |
+| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_ROLE_CATALOG.md` | Agent role, skill procedure, work-order or review protocol asset | Summarizes active review roles and tool boundaries | Apply when assigning review roles on work orders | BUILD-RULE | ALLOWED | Follow 2026-12-14 P1–P4, OWN-09..18, and v6.4 handoff precedence; embedded old v6.1/v6.2 clauses are history |
+| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_SAMPLE_REVIEW_ROUND.md` | Supporting evidence or reference | Illustrative worked dissent/rework example only | Consult as structural example; never treat as real review evidence | REFERENCE | RESTRICTED | Illustrative worked example only; validate against active review protocol and current owner decisions |
+| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_SKILL_GAP_AUDIT.md` | Supporting evidence or reference | Records inherited 22 skills + manual skill audit evidence | Consult alongside V6_SKILL_INVOCATION_MATRIX.md | REFERENCE | RESTRICTED | Supporting skill audit evidence only; validate against V6_SKILL_INVOCATION_MATRIX.md |
+| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_TEAM_PLAYBOOK.md` | Agent role, skill procedure, work-order or review protocol asset | Defines build-time team playbook and role isolation | Apply when orchestrating authorized build-time work orders | BUILD-RULE | ALLOWED | Follow 2026-12-14 P1–P4, OWN-09..18, and v6.4 handoff precedence; embedded old v6.1/v6.2 clauses are history |
+| `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_WORK_ORDER_TEMPLATE.json` | Agent role, skill procedure, work-order or review protocol asset | Provides canonical work-order JSON structure | Apply when drafting authorized work orders | BUILD-RULE | ALLOWED | Follow 2026-12-14 P1–P4, OWN-09..18, and v6.4 handoff precedence; embedded old v6.1/v6.2 clauses are history |
 | `CX_Knowledge_Assistant_Build_Kit/docs/V6_3_REVIEW_RECORD_SCHEMA.json` | Agent role, skill procedure, work-order or review protocol asset | Structures scoped engineering, checks, and independent assurance | Select by matrix for explicitly authorized build-time task | BUILD-RULE | RESTRICTED | A profile/skill does not grant tools or permission; follow session role, single-worker and PM authorization rules |
 | `CX_Knowledge_Assistant_Build_Kit/docs/V6_3_START_HERE.md` | Current workflow, precedence, owner decisions, gates, or build-time procedure | Keeps implementation scoped, reviewed, offline, and evidence-gated | Apply before each work order and at named gate | BUILD-RULE | ALLOWED | Follow 2026-12-14 P1–P4 and v6.4 handoff precedence; embedded old sections are history |
 | `CX_Knowledge_Assistant_Build_Kit/docs/V6_ARCHITECTURE_AND_RESEARCH.md` | Product requirements, architecture, contract, security, or design specification | Defines product behavior, boundaries, and testable gates | Build modules and acceptance criteria from current v6.4 spec plus owner overlay | SPEC | ALLOWED | Where legacy v5/v6 text conflicts, apply P1–P4, Q01–Q28 latest clarifications and active guide |

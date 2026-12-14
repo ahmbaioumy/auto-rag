@@ -1,6 +1,6 @@
 # All text shown to users. Plain English. Keys grouped by screen.
 # The build team adds keys here; code never contains user-facing text.
 app:
-  title: "CX Knowledge Assistant"
+  title: "Knowledge Assistant"
 errors:
-  network_blocked: "This address is outside your local network, so the app will not open it. Ask your admin to add it to the allowed list if it is an internal site."
+  network_blocked: "A network connection to this address was blocked because this app runs offline with no internet access. Only this computer and your approved company servers (database, backup share, or company model API) are allowed."

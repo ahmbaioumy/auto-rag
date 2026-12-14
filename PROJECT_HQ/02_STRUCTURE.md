@@ -15,6 +15,8 @@
 | `_backup_before_restamp\` | Full kit backup before the kit re-stamp (14 Dec 2026) | Read-only |
 | `_backup_before_challengefix\` | Full kit backup before the challenge fixes (14 Dec 2026) | Read-only |
 | `_backup_before_setupfinal\` | Kit copy (from `6914dbc`) before the final setup fixes (14 Dec 2026) | Read-only |
+| `_backup_before_prestart\` | Full kit backup before `prestart-record` (14 Dec 2026) | Read-only |
+| `_backup_before_stampfix\` | Full kit backup before `stamp-fix` (15 Dec 2026) | Read-only |
 | `PROJECT_HQ\tools\restamp_kit.py` | Re-stamps INDEX, MANIFEST, ZIP and sidecar (never the harness) | Active |
 | `.gitattributes` | Keeps kit bytes exact (`AutoRAG_Opus_Handoff/** -text`) so MANIFEST hashes survive checkout | Active |
 | `CLAUDE.md` | Root session entrypoint pointing to `PROJECT_HQ\README.md` | Active |
@@ -33,8 +35,8 @@
 - `CX_Knowledge_Assistant_Build_Kit\` (`I`) — Inner working kit:
   - `.claude\agents\` (13 role profiles; `senior-rag-auditor.md` deprecated) & `.claude\skills\` (23 kit skills)
   - `docs\` — PRD, architecture, ADRs (`001–008`), `OWNER_DECISIONS.md`, `REUSE_MAP.md`, `PRODUCT_GAPS_2026-12-14.md`, `AI_TEAM_ROLE_SHEET.md`, `KIT_USAGE_POLICY.md`, `KIT_FILE_MAP.md`, `V6_2_GATES_G0_G10.md`, `V6_SKILL_INVOCATION_MATRIX.md`
-  - `docs\contracts\` — K2 core design contracts (8 files, built; final checks deferred)
-  - `config\` — `config.schema.yaml` (198 settings, 11 locked), `default.yaml`, `v6-defaults.json`, `v6_1-core-defaults.json`
+  - `docs\contracts\` — K2 core design contracts (8 files, closed by owner order & updated in `stamp-fix`)
+  - `config\` — `config.schema.yaml` (198 settings, 11 locked; +25 G1 keys tracked in `OI-01`), `default.yaml`, `v6-defaults.json`, `v6_1-core-defaults.json`
   - `domain\packs\contact_center_wfm\` — First use-case pack (`definitions.yaml` v2.0.1, `manifest.yaml`, `plugins\{erlang_c,driver_decomposition,backlog_flow}.py`, `SPEC.md`)
   - `poc\` — Synthetic SQLite fixtures (`cc_poc_reference.sqlite`, `retail_minimal`), golden questions, `mock_intranet.py`, `run_core_harness.py`, `validate_fixtures.py`
-  - `tests\` & `tools\` — 100+ unit tests (109 after `setup-final-fix`) (`unittest discover`) and kit/skill/review-record checkers
+  - `tests\` & `tools\` — 124 unit tests (after `stamp-fix`) (`unittest discover`) and kit/skill/review-record checkers
