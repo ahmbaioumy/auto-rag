@@ -17,6 +17,7 @@ Durable project base for **Auto-RAG** — a 100% offline, domain-agnostic local 
 12. [12_START_STAMP.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/12_START_STAMP.md) — **START STAMP — G0 AUTHORIZED (2026-12-15)** (commit `99c8824`, GO with conditions C1–C4)
 13. [WORK_ORDERS/INDEX.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/INDEX.md) — Preserved work-order briefs, scopes, panels, and run results
 14. [13_USER_DISCOVERY.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/13_USER_DISCOVERY.md) — Client & user discovery: personas, top 30 asks, open questions, contract gaps, and G10 user criteria
+15. [14_AI_TEAM_ROSTER.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/14_AI_TEAM_ROSTER.md) — Full AI team roster, model ladders, TEAM CARD template, tier activation flows (`OWN-20`), and consumption rules
 
 ## Key Locations
 

@@ -1,6 +1,7 @@
 # AI Team, Model Ladder, and Review Process
 
-Source: [AI_TEAM_ROLE_SHEET.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/docs/AI_TEAM_ROLE_SHEET.md).
+> **Authoritative Roster & Team Card (`OWN-20`):** See [14_AI_TEAM_ROSTER.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/14_AI_TEAM_ROSTER.md) for the full 14-row roster, exact model ladders, TEAM CARD template, Tiny/Tier-S/Tier-F activation flows, and token consumption rules.
+> Kit reference: [AI_TEAM_ROLE_SHEET.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/docs/AI_TEAM_ROLE_SHEET.md).
 
 ## Role Summary
 
