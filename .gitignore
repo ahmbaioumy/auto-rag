@@ -5,3 +5,10 @@ __pycache__/
 *.zip.tmp
 Thumbs.db
 desktop.ini
+autorag_staging/
+*.gguf
+*.whl
+*.onnx
+*.exe
+autorag/data/
+*.sqlite

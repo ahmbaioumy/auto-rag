@@ -1,0 +1,9 @@
+[project]
+name = "autorag"
+version = "0.1.0"
+description = "AutoRAG offline-first standard-user runtime and G0 proof suite"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["autorag*"]
