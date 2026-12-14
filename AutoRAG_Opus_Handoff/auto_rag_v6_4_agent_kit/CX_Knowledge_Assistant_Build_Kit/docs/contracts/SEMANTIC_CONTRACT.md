@@ -43,6 +43,7 @@ Per `OWNER_DECISIONS.md` `OWN-10`, zero operational values may be hard-coded; ev
 | `auto_build.graph_lambda_len` | New key (schema change at G1 work order) | Extra-hop join penalty | Penalty per extra intermediate hop when selecting primary join paths. | `float` | `0.2` | `0.2` | `[0.0, 5.0]` | Knowledge > Build > Advanced |
 | `diagnosis.min_effect_pct` | New key (schema change at G1 work order) | Minimum meaningful driver change | Smallest relative driver impact reported as material rather than within normal range. | `float` | `0.02` | `0.02` | `[0.0, 0.5]` | Settings > Answers > Advanced |
 | `verifier.timeout_ms` | New key (schema change at G1 work order) | Answer verification timeout (ms) | Longest time allowed to check answer numbers before failing closed safely. | `int` | `5000` | `5000` | `[500, 30000]` | Settings > Answers > Advanced |
+| `sources.index_db_free_text` | New key (schema change at G1 work order) | Search database note & comment fields | Per-source switch to index free-text note/comment columns (OFF by default; turning it on shows a privacy warning and requires ACL scope plus retention/deletion rules first; ON for synthetic dev tests). | `bool` | `false` | `false` | `[false, true]` (per-source; requires privacy warning, ACL scope & retention/deletion rules) | Sources > Databases |
 
 ---
 
@@ -219,8 +220,9 @@ Logic in this section implements `REUSE_MAP.md` §2 component #5 (**Deterministi
 
 ## 7. Database Free-Text Decision (`M8`) — Normative
 
-- **Default:** Database free-text columns (e.g., ticket notes, order comments) are **excluded from retrieval indexing and LLM context** by default (`M8`).
-- Enabling DB free-text indexing requires explicit owner approval (`OD-01` in `docs/OPEN_ITEMS.md`) defining an ACL-scoped corpus exception with retention and deletion rules.
+- **Resolved (`OD-01`, owner decision + PM ruling, 2026-12-14):** Database note and comment fields are searchable as a **per-source admin setting** (`sources.index_db_free_text`), **default OFF (`false`)**.
+- Turning `sources.index_db_free_text` ON in the admin UI displays a privacy warning and requires an explicit ACL scope plus retention/deletion rules before indexing is permitted.
+- For **synthetic dev tests**, `sources.index_db_free_text` is set to **ON (`true`)** under synthetic fixtures (`SEM-FREETXT-014`, `SEM-M8-018`).
 
 ---
 

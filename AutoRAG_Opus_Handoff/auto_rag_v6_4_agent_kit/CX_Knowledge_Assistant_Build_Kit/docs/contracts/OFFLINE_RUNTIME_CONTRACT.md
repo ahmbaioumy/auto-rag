@@ -50,8 +50,8 @@ Per `OWNER_DECISIONS.md` `OWN-10`, zero operational values may be hard-coded; ev
    - Every portable build ships an `offline_manifest.json` pinning every local runtime, wheel (including `psutil 7.0.0` per `D-REUSE-06`), driver, embedding weight, OCR weight, GGUF file, and UI asset: `{asset_id, category, local_path, sha256, code_licence, weight_licence, source_origin}`.
    - **Integrity Trust Anchor:** The expected SHA-256 digest of `offline_manifest.json` is anchored **outside the mutable data directory**: built into the read-only packaged engine metadata at build time for bundled wheels/assets, and recorded in the OS credential vault (`keyring 25.7.0` / DPAPI) when an admin stages a local model/weight file. Modifying both a weight file and `offline_manifest.json` on disk fails startup verification (`OFF-TAMP-014`).
    - **Separate Weight Licences:** Code licences (MIT/Apache-2.0/BSD-3 for `docling 2.156.0`, `fastembed 0.9.1`, `llama.cpp`, `psutil 7.0.0`) and model weight licences (`BAAI/bge-m3` MIT, `rapidocr-onnxruntime 1.4.4` Apache-2.0, user-supplied GGUF licence) are verified separately; CC-BY-SA or non-commercial weights are rejected.
-2. **Driver Packaging (`D-REUSE-01`, `D22`):**
-   - Default SQL Server driver is `pymssql 2.4.8` (unmodified LGPL-2.1, dynamically replaceable, zero admin install). `pyodbc 5.5.0` is permitted only when MS ODBC Driver 17/18 is pre-installed by IT (`OD-04`).
+2. **Driver Packaging (`D-REUSE-01`, `D22`, `OD-04`):**
+   - **Resolved (`OD-04`, owner decision + PM ruling, 2026-12-14):** Default SQL Server driver is `pymssql 2.4.8` using SQL user/password authentication with zero IT install (unmodified LGPL-2.1, dynamically replaceable). `pyodbc 5.5.0` is permitted only when MS ODBC Driver 17/18 is pre-installed by IT.
 3. **Zero Runtime Downloads (`D-REUSE-02`, `S11`):**
    - `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `NO_PROXY=*`, `HTTP_PROXY=""`, `HTTPS_PROXY=""`, and local model cache directories are set before importing ML/OCR libraries.
    - Every GGUF, ONNX, and OCR weight file is SHA-256 verified against `offline_manifest.json` at import and on every load; tampering or mismatch fails closed (`MSG-OFF-02`).
@@ -76,6 +76,7 @@ Logic in this section implements `REUSE_MAP.md` §2 component #6 (**Runtime Netw
    - Permitted outbound destinations are strictly:
      1. **`127.0.0.1`** only (loopback UI and local model server; `0.0.0.0`, IPv6 `::1`/global IPv6, public IPs, and non-loopback model hosts are forbidden).
      2. The configured read-only SQL data source host (`sources.sql_connections[].server`), which must also appear in `network.allowed_hosts` (or match an approved entry in `network.allowed_cidrs`), **never** an external API.
+     3. The configured company network backup share host (`backup.folder`, `OD-06`, resolved 2026-12-14), which must appear on the LAN egress allow-list (`network.allowed_hosts`). Backups and `revocation_ledger.jsonl` written there use application-level AEAD encryption (key in Windows Credential Manager / DPAPI); if the share is unreachable, enqueue the backup in a pending job queue and warn the admin, **never** falling back to an unencrypted local copy (`PUBLICATION_CONTRACT.md` §4).
    - **CIDR Width Limit (`m-N6`):** `network.allowed_cidrs` defaults to `[]`. Any configured CIDR must be an explicit `/32` host CIDR (or an owner-approved RFC1918 subnet `>= /24` only when a clustered SQL server requires it). Public/internet CIDRs and broad subnets (such as `0.0.0.0/0`, `/8`, or `/16`) are rejected at startup.
 2. **Guard-Only IPv4 DNS Resolution & Validated IP Literal Pass-Through (`m-N6`):**
    - All hostname resolution occurs **once inside `EgressGuard`** via the local OS resolver using IPv4 (`AF_INET`) only; `AAAA` / IPv6 records are ignored/rejected.
@@ -94,7 +95,7 @@ Logic in this section implements `REUSE_MAP.md` §2 component #6 (**Runtime Netw
    - **Detect-and-Kill Bounded-Leakage Residual Risk (`N-2`):** Under the standard-user zero-admin POC boundary (`ADR-004`), OS connection-table polling (`250 ms`) is **detect-and-kill with bounded leakage**, not kernel-level packet prevention: an initial SYN/UDP packet or a sub-`250 ms` short-lived native burst can leave the NIC before termination. Preventive kernel-level blocking of native binaries requires IT-managed Windows Firewall outbound block rules (`OD-07`) or Windows AppContainer isolation.
    - **Startup Fail-Closed:** If the Python socket guard or `psutil 7.0.0` connection-table watchdog cannot initialize under the current standard-user account, startup aborts (`fail_closed`).
 5. **Optional Admin Hardening (`OD-07`) & Admin-Run G-Gate Execution Evidence (`N-2`):**
-   - OS firewall outbound block rules require administrator privileges and are **optional enterprise hardening** governed by Owner Decision `OD-07` (never required for standard-user POC).
+   - **Resolved (`OD-07`, owner decision + PM ruling, 2026-12-14):** OS firewall outbound block rules are **optional**, decided at company rollout (`P4 Stage 2+`), and never required for standard-user POC. The app's own egress guard (`EgressGuard` + `psutil` watchdog) is **always on**.
    - **Execution Evidence at G0 / G9:** Verified by an **admin-run** OS packet/connection capture (`pktmon` / NIC capture executed by the test operator during G0/G9 verification while the approved SQL host is reachable, proving active app enforcement rather than a disconnected NIC). `pktmon` is strictly an external test-evidence tool, **never** a runtime dependency of the standard-user application.
 
 ---

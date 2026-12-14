@@ -8,10 +8,10 @@
 | 2 | Kit review (product, team, reuse) | ✔ Done | Produced B1–B3, M1–M11, N1, role sheet, reuse map |
 | 3 | K1 kit fixes | ✔ Done | 21 files (5 new + 16 changed, incl. `OWN-09`); `fix3` passed 81 tests + `check_agent_skills.py` (`check_review_record.py` not re-run in `fix3`; no post-fix3 re-audit archived) |
 | 4 | K2 core design contracts (`WO-K2`) | ✔ **CLOSED** (2026-12-14, owner order) | Scope v4 built (`472be51`, `efaba9c`, `859472b`); final audit and final challenge (Gemini Neon, `WORK_ORDERS\HQ-final-audit.md`, `final-challenge.md`) fixed in `setup-final-fix` and `challenge-fix`. `client_proxy` and `area_manager` are recorded as covered by the final challenge plus `challenge-fix` (owner order); the round-3 re-audit by the strong auditors was not run. |
-| 5 | G0 inventory & environment proof | Not started | Blocked on K2 design contracts closure |
+| 5 | G0 inventory & environment proof | Not started | Next, awaiting start stamp |
 | 6 | G1+ core build & subsequent gates | Not started | Follows G0–G10 sequence |
 
-**Setup complete; G0 next.** Open before G0 starts: owner decisions `OD-01, OD-02, OD-04..OD-07` (`OD-03` resolved by `OWN-11`), frozen `WO-G0` scope packet (names the product-code root and both target PCs). Re-verification of the post-challenge contracts is part of the later full HQ re-audit.
+**Setup complete; G0 next (awaiting start stamp).** All owner decisions `OD-01..OD-07` are now resolved (no open owner decisions remain); `OWN-11`, `OWN-12`, and `OWN-13` are recorded. Remaining before G0 starts: `12_START_CHECKLIST.md` start stamp (skill-based validation) and frozen `WO-G0` scope packet (naming the product-code root and both target PCs). Re-verification of the post-challenge contracts is part of the later full HQ re-audit.
 
 ### K2 History (`WO-K2`, 2026-12-14; evidence in `WORK_ORDERS\INDEX.md`)
 - **Scope:** v1 `6eabc851…` -> v2 `b52996cd…` -> v3 `867531a6…` -> v4 `9b04a853…` (frozen). v4 votes: A Gemini Neon approve, B GPT Sol approve (first try was an incomplete review, see `WORK_ORDERS\K2-panel-v4-votes.md`), C Claude Sonnet approve.
@@ -25,18 +25,18 @@
 - **Final challenge (Gemini Neon, `WORK_ORDERS\final-challenge.md`):** `proceed_with_changes` (5 blockers, 3 majors); all fixed in `challenge-fix`.
 - **Setup batch (2026-12-14, owner order, one round, no review):** launcher GPT 40% gate, K2 archive, HQ status update, `11_TOKEN_FLOW.md` (proposed), review-record checker (Tier-S, skills/sources, OWN-10). Full re-audit of the project base comes later.
 
-### Owner Decisions Pending (`OD-01..OD-07`)
-Source: `I\docs\OPEN_ITEMS.md` "OWNER DECISIONS REQUIRED". Defaults are provisional, not owner decisions.
+### Owner Decisions (`OD-01..OD-07` — All Resolved 2026-12-14)
+Source: `I\docs\OPEN_ITEMS.md` and `I\docs\OWNER_DECISIONS.md` (`OWN-11..OWN-13`). Zero open owner decisions remain.
 
-| ID | Question (short) | Provisional default | Decide before |
+| ID | Question (short) | Resolution (2026-12-14) | Status |
 |---|---|---|---|
-| `OD-01` | Index DB free-text columns (notes/comments) under an ACL-scoped exception? | Excluded | `G4` |
-| `OD-02` | Named pilot users and measurable exit criteria per P4 stage? | None (stage advance blocked) | `G10` and each P4 stage |
-| `OD-03` | ~~Always-on host for scheduled refresh~~ **RESOLVED by `OWN-11`** (2026-12-14): both modes are an admin setting; default catch up on wake, option always-on host | `catch_up_on_wake` | Resolved |
-| `OD-04` | Need MS ODBC 17/18 (`pyodbc`) or is `pymssql 2.4.8` SQL auth enough? | `pymssql 2.4.8` | `G1` / `G3` |
-| `OD-05` | Snapshot-bounded access up to `max_age_hours` or refuse, for connectors without live ACL revalidation? | Snapshot-bounded, then fail closed | `G5` / `G6` |
-| `OD-06` | Off-box backup and `revocation_ledger.jsonl` location and at-rest encryption? | Local unencrypted, synthetic data only | `G9` (before company data) |
-| `OD-07` | IT-managed Windows Firewall outbound block rules on top of the egress guard? | Optional hardening off | `G9` / `P4 Stage 2` |
+| `OD-01` | Index DB free-text columns (notes/comments)? | Per-source admin setting (`sources.index_db_free_text`), default OFF (`false`); privacy warning + ACL scope + retention/deletion rules required; ON for synthetic dev tests | Resolved |
+| `OD-02` | Named pilot users and measurable exit criteria per P4 stage? | Decided at G10; PM proposes measurable criteria (answer accuracy, correct refusals, admin tasks done without help) for owner sign-off | Resolved |
+| `OD-03` | Always-on host for scheduled refresh? | **Resolved by `OWN-11`:** `refresh.host_mode` setting; default `catch_up_on_wake`, option `always_on_host` | Resolved |
+| `OD-04` | MS ODBC 17/18 (`pyodbc`) vs `pymssql 2.4.8` SQL auth? | `pymssql` SQL user/password, no IT install | Resolved |
+| `OD-05` | Snapshot-bounded access up to `max_age_hours` or refuse? | Snapshot-bounded access up to `max_age_hours`, then blocked; `"latest"` always refused | Resolved |
+| `OD-06` | Off-box backup and `revocation_ledger.jsonl` location & encryption? | Company network folder with app-level AEAD encryption (key in Windows vault/DPAPI); share host on LAN egress allow-list; queue + warn if unreachable, NEVER fall back to unencrypted local copy | Resolved |
+| `OD-07` | IT-managed Windows Firewall outbound block rules? | Optional, decided at company rollout (Stage 2+); app's own egress guard always on | Resolved |
 
 ### Completed Earlier Batches (2026-12-14)
 - **Batch A:** ✔ Done — 18 files updated (P1–P4, hardware, `refresh.*` schema, `check_review_record.py`, skills).

@@ -10,6 +10,9 @@ Sources: [OWNER_DECISIONS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
 - **P4:** Staged rollout: (1) WFM team pilot → (2) contact center → (3) whole company, each as a separate G10 gate with named users and owner-defined exit criteria.
 - **OWN-09:** Approved lighter **Tier-S** review path (5 AI steps) for small/use-case tasks not touching data, ACL/security, dependencies, offline, permissions, packaging, UI, or gate exits. Big/risky work keeps full Q28 (**Tier-F**). `tools/check_review_record.py` validates Tier-S records (`tier: S`) since 2026-12-14 (`29cc413`, hardened in `setup-final-fix`).
 - **OWN-10 (2026-12-14, Owner-Approved, Binding):** App configured and run by a non-technical admin; zero hard-coded values (every parameter, threshold, schedule, path, and label editable on an in-app settings page with current value, default, recommended value, plain-language hover help, and validated safe range; locked safety floors shown read-only with explanation); built-in manual with index and glossary covering every feature and setting; simple UI.
+- **OWN-11 (2026-12-14, Owner-Approved, Binding; resolves `OD-03`):** Refresh host mode is an admin setting (`refresh.host_mode`). Default `catch_up_on_wake`; option `always_on_host` on the settings page with hover help.
+- **OWN-12 (2026-12-14, Owner-Approved, Binding):** No fake/stub model. A very small real model (~0.5B quantised GGUF, ~400 MB) runs locally on the dev PC via `llama-server` on `127.0.0.1` (slow answers acceptable). Core engine unit tests need no model. Answer quality is judged on synthetic data (optionally a cloud model with synthetic kit data only), and the final offline proof is on the high-spec PC. G0 measures the dev PC and picks the model, with licence and SHA-256 per `D-REUSE-02`.
+- **OWN-13 (2026-12-14, Owner-Approved, Binding):** Test infrastructure: GitHub Actions on a private repo (Windows runner) as a clean-PC check from G1 (needs owner's OK before the first push); Google Colab only for answer-quality checks with synthetic data; real target PCs remain the final proof.
 
 ## Owner Q1–Q5 Answers (2026-12-14)
 
@@ -34,7 +37,13 @@ Sources: [OWNER_DECISIONS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
 - **Model ladder rule:** Workers follow `Gemini Hydrogen → DeepSeek free → GLM/DeepSeek-pro → GPT Luna → claude-alt/main Sonnet` (Sonnet main account is last resort; if used, Claude Sonnet/Opus cannot audit/challenge that task).
 - **Reviewer rule (owner, 2026-12-14):** Reviewers, auditors and challengers only read and judge (read-only viewing commands allowed); all running (tests, scripts, probes) goes to GPT Luna or agy Hydrogen through RUN REQUESTS.
 - **Setup batch order (owner, 2026-12-14):** all pending setup items in one round with no review; a full re-audit of the project base comes later. K2 final checks (round-3 re-audit, challenger, client_proxy, area_manager) are deferred to that re-audit.
-- **Pending owner decisions:** `OD-01, OD-02, OD-04..OD-07` (`OD-03` resolved by `OWN-11`) (see `03_PHASES_AND_STATUS.md`); defaults are provisional until the owner decides.
+- **Owner decisions `OD-01..OD-07` (All Resolved 2026-12-14 — zero open owner decisions remain):**
+  - `OD-01`: DB note/comment fields searchable as per-source admin setting (`sources.index_db_free_text`), default OFF; privacy warning + ACL scope + retention/deletion rules required; ON for synthetic dev tests.
+  - `OD-02`: pilot users and exit criteria decided at G10; PM proposes measurable criteria (answer accuracy, correct refusals, admin tasks done without help) for owner sign-off.
+  - `OD-03`: resolved by `OWN-11` (`refresh.host_mode`, default `catch_up_on_wake`).
+  - `OD-04`: `pymssql` SQL user/password, no IT install.
+  - `OD-05`: snapshot-bounded access up to `max_age_hours`, then blocked; `"latest"` always refused.
+  - `OD-06`: backups and `revocation_ledger.jsonl` go to a company network folder with app-level AEAD encryption (key in Windows vault/DPAPI); share host on LAN egress allow-list; queue + warn if unreachable, NEVER fall back to an unencrypted local copy.
+  - `OD-07`: OS firewall rules optional, decided at company rollout (Stage 2+); app's own egress guard always on.
 - **Token flow (`11_TOKEN_FLOW.md`):** BINDING, approved by the owner 2026-12-14.
-- **OWN-11 (2026-12-14, Owner-Approved, Binding; resolves `OD-03`):** refresh host mode is an admin setting (`refresh.host_mode`). DEFAULT `catch_up_on_wake`: refresh runs while the user is signed in or the PC is awake, missed runs catch up automatically, and the screen shows data age. Option `always_on_host` on the settings page with hover help.
 - **K2 closure (owner order 2026-12-14):** `client_proxy` and `area_manager` steps are covered by the final challenge (`WORK_ORDERS\final-challenge.md`) plus the `challenge-fix` commit; `WO-K2` is CLOSED when that commit lands.

@@ -105,16 +105,20 @@ Logic in this section implements `REUSE_MAP.md` §2 component #4 (**Transactiona
 4. **Complete-Snapshot Delete Reconciliation, No-Prune & Freshness (`P3`, `Q26b`):**
    - Deletes reconcile **only** when the connector emits `complete_snapshot = true`. Partial/truncated reads (`complete_snapshot = false`) abort staging, **never prune** active records, and preserve `source_watermark`.
    - When `now - last_success_at > max_age_hours` or the last run failed, `fail_closed` applies: `"latest"` queries refuse (`MSG-PUB-01`), while historical answers display a stale badge with `last_verified_at`.
+5. **No-Code Admin Controls for Refresh (`OWN-10`, final challenge #3a/#3c):**
+   - **(a) Visual schedule picker:** the admin chooses "Every day", "Selected weekdays" or "Every N hours" and a time from a clock picker; the app compiles it to the stored schedule string and shows the next 3 run times in plain words. Admins never type cron (the compiled text is read-only under Advanced).
+   - **(b) Per-source overrides:** edited as a table of named sources with the same picker.
+   - **(c) Enable Scheduled Refresh wizard:** step 1 choose the host mode (catch up on wake, default, or always-on host); step 2 pick the schedule; step 3 the app registers the per-user Windows task itself, runs a test refresh and reports success or the plain reason. If registration is impossible the wizard keeps `catch_up_on_wake` and shows `MSG-PUB-05`.
 
 ---
-
-4. **No-Code Admin Controls for Refresh (`OWN-10`, final challenge #3a/#3c):** (a) **Visual schedule picker:** the admin chooses "Every day", "Selected weekdays" or "Every N hours" and a time from a clock picker; the app compiles it to the stored schedule string and shows the next 3 run times in plain words. Admins never type cron (the compiled text is read-only under Advanced). (b) Per-source overrides are edited as a table of named sources with the same picker. (c) **Enable Scheduled Refresh wizard:** step 1 choose the host mode (catch up on wake, default, or always-on host); step 2 pick the schedule; step 3 the app registers the per-user Windows task itself, runs a test refresh and reports success or the plain reason. If registration is impossible the wizard keeps `catch_up_on_wake` and shows `MSG-PUB-05`.
 
 ## 4. Coordinated Backup & Secure Disaster Restore (`M11`) — Normative
 
 1. **Coordinated Backup & Authoritative Revocation Ledger Location (`backup.folder`, `OD-06`, `N-1`):**
-   - **Authoritative Revocation Ledger:** Every user disable, user delete, role-binding removal, and policy revocation appends an entry `{principal_id, action, acl_epoch, timestamp, sha256}` to `revocation_ledger.jsonl` stored locally alongside `auth_acl.sqlite` **and** written synchronously to the configured `OD-06` off-box destination whenever off-box storage is configured. *(Under the synthetic POC default of `OD-06` without an off-box target, no external post-backup ledger exists, so clean-host restores always quarantine.)*
-   - Backup acquires a read pin on `active_generation` (`v<NNN>`) and the commit mutex briefly to capture a consistent snapshot: SQLite `.backup()` of `meta.sqlite`, `auth_acl.sqlite`, and `audit.sqlite`, plus a copy of `v<NNN>/`, a point-in-time snapshot of `revocation_ledger.jsonl`, and `backup_manifest.json` (SHA-256 of every artifact). Off-box target and encryption at rest are governed by `OD-06`.
+   - **Resolved (`OD-06`, owner decision + PM ruling, 2026-12-14):** Backups and `revocation_ledger.jsonl` go to a **company network folder** (`backup.folder`) with **application-level AEAD encryption** (key stored in Windows Credential Manager / DPAPI via `keyring 25.7.0`). The share host is placed on the **LAN egress allow-list** (`network.allowed_hosts`).
+   - **Unreachable Share Handling:** If the company network share is unreachable, **enqueue the backup in a pending job queue and warn the admin; NEVER fall back to an unencrypted local copy**.
+   - **Authoritative Revocation Ledger:** Every user disable, user delete, role-binding removal, and policy revocation appends an entry `{principal_id, action, acl_epoch, timestamp, sha256}` to `revocation_ledger.jsonl` stored locally alongside `auth_acl.sqlite` **and** written synchronously to the encrypted `OD-06` company network share destination whenever reachable.
+   - Backup acquires a read pin on `active_generation` (`v<NNN>`) and the commit mutex briefly to capture a consistent snapshot: SQLite `.backup()` of `meta.sqlite`, `auth_acl.sqlite`, and `audit.sqlite`, plus a copy of `v<NNN>/`, a point-in-time snapshot of `revocation_ledger.jsonl`, and `backup_manifest.json` (SHA-256 of every artifact), encrypted with AEAD before transfer to the `OD-06` network folder.
 2. **Secure Restore & Mandatory `QUARANTINE_RECONFIRM` Protocol (`M11`, `M6`, `N-1`):**
    - On **any** restore (in-place or clean replacement host):
      1. Verify all SHA-256 hashes in `backup_manifest.json` and the `audit_events` hash chain; abort on mismatch.
@@ -127,15 +131,15 @@ Logic in this section implements `REUSE_MAP.md` §2 component #4 (**Transactiona
 
 ## 5. P4 Staged Rollout Exit Criteria Template (`M11`, `P4`) — Normative
 
-Before advancing to any P4 rollout stage (`docs/OWNER_DECISIONS.md` P4), the owner must approve a populated stage record (`OD-02`):
+Before advancing to any P4 rollout stage (`docs/OWNER_DECISIONS.md` P4), the owner must approve a populated stage record (`OD-02`: resolved 2026-12-14 — pilot users and exit criteria are decided at G10, with PM-proposed measurable criteria for answer accuracy, correct refusals, and admin tasks done without help submitted for owner sign-off):
 
 | Field | Stage 1: Pilot Team | Stage 2: Department / Unit | Stage 3: Whole Company |
 |---|---|---|---|
-| **Named pilot users** | Pending owner decision (`OD-02`) | Pending owner decision (`OD-02`) | Pending owner decision (`OD-02`) |
+| **Named pilot users** | Decided at G10 (`OD-02`) | Decided at G10 (`OD-02`) | Decided at G10 (`OD-02`) |
 | **Topology** | Single-PC portable (`127.0.0.1`, no admin) | Approved local/departmental host (`TLS` + sessions) `[provisional — pending owner sign-off]` | Dedicated always-on host (`TLS` + service account + OS scheduler; `OWN-11` `always_on_host`) |
 | **Capacity target** | 1–10 users `[provisional — pending owner sign-off]` | 10–100 users `[provisional — pending owner sign-off]` | 3,000–4,000 staff / 300–700 concurrent (future benchmark goal per `docs/PRD.md:790`, never a current capacity claim) |
 | **Support & runbook owner** | Named IT/product support contact | Named IT + domain admin | Dedicated ops rotation + backup/restore drill sign-off |
-| **Exit criteria (owner)** | Pending owner decision (`OD-02`) | Pending owner decision (`OD-02`) | Pending owner decision (`OD-02`) |
+| **Exit criteria (owner)** | Decided at G10: PM proposes measurable criteria (answer accuracy, correct refusals, admin tasks done without help) for owner sign-off (`OD-02`) | Decided at G10 (`OD-02`) | Decided at G10 (`OD-02`) |
 
 ---
 
