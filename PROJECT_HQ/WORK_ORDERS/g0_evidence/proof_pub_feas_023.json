@@ -1,0 +1,34 @@
+{
+  "proof": "pub_feas_023",
+  "keyring_backend": "WinVaultKeyring",
+  "forced_vault_unavailable_refusal": true,
+  "states": {
+    "signed_in": {
+      "task_executed": true,
+      "vault_accessible": true,
+      "fallback_action": null,
+      "status": "PASS",
+      "recorded_utc": "2026-12-14T23:17:30.836157+00:00"
+    },
+    "locked_screen": {
+      "task_executed": null,
+      "vault_accessible": null,
+      "fallback_action": null,
+      "status": "PENDING_OWNER"
+    },
+    "sleep_wake": {
+      "task_executed": null,
+      "vault_accessible": null,
+      "fallback_action": null,
+      "status": "PENDING_OWNER"
+    },
+    "signed_out": {
+      "task_executed": null,
+      "vault_accessible": null,
+      "fallback_action": null,
+      "status": "PENDING_OWNER"
+    }
+  },
+  "timestamp_utc": "2026-12-14T23:17:30.836157+00:00",
+  "overall_status": "PARTIAL_PENDING_OWNER"
+}
