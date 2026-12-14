@@ -1,0 +1,4 @@
+python-build-standalone (release 20261211, CPython 3.12.16)
+CPython is licensed under PSF-2.0.
+python-build-standalone build scripts are licensed under MPL-2.0.
+Source: https://github.com/astral-sh/python-build-standalone/releases/tag/20261211

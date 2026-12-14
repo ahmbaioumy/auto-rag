@@ -1,0 +1,3 @@
+Qwen/Qwen2.5-0.5B-Instruct-GGUF (commit 9217f5db79a29953eb74d5343926648285ec7e67)
+Licensed under the Apache-2.0 License.
+Source: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF
