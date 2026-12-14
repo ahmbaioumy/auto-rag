@@ -18,6 +18,7 @@
 | `_backup_before_prestart\` | Full kit backup before `prestart-record` (14 Dec 2026) | Read-only |
 | `_backup_before_stampfix\` | Full kit backup before `stamp-fix` (15 Dec 2026) | Read-only |
 | `_backup_before_own19\` | Full kit backup before `own19-zero-it-poc` (15 Dec 2026) | Read-only |
+| `_backup_before_startstamp\` | Full kit backup before `START-STAMP-G0` (15 Dec 2026) | Read-only |
 | `PROJECT_HQ\tools\restamp_kit.py` | Re-stamps INDEX, MANIFEST, ZIP and sidecar (never the harness) | Active |
 | `.gitattributes` | Keeps kit bytes exact (`AutoRAG_Opus_Handoff/** -text`) so MANIFEST hashes survive checkout | Active |
 | `CLAUDE.md` | Root session entrypoint pointing to `PROJECT_HQ\README.md` | Active |
