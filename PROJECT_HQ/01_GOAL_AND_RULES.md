@@ -8,6 +8,7 @@ Source: `CX_Knowledge_Assistant_Build_Kit/docs/OWNER_DECISIONS.md` (`P1–P4`, 2
 - **P2 — Domain-Agnostic Builder:** No core code or default may special-case WFM or contact-center data. `contact_center_wfm` is strictly the first use case / test pack behind `DOMAIN_PACK_CONTRACT.md`.
 - **P3 — Scheduled Per-Source Refresh:** Default refresh mode is `scheduled` with per-source schedule, max age, retries, retry delay, and `fail_closed` stale behavior (`config.schema.yaml` `refresh.*`). Proven at gate G5.
 - **P4 — Staged Rollout:** (1) WFM team pilot → (2) contact center → (3) whole company. Each stage is a separate G10 gate with named pilot users and owner-defined exit criteria.
+- **OWN-10 — Non-Technical Admin, Zero Hard-Coded Values & Built-In Manual (2026-12-14, Binding):** The app is configured and run by a non-technical admin. Zero hard-coded values: every parameter, threshold, schedule, path, and label is editable on an in-app settings page (nothing may ever require a code change). Each setting shows current value, default, recommended value, plain-language hover help, and validated safe range (locked security floors shown read-only with plain explanation). A built-in manual with index and glossary covers every feature and setting; the UI stays simple.
 
 ## Owner Role
 

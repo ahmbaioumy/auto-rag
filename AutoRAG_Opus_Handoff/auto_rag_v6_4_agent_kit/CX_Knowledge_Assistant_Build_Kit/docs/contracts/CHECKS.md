@@ -1,4 +1,4 @@
-# Contracts Acceptance Checks (`WO-K2` Deliverable 8, Fix Round 1)
+# Contracts Acceptance Checks (`WO-K2` Deliverable 8, Fix Round 2)
 
 **Status:** Read-only, docs-only verification commands (run from `CX_Knowledge_Assistant_Build_Kit/`).
 **Rule:** Never run `build_golden.py`, `run_core_harness.py`, or `build_v64_bundle.py` (bundle checks use `--check` only).
@@ -96,7 +96,17 @@ python -c "import re, pathlib; files=['SEMANTIC_CONTRACT.md','ACCESS_CONTRACT.md
 
 ---
 
-## Check 10: Existing Kit Unit & Skill Gates
+## Check 10: `OWN-10` Admin-UI Config Key Map Completeness
+
+Verifies every row in every contract's `Config Key Map` has all 9 required columns (`Config Key`, `Status`, `Admin Label`, `Plain Description (Hover Help)`, `Type`, `Default`, `Recommended`, `Safe Range`, `Settings-Page Group`) non-empty and zero `"code-only"` settings.
+
+```powershell
+python -c "import re, pathlib; files=['SEMANTIC_CONTRACT.md','ACCESS_CONTRACT.md','PUBLICATION_CONTRACT.md','OFFLINE_RUNTIME_CONTRACT.md','ENFORCEMENT.md']; row_pat=re.compile(r'^\|\s*\x60([a-z_]+\.[a-z0-9_]+)\x60\s*\|(.*)$', re.M); bad=[]; total=0; [ (total:=total+1, bad.append((fn,m[0],len(cols))) if (len(cols)!=8 or any(not c.strip() for c in cols) or any('code-only' in c.lower() for c in cols)) else None) for fn in files for t in [pathlib.Path('docs/contracts/'+fn).read_text(encoding='utf-8')] for sec in [re.split(r'^##\s+1\.', t, flags=re.M)[0]] for m in row_pat.findall(sec) for cols in [[x.strip() for x in m[1].rstrip().rstrip('|').split('|')]] ]; assert total>0 and not bad, f'Invalid OWN-10 config rows: {bad}'; print(f'OWN10_CONFIG_MAP_OK rows={total} code_only=0')"
+```
+
+---
+
+## Check 11: Existing Kit Unit & Skill Gates
 
 ```powershell
 python -B -m unittest discover -s tests

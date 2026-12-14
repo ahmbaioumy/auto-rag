@@ -1,6 +1,6 @@
 # Access & Authorization Contract (`B2`, `M6`, `M10`)
 
-**Status:** Frozen pre-G1 design contract (WO-K2, Fix Round 1).
+**Status:** Frozen pre-G1 design contract (WO-K2, Fix Round 2).
 **Kit sources used:**
 - `docs/REUSE_MAP.md` (`ALLOWED` — §1 `hashlib.pbkdf2_hmac`, `itsdangerous 2.2.0`, `keyring 25.7.0`, `structlog 26.1.0`, §2 must-write #3 `PolicyGate`)
 - `docs/OWNER_DECISIONS.md` (`ALLOWED` — D13 local auth & `sql_table` exclusion, D26 sensitive columns, Q13 default-deny, Q26b epoch/watermark)
@@ -12,31 +12,33 @@
 
 ---
 
-## 0. Config Key Map & Supersedes — Normative
+## 0. Config Key Map & Supersedes (`OWN-10` Admin-UI Settings) — Normative
 
 ### 0.1 Config Key Map
-| Config Key | Status | Type / Range / Default | Purpose |
-|---|---|---|---|
-| `auth.method` | Existing (`config/config.schema.yaml:191`) | `enum`, `[local, sql_table]`, default `local` | Identity store backend (`D13`) |
-| `auth.hashing` | Existing (`config/config.schema.yaml:192`) | `enum`, `[pbkdf2_sha256, bcrypt, sha256_salt_prefix]`, default `pbkdf2_sha256` | Password hash algorithm (`local` enforces `pbkdf2_sha256`) |
-| `auth.pbkdf2_iterations` | Existing (`config/config.schema.yaml:193`) | `int`, `[210000, 10000000]`, default `600000` | PBKDF2-HMAC-SHA256 iteration count |
-| `auth.min_password_length` | Existing (`config/config.schema.yaml:194`) | `int`, `[8, 128]`, default `12` | Minimum local password length (`D13`) |
-| `auth.allow_weak_hashing` | Existing (`config/config.schema.yaml:195`) | `bool`, default `false` | Test-only switch for `sql_table` SHA-256 fixtures |
-| `auth.lockout_after_failures` | Existing (`config/config.schema.yaml:196`) | `int`, `[3, 20]`, default `5` | Consecutive failed logins before lockout |
-| `auth.users_table` | Existing (`config/config.schema.yaml:198`) | `string`, default `"app_users"` | Excluded table when `auth.method: sql_table` (`S19`) |
-| `roles.fail_closed` | Existing (`config/config.schema.yaml:209`) | `bool`, locked `true` | Default-deny safety floor (`Q13`) |
-| `roles.definitions` | Existing (`config/config.schema.yaml:206`) | `list[role]` | Bootstrap seed only (see §0.2) |
-| `roles.scope_dimension` | Existing (`config/config.schema.yaml:208`) | `string`, default `null` | Bootstrap seed only (see §0.2) |
-| `roles.scope_column` | Existing (`config/config.schema.yaml:207`) | `string`, default `null` | Bootstrap seed only (see §0.2) |
-| `sources.credential_storage` | Existing (`config/config.schema.yaml:65`) | `enum`, `[os_keychain]`, default `os_keychain` | OS credential vault (`keyring 25.7.0` / DPAPI) |
-| `conversation.cache_answers_until_refresh` | Existing (`config/config.schema.yaml:181`) | `bool`, default `true` | Epoch- and principal-bound answer cache |
-| `conversation.latest_bypasses_cache` | Existing (`config/config.schema.yaml:182`) | `bool`, locked `true` | Mandatory live revalidation for `"latest"` (`Q26b`) |
-| `privacy.mask_customer_data` | Existing (`config/config.schema.yaml:260`) | `bool`, default `false` | Optional display masking (`D6`) |
-| `privacy.log_customer_text` | Existing (`config/config.schema.yaml:261`) | `bool`, default `false` | Strips customer notes from audit logs when `false` |
-| `auth.lockout_duration_min` | New key (schema change at G1 work order) | `int`, `[1, 1440]`, default `15` | Lockout duration after `auth.lockout_after_failures` |
-| `auth.session_idle_timeout_min` | New key (schema change at G1 work order) | `int`, `[5, 480]`, default `30` | Idle expiry for signed `itsdangerous` sessions |
-| `auth.session_absolute_timeout_hours` | New key (schema change at G1 work order) | `int`, `[1, 168]`, default `12` | Absolute maximum lifetime of a signed session |
-| `auth.bootstrap_token_ttl_min` | New key (schema change at G1 work order) | `int`, `[5, 60]`, default `15` | Expiry window for first-run OS-user-bound bootstrap token |
+Per `OWNER_DECISIONS.md` `OWN-10`, zero operational values may be hard-coded; every key below is exposed on the in-app Settings page with current value, default, recommended value, plain hover help, and validated safe range (locked safety floors are shown read-only with explanation).
+
+| Config Key | Status | Admin Label | Plain Description (Hover Help) | Type | Default | Recommended | Safe Range | Settings-Page Group |
+|---|---|---|---|---|---|---|---|---|
+| `auth.method` | Existing (`config/config.schema.yaml:191`) | Sign-in method | Where user accounts and passwords are kept (`local` inside the app by default, per D13). | `enum` | `local` | `local` | `[local, sql_table]` | Users > Login |
+| `auth.hashing` | Existing (`config/config.schema.yaml:192`) | Password hashing method | Algorithm used for password verification (`local` always enforces `pbkdf2_sha256`). | `enum` | `pbkdf2_sha256` | `pbkdf2_sha256` | `[pbkdf2_sha256, bcrypt, sha256_salt_prefix]` | Users > Login |
+| `auth.pbkdf2_iterations` | Existing (`config/config.schema.yaml:193`) | Password hash iterations | Number of PBKDF2-HMAC-SHA256 rounds; higher protects local passwords better. | `int` | `600000` | `600000` | `[210000, 10000000]` | Users > Login > Advanced |
+| `auth.min_password_length` | Existing (`config/config.schema.yaml:194`) | Minimum password length | Shortest password accepted when creating or resetting local user accounts (D13). | `int` | `12` | `12` | `[8, 128]` | Users > Login |
+| `auth.allow_weak_hashing` | Existing (`config/config.schema.yaml:195`) | Allow weak test hashes | Test-only switch for `sql_table` SHA-256 fixtures; never allowed for local users. | `bool` | `false` | `false` | `[false, true]` | Users > Login > Advanced |
+| `auth.lockout_after_failures` | Existing (`config/config.schema.yaml:196`) | Lockout after failed sign-ins | Consecutive wrong passwords before temporarily locking the user account. | `int` | `5` | `5` | `[3, 20]` | Users > Login |
+| `auth.users_table` | Existing (`config/config.schema.yaml:198`) | External users table (excluded) | Table name for optional `sql_table` login; never indexed or sent to the AI model (S19). | `string` | `"app_users"` | `"app_users"` | Valid SQL identifier | Users > Login |
+| `roles.fail_closed` | Existing (`config/config.schema.yaml:209`) | Deny access by default | Always blocks unmapped or unauthenticated data access until explicitly allowed (Q13). | `bool` | `true` | `true` | Read-only (locked safety floor: default-deny ACL) | Users > Roles |
+| `roles.definitions` | Existing (`config/config.schema.yaml:206`) | Initial role seed | Optional one-time bootstrap seed copied into `auth_acl.sqlite` on first run (see §0.2). | `list[role]` | `[{admin}, {user}]` | `[{admin}, {user}]` | Valid role objects | Users > Roles |
+| `roles.scope_dimension` | Existing (`config/config.schema.yaml:208`) | Initial scope dimension | Optional one-time bootstrap seed dimension for first-run seeding (see §0.2). | `string` | `null` | `null` | Registered dimension ID or `null` | Users > Roles |
+| `roles.scope_column` | Existing (`config/config.schema.yaml:207`) | External scope column | Optional one-time bootstrap seed column for `sql_table` login mode (see §0.2). | `string` | `null` | `null` | Valid column name or `null` | Users > Roles |
+| `sources.credential_storage` | Existing (`config/config.schema.yaml:65`) | Credential vault backend | Stores passwords only in the computer's encrypted OS vault (`keyring 25.7.0` / DPAPI). | `enum` | `os_keychain` | `os_keychain` | Read-only (locked safety floor: no plaintext secrets) | Sources > Databases > Advanced |
+| `conversation.cache_answers_until_refresh` | Existing (`config/config.schema.yaml:181`) | Cache answers until refresh | Reuses verified answers per user scope and ACL epoch until data or permissions change. | `bool` | `true` | `true` | `[false, true]` | Settings > Chat |
+| `conversation.latest_bypasses_cache` | Existing (`config/config.schema.yaml:182`) | Live check for latest questions | Forces live source and ACL epoch revalidation whenever a user asks for current/latest data. | `bool` | `true` | `true` | Read-only (locked safety floor: Q26b live freshness) | Settings > Chat |
+| `privacy.mask_customer_data` | Existing (`config/config.schema.yaml:260`) | Mask customer contact fields | Hides phone, email, and customer references in displayed tables and exports (D6). | `bool` | `false` | `false` | `[false, true]` | Settings > Privacy |
+| `privacy.log_customer_text` | Existing (`config/config.schema.yaml:261`) | Include customer text in logs | Off by default so free-text notes are stripped from audit logs unless troubleshooting. | `bool` | `false` | `false` | `[false, true]` | Settings > Privacy |
+| `auth.lockout_duration_min` | New key (schema change at G1 work order) | Account lockout minutes | Minutes a locked user must wait before signing in again unless unlocked by an admin. | `int` | `15` | `15` | `[1, 1440]` | Users > Login |
+| `auth.session_idle_timeout_min` | New key (schema change at G1 work order) | Session idle timeout (minutes) | Minutes of inactivity before a signed user session expires automatically. | `int` | `30` | `30` | `[5, 480]` | Users > Login > Advanced |
+| `auth.session_absolute_timeout_hours` | New key (schema change at G1 work order) | Maximum session length (hours) | Longest time a sign-in session remains valid before requiring a fresh sign-in. | `int` | `12` | `12` | `[1, 168]` | Users > Login > Advanced |
+| `auth.bootstrap_token_ttl_min` | New key (schema change at G1 work order) | First-run setup token expiry (minutes) | Minutes the one-time local admin bootstrap token remains valid after first startup. | `int` | `15` | `15` | `[5, 60]` | Users > Login > Advanced |
 
 ### 0.2 Supersedes / Schema Changes
 - **Single Runtime Authority (`B2`):** `auth_acl.sqlite` is the **sole authoritative policy store** at runtime.
@@ -67,7 +69,9 @@
    - Evaluated **only** after table-level access resolves to `ALLOW`.
    - A row-level `DENY` rule (having a non-trivial row predicate `P_deny`, e.g., `store_id = 2`) excludes matching rows without rejecting the entire table request:
      `allowed_rows = (UNION of ALLOW row predicates across active roles) EXCEPT (UNION of DENY row predicates across active roles)`
-     compiled into SQL as `(allow_pred_1 OR allow_pred_2 ...) AND NOT (deny_pred_1 OR deny_pred_2 ...)`.
+     compiled into SQL with **fail-safe `NULL` semantics** as:
+     `COALESCE((allow_pred_1 OR allow_pred_2 ...), FALSE) AND NOT COALESCE((deny_pred_1 OR deny_pred_2 ...), TRUE)`.
+     Under SQL three-valued logic, any row whose scoped column is `NULL` evaluates to `UNKNOWN`, which `COALESCE(..., FALSE)` on `ALLOW` and `COALESCE(..., TRUE)` on `DENY` both resolve strictly as **denied** (fail-closed).
    - If the principal has no `ALLOW` row predicate on the table, or if `allowed_rows` evaluates statically to empty, the query returns zero rows / `DENY`.
 3. **Column & D26 Sensitivity Enforcement:**
    - Within the authorized row scope, column access requires column-level `ALLOW` (inherited from table `ALLOW` unless column-level `DENY` exists) **intersected** with D26 rules: `secret` columns are always denied everywhere; `contact_data` columns are denied from value index, knowledge cards, and LLM context, and permitted only in code-rendered query result tables.
@@ -94,13 +98,13 @@ Logic in this section implements `REUSE_MAP.md` §2 component #3 (**Pre-retrieva
 
 ## 4. Connector Capability → Behavior Matrix (`M6`) — Normative
 
-Every source connector declares `{supports_acl_epoch: bool, supports_row_delete_delta: bool, supports_live_revalidation: bool}` and implements `check_resource_exists(ids)` / `fetch_delete_delta(since_watermark)` when supported:
+Every source connector declares `{supports_acl_epoch: bool, supports_row_delete_delta: bool, supports_live_revalidation: bool}` and implements `fetch_source_acl_epoch()` / `check_resource_exists(ids)` / `fetch_delete_delta(since_watermark)` when supported:
 
-| `supports_live_revalidation` | `supports_row_delete_delta` | Runtime Behavior (Query, Cache, Citations, Export) | Unavailable Authority / Error |
-|---|---|---|---|
-| `true` | `true` | Query-time live ACL & delete-delta check pre- and post-execution; deleted IDs immediately evicted from cache & index before next refresh. | **Fail closed** (`MSG-ACC-01` / audit `access_denied`). |
-| `true` | `false` | Query-time live ACL check + `check_resource_exists(cited_ids)` before returning cached/indexed items; full delete reconciliation on next `complete_snapshot=true` refresh (`PUBLICATION_CONTRACT.md` §3). | **Fail closed** on existence/ACL check failure. |
-| `false` | `false` or `true` | Snapshot-bounded access only up to resolved per-source `max_age_hours` (labelled `"snapshot-bounded"`); `"latest"` queries **refused** (`fail_closed`); all access **refused** once age exceeds `max_age_hours` (policy governed by Owner Decision `OD-05`). | **Fail closed** when age unknown or expired. |
+| `supports_live_revalidation` | `supports_acl_epoch` | `supports_row_delete_delta` | Runtime Behavior (Query, Cache, Citations, Export) | Unavailable Authority / Error |
+|---|---|---|---|---|
+| `true` | `true` | `true` | Query-time live check of both local `auth_acl.sqlite` epoch AND source `fetch_source_acl_epoch()` (bound into cache key) plus `fetch_delete_delta()` pre- and post-execution; revoked/deleted IDs evicted before next refresh. | **Fail closed** (`MSG-ACC-01` / audit `access_denied`). |
+| `true` | `false` | `false` or `true` | Query-time local `auth_acl.sqlite` epoch check plus `check_resource_exists(cited_ids)` (or `fetch_delete_delta()` when supported) before serving cached/indexed items; full delete reconciliation on next `complete_snapshot=true` refresh (`PUBLICATION_CONTRACT.md` §3). | **Fail closed** on existence/ACL check failure. |
+| `false` | `false` or `true` | `false` or `true` | Snapshot-bounded access only up to resolved per-source `max_age_hours` (labelled `"snapshot-bounded"`); `"latest"` queries **refused** (`fail_closed`); all access **refused** once age exceeds `max_age_hours` (governed by Owner Decision `OD-05`). | **Fail closed** when age unknown or expired. |
 
 ---
 
@@ -111,8 +115,8 @@ Every source connector declares `{supports_acl_epoch: bool, supports_row_delete_
 2. **Password Policy, Constant-Time Verify & `sql_table` Exclusion (`D13`, `S9`):**
    - Default `auth.method: local`: PBKDF2-HMAC-SHA256 (`auth.pbkdf2_iterations >= 600000`), per-user `secrets.token_bytes(32)` salt, `auth.min_password_length >= 12`, verified strictly via `hmac.compare_digest`. Weak hashes are rejected for local users.
    - Optional `auth.method: sql_table`: `auth.users_table` is excluded from discovery, FTS5/vector indexing, and LLM context (`S19`).
-3. **User Lifecycle & Lockout:**
-   - Create, disable (immediate session invalidation + `acl_epoch += 1`), delete (removes bindings + writes revocation ledger entry + `acl_epoch += 1`).
+3. **User Lifecycle, Revocation Ledger & Lockout (`N-1`):**
+   - **Every** user disable, user delete, role-binding removal, or policy revocation increments `acl_epoch` atomically, invalidates active sessions (`session_generation += 1`), and appends a signed/hashed record `{principal_id, action: "disable"|"delete"|"role_revoke"|"policy_revoke", acl_epoch, timestamp, sha256}` to `revocation_ledger.jsonl` (written locally alongside `auth_acl.sqlite` and synchronously replicated to the `OD-06` off-box target whenever configured; `PUBLICATION_CONTRACT.md` §4).
    - Failed logins increment `failed_attempts`; reaching `auth.lockout_after_failures` (`5`) locks the account for `auth.lockout_duration_min` (`15 min`). Admin unlock/reset clears lockout, requires password `>= auth.min_password_length`, and increments `session_generation`.
 4. **Role Dependencies & Atomic Last-Admin Protection (`M10`):**
    - Role deletion/rename checks dependent users and policies; blocked if dependencies exist until reassigned.
@@ -164,7 +168,8 @@ Minimum required: 5 positive, 5 negative, 3 adversarial. All fixtures defined in
 | `ACC-PREV-004` | positive | B2, M10 | `F2.fact_tickets`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | Admin runs Policy Preview for `t1_analyst` (`pol_06`) on `F2.fact_tickets.requester_email` (`contact_data`). | Preview shows `row_predicate: team='Tier1'`, `query_result: ALLOW`, `value_index: DENY`, `llm_context: DENY` — Source: hand |
 | `ACC-CACHE-005` | positive | B2, M6 | `F1.fact_sales_daily`, `F3.principals` — Example (domain: Retail Sales) | `north_mgr` queries `SUM(revenue)` at `acl_epoch=5, watermark=100`; repeats query with unchanged epoch & watermark. | Cache hit returns `14400.00` (`acl_epoch=5, watermark=100`) — Source: hand |
 | `ACC-OVERLAP-014` | positive | B2 | `F1.fact_sales_daily`, `F3.principals` — Example (domain: Retail Sales) | `overlap_user` (`pol_02` ALLOW `region='North'` + `pol_05` DENY `store_id=2`) queries `SUM(revenue)`. | `ALLOW EXCEPT DENY` returns Store 1 only: `12400.00` (not `14400.00`) — Source: reference SQL (`SELECT SUM(revenue) FROM fact_sales_daily WHERE store_id IN (1,2) AND NOT (store_id = 2)` = `12400.00`) |
-| `ACC-DENY-006` | negative | B2 | `F1.fact_payroll`, `F3.principals` — Example (domain: Retail Sales) | `south_mgr` (`pol_04` DENY `F1.fact_payroll`) queries `SUM(salary_usd)`. | Resource-level `DENY` blocks query; `MSG-ACC-01` shown — Source: hand |
+| `ACC-DENY-006` | negative | B2 | `F1.fact_payroll`, `F3.principals` — Example (domain: Retail Sales) | `south_mgr` (no ALLOW on `F1.fact_payroll`, plus `pol_04` DENY) queries `SUM(salary_usd)`. | Default-deny + resource `DENY` blocks query; `MSG-ACC-01` shown — Source: hand |
+| `ACC-DENY-018` | negative | B2 | `F1.fact_payroll`, `F3.principals` — Example (domain: Retail Sales) | `bob` (`p_admin_restricted`: holds BOTH `admin` `ALLOW *` `pol_01` AND explicit `deny_payroll` `DENY F1.fact_payroll` `pol_04`) queries `SUM(salary_usd)`. | Explicit resource `DENY` overrides active `ALLOW *`; query refused with `MSG-ACC-01` — Source: hand |
 | `ACC-PWD-007` | negative | M10 | `F3.principals` — Example (domain: IT Helpdesk Tickets) | Admin attempts to create local user with 8-char password (`< auth.min_password_length=12`). | Rejected naming `auth.min_password_length` — Source: hand |
 | `ACC-ROLE-008` | negative | M10 | `F3.principals` — Example (domain: Retail Sales) | Delete `region_north` while `north_mgr` assigned, OR two concurrent requests try to disable sole admin `alice`. | Role-dependency error blocks delete; atomic `BEGIN IMMEDIATE` last-admin check blocks disabling `alice` — Source: hand |
 | `ACC-AUTH-009` | negative | M6 | `F2.fact_tickets`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | Source with `supports_live_revalidation=false` exceeds `sql_max_age_hours`, OR live revalidation returns unavailable error. | `PolicyGate` fails closed with `MSG-ACC-01`; `access_denied` logged — Source: hand |

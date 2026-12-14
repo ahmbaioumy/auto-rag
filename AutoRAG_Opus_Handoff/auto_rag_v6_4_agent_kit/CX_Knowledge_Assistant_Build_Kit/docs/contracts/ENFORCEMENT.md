@@ -1,6 +1,6 @@
 # Kit, Skill & Runtime Enforcement Contract (`M9`, `N1`)
 
-**Status:** Frozen pre-G1 design contract (WO-K2, Fix Round 1).
+**Status:** Frozen pre-G1 design contract (WO-K2, Fix Round 2).
 **Kit sources used:**
 - `docs/KIT_USAGE_POLICY.md` (`ALLOWED` — precedence & ALLOWED/RESTRICTED/HISTORICAL rules)
 - `docs/KIT_FILE_MAP.md` (`ALLOWED` — authoritative status map of all 239 kit files)
@@ -16,15 +16,17 @@
 
 ---
 
-## 0. Config Key Map — Normative
+## 0. Config Key Map (`OWN-10` Admin-UI Settings) — Normative
 
-| Config Key | Status | Type / Range / Default | Purpose |
-|---|---|---|---|
-| `network.allowed_hosts` | Existing (`config/config.schema.yaml:53`) | `list[string]`, default `["127.0.0.1"]` | Startup P1 allow-list enforcement |
-| `refresh.mode` | Existing (`config/config.schema.yaml:143`) | `enum`, `[scheduled, manual, freshness_triggered]`, default `scheduled` | Startup P3 default check |
-| `refresh.sql_stale_behavior` | Existing (`config/config.schema.yaml:149`) | `enum`, `[fail_closed]`, locked `fail_closed` | Locked P3 fail-closed floor |
-| `plugins.run_out_of_process` | Existing (`config/config.schema.yaml:270`) | `bool`, locked `true` | Plugin worker isolation gate |
-| `plugins.require_approved_hash` | Existing (`config/config.schema.yaml:271`) | `bool`, locked `true` | Startup `manifest.yaml` SHA-256 verification |
+Per `OWNER_DECISIONS.md` `OWN-10`, zero operational values may be hard-coded; every key below is exposed on the in-app Settings page with current value, default, recommended value, plain hover help, and validated safe range (locked safety floors are shown read-only with explanation).
+
+| Config Key | Status | Admin Label | Plain Description (Hover Help) | Type | Default | Recommended | Safe Range | Settings-Page Group |
+|---|---|---|---|---|---|---|---|---|
+| `network.allowed_hosts` | Existing (`config/config.schema.yaml:53`) | Allowed hostnames / IPs | Hosts the app may contact at startup (`127.0.0.1` plus explicitly approved SQL hosts). | `list[string]` | `["127.0.0.1"]` | `["127.0.0.1"]` | Loopback + approved internal SQL hosts only | Settings > Network |
+| `refresh.mode` | Existing (`config/config.schema.yaml:143`) | Refresh trigger mode | Default per-source refresh mode validated at startup (`scheduled` per P3). | `enum` | `scheduled` | `scheduled` | `[scheduled, manual, freshness_triggered]` | Refresh |
+| `refresh.sql_stale_behavior` | Existing (`config/config.schema.yaml:149`) | Stale SQL safety policy | Refuses `"latest"` answers whenever SQL freshness cannot be proven. | `enum` | `fail_closed` | `fail_closed` | Read-only (locked safety floor: P3) | Refresh > Sources |
+| `plugins.run_out_of_process` | Existing (`config/config.schema.yaml:270`) | Isolate domain-pack plugins | Runs optional domain-pack calculation plugins in an isolated worker process. | `bool` | `true` | `true` | Read-only (locked safety floor: plugin isolation) | Knowledge > Domain pack |
+| `plugins.require_approved_hash` | Existing (`config/config.schema.yaml:271`) | Verify plugin file checksums | Refuses to load any domain-pack plugin whose SHA-256 differs from `manifest.yaml`. | `bool` | `true` | `true` | Read-only (locked safety floor: integrity) | Knowledge > Domain pack |
 
 ---
 
@@ -53,6 +55,8 @@ Before any work order passes audit:
    - Any `HISTORICAL` file in `docs/KIT_FILE_MAP.md` was cited as a requirement or implemented from.
    - Any skill in `skills required` was skipped or lacks step + evidence in the worker report.
    - Custom from-scratch code was written where `REUSE_MAP.md` §1 provides a pinned reusable component (outside the 6 must-write components in `REUSE_MAP.md` §2 without an approved ADR).
+   - **Zero Hard-Coded Values / Non-Editable Settings (`OWN-10`):** Any hard-coded operational parameter, threshold, schedule, path, or label — or any setting lacking an in-app settings-page control with current value, default, recommended value, plain hover help, and safe range (or read-only display with explanation for locked safety floors) — is an automatic audit **FAIL**.
+   - **Built-In Manual & Glossary (`OWN-10`):** At UI gates (`G7`/`G8`), any build missing the in-app manual covering every feature and setting, with a searchable index and plain-English glossary, is an automatic audit **FAIL**.
 
 ---
 
@@ -81,10 +85,11 @@ Minimum required: 3 positive, 3 negative, 2 adversarial. All fixtures defined in
 | ID | Category | Gap IDs | Fixture & Domain | Scenario & Input | Expected Value & Source |
 |---|---|---|---|---|---|
 | `ENF-WO-001` | positive | M9 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Work-order brief lists `docs/REUSE_MAP.md` (`ALLOWED`), `config/config.schema.yaml` (`RESTRICTED` with P1/P2 condition), and repo-relative `skills required`; worker report logs steps + evidence. | Brief & worker report pass pre-audit completeness check — Source: hand |
-| `ENF-DEP-002` | positive | M9 | `F2.fact_tickets` — Example (domain: IT Helpdesk Tickets) | Wheelhouse manifest contains only pinned `REUSE_MAP.md` §1 dependencies (`SQLAlchemy 2.1.10`, `sqlglot 30.40.0`, `pymssql 2.4.8`, `FastAPI 0.168.0`). | Dependency allow-list check passes (`0` unapproved/copyleft packages) — Source: hand |
+| `ENF-DEP-002` | positive | M9 | `F2.fact_tickets` — Example (domain: IT Helpdesk Tickets) | Wheelhouse manifest contains only pinned `REUSE_MAP.md` §1 dependencies (`SQLAlchemy 2.1.10`, `sqlglot 30.40.0`, `pymssql 2.4.8`, `FastAPI 0.168.0`, `psutil 7.0.0` per `D-REUSE-06`). | Dependency allow-list check passes (`0` unapproved/copyleft packages) — Source: hand |
 | `ENF-START-003` | positive | N1 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | App starts with `network.allowed_hosts: ["127.0.0.1"]`, `refresh.mode: scheduled`, `refresh.sql_stale_behavior: fail_closed`, and valid pack (`D-01..D-10`). | Startup validator passes; engine binds `127.0.0.1` — Source: hand |
 | `ENF-HIST-004` | negative | M9 | `F2.fact_tickets` — Example (domain: IT Helpdesk Tickets) | Work-order brief or contract cites `docs/AUTO_RAG_ARCHITECTURE_v5.md` (`HISTORICAL` in `KIT_FILE_MAP.md`). | Auditor & `CHECKS.md` gate fail immediately with `HISTORICAL_SOURCE_FORBIDDEN` — Source: hand |
 | `ENF-SKILL-005` | negative | M9 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Worker report omits `property-based-testing` from `skills applied` even though it was in `skills required`. | Auditor gate rejects submission (`MISSING_REQUIRED_SKILL`) — Source: hand |
 | `ENF-CFG-006` | negative | N1 | `F2.fact_tickets` — Example (domain: IT Helpdesk Tickets) | Startup config sets `network.allowed_hosts: ["api.openai.com"]` or overrides locked `refresh.sql_stale_behavior: allow_stale`. | Startup validator fails closed with `MSG-OFF-03` naming the invalid field — Source: hand |
 | `ENF-REUSE-007` | adversarial | M9 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Worker introduces `Desbordante` (AGPL-3) or writes a custom SQL parser instead of `sqlglot 30.40.0` without an ADR. | Dependency allow-list + `differential-review` reject PR (`UNAPPROVED_DEPENDENCY` / `REUSE_VIOLATION`) — Source: hand |
 | `ENF-PACK-008` | adversarial | N1 | `F2.fact_tickets` — Example (domain: IT Helpdesk Tickets) | Tampered domain pack modifies `plugins/calc.py` hash without updating `manifest.yaml` SHA-256, or imports `socket` inside a plugin. | Startup `D-01/D-05` check (`plugins.require_approved_hash`) refuses pack/plugin and logs security event — Source: hand |
+| `ENF-OWN10-009` | negative | N1 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | A PR introduces a hard-coded threshold in `engine/` (not editable on Settings page) OR omits a setting/feature from the built-in manual and glossary at UI gate `G7`/`G8`. | Auditor gate fails submission immediately (`OWN10_HARDCODED_OR_UNDOCUMENTED_SETTING`) — Source: hand |

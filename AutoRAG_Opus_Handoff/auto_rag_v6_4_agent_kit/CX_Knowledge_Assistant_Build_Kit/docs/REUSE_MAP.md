@@ -29,6 +29,7 @@
 | Offline Windows packaging | `python-build-standalone` (MPL-2.0/PSF, offline Y, no-admin Y) + offline wheelhouse (D-REUSE-05); `PyInstaller 6.22.3` (GPLv2+commercial exc.) avoided as primary | Tool | Include PSF/MPL notices; `python-build-standalone` avoids PyInstaller AV false-positives; keep ONNX/Docling/GGUF weights external to exe. |
 | User/role mgmt & login | Python stdlib `hashlib.pbkdf2_hmac` (600k) + `secrets` + `sqlite3` + `itsdangerous 2.2.0` (BSD-3, offline Y, no-admin Y) | Library (stdlib) | Enforce lockout, min-len 12, fail-closed roles (`roles.fail_closed`); exclude `sql_table` users table from discovery/index. |
 | Audit logging | `structlog 26.1.0` (MIT/Apache-2.0, offline Y, no-admin Y) + append-only SQLite audit table | Library | Log principal, SQL/plan hash, ACL epoch, watermark, egress blocks; strip customer text (`privacy.log_customer_text`). |
+| OS connection-table monitor | `psutil 7.0.0` (BSD-3-Clause, offline Y, no-admin Y), wheel staged offline per `D-REUSE-02` (`D-REUSE-06`) | Library | Scans engine PID + managed child PIDs (TCP/UDP) at configured poll interval (`detect-and-kill`, bounded `<250 ms` burst leakage residual risk). |
 
 ---
 
@@ -59,3 +60,4 @@
 - **D-REUSE-03 (Search & vector store):** Ship SQLite FTS5 first; G0 only inventories `lancedb 0.42.1` Windows wheel availability and licence on the target PC (`docs/V6_2_GATES_G0_G10.md:25`), while pre-filter ACL, delete/tombstone, and crash-recovery checks move to the **G6 entry gate** (FTS5 used until then).
 - **D-REUSE-04 (Local LLM runtime):** `llama.cpp` `llama-server` on `127.0.0.1` (user-started LM Studio allowed as an OpenAI-compatible loopback alternative), with JSON-schema/GBNF constrained decoding.
 - **D-REUSE-05 (Packaging, UI & refresh host):** `python-build-standalone` + FastAPI/Jinja2/local `htmx` loopback UI (`127.0.0.1`). Scheduled refresh uses per-user Windows Task Scheduler + in-app `APScheduler`; an always-on host is deferred to the P4 company stage.
+- **D-REUSE-06 (OS connection-table monitor, 2026-12-14):** `psutil 7.0.0` (BSD-3-Clause, wheel staged offline per `D-REUSE-02`) for standard-user OS connection-table scanning of the engine PID and managed child PIDs (detect-and-kill watchdog).

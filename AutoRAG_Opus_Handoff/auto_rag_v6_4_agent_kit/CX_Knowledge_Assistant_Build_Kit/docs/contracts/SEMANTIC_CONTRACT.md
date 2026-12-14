@@ -1,6 +1,6 @@
 # Semantic Contract (`B1`, `M1`, `M2`, `M3`, `M4`, `M7`, `M8`)
 
-**Status:** Frozen pre-G1 design contract (WO-K2, Fix Round 1).
+**Status:** Frozen pre-G1 design contract (WO-K2, Fix Round 2).
 **Kit sources used:**
 - `docs/REUSE_MAP.md` (`ALLOWED` — §1 pinned libraries & §2 must-write #1, #2, #5)
 - `docs/SEMANTIC_QUERY_PLANNER.md` (`ALLOWED` — R1–R19 planning rules, plan certificate)
@@ -15,31 +15,34 @@
 
 ---
 
-## 0. Config Key Map — Normative
+## 0. Config Key Map (`OWN-10` Admin-UI Settings) — Normative
 
-| Config Key | Status | Type / Range / Default | Purpose |
-|---|---|---|---|
-| `auto_build.inclusion_min_share` | Existing (`config/config.schema.yaml:106`) | `float`, `[0.8, 1.0]`, default `0.99` | Minimum inclusion share (`1 - orphan_rate`) for candidate & exact IND verification |
-| `auto_build.chance_overlap_alpha` | Existing (`config/config.schema.yaml:107`) | `float`, `[1e-6, 0.1]`, default `0.001` | Maximum hypergeometric p-value for statistical chance-overlap join proof |
-| `auto_build.min_key_domain_size` | Existing (`config/config.schema.yaml:108`) | `int`, `[2, 100000]`, default `20` | Minimum distinct values in target key for statistical-only join proof |
-| `auto_build.max_key_columns` | Existing (`config/config.schema.yaml:116`) | `int`, `[1, 6]`, default `3` | Maximum columns tested together as a table unique key / grain |
-| `auto_build.rule_match_share` | Existing (`config/config.schema.yaml:103`) | `float`, `[0.9, 1.0]`, default `0.995` | Minimum row share satisfying an identity or stock continuity rule |
-| `auto_build.rule_tolerance` | Existing (`config/config.schema.yaml:104`) | `float`, `[0, 1000]`, default `1.0` | Absolute rounding tolerance for discovered rules and numeric verification |
-| `auto_build.rule_rel_tolerance` | Existing (`config/config.schema.yaml:105`) | `float`, `[0, 0.1]`, default `0.0005` | Relative rounding tolerance (`0.05%`) for discovered rules and numeric verification |
-| `auto_build.min_precision` | Existing (`config/config.schema.yaml:100`) | `float`, `[0.80, 0.999]`, default `0.95` | Target precision for calibrated acceptance threshold |
-| `auto_build.sample_coverage_max_share` | Existing (`config/config.schema.yaml:109`) | `float`, `[0.01, 0.9]`, default `0.2` | Event coverage ceiling classifying a fact table as `completeness: sample` |
-| `auto_build.exclude_sensitive_columns` | Existing (`config/config.schema.yaml:123`) | `bool`, locked `true` | Enforces D26 `secret` and `contact_data` profiling exclusions |
-| `evaluation.calibration_min_lower_bound` | Existing (`config/config.schema.yaml:220`) | `float`, `[0.5, 0.999]`, default `0.90` | D24 pooled 95% lower precision bound on held-out databases |
-| `planner.min_coverage_pct` | Existing (`config/config.schema.yaml:231`) | `int`, `[50, 100]`, default `100` | Required time-bucket coverage before unlabelled totals (R14) |
-| `planner.default_version_rule` | Existing (`config/config.schema.yaml:232`) | `enum`, `[latest_approved, latest]`, default `latest_approved` | Default single-version filter for versioned facts (R15) |
-| `answer.generated_sql_fallback` | Existing (`config/config.schema.yaml:235`) | `bool`, default `false` | D19: keeps free-SQL fallback off; all numeric queries use typed plans |
-| `answer.number_leak_check` | Existing (`config/config.schema.yaml:240`) | `bool`, locked `true` | Mandatory number-leak and claim-binding guard |
-| `answer.ask_when_ambiguous` | Existing (`config/config.schema.yaml:243`) | `bool`, default `true` | Prompt clarification when metric/path ambiguity cannot be settled |
-| `knowledge.format_version` | Existing (`config/config.schema.yaml:135`) | `string`, default `"ossie-0.3+cx1"` | Semantic registry schema version |
-| `auto_build.graph_lambda_ambig` | New key (schema change at G1 work order) | `float`, `[0.0, 10.0]`, default `0.5` | Penalty weight per ambiguous `(fact, dimension)` multi-path pair in join forest |
-| `auto_build.graph_lambda_len` | New key (schema change at G1 work order) | `float`, `[0.0, 5.0]`, default `0.2` | Penalty weight per extra hop (`hops - 1`) in join forest objective |
-| `diagnosis.min_effect_pct` | New key (schema change at G1 work order) | `float`, `[0.0, 0.5]`, default `0.02` | Materiality threshold for reporting a contributing driver vs `"within normal range"` |
-| `verifier.timeout_ms` | New key (schema change at G1 work order) | `int`, `[500, 30000]`, default `5000` | Maximum wall-clock time for claim-binding & citation verification before fail-closed refusal |
+Per `OWNER_DECISIONS.md` `OWN-10`, zero operational values may be hard-coded; every key below is exposed on the in-app Settings page with current value, default, recommended value, plain hover help, and validated safe range (locked safety floors are shown read-only with explanation).
+
+| Config Key | Status | Admin Label | Plain Description (Hover Help) | Type | Default | Recommended | Safe Range | Settings-Page Group |
+|---|---|---|---|---|---|---|---|---|
+| `auto_build.inclusion_min_share` | Existing (`config/config.schema.yaml:106`) | Minimum join value match | Share of values in one column that must appear in the linked table before a join is trusted. | `float` | `0.99` | `0.99` | `[0.8, 1.0]` | Knowledge > Build > Advanced |
+| `auto_build.chance_overlap_alpha` | Existing (`config/config.schema.yaml:107`) | Join chance-match limit | How unlikely a random overlap must be before it counts as join evidence (smaller is stricter). | `float` | `0.001` | `0.001` | `[0.000001, 0.1]` | Knowledge > Build > Advanced |
+| `auto_build.min_key_domain_size` | Existing (`config/config.schema.yaml:108`) | Minimum unique keys for data-only join | Fewest distinct key values needed to prove a join from values alone without a declared key. | `int` | `20` | `20` | `[2, 100000]` | Knowledge > Build > Advanced |
+| `auto_build.max_key_columns` | Existing (`config/config.schema.yaml:116`) | Maximum columns per table key | Largest number of columns tested together to detect a table's unique row key. | `int` | `3` | `3` | `[1, 6]` | Knowledge > Build > Advanced |
+| `auto_build.rule_match_share` | Existing (`config/config.schema.yaml:103`) | Minimum rule match share | Share of rows that must satisfy a discovered formula or stock continuity rule. | `float` | `0.995` | `0.995` | `[0.9, 1.0]` | Knowledge > Build > Advanced |
+| `auto_build.rule_tolerance` | Existing (`config/config.schema.yaml:104`) | Absolute rounding allowance | Maximum absolute rounding difference allowed when checking formulas and numbers. | `float` | `1.0` | `1.0` | `[0, 1000]` | Knowledge > Build > Advanced |
+| `auto_build.rule_rel_tolerance` | Existing (`config/config.schema.yaml:105`) | Relative rounding allowance | Maximum percentage rounding difference allowed (`0.0005` = `0.05%`) when verifying numbers. | `float` | `0.0005` | `0.0005` | `[0, 0.1]` | Knowledge > Build > Advanced |
+| `auto_build.min_precision` | Existing (`config/config.schema.yaml:100`) | Target acceptance precision | Precision target used to calibrate confidence thresholds for labelled accepted items. | `float` | `0.95` | `0.95` | `[0.80, 0.999]` | Knowledge > Build > Advanced |
+| `auto_build.sample_coverage_max_share` | Existing (`config/config.schema.yaml:109`) | Sample-table threshold | Tables covering less than this share of events are treated as samples and never summed as totals. | `float` | `0.2` | `0.2` | `[0.01, 0.9]` | Knowledge > Build > Advanced |
+| `auto_build.exclude_sensitive_columns` | Existing (`config/config.schema.yaml:123`) | Exclude sensitive columns | Always protects secrets and excludes contact data from indexes and AI prompts (D26). | `bool` | `true` | `true` | Read-only (locked safety floor: prevents secret/PII leakage) | Knowledge > Build |
+| `evaluation.calibration_min_lower_bound` | Existing (`config/config.schema.yaml:220`) | Calibration minimum lower bound | Minimum 95% pooled precision lower bound on held-out calibration tests (D24). | `float` | `0.90` | `0.90` | `[0.5, 0.999]` | Benchmark > Gates |
+| `planner.min_coverage_pct` | Existing (`config/config.schema.yaml:231`) | Minimum time coverage % | Share of expected time buckets required before totals are shown without a gap warning. | `int` | `100` | `100` | `[50, 100]` | Knowledge > Advanced |
+| `planner.default_version_rule` | Existing (`config/config.schema.yaml:232`) | Default snapshot version rule | Which version is used when a table stores multiple forecast or restated snapshots. | `enum` | `latest_approved` | `latest_approved` | `[latest_approved, latest]` | Knowledge > Advanced |
+| `answer.generated_sql_fallback` | Existing (`config/config.schema.yaml:235`) | Allow generated SQL fallback | Off by default (D19) so numeric answers use only verified typed query plans. | `bool` | `false` | `false` | `[false, true]` | Settings > Answers |
+| `answer.number_leak_check` | Existing (`config/config.schema.yaml:240`) | Verify every answer number | Ensures every number in an answer matches verified query or citation evidence. | `bool` | `true` | `true` | Read-only (locked safety floor: blocks unverified numbers) | Settings > Answers |
+| `answer.ask_when_ambiguous` | Existing (`config/config.schema.yaml:243`) | Ask when question is ambiguous | Prompts one short clarifying question when a business term matches multiple definitions. | `bool` | `true` | `true` | `[false, true]` | Settings > Answers |
+| `answer.assumption_sensitivity_tolerance` | Existing (`config/config.schema.yaml:242`) | Alternative value difference threshold | Shows both main and alternative figures when two definitions differ by more than this share. | `float` | `0.01` | `0.01` | `[0, 0.5]` | Settings > Answers > Advanced |
+| `knowledge.format_version` | Existing (`config/config.schema.yaml:135`) | Knowledge format version | Schema version of saved knowledge files (Ossie core plus extensions). | `string` | `"ossie-0.3+cx1"` | `"ossie-0.3+cx1"` | Read-only (managed by migrations) | Knowledge > Advanced |
+| `auto_build.graph_lambda_ambig` | New key (schema change at G1 work order) | Duplicate-path penalty | Penalty applied when two join paths compete over the same foreign-key column set. | `float` | `0.5` | `0.5` | `[0.0, 10.0]` | Knowledge > Build > Advanced |
+| `auto_build.graph_lambda_len` | New key (schema change at G1 work order) | Extra-hop join penalty | Penalty per extra intermediate hop when selecting primary join paths. | `float` | `0.2` | `0.2` | `[0.0, 5.0]` | Knowledge > Build > Advanced |
+| `diagnosis.min_effect_pct` | New key (schema change at G1 work order) | Minimum meaningful driver change | Smallest relative driver impact reported as material rather than within normal range. | `float` | `0.02` | `0.02` | `[0.0, 0.5]` | Settings > Answers > Advanced |
+| `verifier.timeout_ms` | New key (schema change at G1 work order) | Answer verification timeout (ms) | Longest time allowed to check answer numbers before failing closed safely. | `int` | `5000` | `5000` | `[500, 30000]` | Settings > Answers > Advanced |
 
 ---
 
@@ -72,6 +75,8 @@ Logic in this section implements `REUSE_MAP.md` §2 component #2 (**Typed Semant
 Every `FormulaNode` is a discriminated union keyed by `kind`:
 - `{"kind": "literal", "value": float | int, "unit": str}`
 - `{"kind": "measure_ref", "measure_id": str}` (must resolve to a registered `Measure`)
+- `{"kind": "metric_ref", "metric_id": str}` (must resolve to a registered derived `Metric` in the active registry; validated for DAG acyclicity)
+- `{"kind": "subquery_measure_ref", "subquery_id": str, "alias": str}` (permitted only in `QueryPlanIR.post_agg_formula`; must match a declared `measures[].alias` in `fact_subqueries[subquery_id]`)
 - `{"kind": "column_ref", "table_id": str, "column": str}` (permitted only inside `COUNT` / `COUNT_DISTINCT` or `where_predicate`)
 - `{"kind": "unary_op", "op": "NEG" | "ABS", "operand": FormulaNode}`
 - `{"kind": "binary_op", "op": "ADD" | "SUB" | "MUL" | "DIV", "left": FormulaNode, "right": FormulaNode}`
@@ -115,11 +120,11 @@ Every `PredicateNode` (used in `where_predicate` and `QueryPlanIR.filters`) is a
         {"alias": "m_den", "agg": "SUM", "column": "revenue"}
       ],
       "filters": [],
-      "acl_predicate": {"kind": "compare", "col": {"table_id": "F1.fact_store_margin_ab", "column": "store_code"}, "op": "IS_NOT_NULL"}
+      "acl_predicate": {"kind": "compare", "col": {"kind": "column_ref", "table_id": "F1.fact_store_margin_ab", "column": "store_code"}, "op": "IS_NOT_NULL"}
     }
   ],
   "drill_across_join": {"mode": "NONE | FULL_OUTER_ON_CONFORMED_KEYS", "keys": []},
-  "post_agg_formula": {"kind": "binary_op", "op": "DIV", "left": {"kind": "measure_ref", "measure_id": "m_num"}, "right": {"kind": "measure_ref", "measure_id": "m_den"}},
+  "post_agg_formula": {"kind": "binary_op", "op": "DIV", "left": {"kind": "subquery_measure_ref", "subquery_id": "sq_1", "alias": "m_num"}, "right": {"kind": "subquery_measure_ref", "subquery_id": "sq_1", "alias": "m_den"}},
   "params": {},
   "certificate": {
     "home_facts": ["F1.fact_store_margin_ab"],
@@ -171,8 +176,8 @@ Logic in this section implements `REUSE_MAP.md` §2 component #1 (**Join/key/gra
      fitted on the development databases (`CC_POC`, `RETAIL_MIN`, `CC_POC_VARIANT`) and persisted in `calibration_curve.json`.
    - Objective over join forest `T`:
      `Objective(T) = sum_{e in T} w(e) - graph_lambda_ambig * ambiguity_count(T) - graph_lambda_len * sum_{e in T} max(0, hops(e) - 1)`
-     where `ambiguity_count(T)` is the count of `(fact, dimension)` pairs having `> 1` distinct join path in `T`.
-   - **Deterministic Solver:** Greedy Maximum-Weight Acyclic Forest — filter to `w(e) > 0` and `many_to_one`/`one_to_one` edges; sort deterministically by `(w(e) desc, declared_fk desc, qh_freq_norm desc, rel_id asc)`; accept the highest-weight non-cycling primary edge per `(fact, dimension, alias)` and record any runner-up valid path as an `R9` secondary candidate (queued to the optional exception list).
+     where `ambiguity_count(T)` counts competing join paths over the **same** `(fact, fk_col_set, dimension)` tuple only. Edges originating from **distinct** foreign-key column sets on the same fact (e.g., `store_id` vs `backup_store_id`, or `opened_date_id` vs `closed_date_id`) are independent role-playing aliases and contribute `0` to `ambiguity_count(T)`.
+   - **Deterministic Solver (Aligned with Objective):** Greedy Maximum-Weight Acyclic Forest — filter to `w(e) > 0` and `many_to_one`/`one_to_one` edges; sort deterministically by `(w(e) desc, declared_fk desc, qh_freq_norm desc, rel_id asc)`; iterate through sorted edges and add edge `e` to `T` iff `e` preserves acyclicity **and** strictly increases `Objective(T)` (`delta_Objective = w(e) - graph_lambda_ambig * delta_ambig - graph_lambda_len * max(0, hops(e) - 1) > 0`). Distinct-FK aliases are all kept when `w(e) > 0`; competing duplicate paths over the same `(fact, fk_col_set, dimension)` whose `delta_Objective <= 0` are excluded from the primary forest and recorded as `R9` secondary candidates (queued to the optional exception list).
 4. **Calibrated Confidence, Missing Evidence & `D24` Artifacts (`M1`):**
    - Fit isotonic regression on dev DBs mapping `w(e)` to calibrated precision `p_cal`; persist `calibration_curve.json` (`{model_type, weights, bins, ece, brier_score, threshold_at_min_precision, pooled_heldout_lower_bound}`).
    - **D24 Pooled Acceptance (`OWNER_DECISIONS.md:82`):** On held-out DBs, evaluate the 95% Wilson lower bound pooled across item types against `evaluation.calibration_min_lower_bound` (`0.90`). Per-type bounds are reported only. If the pooled bound is missed, accepted items **keep their labels** and no item becomes unlabelled.
@@ -239,10 +244,10 @@ Minimum required: 5 positive, 5 negative, 3 adversarial. All fixtures defined in
 | `SEM-ADD-001` | positive | B1, M3 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Query `closing_inventory` (`semi_additive:last`) for `store_id = 1` over `20261201..20261203` (`[120, 135, 110]`). | `110` (not `365`) — Source: reference SQL (`SELECT closing_inventory FROM fact_sales_daily WHERE store_id=1 ORDER BY date_id DESC LIMIT 1`) |
 | `SEM-RAT-002` | positive | B1, M3 | `F1.fact_store_margin_ab` — Example (domain: Retail Sales) | Combined `gross_margin_pct` across Store A (`200/1000=20%`) and Store B (`1800/3000=60%`). | `50.0%` (not naive avg `40.0%`) — Source: reference SQL (`SELECT CAST(SUM(gross_margin) AS DOUBLE)/NULLIF(CAST(SUM(revenue) AS DOUBLE),0) FROM fact_store_margin_ab`) |
 | `SEM-JOIN-003` | positive | M1, M2 | `F2.fact_tickets`, `F2.dim_priority` — Example (domain: IT Helpdesk Tickets) | Dense surrogate `priority_id` (`K=3 < 20`) with declared FK `fk_tickets_priority`, plus role-playing `opened_date_id`/`closed_date_id -> F1.dim_date`. | Retained as `verified-proof` via declared FK + `0` anti-join orphans; both aliased date edges active — Source: reference SQL (`LEFT ANTI JOIN` count = `0`) |
-| `SEM-DIAG-004` | positive | M4 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Multiplicative `revenue = units * avg_price`: baseline `units=100, avg_price=10, M0=1000`; current `units=120, avg_price=9, M1=1080`. | `ln(1.2)=+0.18232`, `ln(0.9)=-0.10536`, sum `= ln(1.08) = +0.07696`; `units` ranked #1 at `L2` (`abs(exp(0.18232)-1)=20% >= 2%`) — Source: hand |
+| `SEM-DIAG-004` | positive | M4 | `F1.fact_diag_mult` — Example (domain: Retail Sales) | Multiplicative `revenue = units * avg_price`: baseline `units=100, avg_price=10, M0=1000`; current `units=120, avg_price=9, M1=1080`. | `ln(1.2)=+0.18232`, `ln(0.9)=-0.10536`, sum `= ln(1.08) = +0.07696`; `units` ranked #1 at `L2` (`abs(exp(0.18232)-1)=20% >= 2%`) — Source: hand |
 | `SEM-VER-005` | positive | M7 | `F2.fact_tickets` — Example (domain: IT Helpdesk Tickets) | Query `open_tickets` for `team='Tier1'`, `20261201..20261207`. | `ClaimRecord` binds `4`, unit `tickets`, filter `team=Tier1`, `row_ids=[101,102,103,104]` — Source: reference SQL (`SELECT COUNT(*) FROM fact_tickets WHERE team='Tier1' AND status='open'`) |
 | `SEM-MIX-019` | positive | M4 | `F1.fact_mix_rate` — Example (domain: Retail Sales) | Ratio/mix decomposition: baseline `w=(0.50,0.50), r=(10,20) -> 15.00`; current `w=(0.75,0.25), r=(12,20) -> 14.00`. | `delta = -1.00`, `rate = +1.00`, `mix = -2.50`, `interaction = +0.50`; conservation `+1.00 - 2.50 + 0.50 = -1.00` — Source: hand |
-| `SEM-GRAPH-020` | positive | M1 | `F1.graph_3edge` — Example (domain: Retail Sales) | Greedy max-weight forest on `e1 (w=4.20)`, `e2 (w=1.80)`, `e3 (w=-0.40)` with `lambda_ambig=0.5, lambda_len=0.2`. | Primary tree selects `{e1}` (`Objective=4.20`); `e2` logged as R9 secondary candidate; `e3` rejected — Source: hand |
+| `SEM-GRAPH-020` | positive | M1, M2 | `F1.graph_3edge` — Example (domain: Retail Sales) | Greedy max-weight forest on distinct-FK aliases `e1 (store_id, w=4.20)` & `e2 (backup_store_id, w=1.80)`, competing 2-hop `e4 (store_id, hops=2, w=0.50)`, and failed `e3 (w=-0.40)` with `lambda_ambig=0.5, lambda_len=0.2`. | `e1` and `e2` both kept as distinct-FK aliases (`ambiguity_count=0`, `Objective=6.00`); adding `e4` drops objective to `5.80` (`-0.20 <= 0`) so `e4` is recorded as R9 secondary; `e3` rejected — Source: hand |
 | `SEM-FREETXT-014` | positive | M8 | `F2.fact_tickets`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | Owner approves `OD-01` ACL-scoped corpus exception for `resolution_notes`; `t1_analyst` searches `"VPN"`. | Indexes only `Tier1` rows (`ticket_id=102`), excludes `requester_email` (`contact_data`) — Source: hand |
 | `SEM-GRAIN-006` | negative | B1, R4 | `F1.fact_monthly_rent` — Example (domain: Retail Sales) | Request `monthly_store_rent` (monthly grain) broken down by `hour`. | Refused (`0` SQL executed) with `MSG-SEM-04` — Source: hand |
 | `SEM-ID-007` | negative | M3 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Identity `closing_inventory = opening_inventory + receipts - sales_qty` holds across all 7 rows; attempt to promote `closing_inventory` to `additive` over time. | Rejected: `semi_additive:last` precedence preserved — Source: hand |

@@ -1,6 +1,6 @@
 # Publication, Refresh & Operations Contract (`B3`, `M5`, `M11`)
 
-**Status:** Frozen pre-G1 design contract (WO-K2, Fix Round 1).
+**Status:** Frozen pre-G1 design contract (WO-K2, Fix Round 2).
 **Kit sources used:**
 - `docs/REUSE_MAP.md` (`ALLOWED` — §1 `sqlite3` FTS5, `lancedb 0.42.1`, `APScheduler 3.11.3`, `Alembic`, `D-REUSE-03`, `D-REUSE-05`; §2 must-write #4)
 - `docs/KNOWLEDGE_LAYER_SPEC.md` (`ALLOWED` — §3 on-disk layout per knowledge version, K8 admin-owned edits)
@@ -13,31 +13,34 @@
 
 ---
 
-## 0. Config Key Map — Normative
+## 0. Config Key Map (`OWN-10` Admin-UI Settings) — Normative
 
-| Config Key | Status | Type / Range / Default | Purpose |
-|---|---|---|---|
-| `knowledge.versions_to_keep` | Existing (`config/config.schema.yaml:131`) | `int`, `[2, 60]`, default `10` | Retained committed generations `v<NNN>` eligible for rollback |
-| `refresh.mode` | Existing (`config/config.schema.yaml:143`) | `enum`, `[scheduled, manual, freshness_triggered]`, default `scheduled` | Refresh trigger mode (`P3`: `scheduled` is mandatory default) |
-| `refresh.daily_time` | Existing (`config/config.schema.yaml:144`) | `time`, default `"02:00"` | Global fallback schedule when a source has none |
-| `refresh.sql_schedule` | Existing (`config/config.schema.yaml:145`) | `string`, default `daily_time` | Default schedule for SQL sources |
-| `refresh.sql_max_age_hours` | Existing (`config/config.schema.yaml:146`) | `int`, `[1, 8760]`, default `24` | Default SQL freshness limit before stale |
-| `refresh.sql_retries` | Existing (`config/config.schema.yaml:147`) | `int`, `[0, 10]`, default `3` | Default retry count for SQL sources |
-| `refresh.sql_retry_delay_min` | Existing (`config/config.schema.yaml:148`) | `int`, `[1, 240]`, default `15` | Default retry wait for SQL sources |
-| `refresh.sql_stale_behavior` | Existing (`config/config.schema.yaml:149`) | `enum`, `[fail_closed]`, locked `fail_closed` | Mandatory stale refusal policy for SQL sources |
-| `refresh.documents_schedule` | Existing (`config/config.schema.yaml:150`) | `string`, default `daily_time` | Default schedule for document sources |
-| `refresh.documents_max_age_hours` | Existing (`config/config.schema.yaml:151`) | `int`, `[1, 8760]`, default `24` | Default document freshness limit before stale |
-| `refresh.documents_retries` | Existing (`config/config.schema.yaml:152`) | `int`, `[0, 10]`, default `3` | Default retry count for document sources |
-| `refresh.documents_retry_delay_min` | Existing (`config/config.schema.yaml:153`) | `int`, `[1, 240]`, default `15` | Default retry wait for document sources |
-| `refresh.documents_stale_behavior` | Existing (`config/config.schema.yaml:154`) | `enum`, `[fail_closed]`, locked `fail_closed` | Mandatory stale refusal policy for document sources |
-| `refresh.per_source_overrides` | Existing (`config/config.schema.yaml:155`) | `list[source_refresh]`, default `[]` | Highest-precedence per-source schedule/max_age/retries/retry_delay_min |
-| `refresh.retry_count` | Existing (`config/config.schema.yaml:156`) | `int`, `[0, 10]`, default `3` | Global fallback retry count |
-| `refresh.retry_wait_min` | Existing (`config/config.schema.yaml:157`) | `int`, `[1, 240]`, default `15` | Global fallback retry wait minutes |
-| `backup.folder` | Existing (`config/config.schema.yaml:280`) | `path`, default `"backups"` | Destination folder for coordinated backups (off-box/encryption in `OD-06`) |
-| `backup.daily_time` | Existing (`config/config.schema.yaml:281`) | `time`, default `"03:30"` | Daily scheduled backup time |
-| `backup.keep_count` | Existing (`config/config.schema.yaml:282`) | `int`, `[1, 365]`, default `14` | Number of backup bundles retained |
-| `refresh.lease_ttl_sec` | New key (schema change at G1 work order) | `int`, `[60, 3600]`, default `300` | Heartbeat lease lifetime before a crashed run is reclaimed |
-| `refresh.heartbeat_interval_sec` | New key (schema change at G1 work order) | `int`, `[10, 300]`, default `30` | Interval at which an active refresh worker extends its lease |
+Per `OWNER_DECISIONS.md` `OWN-10`, zero operational values may be hard-coded; every key below is exposed on the in-app Settings page with current value, default, recommended value, plain hover help, and validated safe range (locked safety floors are shown read-only with explanation).
+
+| Config Key | Status | Admin Label | Plain Description (Hover Help) | Type | Default | Recommended | Safe Range | Settings-Page Group |
+|---|---|---|---|---|---|---|---|---|
+| `knowledge.versions_to_keep` | Existing (`config/config.schema.yaml:131`) | Past versions to keep | Number of committed knowledge versions retained on disk for one-click rollback. | `int` | `10` | `10` | `[2, 60]` | Knowledge > Versions |
+| `refresh.mode` | Existing (`config/config.schema.yaml:143`) | Refresh trigger mode | How knowledge refreshes start (`scheduled` per source is mandatory default per P3). | `enum` | `scheduled` | `scheduled` | `[scheduled, manual, freshness_triggered]` | Refresh |
+| `refresh.daily_time` | Existing (`config/config.schema.yaml:144`) | Fallback daily refresh time | Start time (24-hour clock) used by any source without its own schedule. | `time` | `"02:00"` | `"02:00"` | `"00:00"`–`"23:59"` | Refresh |
+| `refresh.sql_schedule` | Existing (`config/config.schema.yaml:145`) | Default SQL refresh schedule | Cron-like expression or `daily_time` applied to SQL sources unless overridden. | `string` | `daily_time` | `daily_time` | Valid cron or `daily_time` | Refresh > Sources |
+| `refresh.sql_max_age_hours` | Existing (`config/config.schema.yaml:146`) | Maximum SQL data age (hours) | Longest age of the last verified SQL generation before it is marked stale. | `int` | `24` | `24` | `[1, 8760]` | Refresh > Sources |
+| `refresh.sql_retries` | Existing (`config/config.schema.yaml:147`) | SQL refresh retries | Number of automatic retries after a failed SQL source refresh. | `int` | `3` | `3` | `[0, 10]` | Refresh > Sources |
+| `refresh.sql_retry_delay_min` | Existing (`config/config.schema.yaml:148`) | SQL retry wait (minutes) | Minutes to wait between consecutive SQL source retry attempts. | `int` | `15` | `15` | `[1, 240]` | Refresh > Sources |
+| `refresh.sql_stale_behavior` | Existing (`config/config.schema.yaml:149`) | Stale SQL safety policy | Keeps last verified version labelled stale and refuses `"latest"` when freshness is unproven. | `enum` | `fail_closed` | `fail_closed` | Read-only (locked safety floor: P3 stale refusal) | Refresh > Sources |
+| `refresh.documents_schedule` | Existing (`config/config.schema.yaml:150`) | Default document refresh schedule | Cron-like expression or `daily_time` applied to document folders unless overridden. | `string` | `daily_time` | `daily_time` | Valid cron or `daily_time` | Refresh > Sources |
+| `refresh.documents_max_age_hours` | Existing (`config/config.schema.yaml:151`) | Maximum document age (hours) | Longest age of the last verified document index before it is marked stale. | `int` | `24` | `24` | `[1, 8760]` | Refresh > Sources |
+| `refresh.documents_retries` | Existing (`config/config.schema.yaml:152`) | Document refresh retries | Number of automatic retries after a failed document refresh. | `int` | `3` | `3` | `[0, 10]` | Refresh > Sources |
+| `refresh.documents_retry_delay_min` | Existing (`config/config.schema.yaml:153`) | Document retry wait (minutes) | Minutes to wait between consecutive document refresh retry attempts. | `int` | `15` | `15` | `[1, 240]` | Refresh > Sources |
+| `refresh.documents_stale_behavior` | Existing (`config/config.schema.yaml:154`) | Stale document safety policy | Keeps last verified index labelled stale and refuses `"latest"` when freshness is unproven. | `enum` | `fail_closed` | `fail_closed` | Read-only (locked safety floor: P3 stale refusal) | Refresh > Sources |
+| `refresh.per_source_overrides` | Existing (`config/config.schema.yaml:155`) | Per-source refresh overrides | Custom schedule, max age, retries, and retry delay for individual named sources. | `list[source_refresh]` | `[]` | `[]` | Valid `source_refresh` list (`fail_closed` only) | Refresh > Sources > Advanced |
+| `refresh.retry_count` | Existing (`config/config.schema.yaml:156`) | Fallback retry count | Default retry count for any source without a source-type or per-source setting. | `int` | `3` | `3` | `[0, 10]` | Refresh |
+| `refresh.retry_wait_min` | Existing (`config/config.schema.yaml:157`) | Fallback retry wait (minutes) | Default minutes between retries for sources without a more specific setting. | `int` | `15` | `15` | `[1, 240]` | Refresh |
+| `refresh.incremental` | Existing (`config/config.schema.yaml:158`) | Incremental cursor loading | Reads only new or changed rows since the last committed checkpoint cursor. | `bool` | `true` | `true` | `[false, true]` | Refresh |
+| `backup.folder` | Existing (`config/config.schema.yaml:280`) | Backup destination folder | Folder where coordinated database, generation, and ledger backups are written (`OD-06`). | `path` | `"backups"` | `"backups"` | Writable local or approved off-box path | Settings > Backup |
+| `backup.daily_time` | Existing (`config/config.schema.yaml:281`) | Daily backup time | Time of day (24-hour clock) to capture an automated coordinated backup. | `time` | `"03:30"` | `"03:30"` | `"00:00"`–`"23:59"` | Settings > Backup |
+| `backup.keep_count` | Existing (`config/config.schema.yaml:282`) | Backups kept | Number of historical backup bundles retained before oldest bundles are rotated out. | `int` | `14` | `14` | `[1, 365]` | Settings > Backup |
+| `refresh.lease_ttl_sec` | New key (schema change at G1 work order) | Refresh worker lease timeout (sec) | Seconds without a worker heartbeat before a stalled refresh lock is reclaimed. | `int` | `300` | `300` | `[60, 3600]` | Refresh > Advanced |
+| `refresh.heartbeat_interval_sec` | New key (schema change at G1 work order) | Worker heartbeat interval (sec) | Seconds between worker lease heartbeats during an active refresh run. | `int` | `30` | `30` | `[10, 300]` | Refresh > Advanced |
 
 ---
 
@@ -51,12 +54,15 @@ Logic in this section implements `REUSE_MAP.md` §2 component #4 (**Transactiona
    - SQLite FTS5 is active from G1; `lancedb 0.42.1` vector generation stays disabled until G6 entry checks pass.
 2. **Global Commit Mutex, Rebase & Exact Fsync Order (`B3`, `M5`):**
    - Multiple sources may extract/stage deltas concurrently into distinct `staging/<run_id>/` folders, **never** writing directly to `v<NNN>/`.
-   - Promotion acquires **one global commit mutex** (`meta.commit.lock` OS file lock + `BEGIN IMMEDIATE` transaction on `meta.sqlite`):
+   - Promotion acquires **one global commit mutex** (`meta.commit.lock` OS file lock + `BEGIN IMMEDIATE` transaction on `meta.sqlite`). *(Design trade-off: holding the commit mutex during `v<NNN>` assembly serializes concurrent promotions, keeping heavy extraction/embedding outside the mutex; acceptable for POC and departmental refresh cadences.)*
      1. Read current `active_generation` (`G_curr`) inside the mutex and allocate monotonic `NNN = G_curr + 1`.
-     2. Assemble `v<NNN>/` as **rebase(`v<G_curr>` + `staging/<run_id>/` delta)** (copying/hard-linking unchanged source artifacts from `v<G_curr>` and merging this source's semantic/FTS5/vector delta, so concurrent refreshes of two different sources never overwrite each other).
+     2. **Rebase Merge Rule (`N-3`):** Assemble `v<NNN>/` as `rebase(v<G_curr> + staging/<run_id>/ delta)`:
+        - Copy/hard-link all unrefreshed source partitions from `v<G_curr>` unchanged, replacing only `source_id`'s partition with the validated delta.
+        - **Cross-source registry edges:** Re-validate every cross-source join edge touching `source_id` against `v<G_curr>`'s latest schema/columns; if any cross-source conflict or drift is detected, **abort commit, discard `v<NNN>/`, and trigger re-extraction** against `v<G_curr>`.
+        - **Carry-forward watermarks:** Copy all unrefreshed sources' `generation_watermarks` rows from `G_curr` verbatim into `NNN` alongside `source_id`'s newly committed watermark.
      3. Validate deterministic checks and write `v<NNN>/manifest.json`.
      4. **Fsync order:** `os.fsync()` every written file inside `v<NNN>/`, then `os.fsync()` `v<NNN>/manifest.json`, then flush/sync the parent `v<NNN>/` and `knowledge/<company>/` directory metadata.
-     5. **Single Durable Commit Transaction (`meta.sqlite`):** Inside one atomic SQLite `COMMIT`, update: (a) `generations` table (inserting `NNN`, `manifest_sha256`, `committed_at`), (b) `active_generation = NNN`, (c) `generation_watermarks` (`gen = NNN, source_id, source_watermark, complete_snapshot`), and (d) `refresh_runs.status = 'succeeded'`. Storing `active_generation`, `generation_watermarks`, and `refresh_runs` in `meta.sqlite` eliminates any cross-DB crash window between publication and watermark advancement.
+     5. **Single Durable Commit Transaction (`meta.sqlite`):** Inside one atomic SQLite `COMMIT`, update: (a) `generations` (`NNN`, `manifest_sha256`, `committed_at`), (b) `active_generation = NNN`, (c) `generation_watermarks` (carried-forward rows for unrefreshed sources + updated row for `source_id`), (d) `refresh_checkpoints` (`source_id`, `last_cursor`, `source_watermark`, `complete_snapshot`, `updated_at` — advancing incremental cursor atomically with the watermark per `refresh.incremental`), and (e) `refresh_runs.status = 'succeeded'`. Storing all five in `meta.sqlite` eliminates cross-DB crash windows between publication, cursor advancement, and watermark updates.
 3. **Atomic Generation Selection, Reader Pinning & GC:**
    - Every query/export acquires its target generation inside a single `meta.sqlite` transaction that reads `active_generation` AND inserts `(gen_id, session_id, pid, pinned_at)` into `reader_pins`.
    - Garbage collection runs under the `meta.sqlite` lock and removes `v<NNN>/` directories older than `knowledge.versions_to_keep` (`10`) **only** when `SELECT COUNT(*) FROM reader_pins WHERE gen_id = NNN` equals `0`.
@@ -81,8 +87,8 @@ Logic in this section implements `REUSE_MAP.md` §2 component #4 (**Transactiona
 
 ## 3. Refresh Job Lifecycle (`M5`, `P3`) — Normative
 
-1. **Dual Scheduler Host & Single Durable Job Table (`D-REUSE-05`):**
-   - `refresh_jobs` in `meta.sqlite` is the **sole durable source of truth** for per-source schedules. In-app `APScheduler 3.11.3` uses an in-memory job store synchronized from `refresh_jobs` at startup and on config save (zero duplicate pickled job state).
+1. **Dual Scheduler Host & Durable Tables (`D-REUSE-05`, `N-3`):**
+   - `meta.sqlite` is the **sole durable source of truth** persisting `refresh_jobs`, `refresh_runs`, and `refresh_checkpoints (source_id, last_cursor, source_watermark, complete_snapshot, updated_at)`. In-app `APScheduler 3.11.3` uses an in-memory job store synchronized from `refresh_jobs` at startup and on config save (zero duplicate pickled job state).
    - Per-user Windows Task Scheduler (`schtasks`) invokes headless CLI refresh runs when configured, using the user's non-interactive `keyring`/DPAPI context. An always-on server host is deferred to P4 Stage 3 (`OD-03`).
 2. **Configuration Precedence & Persisted Policy:**
    - For every source, resolved policy follows exact precedence:
@@ -103,15 +109,16 @@ Logic in this section implements `REUSE_MAP.md` §2 component #4 (**Transactiona
 
 ## 4. Coordinated Backup & Secure Disaster Restore (`M11`) — Normative
 
-1. **Coordinated Backup (`backup.folder`, `OD-06`):**
-   - Backup acquires a read pin on `active_generation` (`v<NNN>`) and the commit mutex briefly to capture a consistent snapshot: SQLite `.backup()` of `meta.sqlite`, `auth_acl.sqlite`, and `audit.sqlite`, plus a copy of `v<NNN>/`, `revocation_ledger.jsonl`, and a bundle `backup_manifest.json` (SHA-256 of every artifact). Off-box target and encryption at rest are governed by `OD-06`.
-2. **Secure Restore & Disaster Recovery Protocol (`M11`, `M6`):**
+1. **Coordinated Backup & Authoritative Revocation Ledger Location (`backup.folder`, `OD-06`, `N-1`):**
+   - **Authoritative Revocation Ledger:** Every user disable, user delete, role-binding removal, and policy revocation appends an entry `{principal_id, action, acl_epoch, timestamp, sha256}` to `revocation_ledger.jsonl` stored locally alongside `auth_acl.sqlite` **and** written synchronously to the configured `OD-06` off-box destination whenever off-box storage is configured. *(Under the synthetic POC default of `OD-06` without an off-box target, no external post-backup ledger exists, so clean-host restores always quarantine.)*
+   - Backup acquires a read pin on `active_generation` (`v<NNN>`) and the commit mutex briefly to capture a consistent snapshot: SQLite `.backup()` of `meta.sqlite`, `auth_acl.sqlite`, and `audit.sqlite`, plus a copy of `v<NNN>/`, a point-in-time snapshot of `revocation_ledger.jsonl`, and `backup_manifest.json` (SHA-256 of every artifact). Off-box target and encryption at rest are governed by `OD-06`.
+2. **Secure Restore & Mandatory `QUARANTINE_RECONFIRM` Protocol (`M11`, `M6`, `N-1`):**
    - On **any** restore (in-place or clean replacement host):
      1. Verify all SHA-256 hashes in `backup_manifest.json` and the `audit_events` hash chain; abort on mismatch.
-     2. Set `acl_epoch = max(backup_acl_epoch, last_known_or_ledger_acl_epoch) + 1`.
-     3. Replay the separately kept `revocation_ledger.jsonl` so every revoked, disabled, or deleted principal remains **denied**.
+     2. Set `acl_epoch = max(backup_acl_epoch, live_or_ledger_acl_epoch) + 1`.
+     3. Replay the authoritative `revocation_ledger.jsonl` (if available from the `OD-06` off-box store or live host) so every revoked, disabled, or deleted principal remains **denied**.
      4. Invalidate **all** existing sessions (`session_generation += 1` for every principal).
-     5. Require an admin to **re-confirm grants** (`admin_reconfirmed = true`); if `revocation_ledger.jsonl` is unavailable on a clean replacement host, the engine enters `QUARANTINE_RECONFIRM` mode denying all non-admin principals until admin re-confirmation completes.
+     5. **Unconditional `QUARANTINE_RECONFIRM` Rule (`N-1`):** Enter `QUARANTINE_RECONFIRM` (denying all non-admin principals until an admin explicitly re-confirms grants with `admin_reconfirmed = true`) on **EVERY** restore **unless** the live local `auth_acl.sqlite` is already present on the host with `live_acl_epoch >= backup_acl_epoch` (knowledge-only restore). A backup-time copy of `revocation_ledger.jsonl` on a clean host is **never** sufficient to bypass `QUARANTINE_RECONFIRM`.
 
 ---
 
@@ -160,5 +167,6 @@ Minimum required: 5 positive, 5 negative, 3 adversarial. All fixtures defined in
 | `PUB-REV-012` | adversarial | B3, M6 | `F2.fact_tickets`, `F3.principals` — Example (domain: IT Helpdesk Tickets) | Revoke `t2_lead` at `acl_epoch=9` on `v005`, then roll back `active_generation` `v005 -> v004`. | `v004` active, `acl_epoch` stays `9`, `t2_lead` remains denied — Source: hand |
 | `PUB-DRILL-013` | adversarial | M11, M6 | `F1.fact_sales_daily`, `F3.principals` — Example (domain: Retail Sales) | Restore knowledge snapshot from `acl_epoch=4` onto host where `north_mgr` was revoked at `acl_epoch=7`. | `acl_epoch = max(4, 7) + 1 = 8`; all sessions invalidated; `north_mgr` remains denied — Source: hand |
 | `PUB-RACE-014` | adversarial | M5 | `F2.doc_corpus_helpdesk` — Example (domain: IT Helpdesk Tickets) | Concurrent `schtasks` and `APScheduler` triggers fire while source truncates (`complete_snapshot=false`). | Per-source lock permits `1` run; partial read aborts with `0` pruned, watermark unchanged, `MSG-PUB-02` shown — Source: hand |
-| `PUB-DR-015` | adversarial | M11, M6 | `F1.fact_sales_daily`, `F3.principals` — Example (domain: Retail Sales) | **Clean-host disaster recovery:** restore full backup (`acl_epoch=4`, before `north_mgr` revocation at `epoch=7`) onto brand-new PC (a) with `revocation_ledger.jsonl` and (b) without ledger. | (a) Ledger replayed, `acl_epoch=8`, `north_mgr` denied, sessions invalidated; (b) missing ledger triggers `QUARANTINE_RECONFIRM` denying all non-admins until admin re-confirmation — Source: hand |
+| `PUB-DR-015` | adversarial | M11, M6 | `F1.fact_sales_daily`, `F3.principals` — Example (domain: Retail Sales) | **Clean-host disaster recovery (synthetic POC under `OD-06` default):** restore full backup (`acl_epoch=4`, before `north_mgr` revocation at `epoch=7`) onto brand-new PC (a) with authoritative off-box `revocation_ledger.jsonl` (`epoch=7`) and (b) with backup-time ledger copy only (`epoch=4`). | Both (a) and (b) enter `QUARANTINE_RECONFIRM` (no live ACL store with `epoch >= 4`) and invalidate all sessions; (a) replays off-box ledger (`acl_epoch=8`, `north_mgr` stays denied even after admin re-confirmation); (b) denies all non-admins (`north_mgr` blocked) until admin explicitly re-confirms grants — Source: hand |
 | `PUB-LEASE-017` | adversarial | B3, M5 | `F2.fact_tickets` — Example (domain: IT Helpdesk Tickets) | Worker holding `sales_db` lock receives `SIGKILL`, leaving `status='running'` past `refresh.lease_ttl_sec=300s`. | Scheduler reclaims expired lease (`status='failed: lease_expired'`), sweeps `staging/<run_id>/`, and succeeds on retry — Source: hand |
+| `PUB-CRSR-018` | adversarial | B3, M5 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Incremental refresh (`refresh.incremental: true`) crashes mid-batch after reading `date_id=20261202` before `meta.sqlite` commit. | `refresh_checkpoints.last_cursor` and `generation_watermarks` stay at prior committed `20261201`; retry replays `20261202..20261203` idempotently with exact `SUM(revenue) = 45000.00` — Source: reference SQL (`SELECT SUM(revenue) FROM fact_sales_daily` = `45000.00`) |

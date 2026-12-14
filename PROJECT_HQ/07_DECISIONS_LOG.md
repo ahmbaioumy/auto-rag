@@ -9,6 +9,7 @@ Sources: [OWNER_DECISIONS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
 - **P3:** Scheduled per-source refresh is critical (`refresh.mode: scheduled`, per-source schedule, max age, retries, `fail_closed` stale behavior; proven at G5).
 - **P4:** Staged rollout: (1) WFM team pilot → (2) contact center → (3) whole company, each as a separate G10 gate with named users and owner-defined exit criteria.
 - **OWN-09:** Approved lighter **Tier-S** review path (5 AI steps) for small/use-case tasks not touching data, ACL/security, dependencies, offline, permissions, packaging, UI, or gate exits. Big/risky work keeps full Q28 (**Tier-F**). PM checks Tier-S records manually until `tools/check_review_record.py` is updated.
+- **OWN-10 (2026-12-14, Owner-Approved, Binding):** App configured and run by a non-technical admin; zero hard-coded values (every parameter, threshold, schedule, path, and label editable on an in-app settings page with current value, default, recommended value, plain-language hover help, and validated safe range; locked safety floors shown read-only with explanation); built-in manual with index and glossary covering every feature and setting; simple UI.
 
 ## Owner Q1–Q5 Answers (2026-12-14)
 
@@ -25,6 +26,7 @@ Sources: [OWNER_DECISIONS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
 - **D-REUSE-03 (Search & vector store):** Ship SQLite FTS5 first; G0 inventories `lancedb 0.42.1` Windows wheel/licence only; pre-filter ACL, delete/tombstone, and crash checks gate G6 entry.
 - **D-REUSE-04 (Local LLM runtime):** `llama.cpp` `llama-server` on `127.0.0.1` (user-started LM Studio allowed as OpenAI-compatible loopback alternative) with JSON-schema/GBNF constrained decoding.
 - **D-REUSE-05 (Packaging, UI & refresh host):** `python-build-standalone` + FastAPI/Jinja2/local `htmx` loopback UI (`127.0.0.1`). Refresh uses per-user Windows Task Scheduler + in-app `APScheduler`; always-on host deferred to P4 company stage.
+- **D-REUSE-06 (OS connection-table monitor, 2026-12-14):** `psutil 7.0.0` (BSD-3-Clause, wheel staged per `D-REUSE-02`) scanning engine PID and managed child PIDs (detect-and-kill watchdog).
 
 ## Process & Team Overrides (2026-12-14)
 

@@ -93,6 +93,14 @@ Hand-verified: `M_0 = 15.00`, `M_1 = 14.00`, `delta(M) = -1.00`.
 - Interaction: `(0.75-0.50)*(12-10) + (0.25-0.50)*(20-20) = +0.50`.
 - Conservation check: `+1.00 + (-2.50) + 0.50 = -1.00 == delta(M)`.
 
+### `F1.fact_diag_mult` (Multiplicative log-additive diagnosis fixture)
+| `period` | `units` | `avg_price` | `revenue` (`units * avg_price`) |
+|---|---:|---:|---:|
+| baseline | 100 | 10.00 | 1000.00 |
+| current | 120 | 9.00 | 1080.00 |
+
+Hand-verified: `ln(120/100) = +0.18232`, `ln(9/10) = -0.10536`, sum `= +0.07696 == ln(1080/1000)`. Materiality of `units`: `abs(exp(0.18232) - 1) = 0.20 >= 0.02`.
+
 ### `F1.fact_monthly_rent` (Grain: `store_id x month_id`)
 | `store_id` | `month_id` | `monthly_store_rent` |
 |---:|---|---:|
@@ -108,15 +116,17 @@ Hand-verified: `M_0 = 15.00`, `M_1 = 14.00`, `delta(M) = -1.00`.
 |---|---|---|---|---:|
 | `north_mgr` | `pbkdf2_sha256$600000$...` | `s1` | `region_north` | 1 |
 
-### `F1.graph_3edge` (3-edge candidate join graph for `M1` objective verification)
-Candidate edges from `fact_orders` to `dim_store` (`lambda_ambig = 0.5`, `lambda_len = 0.2`):
-- `e1`: `fact_orders.store_id -> dim_store.store_id` (`declared_fk=1, ind_exact=1, chance_p_pass=1, qh_freq=0.8, name_sim=1.0`, `hops=1`, `w(e1) = 4.20`).
-- `e2`: `fact_orders.backup_store_id -> dim_store.store_id` (`declared_fk=0, ind_exact=1, chance_p_pass=1, qh_freq=0.1, name_sim=0.7`, `hops=1`, `w(e2) = 1.80`).
+### `F1.graph_3edge` (Candidate join graph for `M1`/`M2` objective & alias verification)
+Candidate edges from `fact_orders` (`lambda_ambig = 0.5`, `lambda_len = 0.2`):
+- `e1`: `fact_orders.store_id -> dim_store.store_id` (FK col `{store_id}`, `hops=1`, `declared_fk=1, ind_exact=1, chance_p_pass=1, qh_freq=0.8, name_sim=1.0`, `w(e1) = 4.20`).
+- `e2`: `fact_orders.backup_store_id -> dim_store.store_id` (distinct FK col `{backup_store_id}`, `hops=1`, `declared_fk=0, ind_exact=1, chance_p_pass=1, qh_freq=0.1, name_sim=0.7`, `w(e2) = 1.80`).
 - `e3`: `fact_orders.promo_code_id -> dim_promo.promo_id` (`declared_fk=0, ind_exact=0` with `15%` orphans, `w(e3) = -0.40`).
+- `e4`: competing 2-hop path over the **same** FK column `fact_orders.store_id -> dim_store_map -> dim_store.store_id` (FK col `{store_id}`, `hops=2`, `w(e4) = 0.50`).
 
-Hand-verified greedy forest objective:
-- Adding `e1` alone: `Objective({e1}) = 4.20 - 0.5*(0) - 0.2*(0) = 4.20`.
-- Adding `e1` + `e2` (creates 2nd path for same `(fact_orders, dim_store)` pair -> `ambiguity_count = 1`): `Objective({e1, e2}) = 4.20 + 1.80 - 0.5*(1) - 0.2*(0) = 5.50`, but greedy single-path-per-pair primary tree selects `e1` (default) and records `e2` as secondary `R9` candidate; `e3` (`w < 0` and failed IND) is rejected.
+Hand-verified greedy forest objective (`ambiguity_count` counts competing paths over the **same** `(fact, fk_col_set, dimension)` only):
+- `e1` and `e2` use distinct FK columns (`{store_id}` vs `{backup_store_id}`), so **both are kept as aliased edges** (`ambiguity_count = 0`, `hops - 1 = 0`): `Objective({e1, e2}) = 4.20 + 1.80 - 0.5*(0) - 0.2*(0) = 6.00`.
+- Adding `e4` creates `ambiguity_count = 1` over `(fact_orders, {store_id}, dim_store)` and `hops - 1 = 1`: `Objective({e1, e2, e4}) = 6.00 + 0.50 - 0.5*(1) - 0.2*(1) = 5.80 < 6.00` (net gain `-0.20 <= 0`), so `e4` is excluded from the primary forest and recorded as an `R9` secondary candidate.
+- `e3` (`w = -0.40 <= 0`, failed IND) is rejected.
 
 ---
 
@@ -147,12 +157,14 @@ Hand-verified:
 - `Tier2` open tickets: `COUNT(*) = 1` (`ticket_id = 106`, `handle_min = 0`).
 - Anti-join orphans on `priority_id`, `opened_date_id`, and non-null `closed_date_id`: `0`.
 
-### `F2.fact_ticket_sample` (`completeness: sample`, 2 of 6 tickets = `33.3%` or 1 of 6 = `16.7% < sample_coverage_max_share = 0.20`)
+### `F2.fact_ticket_sample` (`completeness: sample`, 1 of 6 tickets = `16.7% < sample_coverage_max_share = 0.20`)
 | `ticket_id` | `team` | `survey_score` |
 |---:|---|---:|
 | 101 | Tier1 | 4 |
 
 ### `F2.doc_corpus_helpdesk` (Document folder fixture)
+Connector capability declaration: `supports_acl_epoch = false`, `supports_row_delete_delta = false`, `supports_live_revalidation = true` (local filesystem `os.path.exists` check on `check_resource_exists(ids)` + `complete_snapshot` delete reconciliation). For static/offline-snapshot negative tests (`ACC-AUTH-009`), an alternate connector profile declares `supports_live_revalidation = false`.
+*(SQL fixtures `F1.fact_sales_daily` and `F2.fact_tickets` declare `supports_acl_epoch = true`, `supports_row_delete_delta = true`, `supports_live_revalidation = true`.)*
 | `doc_id` | `folder` | `chunk_count` | `title` | `excerpt` |
 |---|---|---:|---|---|
 | `doc_t1_1` | `runbooks/tier1` | 1 | Password Reset SOP | Reset via self-service portal within 15 minutes. |
@@ -181,6 +193,7 @@ Hand-verified: `runbooks/tier2` has `3` documents (`3` chunks); total corpus has
 | `p_overlap` | `overlap_user` | `["region_north", "deny_store2"]` | `active` |
 | `p_t1` | `t1_analyst` | `["tier1_read"]` | `active` |
 | `p_t2` | `t2_lead` | `["tier2_read"]` | `active` |
+| `p_admin_restricted` | `bob` | `["admin", "deny_payroll"]` | `active` |
 
 ### `F3.policies`
 | `policy_id` | `role` | `resource_type` | `resource_id` | `action` | `effect` | `predicate` |
