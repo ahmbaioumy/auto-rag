@@ -21,10 +21,12 @@ Source: [AI_TEAM_ROLE_SHEET.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG
 | **area-manager** | Cross-workstream readiness, gate deps, residual risk before PM-last | Claude Sonnet or GPT Sol (≠ worker) | `autorag-team`, `audit-checklist` |
 | **pm-gate-verifier** | Optional read-only structural sequence/hash completeness check | Skip (use `check_review_record.py`) or Qwen | `audit-checklist` |
 
-## Model Ladder & Family Independence
+## Model Ladder, Execution Routing & Family Independence
 
 - **Worker escalation ladder:** `Gemini Hydrogen → DeepSeek free → GLM / DeepSeek-pro → GPT Luna → claude-alt / main Sonnet` (Sonnet main account is last resort).
 - **Family independence rule:** `independent-auditor` and `independent-challenger` must be from different model families than `implementation-worker`. If `implementation-worker` escalates to `claude-alt/main Sonnet`, Claude Sonnet/Opus are disqualified from auditing or challenging that task.
+- **Read-only reviewers & RUN REQUESTS (Owner Rule, 2026-12-14):** Reviewers, auditors, and challengers (GPT Astra, Gemini Neon, GPT Sol) only **read and judge**. They may use read-only file viewing, but never run tests, scripts, or probes. All command/test execution goes to **GPT Luna** or **agy Hydrogen** via **RUN REQUESTS**.
+- **Token-flow optimization (`TOKEN-FLOW`, pending setup re-audit):** Review the entire builder flow (GPT, agy, Opus) for token efficiency and zero waste per run, without ever skipping skill use, reuse/search steps, or any governance rule to save tokens.
 
 ## Two-Tier Review Process (`OWN-09`, 2026-12-14)
 

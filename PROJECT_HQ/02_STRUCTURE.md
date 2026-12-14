@@ -12,6 +12,7 @@
 | `_backup_before_B2a\` | Full kit backup before Batch B2a (14 Dec 2026) | Read-only |
 | `_backup_before_K1\` | Full kit backup before Kit Fix K1 (14 Dec 2026) | Read-only |
 | `CLAUDE.md` | Root session entrypoint pointing to `PROJECT_HQ\README.md` | Active |
+| `.git\` & `.gitignore` | Local Git repo at `Auto_RAG` root (baseline commit `be2909965f5f0a6b13ad1cb7908f9867a634f2b8`, 427 files tracked; `_backup_*` ignored) | Active |
 
 ## Planned Product Code Location
 

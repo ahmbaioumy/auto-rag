@@ -1,0 +1,16 @@
+{
+  "role": "auditor",
+  "mode": "act",
+  "readOnly": false,
+  "state": "running",
+  "currentEntry": "opencode-deepseek-v4.1-flash-free",
+  "attempt": 1,
+  "families_used": [
+    "DeepSeek"
+  ],
+  "pools_limited": [],
+  "history": [],
+  "wouldDecisions": [],
+  "lastActivity": "2026-12-14T17:48:19.406Z",
+  "partialPatches": []
+}

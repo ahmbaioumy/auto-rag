@@ -1,0 +1,31 @@
+{
+  "role": "auditor",
+  "mode": "act",
+  "readOnly": false,
+  "state": "done",
+  "currentEntry": null,
+  "attempt": 1,
+  "families_used": [
+    "Gemini"
+  ],
+  "pools_limited": [],
+  "history": [
+    {
+      "entry": "opencode-deepseek-v4.1-flash-free",
+      "start": "2026-12-14T17:30:50.978Z",
+      "end": "2026-12-14T17:30:50.978Z",
+      "outcome": "skipped",
+      "reason": "pool opencode-free limited until 2026-12-14T17:43:28.068Z"
+    },
+    {
+      "entry": "agy-gemini-4-neon-medium",
+      "start": "2026-12-14T17:30:50.984Z",
+      "end": "2026-12-14T17:34:08.381Z",
+      "outcome": "success",
+      "reason": "completed"
+    }
+  ],
+  "wouldDecisions": [],
+  "lastActivity": "2026-12-14T17:31:51.072Z",
+  "partialPatches": []
+}

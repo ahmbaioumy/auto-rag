@@ -1,0 +1,38 @@
+{
+  "role": "auditor",
+  "mode": "act",
+  "readOnly": false,
+  "state": "done",
+  "currentEntry": null,
+  "attempt": 1,
+  "families_used": [
+    "GPT"
+  ],
+  "pools_limited": [],
+  "history": [
+    {
+      "entry": "opencode-deepseek-v4.1-flash-free",
+      "start": "2026-12-14T17:42:07.539Z",
+      "end": "2026-12-14T17:42:07.539Z",
+      "outcome": "skipped",
+      "reason": "pool opencode-free limited until 2026-12-14T17:43:28.068Z"
+    },
+    {
+      "entry": "agy-gemini-4-neon-medium",
+      "start": "2026-12-14T17:42:07.547Z",
+      "end": "2026-12-14T17:42:07.547Z",
+      "outcome": "skipped",
+      "reason": "excluded family (Gemini)"
+    },
+    {
+      "entry": "codex-gpt-6.1-sol",
+      "start": "2026-12-14T17:42:07.716Z",
+      "end": "2026-12-14T17:42:42.341Z",
+      "outcome": "success",
+      "reason": "completed"
+    }
+  ],
+  "wouldDecisions": [],
+  "lastActivity": "2026-12-14T17:42:07.521Z",
+  "partialPatches": []
+}

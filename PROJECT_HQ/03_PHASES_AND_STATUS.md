@@ -6,8 +6,8 @@
 |---|---|---|---|
 | 1 | Skills installation (8 project skills) | ✔ Done | Installed to `.claude\skills\` with `SOURCE.txt` |
 | 2 | Kit review (product, team, reuse) | ✔ Done | Produced B1–B3, M1–M11, N1, role sheet, reuse map |
-| 3 | K1 kit fixes | ✔ Done | 20 files + `OWN-09` Tier-S; 81 tests passing |
-| 4 | K2 core design contracts (`WO-K2`) | **IN PROGRESS** | Scope v1 rejected by panel B (GPT Sol) with 6 required changes (panel A `approve_with_changes`); revision pending |
+| 3 | K1 kit fixes | ✔ Done | 21 files (5 new + 16 changed, incl. `OWN-09`); `fix3` passed 81 tests + `check_agent_skills.py` (`check_review_record.py` not re-run in `fix3`; no post-fix3 re-audit archived) |
+| 4 | K2 core design contracts (`WO-K2`) | **IN PROGRESS** | Scope v4 frozen (`9b04a853f5145323f1520ec5a7481b559aedd1822005dc6a26d61ff180270c39`): Panel A (Gemini Neon) `approve`, Panel C (Claude Sonnet) `approve`, Panel B (GPT Sol) re-voting. Earlier: v1 `6eabc851…`, v2 `b52996cd…`, v3 `867531a6…`. |
 | 5 | G0 inventory & environment proof | Not started | Blocked on K2 design contracts closure |
 | 6 | G1+ core build & subsequent gates | Not started | Follows G0–G10 sequence |
 

@@ -2,15 +2,23 @@
   "role": "worker",
   "mode": "act",
   "readOnly": false,
-  "state": "running",
-  "currentEntry": "agy-gemini-4-hydrogen-medium",
+  "state": "done",
+  "currentEntry": null,
   "attempt": 1,
   "families_used": [
     "Gemini"
   ],
   "pools_limited": [],
-  "history": [],
+  "history": [
+    {
+      "entry": "agy-gemini-4-hydrogen-medium",
+      "start": "2026-12-14T17:22:26.326Z",
+      "end": "2026-12-14T17:26:48.039Z",
+      "outcome": "success",
+      "reason": "completed"
+    }
+  ],
   "wouldDecisions": [],
-  "lastActivity": "2026-12-14T17:23:26.577Z",
+  "lastActivity": "2026-12-14T17:26:26.586Z",
   "partialPatches": []
 }
