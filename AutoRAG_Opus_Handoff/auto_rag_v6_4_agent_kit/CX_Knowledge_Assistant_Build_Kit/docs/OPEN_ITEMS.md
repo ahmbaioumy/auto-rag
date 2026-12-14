@@ -116,3 +116,25 @@ Added in WO-B2a (3 `contact_center_wfm` plugins + unit tests + `plugins/SPEC.md`
 - **Reuse map & PM decisions (`docs/REUSE_MAP.md`):** Pinned library/model choices, 6 must-be-written components, licence/offline traps, and binding `D-REUSE-01..05` decisions.
 - **AI team & 2-tier process (`docs/AI_TEAM_ROLE_SHEET.md`):** Role sheet (with 8 installed skills), active Tier-S (`OWN-09`) vs Tier-F review path, and human-only G8/G10 gates.
 - **Checker follow-up (`OWN-09`, P2):** Update `tools/check_review_record.py` to accept the `OWN-09` Tier-S sequence (code work order; until updated, Tier-S records are checked manually by the PM).
+
+## Core Design Contracts (WO-K2, pre-G1)
+
+Frozen pre-G1 design contracts resolving `B1–B3`, `M1–M11`, and `N1` (docs-only; execution evidence remains gated at the later gates recorded in `docs/contracts/TRACEABILITY.md`):
+- `docs/contracts/SEMANTIC_CONTRACT.md` (`B1`, `M1`, `M2`, `M3`, `M4`, `M7`, `M8`)
+- `docs/contracts/ACCESS_CONTRACT.md` (`B2`, `M6`, `M10`)
+- `docs/contracts/PUBLICATION_CONTRACT.md` (`B3`, `M5`, `M11`)
+- `docs/contracts/ENFORCEMENT.md` (kit/skill enforcement + `M9`, `N1` runtime hooks)
+- `docs/contracts/OFFLINE_RUNTIME_CONTRACT.md` (`M9`, `N1`)
+- `docs/contracts/TRACEABILITY.md` (`B1–B3`, `M1–M11`, `N1` → contract sections & test IDs)
+- `docs/contracts/CHECKS.md` (read-only docs acceptance checks)
+
+## OWNER DECISIONS REQUIRED
+
+> **Note:** Provisional defaults below are **not** owner decisions. The owner must explicitly decide each item before the stated gate.
+
+| ID | Question | Provisional Default | User Impact | Decide Before Gate |
+|---|---|---|---|---|
+| `OD-01` (`M8`) | Should database free-text columns (e.g., ticket notes, order comments) be indexed for retrieval under an ACL-scoped corpus exception with retention/deletion rules, or remain excluded? | **Excluded** (DB free-text columns are not indexed or retrieved; `SEMANTIC_CONTRACT.md` §7). | Users cannot search or retrieve text inside database note/comment columns until an ACL-scoped exception is approved. | `G4` |
+| `OD-02` (`M11` / `P4`) | Who are the named pilot users, and what are the exact measurable exit criteria for each P4 rollout stage (Stage 1: WFM team pilot; Stage 2: contact center; Stage 3: whole company)? | **None** (all P4 stage advancement is blocked until named users, topology, support owner, and exit criteria are approved; `PUBLICATION_CONTRACT.md` §5). | Rollout cannot advance past local POC / dev testing to any user group until the owner names pilot users and signs off exit criteria. | `G10` (and before each P4 stage) |
+| `OD-03` (`M11` / `P4`) | Which always-on host and service account will run scheduled refreshes when moving from single-PC POC (`schtasks` + `APScheduler`) to Stage 3 company rollout? | **Per-user `schtasks` + in-app `APScheduler`** (`PUBLICATION_CONTRACT.md` §3). | On a single PC, a powered-off or logged-out machine cannot refresh; users see a stale-data refusal on `"latest"` queries until refreshed. | `P4 Stage 3` (company rollout) |
+| `OD-04` (`M6` / `M9`) | Does enterprise SQL Server authentication require IT-preinstalled MS ODBC Driver 17/18 (`pyodbc` SSO/Kerberos), or is `pymssql 2.4.8` SQL auth sufficient? | **`pymssql 2.4.8` default** (zero-admin FreeTDS; `OFFLINE_RUNTIME_CONTRACT.md` §1). | Standard-user POC PCs work with zero admin install; if company policy requires Windows Integrated Auth via MS ODBC 17/18, IT must pre-install the driver. | `G1` / `G3` |
