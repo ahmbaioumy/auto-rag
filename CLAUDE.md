@@ -9,6 +9,8 @@
 - **Sources & skills per brief:** Every brief names kit sources used + required kit/installed skills; workers read `SKILL.md` and report steps applied; auditors verify.
 - **Two-tier review (`OWN-09`):** Tier-S (5 AI steps) for small/use-case tasks; Tier-F (Full Q28) for data, ACL/security, dependencies, offline, UI, or gate exits.
 - **Family independence & read-only review:** No model reviews its own work; auditor/challenger must be different model families from worker. Reviewers/auditors/challengers only read & judge — all command runs go to GPT Luna or agy Hydrogen via RUN REQUESTS.
+- **OWN-10:** App is run by a non-technical admin: zero hard-coded values (all settings editable on an in-app settings page), built-in manual + glossary, simple UI.
 - **Core first:** Domain-agnostic core engine (P2) and design contracts (`WO-K2`) come before use-case work.
 - **Owner boundary:** Owner is final judge of correctness/definitions; escalate only target/end-state changes to the owner.
 - **Offline & safety:** 100% offline at runtime (P1); never run `build_golden.py`, `run_core_harness.py`, or `build_v64_bundle.py` (without `--check`).
+- **TOKEN-FLOW (proposed, owner approval pending):** see `PROJECT_HQ/11_TOKEN_FLOW.md`; never skip skills, reuse/search or rules to save tokens.

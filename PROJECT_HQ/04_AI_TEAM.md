@@ -26,12 +26,16 @@ Source: [AI_TEAM_ROLE_SHEET.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG
 - **Worker escalation ladder:** `Gemini Hydrogen → DeepSeek free → GLM / DeepSeek-pro → GPT Luna → claude-alt / main Sonnet` (Sonnet main account is last resort).
 - **Family independence rule:** `independent-auditor` and `independent-challenger` must be from different model families than `implementation-worker`. If `implementation-worker` escalates to `claude-alt/main Sonnet`, Claude Sonnet/Opus are disqualified from auditing or challenging that task.
 - **Read-only reviewers & RUN REQUESTS (Owner Rule, 2026-12-14):** Reviewers, auditors, and challengers (GPT Astra, Gemini Neon, GPT Sol) only **read and judge**. They may use read-only file viewing, but never run tests, scripts, or probes. All command/test execution goes to **GPT Luna** or **agy Hydrogen** via **RUN REQUESTS**.
-- **Token-flow optimization (`TOKEN-FLOW`, pending setup re-audit):** Review the entire builder flow (GPT, agy, Opus) for token efficiency and zero waste per run, without ever skipping skill use, reuse/search steps, or any governance rule to save tokens.
+- **Token-flow rules (`11_TOKEN_FLOW.md`, PROPOSED — owner approval pending):** concrete rules for GPT, agy and Claude runs without waste; never skip skills, reuse/search or governance rules to save tokens.
 
 ## Two-Tier Review Process (`OWN-09`, 2026-12-14)
 
-- **Tier-S (Small / Use-Case Tasks — 5 AI steps):** Active per `OWN-09` for tasks NOT touching `data`, `ACL/security`, `dependencies`, `offline`, `permissions`, `packaging`, `UI`, or gate exits. Flow: 2-reviewer panel (`technical_reuse` + `value`) → PM handoff → 1 Worker → 1 Validator → 1 Combined Auditor+Challenger (different model family) → PM-last. *Note: PM checks Tier-S records manually until `tools/check_review_record.py` is updated.*
+- **Tier-S (Small / Use-Case Tasks — 5 AI steps):** Active per `OWN-09` for tasks NOT touching `data`, `ACL/security`, `dependencies`, `offline`, `permissions`, `packaging`, `UI`, or gate exits. Flow: 2-reviewer panel (`technical_reuse` + `value`) → PM handoff → 1 Worker → 1 Validator → 1 Combined Auditor+Challenger (different model family) → PM-last. *`tools/check_review_record.py` now validates Tier-S (`tier: S`): exactly 2 reviewers, events `need_value, reuse_search, security_review, committee, authorization, worker, validator, auditor_challenger, pm_last`; records also need `skills_required`/`skills_applied`/`sources_used` and an `own10_check` (setup batch 2026-12-14).*
 - **Tier-F (Full Q28 — Big/Risky Work):** Binding for data, ACL/security, dependencies, offline, UI, or gate exits. Flow: 3–4 reviewer committee → PM handoff → 1 Worker → 1 Validator → separate Auditor + Challenger → Client Proxy + End-User Advocate (UI) → Area Manager → PM-last.
+
+## K2 Team Record (`WO-K2`)
+- Scope committee: A Gemini Neon, B GPT Sol, C Claude Sonnet (all approved v4). Worker/fixer/validator: agy Hydrogen (fresh session for the validator). Auditors: GPT Sol, Claude Sonnet; Gemini Neon re-audit via the emergency same-family exception (no other family was available). Challenger, client_proxy, area_manager not run.
+- **OWN-10:** the app is run by a non-technical admin; auditors check for hard-coded values and settings without an admin edit path (`own10_check` in review records).
 
 ## Human-Only Gates (Cannot Be Filled by Any Model)
 

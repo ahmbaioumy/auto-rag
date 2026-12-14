@@ -7,9 +7,32 @@
 | 1 | Skills installation (8 project skills) | ✔ Done | Installed to `.claude\skills\` with `SOURCE.txt` |
 | 2 | Kit review (product, team, reuse) | ✔ Done | Produced B1–B3, M1–M11, N1, role sheet, reuse map |
 | 3 | K1 kit fixes | ✔ Done | 21 files (5 new + 16 changed, incl. `OWN-09`); `fix3` passed 81 tests + `check_agent_skills.py` (`check_review_record.py` not re-run in `fix3`; no post-fix3 re-audit archived) |
-| 4 | K2 core design contracts (`WO-K2`) | **IN PROGRESS** | Scope v4 frozen (`9b04a853f5145323f1520ec5a7481b559aedd1822005dc6a26d61ff180270c39`): Panel A (Gemini Neon) `approve`, Panel C (Claude Sonnet) `approve`, Panel B (GPT Sol) re-voting. Earlier: v1 `6eabc851…`, v2 `b52996cd…`, v3 `867531a6…`. |
+| 4 | K2 core design contracts (`WO-K2`) | **Built; final checks deferred** | Scope v4 (`9b04a853f5145323f1520ec5a7481b559aedd1822005dc6a26d61ff180270c39`) approved by 3-reviewer committee. Build `472be51`, `efaba9c` (fix1), `859472b` (fix2). Round-3 re-audit, challenger, client_proxy and area_manager NOT run. Status: built, final checks deferred to the HQ full re-audit by owner order. See K2 history below. |
 | 5 | G0 inventory & environment proof | Not started | Blocked on K2 design contracts closure |
 | 6 | G1+ core build & subsequent gates | Not started | Follows G0–G10 sequence |
+
+### K2 History (`WO-K2`, 2026-12-14; evidence in `WORK_ORDERS\INDEX.md`)
+- **Scope:** v1 `6eabc851…` -> v2 `b52996cd…` -> v3 `867531a6…` -> v4 `9b04a853…` (frozen). v4 votes: A Gemini Neon approve, B GPT Sol approve (first try was an incomplete review, see `WORK_ORDERS\K2-panel-v4-votes.md`), C Claude Sonnet approve.
+- **Build:** `472be51` (`K2-contracts`, worker agy Hydrogen); validator pass.
+- **Audit round 1:** GPT Sol FAIL (5 blockers, 6 majors); Claude Sonnet FAIL (9 majors). **Fix1** `efaba9c`; fresh Hydrogen validator PASS.
+- **Re-audit:** Claude Sonnet FAIL (4 majors); Gemini Neon (emergency same-family exception) FAIL (2 majors).
+- **Fix2** `859472b`: worker reports 11/11 `CHECKS.md` checks, 82 vectors, 84 config rows with 0 code-only, 81 tests OK (worker report only; not independently re-verified).
+- **Not run:** round-3 re-audit (quota / usage gate); challenger; client_proxy; area_manager.
+- **Git commits so far:** `be29099` baseline, `d4953bd` hq-fix1, `472be51`, `efaba9c`, `859472b`.
+- **Setup batch (2026-12-14, owner order, one round, no review):** launcher GPT 40% gate, K2 archive, HQ status update, `11_TOKEN_FLOW.md` (proposed), review-record checker (Tier-S, skills/sources, OWN-10). Full re-audit of the project base comes later.
+
+### Owner Decisions Pending (`OD-01..OD-07`)
+Source: `I\docs\OPEN_ITEMS.md` "OWNER DECISIONS REQUIRED". Defaults are provisional, not owner decisions.
+
+| ID | Question (short) | Provisional default | Decide before |
+|---|---|---|---|
+| `OD-01` | Index DB free-text columns (notes/comments) under an ACL-scoped exception? | Excluded | `G4` |
+| `OD-02` | Named pilot users and measurable exit criteria per P4 stage? | None (stage advance blocked) | `G10` and each P4 stage |
+| `OD-03` | Always-on host and service account for scheduled refresh at company rollout? | Per-user `schtasks` + `APScheduler` | `P4 Stage 3` |
+| `OD-04` | Need MS ODBC 17/18 (`pyodbc`) or is `pymssql 2.4.8` SQL auth enough? | `pymssql 2.4.8` | `G1` / `G3` |
+| `OD-05` | Snapshot-bounded access up to `max_age_hours` or refuse, for connectors without live ACL revalidation? | Snapshot-bounded, then fail closed | `G5` / `G6` |
+| `OD-06` | Off-box backup and `revocation_ledger.jsonl` location and at-rest encryption? | Local unencrypted, synthetic data only | `G9` (before company data) |
+| `OD-07` | IT-managed Windows Firewall outbound block rules on top of the egress guard? | Optional hardening off | `G9` / `P4 Stage 2` |
 
 ### Completed Earlier Batches (2026-12-14)
 - **Batch A:** ✔ Done — 18 files updated (P1–P4, hardware, `refresh.*` schema, `check_review_record.py`, skills).

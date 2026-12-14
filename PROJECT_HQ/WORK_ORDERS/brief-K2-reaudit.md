@@ -1,0 +1,22 @@
+WORKER RULES: no skills, no ~/.claude edits, no relays or other models. AUDITOR, read-only: edit nothing, commit nothing. NO RUNNING: read-only file viewing commands are allowed (Get-Content, cat, grep, Select-String, ls, git show/diff/log). Do not run tests, scripts or probes; list any needed runs under RUN REQUESTS.
+EMERGENCY SAME-FAMILY AUDIT (GPT blocked by the 40% usage rule; Qwen, DeepSeek and the Claude pools are limited). Cite file:line or command output for every finding; a finding without evidence is dropped. The independent validator's output is in K2-validator2-report.md (same folder): cite it, do not re-run anything.
+Your round-1 findings: K2-audit-gpt.md and K2-audit-claude.md in the same folder; worker answers: K2-fix1-report.md. Verify each finding is truly fixed, judge every "disagree", and look for new defects introduced.
+
+# AUDIT: K2 core design contracts (Tier-F, docs only). ROUND 2 RE-AUDIT. Commit efaba9c "K2-fix1" (diff vs round 1: `git diff 472be51 efaba9c`) in C:\Users\lenovo\Desktop\Auto_RAG. See the diff with `git show 472be51`.
+- Binding scope: C:\Users\lenovo\AppData\Local\Temp\claude\s\104844322974\scratchpad\read\WO-K2-scope.md (sha 9b04a853…, unanimously approved).
+- Worker report: ...\scratchpad\read\K2-worker-report.md.
+- Independent validator report: ...\scratchpad\read\K2-validator-report.md. All CHECKS passed: 66 vectors, gaps 15/15, 81 tests OK, clean tree.
+- Sources: kit I\docs\PRODUCT_GAPS_2026-12-14.md, REUSE_MAP.md, OWNER_DECISIONS.md, KIT_USAGE_POLICY.md, KIT_FILE_MAP.md, and the skills named in the scope.
+
+Judge the CONTENT; mechanical checks already passed. For each contract:
+- Does it really close each gap B1–B3, M1–M11 and N1 as the scope demands, or only name it?
+- Are the rules precise enough for a builder to implement without guessing?
+- Are expected values in test vectors correct? Recompute a sample by hand.
+- Is it reuse-first, citing REUSE_MAP §1, with own logic only in the 6 must-write components?
+- Is it offline-safe (P1), domain-agnostic (P2), per-source scheduled refresh (P3), and staged rollout (P4)?
+- Is security sound: ACL before every retrieval, cache, LLM context and export path; revocation; last admin; egress including child processes; secrets failing closed?
+- Do the plain user-facing messages exist?
+- Is the OWNER DECISIONS list honest, with no hidden owner decisions taken by default?
+- Are there contradictions between contracts or with the kit?
+
+Report: VERDICT pass|fail; FINDINGS [blocker|major|minor], each with file:line evidence and the correct fix; RUN REQUESTS (if any); NEXT ACTION.

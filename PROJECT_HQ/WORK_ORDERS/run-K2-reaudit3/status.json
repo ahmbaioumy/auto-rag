@@ -1,0 +1,73 @@
+{
+  "role": "auditor_big",
+  "mode": "act",
+  "readOnly": false,
+  "state": "done",
+  "currentEntry": null,
+  "attempt": 2,
+  "families_used": [
+    "Gemini",
+    "GPT"
+  ],
+  "pools_limited": [
+    "agy-gemini"
+  ],
+  "history": [
+    {
+      "entry": "agy-gemini-4-neon-medium",
+      "start": "2026-12-14T18:39:51.261Z",
+      "end": "2026-12-14T18:39:51.261Z",
+      "outcome": "skipped",
+      "reason": "excluded family (Gemini)"
+    },
+    {
+      "entry": "codex-gpt-6.1-sol",
+      "start": "2026-12-14T18:39:51.274Z",
+      "end": "2026-12-14T18:39:51.274Z",
+      "outcome": "skipped",
+      "reason": "excluded family (GPT)"
+    },
+    {
+      "entry": "opencode-go-qwen4-max",
+      "start": "2026-12-14T18:39:51.283Z",
+      "end": "2026-12-14T18:39:51.283Z",
+      "outcome": "skipped",
+      "reason": "pool opencode-go limited until 2026-12-26T04:54:53.396Z"
+    },
+    {
+      "entry": "agy-claude-sonnet-5-5-medium",
+      "start": "2026-12-14T18:39:51.287Z",
+      "end": "2026-12-14T18:39:51.287Z",
+      "outcome": "skipped",
+      "reason": "excluded family (Claude)"
+    },
+    {
+      "entry": "claude-alt-claude-sonnet-5-5",
+      "start": "2026-12-14T18:39:51.291Z",
+      "end": "2026-12-14T18:39:51.291Z",
+      "outcome": "skipped",
+      "reason": "excluded family (Claude)"
+    },
+    {
+      "entry": "agy-gemini-4-neon-medium~emergency",
+      "start": "2026-12-14T18:39:51.300Z",
+      "end": "2026-12-14T18:40:17.100Z",
+      "outcome": "limit",
+      "reason": "matched limit pattern: Individual quota reached"
+    },
+    {
+      "entry": "codex-gpt-6.1-sol~emergency",
+      "start": "2026-12-14T18:40:17.137Z",
+      "end": "2026-12-14T18:40:33.362Z",
+      "outcome": "success",
+      "reason": "completed"
+    }
+  ],
+  "wouldDecisions": [],
+  "lastActivity": "2026-12-14T18:39:51.256Z",
+  "partialPatches": [],
+  "emergency_same_family": true,
+  "emergency_excluded_models": [
+    "gemini-4-hydrogen-medium"
+  ]
+}

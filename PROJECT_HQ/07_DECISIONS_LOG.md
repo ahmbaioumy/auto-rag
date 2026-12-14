@@ -19,7 +19,7 @@ Sources: [OWNER_DECISIONS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
 - **Q4 (Test data):** Use kit test data (`poc/` synthetic fixtures) first.
 - **Q5 (Go/no-go authority):** Owner is final judge of correctness and pilot acceptance; engineering proposes go/no-go bars.
 
-## Binding PM Reuse Decisions (`D-REUSE-01..05`, 2026-12-14)
+## Binding PM Reuse Decisions (`D-REUSE-01..06`, 2026-12-14)
 
 - **D-REUSE-01 (SQL driver):** `pymssql 2.4.8` default read-only SQL Server driver (no admin); `pyodbc` only if IT pre-installed MS ODBC 17/18.
 - **D-REUSE-02 (Offline weights & zero egress):** Stage all weights/models (`fastembed` + `bge-m3`, `docling`/`rapidocr`, GGUF) once with SHA-256 + licence; runtime enforces `HF_HUB_OFFLINE=1` and zero-egress test.
@@ -32,3 +32,7 @@ Sources: [OWNER_DECISIONS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
 
 - **B2 before G0:** Owner decision overriding gate-by-gate order so `WO-B2a` (3 WFM plugins) ran before G0 (`WO-B2a-scope.md:5`).
 - **Model ladder rule:** Workers follow `Gemini Hydrogen → DeepSeek free → GLM/DeepSeek-pro → GPT Luna → claude-alt/main Sonnet` (Sonnet main account is last resort; if used, Claude Sonnet/Opus cannot audit/challenge that task).
+- **Reviewer rule (owner, 2026-12-14):** Reviewers, auditors and challengers only read and judge (read-only viewing commands allowed); all running (tests, scripts, probes) goes to GPT Luna or agy Hydrogen through RUN REQUESTS.
+- **Setup batch order (owner, 2026-12-14):** all pending setup items in one round with no review; a full re-audit of the project base comes later. K2 final checks (round-3 re-audit, challenger, client_proxy, area_manager) are deferred to that re-audit.
+- **Pending owner decisions:** `OD-01..OD-07` (see `03_PHASES_AND_STATUS.md`); defaults are provisional until the owner decides.
+- **Token flow (`11_TOKEN_FLOW.md`):** PROPOSED, owner approval pending.

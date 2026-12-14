@@ -8,7 +8,8 @@ Key specifications, ADRs, and research under `AutoRAG_Opus_Handoff\auto_rag_v6_4
 | **Architecture (`ALLOWED`)** | `I\docs\ARCHITECTURE.md` | Active system architecture specification (`SPEC | ALLOWED` in `KIT_FILE_MAP.md`; check against P1–P4). |
 | **Architecture v5 (`HISTORICAL`)** | `I\docs\AUTO_RAG_ARCHITECTURE_v5.md` | **HISTORICAL / SUPERSEDED** (lineage/reference only for `M1–M4`/`M7` gap citations; never build from it). |
 | **ADRs (001–008)** | `I\docs\ADR-001..008-*.md` | Architecture decisions: stack, reuse/licences (`003`), connector boundary (`004`), retrieval/model (`005`), team/gates (`006`), readiness (`007`), upstream trace (`008`). |
-| **Core Contracts (K2)** | `I\docs\contracts\` *(to come)* | `WO-K2` deliverables: `SEMANTIC_CONTRACT`, `ACCESS_CONTRACT`, `PUBLICATION_CONTRACT`, `OFFLINE_RUNTIME_CONTRACT`, `ENFORCEMENT`, `TRACEABILITY`. |
+| **Core Contracts (K2)** | `I\docs\contracts\` | `WO-K2` deliverables (built, final checks deferred): `SEMANTIC_CONTRACT`, `ACCESS_CONTRACT`, `PUBLICATION_CONTRACT`, `OFFLINE_RUNTIME_CONTRACT`, `ENFORCEMENT`, `TRACEABILITY`, `FIXTURES`, `CHECKS`. |
+| **Contract Checks (K2)** | `I\docs\contracts\CHECKS.md` | Read-only docs acceptance checks for the K2 contracts (11 checks; run by validators, worker reported 11/11 after fix2). |
 | **Knowledge-Layer Spec** | `I\docs\KNOWLEDGE_LAYER_SPEC.md` | Independent company knowledge layer, L1–L3 evidence, industry-first step, and refresh invariants. |
 | **Semantic Planner** | `I\docs\SEMANTIC_QUERY_PLANNER.md` | Typed query planning, ambiguity clarification, and read-only SQL routing. |
 | **Domain Pack Contract** | `I\docs\DOMAIN_PACK_CONTRACT.md` | Generic interface isolating domain packs (`definitions.yaml`, `manifest.yaml`, `plugins/`) from core. |

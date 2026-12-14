@@ -7,6 +7,7 @@ Sources: [V6_SKILL_INVOCATION_MATRIX.md](file:///C:/Users/lenovo/Desktop/Auto_RA
 - Every work-order brief must name the required kit and installed skills.
 - Workers must read each required `SKILL.md` and report the concrete steps applied in their final report.
 - `independent-auditor` verifies that required skills were read and applied (not merely cited).
+- Review records carry `skills_required`, `skills_applied` (must contain every required skill) and `sources_used` (kit paths); `tools/check_review_record.py` enforces this (setup batch 2026-12-14).
 
 ## 23 Kit Skills (`CX_Knowledge_Assistant_Build_Kit\.claude\skills\`)
 

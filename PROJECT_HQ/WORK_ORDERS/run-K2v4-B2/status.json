@@ -2,15 +2,40 @@
   "role": "auditor",
   "mode": "act",
   "readOnly": false,
-  "state": "running",
-  "currentEntry": "opencode-deepseek-v4.1-flash-free",
-  "attempt": 1,
+  "state": "done",
+  "currentEntry": null,
+  "attempt": 2,
   "families_used": [
-    "DeepSeek"
+    "DeepSeek",
+    "GPT"
   ],
-  "pools_limited": [],
-  "history": [],
+  "pools_limited": [
+    "opencode-free"
+  ],
+  "history": [
+    {
+      "entry": "opencode-deepseek-v4.1-flash-free",
+      "start": "2026-12-14T17:47:18.179Z",
+      "end": "2026-12-14T17:50:20.607Z",
+      "outcome": "limit",
+      "reason": "limit in global opencode.log (timestamp=2026-12-14T17:47:43.072Z level=ERROR run=783b5c0f message=\"stream error\" providerID=opencode modelID=deepseek-)"
+    },
+    {
+      "entry": "agy-gemini-4-neon-medium",
+      "start": "2026-12-14T17:50:20.614Z",
+      "end": "2026-12-14T17:50:20.614Z",
+      "outcome": "skipped",
+      "reason": "excluded family (Gemini)"
+    },
+    {
+      "entry": "codex-gpt-6.1-sol",
+      "start": "2026-12-14T17:50:20.661Z",
+      "end": "2026-12-14T17:53:21.496Z",
+      "outcome": "success",
+      "reason": "completed"
+    }
+  ],
   "wouldDecisions": [],
-  "lastActivity": "2026-12-14T17:48:19.406Z",
+  "lastActivity": "2026-12-14T17:52:21.502Z",
   "partialPatches": []
 }

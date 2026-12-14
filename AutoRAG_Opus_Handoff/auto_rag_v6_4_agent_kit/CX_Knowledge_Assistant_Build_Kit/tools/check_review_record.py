@@ -4,12 +4,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 PREWORK_STEPS = ["need_value", "reuse_search", "security_review", "committee"]
 HANDOFF_STEPS = PREWORK_STEPS + ["authorization"]
 FINAL_STEPS = HANDOFF_STEPS + ["worker", "validator", "auditor", "challenger", "client_proxy", "end_user_advocate", "area_manager", "pm_last"]
+# OWN-09 Tier-S: 2-reviewer panel -> PM handoff -> worker -> validator -> combined auditor+challenger -> PM-last.
+FINAL_STEPS_S = HANDOFF_STEPS + ["worker", "validator", "auditor_challenger", "pm_last"]
+TIERS = {"S", "F"}  # missing "tier" means Tier-F (full Q28 chain)
+# Tier-S may not touch these areas (OWN-09): such work must use Tier-F.
+TIER_F_TRIGGERS = {"data", "acl", "security", "acl_security", "dependency", "dependencies", "offline", "permissions", "packaging", "ui", "gate_exit"}
 REQUIRED_DIMENSIONS = {"technical_reuse", "value"}
 VALID_DIMENSIONS = REQUIRED_DIMENSIONS | {"security_offline"}
 NEED_SECURITY = {"data", "dependency", "offline", "permissions", "packaging"}
@@ -20,6 +26,47 @@ def _nonempty(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _tier(record: dict) -> str:
+    tier = record.get("tier", "F") if isinstance(record, dict) else "F"
+    return tier if tier in TIERS else "F"
+
+
+def _final_steps(record: dict) -> list[str]:
+    return FINAL_STEPS_S if _tier(record) == "S" else FINAL_STEPS
+
+
+def _pathlike(value: Any) -> bool:
+    return _nonempty(value) and re.search(r"[\\/]|\.[A-Za-z0-9]+$", value.strip()) is not None
+
+
+def _validate_traceability(record: dict) -> list[str]:
+    """Skills and kit sources used (every phase) plus the OWN-10 check object."""
+    errors: list[str] = []
+    for key in ("skills_required", "skills_applied", "sources_used"):
+        value = record.get(key)
+        if not isinstance(value, list) or not value or not all(_nonempty(x) for x in value):
+            errors.append(f"{key} must be a non-empty list of non-empty strings")
+    required, applied = record.get("skills_required"), record.get("skills_applied")
+    if isinstance(required, list) and isinstance(applied, list):
+        missing = sorted(x for x in required if _nonempty(x) and x not in applied)
+        if missing:
+            errors.append("skills_required not in skills_applied: " + ", ".join(missing))
+    sources = record.get("sources_used")
+    if isinstance(sources, list) and sources and not all(_pathlike(x) for x in sources):
+        errors.append("sources_used entries must be kit file paths")
+    own10 = record.get("own10_check")
+    if not isinstance(own10, dict):
+        errors.append("own10_check must be an object with no_hardcoded_values, all_settings_admin_editable and evidence")
+    else:
+        for key in ("no_hardcoded_values", "all_settings_admin_editable"):
+            if not isinstance(own10.get(key), bool):
+                errors.append(f"own10_check.{key} must be true or false")
+        ev = own10.get("evidence")
+        if not isinstance(ev, list) or not ev or not all(_nonempty(x) for x in ev):
+            errors.append("own10_check.evidence must be a non-empty list of strings")
+    return errors
+
+
 def _hash(value: Any) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
@@ -28,6 +75,10 @@ def _validate_common(record: dict, expected_steps: list[str], phase: str) -> lis
     errors: list[str] = []
     if not isinstance(record, dict):
         return ["record must be a JSON object"]
+    if record.get("tier", "F") not in TIERS:
+        errors.append("tier must be S or F when present")
+    tier = _tier(record)
+    errors.extend(_validate_traceability(record))
     wo = record.get("work_order")
     if not isinstance(wo, dict):
         return ["work_order must be a JSON object"]
@@ -64,8 +115,9 @@ def _validate_common(record: dict, expected_steps: list[str], phase: str) -> lis
         risk = []
 
     reviews = record.get("reviews")
-    if not isinstance(reviews, list) or not 2 <= len(reviews) <= 4:
-        errors.append(f"{phase} requires 2–4 distinct reviewers")
+    low, high = (2, 2) if tier == "S" else (2, 4)
+    if not isinstance(reviews, list) or not low <= len(reviews) <= high:
+        errors.append(f"{phase} requires 2 distinct reviewers (Tier-S)" if tier == "S" else f"{phase} requires 2–4 distinct reviewers")
         reviews = []
     actors: list[str] = []
     contexts: list[str] = []
@@ -101,6 +153,10 @@ def _validate_common(record: dict, expected_steps: list[str], phase: str) -> lis
         errors.append("reviewer contexts are reused; role labels in one context are not independent")
     if not REQUIRED_DIMENSIONS <= dims:
         errors.append("committee lacks technical/reuse or value coverage")
+    if tier == "S" and {str(x).lower() for x in risk} & TIER_F_TRIGGERS:
+        errors.append("Tier-S cannot cover data/ACL/security/dependency/offline/permissions/packaging/UI/gate-exit work; use Tier-F")
+    if tier == "S" and "security_offline" in dims:
+        errors.append("Tier-S panel is technical_reuse + value only")
     if set(risk) & NEED_SECURITY and "security_offline" not in dims:
         errors.append("committee lacks required security/offline coverage")
     if record.get("no_value_condition_met") not in (None, False, True):
@@ -126,7 +182,7 @@ def _validate_common(record: dict, expected_steps: list[str], phase: str) -> lis
             errors.append("event scope hash mismatch")
     if set(event_actors) & set(actors):
         errors.append("reviewer context is reused for a workflow action")
-    if expected_steps != FINAL_STEPS and len(event_actors) != len(set(event_actors)):
+    if expected_steps not in (FINAL_STEPS, FINAL_STEPS_S) and len(event_actors) != len(set(event_actors)):
         errors.append("pre-worker workflow actors must be distinct")
 
     evidence = record.get("evidence")
@@ -216,7 +272,7 @@ def check_handoff(record: dict) -> list[str]:
 def check(record: dict) -> list[str]:
     """Validate the complete post-work record; structural validity is never approval."""
     no_build = record.get("decision") == "no_build"
-    errors = _validate_common(record, PREWORK_STEPS if no_build else FINAL_STEPS, "no-build record" if no_build else "final record")
+    errors = _validate_common(record, PREWORK_STEPS if no_build else _final_steps(record), "no-build record" if no_build else "final record")
     if errors:
         return errors
     if no_build:
@@ -229,7 +285,10 @@ def check(record: dict) -> list[str]:
     if record.get("no_value_condition_met") is True:
         errors.append("no-value condition cannot authorize build; decision must be no_build")
     errors.extend(_validate_authorization(record))
-    downstream = [e for e in record["events"] if e["step"] in {"worker", "validator", "auditor", "challenger", "client_proxy", "end_user_advocate", "area_manager", "pm_last"}]
+    own10 = record.get("own10_check", {})
+    if own10.get("no_hardcoded_values") is not True or own10.get("all_settings_admin_editable") is not True:
+        errors.append("OWN-10 check failed: hard-coded values or settings not admin-editable")
+    downstream = [e for e in record["events"] if e["step"] in set(_final_steps(record)[len(HANDOFF_STEPS):])]
     change_hashes = [e.get("change_hash") for e in downstream]
     if any(not _hash(h) for h in change_hashes):
         errors.append("worker and downstream events require SHA-256 change hash")

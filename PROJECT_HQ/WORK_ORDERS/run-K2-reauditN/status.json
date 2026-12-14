@@ -1,0 +1,63 @@
+{
+  "role": "auditor_big",
+  "mode": "act",
+  "readOnly": false,
+  "state": "done",
+  "currentEntry": null,
+  "attempt": 1,
+  "families_used": [
+    "Gemini"
+  ],
+  "pools_limited": [],
+  "history": [
+    {
+      "entry": "agy-gemini-4-neon-medium",
+      "start": "2026-12-14T18:27:16.907Z",
+      "end": "2026-12-14T18:27:16.907Z",
+      "outcome": "skipped",
+      "reason": "excluded family (Gemini)"
+    },
+    {
+      "entry": "codex-gpt-6.1-sol",
+      "start": "2026-12-14T18:27:16.916Z",
+      "end": "2026-12-14T18:27:16.916Z",
+      "outcome": "skipped",
+      "reason": "excluded family (GPT)"
+    },
+    {
+      "entry": "opencode-go-qwen4-max",
+      "start": "2026-12-14T18:27:16.923Z",
+      "end": "2026-12-14T18:27:16.923Z",
+      "outcome": "skipped",
+      "reason": "pool opencode-go limited until 2026-12-26T04:54:53.396Z"
+    },
+    {
+      "entry": "agy-claude-sonnet-5-5-medium",
+      "start": "2026-12-14T18:27:16.928Z",
+      "end": "2026-12-14T18:27:16.928Z",
+      "outcome": "skipped",
+      "reason": "excluded family (Claude)"
+    },
+    {
+      "entry": "claude-alt-claude-sonnet-5-5",
+      "start": "2026-12-14T18:27:16.932Z",
+      "end": "2026-12-14T18:27:16.932Z",
+      "outcome": "skipped",
+      "reason": "excluded family (Claude)"
+    },
+    {
+      "entry": "agy-gemini-4-neon-medium~emergency",
+      "start": "2026-12-14T18:27:16.944Z",
+      "end": "2026-12-14T18:31:02.218Z",
+      "outcome": "success",
+      "reason": "completed"
+    }
+  ],
+  "wouldDecisions": [],
+  "lastActivity": "2026-12-14T18:28:17.478Z",
+  "partialPatches": [],
+  "emergency_same_family": true,
+  "emergency_excluded_models": [
+    "gemini-4-hydrogen-medium"
+  ]
+}

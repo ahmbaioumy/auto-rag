@@ -1,0 +1,33 @@
+{
+  "schema": "delegate-relay.result.v1",
+  "lane": null,
+  "laneSource": null,
+  "tool": "agy",
+  "workdir": "C:\\Users\\lenovo\\Desktop\\Auto_RAG",
+  "model": "gemini-4-neon-medium",
+  "effort": "medium",
+  "project": null,
+  "sandbox": false,
+  "readOnly": false,
+  "readOnlyViolation": null,
+  "dangerouslySkipPermissions": true,
+  "resumed": false,
+  "agyVersion": "1.5.30",
+  "projectId": "8475f1c2-c981-4c1b-a48b-ffb8d9027a89",
+  "conversationId": "756023b9-a1d8-4bcb-bff7-50671cb40ea9",
+  "startedAt": "2026-12-14T18:39:51.431Z",
+  "finishedAt": "2026-12-14T18:40:17.083Z",
+  "briefPath": "C:\\Users\\lenovo\\AppData\\Local\\Temp\\claude\\s\\104844322974\\scratchpad\\read\\run-K2-reaudit3\\attempt-1\\brief.txt",
+  "finalPath": null,
+  "logPath": "C:\\Users\\lenovo\\AppData\\Local\\Temp\\claude\\s\\104844322974\\scratchpad\\read\\run-K2-reaudit3\\attempt-1\\agy.log",
+  "stderrPath": "C:\\Users\\lenovo\\AppData\\Local\\Temp\\claude\\s\\104844322974\\scratchpad\\read\\run-K2-reaudit3\\attempt-1\\stderr.txt",
+  "status": "failed",
+  "exitCode": 3,
+  "signal": null,
+  "finalMessage": "",
+  "touchedFiles": [],
+  "stderrTail": [
+    "error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 13m26s.",
+    "AGY_ERROR: {\"short_error\":\"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 13m26s.\",\"status\":\"RESOURCE_EXHAUSTED\",\"error_code\":429,\"code_kind\":\"http\",\"retryable\":true,\"error_id\":\"dceebf92-992e-47ee-a222-2be8ea0291d3-2\"}"
+  ]
+}

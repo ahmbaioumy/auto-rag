@@ -166,5 +166,32 @@
     "status": "pm_authorized_prework_complete"
   },
   "client_acceptance": "simulated",
-  "decision": "structurally_valid_not_approved"
+  "decision": "structurally_valid_not_approved",
+  "tier": "F",
+  "skills_required": [
+    "work-protocol",
+    "test-golden",
+    "config-first",
+    "security-baseline"
+  ],
+  "skills_applied": [
+    "work-protocol",
+    "test-golden",
+    "config-first",
+    "security-baseline"
+  ],
+  "sources_used": [
+    "docs/V6_2_REVIEW_PROTOCOL.md",
+    "docs/V6_3_REVIEW_RECORD_SCHEMA.json",
+    "docs/contracts/ENFORCEMENT.md",
+    "tools/check_review_record.py"
+  ],
+  "own10_check": {
+    "no_hardcoded_values": true,
+    "all_settings_admin_editable": true,
+    "evidence": [
+      "synthetic fixture defines no parameters or thresholds",
+      "no setting requires a code change"
+    ]
+  }
 }
