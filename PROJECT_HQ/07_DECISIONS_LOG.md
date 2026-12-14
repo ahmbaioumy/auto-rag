@@ -18,6 +18,7 @@ Sources: [OWNER_DECISIONS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
 - **OWN-16 (2026-12-15, Owner-Approved, Binding; affirms D5):** English-only questions in v1 (Arabic data supported); plain refusal message `MSG-SEM-05` for non-English questions.
 - **OWN-17 (2026-12-15, Owner-Approved, Binding; updates D6):** Masking of customer personal data is an admin setting, **ON by default (`privacy.mask_customer_data: true`)**, with a privacy warning confirmation on disabling.
 - **OWN-18 (2026-12-15, Owner-Approved, Binding; refines D13):** App-managed local accounts always (no AD); add CSV bulk user import, forced password change on first login (`auth.force_password_change_on_first_login`), and admin password-reset screens.
+- **OWN-19 (2026-12-15, Owner-Approved, Binding; refines `OWN-15`, `OD-07`, `OD-08`):** **Zero IT / PC-admin requirements for the POC.** IT approves nothing until the POC is ready. POC is strictly `single_pc` deployment run as a standard Windows user (zero remote desktop, share/NTFS permissions, firewall rules, certificates, MSI/driver installs, or admin rights). Shared-PC modes (`OWN-15`, `OD-08`) and `OD-07` firewall stay **designed-for / `post-POC` only** (`app.deployment_mode` locked read-only to `single_pc` during POC). Egress proofs use standard-user methods (`psutil` connection table, app audit log, socket-guard logs; zero `pktmon`/elevated capture). Any POC feature/test/proof needing IT or admin = automatic audit **FAIL** (`ENFORCEMENT.md` §3, `ENF-NOIT-012`, `CHECKS.md` Check 12).
 
 ## Owner Q1–Q5 Answers (2026-12-14)
 
@@ -56,7 +57,7 @@ Sources: [OWNER_DECISIONS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_O
   - `OD-04`: `pymssql` SQL user/password, no IT install.
   - `OD-05`: snapshot-bounded access up to `max_age_hours`, then blocked; `"latest"` always refused.
   - `OD-06`: backups and `revocation_ledger.jsonl` go to a company network folder with app-level AEAD encryption (DPAPI + separate-custody offline recovery key per `B3`); share host on LAN egress allow-list; queue + warn if unreachable, NEVER fall back to an unencrypted local copy.
-  - `OD-07`: OS firewall rules optional, decided at company rollout (Stage 2+); app's own egress guard always on.
-  - `OD-08` (**OPEN — Owner + IT, before P4 Stage 2**): choose shared-PC access mode under `OWN-15` (Mode A `shared_pc_remote_desktop` [preferred] vs Mode B `shared_pc_run_from_share` with IT-set per-role NTFS folders; no LAN web hosting).
+  - `OD-07`: strictly `post-POC` (`OWN-19`): OS firewall rules optional at company rollout Stage 2+; zero IT/admin tools or elevated capture in POC; standard-user app egress guard + `psutil` + audit logs always on.
+  - `OD-08` (**OPEN — `post-POC`, Owner + IT, before P4 Stage 2**): POC is `single_pc` only (`OWN-19`); `post-POC` choose shared-PC access mode under `OWN-15` (Mode A `shared_pc_remote_desktop` [preferred] vs Mode B `shared_pc_run_from_share` with IT-set per-role NTFS folders; no LAN web hosting).
 - **Token flow (`11_TOKEN_FLOW.md`):** BINDING, approved by the owner 2026-12-14.
 - **K2 closure (owner order 2026-12-14):** `client_proxy` and `area_manager` steps are covered by the final challenge (`WORK_ORDERS\final-challenge.md`) plus the `challenge-fix` commit; `WO-K2` is CLOSED when that commit lands.

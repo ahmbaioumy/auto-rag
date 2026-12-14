@@ -112,3 +112,13 @@ python -c "import re, pathlib; files=['SEMANTIC_CONTRACT.md','ACCESS_CONTRACT.md
 python -B -m unittest discover -s tests
 python tools/check_agent_skills.py
 ```
+
+---
+
+## Check 12: Zero-IT / Zero-Admin POC Guard (`OWN-19`)
+
+Verifies zero admin-only or IT-required terms (`pktmon`, `run as administrator`, `firewall rule`, `NTFS permission`, `certificate install`, `MSI`) appear in `docs/contracts/*.md` (excluding `CHECKS.md`) outside sections or rows explicitly marked `post-POC` (and excluding the `ENF-NOIT-012` enforcement vector).
+
+```powershell
+python -c "import re, pathlib; pat=re.compile(r'\b(pktmon|run as administrator|firewall rules?|ntfs permissions?|certificate installs?|msi)\b', re.I); bad=[]; [bad.append(f'{p.name}: {m.group(0)} -> {line.strip()[:100]}') for p in sorted(pathlib.Path('docs/contracts').glob('*.md')) if p.name!='CHECKS.md' for sec in re.split(r'^##\s+', p.read_text(encoding='utf-8'), flags=re.M) if 'post-poc' not in sec.splitlines()[0].lower() for line in sec.splitlines() if 'post-poc' not in line.lower() and 'enf-noit-' not in line.lower() for m in pat.finditer(line)]; assert not bad, f'Admin/IT POC violations: {bad}'; print('ZERO_IT_POC_OK violations=0')"
+```

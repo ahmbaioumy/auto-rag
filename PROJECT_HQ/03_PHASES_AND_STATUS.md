@@ -11,7 +11,7 @@
 | 5 | G0 inventory & environment proof | Not started | Next, awaiting start stamp |
 | 6 | G1+ core build & subsequent gates | Not started | Follows G0–G10 sequence |
 
-**Setup complete; `stamp-fix` applied; G0 next (awaiting start stamp).** `OD-01..OD-07` are resolved; `OWN-11..OWN-18` are recorded; one new decision **`OD-08`** (shared-PC access mode: Remote Desktop vs Run-from-share, owner + IT per `OWN-15`) is open and due **before P4 Stage 2** (does not block G0–G8). Remaining before G0 starts: `12_START_CHECKLIST.md` start stamp and frozen `WO-G0` scope packet (naming the product-code root, both target PCs, and the 4 G0 obligations `OWN-12`, `PUB-FEAS-023`, `OFF-FWD-016`, `OI-02`).
+**Setup complete; `stamp-fix` & `own19-zero-it-poc` applied; G0 next (awaiting start stamp).** `OD-01..OD-07` are resolved (`OD-07` firewall is `post-POC`); `OWN-11..OWN-19` are recorded; `OWN-19` locks the POC to `single_pc` with **zero IT / PC-admin requirements** (standard-user `psutil`/audit/socket-guard proofs only; `OWN-15` shared-PC modes and `OD-08` stay designed-for / `post-POC`, due before P4 Stage 2). Remaining before G0 starts: `12_START_CHECKLIST.md` start stamp and frozen `WO-G0` scope packet (naming the product-code root, both target PCs, and the 4 G0 obligations `OWN-12`, `PUB-FEAS-023`, `OFF-FWD-016`, `OI-02`).
 
 ### K2 History (`WO-K2`, 2026-12-14; evidence in `WORK_ORDERS\INDEX.md`)
 - **Scope:** v1 `6eabc851…` -> v2 `b52996cd…` -> v3 `867531a6…` -> v4 `9b04a853…` (frozen). v4 votes: A Gemini Neon approve, B GPT Sol approve (first try was an incomplete review, see `WORK_ORDERS\K2-panel-v4-votes.md`), C Claude Sonnet approve.
@@ -20,13 +20,13 @@
 - **Re-audit:** Claude Sonnet FAIL (4 majors); Gemini Neon (emergency same-family exception) FAIL (2 majors).
 - **Fix2** `859472b`: worker reports 11/11 `CHECKS.md` checks, 82 vectors, 84 config rows with 0 code-only, 81 tests OK (worker report only; not independently re-verified).
 - **Not run (closed by owner order):** round-3 re-audit (quota / usage gate); `client_proxy` and `area_manager` recorded as covered by `final-challenge.md` + `challenge-fix` (owner order 2026-12-14).
-- **Git commits so far:** `be29099` baseline, `d4953bd` hq-fix1, `472be51` K2-contracts, `efaba9c` K2-fix1, `859472b` K2-fix2, `29cc413` setup-pending-batch, `6914dbc` kit-restamp-2026-12-14, `a6e84d3` setup-final-fix, `361cda9` challenge-fix, `62d126c` prestart-record, then `stamp-fix` (see `git log`).
+- **Git commits so far:** `be29099` baseline, `d4953bd` hq-fix1, `472be51` K2-contracts, `efaba9c` K2-fix1, `859472b` K2-fix2, `29cc413` setup-pending-batch, `6914dbc` kit-restamp-2026-12-14, `a6e84d3` setup-final-fix, `361cda9` challenge-fix, `62d126c` prestart-record, `221e3bb` stamp-fix, then `own19-zero-it-poc` (see `git log`).
 - **Final setup audit (Gemini Neon, `WORK_ORDERS\HQ-final-audit.md`):** FAIL on `6914dbc` (8 majors, 6 minors); all fixed in `setup-final-fix`. Start-stamp audits (`WORK_ORDERS\start-audit-A.md` Gemini Neon `start_with_conditions` and `WORK_ORDERS\start-audit-B.md` GPT Sol `do_not_start`) closed in `stamp-fix` alongside `OWN-14..OWN-18` and PM technical rulings. Build readiness: ready for start-stamp re-check and frozen `WO-G0` scope packet.
 - **Final challenge (Gemini Neon, `WORK_ORDERS\final-challenge.md`):** `proceed_with_changes` (5 blockers, 3 majors); all fixed in `challenge-fix`.
 - **Setup batch (2026-12-14, owner order, one round, no review):** launcher GPT 40% gate, K2 archive, HQ status update, `11_TOKEN_FLOW.md` (proposed), review-record checker (Tier-S, skills/sources, OWN-10). Full re-audit of the project base comes later.
 
-### Owner Decisions (`OD-01..OD-07` Resolved; `OD-08` Open Before P4 Stage 2)
-Source: `I\docs\OPEN_ITEMS.md` and `I\docs\OWNER_DECISIONS.md` (`OWN-11..OWN-18`).
+### Owner Decisions (`OD-01..OD-07` Resolved; `OD-08` Open `post-POC` Before P4 Stage 2)
+Source: `I\docs\OPEN_ITEMS.md` and `I\docs\OWNER_DECISIONS.md` (`OWN-11..OWN-19`).
 
 | ID | Question (short) | Resolution | Status |
 |---|---|---|---|
@@ -36,8 +36,8 @@ Source: `I\docs\OPEN_ITEMS.md` and `I\docs\OWNER_DECISIONS.md` (`OWN-11..OWN-18`
 | `OD-04` | MS ODBC 17/18 (`pyodbc`) vs `pymssql 2.4.8` SQL auth? | `pymssql` SQL user/password, no IT install | Resolved |
 | `OD-05` | Snapshot-bounded access up to `max_age_hours` or refuse? | Snapshot-bounded access up to `max_age_hours`, then blocked; `"latest"` always refused | Resolved |
 | `OD-06` | Off-box backup and `revocation_ledger.jsonl` location & encryption? | Company network folder with app-level AEAD encryption (DPAPI + separate-custody offline recovery key per `B3`); share host on LAN egress allow-list; queue + warn if unreachable, NEVER fall back to unencrypted local copy | Resolved |
-| `OD-07` | IT-managed Windows Firewall outbound block rules? | Optional, decided at company rollout (Stage 2+); app's own egress guard always on | Resolved |
-| `OD-08` | Shared-PC user access mode (Remote Desktop vs Run-from-share)? | **OPEN (Owner + IT, before P4 Stage 2):** NO LAN web hosting (`127.0.0.1` only, `OWN-15`); build supports both Mode A (`shared_pc_remote_desktop`, preferred) and Mode B (`shared_pc_run_from_share`, IT-set per-role NTFS folders required) via `app.deployment_mode` | Open (before P4 Stage 2) |
+| `OD-07` | IT-managed Windows Firewall outbound block rules? | Strictly `post-POC` (`OWN-19`: optional, decided at company rollout Stage 2+); zero IT/admin tools in POC; standard-user app egress guard + `psutil` + audit logs always on | Resolved (`post-POC`) |
+| `OD-08` | Shared-PC user access mode (Remote Desktop vs Run-from-share)? | **OPEN (`post-POC`, Owner + IT, before P4 Stage 2):** POC is `single_pc` only (`OWN-19`, zero IT); core is host-neutral; `post-POC` IT selects Mode A (`shared_pc_remote_desktop`, preferred) or Mode B (`shared_pc_run_from_share`, IT NTFS role folders) via `app.deployment_mode` | Open (`post-POC`, before P4 Stage 2) |
 
 ### Completed Earlier Batches (2026-12-14)
 - **Batch A:** ✔ Done — 18 files updated (P1–P4, hardware, `refresh.*` schema, `check_review_record.py`, skills).
