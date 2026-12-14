@@ -1,0 +1,28 @@
+{
+  "schema": "delegate-relay.result.v1",
+  "lane": null,
+  "laneSource": null,
+  "workdir": "C:\\Users\\lenovo\\AppData\\Local\\Temp\\claude\\s\\104844322974\\scratchpad\\read",
+  "sandbox": "workspace-write",
+  "model": "gpt-6-luna",
+  "effort": "medium",
+  "resumeLast": false,
+  "session": null,
+  "cleanEnv": false,
+  "keepEnv": [],
+  "codexVersion": "codex-cli 0.169.0",
+  "startedAt": "2026-12-14T16:59:11.039Z",
+  "finishedAt": "2026-12-14T16:59:12.455Z",
+  "briefPath": "C:\\Users\\lenovo\\AppData\\Local\\Temp\\claude\\s\\104844322974\\scratchpad\\read\\run-kitmap\\attempt-1\\brief.txt",
+  "eventsPath": "C:\\Users\\lenovo\\AppData\\Local\\Temp\\claude\\s\\104844322974\\scratchpad\\read\\run-kitmap\\attempt-1\\events.jsonl",
+  "finalPath": null,
+  "status": "failed",
+  "exitCode": 1,
+  "signal": null,
+  "threadId": null,
+  "finalMessage": "",
+  "touchedFiles": null,
+  "stderrTail": [
+    "Not inside a trusted directory and --skip-git-repo-check was not specified."
+  ]
+}

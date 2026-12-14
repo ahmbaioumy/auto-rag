@@ -1,0 +1,5 @@
+﻿Repository: https://github.com/trailofbits/skills
+Path: plugins/property-based-testing/skills/property-based-testing/
+Commit SHA: c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5
+Installed Date: 2026-12-14
+License: CC-BY-SA-4.0 (Attribution-ShareAlike 4.0 International)

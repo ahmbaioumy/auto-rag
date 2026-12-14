@@ -1,0 +1,288 @@
+# =============================================================================
+# CX Knowledge Assistant - configuration schema
+# Every setting the app uses. Nothing may be hardcoded in the code.
+# Each key: type, default, help (shown under the field on the admin screen),
+# screen (where the admin edits it), and optional allowed values / range.
+# secret: true = stored encrypted, never shown again after saving.
+# locked: true = always on; the admin screen shows it read-only.
+#
+# Value types
+#   bool, int, float, string      plain values (range: [min, max] limits int and float)
+#   enum                          one of `allowed`
+#   path                          a file or folder path on the engine machine
+#   time                          "HH:MM", 24-hour clock, engine time zone
+#   date                          ISO date "YYYY-MM-DD"
+#   list[X]                       a list whose items are all of type X (list[string] = list of strings)
+#
+# Custom types (structured values; each field is edited on the screen named in `screen`)
+#   connection     one saved database connection (sources.sql_connections):
+#                    {id: string, name: string, dialect: sql_server | sqlite, server: string,
+#                     database: string (sqlite: the file path), username: string, password: secret string}
+#                  The Test button must confirm the account cannot write (rule 9).
+#   source_refresh  one per-source refresh override (refresh.per_source_overrides):
+#                    {source_id: string, schedule: string (cron-like or daily_time), max_age_hours: int,
+#                     retries: int, retry_delay_min: int, stale_behavior: fail_closed}
+#   folder_scope   one document-folder access rule (documents.folder_scopes):
+#                    {folder: path, roles: list[string]}   (role names; a folder not listed is admin-only)
+#   role           one access role (roles.definitions):
+#                    {name: string, data_scope: ALL | FROM_USER | list[string], can_admin: bool}
+#                  ALL = every value of the scoping dimension; FROM_USER = the list stored on each user's own
+#                  record (set on the Users screen for local users; read from the column named in
+#                  roles.scope_column for the sql_table method); list[string] = fixed members of
+#                  roles.scope_dimension (for example the email queues only).
+#   web_site       one internal web site for the Web Reader (web_reader.sites; product phase after G4):
+#                    {name: string, address: string (https URL), username: string, password: secret string,
+#                     recorded_login: string (id of the saved login recording), depth: int, page_limit: int,
+#                     include_paths: list[string], exclude_paths: list[string], schedule: time}
+#   business_profile  the required first setup answer (knowledge.business_profile):
+#                    {industry: string (an installed industry pack id, or "Other"), summary: string (plain words:
+#                     what the business does, its channels or stores, the KPIs it cares about)}
+# =============================================================================
+
+app:
+  ui_language:            {type: enum, allowed: [en], default: en, screen: Settings > General, help: "Language of the app screens."}
+  timezone:               {type: string, default: "Asia/Dubai", screen: Settings > General, help: "Time zone for 'today', 'yesterday' and schedules."}
+  week_start:             {type: enum, allowed: [monday, sunday, saturday], default: monday, screen: Settings > General, help: "First day of the week for weekly figures."}
+  fiscal_year_start_month: {type: int, default: 1, range: [1, 12], screen: Settings > General, help: "Month the financial year starts."}
+  company_name:           {type: string, default: "", screen: Settings > General, help: "Shown in the title bar and on exports."}
+  today_override:         {type: date, default: null, screen: Settings > Advanced, help: "Testing only. Makes the app treat this date as today. Leave empty in normal use."}
+  test_mode:              {type: bool, default: false, screen: Settings > Advanced, help: "Set only by the POC test profile. Shows a red TEST MODE banner on every screen and in every export."}
+  theme:                  {type: enum, allowed: [light, dark, system], default: system, screen: Settings > General, help: "Screen colours."}
+
+network:
+  allowed_hosts:          {type: "list[string]", default: ["127.0.0.1"], screen: Settings > Network, help: "Computer names the app may connect to. Default is this computer only (owner principle P1, 2026-12-14: runtime is 100% offline, no external APIs). Add a source SQL server by name only when the owner authorises it; internet addresses are always blocked. The earlier private-LAN model and one-shot public import allowances are superseded at runtime."}
+  allowed_cidrs:          {type: "list[string]", default: [], screen: Settings > Network, help: "Extra local address ranges the app may connect to. Empty by default: add only the ranges you need. Internet addresses are always blocked."}
+  resolve_and_check_ip:   {type: bool, default: true, screen: Settings > Network, help: "Check the real address a name resolves to before connecting, so a name cannot point outside the allowed list."}
+  engine_host:            {type: string, default: "127.0.0.1", screen: Settings > Network, help: "Where the engine listens. 127.0.0.1 = this computer only (POC). Network access needs TLS and per-user sessions (production)."}
+  engine_port:            {type: int, default: 8765, range: [1024, 65535], screen: Settings > Network, help: "Port desktop apps use to reach the engine."}
+  engine_address_for_clients: {type: string, default: "http://127.0.0.1:8765", screen: Settings > Network, help: "Address desktop apps use to reach the engine machine."}
+  tls_enabled:            {type: bool, default: false, screen: Settings > Network, help: "Encrypt traffic between desktop apps and the engine. Required before allowing network access."}
+  client_token:           {type: string, secret: true, default: null, screen: Settings > Network, help: "Shared key so only your desktop apps can talk to the engine. Generated at install."}
+
+sources:
+  sql_connections:        {type: "list[connection]", default: [], screen: Sources > Databases, help: "Databases to read. Each has server, database, username, password (encrypted) and a Test button."}
+  require_read_only_account: {type: bool, default: true, locked: true, screen: Sources > Databases, help: "Always on. The app refuses accounts that can change data."}
+  credential_storage:     {type: enum, allowed: [os_keychain], default: os_keychain, screen: Sources > Databases > Advanced, help: "Passwords are kept in the computer's protected store, never in files or profiles."}
+  sql_driver:             {type: enum, allowed: [pyodbc, pymssql], default: pyodbc, screen: Sources > Databases > Advanced, help: "How the app talks to SQL Server."}
+  query_timeout_sec:      {type: int, default: 60, range: [5, 600], screen: Sources > Databases, help: "Longest time one query may run."}
+  max_parallel_queries:   {type: int, default: 2, range: [1, 16], screen: Sources > Databases > Advanced, help: "Most queries the app runs on a source at the same time, to protect the source system."}
+  max_rows_per_query:     {type: int, default: 50000, range: [100, 1000000], screen: Sources > Databases, help: "Safety limit on rows returned by one query."}
+  selected_tables:        {type: "list[string]", default: [], screen: Sources > Tables, help: "Tables the app reads. Tick or untick on the Tables screen."}
+  documents_watch_folder: {type: path, default: null, screen: Knowledge > Documents, help: "Shared folder the app watches for SOPs, targets and rules."}
+  document_types:         {type: "list[string]", default: [pdf, docx, xlsx, csv, txt], screen: Knowledge > Documents, help: "File types read from the watched folder and admin uploads."}
+
+documents:               # document side of the retrieval layer (architecture v5 section 6)
+  max_file_mb:            {type: int, default: 50, range: [1, 1000], screen: Knowledge > Documents > Advanced, help: "Largest document the app will read."}
+  ocr_enabled:            {type: bool, default: false, screen: Knowledge > Documents, help: "Read scanned PDFs with the local text-recognition model. Slower."}
+  extract_rules:          {type: bool, default: true, screen: Knowledge > Documents, help: "Turn policy text (targets, thresholds, exclusions) into candidate business rules that are checked against the data."}
+  stale_source_alert_days: {type: int, default: 90, range: [1, 3650], screen: Knowledge > Documents, help: "Warn when a document has not changed for this many days."}
+  role_scope_from_folder: {type: bool, default: true, screen: Knowledge > Documents, help: "Documents inherit the access scope of the folder or site they came from."}
+  authoritative_folder:   {type: path, default: null, screen: Knowledge > Documents, help: "Folder whose documents may set official definitions (for example the service-level formula). Documents elsewhere can only confirm or flag a conflict. Keep write access to this folder limited."}
+  folder_scopes:          {type: "list[folder_scope]", default: [], screen: Knowledge > Documents, help: "Which role may see documents from each folder. A folder not listed is visible to admins only."}
+
+web_reader:             # product phase after gate G4 (architect decision D17); the keys are specified now, the feature is built later
+  enabled:                {type: bool, default: false, screen: Sources > Web sites, help: "Turn the Web Reader on or off. Off by default: the Web Reader is built after the proof gates."}
+  sites:                  {type: "list[web_site]", default: [], screen: Sources > Web sites, help: "Each site: address, username, password (encrypted), recorded login, depth, page limit, include/exclude paths, schedule."}
+  default_depth:          {type: int, default: 2, range: [0, 6], screen: Sources > Web sites, help: "How many links deep to follow from the start page."}
+  default_page_limit:     {type: int, default: 200, range: [1, 5000], screen: Sources > Web sites, help: "Most pages read per site per run."}
+  pause_between_pages_sec: {type: float, default: 2.0, range: [0.5, 30], screen: Sources > Web sites, help: "Wait between pages so the site does not lock the account."}
+  allowed_schemes:        {type: "list[string]", default: [https], screen: Sources > Web sites > Advanced, help: "Web address types the reader may open. Plain http is allowed only if you add it."}
+  max_redirects:          {type: int, default: 3, range: [0, 10], screen: Sources > Web sites > Advanced, help: "Most redirects followed. Every redirect target is checked against the allowed list."}
+  allowed_download_types: {type: "list[string]", default: [csv, xlsx, pdf], screen: Sources > Web sites > Advanced, help: "File types the reader may download."}
+  max_download_mb:        {type: int, default: 50, range: [1, 1000], screen: Sources > Web sites > Advanced, help: "Largest file the reader may download."}
+  blocked_click_words:    {type: "list[string]", default: [save, submit, delete, remove, approve, reject, logout, sign out, send, pay], screen: Sources > Web sites > Advanced, help: "Buttons and links the reader will never click."}
+  save_page_screenshots:  {type: bool, default: true, screen: Sources > Web sites, help: "Keep a picture of each page read, for checking answers later."}
+  keep_session_days:      {type: int, default: 7, range: [0, 30], screen: Sources > Web sites, help: "Reuse a login session for this many days before logging in again."}
+
+auto_build:              # the Auto-Builder (architecture v5 section 3); runs with no human step
+  all_tables_by_default:  {type: bool, default: true, screen: Knowledge > Build, help: "Use every readable table unless you untick it."}
+  require_admin_before_chat: {type: bool, default: false, screen: Knowledge > Build, help: "Off = chat opens as soon as the automatic build passes its deterministic checks (and roles are set). On = chat also waits until an admin opens the build report."}
+  min_precision:          {type: float, default: 0.95, range: [0.80, 0.999], screen: Knowledge > Build > Advanced, help: "Target precision used to set the confidence threshold for 'accepted' knowledge. Accepted knowledge is always labelled; only proven knowledge is shown without a label."}
+  max_exception_questions: {type: int, default: 10, range: [0, 50], screen: Knowledge > Build, help: "Most questions the build puts in the admin's optional list, ranked by impact. Chat never waits for them."}
+  profile_sample_rows:    {type: int, default: 100000, range: [1000, 10000000], screen: Knowledge > Build > Advanced, help: "Rows read per table when learning its structure. Large tables are sampled by time."}
+  rule_match_share:       {type: float, default: 0.995, range: [0.9, 1.0], screen: Knowledge > Build > Advanced, help: "Share of rows that must follow a discovered rule (for example a total equal to its parts) before it is trusted."}
+  rule_tolerance:         {type: float, default: 1.0, range: [0, 1000], screen: Knowledge > Build > Advanced, help: "Absolute rounding allowed (in the column's own unit) when checking discovered rules."}
+  rule_rel_tolerance:     {type: float, default: 0.0005, range: [0, 0.1], screen: Knowledge > Build > Advanced, help: "Relative rounding allowed when checking discovered rules (0.0005 = 0.05%). A rule holds if either tolerance is met."}
+  inclusion_min_share:    {type: float, default: 0.99, range: [0.8, 1.0], screen: Knowledge > Build > Advanced, help: "Share of a column's values that must exist in the other table before a join is considered."}
+  chance_overlap_alpha:   {type: float, default: 0.001, range: [0.000001, 0.1], screen: Knowledge > Build > Advanced, help: "How unlikely an overlap must be by chance before it counts as evidence for a join. Smaller = stricter."}
+  min_key_domain_size:    {type: int, default: 20, range: [2, 100000], screen: Knowledge > Build > Advanced, help: "Fewest different key values a join needs before it can be proven from data alone (protects tiny tables)."}
+  sample_coverage_max_share: {type: float, default: 0.2, range: [0.01, 0.9], screen: Knowledge > Build > Advanced, help: "A table whose events cover less than this share of a related table's events is treated as a sample: examples only, never totals."}
+  query_history_enabled:  {type: bool, default: true, screen: Knowledge > Build, help: "Learn joins and formulas from the database's own query history when the read-only account may see it."}
+  run_window_start:       {type: string, default: "01:00", screen: Knowledge > Build > Advanced, help: "Earliest time a build or refresh may run heavy queries on the source (24-hour clock, engine time zone)."}
+  run_window_end:         {type: string, default: "06:00", screen: Knowledge > Build > Advanced, help: "Latest time heavy build work may continue; unfinished work resumes next window, the previous version stays live."}
+  max_build_hours:        {type: int, default: 6, range: [1, 72], screen: Knowledge > Build > Advanced, help: "Most hours of work one build may use in total. Unfinished work resumes in the next run window and the previous knowledge version stays live until the new one is complete and passes its checks."}
+  random_seed:            {type: int, default: 20261211, screen: Knowledge > Build > Advanced, help: "Fixed seed for sampling, so two builds of the same data give the same result."}
+  llm_call_budget_per_build: {type: int, default: 5000, range: [100, 1000000], screen: Knowledge > Build > Advanced, help: "Most model calls one build may make; the build report shows how many were used."}
+  max_key_columns:        {type: int, default: 3, range: [1, 6], screen: Knowledge > Build > Advanced, help: "Largest number of columns tested together as a table's unique key."}
+  max_rule_terms:         {type: int, default: 8, range: [2, 12], screen: Knowledge > Build > Advanced, help: "Largest number of parts tested in a 'total = sum of parts' rule."}
+  read_view_definitions:  {type: bool, default: true, screen: Knowledge > Build, help: "Learn business logic from existing views and stored procedures (read only)."}
+  report_sql_folder:      {type: path, default: null, screen: Knowledge > Build, help: "Optional folder of existing report queries to learn definitions from."}
+  consistency_questions_per_metric: {type: int, default: 3, range: [1, 20], screen: Knowledge > Build > Advanced, help: "Questions the build writes for itself per metric for its consistency check (never reported as accuracy)."}
+  allow_pack_draft_export: {type: bool, default: true, screen: Knowledge > Domain pack, help: "Let the admin save the learned, generic knowledge as a draft industry pack (never data or company values)."}
+  sample_rows_shown:      {type: int, default: 5, range: [1, 20], screen: Knowledge > Build, help: "Example rows shown with each exception question."}
+  exclude_sensitive_columns: {type: bool, default: true, locked: true, screen: Knowledge > Build, help: "Always on. Two classes of columns are found by their values. Secrets (password hashes, salts, national or government ID numbers, card-like numbers) are never indexed, sent to the model or shown. Contact data (phone numbers, email addresses, customer references) is never put in the search index or sent to the model as context; it may still appear in query results shown to users who are allowed to see that data while customer-data masking is off (privacy.mask_customer_data, D6)."}
+  excluded_tables:        {type: "list[string]", default: [], screen: Knowledge > Build, help: "Tables the build never reads. The login users table is always excluded as well."}
+  value_index_max_distinct: {type: int, default: 5000, range: [10, 1000000], screen: Knowledge > Build > Advanced, help: "Columns with more different values than this are not added to the search index of names and codes."}
+
+knowledge:
+  domain_packs_folder:    {type: path, default: "domain/packs", screen: Knowledge > Domain pack, help: "Folder holding domain packs."}
+  active_domain_pack:     {type: string, default: "", screen: Knowledge > Domain pack, help: "Industry pack that adds named KPIs and specialist calculations. Empty = chosen automatically: the pack that matches the industry in the business profile (knowledge.business_profile) is used when one is installed; otherwise no pack is used and the local model drafts an industry file. A pack name = use that pack. none = use no pack even if one matches (tests and comparison runs). Changing it re-runs the build."}
+  deleted_rows_full_check: {type: enum, allowed: [weekly, daily, off], default: weekly, screen: Knowledge > Advanced, help: "How often tables without keys are fully compared to find deleted rows."}
+  versions_to_keep:       {type: int, default: 10, range: [2, 60], screen: Knowledge > Versions, help: "How many past knowledge versions to keep for rollback."}
+  business_profile:       {type: business_profile, default: null, screen: Setup > Business, help: "Required at setup: pick your industry and write a short summary of your business (what you do, main channels or stores, the KPIs you care about). The system reads this before your database. The industry you pick selects knowledge.active_domain_pack when a matching pack is installed; with Other (or no matching pack) the local model drafts an industry file instead."}
+  model_knowledge_probe:  {type: bool, default: true, screen: Knowledge > Build, help: "Before reading the database, ask the local model what it knows about your industry and show it as 'What I know about your business'. Its knowledge is only a hint until the data confirms it."}
+  model_draft_max_kpis:   {type: int, default: 60, range: [0, 300], screen: Knowledge > Build > Advanced, help: "Most KPIs the local model may draft for an industry that has no installed industry file."}
+  format_version:         {type: string, default: "ossie-0.3+cx1", screen: Knowledge > Advanced, help: "Version of the knowledge-layer file format (Ossie core plus our extension files)."}
+  subject_area_max_tables: {type: int, default: 10, range: [2, 100], screen: Knowledge > Advanced, help: "Large databases are split automatically into subject areas of at most this many connected tables; each area is searched as one unit."}
+  embedding_model_path:   {type: path, default: "models/bge-m3", screen: Settings > Model, help: "Local embedding model folder."}
+  arabic_normalisation:   {type: bool, default: true, screen: Knowledge > Documents, help: "Treat Arabic letter variants and diacritics as the same when searching."}
+  summary_grains:         {type: "list[string]", default: [day, week], screen: Knowledge > Advanced, help: "Optional speed aid: pre-built summaries made at each refresh. A summary is never the source of an answer's number; numbers always come from a live read-only query (knowledge layer K4, no data copy)."}
+
+refresh:
+  semantic_drift_threshold: {type: float, default: 0.2, range: [0.01, 1.0], screen: Knowledge > Refresh > Advanced, help: "How much a column's value pattern may shift (same name and type) before its proven knowledge is re-checked."}
+  mode:                   {type: enum, allowed: [scheduled, manual, freshness_triggered], default: scheduled, screen: Refresh, help: "How refresh starts. Default is scheduled per source (owner principle P3, 2026-12-14: scheduled per-source refresh is critical). A closed app cannot run a schedule by itself; any OS task or always-on host must be explicit, and missed runs show a truthful stale state."}
+  daily_time:             {type: time, default: "02:00", screen: Refresh, help: "Fallback start time used by any source that has no schedule of its own."}
+  sql_schedule:           {type: string, default: daily_time, screen: Refresh > Sources, help: "Default schedule for SQL sources: a cron-like expression, or the word daily_time to use the fallback time above. Override per source in refresh.per_source_overrides."}
+  sql_max_age_hours:      {type: int, default: 24, range: [1, 8760], screen: Refresh > Sources, help: "Longest age of the last verified SQL generation before it is marked stale."}
+  sql_retries:            {type: int, default: 3, range: [0, 10], screen: Refresh > Sources, help: "Retries for a failed SQL source refresh."}
+  sql_retry_delay_min:    {type: int, default: 15, range: [1, 240], screen: Refresh > Sources, help: "Minutes between SQL source retries."}
+  sql_stale_behavior:     {type: enum, allowed: [fail_closed], default: fail_closed, locked: true, screen: Refresh > Sources, help: "When freshness cannot be shown, keep the last verified generation labelled stale and refuse questions that need the latest data. The source watermark advances only after a complete validated publish."}
+  documents_schedule:     {type: string, default: daily_time, screen: Refresh > Sources, help: "Default schedule for document sources: a cron-like expression, or the word daily_time to use the fallback time above."}
+  documents_max_age_hours: {type: int, default: 24, range: [1, 8760], screen: Refresh > Sources, help: "Longest age of the last verified document generation before it is marked stale."}
+  documents_retries:      {type: int, default: 3, range: [0, 10], screen: Refresh > Sources, help: "Retries for a failed document source refresh."}
+  documents_retry_delay_min: {type: int, default: 15, range: [1, 240], screen: Refresh > Sources, help: "Minutes between document source retries."}
+  documents_stale_behavior: {type: enum, allowed: [fail_closed], default: fail_closed, locked: true, screen: Refresh > Sources, help: "Same rule as SQL sources: keep the last verified generation labelled stale; never present it as latest."}
+  per_source_overrides:   {type: "list[source_refresh]", default: [], screen: Refresh > Sources > Advanced, help: "Optional per-source overrides of schedule, max_age_hours, retries, retry_delay_min and stale_behavior (fail_closed only). Each entry names one source."}
+  retry_count:            {type: int, default: 3, range: [0, 10], screen: Refresh, help: "How many times to retry a failed refresh (fallback for sources without their own retries)."}
+  retry_wait_min:         {type: int, default: 15, range: [1, 240], screen: Refresh, help: "Minutes to wait between retries."}
+  incremental:            {type: bool, default: true, screen: Refresh, help: "Load only new or changed rows using each table's date column."}
+  require_benchmark_pass: {type: bool, default: true, screen: Refresh, help: "Switch to the new knowledge only if the benchmark passes."}
+  schema_change_check:    {type: bool, default: true, screen: Refresh, help: "Alert when source tables gain, lose or rename columns."}
+
+model:
+  engine_type:            {type: enum, allowed: [bundled_llama_cpp, openai_compatible_local], default: openai_compatible_local, screen: Settings > Model, help: "Default is a user-supplied local model server reached on the loopback address (v6.1 core defaults, Q26a). The bundled runtime is optional. An in-house model on a private LAN is superseded at runtime by owner principle P1 (2026-12-14)."}
+  model_file:             {type: path, default: null, screen: Settings > Model, help: "Model file (GGUF) for the bundled runtime. Import new models from a file."}
+  endpoint_address:       {type: string, default: null, screen: Settings > Model, help: "Address of another local model server. Must be on the allow-list."}
+  context_tokens:         {type: int, default: 16384, range: [2048, 131072], screen: Settings > Model, help: "How much text the model can read at once."}
+  temperature:            {type: float, default: 0.1, range: [0, 1], screen: Settings > Model > Advanced, help: "Lower = more consistent answers."}
+  seed:                   {type: int, default: 20261211, screen: Settings > Model > Advanced, help: "Fixed seed for the model, so the same input gives the same output. The build's consistency check uses this seed plus one for the step that writes its questions, so writing and reading use different seeds."}
+  max_concurrent_requests: {type: int, default: 2, range: [1, 16], screen: Settings > Model, help: "Questions answered at the same time; others wait in a queue."}
+  prompts_folder:         {type: path, default: "config/prompts", screen: Settings > Model > Advanced, help: "Prompt templates used by the engine."}
+  plan_mode:              {type: enum, allowed: [free_then_constrained, constrained_only], default: free_then_constrained, screen: Settings > Model > Advanced, help: "How the model writes the query plan: short free reasoning then a strict format, or the strict format only. The model test picks the better one."}
+
+conversation:            # the app's question-and-answer feature (generic; not the pack's "Chat" channel)
+  max_answer_sec:         {type: int, default: 90, range: [10, 600], screen: Settings > Chat, help: "Longest wait for an answer before a clear message is shown."}
+  chats_kept_per_user:    {type: int, default: 50, range: [1, 1000], screen: Settings > Chat, help: "Number of past chats each user keeps."}
+  storage_mb_per_user:    {type: int, default: 50, range: [1, 2000], screen: Settings > Chat, help: "Storage limit for each user's chats."}
+  retention_days:         {type: int, default: 90, range: [1, 3650], screen: Settings > Chat, help: "Chats older than this are deleted."}
+  show_how_i_got_this:    {type: bool, default: true, screen: Settings > Chat, help: "Show tables, queries and documents used for each answer."}
+  show_charts:            {type: bool, default: true, screen: Settings > Chat, help: "Add a chart when it helps."}
+  allow_excel_export:     {type: bool, default: true, screen: Settings > Chat, help: "Show the Export to Excel button."}
+  cache_answers_until_refresh: {type: bool, default: true, screen: Settings > Chat, help: "Reuse answers to identical questions until the next refresh. Answers are cached per data-access scope, never shared across scopes. The cache key includes source watermark and ACL epoch (Q26b). The cache is cleared at every refresh and is never used for a question whose period includes today, which is always read live."}
+  latest_bypasses_cache:  {type: bool, default: true, locked: true, screen: Settings > Chat, help: "Always on (Q26b). Questions that need the latest or current data bypass the answer cache unless the source watermark and ACL epoch are revalidated live."}
+  show_confidence:        {type: bool, default: true, screen: Settings > Chat, help: "Show high, medium or low confidence with the reason."}
+
+uploads:
+  user_upload_types:      {type: "list[string]", default: [xlsx, csv, pdf, docx], screen: Settings > Uploads, help: "File types users can attach in chat."}
+  max_file_mb:            {type: int, default: 20, range: [1, 500], screen: Settings > Uploads, help: "Largest file a user can attach."}
+  keep_user_uploads:      {type: bool, default: false, screen: Settings > Uploads, help: "Phase 1 keeps no attachments after the chat."}
+
+auth:                    # architect decision D13 (under D10): users are managed inside the app by default
+  method:                 {type: enum, allowed: [local, sql_table], default: local, screen: Users > Login, help: "Where usernames and passwords are kept. local = users created inside the app on the Users screen (default; nothing is read from your business database). sql_table = check logins against a users table in a database you connect (optional adapter). Active Directory is planned for a later version and is not a choice yet."}
+  hashing:                {type: enum, allowed: [pbkdf2_sha256, bcrypt, sha256_salt_prefix], default: pbkdf2_sha256, screen: Users > Login, help: "How passwords are stored. Local users are always stored with pbkdf2_sha256 (strong, salted, slow). For the sql_table method this names the method your users table already uses. sha256_salt_prefix is for POC test data only."}
+  pbkdf2_iterations:      {type: int, default: 600000, range: [210000, 10000000], screen: Users > Login > Advanced, help: "How many times a password is scrambled before it is stored. Higher is safer and slightly slower at login. The default follows current industry guidance for PBKDF2-SHA256; do not lower it."}
+  min_password_length:    {type: int, default: 12, range: [8, 128], screen: Users > Login, help: "Shortest password the Users screen accepts for local users."}
+  allow_weak_hashing:     {type: bool, default: false, screen: Users > Login > Advanced, help: "Test only, and only for the sql_table method. When off, the app refuses to start with SHA-256 password hashes. Local users can never use a weak method."}
+  lockout_after_failures: {type: int, default: 5, range: [3, 20], screen: Users > Login, help: "Failed logins before a short lockout."}
+  users_connection:       {type: string, default: null, screen: Users > Login, help: "Only for sql_table. Which saved database connection holds the users table."}
+  users_table:            {type: string, default: "app_users", screen: Users > Login, help: "Only for sql_table. Table with usernames and passwords. The build never reads this table."}
+  column_username:        {type: string, default: "username", screen: Users > Login, help: "Only for sql_table. Username column."}
+  column_password_hash:   {type: string, default: "password_hash", screen: Users > Login, help: "Only for sql_table. Password column (hashed)."}
+  column_salt:            {type: string, default: "password_salt", screen: Users > Login, help: "Only for sql_table. Salt column, if used."}
+  column_role:            {type: string, default: "role", screen: Users > Login, help: "Only for sql_table. Role column."}
+  column_active:          {type: string, default: "is_active", screen: Users > Login, help: "Only for sql_table. Active flag column."}
+
+roles:
+  definitions:            {type: "list[role]", default: [{name: admin, data_scope: ALL, can_admin: true}, {name: user, data_scope: FROM_USER, can_admin: false}], screen: Users > Roles, help: "Each role: name, data it can see (ALL, FROM_USER = the list on each user's own record, or a fixed list of values of the scoping dimension), admin rights."}
+  scope_column:           {type: string, default: null, screen: Users > Roles, help: "Only for the sql_table login method: column in the users table listing the values a user may see, or ALL. With local users the admin sets each user's values on the Users screen."}
+  scope_dimension:        {type: string, default: null, screen: Users > Roles, help: "Which dimension limits data access (for example a team, branch or queue). Chosen from the dimensions the build found."}
+  fail_closed:            {type: bool, default: true, locked: true, screen: Users > Roles, help: "Always on. Until data access by role is set up, only admin accounts can chat. Setting this up is the one setup step that blocks chat."}
+
+benchmark:
+  alert_drop_pts:         {type: int, default: 5, range: [1, 50], screen: Benchmark, help: "Alert when any category score drops by this many points."}
+
+evaluation:
+  structure_f1_min_dev:   {type: float, default: 0.80, range: [0.5, 1.0], screen: Benchmark > Gates, help: "Spike mark A1 (also gates E2, E3 and E17): lowest F1 score of the automatically built semantic model against the answer key on the development databases, per item type (joins, grains, additivity, identities, metric formulas, sample tables, sensitive columns)."}
+  structure_f1_min_heldout: {type: float, default: 0.70, range: [0.5, 1.0], screen: Benchmark > Gates, help: "Spike mark A1 (also gates E2, E3 and E17): same, on each held-out database the builder never saw. Wrong additivity on held-out databases must be zero regardless (A1-add)."}
+  retrieval_recall_at5_min_pct: {type: int, default: 85, range: [50, 100], screen: Benchmark > Gates, help: "E4 and spike mark D1: share of test questions whose supporting document passage is in the top 5 results (85 by decision D24)."}
+  arabic_recall_at5_min_pct: {type: int, default: 80, range: [50, 100], screen: Benchmark > Gates, help: "E5 (Arabic questions). DEFERRED by owner decision D5: v1 accepts English questions only, so this is not a gate. The key stays so the gate can be switched on when Arabic questions are built."}
+  faithfulness_min_pct:   {type: int, default: 95, range: [50, 100], screen: Benchmark > Gates, help: "Share of document-based sentences that must be supported by the cited passage."}
+  calibration_min_lower_bound: {type: float, default: 0.90, range: [0.5, 0.999], screen: Benchmark > Gates, help: "Spike mark A2(b): the 95% lower bound of precision that automatically accepted knowledge, pooled across item types, must reach on the unseen (held-out) test databases. Per-type bounds are reported only. If the pooled bound is missed, accepted items keep their labels and the label rate (M11) is re-checked."}
+  root_cause_first_required: {type: int, default: 5, range: [1, 5], screen: Benchmark > Gates, help: "E8: planted causes that must be ranked first (out of 5)."}
+  probabilistic_runs:     {type: int, default: 3, range: [1, 10], screen: Benchmark > Gates, help: "Runs per probabilistic test; the gate uses the worst run."}
+  zero_failure_categories: {type: "list[string]", default: [E6, E7, E8, E9, E10, E11, E12, E13, E14, E15, E16, E19], screen: Benchmark > Gates, help: "Categories that must have no failures. Cannot be lowered without a recorded decision."}
+
+trust:
+  allow_inferred_in_answers: {type: bool, default: true, screen: Knowledge > Trust, help: "Let inferred knowledge produce numbers, always with its assumption shown in the answer. Off = only verified knowledge gives numbers (more refusals)."}
+  inference_min_confidence: {type: float, default: 0.85, range: [0.5, 0.99], screen: Knowledge > Trust, help: "Below this, an item is low confidence: it never produces numbers and the app asks a clarifying question instead."}
+  demote_on_schema_change: {type: bool, default: true, screen: Knowledge > Trust, help: "Lower affected items to unverified when source columns change."}
+
+planner:
+  min_coverage_pct:       {type: int, default: 100, range: [50, 100], screen: Knowledge > Advanced, help: "Share of expected time buckets that must exist before a total is given without a warning."}
+  default_version_rule:   {type: enum, allowed: [latest_approved, latest], default: latest_approved, screen: Knowledge > Advanced, help: "Which version of versioned data (for example forecast snapshots) is used."}
+
+answer:                  # question time (architecture v5 section 4)
+  generated_sql_fallback: {type: bool, default: false, screen: Settings > Answers, help: "Decided off by the lead architect (D19). When a question cannot be expressed as a typed query, the model may write SQL over virtual views written as CTEs inside the query (nothing is created in the source) that carry the role filters; checked and labelled. Off = refuse those questions. Only the separate measured fallback arm of the proof gate (G4) turns it on."}
+  self_correction_rounds: {type: int, default: 2, range: [0, 5], screen: Settings > Answers > Advanced, help: "Times the app may fix and retry a query that failed to run."}
+  confidence_samples:     {type: int, default: 3, range: [1, 10], screen: Settings > Answers > Advanced, help: "Extra model runs used only to judge confidence, never to pick the answer."}
+  max_llm_calls_per_question: {type: int, default: 6, range: [1, 30], screen: Settings > Answers > Advanced, help: "Most model calls one question may use, to keep answers fast."}
+  max_alternative_values: {type: int, default: 2, range: [1, 2], screen: Settings > Answers > Advanced, help: "Most values shown when a definition is assumed: the main one and at most one alternative."}
+  number_leak_check:      {type: bool, default: true, locked: true, screen: Settings > Answers, help: "Always on. Every number in an answer must come from the query results."}
+  assumption_label_check: {type: bool, default: true, locked: true, screen: Settings > Answers, help: "Always on. Any number that depends on unproven knowledge carries a label written by the app, not by the model."}
+  assumption_sensitivity_tolerance: {type: float, default: 0.01, range: [0, 0.5], screen: Settings > Answers > Advanced, help: "If the other likely definition changes a number by more than this share, the answer shows both values."}
+  ask_when_ambiguous:     {type: bool, default: true, screen: Settings > Answers, help: "Ask one short question in chat when a term could mean two things."}
+
+retrieval:               # one retrieval layer for data knowledge and documents
+  chunk_max_tokens:       {type: int, default: 512, range: [128, 2048], screen: Knowledge > Documents > Advanced, help: "Largest document piece. Documents are split at headings and paragraphs first."}
+  chunk_overlap_tokens:   {type: int, default: 96, range: [0, 512], screen: Knowledge > Documents > Advanced, help: "Text repeated between neighbouring pieces so meaning is not cut."}
+  keyword_top_k:          {type: int, default: 50, range: [5, 500], screen: Knowledge > Search > Advanced, help: "Candidates taken from keyword search."}
+  vector_top_k:           {type: int, default: 50, range: [5, 500], screen: Knowledge > Search > Advanced, help: "Candidates taken from meaning (vector) search."}
+  fusion_k:               {type: int, default: 60, range: [1, 200], screen: Knowledge > Search > Advanced, help: "Rank-fusion constant used to merge keyword and vector results."}
+  rerank_enabled:         {type: bool, default: false, screen: Knowledge > Search, help: "Re-score the best candidates with a local reranking model. Off by default (Q22): enable only after a held-out quality gain and latency budget are proven."}
+  rerank_model_path:      {type: path, default: "models/reranker", screen: Settings > Model, help: "Local reranking model folder."}
+  final_top_k:            {type: int, default: 8, range: [1, 50], screen: Knowledge > Search, help: "Pieces of knowledge given to the model per question."}
+  context_tokens:         {type: int, default: 6000, range: [1000, 64000], screen: Knowledge > Search > Advanced, help: "Most text from retrieval placed in front of the model."}
+  full_context_max_tokens: {type: int, default: 8000, range: [0, 64000], screen: Knowledge > Search > Advanced, help: "If all knowledge cards fit in this size, give them all to the model instead of searching. 0 = always search."}
+  inline_values_max:      {type: int, default: 10, range: [0, 100], screen: Knowledge > Search > Advanced, help: "Columns with this many different values or fewer have their values listed directly for the model; larger lists are searched."}
+  contextual_prefix:      {type: bool, default: true, screen: Knowledge > Documents, help: "Add a short sentence to each document piece saying where it comes from in its document. Improves search; uses the local model during the build."}
+
+privacy:
+  mask_customer_data:     {type: bool, default: false, screen: Settings > Privacy, help: "Hide customer names, phone numbers and IDs in answers, exports and evidence panels. Off by owner decision D6 (11 Dec 2026, internal use); can be switched on later without code changes."}
+  log_customer_text:      {type: bool, default: false, screen: Settings > Privacy, help: "Never log notes text unless switched on for troubleshooting."}
+
+temp_files:
+  folder:                 {type: path, default: "work/tmp", screen: Settings > Advanced, help: "Where the engine keeps temporary files (uploads in chat, downloads, parsing)."}
+  encrypt:                {type: bool, default: true, screen: Settings > Advanced, help: "Encrypt temporary files."}
+  delete_after_use:       {type: bool, default: true, locked: true, screen: Settings > Advanced, help: "Always on. Temporary files are deleted when the task finishes."}
+  sweep_on_start_hours:   {type: int, default: 1, range: [1, 72], screen: Settings > Advanced, help: "At start-up, delete leftover temporary files older than this."}
+
+plugins:
+  run_out_of_process:     {type: bool, default: true, locked: true, screen: Knowledge > Domain pack, help: "Always on. Pack calculations run in a separate worker process."}
+  require_approved_hash:  {type: bool, default: true, locked: true, screen: Knowledge > Domain pack, help: "Always on. Only approved, unchanged plugin code runs."}
+  max_failures_before_disable: {type: int, default: 3, range: [1, 10], screen: Knowledge > Domain pack, help: "Crashes within ten minutes before a plugin is switched off."}
+
+logging:
+  level:                  {type: enum, allowed: [error, warning, info, debug], default: info, screen: Settings > Logs, help: "How much detail goes in the logs."}
+  folder:                 {type: path, default: "logs", screen: Settings > Logs, help: "Where logs are written (can be on the shared folder)."}
+  keep_days:              {type: int, default: 30, range: [1, 365], screen: Settings > Logs, help: "Logs older than this are deleted."}
+
+backup:
+  folder:                 {type: path, default: "backups", screen: Settings > Backup, help: "Where backups of setup and knowledge go."}
+  daily_time:             {type: time, default: "03:30", screen: Settings > Backup, help: "When the daily backup runs."}
+  keep_count:             {type: int, default: 14, range: [1, 365], screen: Settings > Backup, help: "Number of backups kept."}
+
+features:
+  question_router:        {type: bool, default: true, screen: Settings > Features, help: "Choose sources per question automatically."}
+  morning_briefing:       {type: bool, default: false, screen: Settings > Features, help: "Phase 2: summary of unusual movements after each refresh."}
+  saved_questions:        {type: bool, default: false, screen: Settings > Features, help: "Phase 2: pin questions to re-run after each refresh."}
+  model_routing:          {type: bool, default: false, screen: Settings > Features, help: "Phase 2: small model for simple questions."}

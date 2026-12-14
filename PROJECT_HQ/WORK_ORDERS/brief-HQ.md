@@ -1,0 +1,26 @@
+WORKER RULES: no skills, no ~/.claude, no relays or other models.
+
+# TASK: Build the PROJECT BASE ("HQ") for Auto-RAG — one organised, durable place that any agent or new session reads first. Documentation/organisation only; no product code; do NOT edit kit files.
+
+Root: C:\Users\lenovo\Desktop\Auto_RAG\ . Kit (read-only for you): AutoRAG_Opus_Handoff\auto_rag_v6_4_agent_kit\ (I = CX_Knowledge_Assistant_Build_Kit\). Installed project skills: Auto_RAG\.claude\skills\ (8). Temporary work area (WILL BE DELETED by the system; must be preserved): C:\Users\lenovo\AppData\Local\Temp\claude\s\104844322974\scratchpad\read\ (briefs, scopes, run-* folders with reports).
+
+## Create C:\Users\lenovo\Desktop\Auto_RAG\PROJECT_HQ\ with:
+- README.md — index: what this project is, read order, links to every file below, where the kit and skills are. ≤ 60 lines.
+- 01_GOAL_AND_RULES.md — target (offline P1, domain-agnostic builder P2 — WFM only first use case, per-source scheduled refresh P3, staged rollout P4 WFM team → contact center → company), owner role (final judge of correctness/definitions; only target/end-state changes go to owner), build rules: reuse open source first (REUSE_MAP), build only from ALLOWED kit files (KIT_USAGE_POLICY), core engine before use-case work, every work order lists kit sources + skills required and reports skills applied, Tier-S/Tier-F review per OWN-09, no model reviews its own work, backups before kit edits, never run build_golden.py / run_core_harness.py / build_v64_bundle.py (without --check). Cite kit file paths.
+- 02_STRUCTURE.md — folder map of Auto_RAG (kit, backups _backup_before_*, PROJECT_HQ, .claude/skills) and the kit's key folders; planned product code location (state "not created yet; decided in G0/G1 work order").
+- 03_PHASES_AND_STATUS.md — phases: (1) skills ✔ (2) kit review ✔ (3) K1 kit fixes ✔ (4) K2 core design contracts — IN PROGRESS: scope v1 rejected by panel B (GPT Sol) with 6 required changes; revision pending (5) G0 inventory (6) G1+ core build. Plus earlier: Batch A ✔, B1 ✔, B2a ✔ (3 WFM plugins, 81 tests). Then G0–G10 gate list with one-line purpose each (from I\docs\V6_2_GATES_G0_G10.md) and status "not started".
+- 04_AI_TEAM.md — summary table role → responsibility → model ladder entry → skills (from I\docs\AI_TEAM_ROLE_SHEET.md) + model ladder + family independence rule + Tier-S/Tier-F + human-only gates (G8 usability, G10 pilot acceptance). Link to the role sheet.
+- 05_SKILLS.md — list: 23 kit skills (one line each, note which were upgraded in K1) + 8 installed skills (source, commit SHA from each SOURCE.txt, licence) + which gate/role uses each (from V6_SKILL_INVOCATION_MATRIX.md). Rule: briefs name skills; workers read SKILL.md and report steps applied; auditors check.
+- 06_KIT_USAGE.md — summary of I\docs\KIT_USAGE_POLICY.md (precedence, allowed/restricted/historical counts 38/149/50+, files that write when run) + link to KIT_FILE_MAP.md + top 10 most valuable files.
+- 07_DECISIONS_LOG.md — dated decisions: owner P1–P4, OWN-09 Tier-S, owner Q1–Q5 answers (dev PC first then low-spec then high-spec; download once run offline; generic question pattern WFM+retail pairs; kit test data first; owner final judge + engineering proposes go/no-go bar), D-REUSE-01..05, "B2 before G0" override, model ladder rule (Sonnet main account last resort). Source: kit OWNER_DECISIONS.md, REUSE_MAP.md, and this brief.
+- 08_UPDATES_LOG.md — dated log 2026-12-14: kit full read (delegated), stamp, Batch A (18 files), B1 (15), B2a (7 files, 81 tests, 2 fix rounds), skills installed (8), phase-2 reviews (product, team, reuse), K1 (20 files + OWN-09), kit file map/policy, K2 started. Each with backup folder name.
+- 09_BACKGROUND.md — short history: kit built by owner with GPT Astra (v6.4 handoff), what the product is and is not yet (no runtime code; synthetic fixtures only), main known gaps (link PRODUCT_GAPS).
+- 10_KNOWLEDGE.md — index of the key knowledge sources with one line each: PRD, architecture, ADRs, contracts (to come), knowledge-layer spec, semantic planner, domain pack contract, plugin security, threat model, refresh research, preimplementation reference, reuse map, product gaps, diagnostic validation, WFM pack.
+- WORK_ORDERS\ — copy (not move) from the temp work area: every WO-*-scope.md, WO-*-handoff.md, brief-*.md, panel-*.md, KIT_FILE_MAP.md, KIT_USAGE_POLICY.md, and for each run-* folder only its status.json and attempt-*/result.json (or result.json) — keep folder names. Add WORK_ORDERS\INDEX.md listing each work order (B2a, K1, K2, reviews) → files → outcome.
+- Root file C:\Users\lenovo\Desktop\Auto_RAG\CLAUDE.md — short (≤ 25 lines): "Start every session by reading PROJECT_HQ\README.md"; the core rules (manager delegates, reuse first, kit policy, skills per brief, core first, owner only for target changes). If a CLAUDE.md already exists there, append a section instead of overwriting.
+
+## Rules
+Facts must come from the files/reports; when unsure write "unknown" — never invent. Plain English, short. Do not edit anything under AutoRAG_Opus_Handoff or _backup_*. Do not commit.
+
+## Report
+VERDICT; FILES CREATED (with line counts); WORK_ORDERS copied count; anything unknown; NEXT ACTION.

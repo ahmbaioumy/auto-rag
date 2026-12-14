@@ -1,0 +1,5 @@
+﻿Repository: https://github.com/wshobson/agents
+Path: plugins/python-development/skills/python-testing-patterns/
+Commit SHA: 36715e2bc3094d584612ec4cf91d290bfb526ac8
+Installed Date: 2026-12-14
+License: MIT License

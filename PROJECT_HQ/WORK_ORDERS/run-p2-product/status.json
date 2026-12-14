@@ -1,0 +1,31 @@
+{
+  "role": "auditor_big",
+  "mode": "act",
+  "readOnly": false,
+  "state": "done",
+  "currentEntry": null,
+  "attempt": 1,
+  "families_used": [
+    "GPT"
+  ],
+  "pools_limited": [],
+  "history": [
+    {
+      "entry": "agy-gemini-4-neon-medium",
+      "start": "2026-12-14T16:49:12.807Z",
+      "end": "2026-12-14T16:49:12.807Z",
+      "outcome": "skipped",
+      "reason": "excluded family (Gemini)"
+    },
+    {
+      "entry": "codex-gpt-6.1-sol",
+      "start": "2026-12-14T16:49:12.828Z",
+      "end": "2026-12-14T16:54:35.938Z",
+      "outcome": "success",
+      "reason": "completed"
+    }
+  ],
+  "wouldDecisions": [],
+  "lastActivity": "2026-12-14T16:54:12.938Z",
+  "partialPatches": []
+}

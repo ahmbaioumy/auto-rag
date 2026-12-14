@@ -1,0 +1,170 @@
+{
+  "work_order": {
+    "id": "SYNTHETIC-DEMO-01",
+    "need": "Show an authorized employee current approved sales totals without exporting source data.",
+    "value_target": "User can verify total and source timestamp in one task; target ≤ 60 seconds in later user study.",
+    "no_value_condition": "No-build if current SQL result is not faster/easier than the existing approved report or evidence is unclear.",
+    "risk_dimensions": [
+      "data",
+      "offline",
+      "permissions"
+    ],
+    "reuse_search": {
+      "status": "complete",
+      "local": [
+        "existing v6.1 SQLite proof harness"
+      ],
+      "public": [],
+      "rejected": [
+        {
+          "name": "new framework",
+          "reason": "no demonstrated gap"
+        }
+      ]
+    },
+    "security_review": {
+      "status": "complete",
+      "unsafe_flags": [],
+      "evidence": [
+        "synthetic read-only fixture",
+        "no network/model call"
+      ]
+    },
+    "artifact_hashes": {
+      "spec.md": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+  },
+  "reviews": [
+    {
+      "actor": "review-technical",
+      "context_id": "context-A",
+      "dimensions": [
+        "technical_reuse"
+      ],
+      "vote": "yes",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "evidence": [
+        "existing query harness",
+        "scope spec"
+      ]
+    },
+    {
+      "actor": "review-security",
+      "context_id": "context-B",
+      "dimensions": [
+        "security_offline"
+      ],
+      "vote": "yes",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "evidence": [
+        "read-only synthetic fixture",
+        "no-egress requirement"
+      ]
+    },
+    {
+      "actor": "review-value",
+      "context_id": "context-C",
+      "dimensions": [
+        "value"
+      ],
+      "vote": "yes",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "evidence": [
+        "workflow baseline",
+        "measurable task target"
+      ]
+    }
+  ],
+  "events": [
+    {
+      "step": "need_value",
+      "actor": "analyst",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+    },
+    {
+      "step": "reuse_search",
+      "actor": "researcher",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+    },
+    {
+      "step": "security_review",
+      "actor": "security-lead",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+    },
+    {
+      "step": "committee",
+      "actor": "committee-chair",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+    },
+    {
+      "step": "authorization",
+      "actor": "pm-orchestrator",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55"
+    },
+    {
+      "step": "worker",
+      "actor": "implementer",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "validator",
+      "actor": "test-validator",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "auditor",
+      "actor": "read-only-auditor",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "challenger",
+      "actor": "adversarial-reviewer",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "client_proxy",
+      "actor": "simulated-client",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "end_user_advocate",
+      "actor": "simulated-end-user-advocate",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "area_manager",
+      "actor": "area-manager",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "pm_last",
+      "actor": "pm-orchestrator",
+      "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+      "change_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  ],
+  "evidence": [
+    "synthetic test output",
+    "review notes"
+  ],
+  "worker_authorization": {
+    "authorized": true,
+    "actor": "pm-orchestrator",
+    "actor_role": "pm_orchestrator",
+    "at_utc": "2026-12-14T10:00:00Z",
+    "work_order_id": "SYNTHETIC-DEMO-01",
+    "scope_hash": "cfbf9f5c82125ca90097fea26d774e3049def3065b6f1a3c91c8ace7b69eff55",
+    "worker_actor": "implementer",
+    "status": "pm_authorized_prework_complete"
+  },
+  "client_acceptance": "simulated",
+  "decision": "structurally_valid_not_approved"
+}

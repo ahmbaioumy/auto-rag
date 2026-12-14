@@ -1,0 +1,16 @@
+OPUS START PROMPT — Auto-RAG 6.4 Research Refresh / OPUS-20261214-R1
+
+You are receiving the already-extracted, stamped Auto-RAG v6.4 engineering kit. First read `00_OPUS_HANDOFF.md`, then follow its required-reading order and instruction precedence. The canonical ZIP and SHA-256 sidecar sit beside the extracted `auto_rag_v6_4_agent_kit/` directory. Do not re-extract or rebuild the release.
+
+From the `AutoRAG_Opus_Handoff/` folder, verify the ZIP and run the package check with:
+
+    $expected = (Get-Content .\AutoRAG_v6.4_Agent_Kit.zip.sha256).Split()[0].ToLowerInvariant()
+    $actual = (Get-FileHash .\AutoRAG_v6.4_Agent_Kit.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) { throw "ZIP SHA-256 mismatch: $actual" }
+    Set-Location .\auto_rag_v6_4_agent_kit
+    python build_v64_bundle.py --check
+    Set-Location .\CX_Knowledge_Assistant_Build_Kit
+
+Read the required inner instructions. Begin at G0 with one bounded, evidence-backed work order for the requested local connector between user-supplied local model(s), per-company knowledge layer, and existing authorized read-only DBs/files. Inspect existing assets and reusable code first; state user value, no-build option, target environment, offline/zero-install and license/security evidence, exact tests, and evidence locations. Keep source data and runtime inference local; the model receives no source credentials. Preserve live authorized “latest” reads, ACL revocation, fail-closed stale/partial/offline behavior, and the required per-source scheduled refresh with visible run and watermark status. Do not claim a feature works until its matching gate has been tested.
+
+Follow the existing prework review protocol: complete G0 research/value/security work, obtain 2–4 genuinely separate reviewer contexts covering technical/reuse, security/offline, and client value on the same frozen scope, resolve dissent, and have the PM record the established authorized worker handoff before any code work. No self-voting or simulated-client-as-real-evidence. Work gate-by-gate; do not invent product scope, access production, install dependencies, publish, or seek a new owner approval for already-binding owner choices. `/autorag-team` is optional and used only for the documented build-time workflow. Follow all package directions and session usage/tool limits.

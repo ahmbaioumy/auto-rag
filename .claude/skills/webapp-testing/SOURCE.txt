@@ -1,0 +1,5 @@
+﻿Repository: https://github.com/anthropics/skills
+Path: skills/webapp-testing/
+Commit SHA: c82f95bc9d46711013adb11f692bcd915f559ce0
+Installed Date: 2026-12-14
+License: Apache-2.0 (Apache License 2.0)

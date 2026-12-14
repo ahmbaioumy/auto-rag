@@ -1,0 +1,28 @@
+# Goal and Rules
+
+## Target (Owner Principles P1–P4)
+
+Source: `CX_Knowledge_Assistant_Build_Kit/docs/OWNER_DECISIONS.md` (`P1–P4`, 2026-12-14) and `00_OPUS_HANDOFF.md`.
+
+- **P1 — 100% Offline at Runtime:** No external APIs at runtime (`network.allowed_hosts` loopback only; model engine = user-supplied loopback). Human-staged downloads outside runtime remain allowed (`ADR-005`). Supersedes earlier private-LAN model (D22), one-shot public-site import (Q04), and external GPT comparison (Q16/OWN-05) runtime allowances.
+- **P2 — Domain-Agnostic Builder:** No core code or default may special-case WFM or contact-center data. `contact_center_wfm` is strictly the first use case / test pack behind `DOMAIN_PACK_CONTRACT.md`.
+- **P3 — Scheduled Per-Source Refresh:** Default refresh mode is `scheduled` with per-source schedule, max age, retries, retry delay, and `fail_closed` stale behavior (`config.schema.yaml` `refresh.*`). Proven at gate G5.
+- **P4 — Staged Rollout:** (1) WFM team pilot → (2) contact center → (3) whole company. Each stage is a separate G10 gate with named pilot users and owner-defined exit criteria.
+
+## Owner Role
+
+- **Final Judge:** The product owner is the final judge of correctness, business definitions, and go/no-go pilot acceptance (engineering proposes go/no-go bars).
+- **Escalation Boundary:** Only target/end-state changes go to the owner; technical implementation choices follow `OWNER_DECISIONS.md` (`D10`) and `REUSE_MAP.md`.
+
+## Mandatory Build Rules
+
+1. **Reuse Open Source First:** Every work order starts from [REUSE_MAP.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/docs/REUSE_MAP.md). New product code is written only as thin integration/glue around pinned choices or for the 6 "must be written" components.
+2. **Kit Usage Policy:** Build only from `ALLOWED` kit files (or `RESTRICTED` files with their stated condition satisfied) per [KIT_USAGE_POLICY.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/docs/KIT_USAGE_POLICY.md). Never build from `HISTORICAL` files.
+3. **Core Engine Before Use-Case Work:** Generic core engine and design contracts (`WO-K2`) come before use-case work (except explicit owner overrides such as `B2a before G0`).
+4. **Skills & Sources Per Work Order:** Every work-order brief must list the kit sources used and skills required; every worker report must declare the `SKILL.md` steps applied; auditors verify compliance.
+5. **Two-Tier Review (OWN-09):**
+   - **Tier-S (5 AI steps):** Small/use-case tasks not touching data, ACL/security, dependencies, offline, permissions, packaging, UI, or gate exits (`AI_TEAM_ROLE_SHEET.md:33-37`).
+   - **Tier-F (Full Q28):** Big/risky work touching data, ACL/security, dependencies, offline, UI, or gate exits (`AI_TEAM_ROLE_SHEET.md:39-40`).
+6. **Family Independence (No Self-Review):** No model may review, validate, audit, or challenge its own implementation. `independent-auditor` and `independent-challenger` must be from different model families than `implementation-worker` (`AI_TEAM_ROLE_SHEET.md:4`).
+7. **Backups Before Kit Edits:** Always take a full copy of `auto_rag_v6_4_agent_kit` to `C:\Users\lenovo\Desktop\Auto_RAG\_backup_before_<batch>\` before editing any kit file. Never edit `_backup_*` folders.
+8. **Dangerous Scripts (Never Run Without Authorization):** Never run `poc/generator/build_golden.py`, `poc/v6_1_core_validation/run_core_harness.py`, or `build_v64_bundle.py` (without `--check`) unless explicitly authorized on a disposable synthetic copy (`KIT_USAGE_POLICY.md:25`).

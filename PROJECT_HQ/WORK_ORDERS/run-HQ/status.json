@@ -1,0 +1,16 @@
+{
+  "role": "worker",
+  "mode": "act",
+  "readOnly": false,
+  "state": "running",
+  "currentEntry": "agy-gemini-4-hydrogen-medium",
+  "attempt": 1,
+  "families_used": [
+    "Gemini"
+  ],
+  "pools_limited": [],
+  "history": [],
+  "wouldDecisions": [],
+  "lastActivity": "2026-12-14T17:23:26.577Z",
+  "partialPatches": []
+}

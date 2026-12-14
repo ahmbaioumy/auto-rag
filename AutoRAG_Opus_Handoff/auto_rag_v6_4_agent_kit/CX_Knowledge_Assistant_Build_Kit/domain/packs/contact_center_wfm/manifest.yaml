@@ -1,0 +1,31 @@
+# Domain pack manifest (see docs/DOMAIN_PACK_CONTRACT.md)
+id: contact_center_wfm
+name: Contact Center & Workforce Management
+version: 2.0.1                     # v6 review correction; no KPI/field IDs changed
+core_contract: ">=1.0 <2.0"       # core contract versions this pack works with
+languages: {ui: [en], data: [ar, en]}
+owner: "Product owner (Baio)"
+status: first_pack_poc
+
+files:
+  definitions: definitions.yaml    # standard fields, entities, KPIs, glossary, calendar, diagnosis rules
+  plugins_spec: plugins/SPEC.md    # executable calculations the pack provides
+
+plugins:                            # code the core loads through the plugin interface
+  # Security fields per docs/PLUGIN_SECURITY_MODEL.md; sha256 is filled at approval.
+  # status: implemented = entry file exists and sha256 matches the approved file (WO-B2a).
+  - {id: wfm.erlang_c, kind: calculation, version: 1.0.0, entry: "plugins/erlang_c.py:required_agents", sha256: "be2c4d950d43d33050a6afc50f5421ed31ff7a42abfcc24a5076553bc05dbe00", status: implemented, dependencies: [math, fractions], timeout_ms: 2000, memory_mb: 128, supports_channels: [Voice]}
+  - {id: wfm.driver_decomposition, kind: diagnostic, version: 1.0.0, entry: "plugins/driver_decomposition.py:decompose", sha256: "cc88c1b5da7178b527d06d4320f30ad9d4d08ec0d81f477d01bee11ecace86d6", status: implemented, dependencies: [math], timeout_ms: 5000, memory_mb: 256, supports_channels: [Voice, Chat, WhatsApp]}
+  - {id: wfm.backlog_flow, kind: diagnostic, version: 1.0.0, entry: "plugins/backlog_flow.py:analyse", sha256: "2d38d6d63c107e336261d4d1fb2a7faeb99a1d8a6129f76ac9423752b8cd03d7", status: implemented, dependencies: [math, statistics], timeout_ms: 5000, memory_mb: 256, supports_channels: [Email, Complaint]}
+
+golden_tests:
+  questions: ../../../poc/golden/golden_questions.csv
+  reference_sql: ../../../poc/golden/reference_sql.sql
+  variant_reference_sql: ../../../poc/golden/reference_sql_variant.sql
+  plugin_vectors: plugins/SPEC.md#reference-test-vectors
+  expected_data_map: ../../../poc/database/poc_data_map.yaml
+
+requires_standard_fields_minimum:   # pack refuses to activate KPIs whose fields are unmapped
+  SERVICE_LEVEL: [answered_within_threshold, offered, abandoned_short]
+  AHT: [talk_time, hold_time, acw_time, answered]
+  REQUIRED_STAFF_CHECK: [forecast_volume, forecast_aht, required_agents, logged_in_agents]

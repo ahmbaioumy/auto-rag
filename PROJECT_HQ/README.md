@@ -1,0 +1,25 @@
+# Auto-RAG Project HQ
+
+Durable project base for **Auto-RAG** — a 100% offline, domain-agnostic local connector between existing company databases/files, an independent company knowledge layer, and interchangeable user-supplied local models.
+
+**Read order for any new session or agent:**
+1. [01_GOAL_AND_RULES.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/01_GOAL_AND_RULES.md) — Target (P1–P4), owner role, and mandatory build rules
+2. [02_STRUCTURE.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/02_STRUCTURE.md) — Workspace folder map and kit layout
+3. [03_PHASES_AND_STATUS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/03_PHASES_AND_STATUS.md) — Current phase, completed batches, and G0–G10 gates
+4. [04_AI_TEAM.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/04_AI_TEAM.md) — Role sheet, model ladder, Tier-S/Tier-F review, human gates
+5. [05_SKILLS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/05_SKILLS.md) — 23 kit skills, 8 installed skills, invocation rules
+6. [06_KIT_USAGE.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/06_KIT_USAGE.md) — Kit usage policy, file counts, top 10 files
+7. [07_DECISIONS_LOG.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/07_DECISIONS_LOG.md) — Owner principles, Q1–Q5, D-REUSE-01..05, overrides
+8. [08_UPDATES_LOG.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/08_UPDATES_LOG.md) — Dated activity log and backup folders
+9. [09_BACKGROUND.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/09_BACKGROUND.md) — Project history, current state, and main gaps
+10. [10_KNOWLEDGE.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/10_KNOWLEDGE.md) — Index of core kit specs, ADRs, and research
+11. [WORK_ORDERS/INDEX.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/INDEX.md) — Preserved work-order briefs, scopes, panels, and run results
+
+## Key Locations
+
+- **Project Root:** `C:\Users\lenovo\Desktop\Auto_RAG\`
+- **Build Kit (read-only unless authorized):** [auto_rag_v6_4_agent_kit](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/00_OPUS_HANDOFF.md)
+- **Inner Kit (`I`):** [CX_Knowledge_Assistant_Build_Kit](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/CLAUDE.md)
+- **Installed Project Skills (8):** `C:\Users\lenovo\Desktop\Auto_RAG\.claude\skills\`
+- **Kit Skills (23):** `CX_Knowledge_Assistant_Build_Kit\.claude\skills\`
+- **Product Code:** Not created yet; location decided in G0/G1 work order.

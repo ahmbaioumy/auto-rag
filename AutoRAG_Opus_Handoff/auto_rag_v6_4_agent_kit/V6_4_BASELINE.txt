@@ -1,0 +1,15 @@
+Auto-RAG v6.4 Agent Skills Kit source baseline
+Date checked: 2026-12-14
+
+This file records the original v6.4 source provenance only. The final handoff source is the v6.4 Research Refresh ZIP whose SHA-256 is recorded in `CONTEXT.md` and `00_OPUS_HANDOFF.md`.
+
+v6.3 input archive: ../AutoRAG_v6.3_Opus_Kit.zip
+Verified SHA-256: f8502c789911fbf3022ba6856643a94a5425ed570733f65bd61df104f941ac2d
+Before v6.4 edits, archive-to-staging comparison found 214 files in each and zero missing, extra, or changed members.
+The original v6.3 ZIP is not embedded again; its complete unpacked contents are preserved in this v6.4 tree, with the v6.4 changes recorded in CONTEXT.md and this package.
+
+Inherited nested provenance archives are retained unchanged and verified during build:
+v6.2 SHA-256: c9a2ae5e82cc8fbbf4438fba14e5465e44129e754070f35885be57e7a9d80c86
+v6.1 SHA-256: 15026abf1792bee7efca88fbe0676c37dd349cac2c0370ba23d892db0751744b
+
+The v6.4 builder rebuilds INDEX.md and MANIFEST.sha256 from the current tree, verifies exact ZIP inventory and file hashes, safely extracts the archive, runs inherited and v6.4 validators, and checks that historical builders refuse execution. The source v6.3 hash is provenance metadata; it is not used to replace or repackage the earlier archive.

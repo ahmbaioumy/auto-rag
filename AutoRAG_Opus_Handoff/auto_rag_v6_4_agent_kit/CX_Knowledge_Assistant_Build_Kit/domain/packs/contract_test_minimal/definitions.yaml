@@ -1,0 +1,39 @@
+pack:
+  id: contract_test_minimal
+  name: Contract test - minimal retail-style pack
+  version: "0.1"
+standard_fields:
+  sales_amount: {unit: currency, grain: day, meaning: "Total sales value", additivity: additive}
+  transactions: {unit: count, grain: day, meaning: "Number of sales transactions", additivity: additive}
+  sales_target: {unit: currency, grain: month, meaning: "Sales target for the whole month", additivity: additive}
+time_grains: {}   # uses core calendar grains only (day, week, month)
+entities:
+  Store: {primitive: dimension}
+  Day:   {primitive: time_grain}
+  StoreDay: {primitive: fact, grain: [Store, Day]}
+  StoreMonthTarget: {primitive: fact, grain: [Store, Month]}
+relationships: []
+validation_rules:
+  - {id: R01, rule: "sales_amount >= 0", severity: error}
+kpis:
+  - id: AVG_BASKET
+    name: Average basket value
+    category: Sales
+    unit: currency
+    direction: higher_better
+    formula: "sales_amount / transactions"
+  - id: SALES_VS_TARGET
+    name: Sales against target
+    category: Sales
+    unit: percent
+    direction: higher_better
+    formula: "sales_amount / sales_target"
+    notes: "Only valid when both cover the same full period; otherwise the planner labels it partial (R18)"
+glossary:
+  - {term: average basket, kpi: AVG_BASKET, synonyms_en: [basket size, average ticket]}
+calendar:
+  time_zone: Asia/Dubai
+  week_starts_on: Monday
+  weekend_days: [Saturday, Sunday]
+diagnosis: {checks: []}
+answer_rules: {percent_decimals: 1}
