@@ -39,3 +39,4 @@ Source: `CX_Knowledge_Assistant_Build_Kit/docs/OWNER_DECISIONS.md` (`P1–P4`, 2
 8. **Token-Flow Efficiency (`TOKEN-FLOW`, see `11_TOKEN_FLOW.md` — BINDING, owner 2026-12-14):** Review the whole builder flow for token use (GPT, agy, Opus) to maximize value per run with no waste — **never skip skill use, the reuse/search step, or any governance rule to save tokens**.
 9. **Backups Before Kit Edits:** Always take a full copy of `auto_rag_v6_4_agent_kit` to `C:\Users\lenovo\Desktop\Auto_RAG\_backup_before_<batch>\` before editing any kit file. Never edit `_backup_*` folders.
 10. **Dangerous Scripts (Never Run Without Authorization):** Never run `poc/generator/build_golden.py`, `poc/v6_1_core_validation/run_core_harness.py`, or `build_v64_bundle.py` (without `--check`) unless explicitly authorized on a disposable synthetic copy (`KIT_USAGE_POLICY.md:25`).
+11. **Standard Brief Templates (PM Decision, 2026-12-15):** Briefs use PROJECT_HQ\15_BRIEF_TEMPLATES.md.

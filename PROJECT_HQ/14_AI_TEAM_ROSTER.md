@@ -29,8 +29,11 @@ Authoritative roster, model ladders, activation flows, and token-flow rules. Sup
 
 ## C. TEAM CARD Template (PM Fills Per Work Order)
 
+See [15_BRIEF_TEMPLATES.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/15_BRIEF_TEMPLATES.md) for Plan Format, Done-Proof Rule, and Tests-First (G1+).
+
 ```markdown
 ### TEAM CARD — <WO-ID>
+- **Worker Brief Header:** Briefs use PROJECT_HQ\15_BRIEF_TEMPLATES.md
 - **WO ID:** <WO-ID>
 - **Tier:** <Tiny | Tier-S | Tier-F>
 - **Stamp / Approval Line:** <PROJECT_HQ/WORK_ORDERS/<WO>-STAMP.md @ <commit> | Explicit PM approval line>
