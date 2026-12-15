@@ -108,6 +108,13 @@ auto_build:
   sample_rows_shown: 5
   exclude_sensitive_columns: true
   excluded_tables: []
+  sensitive_name_patterns: []
+  sensitive_value_patterns: []
+  max_candidate_pairs: 2000
+  max_discovery_queries: 5000
+  reject_inclusion_max: 0.05
+  opaque_id_min_distinct_share: 0.9
+  min_value_check_rows: 5
   value_index_max_distinct: 5000
   graph_lambda_ambig: 0.5
   graph_lambda_len: 0.2
@@ -299,3 +306,5 @@ verifier:
   timeout_ms: 5000
   decimal_abs_tol: 0.005
   percent_abs_tol: 0.0005
+discovery:
+  output_dir: null

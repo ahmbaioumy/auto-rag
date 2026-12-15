@@ -38,7 +38,7 @@
   - `.claude\agents\` (13 role profiles; `senior-rag-auditor.md` deprecated) & `.claude\skills\` (23 kit skills)
   - `docs\` — PRD, architecture, ADRs (`001–008`), `OWNER_DECISIONS.md`, `REUSE_MAP.md`, `PRODUCT_GAPS_2026-12-14.md`, `AI_TEAM_ROLE_SHEET.md`, `KIT_USAGE_POLICY.md`, `KIT_FILE_MAP.md`, `V6_2_GATES_G0_G10.md`, `V6_SKILL_INVOCATION_MATRIX.md`
   - `docs\contracts\` — K2 core design contracts (8 files, closed by owner order & updated in `stamp-fix`)
-  - `config\` — `config.schema.yaml` (225 settings, 19 locked), `default.yaml`, `v6-defaults.json`, `v6_1-core-defaults.json`
+  - `config\` — `config.schema.yaml` (233 settings, 19 locked), `default.yaml`, `v6-defaults.json`, `v6_1-core-defaults.json`
   - `domain\packs\contact_center_wfm\` — First use-case pack (`definitions.yaml` v2.0.1, `manifest.yaml`, `plugins\{erlang_c,driver_decomposition,backlog_flow}.py`, `SPEC.md`)
   - `poc\` — Synthetic SQLite fixtures (`cc_poc_reference.sqlite`, `retail_minimal`), golden questions, `mock_intranet.py`, `run_core_harness.py`, `validate_fixtures.py`
   - `tests\` & `tools\` — 124 unit tests (after `stamp-fix`) (`unittest discover`) and kit/skill/review-record checkers

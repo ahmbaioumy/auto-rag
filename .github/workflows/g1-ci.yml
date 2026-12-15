@@ -49,6 +49,8 @@ jobs:
             autorag.tests.test_sql_fixture_static `
             autorag.tests.test_sql_fixture_behavior `
             autorag.tests.test_g2_fixture_static `
+            autorag.tests.test_g2_sensitive `
+            autorag.tests.test_g2_discovery `
             autorag.tests.test_engine_import_guard `
             autorag.tests.test_native_tools `
             autorag.tests.test_tds_tls_getters

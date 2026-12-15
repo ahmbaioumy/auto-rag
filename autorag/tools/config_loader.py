@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -10,9 +11,22 @@ import yaml
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "g0_proofs.yaml"
 
 
+_CACHE: dict[Path, tuple[int, dict[str, dict[str, Any]]]] = {}
+
+
 def load_proof_config(config_path: Path | None = None) -> dict[str, dict[str, Any]]:
     """Load g0_proofs.yaml and flatten each section's {key: {default, description}} into {key: value}."""
     path = config_path if config_path is not None else DEFAULT_CONFIG_PATH
+    stamp = path.stat().st_mtime_ns
+    cached = _CACHE.get(path)
+    if cached is not None and cached[0] == stamp:
+        return copy.deepcopy(cached[1])
+    resolved = _parse(path)
+    _CACHE[path] = (stamp, resolved)
+    return copy.deepcopy(resolved)
+
+
+def _parse(path: Path) -> dict[str, dict[str, Any]]:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Invalid proof config format in {path}")

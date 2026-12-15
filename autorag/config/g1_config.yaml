@@ -3,7 +3,7 @@
 paths:
   schema_path:
     default: "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/config.schema.yaml"
-    description: "Canonical 224-key configuration schema YAML."
+    description: "Canonical configuration schema YAML."
   defaults_path:
     default: "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/default.yaml"
     description: "Default configuration values YAML synced with config.schema.yaml."
@@ -132,3 +132,79 @@ owner_sql_02:
   proof_path: "PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_owner_sql_02.json"
   offline_manifest_path: "autorag/manifests/offline_manifest.json"
   manifest_anchor_path: "autorag/manifests/manifest_anchor.sha256"
+
+discovery_catalog:
+  # Engine-internal (not admin-editable): the only system tables the structure scan may read on SQL Server.
+  sqlserver_tables:
+    - sys.objects
+    - sys.schemas
+    - sys.sql_modules
+    - sys.columns
+    - sys.types
+    - sys.indexes
+    - sys.index_columns
+    - sys.foreign_keys
+    - sys.foreign_key_columns
+    - sys.extended_properties
+    - sys.partitions
+  sqlite_pragmas: [table_info, foreign_key_list, index_list, index_info]
+  sqlite_master_table: sqlite_master
+  sqlite_schema_pragma: database_list
+  catalog_page_rows: 1000
+  value_check_rows: 200
+  comment_property_name: MS_Description
+  object_type_table: U
+  object_type_view: V
+  object_type_procedure: P
+  mask_token: "[hidden]"
+  type_families:
+    number: [int, integer, bigint, smallint, tinyint, decimal, numeric, float, real, money, smallmoney, double]
+    date: [date, datetime, datetime2, smalldatetime, datetimeoffset, time, timestamp]
+    text: [char, varchar, nchar, nvarchar, text, ntext, string, clob]
+  audit_rule_id: CORE-DISC-01
+  sample_rows: 5
+  mask_config_key: privacy.mask_customer_data
+  snapshot_filename: structure_snapshot.json
+
+sensitive_floor:
+  # Built-in floor (locked): admin keys can only ADD to these.
+  name_tokens:
+    - password
+    - passwd
+    - pwd
+    - hash
+    - salt
+    - secret
+    - token
+    - ssn
+    - iban
+    - card
+    - email
+    - phone
+    - mobile
+    - kalma
+    - kalima
+    - baryd
+    - bareed
+    - hatif
+    - hatef
+    - gawal
+    - jawwal
+    - "كلمة"
+    - "مرور"
+    - "بريد"
+    - "هاتف"
+    - "جوال"
+    - "بطاقة"
+  value_match_min_share: 0.5
+  value_patterns:
+    email: '[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}'
+    bcrypt: '\$2[aby]\$\d\d\$[./A-Za-z0-9]{20,}'
+    argon: '\$argon2[a-z]*\$[A-Za-z0-9$=,+/.\-]{10,}'
+    hex_hash: '(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{128}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])'
+    base64_blob: '(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*[0-9])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{40,}={0,2}'
+    phone_plus: '\+\d[\d\s().\-]{6,}\d'
+    phone_plain: '(?<!\d)\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}(?!\d)'
+    digit_run: '(?<!\d)\d{9,15}(?!\d)'
+  card_pattern: '(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'
+  opaque_id_pattern: '(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_\-]{4,64}'

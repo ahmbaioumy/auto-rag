@@ -34,6 +34,8 @@ _REQUIRED_SYNTHETIC_TESTS = (
     "test_sql_fixture_static",
     "test_sql_fixture_behavior",
     "test_g2_fixture_static",
+    "test_g2_sensitive",
+    "test_g2_discovery",
     "test_engine_import_guard",
     "test_native_tools",
     "test_tds_tls_getters",

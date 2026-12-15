@@ -982,6 +982,91 @@ auto_build:
     recommended: *id011
     group: auto_build
     tier: Basic
+  sensitive_name_patterns:
+    type: list[string]
+    default: []
+    screen: Knowledge > Build > Advanced
+    help: Extra words (for example a local-language word for ID number) that hide a column. The built-in list always applies; these only add to it.
+    admin_label: Extra sensitive column name words
+    description: Extra words that mark a column as sensitive when they appear in its name. The built-in list always applies and cannot be switched off; words added here only add to it.
+    recommended: []
+    group: auto_build
+    tier: Advanced
+  sensitive_value_patterns:
+    type: list[string]
+    default: []
+    screen: Knowledge > Build > Advanced
+    help: Extra value patterns that hide a column. The built-in patterns always apply; these only add to them.
+    admin_label: Extra sensitive value patterns
+    description: Extra text patterns (regular expressions) that mark a column as sensitive when its values match. The built-in patterns always apply and cannot be switched off; patterns added here only add to them.
+    recommended: []
+    group: auto_build
+    tier: Advanced
+  max_candidate_pairs:
+    type: int
+    default: 2000
+    range:
+    - 10
+    - 1000000
+    screen: Knowledge > Build > Advanced
+    help: Upper limit on column pairs checked as possible table links. The rest are listed as not checked.
+    admin_label: Most column pairs to check
+    description: Upper limit on column pairs checked as possible links between tables. Pairs beyond the limit are listed as not checked.
+    recommended: 2000
+    group: auto_build
+    tier: Advanced
+  max_discovery_queries:
+    type: int
+    default: 5000
+    range:
+    - 50
+    - 1000000
+    screen: Knowledge > Build > Advanced
+    help: Upper limit on queries per structure scan. When reached, the scan stops and lists what it did not read.
+    admin_label: Most database queries per scan
+    description: Upper limit on queries one structure scan may send to the database. When it is reached the scan stops and lists what was not read.
+    recommended: 5000
+    group: auto_build
+    tier: Advanced
+  reject_inclusion_max:
+    type: float
+    default: 0.05
+    range:
+    - 0.0
+    - 0.5
+    screen: Knowledge > Build > Advanced
+    help: Links whose values hardly overlap (at or below this share) are rejected and listed.
+    admin_label: Overlap share below which a link is rejected
+    description: A possible link whose child values barely appear in the parent column (at or below this share) is rejected and listed with its reason.
+    recommended: 0.05
+    group: auto_build
+    tier: Advanced
+  opaque_id_min_distinct_share:
+    type: float
+    default: 0.9
+    range:
+    - 0.5
+    - 1.0
+    screen: Knowledge > Build > Advanced
+    help: Code-like text columns that are not keys are hidden when at least this share of values are different.
+    admin_label: Share of distinct values that marks a code column as hidden
+    description: A text column made of letter-and-digit codes that is not a key is hidden as a likely customer reference when at least this share of its values are different.
+    recommended: 0.9
+    group: auto_build
+    tier: Advanced
+  min_value_check_rows:
+    type: int
+    default: 5
+    range:
+    - 1
+    - 1000
+    screen: Knowledge > Build > Advanced
+    help: Columns with fewer filled values than this are hidden to be safe and listed.
+    admin_label: Fewest filled values needed to check a column
+    description: A column with fewer filled values than this cannot be checked for sensitive content, so it is hidden to be safe and listed as a blind spot.
+    recommended: 5
+    group: auto_build
+    tier: Advanced
   value_index_max_distinct:
     type: int
     default: 5000
@@ -2744,3 +2829,14 @@ verifier:
     tier: Advanced
     recommended: 0.0005
     group: verifier
+discovery:
+  output_dir:
+    type: path
+    default: null
+    screen: Knowledge > Build
+    help: Folder where scan results are saved. Earlier results are kept.
+    admin_label: Structure scan results folder
+    description: Folder where each structure scan saves its result file. Earlier results are kept so you can go back to them.
+    recommended: null
+    group: discovery
+    tier: Advanced

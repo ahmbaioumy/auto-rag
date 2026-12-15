@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 import time
 import uuid
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -241,6 +241,29 @@ class SqliteSqlAlchemyExecutor:
             raise TimeoutError(self._config_service.get_message("MSG-SQL-31"))
         return rows
 
+    def _execute_fixed(self, sql: str, timeout: float) -> list[dict[str, Any]]:
+        """Run one engine-built catalog statement as-is (no bind parsing) on the read-only SQLite connection."""
+        deadline = time.monotonic() + float(timeout)
+        with self._engine.connect() as conn:
+            raw_conn = getattr(conn.connection, "driver_connection", None) or getattr(
+                conn.connection, "connection", None
+            )
+            if isinstance(raw_conn, sqlite3.Connection):
+                steps = int(self._config_service.engine_setting("sql_connector", "sqlite_progress_handler_steps"))
+                raw_conn.set_progress_handler(
+                    lambda: 1 if (time.monotonic() > deadline or not self._egress_guard.is_healthy()) else 0,
+                    steps,
+                )
+            try:
+                rows = [dict(row) for row in conn.exec_driver_sql(sql).mappings().fetchall()]
+            finally:
+                if isinstance(raw_conn, sqlite3.Connection):
+                    raw_conn.set_progress_handler(None, 0)
+        if not self._egress_guard.is_healthy():
+            rows.clear()
+            self._egress_guard.ensure_healthy()
+        return rows
+
     def close(self) -> None:
         self._engine.dispose()
 
@@ -451,6 +474,10 @@ class ReadOnlySqlConnector:
                 egress_guard=egress_guard,
                 config_service=svc,
             )
+
+    @property
+    def dialect(self) -> str:
+        return self._dialect
 
     def _audit(
         self,
@@ -809,3 +836,170 @@ class ReadOnlySqlConnector:
     def close(self) -> None:
         """Close the underlying executor."""
         self._executor.close()
+
+
+@dataclass(frozen=True)
+class CatalogObject:
+    schema: str
+    name: str
+    kind: str  # table | view
+    sql: str | None
+
+
+@dataclass(frozen=True)
+class CatalogColumn:
+    name: str
+    type_name: str
+    nullable: bool
+    ordinal: int
+    pk_position: int
+
+
+@dataclass(frozen=True)
+class CatalogKey:
+    kind: str  # primary | unique
+    name: str | None
+    columns: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CatalogForeignKey:
+    columns: tuple[str, ...]
+    ref_table: str
+    ref_columns: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CatalogIndex:
+    name: str
+    unique: bool
+    columns: tuple[str, ...]
+
+
+def _sqlite_ident(name: str) -> str:
+    """Quote one identifier for a fixed SQLite statement: wrap in double quotes, double any embedded quote."""
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+class SqliteCatalogReader:
+    """Narrow read-only SQLite catalog adapter (WO-G2-DISC B4a).
+
+    Design decision (guard bypass, for auditors): this class does NOT go through sql_guard. No SQL text comes
+    from outside: every statement is built here from (a) the fixed `sqlite_master` SELECT or (b) one PRAGMA name
+    from a fixed allowlist with one quoted identifier argument. It runs on the connector's existing
+    `mode=ro` + `query_only` connection, inside the egress guard, and every call is audited (counts only).
+    """
+
+    def __init__(self, connector: ReadOnlySqlConnector, before_query: Callable[[], None] | None = None) -> None:
+        svc = connector._config_service  # noqa: SLF001
+        if connector._dialect != "sqlite" or not isinstance(connector._executor, SqliteSqlAlchemyExecutor):  # noqa: SLF001
+            raise ConnectorSecurityError(svc.get_message("MSG-DISC-03"))
+        self._connector = connector
+        self._svc = svc
+        self._allowed_pragmas = frozenset(
+            str(p) for p in svc.engine_setting("discovery_catalog", "sqlite_pragmas")
+        )
+        self._schema_pragma = str(svc.engine_setting("discovery_catalog", "sqlite_schema_pragma"))
+        self._master = str(svc.engine_setting("discovery_catalog", "sqlite_master_table"))
+        self._timeout = float(connector._config.get("sources.query_timeout_sec"))  # noqa: SLF001
+        self.queries_run = 0
+        self._before_query = before_query
+
+    def _run(self, sql: str, op: str) -> list[dict[str, Any]]:
+        conn = self._connector
+        conn._egress_guard.ensure_healthy()  # noqa: SLF001
+        if not conn._connection_verified:  # noqa: SLF001
+            raise ConnectorSecurityError(self._svc.get_message("MSG-SQL-07", error_type="verification_required"))
+        if self._before_query is not None:
+            self._before_query()
+        self.queries_run += 1
+        rows = conn._executor._execute_fixed(sql, self._timeout)  # noqa: SLF001
+        conn._audit(  # noqa: SLF001
+            kind="discovery_catalog_read",
+            rule_id=str(self._svc.engine_setting("discovery_catalog", "audit_rule_id")),
+            details={"op": op, "row_count": len(rows)},
+        )
+        conn._egress_guard.ensure_healthy()  # noqa: SLF001
+        return rows
+
+    def _pragma(self, name: str, schema: str, arg: str | None = None) -> list[dict[str, Any]]:
+        if name not in self._allowed_pragmas:
+            raise ConnectorSecurityError(self._svc.get_message("MSG-DISC-04", pragma=name))
+        call = f"PRAGMA {_sqlite_ident(schema)}.{name}"
+        if arg is not None:
+            call += f"({_sqlite_ident(arg)})"
+        return self._run(call, name)
+
+    def list_schemas(self) -> list[str]:
+        rows = self._run(f"PRAGMA {self._schema_pragma}", self._schema_pragma)
+        return [str(r["name"]) for r in rows]
+
+    def list_objects(self, schema: str = "main") -> list[CatalogObject]:
+        master = f"{_sqlite_ident(schema)}.{self._master}"
+        rows = self._run(
+            f"SELECT type, name, sql FROM {master} WHERE type IN ('table', 'view') "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            "objects",
+        )
+        return [CatalogObject(schema, str(r["name"]), str(r["type"]), r["sql"]) for r in rows]
+
+    def list_columns(self, table: str, schema: str = "main") -> list[CatalogColumn]:
+        rows = self._pragma("table_info", schema, table)
+        return [
+            CatalogColumn(
+                str(r["name"]),
+                str(r["type"] or ""),
+                not bool(r["notnull"]) and not r["pk"],
+                int(r["cid"]) + 1,
+                int(r["pk"]),
+            )
+            for r in rows
+        ]
+
+    def list_keys(self, table: str, schema: str = "main") -> list[CatalogKey]:
+        pk = sorted((c for c in self.list_columns(table, schema) if c.pk_position > 0), key=lambda c: c.pk_position)
+        keys = [CatalogKey("primary", None, tuple(c.name for c in pk))] if pk else []
+        for idx in self._pragma("index_list", schema, table):
+            if bool(idx["unique"]) and str(idx["origin"]) == "u":
+                cols = tuple(str(r["name"]) for r in self._pragma("index_info", schema, str(idx["name"])))
+                keys.append(CatalogKey("unique", str(idx["name"]), cols))
+        return keys
+
+    def list_foreign_keys(self, table: str, schema: str = "main") -> list[CatalogForeignKey]:
+        grouped: dict[int, list[dict[str, Any]]] = {}
+        for r in self._pragma("foreign_key_list", schema, table):
+            grouped.setdefault(int(r["id"]), []).append(r)
+        out: list[CatalogForeignKey] = []
+        for fk_id in sorted(grouped):
+            parts = sorted(grouped[fk_id], key=lambda r: int(r["seq"]))
+            ref_table = str(parts[0]["table"])
+            ref_cols = [r["to"] for r in parts]
+            if any(c is None for c in ref_cols):
+                ref_pk = sorted(
+                    (c for c in self.list_columns(ref_table, schema) if c.pk_position > 0),
+                    key=lambda c: c.pk_position,
+                )
+                ref_cols = [c.name for c in ref_pk][: len(parts)]
+            out.append(
+                CatalogForeignKey(
+                    tuple(str(r["from"]) for r in parts), ref_table, tuple(str(c) for c in ref_cols)
+                )
+            )
+        return out
+
+    def list_indexes(self, table: str, schema: str = "main") -> list[CatalogIndex]:
+        out: list[CatalogIndex] = []
+        for idx in self._pragma("index_list", schema, table):
+            cols = tuple(
+                str(r["name"])
+                for r in self._pragma("index_info", schema, str(idx["name"]))
+                if r["name"] is not None
+            )
+            out.append(CatalogIndex(str(idx["name"]), bool(idx["unique"]), cols))
+        return out
+
+    def view_sql(self, view: str, schema: str = "main") -> str | None:
+        for obj in self.list_objects(schema):
+            if obj.kind == "view" and obj.name == view:
+                return obj.sql
+        return None

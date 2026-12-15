@@ -1,0 +1,201 @@
+"""Sensitive-column detection and masking for the structure scan (WO-G2-DISC S2, A1/A7/B1/B5, OWN-17).
+
+The built-in floor (names + value patterns) lives in g1_config.yaml `sensitive_floor`; it cannot be switched off.
+Admin keys `auto_build.sensitive_name_patterns` / `sensitive_value_patterns` only ADD to it.
+Person names cannot be detected generically: that is a documented limit, not a bug.
+"""
+
+from __future__ import annotations
+
+import itertools
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from autorag.engine.config import ConfigError, ConfigService, EngineConfig
+
+_ARABIC_INDIC_START = ord("٠")
+_EXT_ARABIC_INDIC_START = ord("۰")
+_ASCII_DIGITS = "0123456789"
+_LUHN_DOUBLED = tuple(int(c) for c in "0246813579")
+_CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_SEPARATOR_RE = re.compile(r"[\W_]+", re.UNICODE)
+
+_DIGIT_TABLE = {
+    _ARABIC_INDIC_START + i: d for i, d in enumerate(_ASCII_DIGITS)
+} | {_EXT_ARABIC_INDIC_START + i: d for i, d in enumerate(_ASCII_DIGITS)}
+
+
+def normalize_digits(text: str) -> str:
+    """Map Arabic-Indic digits to ASCII 1:1 (same length, so match spans stay valid)."""
+    return text.translate(_DIGIT_TABLE)
+
+
+def luhn_valid(digits: str) -> bool:
+    """Luhn checksum over a digit string (every second digit from the right is doubled)."""
+    double_flags = itertools.cycle((False, True))
+    total = sum(_LUHN_DOUBLED[int(ch)] if dbl else int(ch) for ch, dbl in zip(reversed(digits), double_flags))
+    return bool(digits) and total % len(_ASCII_DIGITS) == 0
+
+
+@dataclass(frozen=True)
+class ColumnVerdict:
+    """Outcome of the sensitivity pass for one column."""
+
+    sensitive: bool
+    reason: str | None  # class id: name / email / hex_hash / card / ... / admin_value; None when not sensitive
+    match_share: float = 0.0
+
+
+class SensitivePolicy:
+    """Effective policy = built-in floor + admin add-ons (never fewer than the floor)."""
+
+    def __init__(
+        self,
+        *,
+        floor_name_tokens: Sequence[str],
+        admin_name_tokens: Sequence[str],
+        floor_value_patterns: dict[str, str],
+        admin_value_patterns: Sequence[str],
+        card_pattern: str,
+        opaque_id_pattern: str,
+        value_match_min_share: float,
+        mask_token: str,
+    ) -> None:
+        self._floor_name_tokens = tuple(dict.fromkeys(str(t).lower() for t in floor_name_tokens if str(t).strip()))
+        admin_tokens = tuple(str(t).strip().lower() for t in admin_name_tokens if str(t).strip())
+        self._name_tokens = tuple(dict.fromkeys(self._floor_name_tokens + admin_tokens))
+        self._floor_value_ids = tuple(floor_value_patterns)
+        compiled: dict[str, re.Pattern[str]] = {k: re.compile(v) for k, v in floor_value_patterns.items()}
+        for idx, raw in enumerate(admin_value_patterns):
+            if str(raw).strip():
+                compiled[f"admin_value_{idx}"] = re.compile(str(raw))
+        self._value_patterns = compiled
+        self._card = re.compile(card_pattern)
+        self._opaque = re.compile(opaque_id_pattern)
+        self._min_share = float(value_match_min_share)
+        self._mask_token = str(mask_token)
+
+    @property
+    def floor_name_tokens(self) -> tuple[str, ...]:
+        return self._floor_name_tokens
+
+    @property
+    def effective_name_tokens(self) -> tuple[str, ...]:
+        return self._name_tokens
+
+    @property
+    def floor_value_ids(self) -> tuple[str, ...]:
+        return self._floor_value_ids
+
+    @property
+    def effective_value_ids(self) -> tuple[str, ...]:
+        return tuple(self._value_patterns) + ("card",)
+
+    def name_match(self, column_name: str) -> bool:
+        """True when a name token starts a word of the (camel/snake split, lowercased) column name."""
+        spaced = _SEPARATOR_RE.sub(" ", _CAMEL_RE.sub(" ", str(column_name))).lower()
+        words = spaced.split()
+        return any(w.startswith(tok) for tok in self._name_tokens for w in words if tok)
+
+    def value_class(self, value: Any) -> str | None:
+        """Class id when the WHOLE value looks like a secret/contact value, else None."""
+        if value is None:
+            return None
+        text = normalize_digits(str(value)).strip()
+        if not text:
+            return None
+        for cid, pat in self._value_patterns.items():
+            if pat.fullmatch(text):
+                return cid
+        card = self._card.fullmatch(text)
+        if card and luhn_valid(re.sub(r"\D", "", text)):
+            return "card"
+        return None
+
+    def classify_column(self, column_name: str, values: Iterable[Any]) -> ColumnVerdict:
+        """Sensitivity pass: name first, then value classes over the sampled non-NULL values."""
+        sample = [v for v in values if v is not None]
+        if self.name_match(column_name):
+            return ColumnVerdict(True, "name", 1)
+        if not sample:
+            return ColumnVerdict(False, None, 0.0)
+        counts: dict[str, int] = {}
+        for v in sample:
+            cid = self.value_class(v)
+            if cid is not None:
+                counts[cid] = counts.get(cid, 0) + 1
+        if counts:
+            best = max(counts, key=lambda k: counts[k])
+            share = sum(counts.values()) / len(sample)
+            if share >= self._min_share:
+                return ColumnVerdict(True, best, share)
+        return ColumnVerdict(False, None, 0.0)
+
+    def is_opaque_id_column(self, values: Sequence[Any], min_distinct_share: float) -> bool:
+        """B1(a): identifier-like codes (letters+digits) with a high distinct share. Exemptions are applied by the caller."""
+        sample = [str(v) for v in values if v is not None]
+        if not sample:
+            return False
+        coded = sum(1 for v in sample if self._opaque.fullmatch(v))
+        distinct_share = len(set(sample)) / len(sample)
+        return coded / len(sample) >= self._min_share and distinct_share >= float(min_distinct_share)
+
+    def mask_text(self, text: str) -> str:
+        """Mask email/phone/card/hash/ID substrings inside free text (view text, comments, samples)."""
+        original = str(text)
+        norm = normalize_digits(original)
+        spans: list[tuple[int, int]] = []
+        for pat in self._value_patterns.values():
+            spans.extend((m.start(), m.end()) for m in pat.finditer(norm))
+        for m in self._card.finditer(norm):
+            if luhn_valid(re.sub(r"\D", "", m.group(0))):
+                spans.append((m.start(), m.end()))
+        if not spans:
+            return original
+        spans.sort()
+        merged: list[list[int]] = []
+        for start, end in spans:
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        out: list[str] = []
+        cursor = 0
+        for start, end in merged:
+            out.append(original[cursor:start])
+            out.append(self._mask_token)
+            cursor = end
+        out.append(original[cursor:])
+        return "".join(out)
+
+    def mask_value(self, value: Any, *, whole: bool) -> Any:
+        """Whole-value mask for sensitive columns; substring mask otherwise. NULL stays NULL."""
+        if value is None:
+            return None
+        if whole:
+            return self._mask_token
+        return self.mask_text(str(value))
+
+
+def build_policy(config: EngineConfig, config_service: ConfigService | None = None) -> SensitivePolicy:
+    """Floor from g1_config.yaml + admin add-ons from the auto_build keys."""
+    svc = config_service or ConfigService()
+    floor_tokens = svc.engine_setting("sensitive_floor", "name_tokens")
+    floor_values = svc.engine_setting("sensitive_floor", "value_patterns")
+    if not isinstance(floor_tokens, list) or not isinstance(floor_values, dict):
+        raise ConfigError(svc.get_message("MSG-DISC-01"))
+    try:
+        return SensitivePolicy(
+            floor_name_tokens=floor_tokens,
+            admin_name_tokens=list(config.get("auto_build.sensitive_name_patterns") or []),
+            floor_value_patterns={str(k): str(v) for k, v in floor_values.items()},
+            admin_value_patterns=list(config.get("auto_build.sensitive_value_patterns") or []),
+            card_pattern=str(svc.engine_setting("sensitive_floor", "card_pattern")),
+            opaque_id_pattern=str(svc.engine_setting("sensitive_floor", "opaque_id_pattern")),
+            value_match_min_share=float(svc.engine_setting("sensitive_floor", "value_match_min_share")),
+            mask_token=str(svc.engine_setting("discovery_catalog", "mask_token")),
+        )
+    except re.error as exc:
+        raise ConfigError(svc.get_message("MSG-DISC-02", error_type=type(exc).__name__)) from exc
