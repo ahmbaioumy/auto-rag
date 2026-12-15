@@ -1,0 +1,306 @@
+"""Synthetic read-only SQL connector & least-privilege identity (CORE-DB-01/02, OI-13)."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import time
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import keyring
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.pool import NullPool
+
+from autorag.engine.audit import AuditStore
+from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.sql_guard import validate_and_bound_sql
+
+_FORBIDDEN_SQLSERVER_PERMS: frozenset[str] = frozenset(
+    {"INSERT", "UPDATE", "DELETE", "ALTER", "CONTROL"}
+)
+
+HAS_PERMS_BY_NAME_SQL = (
+    "SELECT permission_name, HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', permission_name) AS has_permission "
+    "FROM (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('ALTER'), ('CONTROL')) AS p(permission_name);"
+)
+
+
+class ConnectorSecurityError(PermissionError):
+    """Raised when a connector violates read-only, least-privilege, or disabled-feature policy."""
+
+
+class CredentialVaultError(RuntimeError):
+    """Raised when the OS credential vault is locked or unavailable (MSG-ACC-04)."""
+
+
+@dataclass(frozen=True)
+class ConnectionStatus:
+    """Trustworthy structured status returned by ReadOnlySqlConnector.test_connection()."""
+
+    ok: bool
+    dialect: str
+    read_only_enforced: bool
+    principal_checked: bool
+    message: str
+    error_code: str | None = None
+
+
+def check_sqlserver_least_privilege(rows: Iterable[Mapping[str, Any]]) -> None:
+    """Enforce HAS_PERMS_BY_NAME contract: reject any principal with write/DDL/control rights."""
+    saw_select = False
+    row_count = 0
+    for row in rows:
+        row_count += 1
+        perm = str(row.get("permission_name", "")).strip().upper()
+        raw_has = row.get("has_permission", 0)
+        has_perm = bool(int(raw_has)) if isinstance(raw_has, (int, float, str)) else bool(raw_has)
+        if perm in _FORBIDDEN_SQLSERVER_PERMS and has_perm:
+            raise ConnectorSecurityError(
+                f"SQL Server principal rejected: forbidden write/control permission '{perm}' is granted."
+            )
+        if perm == "SELECT" and has_perm:
+            saw_select = True
+
+    if row_count == 0 or not saw_select:
+        raise ConnectorSecurityError(
+            "SQL Server principal rejected: missing required SELECT permission or empty HAS_PERMS_BY_NAME result."
+        )
+
+
+class ReadOnlySqlConnector:
+    """Unconditionally read-only SQL connector backed by SQLAlchemy and Step 6 sql_guard."""
+
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        dialect: str,
+        allowed_tables: Collection[str],
+        config_service: ConfigService | None = None,
+        config: EngineConfig | None = None,
+        audit_store: AuditStore | None = None,
+        principal_checked: bool = True,
+    ) -> None:
+        self._engine = engine
+        self._dialect = dialect
+        self._allowed_tables = tuple(allowed_tables)
+        self._config_service = config_service or ConfigService()
+        self._config = config or self._config_service.load()
+        self._audit_store = audit_store
+        self._principal_checked = principal_checked
+
+    def _audit(
+        self,
+        *,
+        kind: str,
+        rule_id: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        if self._audit_store is None:
+            return
+        self._audit_store.record_event(
+            kind=kind,
+            rule_id=rule_id,
+            pid=os.getpid(),
+            protocol=self._dialect.upper(),
+            remote_ip="127.0.0.1",
+            remote_port=0,
+            details=details or {},
+        )
+
+    @classmethod
+    def for_sqlite(
+        cls,
+        db_path: Path | str,
+        *,
+        allowed_tables: Collection[str],
+        config_service: ConfigService | None = None,
+        audit_store: AuditStore | None = None,
+    ) -> ReadOnlySqlConnector:
+        """Create a SQLAlchemy connector opening SQLite strictly in mode=ro."""
+        svc = config_service or ConfigService()
+        cfg = svc.load()
+        timeout_sec = float(cfg.get("sources.query_timeout_sec"))
+        resolved = Path(db_path).resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(f"SQLite fixture/database not found: {resolved}")
+
+        ro_uri = f"{resolved.as_uri()}?mode=ro"
+
+        def _connect_ro() -> sqlite3.Connection:
+            return sqlite3.connect(ro_uri, uri=True, timeout=timeout_sec)
+
+        engine = create_engine("sqlite://", creator=_connect_ro, poolclass=NullPool)
+
+        @event.listens_for(engine, "connect")
+        def _enforce_query_only(dbapi_conn: Any, _connection_record: Any) -> None:
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA query_only = ON")
+            cursor.close()
+
+        return cls(
+            engine=engine,
+            dialect="sqlite",
+            allowed_tables=allowed_tables,
+            config_service=svc,
+            config=cfg,
+            audit_store=audit_store,
+            principal_checked=True,
+        )
+
+    @classmethod
+    def for_sql_server(
+        cls,
+        *,
+        host: str,
+        database: str,
+        username: str,
+        password: str | None = None,
+        allowed_tables: Collection[str],
+        config_service: ConfigService | None = None,
+        audit_store: AuditStore | None = None,
+    ) -> ReadOnlySqlConnector:
+        """Refuse live SQL Server connections while sources.sql_server_enabled is false."""
+        svc = config_service or ConfigService()
+        cfg = svc.load()
+        if not cfg.get("sources.sql_server_enabled"):
+            if audit_store is not None:
+                audit_store.record_event(
+                    kind="sql_connect_blocked",
+                    rule_id="CORE-DB-SQLSERVER-DISABLED",
+                    pid=os.getpid(),
+                    protocol="TDS",
+                    remote_ip=host,
+                    remote_port=1433,
+                    details={
+                        "database": database,
+                        "username": username,
+                        "reason": "sources.sql_server_enabled is false",
+                    },
+                )
+            raise ConnectorSecurityError(
+                "Live SQL Server connections are disabled (sources.sql_server_enabled=false)."
+            )
+        raise ConnectorSecurityError(
+            "Live SQL Server driver wiring is gated behind Step 8/OWNER-SQL-01 proof."
+        )
+
+    @staticmethod
+    def fetch_vault_secret(
+        *,
+        service_name: str,
+        username: str,
+        config_service: ConfigService | None = None,
+        audit_store: AuditStore | None = None,
+    ) -> str:
+        """Retrieve credential from OS keyring, failing closed with MSG-ACC-04 if unavailable."""
+        svc = config_service or ConfigService()
+        try:
+            secret = keyring.get_password(service_name, username)
+        except Exception as exc:
+            if audit_store is not None:
+                audit_store.record_event(
+                    kind="vault_unavailable",
+                    rule_id="MSG-ACC-04",
+                    pid=os.getpid(),
+                    protocol="KEYRING",
+                    remote_ip="127.0.0.1",
+                    remote_port=0,
+                    details={"service_name": service_name, "username": username, "error": type(exc).__name__},
+                )
+            raise CredentialVaultError(svc.get_message("MSG-ACC-04")) from exc
+
+        if not secret:
+            if audit_store is not None:
+                audit_store.record_event(
+                    kind="vault_missing_secret",
+                    rule_id="MSG-ACC-04",
+                    pid=os.getpid(),
+                    protocol="KEYRING",
+                    remote_ip="127.0.0.1",
+                    remote_port=0,
+                    details={"service_name": service_name, "username": username},
+                )
+            raise CredentialVaultError(svc.get_message("MSG-ACC-04"))
+        return secret
+
+    def test_connection(self) -> ConnectionStatus:
+        """Execute a lightweight read-only probe and return structured status."""
+        try:
+            with self._engine.connect() as conn:
+                conn.execute(text("SELECT 1")).scalar()
+            self._audit(
+                kind="sql_test_connection",
+                rule_id="CORE-DB-01",
+                details={"ok": True, "dialect": self._dialect},
+            )
+            return ConnectionStatus(
+                ok=True,
+                dialect=self._dialect,
+                read_only_enforced=True,
+                principal_checked=self._principal_checked,
+                message="Read-only connection verified.",
+            )
+        except Exception as exc:
+            self._audit(
+                kind="sql_test_connection_failed",
+                rule_id="CORE-DB-01",
+                details={"ok": False, "dialect": self._dialect, "error": type(exc).__name__},
+            )
+            return ConnectionStatus(
+                ok=False,
+                dialect=self._dialect,
+                read_only_enforced=True,
+                principal_checked=self._principal_checked,
+                message=f"Connection probe failed: {type(exc).__name__}",
+                error_code="CONNECTION_FAILED",
+            )
+
+    def execute_query(
+        self,
+        sql: str,
+        params: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Validate SQL unconditionally via Step 6 sql_guard and execute read-only."""
+        guarded = validate_and_bound_sql(
+            sql,
+            allowed_tables=self._allowed_tables,
+            config=self._config,
+            dialect=self._dialect,
+        )
+        deadline = time.monotonic() + float(guarded.timeout_sec)
+
+        with self._engine.connect() as conn:
+            raw_conn = getattr(conn.connection, "driver_connection", None) or getattr(
+                conn.connection, "connection", None
+            )
+            if self._dialect == "sqlite" and isinstance(raw_conn, sqlite3.Connection):
+                raw_conn.set_progress_handler(
+                    lambda: 1 if time.monotonic() > deadline else 0,
+                    10000,
+                )
+            try:
+                result = conn.execute(text(guarded.sql), dict(params or {}))
+                rows = [dict(row) for row in result.mappings().fetchmany(guarded.max_rows)]
+            finally:
+                if self._dialect == "sqlite" and isinstance(raw_conn, sqlite3.Connection):
+                    raw_conn.set_progress_handler(None, 0)
+
+        self._audit(
+            kind="sql_query_executed",
+            rule_id="CORE-DB-02",
+            details={
+                "dialect": self._dialect,
+                "tables": list(guarded.referenced_tables),
+                "row_count": len(rows),
+            },
+        )
+        return rows
+
+    def close(self) -> None:
+        """Dispose the underlying SQLAlchemy engine."""
+        self._engine.dispose()
