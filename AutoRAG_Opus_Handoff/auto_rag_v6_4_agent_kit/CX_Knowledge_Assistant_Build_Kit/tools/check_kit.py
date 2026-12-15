@@ -1,7 +1,22 @@
-"""Kit consistency checker (OI-02, WO-G0 Step 4 + Fix Round 1)."""
+"""Kit consistency checker (OI-02, WO-G0 Step 4 + Fix Round 2).
+
+Scope verified:
+1. config/config.schema.yaml vs config/default.yaml (exact key parity, default match,
+   declared types incl. bool/int/float/string/enum/path/time/date/business_profile/list[*],
+   allowed values, and numeric ranges).
+2. config/profiles/*.yaml (every group.key exists in schema, declared types, locked floors,
+   allowed values, and numeric ranges).
+3. Config Key Map tables in docs/contracts/*.md (validates EVERY row — FAILS on unknown
+   groups and unknown keys outside config.schema.yaml and the 25 documented OI-01 G1 keys).
+4. Backticked group.key references across active docs (docs/contracts/*.md,
+   docs/OWNER_DECISIONS.md, docs/PRD.md).
+5. Schema setting & locked counts (198 settings, 12 locked) in PRD.md, OWNER_DECISIONS.md,
+   and PROJECT_HQ/02_STRUCTURE.md.
+"""
 
 from __future__ import annotations
 
+import datetime
 import re
 import sys
 from pathlib import Path
@@ -11,7 +26,7 @@ import yaml
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 
-# Documented G1-pending schema keys tracked in OPEN_ITEMS.md OI-01 (explicitly allow-listed until G1 schema WO)
+# Exact 25 documented G1-pending schema keys tracked in OPEN_ITEMS.md OI-01
 G1_PENDING_KEYS_OI_01 = frozenset({
     "app.deployment_mode",
     "auth.bootstrap_token_ttl_min",
@@ -21,6 +36,7 @@ G1_PENDING_KEYS_OI_01 = frozenset({
     "auth.session_idle_timeout_min",
     "auto_build.graph_lambda_ambig",
     "auto_build.graph_lambda_len",
+    "diagnosis.min_effect_pct",
     "model.company_api_url",
     "model.malformed_output_retries",
     "model.pending_queue_max",
@@ -34,9 +50,18 @@ G1_PENDING_KEYS_OI_01 = frozenset({
     "sources.max_concurrent_queries",
     "sources.max_rows",
     "sources.port",
+    "verifier.decimal_abs_tol",
+    "verifier.percent_abs_tol",
+    "verifier.timeout_ms",
+})
+
+# Documented pack-level YAML keys cited in PRD.md (not engine config.schema.yaml keys)
+PACK_YAML_KEYS = frozenset({
+    "diagnosis.materiality",  # PRD.md:776 — domain pack YAML key (DIAGNOSTIC_VALIDATION.md)
 })
 
 _TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _flatten_schema(schema: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -61,10 +86,9 @@ def _flatten_values(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def _validate_declared_type(full_key: str, val: Any, spec: dict[str, Any]) -> list[str]:
-    """Validate value against the declared schema type."""
+    """Validate value against every declared schema type (including date, time, business_profile, list[*])."""
     declared = str(spec.get("type", "")).strip()
     if val is None:
-        # Null is valid when schema default is null or nullable
         if spec.get("default") is None or spec.get("nullable") is True:
             return []
         return [f"{full_key}: null value not allowed for non-nullable type '{declared}'"]
@@ -84,7 +108,19 @@ def _validate_declared_type(full_key: str, val: Any, spec: dict[str, Any]) -> li
     elif declared == "time":
         if not isinstance(val, str) or not _TIME_RE.match(val):
             return [f"{full_key}: expected time HH:MM, got {val!r}"]
-    elif declared.startswith("list["):
+    elif declared == "date":
+        if isinstance(val, datetime.date) and not isinstance(val, datetime.datetime):
+            return []
+        if not isinstance(val, str) or not _DATE_RE.match(val):
+            return [f"{full_key}: expected ISO date YYYY-MM-DD, got {val!r}"]
+        try:
+            datetime.date.fromisoformat(val)
+        except ValueError:
+            return [f"{full_key}: invalid calendar date {val!r}"]
+    elif declared in ("dict", "map", "object", "business_profile"):
+        if not isinstance(val, dict):
+            return [f"{full_key}: expected {declared} (dict), got {type(val).__name__}"]
+    elif declared.startswith("list[") and declared.endswith("]"):
         if not isinstance(val, list):
             return [f"{full_key}: expected {declared} (list), got {type(val).__name__}"]
         inner = declared[5:-1]
@@ -96,9 +132,12 @@ def _validate_declared_type(full_key: str, val: Any, spec: dict[str, Any]) -> li
             bad = [x for x in val if isinstance(x, bool) or not isinstance(x, int)]
             if bad:
                 return [f"{full_key}: expected list[int], found non-int items {bad!r}"]
-    elif declared in ("dict", "map", "object"):
-        if not isinstance(val, dict):
-            return [f"{full_key}: expected {declared} (dict), got {type(val).__name__}"]
+        else:
+            bad = [x for x in val if not isinstance(x, dict)]
+            if bad:
+                return [f"{full_key}: expected {declared} (list of dicts), found non-dict items {bad!r}"]
+    else:
+        return [f"{full_key}: unsupported declared schema type '{declared}'"]
     return []
 
 
@@ -116,23 +155,73 @@ def _validate_value(full_key: str, val: Any, spec: dict[str, Any], *, is_profile
     return errs
 
 
-def _check_doc_group_key_references(kit_root: Path, schema_groups: set[str], schema_keys: set[str]) -> tuple[int, list[str]]:
-    """Validate backticked group.key config references across active contract docs."""
-    pat = re.compile(r"`([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)`")
+def _check_config_key_map_tables(
+    doc_files: list[Path],
+    schema_groups: set[str],
+    schema_keys: set[str],
+) -> tuple[int, list[str]]:
+    """Validate EVERY row of | Config Key | tables; FAIL on unknown groups as well as unknown keys."""
     errors: list[str] = []
-    checked_refs = 0
-    doc_files = sorted((kit_root / "docs" / "contracts").glob("*.md"))
+    rows_checked = 0
+    g1_groups = {k.split(".")[0] for k in G1_PENDING_KEYS_OI_01}
+    known_groups = schema_groups | g1_groups
     for md in doc_files:
+        in_map = False
+        for line in md.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if "| Config Key |" in stripped:
+                in_map = True
+                continue
+            if in_map and not stripped.startswith("|"):
+                in_map = False
+                continue
+            if in_map and stripped.startswith("| `"):
+                m = re.match(r"\|\s*`([^`]+)`", stripped)
+                if not m:
+                    continue
+                ref = m.group(1).strip()
+                rows_checked += 1
+                if "." not in ref:
+                    errors.append(f"{md.name}: malformed Config Key Map entry '{ref}' (missing group.key)")
+                    continue
+                grp = ref.split(".", 1)[0]
+                if grp not in known_groups:
+                    errors.append(f"{md.name}: unknown config group '{grp}' in Config Key Map entry '{ref}'")
+                elif ref not in schema_keys and ref not in G1_PENDING_KEYS_OI_01:
+                    errors.append(f"{md.name}: unknown config key '{ref}' in Config Key Map")
+    return rows_checked, errors
+
+
+def _check_doc_group_key_references(
+    kit_root: Path,
+    schema_groups: set[str],
+    schema_keys: set[str],
+) -> tuple[int, int, list[str]]:
+    """Validate Config Key Map tables (strict on unknown groups) and backticked group.key refs across active docs."""
+    contract_docs = sorted((kit_root / "docs" / "contracts").glob("*.md"))
+    active_docs = list(contract_docs) + [
+        kit_root / "docs" / "OWNER_DECISIONS.md",
+        kit_root / "docs" / "PRD.md",
+    ]
+    map_rows, errors = _check_config_key_map_tables(contract_docs, schema_groups, schema_keys)
+
+    g1_groups = {k.split(".")[0] for k in G1_PENDING_KEYS_OI_01}
+    all_known_groups = schema_groups | g1_groups
+    pat = re.compile(r"`([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)`")
+    checked_refs = 0
+    for md in active_docs:
+        if not md.is_file():
+            continue
         text = md.read_text(encoding="utf-8")
         for m in pat.finditer(text):
             ref = m.group(1)
-            grp = ref.split(".")[0]
-            if grp not in schema_groups:
+            grp = ref.split(".", 1)[0]
+            if grp not in all_known_groups:
                 continue
             checked_refs += 1
-            if ref not in schema_keys and ref not in G1_PENDING_KEYS_OI_01:
+            if ref not in schema_keys and ref not in G1_PENDING_KEYS_OI_01 and ref not in PACK_YAML_KEYS:
                 errors.append(f"{md.name}: unknown config reference '{ref}' (not in config.schema.yaml or OI-01)")
-    return checked_refs, errors
+    return map_rows, checked_refs, errors
 
 
 def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
@@ -160,7 +249,6 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
                 errors.append(f"default.yaml mismatch for {k}: {default_flat[k]!r} != {spec.get('default')!r}")
             errors.extend(_validate_value(k, default_flat[k], spec, is_profile=False))
 
-    # Validate config/profiles/*.yaml (existence, declared types, locked floors, allowed/range)
     profiles_dir = kit_root / "config" / "profiles"
     profile_count = 0
     for prof_path in sorted(profiles_dir.glob("*.yaml")):
@@ -176,14 +264,14 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
                     for msg in _validate_value(k, val, schema_flat[k], is_profile=True)
                 )
 
-    # Validate group.key references in docs/contracts/*.md
-    refs_checked, ref_errors = _check_doc_group_key_references(kit_root, schema_groups, set(schema_flat.keys()))
+    map_rows, refs_checked, ref_errors = _check_doc_group_key_references(
+        kit_root, schema_groups, set(schema_flat.keys())
+    )
     errors.extend(ref_errors)
 
     locked_count = sum(1 for spec in schema_flat.values() if spec.get("locked") is True)
     total_count = len(schema_flat)
 
-    # Check doc counts (PRD.md, OWNER_DECISIONS.md, and PROJECT_HQ/02_STRUCTURE.md if present)
     doc_targets = [
         kit_root / "docs" / "PRD.md",
         kit_root / "docs" / "OWNER_DECISIONS.md",
@@ -206,8 +294,10 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
         "schema_keys": total_count,
         "locked_keys": locked_count,
         "profiles_checked": profile_count,
+        "map_rows_checked": map_rows,
         "doc_refs_checked": refs_checked,
         "docs_checked": len(doc_targets),
+        "ref_scan_scope": "docs/contracts/*.md + docs/OWNER_DECISIONS.md + docs/PRD.md",
     }
 
 
@@ -217,7 +307,8 @@ def main() -> int:
         print(
             f"{res['status']} schema_keys={res['schema_keys']} "
             f"locked_keys={res['locked_keys']} profiles={res['profiles_checked']} "
-            f"doc_refs={res['doc_refs_checked']} docs={res['docs_checked']}"
+            f"map_rows={res['map_rows_checked']} doc_refs={res['doc_refs_checked']} "
+            f"docs={res['docs_checked']} scope=\"{res['ref_scan_scope']}\""
         )
         return 0
     except Exception as exc:
