@@ -66,8 +66,8 @@ PUB_FEAS_023_CLEANUP_OK
 ### Step 10 — Kit Restamp, Bundle Check (`AutoRAG_Opus_Handoff\auto_rag_v6_4_agent_kit\build_v64_bundle.py --check`), Kit Checks & Clean-Copy Staged Runtime
 ```text
 $ autorag_staging\python\python.exe PROJECT_HQ/tools/restamp_kit.py
-RESTAMP_OK members=249 zip_sha256=1ff61167b2f6a0cd4d11fdc1cb5e68b1f4e3525ab8e288a2705ef57b3c1e577d
-MANIFEST_sha256=f45d99109047b65d88572a82a3cea456bb7d4fd558b1fa906213e51e5e38eaaf
+RESTAMP_OK members=249 zip_sha256=9901fc8b7a23a18aab1b49391e585a919369089091a675c4002dca0047a5e8cf
+MANIFEST_sha256=6d068414e5073780be17e8361ac4420e2b50d1175cb27f44173cecde31e87602
 
 $ autorag_staging\python\python.exe -m unittest discover -s autorag/tests -t .
 Ran 35 tests in 3.137s
@@ -81,7 +81,7 @@ $ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit
 KIT_CHECK_OK schema_keys=198 locked_keys=12 profiles=2 map_rows=100 doc_refs=380 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
 
 $ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/build_v64_bundle.py --check
-V64_CHECK_OK members=249 local_links=99 sha256=1ff61167b2f6a0cd4d11fdc1cb5e68b1f4e3525ab8e288a2705ef57b3c1e577d
+V64_CHECK_OK members=249 local_links=99 sha256=9901fc8b7a23a18aab1b49391e585a919369089091a675c4002dca0047a5e8cf
 
 $ autorag_staging\python\python.exe -m autorag.tools.manifest --verify autorag/manifests/offline_manifest.json --anchor autorag/manifests/manifest_anchor.sha256 --root autorag_staging
 {"status": "PASS", "manifest_sha256": "AFBD2A1B4D0CDD8D633D9FC5CA3E7A46B3E3BCBD474367F8E941ED2BF48AF267", "verified_assets": 30, "dpapi_anchors_verified": 0}

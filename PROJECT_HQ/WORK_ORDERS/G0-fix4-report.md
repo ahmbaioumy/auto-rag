@@ -21,7 +21,7 @@
 | 2 | `8cc3aef` | forwarder timeouts moved to config; drop `valid_hours` default |
 | 3 | `5f73ff3` | strict `dynamically_replaceable=true` for LGPL-2.1 pymssql |
 | 4 | `44a16e9` | check_kit scans all active docs + misspelled-group heuristic; restamp |
-| 6 | `64a57a8` | OWN-21 rule in kit `OWNER_DECISIONS.md` + `CLAUDE.md`; restamp |
+| 6 | `64a57a8`, `G0-fix4-6b` | OWN-21 fix-loop escalation rule in kit `OWNER_DECISIONS.md` + `CLAUDE.md` (corrected in 6b); restamp |
 | 5 | `469d942` | refresh `G0-EVIDENCE.md` with observed outputs |
 
 ## CHECKS RUN (after item 6)
@@ -31,7 +31,7 @@
 | Autorag tests | `python -m unittest discover -s autorag/tests -t .` | `Ran 35 tests … OK` |
 | Kit tests | `python -m unittest discover -s tests` (kit root) | `Ran 124 tests … OK` |
 | Kit checker | `python …/tools/check_kit.py` | `KIT_CHECK_OK schema_keys=198 locked_keys=12 profiles=2 map_rows=100 doc_refs=380 docs=3` |
-| Bundle check | `python …/build_v64_bundle.py --check` | `V64_CHECK_OK members=249 local_links=99 sha256=1ff61167…` |
+| Bundle check | `python …/build_v64_bundle.py --check` | `V64_CHECK_OK members=249 local_links=99 sha256=9901fc8b…` |
 | Manifest verify | `python -m autorag.tools.manifest --verify …` | `{"status": "PASS", "manifest_sha256": "AFBD2A1B…", "verified_assets": 30, …}` |
 | Skill/agent frontmatter | `python …/tools/check_agent_skills.py` | `SKILL_AND_AGENT_FRONTMATTER_OK skills=23 profiles=13` |
 | Check 12 | CHECKS.md command | `ZERO_IT_POC_OK files=20 violations=0 self_test=PASS` |
@@ -60,10 +60,11 @@ New config keys under `off_fwd_016`: `fwd_upstream_connect_timeout_sec` (5.0), `
 - Tests: misspelled-group rejection and HISTORICAL/legacy exclusion; `test_check_kit` 4/4 OK.
 - Result: `doc_refs` 267 → 380, `KIT_CHECK_OK` with no doc edits.
 
-### Item 6 — OWN-21 rule docs (`64a57a8`)
-- `K\docs\OWNER_DECISIONS.md`: new `OWN-21` row: proofs gate on real component readiness, keep safety/egress polling active through that wait, take every tunable wait/timeout from config, and are regenerated with the producing command output after any behaviour change (stale evidence = FAIL); kit doc checks scan all active docs (HISTORICAL excluded) and reject unknown/misspelled config groups.
+### Item 6 — OWN-21 fix-loop rule (`64a57a8`, corrected in `G0-fix4-6b`)
+- `K\docs\OWNER_DECISIONS.md`: `OWN-21` row: "After a fix loop fails 3 rounds: PM writes a short fix plan for the open items and assigns the next round to a different worker model if one is available; only if none is available, stop and ask the owner. (owner 2026-12-15)". Applied column: "Applied in WO-G0 fix round 4: rounds 1-3 agy Hydrogen, round 4 OpenCode DeepSeek."
 - Repo `CLAUDE.md`: matching one-line rule under `## Core Rules`.
-- Kit restamped: `RESTAMP_OK members=249 zip_sha256=1ff61167…`, `MANIFEST_sha256=f45d9910…`.
+- The earlier proof-integrity wording was removed; it is not recorded as an owner decision.
+- Kit restamped: `RESTAMP_OK members=249 zip_sha256=9901fc8b…`, `MANIFEST_sha256=6d068414…`.
 
 ### Item 5 — Evidence refresh (`469d942`)
 `G0-EVIDENCE.md`: title and Step 4/7/10 rows updated; stale `267 refs`, old soak numbers, and old restamp/bundle hashes replaced with the values observed this round; each gate is quoted with its command; new "Fix Round 4 — Readiness-Gated 3-Min Soak" block and refreshed manifest trust-anchor block.
@@ -93,7 +94,7 @@ $ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit
 KIT_CHECK_OK schema_keys=198 locked_keys=12 profiles=2 map_rows=100 doc_refs=380 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
 
 $ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/build_v64_bundle.py --check
-V64_CHECK_OK members=249 local_links=99 sha256=1ff61167b2f6a0cd4d11fdc1cb5e68b1f4e3525ab8e288a2705ef57b3c1e577d
+V64_CHECK_OK members=249 local_links=99 sha256=9901fc8b7a23a18aab1b49391e585a919369089091a675c4002dca0047a5e8cf
 
 $ autorag_staging\python\python.exe -m autorag.tools.manifest --verify autorag/manifests/offline_manifest.json --anchor autorag/manifests/manifest_anchor.sha256 --root autorag_staging
 {"status": "PASS", "manifest_sha256": "AFBD2A1B4D0CDD8D633D9FC5CA3E7A46B3E3BCBD474367F8E941ED2BF48AF267", "verified_assets": 30, "dpapi_anchors_verified": 0}
