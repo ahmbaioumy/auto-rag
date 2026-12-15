@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import ssl
+import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -249,12 +250,14 @@ def send_company_api_request(
     context_sha256 = hashlib.sha256(encoded_context).hexdigest()
     context_bytes = len(encoded_context)
 
+    correlation_id = uuid.uuid4().hex
     audit_details = {
         "destination_host": host,
         "model_id": model_id,
         "principal": principal.principal_id,
         "context_sha256": context_sha256,
         "context_bytes": context_bytes,
+        "correlation_id": correlation_id,
     }
     audit_store.record_event(
         kind="company_api_call",
@@ -265,7 +268,19 @@ def send_company_api_request(
         remote_port=port,
         details=audit_details,
     )
-    guard.ensure_healthy()
+    try:
+        guard.ensure_healthy()
+    except EgressBlockedError:
+        audit_store.record_event(
+            kind="result_discarded_on_halt",
+            rule_id="OWN-14",
+            pid=os.getpid(),
+            protocol="HTTPS",
+            remote_ip=pinned_ip,
+            remote_port=port,
+            details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
+        )
+        raise
     if logger is not None:
         logger.info("company_api_call", **audit_details)
 
@@ -284,6 +299,15 @@ def send_company_api_request(
         )
         if not guard.is_healthy():
             response.close()
+            audit_store.record_event(
+                kind="result_discarded_on_halt",
+                rule_id="OWN-14",
+                pid=os.getpid(),
+                protocol="HTTPS",
+                remote_ip=pinned_ip,
+                remote_port=port,
+                details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
+            )
             guard.ensure_healthy()
         return {
             "status_code": response.status_code,

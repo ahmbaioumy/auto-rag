@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import sqlite3
 import tempfile
 import threading
@@ -346,6 +347,22 @@ class TestSqlConnector(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(len(result), 1)
         self.assertIsInstance(result[0], EgressBlockedError)
+        self.assertTrue(self.audit_store.verify_chain())
+        conn = sqlite3.connect(self.audit_db)
+        try:
+            rows = conn.execute(
+                "SELECT event_type, details_json FROM audit_events ORDER BY id ASC"
+            ).fetchall()
+        finally:
+            conn.close()
+        kinds = [r[0] for r in rows]
+        self.assertIn("sql_query_executed", kinds)
+        self.assertIn("result_discarded_on_halt", kinds)
+        exec_details = json.loads(next(r[1] for r in rows if r[0] == "sql_query_executed"))
+        comp_details = json.loads(next(r[1] for r in rows if r[0] == "result_discarded_on_halt"))
+        self.assertTrue(exec_details.get("correlation_id"))
+        self.assertEqual(comp_details.get("correlation_id"), exec_details.get("correlation_id"))
+        self.assertEqual(comp_details.get("reason"), "EGRESS_HALTED")
 
     def test_c01_sqlserver_read_only_derived_from_live_has_perms_by_name(self) -> None:
         from autorag.engine.egress_guard import EgressGuard

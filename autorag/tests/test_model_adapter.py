@@ -91,6 +91,22 @@ class TestModelAdapter(unittest.TestCase):
             self.assertFalse(worker.is_alive())
             self.assertEqual(len(result), 1)
             self.assertIsInstance(result[0], EgressBlockedError)
+            self.assertTrue(audit.verify_chain())
+            conn = sqlite3.connect(audit.db_path)
+            try:
+                rows = conn.execute(
+                    "SELECT event_type, details_json FROM audit_events ORDER BY id ASC"
+                ).fetchall()
+            finally:
+                conn.close()
+            kinds = [r[0] for r in rows]
+            self.assertIn("model_inference", kinds)
+            self.assertIn("result_discarded_on_halt", kinds)
+            inf_details = json.loads(next(r[1] for r in rows if r[0] == "model_inference"))
+            comp_details = json.loads(next(r[1] for r in rows if r[0] == "result_discarded_on_halt"))
+            self.assertTrue(inf_details.get("correlation_id"))
+            self.assertEqual(comp_details.get("correlation_id"), inf_details.get("correlation_id"))
+            self.assertEqual(comp_details.get("reason"), "EGRESS_HALTED")
 
     def test_rejects_non_loopback_endpoint_off_host_007(self) -> None:
         for bad_url in (

@@ -9,6 +9,7 @@ import socket
 import subprocess
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -20,6 +21,7 @@ import httpx
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService, EngineConfig, get_message, get_prompt
 from autorag.engine.egress_guard import (
+    EgressBlockedError,
     EgressGuard,
     build_guarded_httpx_client,
     strip_proxy_env,
@@ -315,6 +317,7 @@ class LocalModelAdapter:
                         content = body["choices"][0]["message"]["content"]
                         parsed_json = parse_json_schema_content(content, required_keys)
                         self.egress_guard.ensure_healthy()
+                        correlation_id = uuid.uuid4().hex
                         self._record_audit(
                             kind="model_inference",
                             rule_id="CORE-MODEL-01",
@@ -324,9 +327,19 @@ class LocalModelAdapter:
                                 "engine_type": active.engine_type,
                                 "attempt": attempt + 1,
                                 "status": "ok",
+                                "correlation_id": correlation_id,
                             },
                         )
-                        self.egress_guard.ensure_healthy()
+                        try:
+                            self.egress_guard.ensure_healthy()
+                        except EgressBlockedError:
+                            self._record_audit(
+                                kind="result_discarded_on_halt",
+                                rule_id="CORE-MODEL-01",
+                                port=port,
+                                details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
+                            )
+                            raise
                         return {
                             "slot_name": active.slot_name,
                             "engine_type": active.engine_type,

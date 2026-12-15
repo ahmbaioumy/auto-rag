@@ -469,6 +469,22 @@ class TestC3Group4PreSendAclAndAudit(unittest.TestCase):
                                 ssl_context=ephemeral_ctx,
                                 config_service=svc,
                             )
+                self.assertTrue(audit_store.verify_chain())
+                conn = sqlite3.connect(audit_store.db_path)
+                try:
+                    rows = conn.execute(
+                        "SELECT event_type, details_json FROM audit_events ORDER BY id ASC"
+                    ).fetchall()
+                finally:
+                    conn.close()
+                kinds = [r[0] for r in rows]
+                self.assertIn("company_api_call", kinds)
+                self.assertIn("result_discarded_on_halt", kinds)
+                call_details = json.loads(next(r[1] for r in rows if r[0] == "company_api_call"))
+                comp_details = json.loads(next(r[1] for r in rows if r[0] == "result_discarded_on_halt"))
+                self.assertTrue(call_details.get("correlation_id"))
+                self.assertEqual(comp_details.get("correlation_id"), call_details.get("correlation_id"))
+                self.assertEqual(comp_details.get("reason"), "EGRESS_HALTED")
 
             # 2. Halt triggered during in-flight pytds TLS handshake discards connection
             guard2 = _make_guard(tmp_path, svc)

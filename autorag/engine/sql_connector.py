@@ -6,6 +6,7 @@ import os
 import secrets
 import sqlite3
 import time
+import uuid
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -314,12 +315,26 @@ class ReadOnlySqlConnector:
                             message=self._config_service.get_message("MSG-SQL-29"),
                             error_code="READ_ONLY_NOT_ENFORCED",
                         )
+                    correlation_id = uuid.uuid4().hex
                     self._audit(
                         kind="sql_test_connection",
                         rule_id="CORE-DB-01",
-                        details={"ok": True, "dialect": self._dialect, "read_only_enforced": True},
+                        details={
+                            "ok": True,
+                            "dialect": self._dialect,
+                            "read_only_enforced": True,
+                            "correlation_id": correlation_id,
+                        },
                     )
-                    self._egress_guard.ensure_healthy()
+                    try:
+                        self._egress_guard.ensure_healthy()
+                    except EgressBlockedError:
+                        self._audit(
+                            kind="result_discarded_on_halt",
+                            rule_id="CORE-DB-01",
+                            details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
+                        )
+                        raise
                     self._connection_verified = True
                     return ConnectionStatus(
                         ok=True,
@@ -331,6 +346,7 @@ class ReadOnlySqlConnector:
 
                 self._verify_sqlserver_least_privilege(conn)
                 self._egress_guard.ensure_healthy()
+                correlation_id = uuid.uuid4().hex
                 self._audit(
                     kind="sql_test_connection",
                     rule_id="CORE-DB-01",
@@ -339,9 +355,18 @@ class ReadOnlySqlConnector:
                         "dialect": self._dialect,
                         "read_only_enforced": True,
                         "principal_checked": True,
+                        "correlation_id": correlation_id,
                     },
                 )
-                self._egress_guard.ensure_healthy()
+                try:
+                    self._egress_guard.ensure_healthy()
+                except EgressBlockedError:
+                    self._audit(
+                        kind="result_discarded_on_halt",
+                        rule_id="CORE-DB-01",
+                        details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
+                    )
+                    raise
                 self._connection_verified = True
                 return ConnectionStatus(
                     ok=True,
@@ -423,6 +448,7 @@ class ReadOnlySqlConnector:
             rows.clear()
             raise TimeoutError(self._config_service.get_message("MSG-SQL-31"))
 
+        correlation_id = uuid.uuid4().hex
         self._audit(
             kind="sql_query_executed",
             rule_id="CORE-DB-02",
@@ -430,9 +456,19 @@ class ReadOnlySqlConnector:
                 "dialect": self._dialect,
                 "tables": list(guarded.referenced_tables),
                 "row_count": len(rows),
+                "correlation_id": correlation_id,
             },
         )
-        self._egress_guard.ensure_healthy()
+        try:
+            self._egress_guard.ensure_healthy()
+        except EgressBlockedError:
+            rows.clear()
+            self._audit(
+                kind="result_discarded_on_halt",
+                rule_id="CORE-DB-02",
+                details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
+            )
+            raise
         return rows
 
     def close(self) -> None:

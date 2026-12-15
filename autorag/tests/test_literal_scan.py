@@ -196,19 +196,6 @@ def _is_allowed_numeric_in_context(val: int | float, node: ast.AST, parents: dic
         return False
 
     parent = parents.get(id(node))
-    compared = node
-    compare_parent = parent
-    while isinstance(compare_parent, (ast.BinOp, ast.UnaryOp)):
-        compared = compare_parent
-        compare_parent = parents.get(id(compared))
-    if isinstance(compare_parent, ast.Compare):
-        if val in (0, 1, -1):
-            return True
-        if _is_len_or_count_expr(compare_parent.left) or any(
-            _is_len_or_count_expr(item) for item in compare_parent.comparators
-        ):
-            return True
-        return False
 
     # Distinguish int vs float strictly (2.0 != 2).
     if type(val) is float:
@@ -221,6 +208,20 @@ def _is_allowed_numeric_in_context(val: int | float, node: ast.AST, parents: dic
     if type(val) is not int:
         return False
     if val not in _ALLOWED_SMALL_INTS and val not in _ALLOWED_BYTE_BIT_CONSTANTS:
+        return False
+
+    compared = node
+    compare_parent = parent
+    while isinstance(compare_parent, (ast.BinOp, ast.UnaryOp)):
+        compared = compare_parent
+        compare_parent = parents.get(id(compared))
+    if isinstance(compare_parent, ast.Compare):
+        if val in (0, 1, -1):
+            return True
+        if _is_len_call(compare_parent.left) or any(
+            _is_len_call(item) for item in compare_parent.comparators
+        ):
+            return val in (0, 1, -1, 2, 3)
         return False
 
     # 1. Arithmetic & bit ops.
@@ -245,15 +246,7 @@ def _is_allowed_numeric_in_context(val: int | float, node: ast.AST, parents: dic
     if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and parent.func.id == "range" and node in parent.args:
         return True
 
-    # 4. Comparisons allowed only with 0/1/-1 or len()/count contexts.
-    if isinstance(parent, ast.Compare):
-        if val in (0, 1, -1):
-            return True
-        if _is_len_or_count_expr(parent.left) or any(_is_len_or_count_expr(c) for c in parent.comparators):
-            return True
-        return False
-
-    # 5. Membership / protocol constant checks (e.g. `port in (80, 443)`, `80 if ... else 443`, `parsed.port or 443`).
+    # 4. Membership / protocol constant checks (e.g. `port in (80, 443)`, `80 if ... else 443`, `parsed.port or 443`).
     if isinstance(parent, ast.Tuple) and isinstance(parents.get(id(parent)), ast.Compare):
         return True
     if isinstance(parent, (ast.IfExp, ast.BoolOp)) and val in (80, 443):
@@ -533,6 +526,10 @@ class TestLiteralScan(unittest.TestCase):
             "elapsed_gt_400": "def f(elapsed):\n    return elapsed > 400\n",
             "elapsed_gt_arithmetic": "def f(elapsed):\n    return elapsed > 400 * 1\n",
             "elapsed_gt_negative": "def f(elapsed):\n    return elapsed > -400\n",
+            "len_gt_99999": "def f(items):\n    return len(items) > 99999\n",
+            "row_count_gt_5000": "def f(row_count):\n    return row_count > 5000\n",
+            "len_gt_3_5": "def f(items):\n    return len(items) > 3.5\n",
+            "elapsed_gt_1_0": "def f(elapsed):\n    return elapsed > 1.0\n",
             "raise_short": 'raise ValueError("bad")\n',
             "status_dict_short": 'def f():\n    return {"summary": "ok"}\n',
             "generic_get": 'def f(d):\n    return d.get("User-visible message here.")\n',
@@ -552,9 +549,9 @@ class TestLiteralScan(unittest.TestCase):
 
     def test_r09_allows_safe_comparisons_and_catalogue_key(self) -> None:
         safe_code = (
-            "def f(items, row_count):\n"
-            "    a = len(items) > 3\n"
-            "    b = row_count == 2\n"
+            "def f(x, count, row_count):\n"
+            "    a = len(x) > 0\n"
+            "    b = count == 1\n"
             "    c = row_count > 0\n"
             "    d = row_count != -1\n"
             '    msg = get_message("MSG-SQL-01")\n'
