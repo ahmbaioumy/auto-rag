@@ -24,7 +24,7 @@
 | **Step 8** | W6 | `OI-35` real `pytds.connect()` TDS/TLS negotiation through `EgressGuard` loopback forwarder | `2226cda` | `~6 min + fix turn (not separately recorded)` | `unittest autorag.tests.test_oi35_pytds_tls autorag.tests.test_off_fwd_016` + `prove_oi35_pytds_tls` | [proof_oi35_pytds_tls.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_oi35_pytds_tls.json): `"driver_tds_tls_negotiation": "PASS"`, `"wrong_name_login_packets_received": 0`, `"untrusted_ca_login_packets_received": 0`, `"downgrade_login_packets_received": 0`, `"live_sql_status": "DEFERRED_TO_OWNER_SQL"`, `"sql_server_enabled": false`, `"status": "PASS"` |
 | **Step 9** | W7 | Local loopback model adapter & single-GGUF 2-port config-only swap (`CORE-MODEL-01`) | `d0cd958` | `4.84` | `unittest autorag.tests.test_model_adapter` + `prove_g1_model_swap --root autorag_staging` | [proof_g1_model_swap.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_model_swap.json): `"config_only_swap": true`, `"model_swap_status": "PASS"`, `"db_credentials_in_payload": false`, `"orphan_llama_processes": 0`, `"status": "PASS"` |
 | **Step 10** | W8 | `C3` component proof (`truststore` wired, locked gate, ephemeral-CA, pre-send ACL & audit) | `11ad0ca` | `not recorded` | `unittest autorag.tests.test_c3_company_api` + `prove_g1_c3_company_api` | [proof_g1_c3_company_api.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_c3_company_api.json): `"c3_closure_status": "PENDING_OWNER_COMPANY_ENDPOINT"`, `"company_routes_locked_disabled": true`, `"ephemeral_ca_evidence_label": "injected trust, not user-store evidence"`, `"pre_send_acl_denied_requests_sent": 0`, `"status": "PASS"` |
-| **Step 11** | W8/W9 | End-to-end G1 vertical slice proof (`--root`/`--out` CLI) | `7ac0557` | `4` | `unittest autorag.tests.test_vertical_slice` + `prove_g1_vertical_slice --root autorag_staging` | [proof_g1_vertical_slice.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_vertical_slice.json): `"evidence_scope": "bounded_detect_and_kill"`, target 250 ms polling, measured max gap `1491.58 ms` (`polls_completed=27`), `"non_allowlisted_sockets": 0`, `"secrets_in_logs": 0`, `"secrets_in_model_payload": 0`, `"status": "PASS"` |
+| **Step 11** | W8/W9 | End-to-end G1 vertical slice proof (`--root`/`--out` CLI) | `7ac0557` | `4` | `unittest autorag.tests.test_vertical_slice` + `prove_g1_vertical_slice --root autorag_staging` | [proof_g1_vertical_slice.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_vertical_slice.json): `"evidence_scope": "bounded_detect_and_kill"`, target 250 ms polling, measured max gap `1092.2 ms` (`polls_completed=25`), `"non_allowlisted_sockets": 0`, `"secrets_in_logs": 0`, `"secrets_in_model_payload": 0`, `"status": "PASS"` |
 | **Step 12** | W9 | Hardened private CI workflow (`.github/workflows/g1-ci.yml`) & `OWN-10` literal scan | `c8b7bf4` | `8` | `unittest autorag.tests.test_ci_workflow autorag.tests.test_literal_scan` | Covered by fresh `Ran 130 tests in 47.688s` (`OK`) |
 | **Step 13** *(SUPERSEDED)* | W10 | Worker kit restamp (`restamp_kit.py`), bundle `--check`, `check_kit.py`, full unit suite & `G1-EVIDENCE.md` | `3b0ada3` | `~5` | `restamp_kit.py` + `build_v64_bundle.py --check` + `check_kit.py` + `unittest discover -s autorag/tests -t .` | *(SUPERSEDED by `e61cde9` and Round 2: `locked_keys` `17 -> 18`, `130` tests -> current full suite)* |
 
@@ -46,7 +46,7 @@
 | **`G1 BUILD COMPLETE`** | **`PENDING`** (re-audit) | Steps 1–13 and Fix Round 1 (`wo-g1-fix1a`, `wo-g1-fix1b`, `wo-g1-fix1c`, `wo-g1-fix1-restamp`) complete; awaiting re-audit and Opus PM-last review. *(Do NOT claim complete prior to those gates.)* |
 | **`G1 EXIT`** | **`HOLD`** | Blocked on owner prerequisites (`PM Ruling #1`, `V6_2_GATES_G0_G10.md:3,8`): **`OWNER-SQL-01`** (live read-only SQL Server TLS + `HAS_PERMS_BY_NAME` + query proof) and **`OWNER-CI-01`, `-02`, `-03`** (private GitHub repo, first-push OK, clean `windows-latest` CI run). |
 | **`C3` (Company Model API Trust)** | **`PENDING`** | Component wired and tested (`truststore` read-only, `model.company_api_enabled: false` locked, ephemeral-CA controls labelled `"injected trust, not user-store evidence"`); closes only on real company endpoint via **`OWNER-C3-01`** (not required for `G1 EXIT`). |
-| **Carried Risk `N-2`** | **`ACTIVE (CARRIED)`** | `evidence_scope: "bounded_detect_and_kill"` — user-mode `psutil` polling targets `250 ms` polling (measured max gap `1491.58 ms` in Step 11 slice); OS/kernel firewall blocking remains `post-POC` (`OWN-19`). |
+| **Carried Risk `N-2`** | **`ACTIVE (CARRIED)`** | `evidence_scope: "bounded_detect_and_kill"` — user-mode `psutil` polling targets `250 ms` polling; measured gaps reported per run (`max_poll_gap_ms: 1092.2 ms` in final Round 3 slice); OS/kernel firewall blocking remains `post-POC` (`OWN-19`). |
 
 ---
 
@@ -130,7 +130,7 @@ KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384
 - **R01:** `sql_guard.py` uses ASCII-only case-folding for identifier identity (no NFKC), rejects confusable ambiguity (distinct strings equal under NFKC+casefold) and mixed-script confusables of allowlisted/protected names, preserving Arabic OI-13 identifiers.
 - **R02:** `egress_guard.py` catches any exception in the watchdog loop, sets `EGRESS_HALTED` first, stores error, stops loop, sets `is_healthy() == False`, and raises on `stop_watchdog()`.
 - **R03:** `audit.py` detects pre-chain `audit.sqlite` on open, renames old table to `audit_events_legacy_<utc>` (read-only by triggers), creates chained `audit_events`, and records a `schema_migration` row with legacy row count and SHA-256.
-- **R04/N1:** `prove_g1_vertical_slice.py` starts continuous watchdog before launching both `llama-server` processes, reports `target_poll_ms=250`, `polls_completed=27`, `max_poll_gap_ms=1491.58`, `poll_gap_exceeded_target=true`, and honest `evidence_note` using `egress.max_poll_gap_alert_ms`.
+- **R04/N1:** `prove_g1_vertical_slice.py` starts continuous watchdog before launching both `llama-server` processes, reports `target_poll_ms=250`, `poll_gap_exceeded_target=true`, and honest `evidence_note` using `egress.max_poll_gap_alert_ms` (Round 2 `37f580c`: `1491.58 ms` / `polls_completed=27`; final Round 3 `proof_g1_vertical_slice.json`: `max_poll_gap_ms=1092.2 ms`, `polls_completed=25`).
 - **A02-partial/N6:** Own-PID violations set `EGRESS_HALTED`, audit identical `(pid, remote_ip, remote_port)` once, and `model_adapter`, `sql_connector`, `company_api_tls`, and `tds_tls` refuse while halted via `get_message`.
 - **R05:** `start_watchdog()` raises `WatchdogFailureError` on a second call while active, preventing leaked threads.
 
@@ -146,10 +146,53 @@ KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384
 | **F13** | *(restamp)* | `e61cde9` | Fix Round 1 kit restamp & proof rerun (introduced validator Part-2 external-`--root` regression). |
 | **F12-reg** | *(validator Part-2 fix)* | `c07ab44` | Fixed validator Part-2 regression at `e61cde9` via `autorag/proofs/_paths.py` (`display_path`). |
 | **R01–R05, A02, N1, N6** | `G1-R01..R05`, `G1-A02`, `N1`, `N6` | `37f580c` | SQL identifier ASCII folding (`R01`), watchdog fail-closed (`R02`, `R05`), legacy audit migration (`R03`), slice watchdog telemetry (`R04`/`N1`), own-PID halt & refusal (`A02`/`N6`). |
-| **L1 (part B)** | `G1-A07`, `M3`, `N3`, `N4` | `wo-g1-fix2b` *(current)* | Context-aware numeric literal scan, narrowed config-accessor string exemption, exception/status-dict short-string checks, remaining literals moved to `g1_config.yaml`. |
-| **L2 (part B)** | `M4`, `N2`, `G1-R06` | `wo-g1-fix2b` *(current)* | Removed remaining internal IDs (`D6`, `E4`, `D1`, `D24`, `E5`, `D5`, `A1`, `A2`, `E2`, `E3`, `E8`, `E17`, `M11`, `C3`), fixed `python_tds` -> `python-tds` & `sql_stale_behavior` description, extended `check_kit.py` & `test_check_kit.py`. |
-| **L3 (part B)** | `N5`, `G1-A10` | `wo-g1-fix2b` *(current)* | Added this mapping table, removed `F6–F9` CI overclaim, cited commit hashes, marked Step 13 superseded, updated Step 8 elapsed, recorded `e61cde9`/`c07ab44` regression/fix, added carried items. |
-| **L4 (restamp)** | `N7`, `N8` | `wo-g1-fix2-restamp` *(next)* | Re-run `restamp_kit.py`, `build_v64_bundle.py --check`, `check_kit.py`, all proofs, and full test suite. |
+| **L1 (part B)** | `G1-A07`, `M3`, `N3`, `N4` | `6ea9edc` | Context-aware numeric literal scan, narrowed config-accessor string exemption, exception/status-dict short-string checks, remaining literals moved to `g1_config.yaml`. |
+| **L2 (part B)** | `M4`, `N2`, `G1-R06` | `6ea9edc` | Removed remaining internal IDs (`D6`, `E4`, `D1`, `D24`, `E5`, `D5`, `A1`, `A2`, `E2`, `E3`, `E8`, `E17`, `M11`, `C3`), fixed `python_tds` -> `python-tds` & `sql_stale_behavior` description, extended `check_kit.py` & `test_check_kit.py`. |
+| **L3 (part B)** | `N5`, `G1-A10` | `6ea9edc` | Added this mapping table, removed `F6–F9` CI overclaim, cited commit hashes, marked Step 13 superseded, updated Step 8 elapsed, recorded `e61cde9`/`c07ab44` regression/fix, added carried items. |
+| **L4 (restamp)** | `N7`, `N8` | `4154912` / `891c86f` | Re-ran `restamp_kit.py`, `build_v64_bundle.py --check`, `check_kit.py` (`4154912`), all proofs, and full test suite; committed regenerated evidence JSONs (`891c86f`). |
+
+---
+
+## 7b. Fix round 3 (`bcbd976`, `e561f03`)
+
+| Finding | Source | Commit Hash | Status | Summary |
+|---|---|---|---|---|
+| **C01** | Astra | `bcbd976` | `fixed` | `ReadOnlySqlConnector.__init__` now requires `config: EngineConfig` and `egress_guard: EgressGuard`, rejects non-SQLite dialects before `engine.connect()` while `sources.sql_server_enabled` is false, defaults `principal_checked=False`; `test_connection()` derives `read_only_enforced` from live SQLite `SAVEPOINT` write-refusal probe / `PRAGMA query_only` and SQL Server `HAS_PERMS_BY_NAME` (`check_sqlserver_least_privilege()`). |
+| **R07** | Sol | `bcbd976` | `fixed` | Removed `.strip()` and quote/bracket trimming from `_normalize_identifier` and `_nfkc_casefold` in `sql_guard.py`; identity is exact untrimmed text (ASCII casefold only); any identifier with leading/trailing whitespace or control/format chars (`_has_edge_whitespace_or_control`) is rejected (`MSG-SQL-30`); confusable check uses the same untrimmed identity. |
+| **R08** | Sol / Sonnet | `bcbd976` | `fixed` | `EgressGuard.halt()` / `_poll_tree_once()` / `scan_own_pid_once()` / watchdog error path terminate all registered & watched managed child processes (`LlamaServerProcess`, `Popen`); `sql_connector.py` checks `is_healthy()` in SQLite progress handler + post-fetch (discards rows and raises `EgressBlockedError`) and SQL Server query timeout/post-fetch; `model_adapter.py`, `company_api_tls.py`, `tds_tls.py`, and `build_guarded_httpx_client` re-check `ensure_healthy()` post-call and discard response/connection if halted. |
+| **R09** | Sol | `bcbd976` | `fixed` | `test_literal_scan.py` walks up through `BinOp`/`UnaryOp` in `_is_forbidden_numeric_context` (catching `settimeout(400 * 1)` etc.), restricts `ast.Compare` literals to `0/1/-1` or `len()`/`count` contexts (catching `elapsed > 400`), and restricts accessor exemption to only the first positional string argument (`_is_catalogue_key_arg`); moved `min_cidr_prefixlen: 24` to `g1_config.yaml`, `MSG-EGR-13` / `MSG-SQL-27..31` to `strings.en.yaml`, and replaced numeric IPv4/IPv6/HTTP status comparisons with `isinstance(..., IPv4Address/IPv6Address)` and `HTTPStatus`. |
+| **R10 / NEW-1** | Sol / Sonnet | `bcbd976` | `fixed` | Updated `egress_guard.py:get_evidence_metadata()` to emit `"target <poll_ms> ms polling; measured gaps reported per run (bounded_detect_and_kill; not kernel-level prevention)"` (removing `"<250 ms"` promise), replaced `"current"`/`"next"` placeholders with real hashes, quoted exact Round 3 slice gap `1092.2 ms` (`polls_completed=25`) from committed `proof_g1_vertical_slice.json`, and added this Fix round 3 mapping. |
+| **NEW-2** | Sonnet | `bcbd976` | `fixed` | `EgressGuard.start_watchdog()` sets `self._watchdog_thread` only after `thread.start()` (with `self._watchdog_starting` under `_watchdog_lock`) so `is_healthy()` / `ensure_healthy()` has no false-refusal window during startup. |
+| **NEW-4** | Sonnet | `bcbd976` | `fixed` | `AuditStore.ensure_schema()` moves `BEGIN IMMEDIATE` before `sqlite_master` / `PRAGMA table_info` legacy detection so concurrent connections cannot double-migrate a pre-chain `audit.sqlite`. |
+| **Kit restamp** | *(kit)* | `e561f03` | `fixed` | Backed up `strings.en.yaml` to `autorag_staging/kit_backups_g1_fix3/`, re-ran `restamp_kit.py` (`zip_sha256=672d2e5ec6a0bee508b1bd34d31aebaf6e198f508738cdce3a1cd03163d7d724`), `build_v64_bundle.py --check`, and `check_kit.py` (`schema_keys=224 locked_keys=18`). |
+
+### Quoted Fresh Outputs (Fix Round 3)
+
+```text
+$ autorag_staging\python\python.exe -m unittest autorag.tests.test_sql_guard autorag.tests.test_sql_connector autorag.tests.test_egress_and_audit autorag.tests.test_zero_egress autorag.tests.test_model_adapter autorag.tests.test_c3_company_api autorag.tests.test_oi35_pytds_tls autorag.tests.test_literal_scan autorag.tests.test_vertical_slice
+Ran 102 tests in 88.547s
+OK
+
+$ autorag_staging\python\python.exe -m unittest discover -s autorag/tests -t .
+Ran 176 tests in 104.036s
+OK
+
+$ autorag_staging\python\python.exe PROJECT_HQ/tools/restamp_kit.py
+RESTAMP_OK members=249 zip_sha256=672d2e5ec6a0bee508b1bd34d31aebaf6e198f508738cdce3a1cd03163d7d724
+MANIFEST_sha256=c2584293e90f4b122539f18b36f9197611607fe1f0a1f18a01c6bfb65a7b186c
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/build_v64_bundle.py --check
+V64_CHECK_OK members=249 local_links=99 sha256=672d2e5ec6a0bee508b1bd34d31aebaf6e198f508738cdce3a1cd03163d7d724
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py
+KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
+```
+
+- **Proof JSONs regenerated (Round 3, all `status: "PASS"`):**
+  - `proof_oi35_pytds_tls.json`: `"driver_tds_tls_negotiation": "PASS"`, `"live_sql_status": "DEFERRED_TO_OWNER_SQL"`, `"status": "PASS"`
+  - `proof_g1_model_swap.json`: `"config_only_swap": true`, `"model_swap_status": "PASS"`, `"orphan_llama_processes": 0`, `"status": "PASS"`
+  - `proof_g1_c3_company_api.json`: `"c3_closure_status": "PENDING_OWNER_COMPANY_ENDPOINT"`, `"company_routes_locked_disabled": true`, `"status": "PASS"`
+  - `proof_g1_vertical_slice.json` (run LAST): `"target_poll_ms": 250`, `"polls_completed": 25`, `"max_poll_gap_ms": 1092.2`, `"poll_gap_exceeded_target": true`, `"non_allowlisted_sockets": 0`, `"secrets_in_logs": 0`, `"secrets_in_model_payload": 0`, `"status": "PASS"`
 
 ---
 
