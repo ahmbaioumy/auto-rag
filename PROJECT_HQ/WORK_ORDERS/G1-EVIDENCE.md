@@ -328,6 +328,68 @@ KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384
 - Caveat: the 26013 / 26022 fakes in `test_sql_fixture_behavior.ps1` are built from the `sys.messages` templates (`autorag/tests/fixtures/real_outputs/sys_messages_1033.json`), because those messages do not exist in this box's logs before S3 (no cert-bound restart has happened yet). The real 26013/26022 lines (WinEvent and ERRORLOG) get captured at S3 and must replace/confirm the fakes.
 - Mutation check: `PROJECT_HQ/tools/mutation_check_sql_fixture.py` (15 mutants, all KILLED at fix 3).
 
+## 10c. Live SQL (OWNER-SQL-01)
+
+Supersedes 10b. Authority: `WO-G1-SQL-plan-v9.md` (PM Opus 2026-12-15, stamp v9), step S6. Scope: `live_sqlexpress_loopback_server_tls` (SQL Server Express, loopback only).
+
+### 10c.1 Admin Apply result
+Quoted from `autorag_staging\sql_test_fixture_result.json` (file stays outside the repo):
+```text
+mode: Apply   status: PASS
+started_utc:  2026-12-15T18:32:57.7429611Z
+finished_utc: 2026-12-15T18:33:05.7673867Z
+downtime_sec: 3.99
+thumbprint:   4acdab0d3d82f5f788f8eb8959061dc37a224f65
+loopback_ip_subkey: IP12
+steps: prechecks_ok, port_precheck_ok, state_saved, cert_imported_and_verified,
+       private_key_acl_verified, registry_applied, service_restarted_and_verified
+verification: source=winevent mode=apply verified=true listening_ips=[127.0.0.1]
+event_26013: The certificate [Cert Hash(sha1) "4ACDAB0D3D82F5F788F8EB8959061DC37A224F65"] was successfully loaded for encryption.
+event_26022: Server is listening on [ 127.0.0.1 <ipv4> 14330] accept sockets 1.
+dependent_services: SQLAgent$SQLEXPRESS (Stopped, not restarted)
+```
+Real events 26013 / 26022 replace the template-based fakes noted in 10b.
+
+### 10c.2 Proof `g1_evidence/proof_g1_live_sql.json`
+status **PASS**, timestamp_utc 2026-12-15T18:37:23Z, evidence_scope `live_sqlexpress_loopback_server_tls`, carried_item `OWNER-SQL-02`.
+
+| Step | Check | Result |
+|---|---|---|
+| S5.a | TLS on the wire | TLSv1.2, ECDHE-RSA-AES256-GCM-SHA384, encrypt_option TRUE, auth SQL, net_transport TCP, cleartext_login7_count 0, cert_lifetime_ok true (not_after 2036-12-12T18:32:43Z), observer `sys.dm_exec_connections` via owner Windows login |
+| S5.b | Negatives | untrusted CA rejected, wrong hostname rejected (MSG-TDS-05), client config guard opened no socket; 3/3 refusals |
+| S5.c | Least privilege | ok true, principal_checked true, read_only_enforced true |
+| S5.d | Row counts | actual == expected: dim_date 7, dim_store 3, fact_sales_daily 7, al_mabi_at_yawmiyya 3, Arabic-named daily-sales table 3 |
+| S5.e | Write blocked | sql_guard blocked true; server error 229 (permission denied); probe_count_after 0 |
+| S5.f | Halt mid-query | measured_query_s 20.4 (bounds 10-25 ok), request cleared after 0.093 s, rows discarded on halt, `halt_cancelled_server_request`, 1 compensating audit row, audit chain valid |
+| S5.g | Leak + audit | password_leak_count 0, audit_event_count 7, chain valid |
+| S5.h | Untouched | 14/14 DB snapshot, 0 diffs; registry applied_diff_count 7, 0 unexpected, 0 mismatched |
+
+- `non_allowlisted_sockets`: 0
+- Listener: listening_ips [127.0.0.1], loopback_only true, target_port 14330.
+
+### 10c.3 Before/after snapshots
+Files in `g1_evidence/`: `g1_sql_before_db_snapshot.json`, `g1_sql_after_db_snapshot.json`, `g1_sql_before_registry_snapshot.json`, `g1_sql_after_registry_snapshot.json`.
+- 14 databases identical before and after (S5.h: expected 14, actual 14, diffs []).
+- Registry diff = the 7 intended keys only (D1/Certificate set under the SQLEXPRESS SuperSocketNetLib; ForceEncryption stays 0), no unexpected diff.
+
+### 10c.4 OWN-19 note
+The Apply was a one-time dev-PC test-fixture admin step, not a product requirement. The owner clicked UAC once. Attempt 1 was cancelled at UAC with no change. The product itself keeps zero IT/admin requirements (OWN-19, Check 12).
+
+### 10c.5 D2 residual
+`certutil -importpfx -p <pw>` takes the one-time test-fixture PFX password on the command line, so it is briefly visible in the elevated process command line on the dev PC. Accepted residual (throwaway fixture credential, local dev PC only, never stored in the repo).
+
+### 10c.6 OWNER-SQL-02 (carried, locked)
+Not proven here: company network use, i.e. internal hostname / private-IP pinning, a non-loopback forwarder, and the company CA chain / Windows trust store. Lock status: `sources.owner_sql_02_required` is true by default and LOCKED (a settings save cannot change it); `for_sql_server` and the config save path refuse any non-loopback `sql_connections[]` add/update unless a PASS loopback proof record exists. Covered by `test_live_sql_proof.test_owner_sql_02_lock_refuses_non_loopback_and_locked_setting`. Carried into the G1 exit stamp.
+
+### 10c.7 S5.a root cause and observer
+- Root cause of the first S5.a failure: the TLS getters read the wrong pytds attribute (fixed in `db2600c`; tests in `test_tds_tls_getters`).
+- `autorag_ro` has no VIEW SERVER STATE (least privilege), so TLS facts are read by a separate observer (owner Windows login, `lpc:` shared memory). No permission was granted to `autorag_ro`.
+
+### 10c.8 Review record
+- "Tier-F seat 2 substituted by PM review due to quota outage (agy-Claude until 2026-12-17, Gemini ~6d, GPT blocked, Go until 2026-12-26)"
+- "Owner override 2026-12-15: final S2 audit by sonnet-investigator (same model as round-3/Tiny worker) per owner instruction; all other-family seats limited/blocked/broken."
+- "S5.a fix db2600c audited by sonnet-investigator: PASS, 4 minors to post-G1 list."
+
 ## 11. WO-G1-REUSE (Items a, b, d; V1–V9)
 
 - **Authority:** `PROJECT_HQ/WORK_ORDERS/WO-G1-REUSE-STAMP.md`, `PROJECT_HQ/WORK_ORDERS/WO-G1-REUSE-plan.md` v2 (SHA-256 `3A03DDB550380C5D4608D4D7CECA6BA37189BD7252B27A03244DA52144CBABFA`).

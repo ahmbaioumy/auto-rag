@@ -48,7 +48,9 @@ jobs:
             autorag.tests.test_live_sql_proof `
             autorag.tests.test_sql_fixture_static `
             autorag.tests.test_sql_fixture_behavior `
-            autorag.tests.test_engine_import_guard
+            autorag.tests.test_engine_import_guard `
+            autorag.tests.test_native_tools `
+            autorag.tests.test_tds_tls_getters
           if ($LASTEXITCODE -ne 0) { throw "Synthetic autorag tests failed" }
 
           Push-Location AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit
