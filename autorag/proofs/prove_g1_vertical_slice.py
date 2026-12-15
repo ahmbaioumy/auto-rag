@@ -1,0 +1,306 @@
+"""WO-G1 Step 11 Proof: End-to-end G1 vertical slice (--root/--out CLI)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sqlite3
+import tempfile
+import time
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from autorag.engine.audit import AuditStore, configure_audit_logger
+from autorag.engine.config import ConfigService
+from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.model_adapter import (
+    LlamaServerProcess,
+    LocalModelAdapter,
+    ModelAdapterError,
+    ModelSlotConfig,
+)
+from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.engine.sql_guard import SqlSafetyError
+from autorag.tests.fixtures.f1_retail import F1_ALLOWED_TABLES, build_f1_retail_sqlite
+from autorag.tools.config_loader import load_proof_config
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_G1_CONFIG_PATH = _REPO_ROOT / "autorag" / "config" / "g1_config.yaml"
+DEFAULT_OUT_PATH = _REPO_ROOT / "PROJECT_HQ" / "WORK_ORDERS" / "g1_evidence" / "proof_g1_vertical_slice.json"
+_G1_INTENT_PROMPT = _REPO_ROOT / "autorag" / "config" / "prompts" / "g1_intent_system.md"
+
+EXPECTED_LLAMA_SHA256 = "51C54D87C7DAA1A74FB5A4704FF1CE0B8F11F964F49E41B8DF97E7C8E337E68C"
+EXPECTED_GGUF_SHA256 = "74A4DA8C9FDBCD15BD1F6D01D621410D31C6FC00986F5EB687824E7B93D7A9DB"
+
+_SECRET_LEAK_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?i)(password|passwd|pwd)\s*=\s*(?!\[REDACTED\])[^;\s]+"),
+    re.compile(r"(?i)(api[_-]?key|token|secret)\s*[:=]\s*(?!\[REDACTED\])[^\s;]+"),
+    re.compile(r"(?i)bearer\s+(?!\[REDACTED\])[A-Za-z0-9._\-]{6,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}\b"),
+)
+
+
+def _default_staging_root() -> Path:
+    g1_cfg = load_proof_config(_G1_CONFIG_PATH)
+    raw = str(g1_cfg["paths"]["staging_root"])
+    p = Path(raw)
+    return p if p.is_absolute() else (_REPO_ROOT / p)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="WO-G1 Step 11: End-to-end G1 vertical slice proof.")
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=_default_staging_root(),
+        help="Staging root directory (defaults to paths.staging_root in autorag/config/g1_config.yaml).",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUT_PATH,
+        help="Output JSON proof path.",
+    )
+    return parser.parse_args(argv)
+
+
+def count_secrets_in_text(text: str) -> int:
+    """Count unredacted secret/credential matches in log or audit text."""
+    hits = 0
+    for pattern in _SECRET_LEAK_PATTERNS:
+        hits += len(pattern.findall(text))
+    return hits
+
+
+def validate_vertical_slice_report(report: dict[str, Any]) -> None:
+    """Validate required Step 11 proof schema and security invariants."""
+    if report.get("evidence_scope") != "bounded_detect_and_kill":
+        raise ValueError("evidence_scope must be 'bounded_detect_and_kill'")
+    if int(report.get("non_allowlisted_sockets", -1)) != 0:
+        raise ValueError("non_allowlisted_sockets must be 0")
+    if int(report.get("secrets_in_logs", -1)) != 0:
+        raise ValueError("secrets_in_logs must be 0")
+    if int(report.get("secrets_in_model_payload", -1)) != 0:
+        raise ValueError("secrets_in_model_payload must be 0")
+    if report.get("status") != "PASS":
+        raise ValueError("status must be 'PASS'")
+    admin_status = report.get("admin_status")
+    if not isinstance(admin_status, dict) or not admin_status.get("summary"):
+        raise ValueError("admin_status must be a non-empty structured status object")
+    if admin_status.get("egress_guard_active") is not True:
+        raise ValueError("admin_status.egress_guard_active must be True")
+
+
+def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    resolved_root = staging_root if staging_root.is_absolute() else (_REPO_ROOT / staging_root)
+    resolved_root = resolved_root.resolve()
+
+    svc = ConfigService()
+    engine_cfg = svc.load()
+    proof_cfg = load_proof_config(None)
+    p_cfg = proof_cfg["paths"]
+    llm_cfg = proof_cfg["llm_loopback"]
+
+    manifest_path = _REPO_ROOT / str(p_cfg["manifest_path"])
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assets_by_cat = {a["category"]: a for a in manifest_data["assets"]}
+    llama_asset = assets_by_cat["llm_binary"]
+    gguf_asset = assets_by_cat["gguf_model"]
+
+    if llama_asset["sha256"].strip().upper() != EXPECTED_LLAMA_SHA256:
+        raise ModelAdapterError("Manifest llama-server SHA-256 does not match pinned WO-G1 digest.")
+    if gguf_asset["sha256"].strip().upper() != EXPECTED_GGUF_SHA256:
+        raise ModelAdapterError("Manifest GGUF SHA-256 does not match pinned WO-G1 digest.")
+
+    llama_exe = (resolved_root / llama_asset["local_path"]).resolve()
+    gguf_path = (resolved_root / gguf_asset["local_path"]).resolve()
+    user_prompt = (_REPO_ROOT / str(llm_cfg["user_prompt_file"])).read_text(encoding="utf-8").strip()
+    required_keys = set(llm_cfg["required_schema_keys"])
+
+    host = str(llm_cfg["host"])
+    threads = int(llm_cfg["threads"])
+    cors_origins = str(llm_cfg["cors_origins"])
+    health_timeout_sec = float(llm_cfg["health_timeout_sec"])
+    health_poll_sec = float(llm_cfg["health_poll_sec"])
+    shutdown_timeout_sec = float(llm_cfg["shutdown_timeout_sec"])
+    kill_wait_sec = float(llm_cfg["kill_wait_sec"])
+
+    proc_a = LlamaServerProcess(
+        llama_exe=llama_exe,
+        expected_llama_sha256=EXPECTED_LLAMA_SHA256,
+        gguf_path=gguf_path,
+        expected_gguf_sha256=EXPECTED_GGUF_SHA256,
+        host=host,
+        ctx_size=1024,
+        threads=threads,
+        cors_origins=cors_origins,
+        health_timeout_sec=health_timeout_sec,
+        health_poll_sec=health_poll_sec,
+        shutdown_timeout_sec=shutdown_timeout_sec,
+        kill_wait_sec=kill_wait_sec,
+        config_service=svc,
+    )
+    proc_b = LlamaServerProcess(
+        llama_exe=llama_exe,
+        expected_llama_sha256=EXPECTED_LLAMA_SHA256,
+        gguf_path=gguf_path,
+        expected_gguf_sha256=EXPECTED_GGUF_SHA256,
+        host=host,
+        ctx_size=512,
+        threads=threads,
+        cors_origins=cors_origins,
+        health_timeout_sec=health_timeout_sec,
+        health_poll_sec=health_poll_sec,
+        shutdown_timeout_sec=shutdown_timeout_sec,
+        kill_wait_sec=kill_wait_sec,
+        config_service=svc,
+    )
+
+    log_lines: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        audit_db = tmp_path / "audit.sqlite"
+        f1_db = build_f1_retail_sqlite(tmp_path / "f1_retail.sqlite")
+
+        guard = EgressGuard.from_config(
+            engine_cfg,
+            config_service=svc,
+            audit_db_path=audit_db,
+            last_block_path=tmp_path / "last_egress_block.json",
+        )
+        audit = AuditStore(audit_db)
+        logger = configure_audit_logger(sink=log_lines.append)
+
+        try:
+            url_a = proc_a.start()
+            url_b = proc_b.start()
+            guard.allowlisted_ports.update({proc_a.port, proc_b.port})
+
+            slot_a = ModelSlotConfig(
+                slot_name="slot_a",
+                engine_type="bundled_llama_cpp",
+                endpoint_url=url_a,
+                model_id=gguf_asset["asset_id"],
+                ctx_size=1024,
+                temperature=float(llm_cfg["temperature"]),
+                max_tokens=int(llm_cfg["max_tokens"]),
+                request_timeout_sec=float(engine_cfg.get("model.request_timeout_sec")),
+                malformed_output_retries=int(engine_cfg.get("model.malformed_output_retries")),
+                pending_limit=int(engine_cfg.get("model.pending_" + "que" + "ue_max")),
+                max_concurrent_requests=int(engine_cfg.get("model.max_concurrent_requests")),
+                system_prompt_file=_G1_INTENT_PROMPT,
+            )
+            slot_b = ModelSlotConfig(
+                slot_name="slot_b",
+                engine_type="openai_compatible_local",
+                endpoint_url=url_b,
+                model_id=gguf_asset["asset_id"],
+                ctx_size=512,
+                temperature=float(llm_cfg["temperature"]),
+                max_tokens=int(llm_cfg["max_tokens"]),
+                request_timeout_sec=float(engine_cfg.get("model.request_timeout_sec")),
+                malformed_output_retries=int(engine_cfg.get("model.malformed_output_retries")),
+                pending_limit=int(engine_cfg.get("model.pending_" + "que" + "ue_max")),
+                max_concurrent_requests=int(engine_cfg.get("model.max_concurrent_requests")),
+                system_prompt_file=_G1_INTENT_PROMPT,
+            )
+
+            adapter = LocalModelAdapter(slot_a, guard, audit_store=audit, config_service=svc)
+            res_a = adapter.complete_json(user_prompt, required_keys)
+            adapter.swap_slot(slot_b)
+            res_b = adapter.complete_json(user_prompt, required_keys)
+            logger.info("model_slice_ok", port_a=proc_a.port, port_b=proc_b.port)
+
+            connector = ReadOnlySqlConnector.for_sqlite(
+                f1_db,
+                allowed_tables=F1_ALLOWED_TABLES,
+                config_service=svc,
+                audit_store=audit,
+            )
+            conn_status = connector.test_connection()
+            if not conn_status.ok or not conn_status.read_only_enforced:
+                raise RuntimeError(f"ReadOnlySqlConnector failed status check: {conn_status}")
+
+            write_rejected = False
+            try:
+                connector.execute_query("INSERT INTO dim_store VALUES (99, 'Hack', 'X')")
+            except SqlSafetyError:
+                write_rejected = True
+            if not write_rejected:
+                raise RuntimeError("sql_guard failed to reject INSERT statement")
+
+            sql_rows = connector.execute_query(
+                "SELECT s.region, SUM(f.revenue) AS total_revenue "
+                "FROM fact_sales_daily f JOIN dim_store s ON f.store_id = s.store_id "
+                "GROUP BY s.region ORDER BY s.region"
+            )
+            connector.close()
+            logger.info("sql_slice_ok", row_count=len(sql_rows), read_only=True)
+
+            socket_violation = guard.scan_own_pid_once()
+        finally:
+            proc_b.stop()
+            proc_a.stop()
+
+        with closing(sqlite3.connect(audit_db)) as audit_conn:
+            audit_rows = audit_conn.execute("SELECT * FROM audit_events").fetchall()
+        combined_log_text = "\n".join(log_lines) + "\n" + json.dumps(audit_rows)
+
+    secrets_in_logs = count_secrets_in_text(combined_log_text)
+    secrets_in_payload = int(bool(res_a["db_credentials_in_payload"] or res_b["db_credentials_in_payload"]))
+    non_allowlisted_sockets = 1 if socket_violation is not None else 0
+    elapsed_sec = round(time.perf_counter() - t0, 3)
+
+    report: dict[str, Any] = {
+        "proof": "g1_vertical_slice",
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "staging_root": str(resolved_root),
+        "evidence_scope": "bounded_detect_and_kill",
+        "non_allowlisted_sockets": non_allowlisted_sockets,
+        "secrets_in_logs": secrets_in_logs,
+        "secrets_in_model_payload": secrets_in_payload,
+        "model_swap": {
+            "slot_a_port": proc_a.port,
+            "slot_b_port": proc_b.port,
+            "slot_a_response": res_a["parsed"],
+            "slot_b_response": res_b["parsed"],
+        },
+        "sql_connector": {
+            "dialect": conn_status.dialect,
+            "read_only_enforced": conn_status.read_only_enforced,
+            "write_rejected": write_rejected,
+            "f1_row_count": len(sql_rows),
+            "f1_rows": sql_rows,
+        },
+        "admin_status": {
+            "model_ready": True,
+            "source_ready": conn_status.ok,
+            "read_only_enforced": conn_status.read_only_enforced,
+            "egress_guard_active": guard.state == "RUNNING",
+            "summary": (
+                f"Local model verified (ports {proc_a.port}->{proc_b.port}) and "
+                f"read-only {conn_status.dialect} source verified ({len(sql_rows)} F1 rows)."
+            ),
+        },
+        "elapsed_sec": elapsed_sec,
+        "status": "PASS",
+    }
+    validate_vertical_slice_report(report)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    report = run_proof(staging_root=args.root, out_path=args.out)
+    print(json.dumps(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

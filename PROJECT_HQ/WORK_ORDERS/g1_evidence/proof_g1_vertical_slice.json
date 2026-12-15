@@ -1,0 +1,46 @@
+{
+  "proof": "g1_vertical_slice",
+  "timestamp_utc": "2026-12-15T10:14:04.796299+00:00",
+  "staging_root": "C:\\Users\\lenovo\\Desktop\\Auto_RAG\\autorag_staging",
+  "evidence_scope": "bounded_detect_and_kill",
+  "non_allowlisted_sockets": 0,
+  "secrets_in_logs": 0,
+  "secrets_in_model_payload": 0,
+  "model_swap": {
+    "slot_a_port": 59673,
+    "slot_b_port": 59678,
+    "slot_a_response": {
+      "confidence": ">0.9",
+      "intent": "query"
+    },
+    "slot_b_response": {
+      "confidence": ">0.9",
+      "intent": "query"
+    }
+  },
+  "sql_connector": {
+    "dialect": "sqlite",
+    "read_only_enforced": true,
+    "write_rejected": true,
+    "f1_row_count": 2,
+    "f1_rows": [
+      {
+        "region": "North",
+        "total_revenue": 14400.0
+      },
+      {
+        "region": "South",
+        "total_revenue": 30600.0
+      }
+    ]
+  },
+  "admin_status": {
+    "model_ready": true,
+    "source_ready": true,
+    "read_only_enforced": true,
+    "egress_guard_active": true,
+    "summary": "Local model verified (ports 59673->59678) and read-only sqlite source verified (2 F1 rows)."
+  },
+  "elapsed_sec": 10.739,
+  "status": "PASS"
+}
