@@ -17,7 +17,7 @@ from typing import Any
 import keyring
 
 from autorag.tests.fixtures.f1_retail import build_f1_retail_sqlite
-from autorag.testsupport.native_tools import powershell_path, sqlcmd_path
+from autorag.testsupport.native_tools import powershell_env, powershell_path, sqlcmd_path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _DB_SCRIPT = _REPO_ROOT / "PROJECT_HQ" / "tools" / "sql_test_fixture_db.ps1"
@@ -107,6 +107,7 @@ def run_fixture_db_setup(
     proc = subprocess.run(
         [powershell_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_DB_SCRIPT)],
         input=json.dumps(payload, ensure_ascii=True),
+        env=powershell_env(),
         text=True,
         capture_output=True,
         check=True,
@@ -124,6 +125,7 @@ def run_fixture_db_teardown(
     proc = subprocess.run(
         [powershell_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_DB_SCRIPT)],
         input=json.dumps(payload, ensure_ascii=True),
+        env=powershell_env(),
         text=True,
         capture_output=True,
         check=True,

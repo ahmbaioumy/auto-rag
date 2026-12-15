@@ -30,6 +30,18 @@ def powershell_path() -> str:
     return path
 
 
+def powershell_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for child Windows PowerShell 5.1: PSModulePath removed.
+
+    A parent pwsh 7 (CI runner) exports its own PSModulePath; 5.1 then cannot autoload
+    Microsoft.PowerShell.Security (Cert: drive, Get-PfxData). Dropping it lets 5.1 rebuild its default.
+    """
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    if extra:
+        env.update(extra)
+    return env
+
+
 def _known_folder(folder_guid: str) -> str | None:
     class _GUID(ctypes.Structure):
         _fields_ = [("d1", wintypes.DWORD), ("d2", wintypes.WORD), ("d3", wintypes.WORD), ("d4", ctypes.c_ubyte * 8)]

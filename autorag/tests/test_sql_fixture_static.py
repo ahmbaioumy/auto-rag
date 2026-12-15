@@ -21,7 +21,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import pkcs12
 
-from autorag.testsupport.native_tools import powershell_path
+from autorag.testsupport.native_tools import powershell_env, powershell_path
 from autorag.testsupport.sql_fixture_driver import generate_strong_password
 from autorag.testsupport.tds_fixtures import (
     check_pki_leftovers,
@@ -73,7 +73,7 @@ $types = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Languag
         text=True,
         capture_output=True,
         check=True,
-        env={**os.environ, "PS1_PATH": str(ps1_path)},
+        env=powershell_env({"PS1_PATH": str(ps1_path)}),
     )
     return json.loads(proc.stdout)
 
@@ -194,7 +194,7 @@ $diffCmp = Compare-RegistrySnapshots -ExpectedSnapshots $parsed -ActualSnapshots
             text=True,
             capture_output=True,
             check=True,
-            env={**os.environ, "REGLIB_PATH": str(_REGLIB_PS1)},
+            env=powershell_env({"REGLIB_PATH": str(_REGLIB_PS1)}),
         )
         res = json.loads(proc.stdout)
         self.assertEqual(res["dw_type"], "System.Int32")
@@ -299,7 +299,7 @@ $diffCmp = Compare-RegistrySnapshots -ExpectedSnapshots $parsed -ActualSnapshots
             pw = subprocess.check_output(
                 [powershell_path(), "-NoProfile", "-Command", unprotect_cmd],
                 text=True,
-                env={**os.environ, "DPAPI_IN_PATH": str(dpapi_path)},
+                env=powershell_env({"DPAPI_IN_PATH": str(dpapi_path)}),
             ).strip()
             priv_key, leaf_cert, extra_cas = pkcs12.load_key_and_certificates(pfx_path.read_bytes(), pw.encode("utf-8"))
             self.assertIsNotNone(priv_key)

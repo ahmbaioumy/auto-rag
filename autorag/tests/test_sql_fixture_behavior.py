@@ -14,7 +14,7 @@ from unittest.mock import patch
 from cryptography.hazmat.primitives.serialization import BestAvailableEncryption, pkcs12
 
 from autorag.proofs.prove_g1_live_sql import compare_db_snapshots
-from autorag.testsupport.native_tools import powershell_path
+from autorag.testsupport.native_tools import powershell_env, powershell_path
 from autorag.testsupport.sql_fixture_driver import capture_db_snapshot, read_sql_registry_snapshots
 from autorag.testsupport.tds_fixtures import _build_ephemeral_ca_and_server_cert_in_memory
 
@@ -48,6 +48,7 @@ class TestSqlFixtureBehavior(unittest.TestCase):
         self.assertTrue(_PS1_BEHAVIOR_SUITE.is_file(), f"Missing {_PS1_BEHAVIOR_SUITE}")
         proc = subprocess.run(
             [powershell_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_PS1_BEHAVIOR_SUITE)],
+            env=powershell_env(),
             text=True,
             capture_output=True,
         )
@@ -250,13 +251,14 @@ if ($null -ne $netSnap) {
                 [powershell_path(), "-NoProfile", "-Command", ps_smoke],
                 text=True,
                 capture_output=True,
-                env={
-                    **os.environ,
-                    "CORE_PSM1": str(_CORE_PSM1),
-                    "PFX_PATH": str(pfx_file),
-                    "PFX_PW": pw,
-                    "SCRATCH_ACL_FILE": str(scratch_acl_file),
-                },
+                env=powershell_env(
+                    {
+                        "CORE_PSM1": str(_CORE_PSM1),
+                        "PFX_PATH": str(pfx_file),
+                        "PFX_PW": pw,
+                        "SCRATCH_ACL_FILE": str(scratch_acl_file),
+                    }
+                ),
             )
             self.assertEqual(
                 proc.returncode,

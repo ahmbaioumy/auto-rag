@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from autorag.engine.config import ConfigService, get_engine_setting, get_message
-from autorag.testsupport.native_tools import powershell_path
+from autorag.testsupport.native_tools import powershell_env, powershell_path
 from autorag.engine.tds_tls import validate_forwarder_bind
 
 _TDS_HDR_STRUCT = struct.Struct(">BBHHBB")
@@ -161,7 +161,7 @@ def protect_secret_dpapi(secret: str, out_path: Path) -> Path:
         text=True,
         check=True,
         capture_output=True,
-        env={**os.environ, "DPAPI_OUT_PATH": str(target)},
+        env=powershell_env({"DPAPI_OUT_PATH": str(target)}),
     )
     return target
 
