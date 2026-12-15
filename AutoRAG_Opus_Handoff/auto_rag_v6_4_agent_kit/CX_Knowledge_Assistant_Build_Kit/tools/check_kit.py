@@ -1,4 +1,4 @@
-"""Kit consistency checker (OI-02, WO-G0 Step 4)."""
+"""Kit consistency checker (OI-02, WO-G0 Step 4 + Fix Round 1)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,33 @@ from typing import Any
 import yaml
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
+
+# Documented G1-pending schema keys tracked in OPEN_ITEMS.md OI-01 (explicitly allow-listed until G1 schema WO)
+G1_PENDING_KEYS_OI_01 = frozenset({
+    "app.deployment_mode",
+    "auth.bootstrap_token_ttl_min",
+    "auth.force_password_change_on_first_login",
+    "auth.lockout_duration_min",
+    "auth.session_absolute_timeout_hours",
+    "auth.session_idle_timeout_min",
+    "auto_build.graph_lambda_ambig",
+    "auto_build.graph_lambda_len",
+    "model.company_api_url",
+    "model.malformed_output_retries",
+    "model.pending_queue_max",
+    "model.request_timeout_sec",
+    "model.source",
+    "network.egress_scan_interval_ms",
+    "refresh.heartbeat_interval_sec",
+    "refresh.host_mode",
+    "refresh.lease_ttl_sec",
+    "sources.index_db_free_text",
+    "sources.max_concurrent_queries",
+    "sources.max_rows",
+    "sources.port",
+})
+
+_TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
 
 
 def _flatten_schema(schema: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -33,8 +60,51 @@ def _flatten_values(doc: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _validate_declared_type(full_key: str, val: Any, spec: dict[str, Any]) -> list[str]:
+    """Validate value against the declared schema type."""
+    declared = str(spec.get("type", "")).strip()
+    if val is None:
+        # Null is valid when schema default is null or nullable
+        if spec.get("default") is None or spec.get("nullable") is True:
+            return []
+        return [f"{full_key}: null value not allowed for non-nullable type '{declared}'"]
+
+    if declared == "bool":
+        if not isinstance(val, bool):
+            return [f"{full_key}: expected bool, got {type(val).__name__} ({val!r})"]
+    elif declared == "int":
+        if isinstance(val, bool) or not isinstance(val, int):
+            return [f"{full_key}: expected int, got {type(val).__name__} ({val!r})"]
+    elif declared == "float":
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return [f"{full_key}: expected float, got {type(val).__name__} ({val!r})"]
+    elif declared in ("string", "enum", "path"):
+        if not isinstance(val, str):
+            return [f"{full_key}: expected {declared} (str), got {type(val).__name__} ({val!r})"]
+    elif declared == "time":
+        if not isinstance(val, str) or not _TIME_RE.match(val):
+            return [f"{full_key}: expected time HH:MM, got {val!r}"]
+    elif declared.startswith("list["):
+        if not isinstance(val, list):
+            return [f"{full_key}: expected {declared} (list), got {type(val).__name__}"]
+        inner = declared[5:-1]
+        if inner == "string":
+            bad = [x for x in val if not isinstance(x, str)]
+            if bad:
+                return [f"{full_key}: expected list[string], found non-str items {bad!r}"]
+        elif inner == "int":
+            bad = [x for x in val if isinstance(x, bool) or not isinstance(x, int)]
+            if bad:
+                return [f"{full_key}: expected list[int], found non-int items {bad!r}"]
+    elif declared in ("dict", "map", "object"):
+        if not isinstance(val, dict):
+            return [f"{full_key}: expected {declared} (dict), got {type(val).__name__}"]
+    return []
+
+
 def _validate_value(full_key: str, val: Any, spec: dict[str, Any], *, is_profile: bool = False) -> list[str]:
     errs: list[str] = []
+    errs.extend(_validate_declared_type(full_key, val, spec))
     if is_profile and spec.get("locked") is True and val != spec.get("default"):
         errs.append(f"{full_key}: profile overrides locked setting ({val!r} != {spec.get('default')!r})")
     if "allowed" in spec and val not in spec["allowed"]:
@@ -46,6 +116,25 @@ def _validate_value(full_key: str, val: Any, spec: dict[str, Any], *, is_profile
     return errs
 
 
+def _check_doc_group_key_references(kit_root: Path, schema_groups: set[str], schema_keys: set[str]) -> tuple[int, list[str]]:
+    """Validate backticked group.key config references across active contract docs."""
+    pat = re.compile(r"`([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)`")
+    errors: list[str] = []
+    checked_refs = 0
+    doc_files = sorted((kit_root / "docs" / "contracts").glob("*.md"))
+    for md in doc_files:
+        text = md.read_text(encoding="utf-8")
+        for m in pat.finditer(text):
+            ref = m.group(1)
+            grp = ref.split(".")[0]
+            if grp not in schema_groups:
+                continue
+            checked_refs += 1
+            if ref not in schema_keys and ref not in G1_PENDING_KEYS_OI_01:
+                errors.append(f"{md.name}: unknown config reference '{ref}' (not in config.schema.yaml or OI-01)")
+    return checked_refs, errors
+
+
 def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
     errors: list[str] = []
     schema_path = kit_root / "config" / "config.schema.yaml"
@@ -54,6 +143,7 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
     schema_raw = yaml.safe_load(schema_path.read_text(encoding="utf-8"))
     default_raw = yaml.safe_load(default_path.read_text(encoding="utf-8"))
 
+    schema_groups = {g for g, v in schema_raw.items() if isinstance(v, dict)}
     schema_flat = _flatten_schema(schema_raw)
     default_flat = _flatten_values(default_raw)
 
@@ -70,7 +160,7 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
                 errors.append(f"default.yaml mismatch for {k}: {default_flat[k]!r} != {spec.get('default')!r}")
             errors.extend(_validate_value(k, default_flat[k], spec, is_profile=False))
 
-    # Validate config/profiles/*.yaml
+    # Validate config/profiles/*.yaml (existence, declared types, locked floors, allowed/range)
     profiles_dir = kit_root / "config" / "profiles"
     profile_count = 0
     for prof_path in sorted(profiles_dir.glob("*.yaml")):
@@ -85,6 +175,10 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
                     f"{prof_path.name}: {msg}"
                     for msg in _validate_value(k, val, schema_flat[k], is_profile=True)
                 )
+
+    # Validate group.key references in docs/contracts/*.md
+    refs_checked, ref_errors = _check_doc_group_key_references(kit_root, schema_groups, set(schema_flat.keys()))
+    errors.extend(ref_errors)
 
     locked_count = sum(1 for spec in schema_flat.values() if spec.get("locked") is True)
     total_count = len(schema_flat)
@@ -112,6 +206,7 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
         "schema_keys": total_count,
         "locked_keys": locked_count,
         "profiles_checked": profile_count,
+        "doc_refs_checked": refs_checked,
         "docs_checked": len(doc_targets),
     }
 
@@ -121,7 +216,8 @@ def main() -> int:
         res = run_checks()
         print(
             f"{res['status']} schema_keys={res['schema_keys']} "
-            f"locked_keys={res['locked_keys']} profiles={res['profiles_checked']} docs={res['docs_checked']}"
+            f"locked_keys={res['locked_keys']} profiles={res['profiles_checked']} "
+            f"doc_refs={res['doc_refs_checked']} docs={res['docs_checked']}"
         )
         return 0
     except Exception as exc:
