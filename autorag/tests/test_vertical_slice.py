@@ -45,8 +45,10 @@ class TestVerticalSlice(unittest.TestCase):
             "evidence_scope": "bounded_detect_and_kill",
             "non_allowlisted_sockets": 0,
             "polls_completed": 3,
+            "target_poll_ms": 250,
             "pids_watched": [1001],
             "max_poll_gap_ms": 250.0,
+            "poll_gap_exceeded_target": False,
             "violations": [],
             "secrets_in_logs": 0,
             "secrets_in_model_payload": 0,
@@ -160,14 +162,18 @@ class TestVerticalSlice(unittest.TestCase):
             "evidence_scope": "bounded_detect_and_kill",
             "non_allowlisted_sockets": 0,
             "polls_completed": 3,
+            "target_poll_ms": 250,
             "pids_watched": [1001],
             "max_poll_gap_ms": 250.0,
+            "poll_gap_exceeded_target": False,
             "violations": [],
             "secrets_in_logs": 0,
             "secrets_in_model_payload": 0,
             "polls_completed": 5,
+            "target_poll_ms": 250,
             "pids_watched": [1001, 1002],
             "max_poll_gap_ms": 260.0,
+            "poll_gap_exceeded_target": True,
             "violations": [],
             "status": "PASS",
             "admin_status": {
@@ -231,6 +237,42 @@ class TestVerticalSlice(unittest.TestCase):
             self.assertGreaterEqual(len(stats["violations"]), 1)
             self.assertTrue(stats["violations"][0].get("killed"))
             self.assertTrue(block_json.exists())
+
+    def test_r04_validator_requires_polls_and_flags_gap_exceeded_and_honest_note(self) -> None:
+        """R04/N1: Validator requires polls_completed >= ceil(elapsed/target)/4 and flags poll_gap_exceeded_target."""
+        from autorag.proofs.prove_g1_vertical_slice import build_vertical_slice_report
+
+        report = build_vertical_slice_report(
+            resolved_root=Path("autorag_staging"),
+            watchdog_stats={
+                "polls_completed": 5,
+                "pids_watched": [1001],
+                "max_poll_gap_ms": 620.0,
+                "violations": [],
+            },
+            target_poll_ms=250,
+            max_poll_gap_alert_ms=500.0,
+            secrets_in_logs=0,
+            secrets_in_payload=0,
+            slot_a_port=18001,
+            slot_b_port=18002,
+            slot_a_response={"intent": "metric_query", "confidence": "high"},
+            slot_b_response={"intent": "metric_query", "confidence": "high"},
+            sql_status_read_only=True,
+            write_rejected=True,
+            f1_rows=[],
+            elapsed_sec=2.0,
+        )
+        self.assertEqual(report["status"], "PASS")
+        self.assertEqual(report["target_poll_ms"], 250)
+        self.assertTrue(report["poll_gap_exceeded_target"])
+        self.assertIn("620", report["evidence_note"])
+        validate_vertical_slice_report(report)
+
+        too_few_polls = dict(report)
+        too_few_polls["polls_completed"] = 1  # ceil(2000 / 250) / 4 = 2
+        with self.assertRaises(ValueError):
+            validate_vertical_slice_report(too_few_polls)
 
 
 if __name__ == "__main__":

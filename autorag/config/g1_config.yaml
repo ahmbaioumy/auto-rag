@@ -38,6 +38,7 @@ egress:
   forwarder_listen_pending_limit: 8
   forwarder_accept_poll_sec: 0.2
   watchdog_min_poll_sec: 0.01
+  max_poll_gap_alert_ms: 500
   self_test_detect_exit_code: 99
 
 pack_validator:

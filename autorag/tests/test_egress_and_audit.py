@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -546,6 +547,132 @@ class TestEgressAndAudit(unittest.TestCase):
             with self.assertRaises(WatchdogFailureError):
                 guard.start_watchdog(root_pid=os.getpid())
         self.assertEqual(guard.state, "EGRESS_HALTED")
+
+    def test_15_r02_watchdog_exception_sets_halted_and_raises_on_stop(self) -> None:
+        """R02: Any exception in watchdog loop sets EGRESS_HALTED first, stops loop, is_healthy=False, stop_watchdog raises."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            guard = EgressGuard.from_config(
+                self.base_cfg,
+                config_service=self.cfg_service,
+                audit_db_path=tmp_path / "audit.sqlite",
+                last_block_path=tmp_path / "last_block.json",
+            )
+            fake_hit = {
+                "timestamp_utc": "2026-12-15T00:00:00+00:00",
+                "rule_id": "OFF-NATIVE-015",
+                "pid": os.getpid(),
+                "remote_ip": "198.51.100.10",
+                "remote_port": 443,
+                "protocol": "TCP",
+            }
+            with mock.patch("autorag.engine.egress_guard.scan_pid_tree_once", side_effect=[None, sqlite3.OperationalError("disk I/O error")]):
+                guard.start_watchdog(root_pid=os.getpid())
+                deadline = time.perf_counter() + 3.0
+                while time.perf_counter() < deadline and guard.state != "EGRESS_HALTED":
+                    time.sleep(0.05)
+                self.assertEqual(guard.state, "EGRESS_HALTED")
+                self.assertFalse(guard.is_healthy())
+                with self.assertRaises(sqlite3.OperationalError):
+                    guard.stop_watchdog()
+
+    def test_16_r03_migrate_legacy_pre_chain_audit_db(self) -> None:
+        """R03: Pre-chain audit.sqlite is migrated to legacy read-only table + chained table with migration audit row."""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "audit.sqlite"
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute(
+                    "CREATE TABLE audit_events ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "timestamp_utc TEXT NOT NULL, "
+                    "event_type TEXT NOT NULL, "
+                    "rule_id TEXT NOT NULL, "
+                    "pid INTEGER NOT NULL, "
+                    "protocol TEXT NOT NULL, "
+                    "remote_ip TEXT NOT NULL, "
+                    "remote_port INTEGER NOT NULL, "
+                    "details_json TEXT NOT NULL DEFAULT '{}')"
+                )
+                conn.execute(
+                    "INSERT INTO audit_events (timestamp_utc, event_type, rule_id, pid, protocol, remote_ip, remote_port, details_json) "
+                    "VALUES ('2026-01-01T00:00:00Z', 'egress_blocked', 'OFF-NATIVE-015', 100, 'TCP', '1.2.3.4', 80, '{}')"
+                )
+                conn.execute(
+                    "INSERT INTO audit_events (timestamp_utc, event_type, rule_id, pid, protocol, remote_ip, remote_port, details_json) "
+                    "VALUES ('2026-01-01T00:01:00Z', 'egress_blocked', 'OFF-NATIVE-015', 101, 'TCP', '1.2.3.5', 443, '{}')"
+                )
+                conn.commit()
+
+            store = AuditStore(db_path)
+            self.assertTrue(store.verify_chain())
+            with closing(sqlite3.connect(db_path)) as conn:
+                tables = [
+                    r[0]
+                    for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                ]
+                legacy_tables = [t for t in tables if t.startswith("audit_events_legacy_")]
+                self.assertEqual(len(legacy_tables), 1)
+                legacy_name = legacy_tables[0]
+                legacy_count = conn.execute(f'SELECT COUNT(*) FROM "{legacy_name}"').fetchone()[0]
+                self.assertEqual(legacy_count, 2)
+                with self.assertRaises(sqlite3.DatabaseError):
+                    conn.execute(f'DELETE FROM "{legacy_name}"')
+                rows = conn.execute("SELECT event_type, rule_id, details_json FROM audit_events").fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0][0], "schema_migration")
+                details = json.loads(rows[0][2])
+                self.assertEqual(details["legacy_row_count"], 2)
+                self.assertEqual(len(details["legacy_sha256"]), 64)
+
+    def test_17_a02_own_pid_violation_halts_and_audits_once_per_tuple(self) -> None:
+        """A02/N6: Own-PID violation sets EGRESS_HALTED and audits identical (pid, remote, port) only once."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            audit_db = tmp_path / "audit.sqlite"
+            block_json = tmp_path / "last_block.json"
+            guard = EgressGuard.from_config(
+                self.base_cfg,
+                config_service=self.cfg_service,
+                audit_db_path=audit_db,
+                last_block_path=block_json,
+            )
+            fake_conn = mock.Mock(
+                laddr=mock.Mock(ip="127.0.0.1", port=50000),
+                raddr=mock.Mock(ip="198.51.100.77", port=443),
+            )
+            fake_proc = mock.Mock(pid=os.getpid())
+            fake_proc.children.return_value = []
+            fake_proc.net_connections.return_value = [fake_conn]
+
+            with mock.patch("autorag.engine.egress_guard.psutil.Process", return_value=fake_proc):
+                guard._poll_tree_once(os.getpid(), kill_on_violation=True)
+                guard._poll_tree_once(os.getpid(), kill_on_violation=True)
+                guard._poll_tree_once(os.getpid(), kill_on_violation=True)
+
+            self.assertEqual(guard.state, "EGRESS_HALTED")
+            self.assertFalse(guard.is_healthy())
+            with closing(sqlite3.connect(audit_db)) as conn:
+                count = conn.execute("SELECT COUNT(*) FROM audit_events WHERE event_type='egress_blocked'").fetchone()[0]
+            self.assertEqual(count, 1)
+
+    def test_18_r05_start_watchdog_twice_raises_no_leaked_thread(self) -> None:
+        """R05: Calling start_watchdog() twice raises and does not leak a thread."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            guard = EgressGuard.from_config(
+                self.base_cfg,
+                config_service=self.cfg_service,
+                audit_db_path=tmp_path / "audit.sqlite",
+                last_block_path=tmp_path / "last_block.json",
+            )
+            guard.start_watchdog(root_pid=os.getpid())
+            try:
+                first_thread = guard._watchdog_thread
+                with self.assertRaises(WatchdogFailureError):
+                    guard.start_watchdog(root_pid=os.getpid())
+                self.assertIs(guard._watchdog_thread, first_thread)
+            finally:
+                guard.stop_watchdog()
 
 
 if __name__ == "__main__":

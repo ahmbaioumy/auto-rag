@@ -143,6 +143,26 @@ class TestSqlConnector(unittest.TestCase):
         joined = " ".join(str(r) for r in rows)
         self.assertNotIn("SuperSecretPassword123!", joined)
 
+    def test_a02_n6_halted_guard_refuses_sql_connect_and_query(self) -> None:
+        from autorag.engine.egress_guard import EgressBlockedError, EgressGuard
+
+        guard = EgressGuard.from_config(self.config, config_service=self.config_svc)
+        guard.state = "EGRESS_HALTED"
+        conn = ReadOnlySqlConnector.for_sqlite(
+            self.db_path,
+            allowed_tables=F1_ALLOWED_TABLES,
+            config_service=self.config_svc,
+            audit_store=self.audit_store,
+            egress_guard=guard,
+        )
+        try:
+            with self.assertRaises(EgressBlockedError):
+                conn.test_connection()
+            with self.assertRaises(EgressBlockedError):
+                conn.execute_query("SELECT store_id FROM dim_store")
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

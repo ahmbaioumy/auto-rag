@@ -95,9 +95,55 @@ _ALLOWED_NODE_TYPES: tuple[type[exp.Expression], ...] = (
 )
 
 
+_HOMOGLYPH_MAP = str.maketrans({
+    "\u0430": "a", "\u0410": "a",
+    "\u0435": "e", "\u0415": "e",
+    "\u0456": "i", "\u0406": "i",
+    "\u0458": "j", "\u0408": "j",
+    "\u043e": "o", "\u041e": "o",
+    "\u0440": "p", "\u0420": "p",
+    "\u0441": "c", "\u0421": "c",
+    "\u0443": "y", "\u0423": "y",
+    "\u0445": "x", "\u0425": "x",
+    "\u0455": "s", "\u0405": "s",
+    "\u0412": "b",
+    "\u041a": "k", "\u043a": "k",
+    "\u041c": "m", "\u043c": "m",
+    "\u041d": "h",
+    "\u0422": "t",
+    "\u03b1": "a", "\u0391": "a",
+    "\u03b2": "b", "\u0392": "b",
+    "\u03b5": "e", "\u0395": "e",
+    "\u03b6": "z", "\u0396": "z",
+    "\u03b7": "h", "\u0397": "h",
+    "\u03b9": "i", "\u0399": "i",
+    "\u03ba": "k", "\u039a": "k",
+    "\u03bc": "m", "\u039c": "m",
+    "\u03bd": "v", "\u039d": "n",
+    "\u03bf": "o", "\u039f": "o",
+    "\u03c1": "p", "\u03a1": "p",
+    "\u03c4": "t", "\u03a4": "t",
+    "\u03c5": "u", "\u03a5": "y",
+    "\u03c7": "x", "\u03a7": "x",
+})
+
+
+def _ascii_casefold(value: str) -> str:
+    return "".join(ch.lower() if "A" <= ch <= "Z" else ch for ch in value)
+
+
 def _normalize_identifier(name: str) -> str:
-    cleaned = unicodedata.normalize("NFKC", name).strip().strip('"').strip("`").strip("[]")
-    return cleaned.lower()
+    cleaned = name.strip().strip('"').strip("`").strip("[]")
+    return _ascii_casefold(cleaned)
+
+
+def _nfkc_casefold(name: str) -> str:
+    cleaned = name.strip().strip('"').strip("`").strip("[]")
+    return unicodedata.normalize("NFKC", cleaned).casefold()
+
+
+def _confusable_skeleton(name: str) -> str:
+    return _nfkc_casefold(name).translate(_HOMOGLYPH_MAP)
 
 
 def _normalize_table_parts(parts: Collection[str]) -> str:
@@ -134,6 +180,55 @@ def _validate_ast_allowlist(stmt: exp.Expression, allowed_functions: frozenset[s
                 )
             continue
         raise SqlSafetyError(get_message("MSG-SQL-11", node_type=type(node).__name__))
+
+
+def _validate_identifier_confusables(
+    stmt: exp.Expression,
+    *,
+    normalized_allowed: frozenset[str],
+    blocked_tables: frozenset[str],
+) -> None:
+    """Reject confusable ambiguity (distinct strings equal under NFKC+casefold) and mixed-script confusables."""
+    known_exact: set[str] = set()
+    known_skeletons: set[str] = set()
+    for name in normalized_allowed | blocked_tables:
+        for part in name.split("."):
+            if part:
+                known_exact.add(part)
+                known_skeletons.add(_confusable_skeleton(part))
+
+    raw_idents: list[str] = []
+    for node in stmt.walk():
+        if isinstance(node, exp.Identifier) and node.name:
+            raw_idents.append(node.name)
+        elif isinstance(node, exp.Table):
+            raw_idents.extend(_extract_table_parts(node))
+        elif isinstance(node, (exp.CTE, exp.TableAlias)):
+            alias = node.alias_or_name
+            if alias:
+                raw_idents.append(alias)
+
+    seen_nfkc: dict[str, str] = {}
+    seen_skel: dict[str, str] = {}
+    for ident in raw_idents:
+        norm = _normalize_identifier(ident)
+        if not norm:
+            continue
+        nfkc = _nfkc_casefold(ident)
+        skel = _confusable_skeleton(ident)
+
+        if skel in known_skeletons and norm not in known_exact:
+            raise SqlSafetyError(get_message("MSG-SQL-25", ident=ident))
+
+        prev_nfkc = seen_nfkc.get(nfkc)
+        if prev_nfkc is not None and prev_nfkc != norm:
+            raise SqlSafetyError(get_message("MSG-SQL-26", ident=ident, other=prev_nfkc))
+        seen_nfkc[nfkc] = norm
+
+        prev_skel = seen_skel.get(skel)
+        if prev_skel is not None and prev_skel != norm:
+            raise SqlSafetyError(get_message("MSG-SQL-26", ident=ident, other=prev_skel))
+        seen_skel[skel] = norm
 
 
 def _validate_tables_in_scope(
@@ -314,6 +409,12 @@ def validate_and_bound_sql(
     blocked_tables_set: set[str] = {"auth.users_table"}
     if configured_users_table:
         blocked_tables_set.add(_normalize_identifier(configured_users_table))
+
+    _validate_identifier_confusables(
+        stmt,
+        normalized_allowed=frozenset(normalized_allowed_set),
+        blocked_tables=frozenset(blocked_tables_set),
+    )
 
     referenced: list[str] = []
     _validate_tables_in_scope(

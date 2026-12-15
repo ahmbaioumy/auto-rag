@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sqlite3
@@ -15,13 +16,14 @@ from pathlib import Path
 from typing import Any
 
 from autorag.engine.audit import AuditStore, configure_audit_logger
-from autorag.engine.config import ConfigService
+from autorag.engine.config import ConfigService, get_engine_setting
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.model_adapter import (
     LlamaServerProcess,
     LocalModelAdapter,
     ModelAdapterError,
     ModelSlotConfig,
+    _pick_ephemeral_port,
 )
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.engine.sql_guard import SqlSafetyError
@@ -96,6 +98,18 @@ def validate_vertical_slice_report(report: dict[str, Any]) -> None:
         raise ValueError("admin_status.egress_guard_active must be True")
     if int(report.get("polls_completed", 0)) < 1:
         raise ValueError("polls_completed must be >= 1")
+    target_poll_ms = report.get("target_poll_ms")
+    if not isinstance(target_poll_ms, (int, float)) or float(target_poll_ms) <= 0.0:
+        raise ValueError("target_poll_ms must be a positive number")
+    if not isinstance(report.get("poll_gap_exceeded_target"), bool):
+        raise ValueError("poll_gap_exceeded_target must be a boolean")
+    elapsed_sec = report.get("elapsed_sec")
+    if isinstance(elapsed_sec, (int, float)) and float(elapsed_sec) > 0.0:
+        min_polls = math.ceil((float(elapsed_sec) * 1000.0) / float(target_poll_ms)) / 4.0
+        if float(report.get("polls_completed", 0)) < min_polls:
+            raise ValueError(
+                f"polls_completed ({report.get('polls_completed')}) < required minimum ({min_polls:.2f})"
+            )
     pids_watched = report.get("pids_watched")
     if not isinstance(pids_watched, list) or not pids_watched or not all(isinstance(p, int) for p in pids_watched):
         raise ValueError("pids_watched must be a non-empty list of integer PIDs")
@@ -121,12 +135,32 @@ def build_vertical_slice_report(
     write_rejected: bool,
     f1_rows: list[dict[str, Any]],
     elapsed_sec: float,
+    target_poll_ms: int = 250,
+    max_poll_gap_alert_ms: float | None = None,
     sql_dialect: str = "sqlite",
     source_ready: bool = True,
     egress_guard_active: bool = True,
 ) -> dict[str, Any]:
     """Assemble the structured G1 vertical-slice evidence report with safe path display."""
     violations = list(watchdog_stats["violations"])
+    max_gap_ms = float(watchdog_stats["max_poll_gap_ms"])
+    exceeded_target = max_gap_ms > float(target_poll_ms)
+    alert_ms = (
+        float(max_poll_gap_alert_ms)
+        if max_poll_gap_alert_ms is not None
+        else float(get_engine_setting("egress", "max_poll_gap_alert_ms"))
+    )
+    if max_gap_ms > alert_ms or exceeded_target:
+        evidence_note = (
+            f"Target polling interval {int(target_poll_ms)} ms; measured max poll gap "
+            f"{max_gap_ms:.2f} ms (exceeded target; alert threshold {alert_ms:.1f} ms). "
+            "No non-allowlisted socket violations observed."
+        )
+    else:
+        evidence_note = (
+            f"Target polling interval {int(target_poll_ms)} ms; measured max poll gap "
+            f"{max_gap_ms:.2f} ms within threshold ({alert_ms:.1f} ms)."
+        )
     return {
         "proof": "g1_vertical_slice",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -134,8 +168,12 @@ def build_vertical_slice_report(
         "evidence_scope": "bounded_detect_and_kill",
         "non_allowlisted_sockets": len(violations),
         "polls_completed": int(watchdog_stats["polls_completed"]),
+        "target_poll_ms": int(target_poll_ms),
         "pids_watched": list(watchdog_stats["pids_watched"]),
-        "max_poll_gap_ms": float(watchdog_stats["max_poll_gap_ms"]),
+        "max_poll_gap_ms": max_gap_ms,
+        "max_poll_gap_alert_ms": alert_ms,
+        "poll_gap_exceeded_target": exceeded_target,
+        "evidence_note": evidence_note,
         "violations": violations,
         "secrets_in_logs": secrets_in_logs,
         "secrets_in_model_payload": secrets_in_payload,
@@ -202,6 +240,11 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
     shutdown_timeout_sec = float(llm_cfg["shutdown_timeout_sec"])
     kill_wait_sec = float(llm_cfg["kill_wait_sec"])
 
+    port_a = _pick_ephemeral_port(host)
+    port_b = _pick_ephemeral_port(host)
+    while port_b == port_a:
+        port_b = _pick_ephemeral_port(host)
+
     proc_a = LlamaServerProcess(
         llama_exe=llama_exe,
         expected_llama_sha256=EXPECTED_LLAMA_SHA256,
@@ -215,6 +258,7 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
         health_poll_sec=health_poll_sec,
         shutdown_timeout_sec=shutdown_timeout_sec,
         kill_wait_sec=kill_wait_sec,
+        port=port_a,
         config_service=svc,
     )
     proc_b = LlamaServerProcess(
@@ -230,6 +274,7 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
         health_poll_sec=health_poll_sec,
         shutdown_timeout_sec=shutdown_timeout_sec,
         kill_wait_sec=kill_wait_sec,
+        port=port_b,
         config_service=svc,
     )
 
@@ -255,10 +300,10 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
             "violations": [],
         }
         try:
+            guard.allowlisted_ports.update({port_a, port_b})
+            guard.start_watchdog(root_pid=os.getpid(), kill_on_violation=True)
             url_a = proc_a.start()
             url_b = proc_b.start()
-            guard.allowlisted_ports.update({proc_a.port, proc_b.port})
-            guard.start_watchdog(root_pid=os.getpid(), kill_on_violation=True)
 
             slot_a = ModelSlotConfig(
                 slot_name="slot_a",
@@ -300,6 +345,7 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
                 allowed_tables=F1_ALLOWED_TABLES,
                 config_service=svc,
                 audit_store=audit,
+                egress_guard=guard,
             )
             conn_status = connector.test_connection()
             if not conn_status.ok or not conn_status.read_only_enforced:
@@ -349,6 +395,8 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
         write_rejected=write_rejected,
         f1_rows=sql_rows,
         elapsed_sec=elapsed_sec,
+        target_poll_ms=guard.poll_ms,
+        max_poll_gap_alert_ms=float(get_engine_setting("egress", "max_poll_gap_alert_ms")),
         sql_dialect=conn_status.dialect,
         source_ready=conn_status.ok,
         egress_guard_active=guard.state == "RUNNING",

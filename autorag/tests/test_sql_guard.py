@@ -312,6 +312,37 @@ class TestSqlGuard(unittest.TestCase):
         self.assertIn(str(expected_cap), top_clamped.sql)
         self.assertNotIn(str(expected_cap + 9999), top_clamped.sql)
 
+    def test_r01_nfkc_does_not_merge_cte_or_allowlist_sqlite_and_tsql(self) -> None:
+        # Sol case 1: fullwidth CTE must NOT exempt ASCII physical table `secret`
+        # Sol case 2: ASCII allowlisted `sales` must NOT authorize fullwidth physical table
+        # Confusable ambiguity & mixed-script confusables must fail closed
+        for dialect in ("sqlite", "tsql"):
+            for bad_sql in (
+                'WITH "\uff53\uff45\uff43\uff52\uff45\uff54" AS (SELECT 1 AS x) SELECT * FROM secret',
+                'SELECT * FROM "\uff53\uff41\uff4c\uff45\uff53"',
+                'WITH "\uff53\uff41\uff4c\uff45\uff53" AS (SELECT 1 AS x) SELECT * FROM sales',
+                'SELECT * FROM "s\u0430les"',  # Cyrillic 'а' (\u0430) mixed-script confusable
+                'WITH "d\u0456m_store" AS (SELECT 1 AS x) SELECT * FROM sales',  # Cyrillic 'і'
+            ):
+                with self.subTest(dialect=dialect, sql=bad_sql):
+                    with self.assertRaises(SqlSafetyError):
+                        validate_and_bound_sql(
+                            bad_sql,
+                            allowed_tables=("sales", "F1.dim_store"),
+                            config=self.config,
+                            dialect=dialect,
+                        )
+
+        # Arabic identifiers (OI-13) must keep working exactly
+        arabic_sql = 'WITH "المبيعات_مؤقت" AS (SELECT "معرف_المتجر" FROM "مبيعات_يومية") SELECT "معرف_المتجر" FROM "المبيعات_مؤقت"'
+        res = validate_and_bound_sql(
+            arabic_sql,
+            allowed_tables=ALLOWED_F1_TABLES,
+            config=self.config,
+            dialect="sqlite",
+        )
+        self.assertIn("مبيعات_يومية", res.referenced_tables)
+
 
 if __name__ == "__main__":
     unittest.main()

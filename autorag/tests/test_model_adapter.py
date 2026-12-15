@@ -336,6 +336,35 @@ class TestModelAdapter(unittest.TestCase):
             for payload in seen_payloads:
                 self.assertTrue(assert_no_db_credentials(payload))
 
+    def test_a02_n6_halted_guard_refuses_model_request(self) -> None:
+        from autorag.engine.egress_guard import EgressBlockedError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc, guard, audit = _make_guard_and_audit(Path(tmp))
+            guard.state = "EGRESS_HALTED"
+            slot = ModelSlotConfig(
+                slot_name="slot_a",
+                engine_type="bundled_llama_cpp",
+                endpoint_url="http://127.0.0.1:18101",
+                model_id="qwen2.5-0.5b",
+                ctx_size=1024,
+                temperature=0.0,
+                max_tokens=64,
+                request_timeout_sec=1.0,
+                malformed_output_retries=1,
+                pending_limit=4,
+                max_concurrent_requests=2,
+            )
+            adapter = LocalModelAdapter(
+                slot,
+                guard,
+                audit_store=audit,
+                config_service=svc,
+                transport=httpx.MockTransport(lambda _req: httpx.Response(200, json={})),
+            )
+            with self.assertRaises(EgressBlockedError):
+                adapter.complete_json("blocked while halted", {"intent", "confidence"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -277,6 +277,7 @@ def scan_pid_tree_once(
     log_sensitive_text: bool = False,
     process_factory: Callable[[int], psutil.Process] | None = None,
     loopback_host: str | None = None,
+    seen_violations: set[tuple[int, str, int]] | None = None,
 ) -> dict[str, Any] | None:
     """Scan root_pid and all descendant PIDs for non-allowlisted TCP/UDP sockets; fail closed on AccessDenied."""
     allowed_sys = allowed_system_pids or set()
@@ -324,9 +325,15 @@ def scan_pid_tree_once(
                     "remote_port": rport,
                     "protocol": "UDP",
                 }
-                record_egress_block(
-                    audit_db_path, last_block_path, payload, log_sensitive_text=log_sensitive_text
-                )
+                vkey = (int(proc.pid), str(rip), int(rport))
+                if seen_violations is None or vkey not in seen_violations:
+                    if seen_violations is not None:
+                        seen_violations.add(vkey)
+                    record_egress_block(
+                        audit_db_path, last_block_path, payload, log_sensitive_text=log_sensitive_text
+                    )
+                else:
+                    payload["already_audited"] = True
                 return payload
 
             if not raddr:
@@ -351,9 +358,15 @@ def scan_pid_tree_once(
                 "remote_port": rport,
                 "protocol": "TCP",
             }
-            record_egress_block(
-                audit_db_path, last_block_path, payload, log_sensitive_text=log_sensitive_text
-            )
+            vkey = (int(proc.pid), str(rip), int(rport))
+            if seen_violations is None or vkey not in seen_violations:
+                if seen_violations is not None:
+                    seen_violations.add(vkey)
+                record_egress_block(
+                    audit_db_path, last_block_path, payload, log_sensitive_text=log_sensitive_text
+                )
+            else:
+                payload["already_audited"] = True
             return payload
     return None
 
@@ -530,6 +543,7 @@ class EgressGuard:
         self._watchdog_stop: threading.Event | None = None
         self._watchdog_thread: threading.Thread | None = None
         self._watchdog_error: BaseException | None = None
+        self._audited_violations: set[tuple[int, str, int]] = set()
         self._watchdog_stats: dict[str, Any] = {
             "polls_completed": 0,
             "pids_watched": [],
@@ -696,7 +710,26 @@ class EgressGuard:
                 raise EgressBlockedError(self._msg_off_01(f"{clean_host} ({candidate}:{port})"))
         return pinned
 
+    def is_healthy(self) -> bool:
+        """Return False if guard is halted, watchdog errored, or active watchdog thread died."""
+        if self.state != "RUNNING" or self._watchdog_error is not None:
+            return False
+        if (
+            self._watchdog_thread is not None
+            and not self._watchdog_thread.is_alive()
+            and self._watchdog_stop is not None
+            and not self._watchdog_stop.is_set()
+        ):
+            return False
+        return True
+
+    def ensure_healthy(self) -> None:
+        """Fail closed if EgressGuard is halted or unhealthy."""
+        if not self.is_healthy():
+            raise EgressBlockedError(get_message("MSG-EGR-11", state=self.state))
+
     def check_http_target(self, host: str | None, port: int) -> str:
+        self.ensure_healthy()
         if not host:
             raise EgressBlockedError(self._msg_off_01("<empty>"))
         if host == self.engine_host and int(port) in self.allowlisted_ports:
@@ -738,8 +771,11 @@ class EgressGuard:
             target_pid=None,
             allowlisted_endpoints=self.socket_guard.allowlist,
             log_sensitive_text=self.log_sensitive_text,
+            seen_violations=self._audited_violations,
         )
         if hit is not None:
+            self.state = "EGRESS_HALTED"
+            self.last_block = hit
             violating_pid = int(hit["pid"])
             if violating_pid != target_root:
                 hit["rule_id"] = "OFF-CHILD-011"
@@ -751,10 +787,9 @@ class EgressGuard:
                         hit["killed"] = True
                     except Exception:
                         hit["killed"] = False
-            self.state = "EGRESS_HALTED"
-            self.last_block = hit
-            with self._watchdog_lock:
-                self._watchdog_stats["violations"].append(hit)
+            if not hit.get("already_audited"):
+                with self._watchdog_lock:
+                    self._watchdog_stats["violations"].append(hit)
         return hit
 
     def start_watchdog(self, *, root_pid: int | None = None, kill_on_violation: bool = True) -> None:
@@ -762,6 +797,8 @@ class EgressGuard:
         target_root = os.getpid() if root_pid is None else int(root_pid)
         stop_event = threading.Event()
         with self._watchdog_lock:
+            if self._watchdog_thread is not None and self._watchdog_thread.is_alive():
+                raise WatchdogFailureError(get_message("MSG-EGR-12"))
             self._watchdog_stop = stop_event
             self._watchdog_error = None
             self._watchdog_stats = {
@@ -774,8 +811,9 @@ class EgressGuard:
         # Fail-closed startup verification before returning
         try:
             self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
-        except WatchdogFailureError:
+        except Exception as exc:
             self.state = "EGRESS_HALTED"
+            self._watchdog_error = exc
             raise
         with self._watchdog_lock:
             self._watchdog_stats["polls_completed"] = 1
@@ -793,9 +831,10 @@ class EgressGuard:
                 last_t = now_t
                 try:
                     self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
-                except WatchdogFailureError as exc:
+                except Exception as exc:
                     self.state = "EGRESS_HALTED"
                     self._watchdog_error = exc
+                    stop_event.set()
                     break
                 with self._watchdog_lock:
                     self._watchdog_stats["polls_completed"] += 1
@@ -812,6 +851,9 @@ class EgressGuard:
             self._watchdog_stop.set()
         if self._watchdog_thread is not None:
             self._watchdog_thread.join(timeout=self.request_timeout_sec)
+        with self._watchdog_lock:
+            self._watchdog_thread = None
+            self._watchdog_stop = None
         if self._watchdog_error is not None:
             raise self._watchdog_error
         with self._watchdog_lock:

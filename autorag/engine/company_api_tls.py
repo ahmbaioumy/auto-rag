@@ -153,6 +153,7 @@ class EgressPinnedHttpxTransport(httpx.BaseTransport):
         )
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.guard.ensure_healthy()
         if request.url.scheme.lower() != "https" or not request.url.host:
             raise CompanyApiConfigError(
                 _msg_off_03("model.company_api_url", config_service=self.config_service)
@@ -219,6 +220,7 @@ def send_company_api_request(
     logger: Any | None = None,
 ) -> dict[str, Any]:
     """Execute company model API call with locked gate, pre-send ACL, pinned TLS, and audit row."""
+    guard.ensure_healthy()
     svc = config_service or ConfigService()
     ensure_company_api_allowed(cfg, requested_source="company_model_api", config_service=svc)
 

@@ -261,6 +261,7 @@ class LocalModelAdapter:
         schema_name: str = "intent_classification",
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries."""
+        self.egress_guard.ensure_healthy()
         active = self._slot
         validate_loopback_endpoint(active.endpoint_url)
         parsed_url = urlparse(active.endpoint_url)
@@ -367,6 +368,7 @@ class LlamaServerProcess:
         health_poll_sec: float,
         shutdown_timeout_sec: float,
         kill_wait_sec: float,
+        port: int | None = None,
         config_service: ConfigService | None = None,
     ) -> None:
         self.llama_exe = Path(llama_exe)
@@ -383,7 +385,7 @@ class LlamaServerProcess:
         self.kill_wait_sec = float(kill_wait_sec)
         self.config_service = config_service or ConfigService()
 
-        self.port: int = 0
+        self.port: int = int(port) if port is not None else 0
         self.base_url: str = ""
         self.proc: subprocess.Popen[bytes] | None = None
         self.clean_shutdown: bool = False
@@ -405,7 +407,8 @@ class LlamaServerProcess:
             )
         verify_gguf_sha256(self.gguf_path, self.expected_gguf_sha256, config_service=self.config_service)
 
-        self.port = _pick_ephemeral_port(self.host)
+        if self.port == 0:
+            self.port = _pick_ephemeral_port(self.host)
         self.base_url = f"http://{self.host}:{self.port}"
         validate_loopback_endpoint(self.base_url)
 

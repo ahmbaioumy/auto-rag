@@ -376,6 +376,52 @@ class TestC3Group4PreSendAclAndAudit(unittest.TestCase):
                             config_service=svc,
                         )
 
+    def test_a02_n6_halted_guard_refuses_company_api_and_tds_tls(self) -> None:
+        from autorag.engine.egress_guard import EgressBlockedError
+        from autorag.engine.tds_tls import connect_tds_tls
+
+        svc = ConfigService()
+        cfg = svc.load()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ca_pem, _srv_pem, _key_pem = _generate_ephemeral_ca_and_server_cert(tmp_path, _EXPECTED_HOST)
+            ephemeral_ctx = ssl.create_default_context(cafile=str(ca_pem))
+            guard = _make_guard(tmp_path, svc)
+            guard.state = "EGRESS_HALTED"
+            audit_store = AuditStore(tmp_path / "audit.sqlite")
+            auth_principal = PrincipalContext(
+                principal_id="analyst-01",
+                roles=("company_api_user",),
+                status="active",
+            )
+            with patch.object(company_api_tls, "ensure_company_api_allowed", return_value=None):
+                with self.assertRaises(EgressBlockedError):
+                    send_company_api_request(
+                        cfg=cfg,
+                        guard=guard,
+                        audit_store=audit_store,
+                        principal=auth_principal,
+                        allowed_roles={"company_api_user"},
+                        url=f"https://{_EXPECTED_HOST}:8443/v1/chat",
+                        model_id="corp-llm-70b",
+                        context_text="hello",
+                        vault_get_secret=lambda _k: _FAKE_TEST_API_KEY,
+                        ssl_context=ephemeral_ctx,
+                        config_service=svc,
+                    )
+            with self.assertRaises(EgressBlockedError):
+                connect_tds_tls(
+                    forwarder_host="127.0.0.1",
+                    forwarder_port=1433,
+                    server_hostname="sql-ro.corp.local",
+                    database="master",
+                    user="ro",
+                    password="pw",
+                    cafile=ca_pem,
+                    validate_host=True,
+                    egress_guard=guard,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

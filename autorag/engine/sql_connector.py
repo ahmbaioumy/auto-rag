@@ -80,6 +80,7 @@ class ReadOnlySqlConnector:
         config: EngineConfig | None = None,
         audit_store: AuditStore | None = None,
         principal_checked: bool = True,
+        egress_guard: Any | None = None,
     ) -> None:
         self._engine = engine
         self._dialect = dialect
@@ -88,6 +89,7 @@ class ReadOnlySqlConnector:
         self._config = config or self._config_service.load()
         self._audit_store = audit_store
         self._principal_checked = principal_checked
+        self._egress_guard = egress_guard
 
     def _audit(
         self,
@@ -116,6 +118,7 @@ class ReadOnlySqlConnector:
         allowed_tables: Collection[str],
         config_service: ConfigService | None = None,
         audit_store: AuditStore | None = None,
+        egress_guard: Any | None = None,
     ) -> ReadOnlySqlConnector:
         """Create a SQLAlchemy connector opening SQLite strictly in mode=ro."""
         svc = config_service or ConfigService()
@@ -146,6 +149,7 @@ class ReadOnlySqlConnector:
             config=cfg,
             audit_store=audit_store,
             principal_checked=True,
+            egress_guard=egress_guard,
         )
 
     @classmethod
@@ -159,8 +163,11 @@ class ReadOnlySqlConnector:
         allowed_tables: Collection[str],
         config_service: ConfigService | None = None,
         audit_store: AuditStore | None = None,
+        egress_guard: Any | None = None,
     ) -> ReadOnlySqlConnector:
         """Refuse live SQL Server connections while sources.sql_server_enabled is false."""
+        if egress_guard is not None:
+            egress_guard.ensure_healthy()
         svc = config_service or ConfigService()
         cfg = svc.load()
         if not cfg.get("sources.sql_server_enabled"):
@@ -222,6 +229,8 @@ class ReadOnlySqlConnector:
 
     def test_connection(self) -> ConnectionStatus:
         """Execute a lightweight read-only probe and return structured status."""
+        if self._egress_guard is not None:
+            self._egress_guard.ensure_healthy()
         try:
             with self._engine.connect() as conn:
                 conn.execute(text("SELECT 1")).scalar()
@@ -258,6 +267,8 @@ class ReadOnlySqlConnector:
         params: Mapping[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Validate SQL unconditionally via Step 6 sql_guard and execute read-only."""
+        if self._egress_guard is not None:
+            self._egress_guard.ensure_healthy()
         guarded = validate_and_bound_sql(
             sql,
             allowed_tables=self._allowed_tables,

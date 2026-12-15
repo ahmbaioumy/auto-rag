@@ -265,8 +265,11 @@ def connect_tds_tls(
     database: str | None = None,
     login_timeout: float | None = None,
     config_service: ConfigService | None = None,
+    egress_guard: Any | None = None,
 ) -> pytds.Connection:
     """Connect real pytds.connect() over a pinned loopback forwarder preserving TLS server_hostname."""
+    if egress_guard is not None:
+        egress_guard.ensure_healthy()
     svc = config_service or ConfigService()
     resolved_timeout = (
         float(login_timeout)
