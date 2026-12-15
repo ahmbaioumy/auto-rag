@@ -418,6 +418,17 @@ sources:
     tier: Advanced
     recommended: false
     group: sources
+  owner_sql_02_required:
+    type: bool
+    default: true
+    locked: true
+    screen: Sources > Databases > Advanced
+    admin_label: Require company-network SQL proof (OWNER-SQL-02)
+    description: Safety lock requiring verified company-network SQL Server TLS proof before enabling non-loopback SQL Server connections.
+    help: Locked enabled (true) until company-network SQL Server TLS proof passes (OWNER-SQL-02).
+    tier: Advanced
+    recommended: true
+    group: sources
 documents:
   max_file_mb:
     type: int

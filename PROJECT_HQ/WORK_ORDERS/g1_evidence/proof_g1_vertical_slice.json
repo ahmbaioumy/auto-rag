@@ -1,28 +1,28 @@
 {
   "proof": "g1_vertical_slice",
-  "timestamp_utc": "2026-12-15T15:09:26.962836+00:00",
+  "timestamp_utc": "2026-12-15T16:03:49.946346+00:00",
   "staging_root": "autorag_staging",
   "evidence_scope": "bounded_detect_and_kill",
   "non_allowlisted_sockets": 0,
-  "polls_completed": 27,
+  "polls_completed": 26,
   "target_poll_ms": 250,
   "pids_watched": [
-    4980,
-    20696,
-    25888,
-    26212,
-    26332
+    10080,
+    17436,
+    17848,
+    19344,
+    21812
   ],
-  "max_poll_gap_ms": 1280.5,
+  "max_poll_gap_ms": 1044.51,
   "max_poll_gap_alert_ms": 500.0,
   "poll_gap_exceeded_target": true,
-  "evidence_note": "Target polling interval 250 ms; measured max poll gap 1280.50 ms (exceeded target; alert threshold 500.0 ms). No non-allowlisted socket violations observed.",
+  "evidence_note": "Target polling interval 250 ms; measured max poll gap 1044.51 ms (exceeded target; alert threshold 500.0 ms). No non-allowlisted socket violations observed.",
   "violations": [],
   "secrets_in_logs": 0,
   "secrets_in_model_payload": 0,
   "model_swap": {
-    "slot_a_port": 51591,
-    "slot_b_port": 51592,
+    "slot_a_port": 60698,
+    "slot_b_port": 60699,
     "slot_a_response": {
       "confidence": ">0.9",
       "intent": "query"
@@ -53,8 +53,8 @@
     "source_ready": true,
     "read_only_enforced": true,
     "egress_guard_active": true,
-    "summary": "Local model verified (ports 51591->51592) and read-only sqlite source verified (2 F1 rows)."
+    "summary": "Local model verified (ports 60698->60699) and read-only sqlite source verified (2 F1 rows)."
   },
-  "elapsed_sec": 25.28,
+  "elapsed_sec": 18.885,
   "status": "PASS"
 }

@@ -19,7 +19,13 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.pool import NullPool
 
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigService, EngineConfig, get_message
+from autorag.engine.config import (
+    ConfigService,
+    EngineConfig,
+    get_message,
+    is_loopback_server,
+    is_owner_sql_02_verified,
+)
 from autorag.engine.egress_guard import EgressBlockedError, EgressGuard, LoopbackForwarder
 from autorag.engine.sql_guard import validate_and_bound_sql
 from autorag.engine.tds_tls import connect_tds_tls, get_tds_tls_protocol_version
@@ -573,6 +579,27 @@ class ReadOnlySqlConnector:
                 )
             raise ConnectorSecurityError(svc.get_message("MSG-SQL-05"))
 
+        if (
+            not is_loopback_server(host)
+            and bool(cfg.get("sources.owner_sql_02_required"))
+            and not is_owner_sql_02_verified(svc)
+        ):
+            if audit_store is not None:
+                audit_store.record_event(
+                    kind="sql_connect_blocked",
+                    rule_id="CORE-DB-OWNER-SQL-02",
+                    pid=os.getpid(),
+                    protocol="TDS",
+                    remote_ip=host,
+                    remote_port=resolved_port,
+                    details={
+                        "database": database,
+                        "username": username,
+                        "reason": "owner_sql_02_required",
+                    },
+                )
+            raise ConnectorSecurityError(svc.get_message("MSG-SQL-32", server=host))
+
         resolved_guard = (
             egress_guard
             if egress_guard is not None
@@ -742,13 +769,21 @@ class ReadOnlySqlConnector:
             dialect=self._dialect,
             config_service=self._config_service,
         )
-        rows = self._executor._execute(  # noqa: SLF001
-            guarded.sql,
-            params,
-            float(guarded.timeout_sec),
-            max_rows=guarded.max_rows,
-        )
         correlation_id = uuid.uuid4().hex
+        try:
+            rows = self._executor._execute(  # noqa: SLF001
+                guarded.sql,
+                params,
+                float(guarded.timeout_sec),
+                max_rows=guarded.max_rows,
+            )
+        except EgressBlockedError:
+            self._audit(
+                kind="result_discarded_on_halt",
+                rule_id="CORE-DB-02",
+                details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
+            )
+            raise
         self._audit(
             kind="sql_query_executed",
             rule_id="CORE-DB-02",

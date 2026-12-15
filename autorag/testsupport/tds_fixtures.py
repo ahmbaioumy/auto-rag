@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import ipaddress
+import os
+import secrets
 import socket
 import ssl
 import struct
+import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +19,7 @@ from typing import Any
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from autorag.engine.config import ConfigService, get_engine_setting, get_message
@@ -27,13 +32,14 @@ _TDS_TYPE_PRELOGIN = 0x12
 _TDS_STATUS_EOM = 0x01
 
 
-def _generate_ephemeral_ca_and_server_cert(
-    tmp_dir: Path,
+def _build_ephemeral_ca_and_server_cert_in_memory(
     hostname: str,
     *,
     valid_hours: int = 24,
-) -> tuple[Path, Path, Path]:
-    """Generate in-memory/tempdir ephemeral CA and server cert (zero OS cert-store writes)."""
+    extra_dns_names: Sequence[str] = (),
+    ip_addresses: Sequence[str] = (),
+) -> tuple[x509.Certificate, x509.Certificate, rsa.RSAPrivateKey]:
+    """Generate ephemeral CA and server cert + server key in memory (zero disk writes)."""
     now = datetime.now(timezone.utc)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "AutoRAG-Ephemeral-CA")])
@@ -66,6 +72,16 @@ def _generate_ephemeral_ca_and_server_cert(
 
     srv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     srv_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])
+    san_entries: list[x509.GeneralName] = []
+    seen_dns: set[str] = set()
+    for dns_name in (hostname, *extra_dns_names):
+        cleaned = str(dns_name).strip()
+        if cleaned and cleaned.lower() not in seen_dns:
+            seen_dns.add(cleaned.lower())
+            san_entries.append(x509.DNSName(cleaned))
+    for ip_str in ip_addresses:
+        san_entries.append(x509.IPAddress(ipaddress.ip_address(str(ip_str).strip())))
+
     srv_cert = (
         x509.CertificateBuilder()
         .subject_name(srv_name)
@@ -74,7 +90,8 @@ def _generate_ephemeral_ca_and_server_cert(
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(minutes=int(get_engine_setting("tds_tls", "cert_skew_minutes"))))
         .not_valid_after(now + timedelta(hours=valid_hours))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
+        .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(srv_key.public_key()), critical=False)
         .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
         .add_extension(
             x509.KeyUsage(
@@ -93,7 +110,24 @@ def _generate_ephemeral_ca_and_server_cert(
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         .sign(ca_key, hashes.SHA256())
     )
+    return ca_cert, srv_cert, srv_key
 
+
+def _generate_ephemeral_ca_and_server_cert(
+    tmp_dir: Path,
+    hostname: str,
+    *,
+    valid_hours: int = 24,
+    extra_dns_names: Sequence[str] = (),
+    ip_addresses: Sequence[str] = (),
+) -> tuple[Path, Path, Path]:
+    """Generate in-memory/tempdir ephemeral CA and server cert (zero OS cert-store writes)."""
+    ca_cert, srv_cert, srv_key = _build_ephemeral_ca_and_server_cert_in_memory(
+        hostname,
+        valid_hours=valid_hours,
+        extra_dns_names=extra_dns_names,
+        ip_addresses=ip_addresses,
+    )
     ca_pem = tmp_dir / "ca.pem"
     srv_pem = tmp_dir / "srv.pem"
     key_pem = tmp_dir / "srv.key"
@@ -107,6 +141,104 @@ def _generate_ephemeral_ca_and_server_cert(
         )
     )
     return ca_pem, srv_pem, key_pem
+
+
+def protect_secret_dpapi(secret: str, out_path: Path) -> Path:
+    """Protect *secret* with Windows CurrentUser DPAPI via PowerShell (stdin in, file out)."""
+    target = Path(out_path).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    ps_script = (
+        "Add-Type -AssemblyName System.Security; "
+        "$pw = [Console]::In.ReadToEnd(); "
+        "$bytes = [Text.Encoding]::UTF8.GetBytes($pw); "
+        "$enc = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser); "
+        "[IO.File]::WriteAllBytes($env:DPAPI_OUT_PATH, $enc)"
+    )
+    subprocess.run(
+        ["powershell", "-NoProfile", "-Command", ps_script],
+        input=secret,
+        text=True,
+        check=True,
+        capture_output=True,
+        env={**os.environ, "DPAPI_OUT_PATH": str(target)},
+    )
+    return target
+
+
+def generate_sql_test_pki(
+    pki_dir: Path,
+    *,
+    hostname: str = "localhost",
+    computer_name: str | None = None,
+    ip_addresses: Sequence[str] = ("127.0.0.1",),
+    valid_days: int = 3650,
+    protect_dpapi: bool = True,
+) -> dict[str, Any]:
+    """Generate 10-year test CA (ca.pem) and leaf-only PFX (srv.pfx) from in-memory keys (G1: zero plaintext private keys on disk)."""
+    out_dir = Path(pki_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    resolved_computer = (computer_name if computer_name is not None else socket.gethostname()).strip()
+    extra_dns = [resolved_computer] if resolved_computer and resolved_computer.lower() != hostname.lower() else []
+
+    ca_cert, srv_cert, srv_key = _build_ephemeral_ca_and_server_cert_in_memory(
+        hostname,
+        valid_hours=int(valid_days) * 24,
+        extra_dns_names=extra_dns,
+        ip_addresses=ip_addresses,
+    )
+    ca_pem = out_dir / "ca.pem"
+    ca_pem.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+
+    pfx_password = secrets.token_hex(24)
+    pfx_bytes = pkcs12.serialize_key_and_certificates(
+        name=b"AutoRAG-SQLEXPRESS-TLS",
+        key=srv_key,
+        cert=srv_cert,
+        cas=None,
+        encryption_algorithm=serialization.BestAvailableEncryption(pfx_password.encode("utf-8")),
+    )
+    pfx_path = out_dir / "srv.pfx"
+    pfx_path.write_bytes(pfx_bytes)
+
+    dpapi_path = out_dir / "pfx.pw.dpapi"
+    if protect_dpapi:
+        protect_secret_dpapi(pfx_password, dpapi_path)
+
+    return {
+        "ca_pem": ca_pem,
+        "pfx_path": pfx_path,
+        "dpapi_path": dpapi_path if protect_dpapi else None,
+        "thumbprint": srv_cert.fingerprint(hashes.SHA1()).hex().lower(),
+        "not_after_utc": srv_cert.not_valid_after_utc.isoformat(),
+        "san_dns": [hostname, *extra_dns],
+        "san_ips": list(ip_addresses),
+    }
+
+
+def check_pki_leftovers(pki_dir: Path) -> dict[str, Any]:
+    """Check *pki_dir* for plaintext PRIVATE KEY markers and *.key / *.pfx files (G1)."""
+    root = Path(pki_dir)
+    key_files = sorted(str(p) for p in root.rglob("*.key")) if root.exists() else []
+    pfx_files = sorted(str(p) for p in root.rglob("*.pfx")) if root.exists() else []
+    private_key_hits: list[str] = []
+    if root.exists():
+        for p in sorted(root.rglob("*")):
+            if not p.is_file():
+                continue
+            try:
+                if b"PRIVATE KEY" in p.read_bytes():
+                    private_key_hits.append(str(p))
+            except OSError:
+                continue
+    return {
+        "pki_dir": str(root),
+        "private_key_hits": private_key_hits,
+        "key_files": key_files,
+        "pfx_files": pfx_files,
+        "private_key_grep_exit": 0 if private_key_hits else 1,
+        "key_or_pfx_exit": 0 if (key_files or pfx_files) else 1,
+        "clean": not (private_key_hits or key_files or pfx_files),
+    }
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:

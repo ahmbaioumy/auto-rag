@@ -44,6 +44,7 @@ sources:
   index_db_free_text: false
   sql_server_enabled: false
   python_tds_enabled: false
+  owner_sql_02_required: true
 documents:
   max_file_mb: 50
   ocr_enabled: false

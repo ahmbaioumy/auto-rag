@@ -147,6 +147,24 @@ def get_tds_tls_protocol_version(conn: Any) -> str | None:
     return None
 
 
+def get_tds_tls_peer_not_after(conn: Any) -> Any | None:
+    """Extract peer leaf certificate notAfter UTC datetime from a pytds connection."""
+    candidates = [
+        getattr(getattr(conn, "_conn", None), "sock", None),
+        getattr(getattr(getattr(conn, "main_session", None), "_writer", None), "_transport", None),
+    ]
+    for sock in candidates:
+        tls_conn = getattr(sock, "_tls_conn", None)
+        if tls_conn is not None and hasattr(tls_conn, "get_peer_certificate"):
+            try:
+                peer = tls_conn.get_peer_certificate()
+                if peer is not None:
+                    return peer.to_cryptography().not_valid_after_utc
+            except Exception:
+                return None
+    return None
+
+
 class ForwarderConfigError(ValueError):
     """Raised when forwarder bind or TLS config violates OFF-FWD-016 / MSG-OFF-03."""
 

@@ -118,5 +118,15 @@ live_sql_proof:
   username: "autorag_ro"
   fixture_state_path: "autorag_staging/sql_test_fixture_state.json"
   probe_table: "ro_write_probe"
+  slow_probe_table: "ro_slow_probe"
+  slow_probe_rows: 400
+  slow_query_min_sec: 10.0
+  slow_query_max_sec: 25.0
+  dm_exec_requests_poll_pad_sec: 15.0
+  min_cert_validity_years: 9
   halt_delay_sec: 1.0
-  slow_query_waitfor: "00:00:05"
+
+owner_sql_02:
+  proof_path: "PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_owner_sql_02.json"
+  offline_manifest_path: "autorag/manifests/offline_manifest.json"
+  manifest_anchor_path: "autorag/manifests/manifest_anchor.sha256"

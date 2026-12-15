@@ -30,6 +30,9 @@ _REQUIRED_SYNTHETIC_TESTS = (
     "test_c3_company_api",
     "test_literal_scan",
     "test_ci_workflow",
+    "test_live_sql_proof",
+    "test_sql_fixture_static",
+    "test_engine_import_guard",
 )
 
 

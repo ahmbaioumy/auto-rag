@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
+import hashlib
+import ipaddress
+import json
 import os
 import re
 import tempfile
@@ -217,6 +220,57 @@ def _check_trust_server_certificate(
                 )
 
 
+def is_loopback_server(server: str) -> bool:
+    """Return True if *server* is a loopback hostname or loopback IP address."""
+    cleaned = str(server or "").strip().lower()
+    if not cleaned:
+        return False
+    if cleaned == "localhost" or cleaned.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def is_owner_sql_02_verified(config_service: ConfigService) -> bool:
+    """Return True only when OWNER-SQL-02 proof is PASS and anchored in the trust-anchored manifest."""
+    try:
+        proof_path = _resolve_repo_path(config_service.engine_setting("owner_sql_02", "proof_path"))
+        manifest_path = _resolve_repo_path(config_service.engine_setting("owner_sql_02", "offline_manifest_path"))
+        anchor_path = _resolve_repo_path(config_service.engine_setting("owner_sql_02", "manifest_anchor_path"))
+    except Exception:
+        return False
+    if not (proof_path.is_file() and manifest_path.is_file() and anchor_path.is_file()):
+        return False
+    try:
+        expected_anchor = anchor_path.read_text(encoding="utf-8").strip().upper()
+        actual_manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest().upper()
+        if not expected_anchor or actual_manifest_sha != expected_anchor:
+            return False
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        evidence_anchors = manifest.get("evidence_anchors")
+        if not isinstance(evidence_anchors, dict):
+            return False
+        entry = evidence_anchors.get("OWNER-SQL-02")
+        if isinstance(entry, dict):
+            anchored_sha = str(entry.get("sha256", "")).strip().upper()
+        elif isinstance(entry, str):
+            anchored_sha = entry.strip().upper()
+        else:
+            return False
+        if not anchored_sha:
+            return False
+        proof_bytes = proof_path.read_bytes()
+        actual_proof_sha = hashlib.sha256(proof_bytes).hexdigest().upper()
+        if actual_proof_sha != anchored_sha:
+            return False
+        proof_data = json.loads(proof_bytes.decode("utf-8"))
+        return proof_data.get("status") == "PASS"
+    except Exception:
+        return False
+
+
 class ConfigService:
     """Loads, validates, and saves schema-backed engine configuration and UI strings."""
 
@@ -374,6 +428,8 @@ class ConfigService:
                         max_port=max_port,
                     )
                 )
+            if not is_loopback_server(item.server) and not is_owner_sql_02_verified(self):
+                raise ConfigError(self.get_message("MSG-SQL-32", server=item.server))
 
     def _validate_and_build(
         self,

@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from autorag.engine.config import ConfigService
+from autorag.engine.config import ConfigError, ConfigService
+from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
+from autorag.engine.sql_guard import validate_and_bound_sql
+from autorag.proofs.prove_g1_live_sql import (
+    _build_slow_query,
+    _count_secret_leaks,
+    compute_proof_status,
+    tds_obfuscate_password,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _PROOF_OVERRIDE = _REPO_ROOT / "autorag" / "proofs" / "live_sql_proof_overrides.yaml"
@@ -120,8 +132,187 @@ class TestLiveSqlProofAndIsolation(unittest.TestCase):
             loaded = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertEqual(loaded["status"], "LIVE_SQL_NOT_CONFIGURED")
 
-        if not is_live_sql_configured(config_service=svc):
-            self.skipTest("LIVE_SQL_NOT_CONFIGURED")
+        if os.environ.get("AUTORAG_LIVE_SQL") != "1" or not is_live_sql_configured(config_service=svc):
+            self.skipTest("LIVE_SQL_NOT_CONFIGURED (set AUTORAG_LIVE_SQL=1 when live fixture is active)")
+
+    def test_owner_sql_02_lock_refuses_non_loopback_and_locked_setting(self) -> None:
+        from autorag.engine.egress_guard import EgressGuard
+        from autorag.tests.fixtures.f1_retail import F1_ALLOWED_TABLES
+
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            target_cfg = tmp_dir / "cfg.yaml"
+            # Locked key cannot be changed
+            with self.assertRaises(ConfigError) as ctx_lock:
+                svc.save({"sources": {"owner_sql_02_required": False}}, target_path=target_cfg)
+            self.assertIn("sources.owner_sql_02_required", str(ctx_lock.exception))
+
+            # Non-loopback refused on save without proof
+            non_loop_conn = {
+                "id": "corp1",
+                "name": "corp_ro",
+                "dialect": "sql_server",
+                "server": "10.20.30.40",
+                "port": 1433,
+                "database": "CorpDB",
+                "username": "ro_user",
+                "tls_cafile": "ca.pem",
+                "expected_hostname": "sql.corp.local",
+            }
+            with patch("autorag.engine.config.is_owner_sql_02_verified", return_value=False):
+                with self.assertRaises(ConfigError) as ctx_save:
+                    svc.save({"sources": {"sql_connections": [non_loop_conn]}}, target_path=target_cfg)
+                self.assertIn("OWNER-SQL-02", str(ctx_save.exception))
+
+            # Non-loopback refused in for_sql_server without proof
+            proof_svc = ConfigService(proof_override_path=_PROOF_OVERRIDE)
+            guard = EgressGuard.from_config(proof_svc.load(), config_service=proof_svc)
+            with patch("autorag.engine.sql_connector.is_owner_sql_02_verified", return_value=False):
+                with self.assertRaises(ConnectorSecurityError) as ctx_conn:
+                    ReadOnlySqlConnector.for_sql_server(
+                        host="10.20.30.40",
+                        port=1433,
+                        database="CorpDB",
+                        username="ro_user",
+                        password="pw",
+                        tls_cafile=tmp_dir / "ca.pem",
+                        expected_hostname="sql.corp.local",
+                        allowed_tables=F1_ALLOWED_TABLES,
+                        config_service=proof_svc,
+                        egress_guard=guard,
+                    )
+                self.assertIn("OWNER-SQL-02", str(ctx_conn.exception))
+
+            # FAIL record in proof_owner_sql_02.json -> refused
+            proof_file = tmp_dir / "proof_owner_sql_02.json"
+            manifest_file = tmp_dir / "offline_manifest.json"
+            anchor_file = tmp_dir / "manifest_anchor.sha256"
+            proof_file.write_text(json.dumps({"status": "FAIL"}), encoding="utf-8")
+            proof_sha = hashlib.sha256(proof_file.read_bytes()).hexdigest().upper()
+            manifest_file.write_text(json.dumps({"evidence_anchors": {"OWNER-SQL-02": proof_sha}}), encoding="utf-8")
+            anchor_file.write_text(hashlib.sha256(manifest_file.read_bytes()).hexdigest().upper(), encoding="utf-8")
+
+            def _fake_setting(group: str, key: str) -> object:
+                if group == "owner_sql_02":
+                    return {
+                        "proof_path": str(proof_file),
+                        "offline_manifest_path": str(manifest_file),
+                        "manifest_anchor_path": str(anchor_file),
+                    }[key]
+                return svc.engine_setting(group, key)
+
+            with patch.object(svc, "engine_setting", side_effect=_fake_setting):
+                with self.assertRaises(ConfigError):
+                    svc.save({"sources": {"sql_connections": [non_loop_conn]}}, target_path=target_cfg)
+
+                # PASS record + anchored SHA-256 -> allowed
+                proof_file.write_text(json.dumps({"status": "PASS"}), encoding="utf-8")
+                proof_sha_pass = hashlib.sha256(proof_file.read_bytes()).hexdigest().upper()
+                manifest_file.write_text(json.dumps({"evidence_anchors": {"OWNER-SQL-02": proof_sha_pass}}), encoding="utf-8")
+                anchor_file.write_text(hashlib.sha256(manifest_file.read_bytes()).hexdigest().upper(), encoding="utf-8")
+                saved = svc.save({"sources": {"sql_connections": [non_loop_conn]}}, target_path=target_cfg)
+                self.assertEqual(len(saved.get("sources.sql_connections")), 1)
+
+    def test_proof_fail_gating_non_loopback_unexpected_refusal_and_h_mismatch(self) -> None:
+        base_payload = {
+            "non_allowlisted_sockets": 0,
+            "listener": {"loopback_only": True},
+            "s5_a_tls": {"passed": True},
+            "s5_b_negatives": {"passed": True},
+            "s5_c_least_privilege": {"passed": True},
+            "s5_d_row_counts": {"passed": True},
+            "s5_e_write_blocked": {"passed": True},
+            "s5_f_halt": {"passed": True},
+            "s5_g_leak_and_audit": {"passed": True},
+            "s5_h_untouched": {"passed": True},
+        }
+        self.assertEqual(compute_proof_status(base_payload), "PASS")
+
+        bad_listener = {**base_payload, "listener": {"loopback_only": False}}
+        self.assertEqual(compute_proof_status(bad_listener), "FAIL")
+
+        bad_sockets = {**base_payload, "non_allowlisted_sockets": 1}
+        self.assertEqual(compute_proof_status(bad_sockets), "FAIL")
+
+        bad_h = {**base_payload, "s5_h_untouched": {"passed": False}}
+        self.assertEqual(compute_proof_status(bad_h), "FAIL")
+
+    def test_slow_query_passes_validate_and_bound_sql_tsql(self) -> None:
+        svc = ConfigService()
+        cfg = svc.load()
+        slow_sql = _build_slow_query("ro_slow_probe")
+        guarded = validate_and_bound_sql(
+            slow_sql,
+            allowed_tables=("ro_slow_probe",),
+            config=cfg,
+            dialect="tsql",
+            config_service=svc,
+        )
+        self.assertIn("ro_slow_probe", guarded.referenced_tables)
+
+    def test_execute_query_writes_result_discarded_on_halt_when_blocked_during_execute(self) -> None:
+        from autorag.engine.audit import AuditStore
+        from autorag.engine.egress_guard import EgressBlockedError, EgressGuard
+        from autorag.tests.fixtures.f1_retail import F1_ALLOWED_TABLES
+
+        svc = ConfigService(proof_override_path=_PROOF_OVERRIDE)
+        cfg = svc.load()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ca_pem = tmp_dir / "ca.pem"
+            ca_pem.write_text("dummy", encoding="utf-8")
+            audit_store = AuditStore(tmp_dir / "audit.sqlite")
+            guard = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=tmp_dir / "audit.sqlite")
+            conn = ReadOnlySqlConnector.for_sql_server(
+                host="127.0.0.1",
+                port=14330,
+                database="AutoRAG_G1_Test",
+                username="autorag_ro",
+                password="pw",
+                tls_cafile=ca_pem,
+                expected_hostname="localhost",
+                allowed_tables=F1_ALLOWED_TABLES,
+                config_service=svc,
+                audit_store=audit_store,
+                egress_guard=guard,
+            )
+            conn._connection_verified = True  # noqa: SLF001
+            with patch.object(conn._executor, "_execute", side_effect=EgressBlockedError("halted mid-query")):  # noqa: SLF001
+                with self.assertRaises(EgressBlockedError):
+                    conn.execute_query("SELECT COUNT(*) AS cnt FROM dim_store")
+
+            with closing(sqlite3.connect(tmp_dir / "audit.sqlite")) as aconn:
+                discarded = aconn.execute(
+                    "SELECT event_type FROM audit_events WHERE event_type = 'result_discarded_on_halt'"
+                ).fetchall()
+            self.assertEqual(len(discarded), 1)
+            self.assertTrue(audit_store.verify_chain())
+
+    def test_leak_count_catches_plaintext_and_tds_obfuscated_password(self) -> None:
+        secret = "SuperSecret_G1_Sql_Pass_987654321!"
+        obf = tds_obfuscate_password(secret)
+        with tempfile.TemporaryDirectory() as tmp:
+            audit_db = Path(tmp) / "audit.sqlite"
+            audit_db.write_bytes(b"prefix-" + obf + b"-suffix")
+            leaks = _count_secret_leaks(
+                secret,
+                captured_output="clean stdout",
+                captured_logs=f"leaked hex={obf.hex()}",
+                audit_db_path=audit_db,
+                payload={"ok": True},
+            )
+            self.assertGreaterEqual(leaks, 2)
+
+            audit_db.write_bytes(b"clean bytes")
+            clean = _count_secret_leaks(
+                secret,
+                captured_output="clean stdout",
+                captured_logs="clean logs",
+                audit_db_path=audit_db,
+                payload={"ok": True},
+            )
+            self.assertEqual(clean, 0)
 
 
 if __name__ == "__main__":

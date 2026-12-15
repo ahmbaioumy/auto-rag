@@ -1,6 +1,7 @@
 {
   "schema_version": 2,
   "generated_utc": "2026-12-15T09:48:37.860831+00:00",
+  "evidence_anchors": {},
   "assets": [
     {
       "asset_id": "python-build-standalone",
