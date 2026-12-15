@@ -1,6 +1,6 @@
-# WO-G0 Evidence Packet — Environment Proof & Offline Package Inventory (Fix Round 2 Updated)
+# WO-G0 Evidence Packet — Environment Proof & Offline Package Inventory (Fix Round 4 Updated)
 
-- **Work Order:** `WO-G0` (Fix Rounds 1 & 2 authorized by Opus PM)
+- **Work Order:** `WO-G0` (Fix Rounds 1, 2 & 4 authorized by Opus PM)
 - **Stamp:** [WO-G0-STAMP.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G0-STAMP.md) (`c2a0c53`)
 - **Plan:** [WO-G0-plan.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G0-plan.md) — SHA-256 `29DCB14EDC77318ABE7200E5392C128F27FABE44911AB5E0D259DF94FF2BD1A5` (verified unchanged)
 - **Date (UTC):** `2026-12-15`
@@ -16,22 +16,22 @@
 | **Step 1** | Create product root `autorag/`, `.gitignore`, `.gitattributes` (restored kit `-text`/binary + autorag LF rules) | **PASS** | `15eaa7a`, `011be74`, `d509a7a` | [.gitignore](file:///C:/Users/lenovo/Desktop/Auto_RAG/.gitignore), [.gitattributes](file:///C:/Users/lenovo/Desktop/Auto_RAG/.gitattributes), [pyproject.toml](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/pyproject.toml) |
 | **Step 2** | Read-only standard-user dev PC inventory (`dev_pc_only`) | **PASS** | `6a52a41` | [pc_inventory.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/pc_inventory.json), [pc_inventory.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/proofs/pc_inventory.py) |
 | **Step 3** | Fix `START_STAMP` C1 (`OWN-18` `sql_table`) & start-stamp minors | **PASS** | `b41a5c8` | [ACCESS_CONTRACT.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/docs/contracts/ACCESS_CONTRACT.md), [config.schema.yaml](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/config.schema.yaml), [poc_test.yaml](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/profiles/poc_test.yaml), [CHECKS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/docs/contracts/CHECKS.md) |
-| **Step 4** | `tools/check_kit.py` (`OI-02`: `date`/all types, strict unknown-group fail, 267 refs) & strict exact-match/LGPL manifest verifier | **PASS** | `d6ad2f0`, `011be74`, `1732cb6`, `dc5cb7c`, `0e16bd5` | [check_kit.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py), [manifest.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tools/manifest.py), [test_manifest.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_manifest.py), [test_check_kit.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_check_kit.py) |
+| **Step 4** | `tools/check_kit.py` (`OI-02`: `date`/all types, strict unknown-group fail, all active docs, 380 refs) & strict exact-match/LGPL manifest verifier | **PASS** | `d6ad2f0`, `011be74`, `1732cb6`, `dc5cb7c`, `0e16bd5`, `44a16e9` | [check_kit.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py), [manifest.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tools/manifest.py), [test_manifest.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_manifest.py), [test_check_kit.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_check_kit.py) |
 | **Step 5** | Lean offline staging, runtime/DLL tree hashes (3,936 + 52 files), 35 real upstream licence texts, full `REUSE_MAP` inventory | **PASS** | `d270e2a`, `011be74`, `1732cb6`, `dc5cb7c` | [offline_manifest.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/manifests/offline_manifest.json), [manifest_anchor.sha256](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/manifests/manifest_anchor.sha256), [python_runtime_anchor.sha256](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/manifests/python_runtime_anchor.sha256), [staging_inventory.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/staging_inventory.md) |
 | **Step 6** | Proof (a): offline loopback `llama-server` (`g0_proofs.yaml`, external prompts, tree-hash + DPAPI verify) | **PASS** | `54981df`, `00af3d3`, `f9fa9f1` | [proof_llm_loopback.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_llm_loopback.json), [g0_proofs.yaml](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/config/g0_proofs.yaml), [prove_llm_loopback.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/proofs/prove_llm_loopback.py) |
-| **Step 7** | Proof (b): real socket intercept, own-PID halt, separate TCP & UDP child kills, fail-closed `AccessDenied`, completed run-3 soak (`guard-active, connected`, `max_gap_ms=245.99`, `health_probes_ok=60`) + explicit pass marks (`<=500ms`) & owner Airplane-mode step | **PASS** (`guard-active, connected`; Airplane-mode 5-min step `PENDING_OWNER`) | `1fb3b6d`, `c15c7e6`, `ee594eb`, `e43e009`, `f9fa9f1` | [proof_zero_egress.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_zero_egress.json), [proof_offline_30min.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_offline_30min.json) |
+| **Step 7** | Proof (b): real socket intercept, own-PID halt, separate TCP & UDP child kills, fail-closed `AccessDenied`, readiness-gated 3-min soak (`guard-active, connected`, `server_ready_wait_sec=3.08`, `max_gap_ms=434.65`, `health_probes_ok=6/6`) + explicit pass marks (`<=500ms`) & owner Airplane-mode step | **PASS** (`guard-active, connected`; Airplane-mode 5-min step `PENDING_OWNER`) | `1fb3b6d`, `c15c7e6`, `ee594eb`, `e43e009`, `f9fa9f1`, `0297ef7` | [proof_zero_egress.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_zero_egress.json), [proof_offline_30min.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_offline_30min.json) |
 | **Step 8** | Proof (c): `PUB-FEAS-023` split schedule/`--collect` (45s window vs 2-min owner wait, strict timestamps), loud cleanup, plain-English runbook | **PENDING_OWNER** (`signed_in` **PASS**) | `ea872fc`, `4ca996d`, `07e03fe`, `61a6f57` | [proof_pub_feas_023.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_pub_feas_023.json), [G0-OWNER-RUNBOOK.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/G0-OWNER-RUNBOOK.md) |
 | **Step 9** | Proof (d): `OFF-FWD-016` component evidence (`g0_proofs.yaml`, `DEFERRED_LIVE_SQL_TO_G1`) | **PASS** (component evidence only; SQL disabled) | `86e6630`, `00af3d3` | [proof_off_fwd_016.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_off_fwd_016.json), [OPEN_ITEMS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/docs/OPEN_ITEMS.md) |
-| **Step 10** | Fresh-clone manifest check, kit restamp, `build_v64_bundle.py --check`, clean-copy staged runtime proof (26 tests) | **PASS** | `4c7f522`, *(Fix Round 1 commit)* | [G0-EVIDENCE.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/G0-EVIDENCE.md) |
+| **Step 10** | Manifest verify, kit restamp, `build_v64_bundle.py --check`, kit/autorag tests, `check_kit.py` & Check 12 | **PASS** | `4c7f522`, `44a16e9`, `64a57a8` | [G0-EVIDENCE.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/G0-EVIDENCE.md) |
 
 ---
 
-## 2. Quoted Fresh Fix Round 1 Proof Outputs
+## 2. Quoted Proof Outputs (Fix Round 4)
 
-### Fresh-Clone Manifest Trust-Anchor & Tree-Hash Check (`VAL` Fix)
+### Manifest Trust-Anchor & Tree-Hash Check (Fix Round 4)
 ```text
-FRESH_CLONE_MANIFEST_ANCHOR_OK=AF6032E0699BB7D8737E8DD6F0C3259E3111B3BFE867ABF1870B693FE6445DC5
-{"status": "PASS", "manifest_sha256": "AF6032E0699BB7D8737E8DD6F0C3259E3111B3BFE867ABF1870B693FE6445DC5", "verified_assets": 30, "dpapi_anchors_verified": 1}
+$ autorag_staging\python\python.exe -m autorag.tools.manifest --verify autorag/manifests/offline_manifest.json --anchor autorag/manifests/manifest_anchor.sha256 --root autorag_staging
+{"status": "PASS", "manifest_sha256": "AFBD2A1B4D0CDD8D633D9FC5CA3E7A46B3E3BCBD474367F8E941ED2BF48AF267", "verified_assets": 30, "dpapi_anchors_verified": 0}
 ```
 
 ### Step 6 — `OWN-10` Config-Driven Loopback `llama-server` Proof (`g0_proofs.yaml` + External Prompts + DPAPI)
@@ -47,6 +47,13 @@ OK
 ```
 *(Run-3 soak passed all explicit Fix Round 2 marks: `max_poll_gap_ms 245.99 <= 500`, `health_probes_ok 60 >= 60`, `unreadable_socket_errors == 0`, `non_allowlisted_sockets == 0`. Labelled honestly as **`guard-active, connected`**; disconnected Airplane-mode 5-min soak is Step 6 in [G0-OWNER-RUNBOOK.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/G0-OWNER-RUNBOOK.md).)*
 
+### Fix Round 4 — Readiness-Gated 3-Min Soak (`G0-fix4-1`, commit `0297ef7`)
+```text
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_zero_egress --mode offline_soak --duration-min 3
+{"proof": "offline_soak", "timestamp_utc": "2026-12-15T05:06:24.069809+00:00", "observation_mode": "guard-active, connected", "manifest_verified_before_launch": true, "manifest_verified_assets": 30, "dpapi_anchors_verified": 1, "network_interfaces_snapshot": {"non_loopback_adapters_up": ["Wi-Fi"], "nic_disconnected": false}, "duration_min_requested": 3.0, "server_ready_wait_sec": 3.08, "server_ready_poll_ticks": 12, "elapsed_sec": 180.24, "poll_interval_ms": 200, "max_poll_gap_ms": 434.65, "mean_poll_gap_ms": 222.04, "total_polls": 811, "health_probes_ok": 6, "expected_health_probes": 6, "unreadable_socket_errors": 0, "non_allowlisted_sockets": 0, "violations": [], "pass_marks": {"max_poll_gap_limit_ms": 500.0, "expected_health_probes": 6, "require_disconnected": false, "checks": {"zero_non_allowlisted_sockets": true, "zero_unreadable_socket_errors": true, "max_poll_gap_within_limit": true, "health_probes_meet_expected": true}, "all_passed": true}, "status": "PASS"}
+```
+*(The soak timer now starts only after `llama-server /health` returns 200; egress polling covers the ready wait. `health_probes_ok 6 >= expected 6`, `non_allowlisted_sockets == 0`, `max_poll_gap_ms 434.65 <= 500`, `all_passed true`.)*
+
 ### Step 8 — Split Schedule / `--collect` / Loud `--cleanup` (`signed_in` PASS)
 ```text
 Ran 5 tests in 0.109s
@@ -58,18 +65,32 @@ PUB_FEAS_023_CLEANUP_OK
 
 ### Step 10 — Kit Restamp, Bundle Check (`AutoRAG_Opus_Handoff\auto_rag_v6_4_agent_kit\build_v64_bundle.py --check`), Kit Checks & Clean-Copy Staged Runtime
 ```text
-RESTAMP_OK members=249 zip_sha256=6865d510a665968fbc6ec5c047262a9ebd78d85a3855bff1210e4802357c7704
-MANIFEST_sha256=d9bec4673b73382426339552d414f62cb97c5fcf049573b3f9df22032287999e
-V64_CHECK_OK members=249 local_links=99 sha256=6865d510a665968fbc6ec5c047262a9ebd78d85a3855bff1210e4802357c7704
-Ran 124 tests in 2.209s
+$ autorag_staging\python\python.exe PROJECT_HQ/tools/restamp_kit.py
+RESTAMP_OK members=249 zip_sha256=1ff61167b2f6a0cd4d11fdc1cb5e68b1f4e3525ab8e288a2705ef57b3c1e577d
+MANIFEST_sha256=f45d99109047b65d88572a82a3cea456bb7d4fd558b1fa906213e51e5e38eaaf
+
+$ autorag_staging\python\python.exe -m unittest discover -s autorag/tests -t .
+Ran 35 tests in 3.137s
 OK
-KIT_CHECK_OK schema_keys=198 locked_keys=12 profiles=2 doc_refs=195 docs=3
+
+$ (kit root) autorag_staging\python\python.exe -m unittest discover -s tests
+Ran 124 tests in 1.120s
+OK
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py
+KIT_CHECK_OK schema_keys=198 locked_keys=12 profiles=2 map_rows=100 doc_refs=380 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/build_v64_bundle.py --check
+V64_CHECK_OK members=249 local_links=99 sha256=1ff61167b2f6a0cd4d11fdc1cb5e68b1f4e3525ab8e288a2705ef57b3c1e577d
+
+$ autorag_staging\python\python.exe -m autorag.tools.manifest --verify autorag/manifests/offline_manifest.json --anchor autorag/manifests/manifest_anchor.sha256 --root autorag_staging
+{"status": "PASS", "manifest_sha256": "AFBD2A1B4D0CDD8D633D9FC5CA3E7A46B3E3BCBD474367F8E941ED2BF48AF267", "verified_assets": 30, "dpapi_anchors_verified": 0}
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_agent_skills.py
 SKILL_AND_AGENT_FRONTMATTER_OK skills=23 profiles=13 subset=project-fields-only
+
+$ (kit root) autorag_staging\python\python.exe -c "<CHECKS.md Check 12 command>"
 ZERO_IT_POC_OK files=20 violations=0 self_test=PASS
-CLEAN_COPY_PYTHON_ANCHOR_OK=038048509F740557C452715B3868D887B33299E162F917C6EB0837C4777D0F24
-{"status": "PASS", "manifest_sha256": "AF6032E0699BB7D8737E8DD6F0C3259E3111B3BFE867ABF1870B693FE6445DC5", "verified_assets": 30, "dpapi_anchors_verified": 1}
-Ran 26 tests in 1.686s
-OK
 ```
 *(Note on Validator Mismatch #2: `WO-G0-plan.md` is frozen/stamped and references `CX_Knowledge_Assistant_Build_Kit\tools\build_v64_bundle.py`; the actual repository path is `AutoRAG_Opus_Handoff\auto_rag_v6_4_agent_kit\build_v64_bundle.py`, which passes `--check` cleanly.)*
 
