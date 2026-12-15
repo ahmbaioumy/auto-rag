@@ -5,6 +5,8 @@ from __future__ import annotations
 import inspect
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -80,6 +82,7 @@ class TestSqlConnector(unittest.TestCase):
             config_service=self.config_svc,
             audit_store=self.audit_store,
         )
+        self.assertTrue(connector.test_connection().ok)
         # 1. Blocked at Step 6 SQL guard.
         with self.assertRaises(SqlSafetyError):
             connector.execute_query("DELETE FROM fact_sales_daily WHERE store_id = 1")
@@ -246,6 +249,104 @@ class TestSqlConnector(unittest.TestCase):
         finally:
             writable_engine.dispose()
 
+    def test_f4_sqlite_probe_collision_and_locked_database_are_not_verified(self) -> None:
+        from autorag.engine.egress_guard import EgressGuard
+
+        # A legacy probe-name table must not be confused with an actual refused write.
+        with closing(sqlite3.connect(self.db_path)) as raw:
+            raw.execute("CREATE TABLE __autorag_ro_probe__ (x INTEGER)")
+            raw.commit()
+        guard = EgressGuard.from_config(self.config, config_service=self.config_svc)
+        writable = create_engine(f"sqlite:///{self.db_path}", poolclass=NullPool)
+        connector = ReadOnlySqlConnector(engine=writable, dialect="sqlite", allowed_tables=F1_ALLOWED_TABLES,
+                                         config=self.config, egress_guard=guard, config_service=self.config_svc)
+        try:
+            status = connector.test_connection()
+            self.assertFalse(status.ok)
+            self.assertFalse(status.read_only_enforced)
+            with closing(sqlite3.connect(self.db_path)) as raw:
+                self.assertEqual(raw.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='__autorag_ro_probe__'").fetchone()[0], "__autorag_ro_probe__")
+        finally:
+            connector.close()
+
+        # A lock error is not evidence that the connection is read-only.
+        lock_db = self.root / "locked.sqlite"
+        with closing(sqlite3.connect(lock_db)) as raw:
+            raw.execute("CREATE TABLE sample (x INTEGER)")
+        locker = sqlite3.connect(lock_db, timeout=0)
+        locker.execute("BEGIN EXCLUSIVE")
+        locked_engine = create_engine(f"sqlite:///{lock_db}", connect_args={"timeout": 0}, poolclass=NullPool)
+        locked = ReadOnlySqlConnector(engine=locked_engine, dialect="sqlite", allowed_tables=("sample",),
+                                      config=self.config, egress_guard=guard, config_service=self.config_svc)
+        try:
+            status = locked.test_connection()
+            self.assertFalse(status.ok)
+            self.assertFalse(status.read_only_enforced)
+        finally:
+            locker.rollback()
+            locker.close()
+            locked.close()
+
+    def test_f4_sqlite_mode_ro_verifies_read_only(self) -> None:
+        connector = ReadOnlySqlConnector.for_sqlite(self.db_path, allowed_tables=F1_ALLOWED_TABLES,
+                                                    config_service=self.config_svc, audit_store=self.audit_store)
+        try:
+            status = connector.test_connection()
+            self.assertTrue(status.ok)
+            self.assertTrue(status.read_only_enforced)
+        finally:
+            connector.close()
+
+    def test_f4_execute_requires_successful_connection_verification(self) -> None:
+        connector = ReadOnlySqlConnector.for_sqlite(self.db_path, allowed_tables=F1_ALLOWED_TABLES,
+                                                    config_service=self.config_svc, audit_store=self.audit_store)
+        try:
+            with self.assertRaises(ConnectorSecurityError) as caught:
+                connector.execute_query("SELECT store_id FROM dim_store")
+            self.assertEqual(str(caught.exception), self.config_svc.get_message("MSG-SQL-07", error_type="verification_required"))
+            self.assertTrue(connector.test_connection().ok)
+            self.assertEqual(len(connector.execute_query("SELECT store_id FROM dim_store")), 3)
+        finally:
+            connector.close()
+
+    def test_f4_sql_success_audit_halt_discards_rows(self) -> None:
+        from autorag.engine.egress_guard import EgressBlockedError, EgressGuard
+
+        guard = EgressGuard.from_config(self.config, config_service=self.config_svc)
+        connector = ReadOnlySqlConnector.for_sqlite(self.db_path, allowed_tables=F1_ALLOWED_TABLES,
+                                                    config_service=self.config_svc, audit_store=self.audit_store,
+                                                    egress_guard=guard)
+        self.assertTrue(connector.test_connection().ok)
+        lock = sqlite3.connect(self.audit_db, timeout=0)
+        lock.execute("BEGIN IMMEDIATE")
+        entered = threading.Event()
+        result: list[object] = []
+        original_record = self.audit_store.record_event
+
+        def _signal_then_record(**kwargs: object) -> None:
+            entered.set()
+            original_record(**kwargs)
+
+        def _execute() -> None:
+            try:
+                result.append(connector.execute_query("SELECT store_id FROM dim_store"))
+            except Exception as exc:
+                result.append(exc)
+
+        with patch.object(self.audit_store, "record_event", side_effect=_signal_then_record):
+            worker = threading.Thread(target=_execute, daemon=True)
+            worker.start()
+            self.assertTrue(entered.wait(timeout=2.0))
+            time.sleep(0.1)
+            guard.state = "EGRESS_HALTED"
+            lock.rollback()
+            worker.join(timeout=3.0)
+        lock.close()
+        connector.close()
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(result), 1)
+        self.assertIsInstance(result[0], EgressBlockedError)
+
     def test_c01_sqlserver_read_only_derived_from_live_has_perms_by_name(self) -> None:
         from autorag.engine.egress_guard import EgressGuard
 
@@ -354,6 +455,7 @@ class TestSqlConnector(unittest.TestCase):
             egress_guard=guard,
         )
         try:
+            self.assertTrue(connector.test_connection().ok)
             def _halt_soon() -> None:
                 import time
 

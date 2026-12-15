@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import sqlite3
 import time
 from collections.abc import Collection, Iterable, Mapping
@@ -105,6 +106,7 @@ class ReadOnlySqlConnector:
         self._audit_store = audit_store
         # Always starts unchecked until verified against the live connection.
         self._principal_checked = False
+        self._connection_verified = False
         self._egress_guard = egress_guard
 
     def _audit(
@@ -152,7 +154,8 @@ class ReadOnlySqlConnector:
         engine = create_engine("sqlite://", creator=_connect_ro, poolclass=NullPool)
 
         @event.listens_for(engine, "connect")
-        def _enforce_query_only(dbapi_conn: Any, _connection_record: Any) -> None:
+        def _enforce_query_only(dbapi_conn: Any, connection_record: Any) -> None:
+            connection_record.info["sqlite_uri_mode_ro"] = True
             cursor = dbapi_conn.cursor()
             cursor.execute("PRAGMA query_only = ON")
             cursor.close()
@@ -250,22 +253,32 @@ class ReadOnlySqlConnector:
 
     @staticmethod
     def _verify_sqlite_read_only(conn: Any) -> bool:
-        """Verify SQLite read-only mode using PRAGMA query_only + harmless rolled-back write probe."""
+        """Verify SQLite read-only mode using query_only and a unique rolled-back write probe."""
         conn.execute(text("SELECT 1")).scalar()
-        _query_only = conn.execute(text("PRAGMA query_only")).scalar()
-        write_refused = False
+        query_only = conn.execute(text("PRAGMA query_only")).scalar()
+        uri_mode_ro = bool(getattr(conn, "info", {}).get("sqlite_uri_mode_ro"))
+        token_bytes = int(get_engine_setting("sql_connector", "sqlite_probe_token_bytes"))
+        probe_name = f"__autorag_ro_probe_{secrets.token_hex(token_bytes)}"
+        savepoint = f"autorag_ro_{secrets.token_hex(token_bytes)}"
         try:
-            conn.execute(text("SAVEPOINT __autorag_ro_probe"))
-            conn.execute(text("CREATE TABLE __autorag_ro_probe__ (x INTEGER)"))
-        except Exception:
-            write_refused = True
+            conn.execute(text(f'SAVEPOINT "{savepoint}"'))
+            conn.execute(text(f'CREATE TABLE "{probe_name}" (x INTEGER)'))
+        except Exception as exc:
+            sqlite_error = exc if isinstance(exc, sqlite3.Error) else getattr(exc, "orig", None)
+            if not isinstance(sqlite_error, sqlite3.Error):
+                return False
+            message = str(sqlite_error).lower()
+            readonly_text = str(get_engine_setting("sql_connector", "sqlite_readonly_error_text"))
+            if readonly_text not in message and "query_only" not in message:
+                return False
+            return query_only == 1 or uri_mode_ro
         finally:
             try:
-                conn.execute(text("ROLLBACK TO SAVEPOINT __autorag_ro_probe"))
-                conn.execute(text("RELEASE SAVEPOINT __autorag_ro_probe"))
+                conn.execute(text(f'ROLLBACK TO SAVEPOINT "{savepoint}"'))
+                conn.execute(text(f'RELEASE SAVEPOINT "{savepoint}"'))
             except Exception:
                 pass
-        return bool(write_refused)
+        return False
 
     def _verify_sqlserver_least_privilege(self, conn: Any) -> None:
         """Execute HAS_PERMS_BY_NAME on live SQL Server connection and enforce least privilege."""
@@ -277,6 +290,7 @@ class ReadOnlySqlConnector:
     def test_connection(self) -> ConnectionStatus:
         """Execute a live read-only probe and derive read_only_enforced / principal_checked from real checks."""
         self._egress_guard.ensure_healthy()
+        self._connection_verified = False
         try:
             if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
                 raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
@@ -286,6 +300,7 @@ class ReadOnlySqlConnector:
                     ro_enforced = self._verify_sqlite_read_only(conn)
                     self._egress_guard.ensure_healthy()
                     if not ro_enforced:
+                        self._connection_verified = False
                         self._audit(
                             kind="sql_test_connection_failed",
                             rule_id="CORE-DB-01",
@@ -304,6 +319,8 @@ class ReadOnlySqlConnector:
                         rule_id="CORE-DB-01",
                         details={"ok": True, "dialect": self._dialect, "read_only_enforced": True},
                     )
+                    self._egress_guard.ensure_healthy()
+                    self._connection_verified = True
                     return ConnectionStatus(
                         ok=True,
                         dialect=self._dialect,
@@ -324,6 +341,8 @@ class ReadOnlySqlConnector:
                         "principal_checked": True,
                     },
                 )
+                self._egress_guard.ensure_healthy()
+                self._connection_verified = True
                 return ConnectionStatus(
                     ok=True,
                     dialect=self._dialect,
@@ -335,6 +354,7 @@ class ReadOnlySqlConnector:
             raise
         except Exception as exc:
             self._principal_checked = False
+            self._connection_verified = False
             self._audit(
                 kind="sql_test_connection_failed",
                 rule_id="CORE-DB-01",
@@ -356,6 +376,10 @@ class ReadOnlySqlConnector:
     ) -> list[dict[str, Any]]:
         """Validate SQL unconditionally via Step 6 sql_guard and execute read-only."""
         self._egress_guard.ensure_healthy()
+        if not self._connection_verified:
+            raise ConnectorSecurityError(
+                self._config_service.get_message("MSG-SQL-07", error_type="verification_required")
+            )
         if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
             raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
         guarded = validate_and_bound_sql(
@@ -408,6 +432,7 @@ class ReadOnlySqlConnector:
                 "row_count": len(rows),
             },
         )
+        self._egress_guard.ensure_healthy()
         return rows
 
     def close(self) -> None:

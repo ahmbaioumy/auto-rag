@@ -196,6 +196,21 @@ KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384
 
 ---
 
+## 7c. Fix round 4 (OWN-21, GPT Luna)
+
+Skills applied: sqlserver-readonly, security-baseline, test-golden, work-protocol (read-only probe, fail-closed, tests first, one worker).
+
+| Item | Finding | Fix | Commit |
+|---|---|---|---|
+| F4-1 | G1-F3-01 / N3-1 | `_verify_sqlite_read_only`: unique random probe table in SAVEPOINT + rollback; only sqlite read-only errors count as refusal; any other error (pre-existing table, locked DB) is not verified; also requires `PRAGMA query_only == 1` or URI mode=ro | `wo-g1-fix4` |
+| F4-2 | C01-exec | `execute_query` refuses (MSG-SQL-07 verification_required) unless `test_connection()` verified this connector | `wo-g1-fix4` |
+| F4-3 | G1-F3-02 | `ensure_healthy()` re-check after success audit write in sql_connector, model_adapter, company_api_tls, tds_tls | `wo-g1-fix4` |
+| F4-4 | R09 | literal scan unwraps BinOp/UnaryOp before Compare allow check; negative self-tests `elapsed > 400 * 1`, `elapsed > -400` | `wo-g1-fix4` |
+
+Fresh run: 76 targeted tests OK; full suite 181 tests OK; 4 proofs PASS. Slice proof (run last): `"polls_completed": 26`, `"max_poll_gap_ms": 1032.47`, `"poll_gap_exceeded_target": true`, `"non_allowlisted_sockets": 0`.
+
+---
+
 ## 8. Carried Items (PM Rulings, Round 2)
 
 1. **(a) Engine-internal config values (`OWN-10`):** Engine-internal values in `autorag/config/g1_config.yaml` are not yet on the admin settings page — promote to schema keys or mark as non-admin internals before `G7` (`OWN-10`).

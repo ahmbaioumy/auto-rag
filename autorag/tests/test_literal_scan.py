@@ -196,6 +196,19 @@ def _is_allowed_numeric_in_context(val: int | float, node: ast.AST, parents: dic
         return False
 
     parent = parents.get(id(node))
+    compared = node
+    compare_parent = parent
+    while isinstance(compare_parent, (ast.BinOp, ast.UnaryOp)):
+        compared = compare_parent
+        compare_parent = parents.get(id(compared))
+    if isinstance(compare_parent, ast.Compare):
+        if val in (0, 1, -1):
+            return True
+        if _is_len_or_count_expr(compare_parent.left) or any(
+            _is_len_or_count_expr(item) for item in compare_parent.comparators
+        ):
+            return True
+        return False
 
     # Distinguish int vs float strictly (2.0 != 2).
     if type(val) is float:
@@ -518,6 +531,8 @@ class TestLiteralScan(unittest.TestCase):
             "x_timeout_10": "x_timeout = 10\n",
             "x_timeout_arith": "x_timeout = 400 * 1\n",
             "elapsed_gt_400": "def f(elapsed):\n    return elapsed > 400\n",
+            "elapsed_gt_arithmetic": "def f(elapsed):\n    return elapsed > 400 * 1\n",
+            "elapsed_gt_negative": "def f(elapsed):\n    return elapsed > -400\n",
             "raise_short": 'raise ValueError("bad")\n',
             "status_dict_short": 'def f():\n    return {"summary": "ok"}\n',
             "generic_get": 'def f(d):\n    return d.get("User-visible message here.")\n',

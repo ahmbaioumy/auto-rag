@@ -26,6 +26,8 @@ paths:
 sql_connector:
   default_sqlserver_port: 1433
   sqlite_progress_handler_steps: 10000
+  sqlite_probe_token_bytes: 12
+  sqlite_readonly_error_text: "attempt to write a readonly database"
 
 tds_tls:
   conn_timeout_sec: 5.0

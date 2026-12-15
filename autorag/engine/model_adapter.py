@@ -326,6 +326,7 @@ class LocalModelAdapter:
                                 "status": "ok",
                             },
                         )
+                        self.egress_guard.ensure_healthy()
                         return {
                             "slot_name": active.slot_name,
                             "engine_type": active.engine_type,

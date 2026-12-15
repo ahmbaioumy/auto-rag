@@ -265,6 +265,7 @@ def send_company_api_request(
         remote_port=port,
         details=audit_details,
     )
+    guard.ensure_healthy()
     if logger is not None:
         logger.info("company_api_call", **audit_details)
 

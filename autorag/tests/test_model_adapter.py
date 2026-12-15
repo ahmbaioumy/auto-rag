@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 
@@ -44,6 +46,52 @@ def _make_guard_and_audit(tmp_dir: Path) -> tuple[ConfigService, EgressGuard, Au
 
 
 class TestModelAdapter(unittest.TestCase):
+    def test_f4_model_success_audit_halt_discards_result(self) -> None:
+        from autorag.engine.egress_guard import EgressBlockedError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            svc, guard, audit = _make_guard_and_audit(root)
+            slot = ModelSlotConfig(
+                slot_name="slot_a", engine_type="bundled_llama_cpp", endpoint_url="http://127.0.0.1:18080",
+                model_id="model", ctx_size=1024, temperature=0.0, max_tokens=64, request_timeout_sec=2.0,
+                malformed_output_retries=0, pending_limit=2, max_concurrent_requests=1,
+            )
+            adapter = LocalModelAdapter(
+                slot, guard, audit_store=audit, config_service=svc,
+                transport=httpx.MockTransport(lambda _req: httpx.Response(200, json={"choices": [{"message": {
+                    "content": '{"intent":"metric_query","confidence":"high"}'
+                }}]})),
+            )
+            locker = sqlite3.connect(audit.db_path, timeout=0)
+            locker.execute("BEGIN IMMEDIATE")
+            entered = threading.Event()
+            result: list[object] = []
+            original_record = audit.record_event
+
+            def _signal_then_record(**kwargs: object) -> None:
+                entered.set()
+                original_record(**kwargs)
+
+            def _complete() -> None:
+                try:
+                    result.append(adapter.complete_json("question", {"intent", "confidence"}))
+                except Exception as exc:
+                    result.append(exc)
+
+            with patch.object(audit, "record_event", side_effect=_signal_then_record):
+                worker = threading.Thread(target=_complete, daemon=True)
+                worker.start()
+                self.assertTrue(entered.wait(timeout=2.0))
+                time.sleep(0.1)
+                guard.state = "EGRESS_HALTED"
+                locker.rollback()
+                worker.join(timeout=3.0)
+            locker.close()
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(len(result), 1)
+            self.assertIsInstance(result[0], EgressBlockedError)
+
     def test_rejects_non_loopback_endpoint_off_host_007(self) -> None:
         for bad_url in (
             "http://0.0.0.0:8080",

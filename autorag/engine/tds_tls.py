@@ -301,12 +301,15 @@ def connect_tds_tls(
                 login_timeout=resolved_timeout,
                 disable_connect_retry=True,
             )
-        if egress_guard is not None and not egress_guard.is_healthy():
+        if egress_guard is not None:
             try:
-                conn.close()
+                egress_guard.ensure_healthy()
             except Exception:
-                pass
-            egress_guard.ensure_healthy()
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                raise
         return conn
     except Exception:
         try:
