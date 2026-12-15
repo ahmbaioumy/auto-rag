@@ -308,12 +308,13 @@ def run_cleanup(
 
     removed_markers = 0
     if marker_dir.is_dir():
-        for f in marker_dir.glob("*.json"):
-            try:
-                f.unlink()
-                removed_markers += 1
-            except OSError as exc:
-                errors.append(f"Failed deleting marker {f}: {exc}")
+        for pattern in ("*.json", "*.cmd"):
+            for f in marker_dir.glob(pattern):
+                try:
+                    f.unlink()
+                    removed_markers += 1
+                except OSError as exc:
+                    errors.append(f"Failed deleting marker {f}: {exc}")
 
     summary = {
         "cleanup_ok": len(errors) == 0,
@@ -362,11 +363,15 @@ def execute_state(state: str, out_path: Path, *, config_path: Path | None = None
 
     py_exe = Path(sys.executable).resolve()
     repo_root = Path.cwd().resolve()
-    probe_cmd = (
-        f'cmd /c "cd /d "{repo_root}" && "{py_exe}" -m autorag.proofs.prove_pub_feas_023 '
-        f'--probe-marker "{marker_path}" --probe-state {state} --scheduled-utc "{sched_iso}""'
+    runner_cmd = marker_dir / f"run_{state}.cmd"
+    runner_cmd.write_text(
+        "@echo off\r\n"
+        f'cd /d "{repo_root}"\r\n'
+        f'"{py_exe}" -m autorag.proofs.prove_pub_feas_023 --probe-marker "{marker_path}" '
+        f'--probe-state {state} --scheduled-utc "{sched_iso}"\r\n',
+        encoding="utf-8",
     )
-    create_cmd = build_schtasks_create_cmd(task_name, probe_cmd, run_at_hhmm)
+    create_cmd = build_schtasks_create_cmd(task_name, f'"{runner_cmd}"', run_at_hhmm)
     res = subprocess.run(create_cmd, capture_output=True, text=True)
     if res.returncode != 0:
         return merge_state_result(
@@ -424,10 +429,9 @@ def execute_state(state: str, out_path: Path, *, config_path: Path | None = None
         finally:
             # Clean up only signed_in task & temp marker, leaving any owner markers intact
             subprocess.run(["schtasks", "/Delete", "/TN", task_name, "/F"], capture_output=True, text=True)
-            if marker_path.exists():
-                marker_path.unlink()
-            if sched_path.exists():
-                sched_path.unlink()
+            for p_tmp in (marker_path, sched_path, runner_cmd):
+                if p_tmp.exists():
+                    p_tmp.unlink()
             try:
                 keyring.delete_password(service, key)
             except PasswordDeleteError:

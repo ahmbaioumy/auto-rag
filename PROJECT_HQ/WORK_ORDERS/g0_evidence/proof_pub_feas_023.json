@@ -4,14 +4,14 @@
   "forced_vault_unavailable_refusal": true,
   "states": {
     "signed_in": {
-      "task_executed": false,
-      "vault_accessible": null,
-      "executed_utc": null,
+      "task_executed": true,
+      "vault_accessible": true,
+      "executed_utc": "2026-12-15T00:10:58.209032+00:00",
       "scheduled_for_utc": "2026-12-15T00:11:00+00:00",
-      "within_scheduled_window": false,
-      "fallback_action": "catch_up_on_wake (PUB-WAKE-004)",
-      "status": "FAIL_FALLBACK_REQUIRED",
-      "recorded_utc": "2026-12-15T00:10:20.936593+00:00"
+      "within_scheduled_window": true,
+      "fallback_action": null,
+      "status": "PASS",
+      "recorded_utc": "2026-12-15T00:10:58.451631+00:00"
     },
     "locked_screen": {
       "task_executed": null,
@@ -41,6 +41,6 @@
       "status": "PENDING_OWNER"
     }
   },
-  "timestamp_utc": "2026-12-15T00:10:20.936593+00:00",
+  "timestamp_utc": "2026-12-15T00:10:58.451631+00:00",
   "overall_status": "PARTIAL_PENDING_OWNER"
 }
