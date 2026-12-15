@@ -17,6 +17,7 @@ from typing import Any
 import keyring
 
 from autorag.tests.fixtures.f1_retail import build_f1_retail_sqlite
+from autorag.testsupport.native_tools import powershell_path, sqlcmd_path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _DB_SCRIPT = _REPO_ROOT / "PROJECT_HQ" / "tools" / "sql_test_fixture_db.ps1"
@@ -104,7 +105,7 @@ def run_fixture_db_setup(
         "slow_probe_rows": int(slow_probe_rows),
     }
     proc = subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_DB_SCRIPT)],
+        [powershell_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_DB_SCRIPT)],
         input=json.dumps(payload, ensure_ascii=True),
         text=True,
         capture_output=True,
@@ -121,7 +122,7 @@ def run_fixture_db_teardown(
     """Non-elevated teardown: drop DB + login via sql_test_fixture_db.ps1, then remove keyring entry."""
     payload = {"op": "teardown"}
     proc = subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_DB_SCRIPT)],
+        [powershell_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_DB_SCRIPT)],
         input=json.dumps(payload, ensure_ascii=True),
         text=True,
         capture_output=True,
@@ -148,7 +149,7 @@ def _query_db_snapshot_once(*, exclude_test_db: bool = True) -> list[dict[str, A
         "ORDER BY d.name, mf.file_id;"
     )
     proc = subprocess.run(
-        ["sqlcmd", "-E", "-S", r"lpc:.\SQLEXPRESS", "-b", "-h", "-1", "-W", "-s", "|", "-Q", sql],
+        [sqlcmd_path(), "-E", "-S", r"lpc:.\SQLEXPRESS", "-b", "-h", "-1", "-W", "-s", "|", "-Q", sql],
         text=True,
         capture_output=True,
         check=True,

@@ -15,6 +15,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
 TOOLS = REPO / "PROJECT_HQ" / "tools"
+sys.path.insert(0, str(REPO))
+from autorag.testsupport.native_tools import powershell_path  # noqa: E402
 FIXTURES = REPO / "autorag" / "tests" / "fixtures" / "real_outputs"
 
 MUTANTS = {
@@ -64,7 +66,7 @@ def run_one(name: str) -> tuple[str, str]:
             return name, "PATTERN_NOT_FOUND"
         core.write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tools / "test_sql_fixture_behavior.ps1")],
+            [powershell_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tools / "test_sql_fixture_behavior.ps1")],
             capture_output=True,
             text=True,
         )

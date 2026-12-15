@@ -22,6 +22,7 @@ import psutil
 import pytds
 
 from autorag.engine.audit import AuditStore
+from autorag.testsupport.native_tools import sqlcmd_path
 from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressBlockedError, EgressGuard, LoopbackForwarder
 from autorag.engine.sql_connector import ReadOnlySqlConnector
@@ -179,7 +180,7 @@ def _poll_dm_exec_requests_clear(username: str, max_wait_sec: float) -> tuple[bo
     deadline = t0 + max_wait_sec
     while True:
         proc = subprocess.run(
-            ["sqlcmd", "-E", "-S", r"lpc:.\SQLEXPRESS", "-b", "-h", "-1", "-W", "-Q", sql],
+            [sqlcmd_path(), "-E", "-S", r"lpc:.\SQLEXPRESS", "-b", "-h", "-1", "-W", "-Q", sql],
             text=True,
             capture_output=True,
         )

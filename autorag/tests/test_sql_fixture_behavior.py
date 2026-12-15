@@ -14,6 +14,7 @@ from unittest.mock import patch
 from cryptography.hazmat.primitives.serialization import BestAvailableEncryption, pkcs12
 
 from autorag.proofs.prove_g1_live_sql import compare_db_snapshots
+from autorag.testsupport.native_tools import powershell_path
 from autorag.testsupport.sql_fixture_driver import capture_db_snapshot, read_sql_registry_snapshots
 from autorag.testsupport.tds_fixtures import _build_ephemeral_ca_and_server_cert_in_memory
 
@@ -46,7 +47,7 @@ class TestSqlFixtureBehavior(unittest.TestCase):
     def test_admin_core_behavior_cases_a_b_c_e(self) -> None:
         self.assertTrue(_PS1_BEHAVIOR_SUITE.is_file(), f"Missing {_PS1_BEHAVIOR_SUITE}")
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_PS1_BEHAVIOR_SUITE)],
+            [powershell_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_PS1_BEHAVIOR_SUITE)],
             text=True,
             capture_output=True,
         )
@@ -246,7 +247,7 @@ if ($null -ne $netSnap) {
 } | ConvertTo-Json -Depth 12 -Compress
 """
             proc = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps_smoke],
+                [powershell_path(), "-NoProfile", "-Command", ps_smoke],
                 text=True,
                 capture_output=True,
                 env={

@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from autorag.engine.config import ConfigService, get_engine_setting, get_message
+from autorag.testsupport.native_tools import powershell_path
 from autorag.engine.tds_tls import validate_forwarder_bind
 
 _TDS_HDR_STRUCT = struct.Struct(">BBHHBB")
@@ -155,7 +156,7 @@ def protect_secret_dpapi(secret: str, out_path: Path) -> Path:
         "[IO.File]::WriteAllBytes($env:DPAPI_OUT_PATH, $enc)"
     )
     subprocess.run(
-        ["powershell", "-NoProfile", "-Command", ps_script],
+        [powershell_path(), "-NoProfile", "-Command", ps_script],
         input=secret,
         text=True,
         check=True,

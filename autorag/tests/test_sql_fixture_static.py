@@ -21,6 +21,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import pkcs12
 
+from autorag.testsupport.native_tools import powershell_path
 from autorag.testsupport.sql_fixture_driver import generate_strong_password
 from autorag.testsupport.tds_fixtures import (
     check_pki_leftovers,
@@ -68,7 +69,7 @@ $types = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Languag
 } | ConvertTo-Json -Depth 6
 """
     proc = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", script],
+        [powershell_path(), "-NoProfile", "-Command", script],
         text=True,
         capture_output=True,
         check=True,
@@ -189,7 +190,7 @@ $diffCmp = Compare-RegistrySnapshots -ExpectedSnapshots $parsed -ActualSnapshots
 } | ConvertTo-Json -Depth 6
 """
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_test],
+            [powershell_path(), "-NoProfile", "-Command", ps_test],
             text=True,
             capture_output=True,
             check=True,
@@ -296,7 +297,7 @@ $diffCmp = Compare-RegistrySnapshots -ExpectedSnapshots $parsed -ActualSnapshots
                 "[Text.Encoding]::UTF8.GetString($p)"
             )
             pw = subprocess.check_output(
-                ["powershell", "-NoProfile", "-Command", unprotect_cmd],
+                [powershell_path(), "-NoProfile", "-Command", unprotect_cmd],
                 text=True,
                 env={**os.environ, "DPAPI_IN_PATH": str(dpapi_path)},
             ).strip()
