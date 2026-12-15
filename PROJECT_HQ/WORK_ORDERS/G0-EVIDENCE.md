@@ -5,7 +5,7 @@
 - **Plan:** [WO-G0-plan.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G0-plan.md) — SHA-256 `29DCB14EDC77318ABE7200E5392C128F27FABE44911AB5E0D259DF94FF2BD1A5` (verified unchanged)
 - **Date (UTC):** `2026-12-15`
 - **Host Scope:** `dev_pc_only` (Windows 11 `10.0.26300-SP0`, standard user `is_admin: false`, 15.84 GB RAM, 8 CPU cores, `avx2_supported: true`, 55.5 GB disk free) — low-spec & high-spec target PCs deferred to `WO-G0b` (PM Ruling #4).
-- **Verdict:** **PASS_WITH_PENDING_OWNER** — per-item status: Steps 1–6 **PASS**; Step 7 **PASS** (`guard-active, connected`; Airplane-mode 5-min soak still `PENDING_OWNER`); Step 8 **PENDING_OWNER** (`signed_in` **PASS**; `locked_screen`, `sleep_wake`, `signed_out` pending owner execution at 09:00 via [G0-OWNER-RUNBOOK.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/G0-OWNER-RUNBOOK.md)); Step 9 **PASS** (component evidence only; live SQL `OFF-FWD-016` remains `DEFERRED_LIVE_SQL_TO_G1`, SQL connectivity **DISABLED**); Step 10 **PASS** (gates re-run 2026-12-15).
+- **Verdict:** **PASS** — per-item status: Steps 1–6 **PASS**; Step 7 **PASS** (`guard-active, connected` + owner Airplane-mode 5-min soak `guard-active, disconnected` **PASS**); Step 8 **PASS** (all 4 states `signed_in`, `locked_screen`, `sleep_wake`, `signed_out` + `--collect` + `--cleanup` **PASS**, marker dir empty); Step 9 **PASS** (component evidence only; live SQL `OFF-FWD-016` remains `DEFERRED_LIVE_SQL_TO_G1`, SQL connectivity **DISABLED**); Step 10 **PASS** (gates re-run 2026-12-15).
 
 ---
 
@@ -19,8 +19,8 @@
 | **Step 4** | `tools/check_kit.py` (`OI-02`: `date`/all types, strict unknown-group fail, all active docs, 380 refs) & strict exact-match/LGPL manifest verifier | **PASS** | `d6ad2f0`, `011be74`, `1732cb6`, `dc5cb7c`, `0e16bd5`, `44a16e9` | [check_kit.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py), [manifest.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tools/manifest.py), [test_manifest.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_manifest.py), [test_check_kit.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_check_kit.py) |
 | **Step 5** | Lean offline staging, runtime/DLL tree hashes (3,936 + 52 files), 35 real upstream licence texts, full `REUSE_MAP` inventory | **PASS** | `d270e2a`, `011be74`, `1732cb6`, `dc5cb7c` | [offline_manifest.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/manifests/offline_manifest.json), [manifest_anchor.sha256](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/manifests/manifest_anchor.sha256), [python_runtime_anchor.sha256](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/manifests/python_runtime_anchor.sha256), [staging_inventory.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/staging_inventory.md) |
 | **Step 6** | Proof (a): offline loopback `llama-server` (`g0_proofs.yaml`, external prompts, tree-hash + DPAPI verify) | **PASS** | `54981df`, `00af3d3`, `f9fa9f1` | [proof_llm_loopback.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_llm_loopback.json), [g0_proofs.yaml](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/config/g0_proofs.yaml), [prove_llm_loopback.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/proofs/prove_llm_loopback.py) |
-| **Step 7** | Proof (b): real socket intercept, own-PID halt, separate TCP & UDP child kills, fail-closed `AccessDenied`, readiness-gated 3-min soak (`guard-active, connected`, `server_ready_wait_sec=3.97`, `readiness_max_poll_gap_ms=463.69`, `max_gap_ms=463.69`, `health_probes_ok=6/6`) + explicit pass marks (`<=500ms`) & owner Airplane-mode step | **PASS** (`guard-active, connected`; Airplane-mode 5-min step `PENDING_OWNER`) | `1fb3b6d`, `c15c7e6`, `ee594eb`, `e43e009`, `f9fa9f1`, `0297ef7`, `72742fd` | [proof_zero_egress.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_zero_egress.json), [proof_offline_30min.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_offline_30min.json) |
-| **Step 8** | Proof (c): `PUB-FEAS-023` split schedule/`--collect` (45s window vs 2-min owner wait, strict timestamps), loud cleanup, plain-English runbook | **PENDING_OWNER** (`signed_in` **PASS**) | `ea872fc`, `4ca996d`, `07e03fe`, `61a6f57` | [proof_pub_feas_023.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_pub_feas_023.json), [G0-OWNER-RUNBOOK.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/G0-OWNER-RUNBOOK.md) |
+| **Step 7** | Proof (b): real socket intercept, own-PID halt, separate TCP & UDP child kills, fail-closed `AccessDenied`, readiness-gated 3-min soak (`guard-active, connected`, `server_ready_wait_sec=3.97`, `readiness_max_poll_gap_ms=463.69`, `max_gap_ms=463.69`, `health_probes_ok=6/6`) + explicit pass marks (`<=500ms`) & owner Airplane-mode 5-min soak (`guard-active, disconnected`, `elapsed_sec=300.12`, `max_poll_gap_ms=407.78`, `health_probes_ok=10/10`, `non_allowlisted_sockets=0`) | **PASS** | `1fb3b6d`, `c15c7e6`, `ee594eb`, `e43e009`, `f9fa9f1`, `0297ef7`, `72742fd` | [proof_zero_egress.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_zero_egress.json), [proof_offline_30min.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_offline_30min.json), [proof_offline_5min_airplane.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_offline_5min_airplane.json) |
+| **Step 8** | Proof (c): `PUB-FEAS-023` split schedule/`--collect` (all 4 states `signed_in`, `locked_screen`, `sleep_wake`, `signed_out`), loud `--cleanup` done by owner, marker dir empty | **PASS** | `ea872fc`, `4ca996d`, `07e03fe`, `61a6f57` | [proof_pub_feas_023.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_pub_feas_023.json), [G0-OWNER-RUNBOOK.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/G0-OWNER-RUNBOOK.md) |
 | **Step 9** | Proof (d): `OFF-FWD-016` component evidence (`g0_proofs.yaml`, `DEFERRED_LIVE_SQL_TO_G1`) | **PASS** (component evidence only; SQL disabled) | `86e6630`, `00af3d3` | [proof_off_fwd_016.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g0_evidence/proof_off_fwd_016.json), [OPEN_ITEMS.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/docs/OPEN_ITEMS.md) |
 | **Step 10** | Manifest verify, kit restamp, `build_v64_bundle.py --check`, kit/autorag tests, `check_kit.py` & Check 12 | **PASS** | `4c7f522`, `44a16e9`, `64a57a8` | [G0-EVIDENCE.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/G0-EVIDENCE.md) |
 
@@ -54,14 +54,19 @@ $ autorag_staging\python\python.exe -m autorag.proofs.prove_zero_egress --mode o
 ```
 *(The soak timer now starts only after `llama-server /health` returns 200; egress polling covers the ready wait. Readiness and soak gaps share one measured max: `readiness_max_poll_gap_ms 463.69`, `max_poll_gap_ms 463.69 <= 500`; `health_probes_ok 6 >= expected 6`, `non_allowlisted_sockets == 0`, `all_passed true`.)*
 
-### Step 8 — Split Schedule / `--collect` / Loud `--cleanup` (`signed_in` PASS)
+### Step 7 (Owner) — Airplane-Mode 5-Min Soak (`g0_evidence/proof_offline_5min_airplane.json`)
 ```text
-Ran 5 tests in 0.109s
-OK
-{"proof": "pub_feas_023", "keyring_backend": "WinVaultKeyring", "forced_vault_unavailable_refusal": true, "states": {"signed_in": {"task_executed": true, "vault_accessible": true, "executed_utc": "2026-12-15T00:10:58.209032+00:00", "scheduled_for_utc": "2026-12-15T00:11:00+00:00", "within_scheduled_window": true, "fallback_action": null, "status": "PASS", "recorded_utc": "2026-12-15T00:10:58.451631+00:00"}, "locked_screen": {"status": "PENDING_OWNER"}, "sleep_wake": {"status": "PENDING_OWNER"}, "signed_out": {"status": "PENDING_OWNER"}}, "overall_status": "PARTIAL_PENDING_OWNER"}
-{"cleanup_ok": true, "vault_credential": "already_absent", "removed_markers": 0, "errors": []}
-PUB_FEAS_023_CLEANUP_OK
+{"proof": "offline_soak", "timestamp_utc": "2026-12-15T07:31:54.597096+00:00", "observation_mode": "guard-active, disconnected", "network_interfaces_snapshot": {"non_loopback_adapters_up": [], "nic_disconnected": true}, "duration_min_requested": 5.0, "readiness_max_poll_gap_ms": 407.78, "elapsed_sec": 300.12, "max_poll_gap_ms": 407.78, "health_probes_ok": 10, "expected_health_probes": 10, "unreadable_socket_errors": 0, "non_allowlisted_sockets": 0, "pass_marks": {"max_poll_gap_limit_ms": 500.0, "expected_health_probes": 10, "require_disconnected": true, "all_passed": true}, "evidence_scope": "bounded_detect_and_kill", "status": "PASS"}
 ```
+*(Owner Airplane-mode 5-min soak: `observation_mode` `"guard-active, disconnected"`, `nic_disconnected` `true`, `elapsed_sec` `300.12`, `max_poll_gap_ms` `407.78`, `health_probes_ok` `10/10`, `non_allowlisted_sockets` `0`, `all_passed` `true`, `status` `PASS`.)*
+
+### Step 8 — Split Schedule / `--collect` / Loud `--cleanup` (All 4 States PASS)
+Quoted from `g0_evidence/proof_pub_feas_023.json` (`overall_status: "PASS"`, `timestamp_utc: "2026-12-15T06:39:31.490369+00:00"`):
+- `signed_in`: **PASS** — `executed_utc`: `2026-12-15T01:21:40.404484+00:00` vs `scheduled_for_utc`: `2026-12-15T01:22:00+00:00` (`within_scheduled_window: true`, `vault_accessible: true`)
+- `locked_screen`: **PASS** — `executed_utc`: `2026-12-15T06:17:00.950960+00:00` vs `scheduled_for_utc`: `2026-12-15T06:17:00+00:00` (`within_scheduled_window: true`, `vault_accessible: true`)
+- `sleep_wake`: **PASS** — `executed_utc`: `2026-12-15T06:35:00.760141+00:00` vs `scheduled_for_utc`: `2026-12-15T06:35:00+00:00` (`within_scheduled_window: true`, `vault_accessible: true`)
+- `signed_out`: **PASS** — `executed_utc`: `2026-12-15T06:36:01.680249+00:00` vs `scheduled_for_utc`: `2026-12-15T06:36:00+00:00` (`within_scheduled_window: true`, `vault_accessible: true`)
+- Cleanup done by owner (`--cleanup`), marker dir empty (`PUB_FEAS_023_CLEANUP_OK`).
 
 ### Step 10 — Kit Restamp, Bundle Check (`AutoRAG_Opus_Handoff\auto_rag_v6_4_agent_kit\build_v64_bundle.py --check`), Kit Checks & Clean-Copy Staged Runtime
 ```text
@@ -97,9 +102,8 @@ ZERO_IT_POC_OK files=20 violations=0 self_test=PASS
 
 ---
 
-## 3. Pending Owner & Deferred Follow-Up Items
+## 3. Deferred Follow-Up Items
 
-1. **Owner-Assisted `PUB-FEAS-023` States (`PENDING_OWNER`):** Owner to run `locked_screen`, `sleep_wake`, `signed_out`, `--collect`, and `--cleanup` at 09:00 via [G0-OWNER-RUNBOOK.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/G0-OWNER-RUNBOOK.md) (standard user, zero admin).
-2. **Target PCs (`WO-G0b`):** Low-spec & high-spec target PCs deferred per PM Ruling #4.
-3. **Live SQL `OFF-FWD-016` (`DEFERRED_LIVE_SQL_TO_G1`, `OI-35`):** SQL connectivity stays **DISABLED** until live TDS TLS hostname validation is proven on owner-provided read-only SQL Server (`python-tds` MIT fallback tracked).
-4. **Residual Risk (`N-2`):** User-mode `psutil` polling retains `<250 ms` target polling + measured `max_poll_gap_ms` native short-burst residual risk; OS/kernel firewall blocking remains `post-POC` (`OWN-19`).
+1. **Target PCs (`WO-G0b`):** Low-spec & high-spec target PCs deferred per PM Ruling #4.
+2. **Live SQL `OFF-FWD-016` (`DEFERRED_LIVE_SQL_TO_G1`, `OI-35`):** SQL connectivity stays **DISABLED** until live TDS TLS hostname validation is proven on owner-provided read-only SQL Server (`python-tds` MIT fallback tracked).
+3. **Residual Risk (`N-2`):** User-mode `psutil` polling retains `<250 ms` target polling + measured `max_poll_gap_ms` native short-burst residual risk; OS/kernel firewall blocking remains `post-POC` (`OWN-19`).
