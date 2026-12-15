@@ -30,6 +30,7 @@ from autorag.engine.sql_guard import SqlSafetyError
 from autorag.engine.tds_tls import (
     ForwarderConfigError,
     connect_tds_tls,
+    get_tds_tls_cipher,
     get_tds_tls_peer_not_after,
     get_tds_tls_protocol_version,
 )
@@ -116,6 +117,70 @@ def tds_obfuscate_password(secret: str) -> bytes:
     """Return TDS LOGIN7 obfuscated password bytes (UTF-16LE, nibble swap then XOR 0xA5)."""
     raw = secret.encode("utf-16-le")
     return bytes((((b << 4) | (b >> 4)) & 0xFF) ^ 0xA5 for b in raw)
+
+
+def _observe_connection(spid: int) -> dict[str, str | None]:
+    """Read sys.dm_exec_connections for *spid* via the owner's Windows login (lpc:, no elevation).
+
+    autorag_ro has no VIEW SERVER STATE (by design), so CONNECTIONPROPERTY('encrypt_option')
+    is NULL on its own session; the server-side truth must come from a separate observer.
+    """
+    sql = (
+        "SET NOCOUNT ON; "
+        "SELECT CAST(encrypt_option AS nvarchar(10)) + N'|' + CAST(net_transport AS nvarchar(40)) "
+        "+ N'|' + CAST(auth_scheme AS nvarchar(40)) "
+        f"FROM sys.dm_exec_connections WHERE session_id = {int(spid)};"
+    )
+    proc = subprocess.run(
+        [sqlcmd_path(), "-E", "-S", r"lpc:.\SQLEXPRESS", "-b", "-h", "-1", "-W", "-Q", sql],
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode == 0:
+        for ln in proc.stdout.splitlines():
+            parts = ln.strip().split("|")
+            if len(parts) == 3:
+                return {"encrypt_option": parts[0], "net_transport": parts[1], "auth_scheme": parts[2]}
+    return {"encrypt_option": None, "net_transport": None, "auth_scheme": None}
+
+
+def evaluate_s5a(
+    *,
+    observed: dict[str, str | None],
+    client_tls_version: str | None,
+    client_cipher: str | None,
+    not_after: datetime | None,
+    min_not_after: datetime,
+    cleartext_login7_count: int,
+    client_bytes_after_handshake: int,
+    spid: int | None,
+) -> dict[str, Any]:
+    """Build the S5.a result: server-side (observer) and client-side (TLS object) must agree."""
+    enc_opt = observed.get("encrypt_option")
+    net_transport = observed.get("net_transport")
+    cert_lifetime_ok = bool(not_after is not None and not_after >= min_not_after)
+    return {
+        "session_id": spid,
+        "encrypt_option": enc_opt,
+        "net_transport": net_transport,
+        "auth_scheme": observed.get("auth_scheme"),
+        "observer": "sys.dm_exec_connections via owner Windows login (lpc:)",
+        "tls_version": client_tls_version,
+        "tls_cipher": client_cipher,
+        "cert_not_after_utc": not_after.isoformat() if not_after else None,
+        "cert_lifetime_ok": cert_lifetime_ok,
+        "cleartext_login7_count": cleartext_login7_count,
+        "client_bytes_after_handshake": client_bytes_after_handshake,
+        "passed": (
+            str(enc_opt or "").upper() == "TRUE"
+            and str(net_transport or "").upper() == "TCP"
+            and str(client_tls_version or "").startswith("TLSv1.")
+            and bool(client_cipher)
+            and cert_lifetime_ok
+            and cleartext_login7_count == 0
+            and client_bytes_after_handshake > 0
+        ),
+    }
 
 
 def _count_secret_leaks(
@@ -506,37 +571,26 @@ def run_proof(
                         )
                         try:
                             tls_ver = get_tds_tls_protocol_version(conn)
+                            tls_cipher = get_tds_tls_cipher(conn)
                             not_after = get_tds_tls_peer_not_after(conn)
                             cur = conn.cursor()
-                            cur.execute(
-                                "SELECT CONNECTIONPROPERTY('encrypt_option') AS encrypt_option, "
-                                "CONNECTIONPROPERTY('net_transport') AS net_transport"
-                            )
-                            row_props = cur.fetchall()[0]
-                            enc_opt = str(row_props[0])
-                            net_transport = str(row_props[1])
+                            cur.execute("SELECT @@SPID")
+                            spid = int(cur.fetchall()[0][0])
                             cur.close()
+                            observed = _observe_connection(spid)  # while the session is open
                         finally:
                             conn.close()
                     min_not_after = datetime.now(timezone.utc) + timedelta(days=365 * min_cert_years)
-                    cert_lifetime_ok = bool(not_after is not None and not_after >= min_not_after)
-                    s5_a = {
-                        "tls_version": tls_ver,
-                        "encrypt_option": enc_opt,
-                        "net_transport": net_transport,
-                        "cert_not_after_utc": not_after.isoformat() if not_after else None,
-                        "cert_lifetime_ok": cert_lifetime_ok,
-                        "cleartext_login7_count": fwd.cleartext_login7_count,
-                        "client_bytes_after_handshake": fwd.client_bytes_after_handshake,
-                        "passed": (
-                            enc_opt.upper() == "TRUE"
-                            and net_transport.upper() == "TCP"
-                            and str(tls_ver or "").startswith("TLSv1.")
-                            and cert_lifetime_ok
-                            and fwd.cleartext_login7_count == 0
-                            and fwd.client_bytes_after_handshake > 0
-                        ),
-                    }
+                    s5_a = evaluate_s5a(
+                        observed=observed,
+                        client_tls_version=tls_ver,
+                        client_cipher=tls_cipher,
+                        not_after=not_after,
+                        min_not_after=min_not_after,
+                        cleartext_login7_count=fwd.cleartext_login7_count,
+                        client_bytes_after_handshake=fwd.client_bytes_after_handshake,
+                        spid=spid,
+                    )
 
                 # S5.b: Negatives (MSG-TDS-05 wrong hostname, MSG-TDS-06 / OpenSSL.SSL.Error wrong CA, ForwarderConfigError)
                 wrong_host = f"wrong-{expected_hostname}"

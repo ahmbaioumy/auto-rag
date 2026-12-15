@@ -131,37 +131,53 @@ class TdsTlsStreamCounter:
             return self._client.tls_started
 
 
-def get_tds_tls_protocol_version(conn: Any) -> str | None:
-    """Extract client TLS protocol version name (e.g. 'TLSv1.2') from a pytds connection."""
+def _tds_tls_conn(conn: Any) -> Any | None:
+    """Return the live OpenSSL connection object of a python-tds connection, or None."""
+    tds_socket = getattr(conn, "_tds_socket", None)
     candidates = [
-        getattr(getattr(conn, "_conn", None), "sock", None),
-        getattr(getattr(getattr(conn, "main_session", None), "_writer", None), "_transport", None),
+        getattr(tds_socket, "sock", None),
+        getattr(getattr(getattr(tds_socket, "main_session", None), "_writer", None), "_transport", None),
     ]
     for sock in candidates:
         tls_conn = getattr(sock, "_tls_conn", None)
-        if tls_conn is not None and hasattr(tls_conn, "get_protocol_version_name"):
-            try:
-                return str(tls_conn.get_protocol_version_name())
-            except Exception:
-                return None
+        if tls_conn is not None:
+            return tls_conn
+    return None
+
+
+def get_tds_tls_protocol_version(conn: Any) -> str | None:
+    """Extract client TLS protocol version name (e.g. 'TLSv1.2') from a pytds connection."""
+    tls_conn = _tds_tls_conn(conn)
+    if tls_conn is not None and hasattr(tls_conn, "get_protocol_version_name"):
+        try:
+            return str(tls_conn.get_protocol_version_name())
+        except Exception:
+            return None
+    return None
+
+
+def get_tds_tls_cipher(conn: Any) -> str | None:
+    """Extract the negotiated client TLS cipher name from a pytds connection."""
+    tls_conn = _tds_tls_conn(conn)
+    if tls_conn is not None and hasattr(tls_conn, "get_cipher_name"):
+        try:
+            name = tls_conn.get_cipher_name()
+            return str(name) if name else None
+        except Exception:
+            return None
     return None
 
 
 def get_tds_tls_peer_not_after(conn: Any) -> Any | None:
     """Extract peer leaf certificate notAfter UTC datetime from a pytds connection."""
-    candidates = [
-        getattr(getattr(conn, "_conn", None), "sock", None),
-        getattr(getattr(getattr(conn, "main_session", None), "_writer", None), "_transport", None),
-    ]
-    for sock in candidates:
-        tls_conn = getattr(sock, "_tls_conn", None)
-        if tls_conn is not None and hasattr(tls_conn, "get_peer_certificate"):
-            try:
-                peer = tls_conn.get_peer_certificate()
-                if peer is not None:
-                    return peer.to_cryptography().not_valid_after_utc
-            except Exception:
-                return None
+    tls_conn = _tds_tls_conn(conn)
+    if tls_conn is not None and hasattr(tls_conn, "get_peer_certificate"):
+        try:
+            peer = tls_conn.get_peer_certificate()
+            if peer is not None:
+                return peer.to_cryptography().not_valid_after_utc
+        except Exception:
+            return None
     return None
 
 
