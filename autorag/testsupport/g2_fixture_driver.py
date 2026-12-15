@@ -156,7 +156,7 @@ def verify_ro_readonly(*, keyring_service: str = "autorag-sql", username: str = 
         )
     finally:
         conn.close()
-    result["insert_refused"], result["insert_detail"] = refused("INSERT INTO dbo.ops_scratch (scratch_id, scratch_text) VALUES (9999, 'x')")
+    result["insert_refused"], result["insert_detail"] = refused("INSERT INTO dbo.ops_scratch (scratch_id, scratch_text, scratch_email) VALUES (9999, 'x', 'x@example.invalid')")
     result["update_refused"], result["update_detail"] = refused("UPDATE dbo.dim_item SET item_name = 'x' WHERE item_id = 1000")
     result["deny_column_refused"], result["deny_detail"] = refused("SELECT internal_flag FROM dbo.fact_events")
     return result

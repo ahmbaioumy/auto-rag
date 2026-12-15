@@ -425,13 +425,14 @@ _TABLES: tuple[_Table, ...] = (
 )
 
 # column -> (class, detect_by for base names, detect_by for renamed names, reason id)
-# Renamed variant: Arabic/transliterated names cannot be relied on, so those columns are found by VALUE only.
+# Renamed variant: Arabic/transliterated names cannot be relied on, so every column except alt_email is found by VALUE
+# (mobile_num: an 11-digit run, plan A1 "national-ID-like digit runs"); alt_email has too few values and is hidden (B1b).
 _NS_USERS = ("not_scanned_users_table",)
 _NS_EXCL = ("not_scanned_excluded_table",)
 _SENSITIVE: dict[tuple[str, str], tuple[str, tuple[str, ...], tuple[str, ...], str | None]] = {
     ("contact", "email"): ("email", ("name", "value"), ("value",), None),
     ("contact", "phone"): ("phone", ("name", "value"), ("value",), None),
-    ("contact", "mobile_num"): ("phone_number", ("name", "value"), ("name",), None),
+    ("contact", "mobile_num"): ("phone_number", ("name", "value"), ("value",), None),
     ("contact", "pwd_hash"): ("password_hash", ("name", "value"), ("value",), None),
     ("contact", "pwd_salt"): ("salt", ("name", "value"), ("value",), None),
     ("contact", "x_k7"): ("secret_value_only", ("value",), ("value",), None),
@@ -497,7 +498,7 @@ _PAIRS = (
     ("role_playing_closed", "fact_events", ("closed_date_id",), "dim_date", ("date_id",), True, "declared_fk", "verified-proof", None, "Second role-playing FK to the same date table, distinct column set."),
     ("competing_path_direct", "route_fact", ("hub_id",), "dim_hub", ("hub_id",), True, "declared_fk", "ambiguous", None, "Path 1: direct FK; path 2 goes through hub_map over the SAME column set (FIXTURES e4)."),
     ("competing_path_via_map", "route_fact", ("hub_id",), "hub_map", ("hub_id",), True, "declared_fk", "ambiguous", None, "First hop of the competing 2-hop path."),
-    ("competing_path_map_to_hub", "hub_map", ("hub_id",), "dim_hub", ("hub_id",), True, "declared_fk", "ambiguous", None, "Second hop of the competing 2-hop path."),
+    ("competing_path_map_to_hub", "hub_map", ("hub_id",), "dim_hub", ("hub_id",), True, "declared_fk", "verified-proof", None, "Second hop of the 2-hop route: starts from its own column set, so it keeps its own label (R7)."),
     ("composite_fk", "batch_line_note", ("batch_id", "line_no"), "batch_line", ("batch_id", "line_no"), True, "declared_fk", "verified-proof", None, "Composite declared FK = one multi-column edge."),
     ("declared_fk_ext", "partner_site", ("partner_id",), "partner", ("partner_id",), True, "declared_fk", "verified-proof", None, "Declared FK inside the second schema."),
     ("undeclared_real_join", "fact_events", ("partner_id",), "partner", ("partner_id",), False, "inference", "inferred", None, "Undeclared, key domain 25, inclusion 1.0, sparse key span; crosses schemas."),
@@ -506,6 +507,8 @@ _PAIRS = (
     ("small_domain_decoy", "fact_events", ("status_code",), "ref_color", ("code",), False, "inference", "corroboration_needed", None, "Key domain 5 < 20: chance overlap only."),
     ("name_identical_unrelated", "ref_color", ("code",), "ref_size", ("code",), False, "inference", "corroboration_needed", None, "Same column name on both sides, unrelated meaning (A11)."),
     ("chance_overlap_decoy", "seq_alpha", ("seq_no",), "seq_beta", ("seq_no",), False, "inference", "corroboration_needed", None, "Dense 1..50 vs 1..50, p = 1.0 (SEM-CHANCE-013)."),
+    ("text_overlap_pair", "dim_zone", ("zone_name",), "dim_hub", ("hub_name",), False, "inference", "inferred", None, "Text pair, 7 of 24 names overlap by chance of the word lists; N = 10^9 by the contract formula, p tiny, inclusion 0.29 -> inferred (R5)."),
+    ("n_gt_N_pair", "fact_events", ("amount",), "seq_beta", ("seq_no",), False, "inference", "corroboration_needed", None, "Child has 90 distinct values, parent span is 50: n > N so p = 1 (R6); inclusion is computed as usual."),
     ("rejected_pair", "batch_line", ("batch_id",), "dim_zone", ("zone_id",), False, "inference", "rejected", None, "Type-compatible keys with inclusion 0."),
     ("not_trusted_fk", "item_link", ("item_id",), "dim_item", ("item_id",), True, "declared_fk", "verified-proof", "inferred", "SQL Server: FK created WITH NOCHECK is not trusted."),
     ("disabled_fk", "item_link", ("zone_id",), "dim_zone", ("zone_id",), True, "declared_fk", "verified-proof", "inferred", "SQL Server: FK is disabled."),
@@ -772,18 +775,26 @@ _VIEW_PAIRS = {("audit_note", ("event_id",), "fact_events", ("event_id",))}
 _COMPETING = {
     ("route_fact", ("hub_id",), "dim_hub", ("hub_id",)): "hub_route",
     ("route_fact", ("hub_id",), "hub_map", ("hub_id",)): "hub_route",
-    ("hub_map", ("hub_id",), "dim_hub", ("hub_id",)): "hub_route",
 }
 _ROLE_PLAYING = {"role_playing_opened", "role_playing_closed"}
 
 
 def _chance_p(child: set, parent: set) -> float:
-    """Exact right-tail hypergeometric p (SEMANTIC_CONTRACT section 4). Text keys: span unknown, so N = K."""
+    """Exact right-tail hypergeometric p (SEMANTIC_CONTRACT section 4:174-177).
+
+    Integer keys: N = max(max - min + 1, K). Text keys (:176): N = min(|alphabet|^L, 10^9) floored at K, where the
+    alphabet is the set of distinct characters observed across both columns and L is the maximum value length.
+    If child distinct > N the p-value is 1 (ruling R6).
+    """
     k, n = len(parent), len(child)
     ordered = sorted(parent)
-    span = ordered[-1] - ordered[0] + 1 if isinstance(ordered[0], int) else k
-    big_n = max(span, k)
-    if n > big_n:  # child has more distinct values than the parent span: no significance possible
+    if isinstance(ordered[0], int):
+        big_n = max(ordered[-1] - ordered[0] + 1, k)
+    else:
+        alphabet = set("".join(child | parent))
+        longest = max(len(v) for v in child | parent)
+        big_n = max(min(len(alphabet) ** longest, 10**9), k)
+    if n > big_n:
         return 1.0
     overlap = len(child & parent)
     total = math.comb(big_n, n)
@@ -817,7 +828,7 @@ def _candidate_pairs() -> list[dict]:
     parents: list[tuple[str, tuple[str, ...]]] = []
     for (tn, cn), vals in col_vals.items():
         nn = [v for v in vals if v is not None]
-        if len(nn) == len(_ROWS[tn]()) and len(set(nn)) == len(nn):
+        if nn and len(set(nn)) == len(nn):  # data-unique over its non-NULL values
             parents.append((tn, (cn,)))
     parents += [(t.name, t.pk) for t in tabs if len(t.pk) > 1]
     children: list[tuple[str, tuple[str, ...]]] = [(tn, (cn,)) for (tn, cn) in col_vals]
@@ -957,21 +968,6 @@ def build_answer_key(variant: str = "base") -> dict:
         if grp:
             pair["competing_group"] = grp
         pairs.append(pair)
-    candidates = []
-    for c in _candidate_pairs():
-        ct, ccols, pt, pcols = c["key"]
-        item = {
-            "id": c["id"],
-            "from": {"schema": _table(ct).schema, "table": n.table(ct), "columns": [n.col(ct, x) for x in ccols]},
-            "to": {"schema": _table(pt).schema, "table": n.table(pt), "columns": [n.col(pt, x) for x in pcols]},
-            "basis": c["basis"],
-            "label": c["label"],
-            "inclusion": c["inclusion"],
-            "key_domain": c["key_domain"],
-        }
-        if c["label_sqlserver"]:
-            item["label_sqlserver"] = c["label_sqlserver"]
-        candidates.append(item)
     absent_tables = [n.table(t.name) for t in _TABLES if t.role in ("excluded", "users_table")]
     absent_cols = sorted({n.col(t.name, c[0]) for t in _TABLES if t.role in ("excluded", "users_table") for c in t.cols})
     excluded = [n.table(t.name) for t in _TABLES if t.role == "excluded"]
@@ -991,11 +987,19 @@ def build_answer_key(variant: str = "base") -> dict:
         },
         "names_must_be_absent_from_outputs": {
             "note": "Users table and excluded tables are never read: these names must not appear in JSON, HTML, audit or logs (plan B3).",
+            "match": "whole_identifier",
+            "match_note": "Whole identifiers only: `role` is not found inside `role_playing`.",
             "tables": absent_tables,
             "columns": absent_cols,
         },
         "schemas": {"sqlite": {k: n.sqlite_schema(k) for k in ("A", "B")}, "sqlserver": dict(_SQLSERVER_SCHEMAS)},
-        "config_for_tests": {"auto_build.excluded_tables": excluded, "auth.users_table": users},
+        "config_for_tests": {
+            "auto_build.excluded_tables": excluded,
+            "auth.users_table": users,
+            "auto_build.max_candidate_pairs": 2000,
+            "auto_build.max_discovery_queries": 5000,
+        },
+        "designed_pair_checks_assume_no_cut": True,
         "excluded_tables": excluded,
         "users_table": users,
         "tables": tables,
@@ -1044,30 +1048,49 @@ def build_answer_key(variant: str = "base") -> dict:
         "pairs": pairs,
         "candidate_rules": {
             "parent_side": (
-                "a declared PK/unique constraint OR a data-inferred unique column set (SEMANTIC_CONTRACT section 4:169; "
-                "this key uses single unique columns plus declared composite keys)"
+                "a declared PK/unique constraint OR a data-inferred unique column set (data-unique over its non-NULL values; "
+                "SEMANTIC_CONTRACT section 4:169; single columns plus declared composite keys); parent type must be "
+                "integer/bigint/text/char; float/decimal/real/money columns are never parents (measures)"
             ),
             "sources": (
                 "base-table columns only; view columns are not candidate sources; "
                 "view SQL joins are evidence only (they can lift a statistically passing pair to verified-proof)"
             ),
             "excluded_from_candidates": "users table, excluded tables, sensitive columns",
-            "type_compatible": "int/bigint with int/bigint; text with text; composite pairs only from declared FKs",
+            "pair_generation": [
+                "same-table pairs are not generated",
+                "type-incompatible pairs are not generated (this overrides plan A8 'rejected' for that case)",
+                "int/bigint pair with int/bigint, text with text; composite pairs only from declared FKs",
+                "if child distinct > parent distinct, p = 1 and inclusion is computed as usual",
+            ],
+            "competing_paths": (
+                "evaluated over declared FKs only; inferred edges never create ambiguous in G2; "
+                "ambiguous goes only on the edges that start from the shared source column set"
+            ),
             "label_limits_combine": "minimum",
             "label_order_low_to_high": list(_LABEL_ORDER),
             "label_rules": [
-                "competing paths over the same FK column set: ambiguous on every edge of the competing paths",
+                "competing routes over the same FK column set: ambiguous on the edges starting from that source column set",
                 "declared FK with 0 orphans: verified-proof (SQL Server: inferred when not trusted or disabled)",
                 "view SQL join and inclusion >= min share and domain >= min and p <= alpha: verified-proof",
                 "inclusion < reject_inclusion_max: rejected",
-                "otherwise the minimum of the applicable limits: domain < min -> corroboration_needed; chance p > alpha -> corroboration_needed; inclusion < min share or no limit hit -> inferred",
+                "otherwise the minimum of the applicable limits: domain < min -> corroboration_needed; chance p > alpha -> corroboration_needed; otherwise inferred (inclusion below min share is a cap, not a rejection)",
                 "role-playing FKs on distinct column sets keep their own label (verified-proof) and carry role_playing",
             ],
-            "text_keys": "key span unknown for text, so N = K and chance p = 1 (never above corroboration_needed by statistics)",
+            "text_keys": (
+                "SEMANTIC_CONTRACT.md:176: N = min(|alphabet|^L, 10^9), floored at K; alphabet = distinct characters "
+                "observed across both columns, L = maximum value length (10^9 cap)"
+            ),
             "thresholds": dict(_THRESHOLDS),
         },
-        "candidate_pairs": candidates,
-        "unlisted_pairs": "none",
+        "other_candidates": {
+            "note": "Only the designed pairs above carry an exact label (R4). Every other pair the rules generate satisfies this property.",
+            "must_not_be": ["verified-proof", "accepted"],
+            "allowed_labels": ["rejected", "corroboration_needed", "inferred"],
+            "never_accepted": True,
+            "decoys_at_most": "corroboration_needed",
+            "decoy_pair_ids": ["chance_overlap_decoy", "small_domain_decoy", "name_identical_unrelated"],
+        },
     }
 
 

@@ -39,6 +39,11 @@ def _q(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _has_identifier(text: str, name: str) -> bool:
+    """Whole-identifier match (case-sensitive): `role` does not match inside `role_playing`."""
+    return re.search(r"(?<![\w])" + re.escape(name) + r"(?![\w])", text) is not None
+
+
 class _StructureTests:
     """Shared tests; concrete classes set `variant`."""
 
@@ -153,16 +158,18 @@ class _StructureTests:
                 self.assertIn(p["expected_label_sqlserver"], _LABELS, p["id"])
                 used.add(p["expected_label_sqlserver"])
         self.assertEqual(_LABELS - used, set())
-        self.assertEqual(self.key["unlisted_pairs"], "none")
-        for c in self.key["candidate_pairs"]:
-            self.assertIn(c["label"], _LABELS)
-            self.assertIn(c.get("label_sqlserver", c["label"]), _LABELS)
-        by_key = {(json.dumps(c["from"], sort_keys=True), json.dumps(c["to"], sort_keys=True)): c for c in self.key["candidate_pairs"]}
+        oc = self.key["other_candidates"]
+        self.assertEqual(oc["must_not_be"], ["verified-proof", "accepted"])
+        self.assertEqual(oc["allowed_labels"], ["rejected", "corroboration_needed", "inferred"])
+        self.assertTrue(oc["never_accepted"])
+        self.assertEqual(oc["decoys_at_most"], "corroboration_needed")
+        self.assertNotIn("candidate_pairs", self.key)
+        self.assertNotIn("unlisted_pairs", self.key)
+        decoys = set(oc["decoy_pair_ids"])
+        self.assertEqual(decoys, {"chance_overlap_decoy", "small_domain_decoy", "name_identical_unrelated"})
         for p in self.key["pairs"]:
-            c = by_key[(json.dumps(p["from"], sort_keys=True), json.dumps(p["to"], sort_keys=True))]
-            self.assertEqual(c["label"], p["expected_label"], p["id"])
-            self.assertEqual(c.get("label_sqlserver"), p.get("expected_label_sqlserver"), p["id"])
-            self.assertEqual(c["id"], p["id"])
+            if p["id"] in decoys:
+                self.assertIn(p["expected_label"], ("corroboration_needed", "rejected"), p["id"])
 
     def test_candidate_rules_block(self) -> None:
         r = self.key["candidate_rules"]
@@ -176,109 +183,145 @@ class _StructureTests:
         self.assertIn("standing_visibility_limit", self.key["expected_blind_spots"]["sqlite"])
         self.assertIn("too_few_values", self.key["expected_blind_spots"]["sqlserver"])
         self.assertIn("limit_reached", self.key["expected_blind_spots"]["conditional"])
+        txt = json.dumps(r)
+        for needle in (
+            "same-table pairs are not generated",
+            "never parents",
+            "type-incompatible pairs are not generated",
+            "overrides plan A8",
+            "child distinct > parent distinct",
+            "declared FKs only",
+            "alphabet",
+            "10^9",
+        ):
+            self.assertIn(needle, txt, needle)
+        cfg = self.key["config_for_tests"]
+        self.assertEqual(cfg["auto_build.max_candidate_pairs"], 2000)
+        self.assertEqual(cfg["auto_build.max_discovery_queries"], 5000)
+        self.assertTrue(self.key["designed_pair_checks_assume_no_cut"])
+        self.assertNotIn("candidate_pairs", self.key)
         note = self.key["sqlite_attach"]["note"]
         self.assertIn("tests only", note)
         self.assertIn("PRAGMA database_list", note)
 
-    def test_candidate_pairs_recomputed_from_data(self) -> None:
-        """Second, independent implementation of the candidate rules, run on the SQLite data."""
-        key = self.key
-        rules = key["candidate_rules"]["thresholds"]
-        sens = self._sensitive_cols()
-        tabs = [t for t in key["tables"] if t["role"] == "regular"]
-        data: dict[tuple[str, str], list] = {}
-        fam: dict[tuple[str, str], str] = {}
-        sch: dict[str, str] = {}
+    # ---- hand-computed checks of the designed pairs (arithmetic written here, no generator helpers) -----------
+    @staticmethod
+    def _hyper_p(n: int, k: int, big_n: int, overlap: int) -> float:
+        """P(X >= overlap) for X ~ Hypergeometric(N=big_n, K=k, n); written out term by term."""
+        if n > big_n:
+            return 1.0
+        return sum(math.comb(k, x) * math.comb(big_n - k, n - x) for x in range(overlap, min(n, k) + 1)) / math.comb(big_n, n)
+
+    def _pair(self, pid: str) -> dict:
+        return next(p for p in self.key["pairs"] if p["id"] == pid)
+
+    def _sets(self, conn: sqlite3.Connection, pair: dict) -> tuple[list, set]:
+        kids = [r for r in self._side(conn, pair["from"]) if all(v is not None for v in r)]
+        return kids, set(self._side(conn, pair["to"]))
+
+    def _int_span(self, parent: set) -> int:
+        vals = [r[0] for r in parent]
+        return max(max(vals) - min(vals) + 1, len(vals))
+
+    def test_hand_declared_fk_pair(self) -> None:
+        p = self._pair("declared_fk_clean")
         with closing(self._conn()) as conn:
-            for t in tabs:
-                sch[t["name"]] = t["schema"]
-                rows = conn.execute(f"SELECT * FROM {self._tbl(t['schema'], t['name'])}").fetchall()
-                for i, c in enumerate(t["columns"]):
-                    if (t["name"], c["name"]) in sens:
-                        continue
-                    data[(t["name"], c["name"])] = [r[i] for r in rows]
-                    fam[(t["name"], c["name"])] = "text" if c["type"] == "text" else "num"
-        nrows = {t["name"]: t["row_count"] for t in tabs}
-        parents = []  # (table, cols)
-        for (tn, cn), vals in data.items():
-            nn = [v for v in vals if v is not None]
-            if len(nn) == nrows[tn] and len(set(nn)) == len(nn):
-                parents.append((tn, (cn,)))
-        for t in tabs:
-            if len(t["primary_key"]) > 1:
-                parents.append((t["name"], tuple(t["primary_key"])))
-        children = [(tn, (cn,)) for (tn, cn) in data]
-        for f in key["foreign_keys"]:
-            if len(f["columns"]) > 1:
-                children.append((f["table"], tuple(f["columns"])))
+            kids, parent = self._sets(conn, p)
+            orphans = sum(1 for r in kids if r not in parent)
+            # the database itself agrees: no orphans
+            self.assertEqual(conn.execute(f'PRAGMA {_q(self._sch()["A"])}.foreign_key_check').fetchall(), [])
+        self.assertEqual((orphans, len(parent), len(kids)), (0, 40, 200))
+        self.assertEqual(p["expected_label"], "verified-proof")
 
-        def tuples(tn: str, cols: tuple[str, ...]) -> list[tuple]:
-            return list(zip(*[data[(tn, c)] if (tn, c) in data else [] for c in cols])) if all((tn, c) in data for c in cols) else self._composite(tn, cols)
-
-        def chance_p(a: set, b: set) -> float:
-            k, n = len(b), len(a)
-            bn = sorted(b)
-            span = (bn[-1] - bn[0] + 1) if isinstance(bn[0], int) else k
-            big_n = max(span, k)
-            if n > big_n:
-                return 1.0
-            ov = len(a & b)
-            tot = math.comb(big_n, n)
-            return sum(math.comb(k, x) * math.comb(big_n - k, n - x) for x in range(ov, min(n, k) + 1)) / tot
-
-        order = ["rejected", "corroboration_needed", "inferred", "verified-proof"]
-        declared = {(f["table"], tuple(f["columns"]), f["ref_table"], tuple(f["ref_columns"])): f for f in key["foreign_keys"]}
-        got = {}
-        for ct, ccols in children:
-            for pt, pcols in parents:
-                if ct == pt or len(ccols) != len(pcols):
-                    continue
-                if len(ccols) == 1 and fam[(ct, ccols[0])] != fam[(pt, pcols[0])]:
-                    continue
-                if len(ccols) > 1 and (ct, ccols, pt, pcols) not in declared:
-                    continue
-                kids = [r for r in tuples(ct, ccols) if all(v is not None for v in r)]
-                if not kids:
-                    continue
-                pset = set(tuples(pt, pcols))
-                incl = round(sum(1 for r in kids if r in pset) / len(kids), 4)
-                got[(ct, ccols, pt, pcols)] = (incl, len(pset), kids, pset)
-        listed = {
-            (c["from"]["table"], tuple(c["from"]["columns"]), c["to"]["table"], tuple(c["to"]["columns"])): c
-            for c in key["candidate_pairs"]
-        }
-        self.assertEqual(set(got), set(listed))
-        self.assertGreater(len(listed), 50)
-        for k, (incl, dom, kids, pset) in got.items():
-            c = listed[k]
-            self.assertAlmostEqual(c["inclusion"], incl, delta=0.0001, msg=str(k))
-            self.assertEqual(c["key_domain"], dom, str(k))
-            if c["basis"] != "statistics":
-                continue
-            if incl < rules["reject_inclusion_max"]:
-                want = "rejected"
-            else:
-                lims = ["inferred"]
-                if dom < rules["min_key_domain_size"]:
-                    lims.append("corroboration_needed")
-                if len(k[1]) == 1:
-                    a = {r[0] for r in kids}
-                    b = {r[0] for r in pset}
-                    if chance_p(a, b) > rules["chance_overlap_alpha"]:
-                        lims.append("corroboration_needed")
-                want = min(lims, key=order.index)
-            self.assertEqual(c["label"], want, str(k))
-        for k, c in listed.items():
-            if c["basis"] == "declared_fk":
-                self.assertIn(k, declared, k)
-            if c["basis"] == "competing_path":
-                self.assertEqual(c["label"], "ambiguous")
-
-    def _composite(self, tn: str, cols: tuple[str, ...]) -> list[tuple]:
-        t = next(t for t in self.key["tables"] if t["name"] == tn)
+    def test_hand_view_pair(self) -> None:
+        p = self._pair("view_join")
         with closing(self._conn()) as conn:
-            sel = ", ".join(_q(c) for c in cols)
-            return conn.execute(f"SELECT {sel} FROM {self._tbl(t['schema'], tn)}").fetchall()
+            sql = " ".join(conn.execute(f"SELECT sql FROM {_q(self._sch()['A'])}.sqlite_master WHERE type='view' AND sql LIKE '%JOIN%'").fetchone())
+            kids, parent = self._sets(conn, p)
+        for ident in (p["from"]["table"], p["to"]["table"], p["from"]["columns"][0], p["to"]["columns"][0]):
+            self.assertIn(_q(ident), sql)
+        n_distinct = len({r[0] for r in kids})
+        k = len(parent)
+        big_n = self._int_span(parent)
+        overlap = len({r[0] for r in kids} & {r[0] for r in parent})
+        self.assertEqual((n_distinct, k, overlap, len(kids)), (60, 200, 60, 60))
+        self.assertEqual(big_n, 598)  # 70000..70597
+        self.assertLessEqual(self._hyper_p(n_distinct, k, big_n, overlap), 0.001)
+        self.assertEqual(p["expected_label"], "verified-proof")
+        self.assertEqual(p["source"], "view")
+
+    def test_hand_competing_path(self) -> None:
+        with closing(self._conn()) as conn:
+            edges = []
+            for t in self.key["tables"]:
+                groups: dict[int, list] = {}
+                for r in conn.execute(f"PRAGMA {_q(self._sch()[t['schema']])}.foreign_key_list({_q(t['name'])})"):
+                    groups.setdefault(r[0], []).append(r)
+                for rows in groups.values():
+                    edges.append((t["name"], tuple(r[3] for r in sorted(rows, key=lambda r: r[1])), rows[0][2]))
+        src = self._pair("competing_path_direct")["from"]
+        routes = [e for e in edges if e[0] == src["table"] and e[1] == tuple(src["columns"])]
+        self.assertEqual(len(routes), 2, "two declared routes leave the same source column set")
+        direct = self._pair("competing_path_direct")
+        via = self._pair("competing_path_via_map")
+        hop2 = self._pair("competing_path_map_to_hub")
+        # the second route really is route_fact -> hub_map -> dim_hub
+        self.assertIn((hop2["from"]["table"], tuple(hop2["from"]["columns"]), hop2["to"]["table"]), edges)
+        self.assertEqual(hop2["from"]["table"], via["to"]["table"])
+        self.assertEqual(hop2["to"]["table"], direct["to"]["table"])
+        # ambiguous only on the edges that start from the shared source column set (R7)
+        self.assertEqual((direct["expected_label"], via["expected_label"]), ("ambiguous", "ambiguous"))
+        self.assertEqual(hop2["expected_label"], "verified-proof")
+        with closing(self._conn()) as conn:
+            kids, parent = self._sets(conn, hop2)
+        self.assertEqual(sum(1 for r in kids if r not in parent), 0)
+
+    def test_hand_orphan_pair(self) -> None:
+        p = self._pair("orphan_pair")
+        with closing(self._conn()) as conn:
+            kids, parent = self._sets(conn, p)
+        orphans = sum(1 for r in kids if r not in parent)
+        self.assertEqual((orphans, len(kids)), (30, 200))
+        self.assertAlmostEqual(1 - orphans / len(kids), 0.85)
+        n, k = len({r[0] for r in kids}), len(parent)
+        overlap = len({r[0] for r in kids} & {r[0] for r in parent})
+        self.assertEqual((k, overlap), (40, 34))  # 34 of 40 promo ids are used by valid rows
+        big_n = self._int_span(parent)
+        self.assertLessEqual(self._hyper_p(n, k, big_n, overlap), 0.001)
+        # inclusion 0.85 >= reject max (0.05), domain 40 >= 20, p <= alpha, share < 0.99 -> capped at inferred
+        self.assertEqual(p["expected_label"], "inferred")
+
+    def test_hand_text_zone_hub_pair(self) -> None:
+        p = self._pair("text_overlap_pair")
+        with closing(self._conn()) as conn:
+            kids, parent = self._sets(conn, p)
+        a = {r[0] for r in kids}
+        b = {r[0] for r in parent}
+        overlap = len(a & b)
+        self.assertEqual((len(a), len(b), overlap), (24, 25, 7))
+        self.assertAlmostEqual(sum(1 for r in kids if (r[0],) in parent) / len(kids), 7 / 24, places=4)
+        alphabet = set("".join(a | b))
+        longest = max(len(v) for v in a | b)
+        big_n = max(min(len(alphabet) ** longest, 10**9), len(b))  # SEMANTIC_CONTRACT.md:176
+        self.assertEqual(big_n, 10**9)
+        pval = self._hyper_p(len(a), len(b), big_n, overlap)
+        self.assertLess(pval, 1e-9)
+        # inclusion 0.29 >= 0.05, domain 25 >= 20, p <= alpha, inclusion < 0.99 -> inferred (capped)
+        self.assertEqual(p["expected_label"], "inferred")
+
+    def test_hand_n_greater_than_N_pair(self) -> None:
+        p = self._pair("n_gt_N_pair")
+        with closing(self._conn()) as conn:
+            kids, parent = self._sets(conn, p)
+        a = {r[0] for r in kids}
+        b = {r[0] for r in parent}
+        big_n = self._int_span(parent)
+        self.assertEqual((len(a), len(b), big_n), (90, 50, 50))
+        self.assertGreater(len(a), big_n)  # n > N: p = 1 by ruling R6, inclusion computed as usual
+        self.assertEqual(self._hyper_p(len(a), len(b), big_n, len(a & b)), 1.0)
+        inclusion = sum(1 for r in kids if (r[0],) in parent) / len(kids)
+        self.assertTrue(0.05 <= inclusion < 0.99, inclusion)
+        self.assertEqual(p["expected_label"], "corroboration_needed")
 
     def test_competing_paths_found_in_fk_graph(self) -> None:
         """Two valid FK routes over the same column set between the same two tables = ambiguous (kit contract)."""
@@ -290,13 +333,9 @@ class _StructureTests:
                     for x2, _c, b2 in edges:
                         if x2 == x and b2 == b:
                             found |= {(a, cols, b), (a2, cols2, x), (x2, _c, b2)}
-        self.assertEqual(len(found), 3)
-        amb = {
-            (c["from"]["table"], tuple(c["from"]["columns"]), c["to"]["table"])
-            for c in self.key["candidate_pairs"]
-            if c["label"] == "ambiguous"
-        }
-        self.assertEqual(amb, found)
+        self.assertEqual(len(found), 3)  # the route has three edges; only two start from the shared source
+        amb = {p["id"] for p in self.key["pairs"] if p["expected_label"] == "ambiguous"}
+        self.assertEqual(amb, {"competing_path_direct", "competing_path_via_map"})
         # role-playing FKs on DISTINCT column sets are not competing paths
         rp = [p for p in self.key["pairs"] if p.get("role_playing")]
         self.assertEqual(len(rp), 2)
@@ -340,9 +379,12 @@ class _StructureTests:
         self.assertEqual(by_id["role_playing_opened"]["expected_label"], "verified-proof")
         self.assertEqual(by_id["role_playing_closed"]["expected_label"], "verified-proof")
         self.assertTrue(by_id["role_playing_opened"]["role_playing"] and by_id["role_playing_closed"]["role_playing"])
-        for pid in ("competing_path_direct", "competing_path_via_map", "competing_path_map_to_hub"):
+        for pid in ("competing_path_direct", "competing_path_via_map"):
             self.assertEqual(by_id[pid]["expected_label"], "ambiguous", pid)
             self.assertTrue(by_id[pid]["declared"])
+        self.assertEqual(by_id["competing_path_map_to_hub"]["expected_label"], "verified-proof")
+        self.assertEqual(by_id["text_overlap_pair"]["expected_label"], "inferred")
+        self.assertEqual(by_id["n_gt_N_pair"]["expected_label"], "corroboration_needed")
         self.assertEqual(by_id["role_playing_opened"]["to"], by_id["role_playing_closed"]["to"])
         self.assertNotEqual(by_id["role_playing_opened"]["from"]["columns"], by_id["role_playing_closed"]["from"]["columns"])
         self.assertEqual(by_id["composite_fk"]["expected_label"], "verified-proof")
@@ -476,6 +518,10 @@ class _StructureTests:
         self.assertGreaterEqual(seen_u, 2)
         self.assertGreaterEqual(seen_e, 1)
         absent = self.key["names_must_be_absent_from_outputs"]
+        self.assertEqual(absent["match"], "whole_identifier")
+        self.assertTrue(_has_identifier("report field role_playing and role", "role"))
+        self.assertFalse(_has_identifier("report field role_playing", "role"))
+        self.assertFalse(_has_identifier("Roles", "role"))
         self.assertEqual(sorted(absent["tables"]), sorted([users] + excl))
         cols = {c["name"] for t in self.key["tables"] if t["name"] in absent["tables"] for c in t["columns"]}
         self.assertEqual(set(absent["columns"]), cols)
@@ -488,7 +534,7 @@ class _StructureTests:
         if self.variant == "renamed":
             self.assertEqual(sparse["detect_by"], [])
             for s in by.values():
-                if s["class"] in ("email", "phone", "password_hash", "salt") and not s["detect_by"][0].startswith("not_scanned"):
+                if s["class"] in ("email", "phone", "phone_number", "password_hash", "salt") and not s["detect_by"][0].startswith("not_scanned"):
                     self.assertEqual(s["detect_by"], ["value"], s)
 
 
@@ -670,6 +716,36 @@ class TestG2SqlServerScripts(unittest.TestCase):
         json.dumps(payload, ensure_ascii=True)
 
 
+class TestG2OtherCandidateProperties(unittest.TestCase):
+    """R4: only designed pairs have an exact label; every other generated candidate satisfies a property."""
+
+    def test_non_designed_candidates_never_verified_or_accepted(self) -> None:
+        cands = g2._candidate_pairs()
+        self.assertGreater(len(cands), 100)
+        key = g2.build_answer_key("base")
+        designed = {p["id"] for p in key["pairs"]}
+        seen = {c["id"] for c in cands if c["id"]}
+        self.assertEqual(seen, designed, "every designed pair is also generated by the rules")
+        for c in cands:
+            if c["id"] is None:
+                self.assertIn(c["label"], ("rejected", "corroboration_needed", "inferred"), c["key"])
+                self.assertEqual(c["basis"], "statistics", c["key"])
+            else:
+                want = next(p for p in key["pairs"] if p["id"] == c["id"])
+                self.assertEqual(c["label"], want["expected_label"], c["id"])
+                self.assertEqual(c["label_sqlserver"], want.get("expected_label_sqlserver"), c["id"])
+        self.assertLessEqual(len(cands), key["config_for_tests"]["auto_build.max_candidate_pairs"])
+
+    def test_generator_obeys_rules_r6(self) -> None:
+        cands = g2._candidate_pairs()
+        for c in cands:
+            ct, _cc, pt, _pc = c["key"]
+            self.assertNotEqual(ct, pt, "same-table pairs are not generated")
+        for tname in ("ops_scratch", "app_users"):
+            self.assertFalse([c for c in cands if tname in (c["key"][0], c["key"][2])])
+        self.assertFalse([c for c in cands if c["key"][0] in ("v_note_event",)])
+
+
 class TestG2SnapshotCompare(unittest.TestCase):
     def _snap(self, rows: int = 5, checksum: int = 7, dbs: tuple[str, ...] = ("A", "B")) -> dict:
         return {
@@ -700,6 +776,9 @@ class TestG2LiveReadOnly(unittest.TestCase):
         r = verify_ro_readonly()
         self.assertTrue(r["select_count_ok"], r)
         self.assertTrue(r["insert_refused"], r)
+        self.assertIn(":229", r["insert_detail"])
+        self.assertIn(":229", r["update_detail"])
+        self.assertIn(":230", r["deny_detail"])
         self.assertTrue(r["deny_column_refused"], r)
         self.assertTrue(r["view_definition_hidden_in_ext"], r)
         self.assertTrue(r["procedure_definition_visible_in_dbo"], r)
