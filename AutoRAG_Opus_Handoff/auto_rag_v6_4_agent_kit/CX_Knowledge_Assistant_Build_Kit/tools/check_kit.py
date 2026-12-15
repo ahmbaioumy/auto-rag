@@ -106,7 +106,6 @@ IGNORE_CONFIG_REF_RULES: tuple[tuple[str, str, str], ...] = (
     ("prefix", "hashlib.", "Python module attribute"),
     ("prefix", "hmac.", "Python module attribute"),
     ("prefix", "sqlite3.", "Python module attribute"),
-    ("prefix", "logging.", "Python module attribute"),
     ("prefix", "typing.", "Python module attribute"),
     ("prefix", "ssl.", "Python module attribute"),
     ("prefix", "shutil.", "Python module attribute"),
@@ -296,16 +295,42 @@ def _active_doc_files(kit_root: Path) -> list[Path]:
     return sorted(p for p in kit_root.rglob("*.md") if p.resolve() not in historical)
 
 
-def _is_ignored_config_ref(ref: str) -> bool:
-    """Return True when ref matches an explicit IGNORE_CONFIG_REF_RULES entry (fail-closed otherwise)."""
+def _is_ignored_config_ref(ref: str, real_groups: set[str]) -> bool:
+    """Return True when ref matches an ignore rule (fail-closed otherwise).
+
+    Prefix and suffix rules must never exempt a token whose group is a real schema/G1/pack
+    group; only an exact entry can. Otherwise `logging.levle` or `auth.json` would slip past.
+    """
+    group_is_real = ref.split(".", 1)[0] in real_groups
     for kind, value, _reason in IGNORE_CONFIG_REF_RULES:
+        if kind == "exact" and ref == value:
+            return True
+        if group_is_real:
+            continue
         if kind == "suffix" and ref.endswith(value):
             return True
         if kind == "prefix" and ref.startswith(value):
             return True
-        if kind == "exact" and ref == value:
-            return True
     return False
+
+
+def _validate_ignore_rules(
+    rules: tuple[tuple[str, str, str], ...],
+    real_groups: set[str],
+) -> list[str]:
+    """Self-check: no prefix rule may shadow a real group; only exact entries may exempt one."""
+    errors: list[str] = []
+    for kind, value, _reason in rules:
+        if kind != "prefix":
+            continue
+        for grp in sorted(real_groups):
+            if value == grp + "." or value.startswith(grp + "."):
+                errors.append(
+                    f"IGNORE_CONFIG_REF_RULES prefix '{value}' overlaps real config group '{grp}.' "
+                    f"(only an exact entry may exempt a real group)"
+                )
+                break
+    return errors
 
 
 def _check_doc_group_key_references(
@@ -323,7 +348,9 @@ def _check_doc_group_key_references(
     map_rows, errors = _check_config_key_map_tables(contract_docs, schema_groups, schema_keys)
 
     g1_groups = {k.split(".")[0] for k in G1_PENDING_KEYS_OI_01}
-    all_known_groups = schema_groups | g1_groups
+    pack_groups = {k.split(".", 1)[0] for k in PACK_YAML_KEYS}
+    real_groups = schema_groups | g1_groups | pack_groups
+    all_known_groups = real_groups
     all_known_keys = set(schema_keys) | set(G1_PENDING_KEYS_OI_01)
     pat = re.compile(r"`([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)`")
     checked_refs = 0
@@ -335,7 +362,7 @@ def _check_doc_group_key_references(
             continue
         for m in pat.finditer(text):
             ref = m.group(1)
-            if ref in LEGACY_REMOVED_KEYS or _is_ignored_config_ref(ref):
+            if ref in LEGACY_REMOVED_KEYS or _is_ignored_config_ref(ref, real_groups):
                 continue
             checked_refs += 1
             if ref in all_known_keys or ref in PACK_YAML_KEYS:
@@ -363,6 +390,13 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
     schema_groups = {g for g, v in schema_raw.items() if isinstance(v, dict)}
     schema_flat = _flatten_schema(schema_raw)
     default_flat = _flatten_values(default_raw)
+
+    real_groups = (
+        schema_groups
+        | {k.split(".", 1)[0] for k in G1_PENDING_KEYS_OI_01}
+        | {k.split(".", 1)[0] for k in PACK_YAML_KEYS}
+    )
+    errors.extend(_validate_ignore_rules(IGNORE_CONFIG_REF_RULES, real_groups))
 
     missing_in_default = sorted(set(schema_flat) - set(default_flat))
     extra_in_default = sorted(set(default_flat) - set(schema_flat))

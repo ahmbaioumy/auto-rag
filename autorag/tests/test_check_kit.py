@@ -86,6 +86,69 @@ class TestCheckKit(unittest.TestCase):
             self.assertEqual(checked, 1)
             self.assertEqual(errs, [])
 
+    def test_doc_ref_fails_on_typo_in_real_group(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_kit(tmp)
+            (root / "docs" / "ACTIVE.md").write_text("Set `logging.levle`.\n", encoding="utf-8")
+            _rows, checked, _docs, errs = ck._check_doc_group_key_references(
+                root, {"app", "logging"}, {"app.test_mode", "logging.level"}
+            )
+            self.assertEqual(checked, 1)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("unknown config reference 'logging.levle'", errs[0])
+
+    def test_doc_ref_accepts_real_group_key(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_kit(tmp)
+            (root / "docs" / "ACTIVE.md").write_text("Set `logging.level`.\n", encoding="utf-8")
+            _rows, checked, _docs, errs = ck._check_doc_group_key_references(
+                root, {"app", "logging"}, {"app.test_mode", "logging.level"}
+            )
+            self.assertEqual(checked, 1)
+            self.assertEqual(errs, [])
+
+    def test_exact_ignore_may_exempt_real_group(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_kit(tmp)
+            (root / "docs" / "ACTIVE.md").write_text("File `auth.notes_file`.\n", encoding="utf-8")
+            groups = {"app", "auth"}
+            keys = {"app.test_mode", "auth.method"}
+            _rows, checked, _docs, errs = ck._check_doc_group_key_references(root, groups, keys)
+            self.assertEqual(checked, 1)
+            self.assertEqual(len(errs), 1)
+            original = ck.IGNORE_CONFIG_REF_RULES
+            ck.IGNORE_CONFIG_REF_RULES = original + (("exact", "auth.notes_file", "doc file ref"),)
+            try:
+                _rows, checked, _docs, errs = ck._check_doc_group_key_references(root, groups, keys)
+            finally:
+                ck.IGNORE_CONFIG_REF_RULES = original
+            self.assertEqual(checked, 0)
+            self.assertEqual(errs, [])
+
+    def test_self_check_rejects_prefix_colliding_with_real_group(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        self.assertEqual(
+            ck._validate_ignore_rules(
+                ck.IGNORE_CONFIG_REF_RULES,
+                {"app", "auth", "logging", "diagnosis", "files"},
+            ),
+            [],
+        )
+        errs = ck._validate_ignore_rules((("prefix", "logging.", "x"),), {"logging"})
+        self.assertEqual(len(errs), 1)
+        self.assertIn("overlaps real config group 'logging.'", errs[0])
+
     def test_doc_ref_ignores_historical_and_legacy_removed(self):
         ck = _load_check_kit()
         if ck is None:

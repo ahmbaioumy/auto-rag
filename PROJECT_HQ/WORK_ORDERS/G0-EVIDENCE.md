@@ -66,22 +66,22 @@ PUB_FEAS_023_CLEANUP_OK
 ### Step 10 — Kit Restamp, Bundle Check (`AutoRAG_Opus_Handoff\auto_rag_v6_4_agent_kit\build_v64_bundle.py --check`), Kit Checks & Clean-Copy Staged Runtime
 ```text
 $ autorag_staging\python\python.exe PROJECT_HQ/tools/restamp_kit.py
-RESTAMP_OK members=249 zip_sha256=d862574059f9b0c6e18729b72d340dd86b77706a774e6194a91f8613e6779a92
-MANIFEST_sha256=e2a53e0819b5e70d6483ea0512ba2e7e246040de1077d271c2995f4a3babadd0
+RESTAMP_OK members=249 zip_sha256=e6d16ed2babdbf9b8ed5a081eb5766e4cf924d85e8b52507a085f7fb6f0ce303
+MANIFEST_sha256=6a60bd120ff3aa33a8686ebb34725d7c17a814cce6980605f96f8e9872c10713
 
 $ autorag_staging\python\python.exe -m unittest discover -s autorag/tests -t .
-Ran 37 tests in 3.363s
+Ran 41 tests in 1.949s
 OK
 
 $ (kit root) autorag_staging\python\python.exe -m unittest discover -s tests
-Ran 124 tests in 1.062s
+Ran 124 tests in 0.780s
 OK
 
 $ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py
 KIT_CHECK_OK schema_keys=198 locked_keys=12 profiles=2 map_rows=100 doc_refs=380 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
 
 $ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/build_v64_bundle.py --check
-V64_CHECK_OK members=249 local_links=99 sha256=d862574059f9b0c6e18729b72d340dd86b77706a774e6194a91f8613e6779a92
+V64_CHECK_OK members=249 local_links=99 sha256=e6d16ed2babdbf9b8ed5a081eb5766e4cf924d85e8b52507a085f7fb6f0ce303
 
 $ autorag_staging\python\python.exe -m autorag.tools.manifest --verify autorag/manifests/offline_manifest.json --anchor autorag/manifests/manifest_anchor.sha256 --root autorag_staging
 {"status": "PASS", "manifest_sha256": "AFBD2A1B4D0CDD8D633D9FC5CA3E7A46B3E3BCBD474367F8E941ED2BF48AF267", "verified_assets": 30, "dpapi_anchors_verified": 0}
@@ -92,6 +92,7 @@ SKILL_AND_AGENT_FRONTMATTER_OK skills=23 profiles=13 subset=project-fields-only
 $ (kit root) autorag_staging\python\python.exe -c "<CHECKS.md Check 12 command>"
 ZERO_IT_POC_OK files=20 violations=0 self_test=PASS
 ```
+*(check_kit self-checks its ignore list every run: no `prefix` rule may overlap a real schema/G1/pack group (`logging.` removed), and only `exact` entries may exempt a real-group token — `_validate_ignore_rules`, `tools/check_kit.py`.)*
 *(Note on Validator Mismatch #2: `WO-G0-plan.md` is frozen/stamped and references `CX_Knowledge_Assistant_Build_Kit\tools\build_v64_bundle.py`; the actual repository path is `AutoRAG_Opus_Handoff\auto_rag_v6_4_agent_kit\build_v64_bundle.py`, which passes `--check` cleanly.)*
 
 ---
