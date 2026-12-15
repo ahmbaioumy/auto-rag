@@ -18,3 +18,12 @@
   - No connection to the owner's SQL Server before S3.
   - No password in chat, the repo, logs or briefs.
   - Never touch the owner's 14 other databases.
+
+## Restamp v9 (2026-12-15)
+
+- Plan: `PROJECT_HQ/WORK_ORDERS/WO-G1-SQL-plan-v9.md`, SHA-256 `e48ceef8c9ae5a26272e573f7d7543ba4b5183a4cb739650dbd43183b0abff9a`.
+- Reviews: round 1 FAIL (v6 → v7), round 2 FAIL (→ v8), round 3 Neon PASS / Opus FAIL (→ v9), round 4 closure-only: Neon PASS + claude-alt Opus PASS, no blockers.
+- Supersedes S3/S4 wording of v3: the owner only clicks Yes on one Windows admin prompt; workers run everything else.
+- Approved now: S2. Reserved (PM line-by-line review of the admin script first): S3 click run, S4, S5, S6, S7.
+- OWN-19 note (recorded in the evidence): the admin step is a one-time setup of a test fixture on the dev PC, standing in for the company's IT-managed SQL Server. It is not a product requirement; the product itself still needs zero admin.
+- Gate rules unchanged: no push before S6; no connection to SQLEXPRESS except read-only lpc: Windows-auth SELECTs on sys.messages (G4) and the 14-DB snapshot query; no password anywhere; never write to the 14 databases.
