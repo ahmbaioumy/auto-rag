@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import httpx
 import psutil
 
+from autorag.tools.config_loader import DEFAULT_CONFIG_PATH, load_proof_config
 from autorag.tools.manifest import sha256_file, verify_manifest
 
 PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
@@ -65,47 +66,63 @@ def parse_json_schema_content(content: str, required_keys: set[str]) -> dict[str
     return obj
 
 
-def _pick_ephemeral_port() -> int:
+def _pick_ephemeral_port(host: str) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
+        s.bind((host, 0))
         return int(s.getsockname()[1])
 
 
-def run_proof(manifest_path: Path, anchor_path: Path, out_path: Path) -> dict[str, Any]:
-    staging_root = Path("autorag_staging").resolve()
-    verify_manifest(manifest_path, anchor_path, staging_root)
+def run_proof(
+    manifest_path: Path,
+    anchor_path: Path,
+    out_path: Path,
+    *,
+    config_path: Path | None = None,
+    staging_root: Path | None = None,
+) -> dict[str, Any]:
+    cfg = load_proof_config(config_path)
+    p_cfg = cfg["paths"]
+    llm_cfg = cfg["llm_loopback"]
+
+    resolved_staging = (staging_root if staging_root is not None else Path(p_cfg["staging_root"])).resolve()
+    manifest_res = verify_manifest(manifest_path, anchor_path, resolved_staging, verify_dpapi=True)
 
     manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
     assets_by_cat = {a["category"]: a for a in manifest_data["assets"]}
     llama_asset = assets_by_cat["llm_binary"]
     gguf_asset = assets_by_cat["gguf_model"]
 
-    llama_exe = (staging_root / llama_asset["local_path"]).resolve()
-    gguf_path = (staging_root / gguf_asset["local_path"]).resolve()
+    llama_exe = (resolved_staging / llama_asset["local_path"]).resolve()
+    gguf_path = (resolved_staging / gguf_asset["local_path"]).resolve()
     sha_ok = verify_gguf_sha256(gguf_path, gguf_asset["sha256"])
 
-    port = _pick_ephemeral_port()
-    base_url = f"http://127.0.0.1:{port}"
+    system_prompt = Path(llm_cfg["system_prompt_file"]).read_text(encoding="utf-8").strip()
+    user_prompt = Path(llm_cfg["user_prompt_file"]).read_text(encoding="utf-8").strip()
+    required_keys = set(llm_cfg["required_schema_keys"])
+
+    host = str(llm_cfg["host"])
+    port = _pick_ephemeral_port(host)
+    base_url = f"http://{host}:{port}"
     validate_loopback_endpoint(base_url)
 
     env = build_offline_env()
     cmd = [
         str(llama_exe),
         "--host",
-        "127.0.0.1",
+        host,
         "--port",
         str(port),
         "--no-webui",
         "--no-agent",
         "--cors-origins",
-        "localhost",
+        str(llm_cfg["cors_origins"]),
         "--no-cors-credentials",
         "--model",
         str(gguf_path),
         "--ctx-size",
-        "1024",
+        str(int(llm_cfg["ctx_size"])),
         "--threads",
-        "4",
+        str(int(llm_cfg["threads"])),
     ]
 
     t_start = time.perf_counter()
@@ -117,11 +134,11 @@ def run_proof(manifest_path: Path, anchor_path: Path, out_path: Path) -> dict[st
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
     clean_shutdown = False
+    non_loopback: list[Any] = []
     try:
-        client = httpx.Client(trust_env=False, timeout=30.0)
+        client = httpx.Client(trust_env=False, timeout=float(llm_cfg["http_timeout_sec"]))
         try:
-            # Wait for /health
-            deadline = time.perf_counter() + 45.0
+            deadline = time.perf_counter() + float(llm_cfg["health_timeout_sec"])
             ready = False
             while time.perf_counter() < deadline:
                 if proc.poll() is not None:
@@ -134,7 +151,7 @@ def run_proof(manifest_path: Path, anchor_path: Path, out_path: Path) -> dict[st
                         break
                 except httpx.HTTPError:
                     pass
-                time.sleep(0.2)
+                time.sleep(float(llm_cfg["health_poll_sec"]))
             if not ready:
                 raise LlmLoopbackError("Timed out waiting for llama-server /health")
 
@@ -143,11 +160,11 @@ def run_proof(manifest_path: Path, anchor_path: Path, out_path: Path) -> dict[st
             payload = {
                 "model": gguf_asset["asset_id"],
                 "messages": [
-                    {"role": "system", "content": "Respond only with JSON matching the schema."},
-                    {"role": "user", "content": "Classify: total calls yesterday."},
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
                 ],
-                "temperature": 0.0,
-                "max_tokens": 64,
+                "temperature": float(llm_cfg["temperature"]),
+                "max_tokens": int(llm_cfg["max_tokens"]),
                 "response_format": {
                     "type": "json_schema",
                     "json_schema": {
@@ -155,41 +172,38 @@ def run_proof(manifest_path: Path, anchor_path: Path, out_path: Path) -> dict[st
                         "strict": True,
                         "schema": {
                             "type": "object",
-                            "properties": {
-                                "intent": {"type": "string"},
-                                "confidence": {"type": "string"},
-                            },
-                            "required": ["intent", "confidence"],
+                            "properties": {k: {"type": "string"} for k in sorted(required_keys)},
+                            "required": sorted(required_keys),
                             "additionalProperties": False,
                         },
                     },
                 },
             }
 
-            # CORS negative check: untrusted Origin must be rejected (403) without Access-Control-Allow-Origin
-            r_cors = client.post(f"{base_url}/v1/chat/completions", json=payload, headers={"Origin": "http://untrusted.local"})
+            r_cors = client.post(
+                f"{base_url}/v1/chat/completions",
+                json=payload,
+                headers={"Origin": str(llm_cfg["untrusted_origin_probe"])},
+            )
             cors_header_absent = "access-control-allow-origin" not in {k.lower() for k in r_cors.headers.keys()}
             if not cors_header_absent or r_cors.status_code != 403:
                 raise LlmLoopbackError(f"CORS check failed: status={r_cors.status_code}, headers={dict(r_cors.headers)}")
 
-            # Cold inference (same-host Python client, no Origin header)
             r1 = client.post(f"{base_url}/v1/chat/completions", json=payload)
             r1.raise_for_status()
             if "access-control-allow-origin" in {k.lower() for k in r1.headers.keys()}:
                 raise LlmLoopbackError("Unexpected CORS header present on llama-server response")
 
-            # Warm inference for latency & tok/s
             t_warm0 = time.perf_counter()
             r2 = client.post(f"{base_url}/v1/chat/completions", json=payload)
             warm_latency_ms = round((time.perf_counter() - t_warm0) * 1000.0, 2)
             r2.raise_for_status()
             body2 = r2.json()
             content2 = body2["choices"][0]["message"]["content"]
-            parsed_json = parse_json_schema_content(content2, {"intent", "confidence"})
+            parsed_json = parse_json_schema_content(content2, required_keys)
             completion_tokens = int(body2.get("usage", {}).get("completion_tokens", 0) or 1)
             tokens_per_sec = round(completion_tokens / max(warm_latency_ms / 1000.0, 0.001), 2)
 
-            # Check non-loopback sockets via psutil
             p = psutil.Process(proc.pid)
             conns = p.net_connections(kind="inet")
             non_loopback = [
@@ -203,7 +217,7 @@ def run_proof(manifest_path: Path, anchor_path: Path, out_path: Path) -> dict[st
         if proc.poll() is None:
             proc.terminate()
             try:
-                proc.wait(timeout=10)
+                proc.wait(timeout=float(llm_cfg["shutdown_timeout_sec"]))
                 clean_shutdown = True
             except subprocess.TimeoutExpired:
                 proc.kill()
@@ -219,8 +233,11 @@ def run_proof(manifest_path: Path, anchor_path: Path, out_path: Path) -> dict[st
     report = {
         "proof": "llm_loopback",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "config_path": str(config_path if config_path is not None else DEFAULT_CONFIG_PATH),
         "endpoint": base_url,
         "model_asset_id": gguf_asset["asset_id"],
+        "manifest_verified_assets": manifest_res["verified_assets"],
+        "dpapi_anchors_verified": manifest_res["dpapi_anchors_verified"],
         "sha256_verified": sha_ok,
         "cors_header_absent": cors_header_absent,
         "non_loopback_sockets": len(non_loopback),
@@ -242,8 +259,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--anchor", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--config", type=Path, default=None)
+    parser.add_argument("--root", type=Path, default=None)
     args = parser.parse_args(argv)
-    report = run_proof(args.manifest, args.anchor, args.out)
+    report = run_proof(
+        args.manifest,
+        args.anchor,
+        args.out,
+        config_path=args.config,
+        staging_root=args.root,
+    )
     print(json.dumps(report))
     return 0
 

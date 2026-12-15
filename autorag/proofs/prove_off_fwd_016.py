@@ -20,6 +20,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from autorag.tools.config_loader import load_proof_config
+
 
 class ForwarderConfigError(ValueError):
     """Raised when forwarder bind or TLS config violates OFF-FWD-016 / MSG-OFF-03."""
@@ -60,7 +62,7 @@ def inspect_pymssql_capability() -> dict[str, Any]:
     }
 
 
-def _generate_ephemeral_ca_and_server_cert(tmp_dir: Path, hostname: str) -> tuple[Path, Path, Path]:
+def _generate_ephemeral_ca_and_server_cert(tmp_dir: Path, hostname: str, *, valid_hours: int = 1) -> tuple[Path, Path, Path]:
     """Generate in-memory/tempdir ephemeral CA and server cert (zero OS cert-store writes)."""
     now = datetime.now(timezone.utc)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -72,7 +74,7 @@ def _generate_ephemeral_ca_and_server_cert(tmp_dir: Path, hostname: str) -> tupl
         .public_key(ca_key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(hours=1))
+        .not_valid_after(now + timedelta(hours=valid_hours))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .sign(ca_key, hashes.SHA256())
     )
@@ -86,7 +88,7 @@ def _generate_ephemeral_ca_and_server_cert(tmp_dir: Path, hostname: str) -> tupl
         .public_key(srv_key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(hours=1))
+        .not_valid_after(now + timedelta(hours=valid_hours))
         .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
         .sign(ca_key, hashes.SHA256())
     )
@@ -135,24 +137,31 @@ def _bridge_pair(a: socket.socket, b: socket.socket) -> None:
             pass
 
 
-def run_tls_forwarder_component_checks() -> dict[str, Any]:
+def run_tls_forwarder_component_checks(config_path: Path | None = None) -> dict[str, Any]:
     """Run local ephemeral TLS endpoint + IPv4 127.0.0.1 byte-passthrough forwarder checks."""
-    validate_forwarder_bind("127.0.0.1")
-    target_hostname = "sql.internal.local"
+    cfg = load_proof_config(config_path)["off_fwd_016"]
+    bind_ip = str(cfg["bind_ip"])
+    target_hostname = str(cfg["target_hostname"])
+    wrong_hostname = str(cfg["wrong_hostname"])
+    sock_timeout = float(cfg["socket_timeout_sec"])
+    valid_hours = int(cfg["cert_valid_hours"])
+    validate_forwarder_bind(bind_ip)
 
     with tempfile.TemporaryDirectory() as tmp:
-        ca_pem, srv_pem, key_pem = _generate_ephemeral_ca_and_server_cert(Path(tmp), target_hostname)
+        ca_pem, srv_pem, key_pem = _generate_ephemeral_ca_and_server_cert(
+            Path(tmp), target_hostname, valid_hours=valid_hours
+        )
 
         srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         srv_ctx.load_cert_chain(certfile=str(srv_pem), keyfile=str(key_pem))
 
         tls_srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        tls_srv_sock.bind(("127.0.0.1", 0))
+        tls_srv_sock.bind((bind_ip, 0))
         tls_srv_sock.listen(5)
         tls_port = tls_srv_sock.getsockname()[1]
 
         fwd_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        fwd_sock.bind(("127.0.0.1", 0))
+        fwd_sock.bind((bind_ip, 0))
         fwd_sock.listen(5)
         fwd_port = fwd_sock.getsockname()[1]
 
@@ -205,7 +214,7 @@ def run_tls_forwarder_component_checks() -> dict[str, Any]:
             cli_ctx.verify_mode = ssl.CERT_REQUIRED
 
             # (a) Valid-certificate positive control
-            with socket.create_connection(("127.0.0.1", fwd_port), timeout=5.0) as raw:
+            with socket.create_connection((bind_ip, fwd_port), timeout=sock_timeout) as raw:
                 with cli_ctx.wrap_socket(raw, server_hostname=target_hostname) as tls_cli:
                     tls_cli.sendall(b"PING")
                     reply = tls_cli.recv(1024)
@@ -214,8 +223,8 @@ def run_tls_forwarder_component_checks() -> dict[str, Any]:
             # (b) Mismatched-hostname negative control
             mismatch_refused = False
             try:
-                with socket.create_connection(("127.0.0.1", fwd_port), timeout=5.0) as raw:
-                    with cli_ctx.wrap_socket(raw, server_hostname="wrong.internal.local"):
+                with socket.create_connection((bind_ip, fwd_port), timeout=sock_timeout) as raw:
+                    with cli_ctx.wrap_socket(raw, server_hostname=wrong_hostname):
                         pass
             except ssl.SSLCertVerificationError:
                 mismatch_refused = True

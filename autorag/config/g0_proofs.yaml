@@ -1,0 +1,138 @@
+# AutoRAG WO-G0 Proof Configuration (OWN-10: zero hardcoded operational values)
+# Every operational setting carries its default and a plain-English description.
+
+paths:
+  staging_root:
+    default: "autorag_staging"
+    description: "Git-ignored folder containing staged offline Python runtime, wheels, llama-server, and GGUF weights."
+  manifest_path:
+    default: "autorag/manifests/offline_manifest.json"
+    description: "Tracked offline artifact manifest with SHA-256 and directory tree hashes."
+  manifest_anchor_path:
+    default: "autorag/manifests/manifest_anchor.sha256"
+    description: "External trust anchor SHA-256 of offline_manifest.json (OFF-TAMP-014)."
+  python_runtime_anchor_path:
+    default: "autorag/manifests/python_runtime_anchor.sha256"
+    description: "Pre-invocation SHA-256 anchor for staged python.exe."
+
+llm_loopback:
+  host:
+    default: "127.0.0.1"
+    description: "Loopback-only bind address for local llama-server (OFF-HOST-007)."
+  ctx_size:
+    default: 1024
+    description: "Context window tokens for loopback JSON-schema proof."
+  threads:
+    default: 4
+    description: "CPU threads allocated to llama-server during Step 6 proof."
+  temperature:
+    default: 0.0
+    description: "Deterministic sampling temperature for JSON-schema proof."
+  max_tokens:
+    default: 64
+    description: "Maximum completion tokens per Step 6 proof request."
+  http_timeout_sec:
+    default: 30.0
+    description: "HTTP client timeout in seconds for loopback llama-server requests."
+  health_timeout_sec:
+    default: 45.0
+    description: "Maximum seconds to wait for llama-server /health readiness."
+  health_poll_sec:
+    default: 0.2
+    description: "Polling interval in seconds while waiting for /health."
+  shutdown_timeout_sec:
+    default: 10.0
+    description: "Seconds to wait for clean llama-server termination before kill."
+  cors_origins:
+    default: "localhost"
+    description: "Strict same-origin CORS restriction (rejects untrusted Origin headers with 403)."
+  untrusted_origin_probe:
+    default: "http://untrusted.local"
+    description: "Untrusted Origin header value used for the negative CORS check."
+  system_prompt_file:
+    default: "autorag/config/prompts/g0_llm_system.md"
+    description: "Path to external system prompt file (zero inline prompts)."
+  user_prompt_file:
+    default: "autorag/config/prompts/g0_llm_user.md"
+    description: "Path to external user prompt file (zero inline prompts)."
+  required_schema_keys:
+    default: ["intent", "confidence"]
+    description: "Required JSON keys validated in the constrained schema response."
+
+egress:
+  guard_poll_interval_ms:
+    default: 50
+    description: "Watchdog polling interval in ms for Step 7b guard validation."
+  soak_poll_interval_ms:
+    default: 200
+    description: "Target watchdog polling interval in ms for Step 7a offline soak (<=250 ms)."
+  soak_max_poll_gap_limit_ms:
+    default: 1000
+    description: "Threshold in ms for logging poll-gap warnings during offline soak."
+  soak_duration_min:
+    default: 30.0
+    description: "Default offline soak observation duration in minutes."
+  soak_ctx_size:
+    default: 512
+    description: "Context window tokens for llama-server during offline soak."
+  soak_threads:
+    default: 2
+    description: "CPU threads for llama-server during offline soak."
+  soak_health_interval_sec:
+    default: 30.0
+    description: "Interval in seconds between loopback /health probes during soak."
+  soak_progress_interval_sec:
+    default: 60.0
+    description: "Interval in seconds between heartbeat progress log lines during soak."
+  child_timeout_sec:
+    default: 5.0
+    description: "Seconds to wait for child violation detection and termination in guard mode."
+  trap_udp_port:
+    default: 59999
+    description: "Deterministic non-allowlisted loopback UDP trap port for Step 7b."
+  allowed_system_pids:
+    default: []
+    description: "Documented allow-list of system PIDs exempt from AccessDenied fail-closed halt (empty by default)."
+
+pub_feas_023:
+  service_name:
+    default: "autorag_g0_pub_feas_023"
+    description: "Windows Credential Manager service name for synthetic G0 test key."
+  key_name:
+    default: "autorag_g0_synthetic_test_key"
+    description: "Synthetic credential key name (never a real password)."
+  task_prefix:
+    default: "AutoRAG_G0_PubFeas"
+    description: "Prefix for temporary standard-user /RL LIMITED scheduled tasks."
+  marker_dir:
+    default: "autorag_staging/pub_feas_markers"
+    description: "Persistent per-state marker directory that survives sign-out and reruns."
+  signed_in_delay_min:
+    default: 1
+    description: "Minutes ahead for signed_in task schedule (triggered immediately via /Run)."
+  owner_state_delay_min:
+    default: 3
+    description: "Minutes ahead for owner-assisted locked_screen/sleep_wake/signed_out tasks (guarantees >=2 full minutes across HH:MM rounding)."
+  signed_in_wait_sec:
+    default: 20.0
+    description: "Maximum seconds to wait for signed_in scheduled task marker."
+  window_tolerance_sec:
+    default: 90.0
+    description: "Allowed clock/scheduler tolerance in seconds when validating execution timestamp against scheduled window."
+
+off_fwd_016:
+  bind_ip:
+    default: "127.0.0.1"
+    description: "IPv4 loopback bind address for TLS byte-passthrough forwarder."
+  target_hostname:
+    default: "sql.internal.local"
+    description: "Synthetic TLS server hostname for positive certificate validation control."
+  wrong_hostname:
+    default: "wrong.internal.local"
+    description: "Mismatched hostname for negative certificate rejection control."
+  socket_timeout_sec:
+    default: 5.0
+    description: "Socket timeout in seconds for forwarder component checks."
+  cert_valid_hours:
+    default: 1
+    description: "Lifetime in hours for ephemeral in-memory self-signed test CA and server cert."
