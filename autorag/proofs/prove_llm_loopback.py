@@ -221,7 +221,7 @@ def run_proof(
                 clean_shutdown = True
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait(timeout=5)
+                proc.wait(timeout=float(llm_cfg["kill_wait_sec"]))
         else:
             clean_shutdown = proc.returncode == 0
 

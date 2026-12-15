@@ -169,6 +169,59 @@ class TestZeroEgress(unittest.TestCase):
             )
             self.assertIsNone(res)
 
+    def test_soak_pass_marks_enforce_max_gap_health_and_disconnected(self):
+        ok = egress_mod.evaluate_soak_pass_marks(
+            non_allowlisted_count=0,
+            unreadable_socket_errors=0,
+            max_poll_gap_ms=245.99,
+            max_poll_gap_limit_ms=500.0,
+            health_probes_ok=60,
+            expected_health_probes=60,
+            nic_disconnected=False,
+            require_disconnected=False,
+        )
+        self.assertTrue(ok["all_passed"])
+
+        # Fails when max_poll_gap_ms exceeds limit
+        bad_gap = egress_mod.evaluate_soak_pass_marks(
+            non_allowlisted_count=0,
+            unreadable_socket_errors=0,
+            max_poll_gap_ms=650.0,
+            max_poll_gap_limit_ms=500.0,
+            health_probes_ok=60,
+            expected_health_probes=60,
+            nic_disconnected=True,
+        )
+        self.assertFalse(bad_gap["all_passed"])
+        self.assertFalse(bad_gap["checks"]["max_poll_gap_within_limit"])
+
+        # Fails when health probes below expected
+        bad_health = egress_mod.evaluate_soak_pass_marks(
+            non_allowlisted_count=0,
+            unreadable_socket_errors=0,
+            max_poll_gap_ms=220.0,
+            max_poll_gap_limit_ms=500.0,
+            health_probes_ok=5,
+            expected_health_probes=10,
+            nic_disconnected=True,
+        )
+        self.assertFalse(bad_health["all_passed"])
+        self.assertFalse(bad_health["checks"]["health_probes_meet_expected"])
+
+        # Fails when require_disconnected=True and NIC is still connected
+        bad_nic = egress_mod.evaluate_soak_pass_marks(
+            non_allowlisted_count=0,
+            unreadable_socket_errors=0,
+            max_poll_gap_ms=220.0,
+            max_poll_gap_limit_ms=500.0,
+            health_probes_ok=10,
+            expected_health_probes=10,
+            nic_disconnected=False,
+            require_disconnected=True,
+        )
+        self.assertFalse(bad_nic["all_passed"])
+        self.assertFalse(bad_nic["checks"]["network_disconnected_required"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -43,6 +43,9 @@ llm_loopback:
   shutdown_timeout_sec:
     default: 10.0
     description: "Seconds to wait for clean llama-server termination before kill."
+  kill_wait_sec:
+    default: 5.0
+    description: "Seconds to wait after forceful kill of llama-server."
   cors_origins:
     default: "localhost"
     description: "Strict same-origin CORS restriction (rejects untrusted Origin headers with 403)."
@@ -67,26 +70,47 @@ egress:
     default: 200
     description: "Target watchdog polling interval in ms for Step 7a offline soak (<=250 ms)."
   soak_max_poll_gap_limit_ms:
-    default: 1000
-    description: "Threshold in ms for logging poll-gap warnings during offline soak."
+    default: 500.0
+    description: "Hard pass-mark ceiling in ms for measured max_poll_gap_ms during offline soak (FAIL if exceeded)."
   soak_duration_min:
     default: 30.0
     description: "Default offline soak observation duration in minutes."
+  owner_airplane_soak_min:
+    default: 5.0
+    description: "Duration in minutes for owner-run Airplane-mode disconnected offline soak."
   soak_ctx_size:
     default: 512
     description: "Context window tokens for llama-server during offline soak."
   soak_threads:
     default: 2
     description: "CPU threads for llama-server during offline soak."
+  soak_http_timeout_sec:
+    default: 5.0
+    description: "HTTP timeout in seconds for loopback /health probes during soak."
+  soak_initial_health_delay_sec:
+    default: 3.0
+    description: "Initial startup delay in seconds before the first loopback /health probe during soak."
   soak_health_interval_sec:
     default: 30.0
     description: "Interval in seconds between loopback /health probes during soak."
   soak_progress_interval_sec:
     default: 60.0
     description: "Interval in seconds between heartbeat progress log lines during soak."
+  soak_shutdown_timeout_sec:
+    default: 10.0
+    description: "Seconds to wait for clean llama-server termination at end of soak."
+  soak_kill_wait_sec:
+    default: 5.0
+    description: "Seconds to wait after forceful kill of llama-server at end of soak."
   child_timeout_sec:
     default: 5.0
     description: "Seconds to wait for child violation detection and termination in guard mode."
+  child_kill_wait_sec:
+    default: 5.0
+    description: "Seconds to wait after killing a violating child process."
+  self_halt_timeout_sec:
+    default: 10.0
+    description: "Timeout in seconds for own-PID self-halt subprocess probe."
   trap_udp_port:
     default: 59999
     description: "Deterministic non-allowlisted loopback UDP trap port for Step 7b."
@@ -116,9 +140,15 @@ pub_feas_023:
   signed_in_wait_sec:
     default: 20.0
     description: "Maximum seconds to wait for signed_in scheduled task marker."
+  signed_in_poll_sec:
+    default: 0.25
+    description: "Polling interval in seconds while waiting for signed_in scheduled task marker."
   window_tolerance_sec:
-    default: 90.0
-    description: "Allowed clock/scheduler tolerance in seconds when validating execution timestamp against scheduled window."
+    default: 45.0
+    description: "Maximum seconds AFTER scheduled_for_utc accepted by --collect (strictly less than the 120s owner return wait so post-unlock/post-wake delayed runs cannot falsely PASS)."
+  window_early_jitter_sec:
+    default: 5.0
+    description: "Allowed seconds BEFORE scheduled_for_utc for Windows Task Scheduler clock jitter."
 
 off_fwd_016:
   bind_ip:

@@ -200,6 +200,7 @@ def wait_for_violation_and_kill(
     last_block_path: Path,
     timeout_s: float = 5.0,
     poll_interval_s: float = 0.05,
+    kill_wait_s: float = 5.0,
     allowed_system_pids: set[int] | None = None,
 ) -> dict[str, Any]:
     """Poll descendant child PID for non-allowlisted socket, log synchronously, and kill child."""
@@ -218,13 +219,42 @@ def wait_for_violation_and_kill(
             try:
                 child = psutil.Process(target_child_pid)
                 child.kill()
-                child.wait(timeout=5)
+                child.wait(timeout=kill_wait_s)
                 hit["killed"] = True
             except Exception:
                 hit["killed"] = False
             return hit
         time.sleep(poll_interval_s)
     raise RuntimeError(f"Timed out waiting for child PID {target_child_pid} socket violation")
+
+
+def evaluate_soak_pass_marks(
+    *,
+    non_allowlisted_count: int,
+    unreadable_socket_errors: int,
+    max_poll_gap_ms: float,
+    max_poll_gap_limit_ms: float,
+    health_probes_ok: int,
+    expected_health_probes: int,
+    nic_disconnected: bool,
+    require_disconnected: bool = False,
+) -> dict[str, Any]:
+    """Evaluate explicit soak pass marks (B2): max_gap_ms <= limit, health_ok >= expected, zero violations."""
+    checks = {
+        "zero_non_allowlisted_sockets": non_allowlisted_count == 0,
+        "zero_unreadable_socket_errors": unreadable_socket_errors == 0,
+        "max_poll_gap_within_limit": max_poll_gap_ms <= max_poll_gap_limit_ms,
+        "health_probes_meet_expected": health_probes_ok >= expected_health_probes,
+    }
+    if require_disconnected:
+        checks["network_disconnected_required"] = nic_disconnected is True
+    return {
+        "max_poll_gap_limit_ms": max_poll_gap_limit_ms,
+        "expected_health_probes": expected_health_probes,
+        "require_disconnected": require_disconnected,
+        "checks": checks,
+        "all_passed": all(checks.values()),
+    }
 
 
 def run_engine_self_halt_worker(trap_port: int, audit_db_path: Path, last_block_path: Path) -> int:
@@ -271,6 +301,8 @@ def run_guard_mode(out_path: Path, *, config_path: Path | None = None) -> dict[s
     cfg = load_proof_config(config_path)["egress"]
     poll_ms = int(cfg["guard_poll_interval_ms"])
     child_timeout = float(cfg["child_timeout_sec"])
+    child_kill_wait = float(cfg["child_kill_wait_sec"])
+    self_halt_timeout = float(cfg["self_halt_timeout_sec"])
     trap_udp_port = int(cfg["trap_udp_port"])
     allowed_sys = set(int(x) for x in cfg.get("allowed_system_pids", []))
 
@@ -313,7 +345,7 @@ def run_guard_mode(out_path: Path, *, config_path: Path | None = None) -> dict[s
                 ],
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=self_halt_timeout,
             )
             own_pid_halted = own_res.returncode == 99
 
@@ -337,12 +369,13 @@ def run_guard_mode(out_path: Path, *, config_path: Path | None = None) -> dict[s
                     last_block_path=block_json,
                     timeout_s=child_timeout,
                     poll_interval_s=poll_ms / 1000.0,
+                    kill_wait_s=child_kill_wait,
                     allowed_system_pids=allowed_sys,
                 )
             finally:
                 if tcp_proc.poll() is None:
                     tcp_proc.kill()
-                    tcp_proc.wait(timeout=5)
+                    tcp_proc.wait(timeout=child_kill_wait)
 
         # (iii-b) Separate descendant child-PID UDP violation -> OFF-CHILD-011 + kill
         udp_child_code = (
@@ -360,12 +393,13 @@ def run_guard_mode(out_path: Path, *, config_path: Path | None = None) -> dict[s
                 last_block_path=block_json,
                 timeout_s=child_timeout,
                 poll_interval_s=poll_ms / 1000.0,
+                kill_wait_s=child_kill_wait,
                 allowed_system_pids=allowed_sys,
             )
         finally:
             if udp_proc.poll() is None:
                 udp_proc.kill()
-                udp_proc.wait(timeout=5)
+                udp_proc.wait(timeout=child_kill_wait)
 
         # (iv) Verify audit.sqlite & last_egress_block.json captured all 3 violations (own, TCP child, UDP child)
         with closing(sqlite3.connect(audit_db)) as conn:
@@ -436,8 +470,9 @@ def run_offline_soak_mode(
     log_file: Path | None = None,
     merge_into: Path | None = None,
     config_path: Path | None = None,
+    require_disconnected: bool = False,
 ) -> dict[str, Any]:
-    """Run Sub-proof 7a: manifest+GGUF verified soak with active /health probes, fail-closed AccessDenied, and max poll gap."""
+    """Run Sub-proof 7a: manifest+GGUF verified soak with active /health probes, fail-closed AccessDenied, and explicit pass marks."""
     cfg_all = load_proof_config(config_path)
     p_cfg = cfg_all["paths"]
     e_cfg = cfg_all["egress"]
@@ -459,8 +494,13 @@ def run_offline_soak_mode(
 
     dur_min = float(duration_min if duration_min is not None else e_cfg["soak_duration_min"])
     poll_interval_ms = int(e_cfg["soak_poll_interval_ms"])
+    max_poll_gap_limit_ms = float(e_cfg["soak_max_poll_gap_limit_ms"])
+    http_timeout_s = float(e_cfg["soak_http_timeout_sec"])
+    initial_health_delay_s = float(e_cfg["soak_initial_health_delay_sec"])
     health_interval_s = float(e_cfg["soak_health_interval_sec"])
     progress_interval_s = float(e_cfg["soak_progress_interval_sec"])
+    shutdown_timeout_s = float(e_cfg["soak_shutdown_timeout_sec"])
+    kill_wait_s = float(e_cfg["soak_kill_wait_sec"])
     allowed_sys = set(int(x) for x in e_cfg.get("allowed_system_pids", []))
     host = str(llm_cfg["host"])
 
@@ -512,7 +552,7 @@ def run_offline_soak_mode(
     gap_sum_ms = 0.0
     duration_s = max(1.0, dur_min * 60.0)
     next_log_s = 0.0
-    next_health_s = 3.0
+    next_health_s = initial_health_delay_s
 
     def _emit_progress(msg: str) -> None:
         line = f"[{datetime.now(timezone.utc).isoformat()}] {msg}"
@@ -525,7 +565,7 @@ def run_offline_soak_mode(
     if log_file is not None and log_file.exists():
         log_file.unlink()
 
-    client = httpx.Client(trust_env=False, timeout=5.0)
+    client = httpx.Client(trust_env=False, timeout=http_timeout_s)
     try:
         engine_proc = psutil.Process(os.getpid())
         _emit_progress(
@@ -586,17 +626,34 @@ def run_offline_soak_mode(
         if proc.poll() is None:
             proc.terminate()
             try:
-                proc.wait(timeout=10)
+                proc.wait(timeout=shutdown_timeout_s)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait(timeout=5)
+                proc.wait(timeout=kill_wait_s)
 
     elapsed_s = round(time.perf_counter() - started, 2)
     mean_gap_ms = round(gap_sum_ms / max(polls - 1, 1), 2)
-    passed = len(non_allowlisted) == 0 and unreadable_socket_errors == 0 and health_probes_ok >= 1
+    expected_health = (
+        max(1, int(max(0.0, duration_s - initial_health_delay_s) // health_interval_s) + 1)
+        if duration_s >= initial_health_delay_s
+        else 0
+    )
+    pass_marks = evaluate_soak_pass_marks(
+        non_allowlisted_count=len(non_allowlisted),
+        unreadable_socket_errors=unreadable_socket_errors,
+        max_poll_gap_ms=round(max_poll_gap_ms, 2),
+        max_poll_gap_limit_ms=max_poll_gap_limit_ms,
+        health_probes_ok=health_probes_ok,
+        expected_health_probes=expected_health,
+        nic_disconnected=bool(nic_snapshot["nic_disconnected"]),
+        require_disconnected=require_disconnected,
+    )
+    passed = pass_marks["all_passed"]
+    obs_mode = "guard-active, disconnected" if nic_snapshot["nic_disconnected"] else "guard-active, connected"
     report = {
         "proof": "offline_soak",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "observation_mode": obs_mode,
         "engine_pid": os.getpid(),
         "child_pid": proc.pid,
         "manifest_verified_before_launch": True,
@@ -610,9 +667,11 @@ def run_offline_soak_mode(
         "mean_poll_gap_ms": mean_gap_ms,
         "total_polls": polls,
         "health_probes_ok": health_probes_ok,
+        "expected_health_probes": expected_health,
         "unreadable_socket_errors": unreadable_socket_errors,
         "non_allowlisted_sockets": len(non_allowlisted),
         "violations": non_allowlisted[:10],
+        "pass_marks": pass_marks,
         "evidence_scope": "bounded_detect_and_kill",
         "residual_risk": "<250 ms target polling + measured max_poll_gap_ms native short-burst residual risk retained",
         "status": "PASS" if passed else "FAIL",
@@ -640,6 +699,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log-file", type=Path, default=None)
     parser.add_argument("--also-merge-into", type=Path, default=None)
     parser.add_argument("--config", type=Path, default=None)
+    parser.add_argument("--require-disconnected", action="store_true")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--self-halt-probe", action="store_true")
     parser.add_argument("--trap-port", type=int)
@@ -660,6 +720,7 @@ def main(argv: list[str] | None = None) -> int:
             log_file=args.log_file,
             merge_into=args.also_merge_into,
             config_path=args.config,
+            require_disconnected=args.require_disconnected,
         )
     print(json.dumps(res))
     return 0
