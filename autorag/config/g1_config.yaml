@@ -117,6 +117,8 @@ live_sql_proof:
   keyring_service: "autorag-sql"
   username: "autorag_ro"
   fixture_state_path: "autorag_staging/sql_test_fixture_state.json"
+  before_snapshot_path: "autorag_staging/sql_test_fixture/before_db_snapshot.json"
+  db_online_wait_sec: 300
   probe_table: "ro_write_probe"
   slow_probe_table: "ro_slow_probe"
   slow_probe_rows: 400

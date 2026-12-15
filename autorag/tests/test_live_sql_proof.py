@@ -18,8 +18,11 @@ from autorag.engine.sql_guard import validate_and_bound_sql
 from autorag.proofs.prove_g1_live_sql import (
     _build_slow_query,
     _count_secret_leaks,
+    compare_db_snapshots,
+    compare_registry_diff,
     compute_proof_status,
     tds_obfuscate_password,
+    validate_slow_query_bounds,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -206,13 +209,117 @@ class TestLiveSqlProofAndIsolation(unittest.TestCase):
                 with self.assertRaises(ConfigError):
                     svc.save({"sources": {"sql_connections": [non_loop_conn]}}, target_path=target_cfg)
 
-                # PASS record + anchored SHA-256 -> allowed
+                # PASS record with tampered/mismatched SHA-256 -> refused
                 proof_file.write_text(json.dumps({"status": "PASS"}), encoding="utf-8")
+                manifest_file.write_text(
+                    json.dumps({"evidence_anchors": {"OWNER-SQL-02": "0" * 64}}),
+                    encoding="utf-8",
+                )
+                anchor_file.write_text(hashlib.sha256(manifest_file.read_bytes()).hexdigest().upper(), encoding="utf-8")
+                with self.assertRaises(ConfigError):
+                    svc.save({"sources": {"sql_connections": [non_loop_conn]}}, target_path=target_cfg)
+
+                # PASS record + anchored SHA-256 -> allowed
                 proof_sha_pass = hashlib.sha256(proof_file.read_bytes()).hexdigest().upper()
                 manifest_file.write_text(json.dumps({"evidence_anchors": {"OWNER-SQL-02": proof_sha_pass}}), encoding="utf-8")
                 anchor_file.write_text(hashlib.sha256(manifest_file.read_bytes()).hexdigest().upper(), encoding="utf-8")
                 saved = svc.save({"sources": {"sql_connections": [non_loop_conn]}}, target_path=target_cfg)
                 self.assertEqual(len(saved.get("sources.sql_connections")), 1)
+
+            # Loopback proof-override connection is still allowed even when OWNER-SQL-02 is NOT verified
+            with patch("autorag.engine.sql_connector.is_owner_sql_02_verified", return_value=False):
+                loop_conn = ReadOnlySqlConnector.for_sql_server(
+                    host="127.0.0.1",
+                    port=14330,
+                    database="AutoRAG_G1_Test",
+                    username="autorag_ro",
+                    password="pw",
+                    tls_cafile=tmp_dir / "ca.pem",
+                    expected_hostname="localhost",
+                    allowed_tables=F1_ALLOWED_TABLES,
+                    config_service=proof_svc,
+                    egress_guard=guard,
+                )
+                self.assertIsNotNone(loop_conn)
+
+    def test_s5_h_real_db_snapshot_and_registry_diff_checkers(self) -> None:
+        before_db = [
+            {
+                "name": "DB_Alpha",
+                "state_desc": "ONLINE",
+                "recovery_model_desc": "SIMPLE",
+                "size_kb": 16384,
+                "files": [
+                    {"file_id": 1, "name": "DB_Alpha", "type_desc": "ROWS", "size_kb": 8192},
+                    {"file_id": 2, "name": "DB_Alpha_log", "type_desc": "LOG", "size_kb": 8192},
+                ],
+            },
+            {
+                "name": "DB_Beta",
+                "state_desc": "ONLINE",
+                "recovery_model_desc": "FULL",
+                "size_kb": 8192,
+                "files": [
+                    {"file_id": 1, "name": "DB_Beta", "type_desc": "ROWS", "size_kb": 8192},
+                ],
+            },
+        ]
+        # Identical snapshot -> PASS (no hard-coded 14)
+        self.assertTrue(compare_db_snapshots(before_db, json.loads(json.dumps(before_db)))["passed"])
+
+        # Changed per-file size -> FAIL
+        changed_size = json.loads(json.dumps(before_db))
+        changed_size[0]["files"][0]["size_kb"] = 16384
+        self.assertFalse(compare_db_snapshots(before_db, changed_size)["passed"])
+
+        # Changed DB state -> FAIL
+        changed_state = json.loads(json.dumps(before_db))
+        changed_state[1]["state_desc"] = "RESTORING"
+        self.assertFalse(compare_db_snapshots(before_db, changed_state)["passed"])
+
+        # Registry diff: only D1 + Certificate keys may change and must match intended values
+        base = r"SOFTWARE\Microsoft\Microsoft SQL Server\MSSQL16.SQLEXPRESS\MSSQLServer"
+        saved_reg = [
+            {"subkey": base, "values": {"LoginMode": {"kind": "DWord", "value": 2}}},
+            {"subkey": rf"{base}\SuperSocketNetLib", "values": {"Certificate": {"kind": "String", "value": ""}, "ForceEncryption": {"kind": "DWord", "value": 0}}},
+            {"subkey": rf"{base}\SuperSocketNetLib\Tcp", "values": {"Enabled": {"kind": "DWord", "value": 0}, "ListenOnAllIPs": {"kind": "DWord", "value": 1}}},
+            {"subkey": rf"{base}\SuperSocketNetLib\Tcp\IP1", "values": {"IpAddress": {"kind": "String", "value": "192.168.0.10"}, "Enabled": {"kind": "DWord", "value": 1}}},
+            {"subkey": rf"{base}\SuperSocketNetLib\Tcp\IP12", "values": {"IpAddress": {"kind": "String", "value": "127.0.0.1"}, "Enabled": {"kind": "DWord", "value": 0}, "TcpPort": {"kind": "String", "value": ""}, "TcpDynamicPorts": {"kind": "String", "value": "0"}}},
+            {"subkey": rf"{base}\SuperSocketNetLib\Tcp\IPAll", "values": {"TcpPort": {"kind": "String", "value": ""}, "TcpDynamicPorts": {"kind": "String", "value": "0"}}},
+        ]
+        thumb = "a" * 40
+        curr_good = json.loads(json.dumps(saved_reg))
+        curr_good[1]["values"]["Certificate"]["value"] = thumb
+        curr_good[2]["values"]["Enabled"]["value"] = 1
+        curr_good[2]["values"]["ListenOnAllIPs"]["value"] = 0
+        curr_good[3]["values"]["Enabled"]["value"] = 0
+        curr_good[4]["values"]["Enabled"]["value"] = 1
+        curr_good[4]["values"]["TcpPort"]["value"] = "14330"
+        curr_good[4]["values"]["TcpDynamicPorts"]["value"] = ""
+        curr_good[5]["values"]["TcpDynamicPorts"]["value"] = ""
+
+        ok_reg = compare_registry_diff(saved_reg, curr_good, loopback_ip_subkey="IP12", target_port=14330, expected_thumbprint=thumb)
+        self.assertTrue(ok_reg["passed"], f"Expected PASS, got {ok_reg}")
+
+        # Extra unexpected key changed (ForceEncryption) -> FAIL
+        curr_extra = json.loads(json.dumps(curr_good))
+        curr_extra[1]["values"]["ForceEncryption"]["value"] = 1
+        bad_extra = compare_registry_diff(saved_reg, curr_extra, loopback_ip_subkey="IP12", target_port=14330, expected_thumbprint=thumb)
+        self.assertFalse(bad_extra["passed"])
+        self.assertTrue(any("ForceEncryption" in d for d in bad_extra["unexpected_diffs"]))
+
+        # Wrong intended value (ListenOnAllIPs still 1) -> FAIL
+        curr_wrong = json.loads(json.dumps(curr_good))
+        curr_wrong[2]["values"]["ListenOnAllIPs"]["value"] = 1
+        bad_wrong = compare_registry_diff(saved_reg, curr_wrong, loopback_ip_subkey="IP12", target_port=14330, expected_thumbprint=thumb)
+        self.assertFalse(bad_wrong["passed"])
+
+    def test_g3_slow_query_bounds_validation(self) -> None:
+        self.assertFalse(validate_slow_query_bounds(None, min_sec=10.0, max_sec=25.0, query_timeout_sec=30.0)["valid"])
+        self.assertFalse(validate_slow_query_bounds(9.9, min_sec=10.0, max_sec=25.0, query_timeout_sec=30.0)["valid"])
+        self.assertFalse(validate_slow_query_bounds(25.1, min_sec=10.0, max_sec=25.0, query_timeout_sec=30.0)["valid"])
+        self.assertFalse(validate_slow_query_bounds(15.0, min_sec=10.0, max_sec=30.0, query_timeout_sec=30.0)["valid"])
+        self.assertTrue(validate_slow_query_bounds(15.0, min_sec=10.0, max_sec=25.0, query_timeout_sec=30.0)["valid"])
 
     def test_proof_fail_gating_non_loopback_unexpected_refusal_and_h_mismatch(self) -> None:
         base_payload = {

@@ -40,6 +40,13 @@ if (-not (Test-Path -LiteralPath $AdminScript)) {
     throw "Missing admin script: $AdminScript"
 }
 
+if (Test-Path -LiteralPath $ResultPath) {
+    $ts = Get-Date -Format 'yyyyMMddHHmmss'
+    $archived = "$ResultPath.old-$ts"
+    Move-Item -LiteralPath $ResultPath -Destination $archived -Force
+    Write-Host "Archived stale result file to $archived"
+}
+
 $argList = @(
     '-NoProfile',
     '-ExecutionPolicy', 'Bypass',

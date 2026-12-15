@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import secrets
 import sqlite3
 import string
 import subprocess
 import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -132,18 +134,18 @@ def run_fixture_db_teardown(
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def capture_db_snapshot(*, exclude_test_db: bool = True) -> list[dict[str, Any]]:
-    """Read-only lpc: Windows-auth snapshot of user databases (names, states, recovery models, file sizes)."""
+def _query_db_snapshot_once(*, exclude_test_db: bool = True) -> list[dict[str, Any]]:
+    """Run one read-only lpc: SELECT against sys.databases and sys.master_files (per-file sizes)."""
     where_extra = "AND d.name <> N'AutoRAG_G1_Test'" if exclude_test_db else ""
     sql = (
         "SET NOCOUNT ON; "
         "SELECT d.name, d.state_desc, d.recovery_model_desc, "
-        "CAST(ISNULL(SUM(CAST(mf.size AS BIGINT)) * 8, 0) AS BIGINT) AS size_kb "
+        "ISNULL(mf.file_id, 0), ISNULL(mf.name, N''), ISNULL(mf.type_desc, N''), "
+        "CAST(ISNULL(mf.size, 0) AS BIGINT) * 8 "
         "FROM sys.databases d "
         "LEFT JOIN sys.master_files mf ON d.database_id = mf.database_id "
         f"WHERE d.database_id > 4 {where_extra} "
-        "GROUP BY d.name, d.state_desc, d.recovery_model_desc "
-        "ORDER BY d.name;"
+        "ORDER BY d.name, mf.file_id;"
     )
     proc = subprocess.run(
         ["sqlcmd", "-E", "-S", r"lpc:.\SQLEXPRESS", "-b", "-h", "-1", "-W", "-s", "|", "-Q", sql],
@@ -151,17 +153,145 @@ def capture_db_snapshot(*, exclude_test_db: bool = True) -> list[dict[str, Any]]
         capture_output=True,
         check=True,
     )
-    rows: list[dict[str, Any]] = []
+    by_db: dict[str, dict[str, Any]] = {}
     for line in proc.stdout.splitlines():
         if "|" not in line:
             continue
-        name, state_desc, recovery_model_desc, size_kb = [part.strip() for part in line.split("|", 3)]
-        rows.append(
-            {
-                "name": name,
+        parts = [part.strip() for part in line.split("|", 6)]
+        if len(parts) < 7:
+            continue
+        db_name, state_desc, recovery_model_desc, file_id_s, file_name, type_desc, file_kb_s = parts
+        file_kb = int(file_kb_s)
+        entry = by_db.get(db_name)
+        if entry is None:
+            entry = {
+                "name": db_name,
                 "state_desc": state_desc,
                 "recovery_model_desc": recovery_model_desc,
-                "size_kb": int(size_kb),
+                "size_kb": 0,
+                "files": [],
+            }
+            by_db[db_name] = entry
+        entry["size_kb"] += file_kb
+        entry["files"].append(
+            {
+                "file_id": int(file_id_s),
+                "name": file_name,
+                "type_desc": type_desc,
+                "size_kb": file_kb,
             }
         )
-    return rows
+    return [by_db[k] for k in sorted(by_db)]
+
+
+def capture_db_snapshot(
+    *,
+    exclude_test_db: bool = True,
+    wait_online_sec: float = 300.0,
+    poll_interval_sec: float = 2.0,
+) -> list[dict[str, Any]]:
+    """Read-only lpc: snapshot of user DBs (names, states, recovery models, per-file sizes), waiting up to wait_online_sec for ONLINE."""
+    deadline = time.monotonic() + max(0.0, float(wait_online_sec))
+    last_rows: list[dict[str, Any]] = []
+    while True:
+        try:
+            last_rows = _query_db_snapshot_once(exclude_test_db=exclude_test_db)
+            if last_rows and all(d.get("state_desc") == "ONLINE" for d in last_rows):
+                return last_rows
+        except subprocess.CalledProcessError:
+            if time.monotonic() >= deadline:
+                raise
+        if time.monotonic() >= deadline:
+            return last_rows
+        time.sleep(max(0.1, float(poll_interval_sec)))
+
+
+_WINREG_KIND_MAP = {
+    1: "String",
+    2: "ExpandString",
+    3: "Binary",
+    4: "DWord",
+    7: "MultiString",
+    11: "QWord",
+}
+
+_BASE_SQL_KEY = r"SOFTWARE\Microsoft\Microsoft SQL Server\MSSQL16.SQLEXPRESS\MSSQLServer"
+_NETLIB_SUBKEY = rf"{_BASE_SQL_KEY}\SuperSocketNetLib"
+_TCP_SUBKEY = rf"{_NETLIB_SUBKEY}\Tcp"
+_NP_SUBKEY = rf"{_NETLIB_SUBKEY}\Np"
+
+
+def _encode_winreg_value(val: Any, kind: str) -> Any:
+    if kind == "DWord":
+        return int(val)
+    if kind == "QWord":
+        return int(val)
+    if kind in ("String", "ExpandString"):
+        return "" if val is None else str(val)
+    if kind == "MultiString":
+        return [] if val is None else [str(x) for x in val]
+    if kind == "Binary":
+        return "" if val is None else base64.b64encode(bytes(val)).decode("ascii")
+    return val
+
+
+def read_sql_registry_snapshots() -> list[dict[str, Any]]:
+    """Non-elevated read-only HKLM snapshot matching sql_test_fixture_admin.ps1's schema."""
+    import winreg
+
+    access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+
+    def _read_key(subkey: str, only_names: tuple[str, ...] = ()) -> dict[str, Any] | None:
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey, 0, access)
+        except OSError:
+            return None
+        values: dict[str, dict[str, Any]] = {}
+        try:
+            idx = 0
+            while True:
+                try:
+                    name, val, reg_type = winreg.EnumValue(key, idx)
+                except OSError:
+                    break
+                idx += 1
+                if only_names and name not in only_names:
+                    continue
+                kind = _WINREG_KIND_MAP.get(reg_type, str(reg_type))
+                safe_key = "__DEFAULT__" if name == "" else name
+                values[safe_key] = {"kind": kind, "value": _encode_winreg_value(val, kind)}
+        finally:
+            winreg.CloseKey(key)
+        return {"subkey": subkey, "only_names": list(only_names), "values": values}
+
+    snapshots: list[dict[str, Any]] = []
+    for subkey, only_names in (
+        (_BASE_SQL_KEY, ("LoginMode",)),
+        (_NETLIB_SUBKEY, ()),
+        (_TCP_SUBKEY, ()),
+        (_NP_SUBKEY, ()),
+    ):
+        snap = _read_key(subkey, only_names)
+        if snap is not None:
+            snapshots.append(snap)
+
+    try:
+        tcp_key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _TCP_SUBKEY, 0, access)
+        sub_names: list[str] = []
+        try:
+            idx = 0
+            while True:
+                try:
+                    sub_names.append(winreg.EnumKey(tcp_key, idx))
+                except OSError:
+                    break
+                idx += 1
+        finally:
+            winreg.CloseKey(tcp_key)
+        for sub in sorted(sub_names):
+            snap = _read_key(rf"{_TCP_SUBKEY}\{sub}")
+            if snap is not None:
+                snapshots.append(snap)
+    except OSError:
+        pass
+    return snapshots

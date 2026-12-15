@@ -32,7 +32,7 @@ from autorag.engine.tds_tls import (
     get_tds_tls_peer_not_after,
     get_tds_tls_protocol_version,
 )
-from autorag.testsupport.sql_fixture_driver import capture_db_snapshot
+from autorag.testsupport.sql_fixture_driver import capture_db_snapshot, read_sql_registry_snapshots
 from autorag.testsupport.tds_fixtures import _generate_ephemeral_ca_and_server_cert
 from autorag.tests.fixtures.f1_retail import F1_ALLOWED_TABLES, build_f1_retail_sqlite
 
@@ -58,6 +58,8 @@ def _load_proof_settings(svc: ConfigService) -> dict[str, Any]:
         "keyring_service",
         "username",
         "fixture_state_path",
+        "before_snapshot_path",
+        "db_online_wait_sec",
         "probe_table",
         "slow_probe_table",
         "slow_probe_rows",
@@ -190,26 +192,206 @@ def _poll_dm_exec_requests_clear(username: str, max_wait_sec: float) -> tuple[bo
         time.sleep(1.0)
 
 
-def _check_s5_h_untouched(state_path: Path) -> dict[str, Any]:
-    """Verify S5.h: 14-DB snapshot online and registry state file valid."""
+def validate_slow_query_bounds(
+    measured_query_s: float | None,
+    *,
+    min_sec: float,
+    max_sec: float,
+    query_timeout_sec: float,
+) -> dict[str, Any]:
+    """Enforce G3 bounds: slow_query_min_sec <= measured_query_s <= slow_query_max_sec < query_timeout_sec."""
+    if measured_query_s is None:
+        return {
+            "valid": False,
+            "measured_query_s": None,
+            "min_sec": min_sec,
+            "max_sec": max_sec,
+            "query_timeout_sec": query_timeout_sec,
+            "reason": "missing_measured_query_s",
+        }
+    val = float(measured_query_s)
+    if not (max_sec < query_timeout_sec):
+        return {
+            "valid": False,
+            "measured_query_s": val,
+            "min_sec": min_sec,
+            "max_sec": max_sec,
+            "query_timeout_sec": query_timeout_sec,
+            "reason": "max_sec_not_below_query_timeout",
+        }
+    if not (min_sec <= val <= max_sec):
+        return {
+            "valid": False,
+            "measured_query_s": val,
+            "min_sec": min_sec,
+            "max_sec": max_sec,
+            "query_timeout_sec": query_timeout_sec,
+            "reason": "measured_query_s_out_of_bounds",
+        }
+    return {
+        "valid": True,
+        "measured_query_s": val,
+        "min_sec": min_sec,
+        "max_sec": max_sec,
+        "query_timeout_sec": query_timeout_sec,
+        "reason": "ok",
+    }
+
+
+def compare_db_snapshots(
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compare before/after user DB snapshots (names, state ONLINE, recovery model, per-file sizes)."""
+    diffs: list[str] = []
+    if not before:
+        diffs.append("empty_before_snapshot")
+    before_map = {str(d["name"]): d for d in before}
+    after_map = {str(d["name"]): d for d in after}
+    if set(before_map) != set(after_map):
+        missing = sorted(set(before_map) - set(after_map))
+        added = sorted(set(after_map) - set(before_map))
+        if missing:
+            diffs.append(f"missing_dbs:{missing}")
+        if added:
+            diffs.append(f"added_dbs:{added}")
+    for name in sorted(set(before_map) & set(after_map)):
+        b = before_map[name]
+        a = after_map[name]
+        if a.get("state_desc") != "ONLINE":
+            diffs.append(f"db_not_online:{name}:{a.get('state_desc')}")
+        if b.get("state_desc") != a.get("state_desc"):
+            diffs.append(f"state_changed:{name}:{b.get('state_desc')}->{a.get('state_desc')}")
+        if b.get("recovery_model_desc") != a.get("recovery_model_desc"):
+            diffs.append(f"recovery_changed:{name}:{b.get('recovery_model_desc')}->{a.get('recovery_model_desc')}")
+        if int(b.get("size_kb", -1)) != int(a.get("size_kb", -2)):
+            diffs.append(f"total_size_changed:{name}:{b.get('size_kb')}->{a.get('size_kb')}")
+        b_files = sorted(b.get("files", []), key=lambda f: (int(f.get("file_id", 0)), str(f.get("name", ""))))
+        a_files = sorted(a.get("files", []), key=lambda f: (int(f.get("file_id", 0)), str(f.get("name", ""))))
+        if b_files != a_files:
+            diffs.append(f"files_changed:{name}")
+    return {
+        "expected_count": len(before),
+        "actual_count": len(after),
+        "diffs": diffs,
+        "passed": len(before) > 0 and len(diffs) == 0,
+    }
+
+
+def compare_registry_diff(
+    saved_snapshots: list[dict[str, Any]],
+    current_snapshots: list[dict[str, Any]],
+    *,
+    loopback_ip_subkey: str,
+    target_port: int,
+    expected_thumbprint: str,
+) -> dict[str, Any]:
+    """Verify current HKLM registry differs from saved snapshot ONLY on intended D1 + Certificate keys."""
+    saved_by_sub = {str(s["subkey"]).lower(): s for s in saved_snapshots}
+    curr_by_sub = {str(s["subkey"]).lower(): s for s in current_snapshots}
+
+    # Build intended target values map: (subkey_lower, val_name) -> (kind, value)
+    intended: dict[tuple[str, str], tuple[str, Any]] = {}
+    for sub_lower in saved_by_sub:
+        if sub_lower.endswith(r"\supersocketnetlib"):
+            intended[(sub_lower, "Certificate")] = ("String", expected_thumbprint.lower())
+        elif sub_lower.endswith(r"\supersocketnetlib\tcp"):
+            intended[(sub_lower, "Enabled")] = ("DWord", 1)
+            intended[(sub_lower, "ListenOnAllIPs")] = ("DWord", 0)
+        elif sub_lower.endswith(r"\supersocketnetlib\tcp\ipall"):
+            intended[(sub_lower, "TcpPort")] = ("String", "")
+            intended[(sub_lower, "TcpDynamicPorts")] = ("String", "")
+        elif "\\supersocketnetlib\\tcp\\" in sub_lower:
+            leaf = sub_lower.rsplit("\\", 1)[-1]
+            if leaf == loopback_ip_subkey.lower():
+                intended[(sub_lower, "Enabled")] = ("DWord", 1)
+                intended[(sub_lower, "TcpPort")] = ("String", str(target_port))
+                intended[(sub_lower, "TcpDynamicPorts")] = ("String", "")
+            else:
+                intended[(sub_lower, "Enabled")] = ("DWord", 0)
+
+    unexpected_diffs: list[str] = []
+    mismatched_intended: list[str] = []
+    applied_diff_count = 0
+
+    for sub_lower in sorted(set(saved_by_sub) | set(curr_by_sub)):
+        if sub_lower not in saved_by_sub:
+            unexpected_diffs.append(f"added_subkey:{sub_lower}")
+            continue
+        if sub_lower not in curr_by_sub:
+            unexpected_diffs.append(f"missing_subkey:{sub_lower}")
+            continue
+        s_vals = saved_by_sub[sub_lower].get("values", {})
+        c_vals = curr_by_sub[sub_lower].get("values", {})
+        for vname in sorted(set(s_vals) | set(c_vals)):
+            key_pair = (sub_lower, vname)
+            s_entry = s_vals.get(vname)
+            c_entry = c_vals.get(vname)
+            if key_pair in intended:
+                exp_kind, exp_val = intended[key_pair]
+                if c_entry is None or c_entry.get("kind") != exp_kind or str(c_entry.get("value", "")).lower() != str(exp_val).lower():
+                    mismatched_intended.append(f"{sub_lower}\\{vname}:got={c_entry}!={exp_kind}:{exp_val}")
+                elif s_entry != c_entry:
+                    applied_diff_count += 1
+            else:
+                if s_entry != c_entry:
+                    unexpected_diffs.append(f"unexpected_change:{sub_lower}\\{vname}")
+
+    for (sub_lower, vname), (exp_kind, exp_val) in sorted(intended.items()):
+        c_entry = curr_by_sub.get(sub_lower, {}).get("values", {}).get(vname)
+        if c_entry is None or c_entry.get("kind") != exp_kind or str(c_entry.get("value", "")).lower() != str(exp_val).lower():
+            msg = f"{sub_lower}\\{vname}:got={c_entry}!={exp_kind}:{exp_val}"
+            if msg not in mismatched_intended:
+                mismatched_intended.append(msg)
+
+    return {
+        "unexpected_diffs": unexpected_diffs,
+        "mismatched_intended": mismatched_intended,
+        "applied_diff_count": applied_diff_count,
+        "passed": len(saved_snapshots) > 0 and len(unexpected_diffs) == 0 and len(mismatched_intended) == 0,
+    }
+
+
+def _check_s5_h_untouched(
+    state_path: Path,
+    before_snapshot_path: Path,
+    *,
+    target_port: int,
+    db_online_wait_sec: float,
+) -> dict[str, Any]:
+    """Verify S5.h: real before/after DB snapshot equality + HKLM registry diff limited to D1/Certificate."""
     try:
         state_data = json.loads(state_path.read_text(encoding="utf-8"))
-        has_snapshots = bool(state_data.get("registry_snapshots"))
-        db_snap = capture_db_snapshot(exclude_test_db=True)
-        all_online = len(db_snap) >= 14 and all(d.get("state_desc") == "ONLINE" for d in db_snap)
+        saved_reg = state_data.get("registry_snapshots", [])
+        loopback_ip_subkey = str(state_data.get("loopback_ip_subkey", ""))
+        imported_thumb = str(state_data.get("imported_thumbprint", ""))
+        if not before_snapshot_path.is_file():
+            return {
+                "passed": False,
+                "error": "missing_before_snapshot",
+                "before_snapshot_path": str(before_snapshot_path),
+            }
+        before_db = json.loads(before_snapshot_path.read_text(encoding="utf-8"))
+        after_db = capture_db_snapshot(exclude_test_db=True, wait_online_sec=db_online_wait_sec)
+        db_cmp = compare_db_snapshots(before_db, after_db)
+
+        current_reg = read_sql_registry_snapshots()
+        reg_cmp = compare_registry_diff(
+            saved_reg,
+            current_reg,
+            loopback_ip_subkey=loopback_ip_subkey,
+            target_port=target_port,
+            expected_thumbprint=imported_thumb,
+        )
         return {
-            "db_count": len(db_snap),
-            "all_online": all_online,
-            "state_has_registry_snapshots": has_snapshots,
-            "passed": bool(all_online and has_snapshots),
+            "db_snapshot_comparison": db_cmp,
+            "registry_diff": reg_cmp,
+            "passed": bool(db_cmp["passed"] and reg_cmp["passed"]),
         }
     except Exception as exc:
         return {
-            "db_count": 0,
-            "all_online": False,
-            "state_has_registry_snapshots": False,
-            "error": type(exc).__name__,
             "passed": False,
+            "error": type(exc).__name__,
         }
 
 
@@ -273,9 +455,14 @@ def run_proof(
     username = str(settings["username"])
     probe_table = str(settings["probe_table"])
     slow_probe_table = str(settings["slow_probe_table"])
+    slow_query_min_sec = float(settings["slow_query_min_sec"])
+    slow_query_max_sec = float(settings["slow_query_max_sec"])
     poll_pad_sec = float(settings["dm_exec_requests_poll_pad_sec"])
     min_cert_years = int(settings["min_cert_validity_years"])
     halt_delay_sec = float(settings["halt_delay_sec"])
+    before_snapshot_path = _resolve_path(str(settings["before_snapshot_path"]))
+    db_online_wait_sec = float(settings["db_online_wait_sec"])
+    query_timeout_sec = float(cfg.get("sources.query_timeout_sec"))
     expected_counts = _compute_expected_fixture_counts()
 
     buf_out = io.StringIO()
@@ -500,10 +687,11 @@ def run_proof(
                             try:
                                 cur.execute(f"BEGIN TRAN; INSERT INTO {probe_table} (id) VALUES (1);")
                             except pytds.tds_base.Error as exc:
-                                server_error_number = getattr(exc, "msg_no", getattr(exc, "number", None))
-                                if server_error_number == 229 or "229" in str(exc):
-                                    server_blocked_write = True
-                                    server_error_number = 229
+                                raw_no = getattr(exc, "msg_no", None)
+                                if raw_no is None:
+                                    raw_no = getattr(exc, "number", None)
+                                server_error_number = int(raw_no) if raw_no is not None else None
+                                server_blocked_write = server_error_number == 229
                             finally:
                                 try:
                                     cur.execute("IF @@TRANCOUNT > 0 ROLLBACK;")
@@ -539,12 +727,19 @@ def run_proof(
                         halt_discarded = True
                     t.join(timeout=halt_delay_sec + 2.0)
 
-                    max_poll = (measured_query_s if measured_query_s is not None else 25.0) + poll_pad_sec
+                    bounds_check = validate_slow_query_bounds(
+                        measured_query_s,
+                        min_sec=slow_query_min_sec,
+                        max_sec=slow_query_max_sec,
+                        query_timeout_sec=query_timeout_sec,
+                    )
+                    max_poll = (float(measured_query_s) if measured_query_s is not None else slow_query_max_sec) + poll_pad_sec
                     dm_cleared, cleared_after_s = _poll_dm_exec_requests_clear(username, max_poll)
                     halt_cancelled_early = (
-                        measured_query_s is not None
+                        bounds_check["valid"]
+                        and measured_query_s is not None
                         and dm_cleared
-                        and cleared_after_s <= (measured_query_s - 5.0)
+                        and cleared_after_s <= (float(measured_query_s) - 5.0)
                     )
 
                     audit_events = _read_audit_events(audit_db)
@@ -552,6 +747,7 @@ def run_proof(
                     s5_f = {
                         "slow_query_kind": "ro_slow_probe_cross_join",
                         "measured_query_s": measured_query_s,
+                        "bounds_check": bounds_check,
                         "request_cleared_after_s": cleared_after_s,
                         "dm_exec_requests_cleared": dm_cleared,
                         "server_request_disposition": (
@@ -561,7 +757,8 @@ def run_proof(
                         "compensating_audit_rows": len(discarded_rows),
                         "audit_chain_valid": audit_store.verify_chain(),
                         "passed": (
-                            halt_discarded
+                            bounds_check["valid"]
+                            and halt_discarded
                             and len(discarded_rows) >= 1
                             and dm_cleared
                             and audit_store.verify_chain()
@@ -569,7 +766,12 @@ def run_proof(
                     }
 
             listener = _collect_listener_evidence(host, port)
-            s5_h = _check_s5_h_untouched(state_path)
+            s5_h = _check_s5_h_untouched(
+                state_path,
+                before_snapshot_path,
+                target_port=port,
+                db_online_wait_sec=db_online_wait_sec,
+            )
             non_allowlisted = _count_non_allowlisted_sockets(audit_db)
             payload: dict[str, Any] = {
                 "status": "FAIL",
