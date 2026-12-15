@@ -192,5 +192,91 @@ class TestManifestVerifier(unittest.TestCase):
                 manifest_mod.verify_dpapi_weight_anchor("svc", "k", "abcdef")
 
 
+class TestG1OfflineManifestAndRequirements(unittest.TestCase):
+    REPO_ROOT = Path(__file__).resolve().parents[2]
+    MANIFEST_PATH = REPO_ROOT / "autorag" / "manifests" / "offline_manifest.json"
+    ANCHOR_PATH = REPO_ROOT / "autorag" / "manifests" / "manifest_anchor.sha256"
+    LICENCES_DIR = REPO_ROOT / "autorag" / "manifests" / "LICENCES"
+    REQUIREMENTS_CI_PATH = REPO_ROOT / "autorag" / "requirements-ci.txt"
+
+    REQUIRED_EXACT_G1 = {
+        "sqlalchemy": "2.1.10",
+        "sqlglot": "30.40.0",
+        "pydantic": "2.14.4",
+        "structlog": "26.1.0",
+    }
+    REQUIRED_G1_PACKAGES = (
+        "sqlalchemy",
+        "sqlglot",
+        "pydantic",
+        "pydantic-core",
+        "structlog",
+        "python-tds",
+        "truststore",
+    )
+
+    def test_g1_packages_in_manifest_with_permissive_licences_and_texts(self):
+        data = json.loads(self.MANIFEST_PATH.read_text(encoding="utf-8"))
+        wheel_assets = {
+            a["asset_id"].split("==", 1)[0].strip().lower(): a
+            for a in data.get("assets", [])
+            if a.get("category") == "wheel"
+        }
+
+        for pkg in self.REQUIRED_G1_PACKAGES:
+            self.assertIn(pkg, wheel_assets, f"Missing G1 wheel in offline_manifest.json: {pkg}")
+            asset = wheel_assets[pkg]
+            if pkg in self.REQUIRED_EXACT_G1:
+                self.assertEqual(asset["version"], self.REQUIRED_EXACT_G1[pkg])
+            manifest_mod.validate_licence(asset["asset_id"], asset.get("code_licence"), kind="code", asset=asset)
+            self.assertNotEqual(asset.get("code_licence"), "LGPL-2.1")
+
+            # Verify at least one matching licence file exists in LICENCES/
+            norm_variants = {pkg, pkg.replace("-", "_")}
+            matches = [
+                p
+                for p in self.LICENCES_DIR.iterdir()
+                if p.is_file()
+                and any(p.name.lower().startswith(f"wheel_{v}_") for v in norm_variants)
+                and p.stat().st_size > 0
+            ]
+            self.assertTrue(matches, f"Missing non-empty LICENCES/ file for {pkg}")
+
+    def test_requirements_ci_hash_parity_with_manifest(self):
+        self.assertTrue(self.REQUIREMENTS_CI_PATH.is_file(), f"Missing {self.REQUIREMENTS_CI_PATH}")
+        data = json.loads(self.MANIFEST_PATH.read_text(encoding="utf-8"))
+        wheel_assets = {
+            a["asset_id"].split("==", 1)[0].strip().lower(): a
+            for a in data.get("assets", [])
+            if a.get("category") == "wheel"
+        }
+
+        req_entries: dict[str, tuple[str, list[str]]] = {}
+        current_pkg: str | None = None
+        for raw_line in self.REQUIREMENTS_CI_PATH.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "==" in line and not line.startswith("--hash="):
+                pkg_part = line.split("\\", 1)[0].strip()
+                name, ver_part = pkg_part.split("==", 1)
+                ver = ver_part.split(";", 1)[0].strip()
+                current_pkg = name.strip().lower()
+                hashes = []
+                if "--hash=sha256:" in line:
+                    hashes.append(line.split("--hash=sha256:", 1)[1].split()[0].upper())
+                req_entries[current_pkg] = (ver, hashes)
+            elif line.startswith("--hash=sha256:") and current_pkg is not None:
+                h = line.split("--hash=sha256:", 1)[1].split("\\", 1)[0].strip().upper()
+                req_entries[current_pkg][1].append(h)
+
+        for pkg in self.REQUIRED_G1_PACKAGES:
+            self.assertIn(pkg, req_entries, f"Missing {pkg} in requirements-ci.txt")
+            ver, hashes = req_entries[pkg]
+            asset = wheel_assets[pkg]
+            self.assertEqual(ver, asset["version"], f"Version mismatch for {pkg}")
+            self.assertIn(asset["sha256"].upper(), hashes, f"SHA-256 mismatch for {pkg} in requirements-ci.txt")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "generated_utc": "2026-12-15T00:04:07.260240+00:00",
+  "generated_utc": "2026-12-15T08:54:42.897672+00:00",
   "assets": [
     {
       "asset_id": "python-build-standalone",
@@ -20,9 +20,9 @@
       "entry_type": "directory_tree",
       "version": "3.12.16+20261211",
       "local_path": "python",
-      "sha256": "DE291B39DE6DDF091116F8C31505D7AEEE2AC5BA92533023C3B393DDC050C5D6",
-      "file_count": 3936,
-      "size_bytes": 171449773,
+      "sha256": "3CE6CCCD72F9E425E51765CB36D786922D3C2870252BA1B43BEE2CE866C217D4",
+      "file_count": 4630,
+      "size_bytes": 193553042,
       "code_licence": "PSF-2.0 / MPL-2.0",
       "weight_licence": null,
       "source_origin": "https://github.com/astral-sh/python-build-standalone/releases/tag/20261211"
@@ -368,6 +368,114 @@
       "sha256": "481CAA481374E813C1B176ADA14E97F1F67A4539CE9CFEB3F350D78D6370C2E8",
       "size_bytes": 45571,
       "code_licence": "PSF-2.0",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "SQLAlchemy==2.1.10",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "2.1.10",
+      "local_path": "wheelhouse/sqlalchemy-2.1.10-cp312-cp312-win_amd64.whl",
+      "sha256": "2FAF5052C3B926878E292FCA21D02B440F1DF1D354235BE3460BD0991F59600E",
+      "size_bytes": 2453145,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "annotated-types==0.8.0",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "0.8.0",
+      "local_path": "wheelhouse/annotated_types-0.8.0-py3-none-any.whl",
+      "sha256": "F072F4D804EA359E4EAF198B1AF7A8B0943881A87F31BB764F8BF219BB9419E0",
+      "size_bytes": 13427,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "pydantic==2.14.4",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "2.14.4",
+      "local_path": "wheelhouse/pydantic-2.14.4-py3-none-any.whl",
+      "sha256": "653A2AD9F6D8858529C77C72717D0EA991D6C6837FE683246B2F4B2BBFC3FADC",
+      "size_bytes": 494865,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "pydantic-core==2.50.5",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "2.50.5",
+      "local_path": "wheelhouse/pydantic_core-2.50.5-cp312-cp312-win_amd64.whl",
+      "sha256": "BAA107902F8E38011A5F79836D905EB6BFAAC1D4B0BD09FC86509B711D0B09C8",
+      "size_bytes": 2269672,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "python-tds==1.17.1",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "1.17.1",
+      "local_path": "wheelhouse/python_tds-1.17.1-py3-none-any.whl",
+      "sha256": "35CB210B1A54E5CCC91570A83D4E9A2A16682CBEB00BEDE06FD6CDF9AFA9762F",
+      "size_bytes": 86635,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "sqlglot==30.40.0",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "30.40.0",
+      "local_path": "wheelhouse/sqlglot-30.40.0-py3-none-any.whl",
+      "sha256": "508B8A662E360206B1C5559FBA2576F081603A54248DB888B623F4D8F89B5617",
+      "size_bytes": 878426,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "structlog==26.1.0",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "26.1.0",
+      "local_path": "wheelhouse/structlog-26.1.0-py3-none-any.whl",
+      "sha256": "E081A26D6C373E6D201ECA24EEDE26D8FFAB07F88F477822E679183428D3D91E",
+      "size_bytes": 73764,
+      "code_licence": "MIT / Apache-2.0",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "truststore==0.10.5",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "0.10.5",
+      "local_path": "wheelhouse/truststore-0.10.5-py3-none-any.whl",
+      "sha256": "9AAAEDAEFAF06D8B206278CF8B5012BC897F485A874503501E12D776DF78951C",
+      "size_bytes": 19017,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "typing-inspection==0.4.5",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "0.4.5",
+      "local_path": "wheelhouse/typing_inspection-0.4.5-py3-none-any.whl",
+      "sha256": "BC210535442B39E1BF2805E0C7A17DFD6A4ACE760C84C7F7D16245D23A6B1C39",
+      "size_bytes": 14874,
+      "code_licence": "MIT",
       "weight_licence": null,
       "source_origin": "https://pypi.org/simple"
     }
