@@ -327,6 +327,7 @@ KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384
 - **Authority:** `PROJECT_HQ/WORK_ORDERS/WO-G1-REUSE-STAMP.md`, `PROJECT_HQ/WORK_ORDERS/WO-G1-REUSE-plan.md` v2 (SHA-256 `3A03DDB550380C5D4608D4D7CECA6BA37189BD7252B27A03244DA52144CBABFA`).
 - **Scope:** Items a (`cryptography.x509.verification` + `idna`), b (`autorag/testsupport/` move + engine import guard + `pyproject.toml` exclude), d (`REUSE_MAP.md` rows); item c excluded per V8.
 - **Note on `*.com`:** `cryptography.x509.verification.PolicyBuilder` implements RFC 6125 without a Public Suffix List, so single-label `*` is rejected while `*.com` is permitted by pyca; V5 forbids hand-written wildcard/label-splitting logic in `tds_tls.py`.
+- **Known limitation (PM ruling 2026-12-15):** `*.com` wildcard acceptance by `cryptography.x509.verification` is an ACCEPTED risk (no Public Suffix List; no custom matcher code added).
 - **Quoted Fresh Outputs (after final edit):**
 
 ```text

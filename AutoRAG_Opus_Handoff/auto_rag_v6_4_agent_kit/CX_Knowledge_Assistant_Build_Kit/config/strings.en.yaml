@@ -151,3 +151,6 @@ messages:
   MSG-TDS-03: "Unexpected EOF while reading TDS packet"
   MSG-TDS-04: "SQL Server certificate does not meet RFC 5280 profile (missing required extension): {detail}"
   MSG-TDS-05: "Certificate does not match host name '{server_hostname}'"
+  MSG-TDS-06: "SQL Server certificate is not issued by a trusted authority: {detail}"
+  MSG-TDS-07: "SQL Server certificate is expired or not yet valid: {detail}"
+  MSG-TDS-08: "Invalid server host name '{server_hostname}'"

@@ -1,6 +1,6 @@
 {
   "proof": "oi35_pytds_tls",
-  "timestamp_utc": "2026-12-15T14:53:32.515969+00:00",
+  "timestamp_utc": "2026-12-15T15:08:54.307394+00:00",
   "python_tds_version": "1.17.1",
   "pyopenssl_version": "26.5.1",
   "server_hostname": "sql-ro.corp.local",
@@ -22,6 +22,6 @@
   "live_sql_status": "DEFERRED_TO_OWNER_SQL",
   "sql_server_enabled": false,
   "python_tds_enabled": false,
-  "elapsed_sec": 4.496,
+  "elapsed_sec": 5.923,
   "status": "PASS"
 }

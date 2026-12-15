@@ -10,13 +10,21 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import idna
 import pytds
 import pytds.tls as _pytds_tls
 from cryptography import x509
-from cryptography.x509.verification import DNSName, IPAddress, PolicyBuilder, Store, Subject, VerificationError
+from cryptography.x509.verification import (
+    DNSName,
+    ExtensionPolicy,
+    IPAddress,
+    PolicyBuilder,
+    Store,
+    Subject,
+    VerificationError,
+)
 
 from autorag.engine.config import ConfigService, get_engine_setting
 
@@ -219,9 +227,34 @@ def validate_tds_tls_options(
 _PYTDS_TLS_LOCK = threading.Lock()
 
 
-def _host_mismatch_error(server_hostname: str, *, config_service: ConfigService | None = None) -> pytds.tds_base.Error:
-    svc = config_service or ConfigService()
-    return pytds.tds_base.Error(svc.get_message("MSG-TDS-05", server_hostname=server_hostname))
+def _classify_pyca_verification_error(err_text: str, *, stage: str) -> str:
+    """Map cryptography.x509.verification.VerificationError text to a MSG-TDS-* ID.
+
+    pyca raises a single VerificationError class for chain, time, extension, and
+    hostname failures. Running chain+time verification first (stage='chain') and
+    server verification second (stage='server') isolates the cause cleanly.
+    """
+    if "extension" in err_text and ("missing" in err_text or "invalid" in err_text or "no subjectAltName" in err_text):
+        return "MSG-TDS-04"
+    if stage == "chain":
+        if "validation time" in err_text:
+            return "MSG-TDS-07"
+        return "MSG-TDS-06"
+    return "MSG-TDS-05"
+
+
+def _raise_tds_msg(
+    svc: ConfigService,
+    msg_id: str,
+    *,
+    cause: BaseException | None = None,
+    **kwargs: Any,
+) -> NoReturn:
+    msg = svc.get_message(msg_id, **kwargs)
+    err = pytds.tds_base.Error(f"{msg_id}: {msg}")
+    if cause is not None:
+        raise err from cause
+    raise err
 
 
 def _to_ascii_server_hostname(
@@ -230,6 +263,9 @@ def _to_ascii_server_hostname(
     config_service: ConfigService | None = None,
 ) -> str:
     """Convert a hostname (or IP literal) to ASCII for TLS SNI and verification."""
+    svc = config_service or ConfigService()
+    if not isinstance(server_hostname, str):
+        _raise_tds_msg(svc, "MSG-TDS-08", server_hostname=repr(server_hostname))
     try:
         ipaddress.ip_address(server_hostname)
         return server_hostname
@@ -238,7 +274,7 @@ def _to_ascii_server_hostname(
     try:
         return idna.encode(server_hostname).decode("ascii")
     except (idna.IDNAError, UnicodeError, ValueError) as exc:
-        raise _host_mismatch_error(server_hostname, config_service=config_service) from exc
+        _raise_tds_msg(svc, "MSG-TDS-08", cause=exc, server_hostname=server_hostname)
 
 
 def _verify_peer_cert_chain(
@@ -249,8 +285,9 @@ def _verify_peer_cert_chain(
     config_service: ConfigService | None = None,
 ) -> None:
     """Verify peer cert chain using cryptography.x509.verification (RFC 5280 + RFC 6125)."""
+    svc = config_service or ConfigService()
     if not peer_chain:
-        raise _host_mismatch_error(server_hostname, config_service=config_service)
+        _raise_tds_msg(svc, "MSG-TDS-06", detail=type(peer_chain).__name__)
 
     certs = [c.to_cryptography() if hasattr(c, "to_cryptography") else c for c in peer_chain]
     leaf = certs[0]
@@ -258,30 +295,48 @@ def _verify_peer_cert_chain(
     ca_certs = x509.load_pem_x509_certificates(ca_path.read_bytes())
 
     try:
+        if not isinstance(server_hostname, str):
+            raise ValueError()
         subject: Subject = IPAddress(ipaddress.ip_address(server_hostname))
     except ValueError:
-        ascii_host = _to_ascii_server_hostname(server_hostname, config_service=config_service)
+        ascii_host = _to_ascii_server_hostname(server_hostname, config_service=svc)
         try:
             subject = DNSName(ascii_host)
         except ValueError as exc:
-            raise _host_mismatch_error(server_hostname, config_service=config_service) from exc
+            _raise_tds_msg(svc, "MSG-TDS-08", cause=exc, server_hostname=server_hostname)
 
-    verifier = (
+    now = datetime.now(timezone.utc)
+    ca_store = Store(ca_certs)
+    try:
+        server_verifier = PolicyBuilder().store(ca_store).time(now).build_server_verifier(subject)
+    except ValueError as exc:
+        _raise_tds_msg(svc, "MSG-TDS-08", cause=exc, server_hostname=server_hostname)
+
+    chain_verifier = (
         PolicyBuilder()
-        .store(Store(ca_certs))
-        .time(datetime.now(timezone.utc))
-        .build_server_verifier(subject)
+        .store(ca_store)
+        .time(now)
+        .extension_policies(
+            ca_policy=ExtensionPolicy.webpki_defaults_ca(),
+            ee_policy=ExtensionPolicy.permit_all(),
+        )
+        .build_client_verifier()
     )
     try:
-        verifier.verify(leaf, intermediates)
+        chain_verifier.verify(leaf, intermediates)
     except VerificationError as exc:
         err_text = str(exc)
-        if "extension" in err_text and ("missing" in err_text or "invalid" in err_text):
-            svc = config_service or ConfigService()
-            raise pytds.tds_base.Error(
-                f"MSG-TDS-04: {svc.get_message('MSG-TDS-04', detail=err_text)}"
-            ) from exc
-        raise _host_mismatch_error(server_hostname, config_service=config_service) from exc
+        msg_id = _classify_pyca_verification_error(err_text, stage="chain")
+        _raise_tds_msg(svc, msg_id, cause=exc, detail=err_text)
+
+    try:
+        server_verifier.verify(leaf, intermediates)
+    except VerificationError as exc:
+        err_text = str(exc)
+        msg_id = _classify_pyca_verification_error(err_text, stage="server")
+        if msg_id == "MSG-TDS-04":
+            _raise_tds_msg(svc, msg_id, cause=exc, detail=err_text)
+        _raise_tds_msg(svc, msg_id, cause=exc, server_hostname=server_hostname)
 
 
 @contextmanager

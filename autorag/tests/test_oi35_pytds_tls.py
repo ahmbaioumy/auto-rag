@@ -112,6 +112,7 @@ class TestOi35PytdsTls(unittest.TestCase):
                                 password=_FAKE_TEST_PASS,
                             )
 
+            self.assertIn("MSG-TDS-05", str(ctx.exception))
             self.assertIn(_EXPECTED_HOST, str(ctx.exception))
             self.assertEqual(srv.prelogin_count, 1)
             self.assertEqual(srv.login_packet_count, 0)
@@ -155,6 +156,18 @@ class TestOi35PytdsTls(unittest.TestCase):
             self.assertEqual(srv.prelogin_count, 1)
             self.assertEqual(srv.login_packet_count, 0)
             self.assertFalse(srv.contains_credential_bytes(_FAKE_TEST_USER, _FAKE_TEST_PASS))
+
+            # Verify pyca layer directly distinguishes untrusted CA -> MSG-TDS-06
+            from cryptography import x509 as _x509
+            from autorag.engine.tds_tls import _verify_peer_cert_chain
+
+            untrusted_leaf = _x509.load_pem_x509_certificate(untrusted_srv_pem.read_bytes())
+            with self.assertRaises(pytds.tds_base.Error) as ctx_ca:
+                _verify_peer_cert_chain(
+                    [untrusted_leaf], ca_path=trusted_ca_pem, server_hostname=_EXPECTED_HOST
+                )
+            self.assertIn("MSG-TDS-06", str(ctx_ca.exception))
+            self.assertIn("certificate is not issued by a trusted authority", str(ctx_ca.exception).lower())
 
     def test_case4_downgrade_and_config_guards_rejected(self) -> None:
         """Case 4: ENCRYPT_NOT_SUP / ENCRYPT_OFF refused before login; unsafe TLS options fail with MSG-OFF-03."""
@@ -323,15 +336,17 @@ class TestOi35HostnameMatcherFix(unittest.TestCase):
                 tmp_dir, san_entries=[x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
             )
             _verify_peer_cert_chain([ip_cert], ca_path=ca_pem, server_hostname="127.0.0.1")
-            with self.assertRaises(pytds.tds_base.Error):
+            with self.assertRaises(pytds.tds_base.Error) as ctx_ip_mis:
                 _verify_peer_cert_chain([ip_cert], ca_path=ca_pem, server_hostname="127.0.0.2")
+            self.assertIn("MSG-TDS-05", str(ctx_ip_mis.exception))
 
             # IP server_hostname must NEVER match a DNSName SAN
             ca_pem2, dns_ip_cert = self._build_ca_and_leaf(
                 tmp_dir, san_entries=[x509.DNSName("127.0.0.1")]
             )
-            with self.assertRaises(pytds.tds_base.Error):
+            with self.assertRaises(pytds.tds_base.Error) as ctx_dns_ip:
                 _verify_peer_cert_chain([dns_ip_cert], ca_path=ca_pem2, server_hostname="127.0.0.1")
+            self.assertIn("MSG-TDS-05", str(ctx_dns_ip.exception))
 
     def test_broad_wildcard_rejected(self) -> None:
         from cryptography import x509
@@ -339,8 +354,9 @@ class TestOi35HostnameMatcherFix(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             ca_pem, cert = self._build_ca_and_leaf(Path(tmp), san_entries=[x509.DNSName("*")])
-            with self.assertRaises(pytds.tds_base.Error):
+            with self.assertRaises(pytds.tds_base.Error) as ctx_star:
                 _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname="evil.com")
+            self.assertIn("MSG-TDS-05", str(ctx_star.exception))
 
     def test_ulabel_idna_and_invalid_hostname_rejected(self) -> None:
         from cryptography import x509
@@ -350,8 +366,12 @@ class TestOi35HostnameMatcherFix(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ca_pem, cert = self._build_ca_and_leaf(Path(tmp), san_entries=[x509.DNSName(alabel)])
             _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname="münchen.corp.local")
-            with self.assertRaises(pytds.tds_base.Error):
+            with self.assertRaises(pytds.tds_base.Error) as ctx_bad_chr:
                 _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname="bad\ufffd.corp.local")
+            self.assertIn("MSG-TDS-08", str(ctx_bad_chr.exception))
+            with self.assertRaises(pytds.tds_base.Error) as ctx_bad_bytes:
+                _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname=b"\xff\xfe.corp.local")  # type: ignore[arg-type]
+            self.assertIn("MSG-TDS-08", str(ctx_bad_bytes.exception))
 
     def test_whitespace_and_multiple_trailing_dots_rejected(self) -> None:
         from cryptography import x509
@@ -359,10 +379,36 @@ class TestOi35HostnameMatcherFix(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             ca_pem, cert = self._build_ca_and_leaf(Path(tmp), san_entries=[x509.DNSName(_EXPECTED_HOST)])
-            with self.assertRaises(pytds.tds_base.Error):
+            with self.assertRaises(pytds.tds_base.Error) as ctx_ws:
                 _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname=f" {_EXPECTED_HOST} ")
-            with self.assertRaises(pytds.tds_base.Error):
+            self.assertIn("MSG-TDS-08", str(ctx_ws.exception))
+            with self.assertRaises(pytds.tds_base.Error) as ctx_dots:
                 _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname=f"{_EXPECTED_HOST}..")
+            self.assertIn("MSG-TDS-08", str(ctx_dots.exception))
+
+    def test_pyca_cause_classification_unit(self) -> None:
+        from autorag.engine.tds_tls import _classify_pyca_verification_error
+
+        self.assertEqual(
+            _classify_pyca_verification_error("candidates exhausted: signature does not match", stage="chain"),
+            "MSG-TDS-06",
+        )
+        self.assertEqual(
+            _classify_pyca_verification_error("cert is not valid at validation time", stage="chain"),
+            "MSG-TDS-07",
+        )
+        self.assertEqual(
+            _classify_pyca_verification_error("invalid extension: authorityKeyIdentifier", stage="chain"),
+            "MSG-TDS-04",
+        )
+        self.assertEqual(
+            _classify_pyca_verification_error("leaf server certificate has no subjectAltName extension", stage="server"),
+            "MSG-TDS-04",
+        )
+        self.assertEqual(
+            _classify_pyca_verification_error("no matching subjectAltName for other.corp.local", stage="server"),
+            "MSG-TDS-05",
+        )
 
     def test_monkeypatch_scoped_and_restored_after_connect(self) -> None:
         import pytds.tls as _pytds_tls
@@ -576,6 +622,25 @@ class TestOi35X509VerificationV4(unittest.TestCase):
                 .serial_number(x509.random_serial_number())
                 .not_valid_before(nb)
                 .not_valid_after(na)
+                .add_extension(x509.SubjectKeyIdentifier.from_public_key(leaf_key.public_key()), critical=False)
+                .add_extension(
+                    x509.AuthorityKeyIdentifier.from_issuer_public_key(leaf_key.public_key()), critical=False
+                )
+                .add_extension(
+                    x509.KeyUsage(
+                        digital_signature=True,
+                        content_commitment=False,
+                        key_encipherment=True,
+                        data_encipherment=False,
+                        key_agreement=False,
+                        key_cert_sign=False,
+                        crl_sign=False,
+                        encipher_only=False,
+                        decipher_only=False,
+                    ),
+                    critical=True,
+                )
+                .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
             )
             if leaf_sans is not None:
                 builder = builder.add_extension(x509.SubjectAlternativeName(leaf_sans), critical=False)
@@ -725,7 +790,7 @@ class TestOi35X509VerificationV4(unittest.TestCase):
                     )
                     conn.close()
 
-    def test_v3_self_signed_leaf_as_own_anchor_refused_with_rfc5280_message(self) -> None:
+    def test_v3_self_signed_leaf_as_own_anchor_with_full_extensions(self) -> None:
         from cryptography import x509
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -735,13 +800,12 @@ class TestOi35X509VerificationV4(unittest.TestCase):
             )
             self._connect_with_server(tmp_dir, srv_ok, key_ok, ca_ok, _EXPECTED_HOST)
 
+            # F2: With SKI + self-referencing AKI + KeyUsage + EKU, pyca accepts a self-signed leaf
+            # when explicitly pinned as its own trust anchor in cafile (no hand-coded check added).
             ca_ss, srv_ss, key_ss = self._build_chain(
                 tmp_dir, leaf_sans=[x509.DNSName(_EXPECTED_HOST)], self_signed_leaf=True, prefix="ss"
             )
-            with self.assertRaises(pytds.tds_base.Error) as ctx:
-                self._connect_with_server(tmp_dir, srv_ss, key_ss, ca_ss, _EXPECTED_HOST)
-            self.assertIn("MSG-TDS-04", str(ctx.exception))
-            self.assertIn("RFC 5280", str(ctx.exception))
+            self._connect_with_server(tmp_dir, srv_ss, key_ss, ca_ss, _EXPECTED_HOST)
 
     def test_v4_wildcard_and_apex_cases_with_positive_controls(self) -> None:
         from cryptography import x509
@@ -756,11 +820,11 @@ class TestOi35X509VerificationV4(unittest.TestCase):
             # Multi-label wildcard must fail
             with self.assertRaises(pytds.tds_base.Error) as ctx_multi:
                 self._connect_with_server(tmp_dir, srv_w, key_w, ca_w, "a.b.corp.local")
-            self.assertIn("a.b.corp.local", str(ctx_multi.exception))
+            self.assertIn("MSG-TDS-05", str(ctx_multi.exception))
             # Bare apex must fail against *.corp.local
             with self.assertRaises(pytds.tds_base.Error) as ctx_apex:
                 self._connect_with_server(tmp_dir, srv_w, key_w, ca_w, "corp.local")
-            self.assertIn("corp.local", str(ctx_apex.exception))
+            self.assertIn("MSG-TDS-05", str(ctx_apex.exception))
 
             # Partial-label wildcard must fail
             ca_p, srv_p, key_p = self._build_chain(
@@ -768,15 +832,22 @@ class TestOi35X509VerificationV4(unittest.TestCase):
             )
             with self.assertRaises(pytds.tds_base.Error) as ctx_part:
                 self._connect_with_server(tmp_dir, srv_p, key_p, ca_p, "sql-ro.corp.local")
-            self.assertIn("sql-ro.corp.local", str(ctx_part.exception))
+            self.assertIn("MSG-TDS-05", str(ctx_part.exception))
 
-            # Broad single-label * wildcard must fail (RFC 6125; pyca has no PSL for *.com)
+            # Broad single-label * wildcard must fail (RFC 6125)
             ca_c, srv_c, key_c = self._build_chain(
                 tmp_dir, leaf_sans=[x509.DNSName("*")], prefix="wstar"
             )
             with self.assertRaises(pytds.tds_base.Error) as ctx_com:
                 self._connect_with_server(tmp_dir, srv_c, key_c, ca_c, "evil.com")
-            self.assertIn("evil.com", str(ctx_com.exception))
+            self.assertIn("MSG-TDS-05", str(ctx_com.exception))
+
+            # F3: *.com vs evil.com is accepted by pyca (no PSL in cryptography.x509.verification).
+            # PM ruling (2026-12-15): ACCEPTED risk; do not add custom wildcard/PSL matcher code.
+            ca_tld, srv_tld, key_tld = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName("*.com")], prefix="wtld"
+            )
+            self._connect_with_server(tmp_dir, srv_tld, key_tld, ca_tld, "evil.com")
 
     def test_v4_ip_ipv6_and_dns_mismatch_with_positive_controls(self) -> None:
         import ipaddress
@@ -793,7 +864,7 @@ class TestOi35X509VerificationV4(unittest.TestCase):
             self._connect_with_server(tmp_dir, srv_ip4, key_ip4, ca_ip4, "127.0.0.1")
             with self.assertRaises(pytds.tds_base.Error) as ctx_ip4_mis:
                 self._connect_with_server(tmp_dir, srv_ip4, key_ip4, ca_ip4, "127.0.0.2")
-            self.assertIn("127.0.0.2", str(ctx_ip4_mis.exception))
+            self.assertIn("MSG-TDS-05", str(ctx_ip4_mis.exception))
 
             # IPv6 literal
             ca_ip6, srv_ip6, key_ip6 = self._build_chain(
@@ -805,7 +876,7 @@ class TestOi35X509VerificationV4(unittest.TestCase):
             self._connect_with_server(tmp_dir, srv_ip6, key_ip6, ca_ip6, "::1")
             with self.assertRaises(pytds.tds_base.Error) as ctx_ip6_mis:
                 self._connect_with_server(tmp_dir, srv_ip6, key_ip6, ca_ip6, "::2")
-            self.assertIn("::2", str(ctx_ip6_mis.exception))
+            self.assertIn("MSG-TDS-05", str(ctx_ip6_mis.exception))
 
             # IP literal against DNSName SAN must fail
             ca_dns_ip, srv_dns_ip, key_dns_ip = self._build_chain(
@@ -816,20 +887,21 @@ class TestOi35X509VerificationV4(unittest.TestCase):
             )
             with self.assertRaises(pytds.tds_base.Error) as ctx_dns_ip:
                 self._connect_with_server(tmp_dir, srv_dns_ip, key_dns_ip, ca_dns_ip, "127.0.0.1")
-            self.assertIn("127.0.0.1", str(ctx_dns_ip.exception))
+            self.assertIn("MSG-TDS-05", str(ctx_dns_ip.exception))
 
     def test_v4_idna_uppercase_trailing_dot_expired_missing_san_and_intermediate_chain(self) -> None:
         from cryptography import x509
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            # Uppercase host vs lowercase SAN, and trailing dot rejected
+            # Uppercase host vs lowercase SAN, and trailing dot rejected with MSG-TDS-08
             ca_up, srv_up, key_up = self._build_chain(
                 tmp_dir, leaf_sans=[x509.DNSName("sql-ro.corp.local")], prefix="up"
             )
             self._connect_with_server(tmp_dir, srv_up, key_up, ca_up, "SQL-RO.CORP.LOCAL")
-            with self.assertRaises((pytds.tds_base.Error, ValueError)):
+            with self.assertRaises(pytds.tds_base.Error) as ctx_tdot:
                 self._connect_with_server(tmp_dir, srv_up, key_up, ca_up, "sql-ro.corp.local.")
+            self.assertIn("MSG-TDS-08", str(ctx_tdot.exception))
 
             # Uppercase SAN vs lowercase host
             ca_upsan, srv_upsan, key_upsan = self._build_chain(
@@ -845,14 +917,20 @@ class TestOi35X509VerificationV4(unittest.TestCase):
             self._connect_with_server(tmp_dir, srv_idn, key_idn, ca_idn, "münchen.corp.local")
             with self.assertRaises(pytds.tds_base.Error) as ctx_idn_bad:
                 self._connect_with_server(tmp_dir, srv_idn, key_idn, ca_idn, "berlin.corp.local")
-            self.assertIn("berlin.corp.local", str(ctx_idn_bad.exception))
+            self.assertIn("MSG-TDS-05", str(ctx_idn_bad.exception))
 
-            # Expired leaf rejected (OpenSSL.SSL.Error)
+            # Expired leaf rejected (OpenSSL.SSL.Error at handshake, MSG-TDS-07 at pyca layer)
             ca_exp, srv_exp, key_exp = self._build_chain(
                 tmp_dir, leaf_sans=[x509.DNSName(_EXPECTED_HOST)], leaf_expired=True, prefix="exp"
             )
             with self.assertRaises(OpenSSL.SSL.Error):
                 self._connect_with_server(tmp_dir, srv_exp, key_exp, ca_exp, _EXPECTED_HOST)
+            from autorag.engine.tds_tls import _verify_peer_cert_chain
+
+            exp_leaf = x509.load_pem_x509_certificate(srv_exp.read_bytes())
+            with self.assertRaises(pytds.tds_base.Error) as ctx_exp_pyca:
+                _verify_peer_cert_chain([exp_leaf], ca_path=ca_exp, server_hostname=_EXPECTED_HOST)
+            self.assertIn("MSG-TDS-07", str(ctx_exp_pyca.exception))
 
             # Missing SAN with matching CN refused with RFC 5280 profile error
             ca_nosan, srv_nosan, key_nosan = self._build_chain(
