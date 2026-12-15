@@ -263,6 +263,23 @@ class TestZeroEgress(unittest.TestCase):
         )
         self.assertGreater(ticks["n"], probes["n"])
 
+    def test_readiness_gap_over_limit_fails_even_when_soak_gap_clean(self):
+        readiness_gap_ms = 600.0
+        soak_gap_ms = 150.0
+        effective = egress_mod.effective_max_poll_gap_ms(readiness_gap_ms, soak_gap_ms)
+        self.assertEqual(effective, readiness_gap_ms)
+        marks = egress_mod.evaluate_soak_pass_marks(
+            non_allowlisted_count=0,
+            unreadable_socket_errors=0,
+            max_poll_gap_ms=effective,
+            max_poll_gap_limit_ms=500.0,
+            health_probes_ok=6,
+            expected_health_probes=6,
+            nic_disconnected=False,
+        )
+        self.assertFalse(marks["checks"]["max_poll_gap_within_limit"])
+        self.assertFalse(marks["all_passed"])
+
     def test_wait_for_server_ready_fails_clearly_on_timeout(self):
         ticks = {"n": 0}
 

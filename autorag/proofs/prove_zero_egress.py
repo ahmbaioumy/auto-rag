@@ -288,6 +288,15 @@ def wait_for_server_ready(
     raise RuntimeError(f"llama-server /health not ready within {timeout_s:g}s; cannot start offline soak")
 
 
+def effective_max_poll_gap_ms(readiness_max_poll_gap_ms: float, soak_max_poll_gap_ms: float) -> float:
+    """Return the single acceptance max poll gap across readiness and soak phases.
+
+    Readiness gaps are never discarded; the larger of the two phase maxima is the one tested
+    against the configured limit, so a >limit gap during readiness fails acceptance.
+    """
+    return max(float(readiness_max_poll_gap_ms), float(soak_max_poll_gap_ms))
+
+
 def run_engine_self_halt_worker(trap_port: int, audit_db_path: Path, last_block_path: Path) -> int:
     """Simulated engine process: opens a native socket to trap_port, detects own-PID violation, flushes, and halts."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as cli:
@@ -582,7 +591,9 @@ def run_offline_soak_mode(
     guard_started = time.perf_counter()
     last_poll_t = guard_started
     max_poll_gap_ms = 0.0
+    readiness_max_poll_gap_ms = 0.0
     gap_sum_ms = 0.0
+    in_readiness = True
     duration_s = max(1.0, dur_min * 60.0)
     next_log_s = 0.0
 
@@ -627,13 +638,15 @@ def run_offline_soak_mode(
                         non_allowlisted.append({"pid": p.pid, "proto": "TCP", "laddr": str(c.laddr), "raddr": str(c.raddr)})
 
         def _egress_tick() -> None:
-            nonlocal last_poll_t, max_poll_gap_ms, gap_sum_ms, polls
+            nonlocal last_poll_t, max_poll_gap_ms, readiness_max_poll_gap_ms, gap_sum_ms, polls
             now_t = time.perf_counter()
             if polls > 0:
                 gap_ms = (now_t - last_poll_t) * 1000.0
                 gap_sum_ms += gap_ms
                 if gap_ms > max_poll_gap_ms:
                     max_poll_gap_ms = gap_ms
+                if in_readiness and gap_ms > readiness_max_poll_gap_ms:
+                    readiness_max_poll_gap_ms = gap_ms
             last_poll_t = now_t
             _scan_egress_once()
             polls += 1
@@ -669,13 +682,11 @@ def run_offline_soak_mode(
             f"SOAK_SERVER_READY ready_wait_s={ready_wait_s} ready_ticks={ready_ticks}; starting soak timer"
         )
 
-        # Readiness wait is covered by egress scans above; the soak gap pass-marks measure the
-        # soak window itself, so reset the cadence counters at soak start.
+        # Do NOT reset the gap counters: readiness gaps plus the readiness→soak transition gap
+        # count toward the single measured max_poll_gap_ms. readiness_max_poll_gap_ms reports
+        # that phase on its own; acceptance fails if either exceeds the configured limit.
+        in_readiness = False
         started = time.perf_counter()
-        last_poll_t = started
-        polls = 0
-        gap_sum_ms = 0.0
-        max_poll_gap_ms = 0.0
         next_health_s = initial_health_delay_s
         while (time.perf_counter() - started) < duration_s:
             _egress_tick()
@@ -712,7 +723,7 @@ def run_offline_soak_mode(
     pass_marks = evaluate_soak_pass_marks(
         non_allowlisted_count=len(non_allowlisted),
         unreadable_socket_errors=unreadable_socket_errors,
-        max_poll_gap_ms=round(max_poll_gap_ms, 2),
+        max_poll_gap_ms=round(effective_max_poll_gap_ms(readiness_max_poll_gap_ms, max_poll_gap_ms), 2),
         max_poll_gap_limit_ms=max_poll_gap_limit_ms,
         health_probes_ok=health_probes_ok,
         expected_health_probes=expected_health,
@@ -734,9 +745,10 @@ def run_offline_soak_mode(
         "duration_min_requested": dur_min,
         "server_ready_wait_sec": ready_wait_s,
         "server_ready_poll_ticks": ready_ticks,
+        "readiness_max_poll_gap_ms": round(readiness_max_poll_gap_ms, 2),
         "elapsed_sec": elapsed_s,
         "poll_interval_ms": poll_interval_ms,
-        "max_poll_gap_ms": round(max_poll_gap_ms, 2),
+        "max_poll_gap_ms": round(effective_max_poll_gap_ms(readiness_max_poll_gap_ms, max_poll_gap_ms), 2),
         "mean_poll_gap_ms": mean_gap_ms,
         "total_polls": polls,
         "health_probes_ok": health_probes_ok,
