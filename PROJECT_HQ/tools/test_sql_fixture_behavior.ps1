@@ -986,6 +986,113 @@ Invoke-Case -Name 'f_launch_plan_fails_closed_on_empty_sid' -Body {
     Assert-True ($msg -like 'PRECHECK_FAILED*') 'Empty SID error must be a PRECHECK_FAILED message'
 }
 
+# =============================================================================
+# (g) Run-launcher outcome handling (secret-file cleanup on every dead-process path) + admin entry failure
+# =============================================================================
+function New-SecretFilePair {
+    param([string]$Dir)
+    $pfx = Join-Path $Dir 'srv.pfx'
+    $pw = Join-Path $Dir 'pfx.pw.dpapi'
+    [IO.File]::WriteAllBytes($pfx, [byte[]]@(0x30, 0x82))
+    [IO.File]::WriteAllBytes($pw, [byte[]]@(1, 2, 3))
+    return @{ pfx = $pfx; pw = $pw }
+}
+
+Invoke-Case -Name 'g_run_crashed_no_result_deletes_files' -Body {
+    param($basePath, $tempDir)
+    $sec = New-SecretFilePair -Dir $tempDir
+    $resPath = Join-Path $tempDir 'result.json'
+    $o = Resolve-FixtureRunOutcome -WaitForExit { param([int]$Ms) $true } -TestResultExists { Test-Path -LiteralPath $resPath } `
+        -Cleanup { Remove-Item -LiteralPath $sec.pfx, $sec.pw -Force -ErrorAction SilentlyContinue } -ResultPath $resPath
+    Assert-Equal 1 $o.ExitCode 'CRASHED exits 1'
+    Assert-Equal 'CRASHED' ($o.Output | ConvertFrom-Json).status 'status CRASHED'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pfx)) 'PFX deleted on CRASHED'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pw)) 'DPAPI file deleted on CRASHED'
+}
+
+Invoke-Case -Name 'g_run_timeout_running_keeps_files' -Body {
+    param($basePath, $tempDir)
+    $sec = New-SecretFilePair -Dir $tempDir
+    $resPath = Join-Path $tempDir 'result.json'
+    $o = Resolve-FixtureRunOutcome -WaitForExit { param([int]$Ms) $false } -TestResultExists { Test-Path -LiteralPath $resPath } `
+        -Cleanup { Remove-Item -LiteralPath $sec.pfx, $sec.pw -Force -ErrorAction SilentlyContinue } `
+        -ProcessTimeoutSec 1 -MaxResultWaitSec 1 -Sleep { param([int]$Sec) } -ResultPath $resPath
+    Assert-Equal 1 $o.ExitCode 'TIMEOUT_RUNNING exits 1'
+    Assert-Equal 'TIMEOUT_RUNNING' ($o.Output | ConvertFrom-Json).status 'status TIMEOUT_RUNNING'
+    Assert-True (Test-Path -LiteralPath $sec.pfx) 'PFX kept while elevated process still runs'
+    Assert-True (Test-Path -LiteralPath $sec.pw) 'DPAPI file kept while elevated process still runs'
+}
+
+Invoke-Case -Name 'g_run_result_read_deletes_files' -Body {
+    param($basePath, $tempDir)
+    $sec = New-SecretFilePair -Dir $tempDir
+    $resPath = Join-Path $tempDir 'result.json'
+    [IO.File]::WriteAllText($resPath, '{"status":"PASS"}')
+    $o = Resolve-FixtureRunOutcome -WaitForExit { param([int]$Ms) $true } -TestResultExists { Test-Path -LiteralPath $resPath } `
+        -ReadResult { Get-Content -LiteralPath $resPath -Raw } `
+        -Cleanup { Remove-Item -LiteralPath $sec.pfx, $sec.pw -Force -ErrorAction SilentlyContinue } -ResultPath $resPath
+    Assert-Equal 0 $o.ExitCode 'PASS result exits 0'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pfx)) 'PFX deleted after result read'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pw)) 'DPAPI deleted after result read'
+    [IO.File]::WriteAllText($resPath, '{"status":"ROLLED_BACK"}')
+    $o2 = Resolve-FixtureRunOutcome -WaitForExit { param([int]$Ms) $true } -TestResultExists { $true } `
+        -ReadResult { Get-Content -LiteralPath $resPath -Raw } -Cleanup { }
+    Assert-Equal 1 $o2.ExitCode 'non-PASS result exits 1'
+}
+
+Invoke-Case -Name 'g_run_start_error_non_1223_deletes_files' -Body {
+    param($basePath, $tempDir)
+    $sec = New-SecretFilePair -Dir $tempDir
+    $ex = [System.ComponentModel.Win32Exception]::new(5, 'Access is denied')
+    $o = Resolve-FixtureRunOutcome -StartException $ex `
+        -Cleanup { Remove-Item -LiteralPath $sec.pfx, $sec.pw -Force -ErrorAction SilentlyContinue }
+    Assert-Equal 1 $o.ExitCode 'start failure exits 1'
+    $j = $o.Output | ConvertFrom-Json
+    Assert-Equal 'LAUNCH_FAILED' $j.status 'status LAUNCH_FAILED'
+    Assert-Equal $false $j.changed 'changed false'
+    Assert-True ($j.error -like '*Access is denied*') 'error text carried'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pfx)) 'PFX deleted on start failure'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pw)) 'DPAPI deleted on start failure'
+    $generic = Resolve-FixtureRunOutcome -StartException ([InvalidOperationException]::new('boom')) -Cleanup { }
+    Assert-Equal 'LAUNCH_FAILED' ($generic.Output | ConvertFrom-Json).status 'non-Win32 start error also reported'
+}
+
+Invoke-Case -Name 'g_run_start_error_1223_no_elevation_deletes_files' -Body {
+    param($basePath, $tempDir)
+    $sec = New-SecretFilePair -Dir $tempDir
+    $ex = [System.ComponentModel.Win32Exception]::new(1223, 'The operation was canceled by the user')
+    $o = Resolve-FixtureRunOutcome -StartException $ex `
+        -Cleanup { Remove-Item -LiteralPath $sec.pfx, $sec.pw -Force -ErrorAction SilentlyContinue }
+    Assert-Equal 2 $o.ExitCode '1223 exits 2'
+    Assert-Equal 'NO_ELEVATION' ($o.Output | ConvertFrom-Json).status 'status NO_ELEVATION'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pfx)) 'PFX deleted on 1223'
+}
+
+Invoke-Case -Name 'g_admin_entry_import_failure_writes_precheck_failed' -Body {
+    param($basePath, $tempDir)
+    $sec = New-SecretFilePair -Dir $tempDir
+    $resPath = Join-Path $tempDir 'entry_result.json'
+    $admin = Join-Path $PSScriptRoot 'sql_test_fixture_admin.ps1'
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $oldEnv = $env:AUTORAG_FIXTURE_CORE_PATH
+    $env:AUTORAG_FIXTURE_CORE_PATH = Join-Path $tempDir 'does_not_exist.psm1'
+    try {
+        $out = & $psExe -NoProfile -ExecutionPolicy Bypass -File $admin -Mode Apply -PfxPath $sec.pfx -PfxPasswordPath $sec.pw `
+            -StatePath (Join-Path $tempDir 'state.json') -ResultPath $resPath -RepoRoot $tempDir 2>&1
+        $rc = $LASTEXITCODE
+    }
+    finally { $env:AUTORAG_FIXTURE_CORE_PATH = $oldEnv }
+    Assert-Equal 1 $rc "admin entry must exit 1 on import failure (out: $out)"
+    Assert-True (Test-Path -LiteralPath $resPath) 'PRECHECK_FAILED result must be written'
+    $res = Get-Content -LiteralPath $resPath -Raw | ConvertFrom-Json
+    Assert-Equal 'PRECHECK_FAILED' $res.status 'status PRECHECK_FAILED'
+    Assert-Equal 'Apply' $res.mode 'mode recorded'
+    Assert-Equal $false $res.changed 'changed false'
+    Assert-True ([bool]$res.error) 'error text present'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pfx)) 'PFX deleted by entry point'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pw)) 'DPAPI deleted by entry point'
+}
+
 $summary = @{
     passed_count = $script:PassedCases.Count
     failed_count = $script:FailedCases.Count

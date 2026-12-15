@@ -63,6 +63,8 @@ class TestSqlFixtureBehavior(unittest.TestCase):
         self.assertGreaterEqual(sum(1 for p in passed if p.startswith("b_")), 28)
         self.assertGreaterEqual(sum(1 for p in passed if p.startswith("c_")), 9)
         self.assertGreaterEqual(sum(1 for p in passed if p.startswith("e_")), 3)
+        self.assertGreaterEqual(sum(1 for p in passed if p.startswith("g_run_")), 5)
+        self.assertIn("g_admin_entry_import_failure_writes_precheck_failed", passed)
 
     def test_d_14_db_before_after_and_online_polling_with_fake_sqlcmd(self) -> None:
         baseline_stdout = _make_fake_sqlcmd_rows(14)

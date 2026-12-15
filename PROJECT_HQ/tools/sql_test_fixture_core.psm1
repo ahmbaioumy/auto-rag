@@ -1113,7 +1113,70 @@ function Invoke-SqlTestFixtureAdmin {
     }
 }
 
+function Resolve-FixtureRunOutcome {
+    # Post-launch handling of sql_test_fixture_run.ps1, with injectable process/result probes so it is testable
+    # without RunAs. Returns @{ ExitCode; Output }. Temp secret files (Cleanup) are removed on every path where the
+    # elevated process is no longer running; NEVER while it still runs (TIMEOUT_RUNNING without a result).
+    param(
+        [object]$StartException = $null,
+        [scriptblock]$WaitForExit = { param([int]$Ms) $true },
+        [scriptblock]$TestResultExists = { $false },
+        [scriptblock]$ReadResult = { '' },
+        [scriptblock]$TestStateExists = { $false },
+        [scriptblock]$Cleanup = { },
+        [scriptblock]$Sleep = { param([int]$Sec) Start-Sleep -Seconds $Sec },
+        [int]$ProcessId = 0,
+        [int]$ProcessTimeoutSec = 600,
+        [int]$MaxResultWaitSec = 1800,
+        [string]$StatePath = '',
+        [string]$ResultPath = ''
+    )
+    if ($null -ne $StartException) {
+        & $Cleanup
+        if (($StartException -is [System.ComponentModel.Win32Exception]) -and $StartException.NativeErrorCode -eq 1223) {
+            return @{ ExitCode = 2; Output = '{"status":"NO_ELEVATION","reason":"User cancelled or declined UAC prompt (Win32 1223)."}' }
+        }
+        return @{
+            ExitCode = 1
+            Output = (@{ status = 'LAUNCH_FAILED'; mode = ''; changed = $false; error = [string]$StartException.Message } | ConvertTo-Json -Compress)
+        }
+    }
+
+    $exited = [bool](& $WaitForExit ($ProcessTimeoutSec * 1000))
+    if (-not $exited) {
+        Write-Host "TIMEOUT_RUNNING: elevated process (PID=$ProcessId) still running after ${ProcessTimeoutSec}s; waiting for result file up to ${MaxResultWaitSec}s (never killing)."
+        $deadline = (Get-Date).AddSeconds($MaxResultWaitSec - $ProcessTimeoutSec)
+        while ((Get-Date) -lt $deadline) {
+            if (& $TestResultExists) { break }
+            & $Sleep 2
+        }
+    }
+
+    if (& $TestResultExists) {
+        $raw = [string](& $ReadResult)
+        & $Cleanup   # the core already deletes them; harmless second guard
+        $exitCode = 1
+        try {
+            if ((($raw | ConvertFrom-Json).status) -eq 'PASS') { $exitCode = 0 }
+        }
+        catch { $exitCode = 1 }
+        return @{ ExitCode = $exitCode; Output = $raw }
+    }
+
+    if ($exited) { & $Cleanup }
+    return @{
+        ExitCode = 1
+        Output = (@{
+            status = if ($exited) { 'CRASHED' } else { 'TIMEOUT_RUNNING' }
+            state_file_exists = [bool](& $TestStateExists)
+            state_path = $StatePath
+            result_path = $ResultPath
+        } | ConvertTo-Json -Compress)
+    }
+}
+
 Export-ModuleMember -Function @(
+    'Resolve-FixtureRunOutcome',
     'New-RealSqlFixtureOps',
     'Invoke-SqlTestFixtureAdmin',
     'Invoke-NativeCommand',

@@ -69,47 +69,29 @@ if (Test-Path -LiteralPath $ResultPath) {
 }
 
 Write-Host "Waiting for Windows admin prompt ($Mode)..."
+$proc = $null
+$startError = $null
 try {
     $proc = Start-Process -FilePath $plan.PowerShellExe -ArgumentList $plan.ArgList -Verb RunAs -WindowStyle Hidden -PassThru
 }
-catch [System.ComponentModel.Win32Exception] {
-    if ($_.Exception.NativeErrorCode -eq 1223) {
-        Remove-TempSecretFiles
-        Write-Output '{"status":"NO_ELEVATION","reason":"User cancelled or declined UAC prompt (Win32 1223)."}'
-        exit 2
-    }
-    throw
+catch {
+    $startError = $_.Exception
+}
+
+if ($null -ne $startError) {
+    $outcome = Resolve-FixtureRunOutcome -StartException $startError -Cleanup { Remove-TempSecretFiles }
+    Write-Output $outcome.Output
+    exit $outcome.ExitCode
 }
 
 Write-Host "Admin process started (PID=$($proc.Id)); waiting for result at $ResultPath..."
-$exited = $proc.WaitForExit($ProcessTimeoutSec * 1000)
-
-if (-not $exited) {
-    Write-Host "TIMEOUT_RUNNING: elevated process (PID=$($proc.Id)) still running after ${ProcessTimeoutSec}s; waiting for result file up to ${MaxResultWaitSec}s (never killing)."
-    $deadline = (Get-Date).AddSeconds($MaxResultWaitSec - $ProcessTimeoutSec)
-    while ((Get-Date) -lt $deadline) {
-        if (Test-Path -LiteralPath $ResultPath) {
-            break
-        }
-        Start-Sleep -Seconds 2
-    }
-}
-
-if (Test-Path -LiteralPath $ResultPath) {
-    $raw = Get-Content -LiteralPath $ResultPath -Raw -Encoding UTF8
-    Write-Output $raw
-    $parsed = $raw | ConvertFrom-Json
-    if ($parsed.status -eq 'PASS') {
-        exit 0
-    }
-    exit 1
-}
-
-$stateExists = Test-Path -LiteralPath $StatePath
-Write-Output (@{
-    status = if ($exited) { 'CRASHED' } else { 'TIMEOUT_RUNNING' }
-    state_file_exists = $stateExists
-    state_path = $StatePath
-    result_path = $ResultPath
-} | ConvertTo-Json -Compress)
-exit 1
+$outcome = Resolve-FixtureRunOutcome `
+    -WaitForExit { param([int]$Ms) $proc.WaitForExit($Ms) } `
+    -TestResultExists { Test-Path -LiteralPath $ResultPath } `
+    -ReadResult { Get-Content -LiteralPath $ResultPath -Raw -Encoding UTF8 } `
+    -TestStateExists { Test-Path -LiteralPath $StatePath } `
+    -Cleanup { Remove-TempSecretFiles } `
+    -ProcessId $proc.Id -ProcessTimeoutSec $ProcessTimeoutSec -MaxResultWaitSec $MaxResultWaitSec `
+    -StatePath $StatePath -ResultPath $ResultPath
+Write-Output $outcome.Output
+exit $outcome.ExitCode
