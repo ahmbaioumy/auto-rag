@@ -4,3 +4,12 @@ app:
   title: "Knowledge Assistant"
 errors:
   network_blocked: "A network connection to this address was blocked because this app runs offline with no internet access. Only this computer and your approved company servers (database, backup share, or company model API) are allowed."
+messages:
+  MSG-OFF-01: "A network connection to {destination} was blocked because this app runs offline with no internet access. Only this computer and your approved company servers (database, backup share, or company model API) are allowed."
+  MSG-OFF-02: "The local AI model file {filename} is missing or damaged (checksum mismatch). Please re-stage the verified file before starting."
+  MSG-OFF-03: "Startup stopped: the setting {config_key} violates offline, loopback-only, or scheduled-refresh safety rules. Reset it to its safe default to continue."
+  MSG-OFF-04: "The model file {filename} was checked and added (size {size}, fingerprint {short_hash}). It is ready to use."
+  MSG-OFF-05: "The AI model could not produce a valid answer right now (output check failed or server unavailable). Please try again or check Settings > Model."
+  MSG-OFF-06: "The app is busy answering other questions right now (waiting list full). Please wait a moment and try again."
+  MSG-OFF-07: "Startup stopped: Run-from-share mode (post-POC) requires IT to place each role's published data in its own Windows-protected folder (NTFS permissions) and never store SQL credentials on user PCs. Ask IT to set up role folders or use Remote Desktop mode."
+  MSG-ACC-04: "The secure credential store on this computer is unavailable, so protected connections cannot be opened."

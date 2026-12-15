@@ -1,5 +1,8 @@
-# PRODUCTION-SAFE DEFAULTS. Generated from config.schema.yaml.
-# Test-only exceptions live in config/profiles/poc_test.yaml and config/profiles/spike.yaml, never here.
+# =============================================================================
+# CX Knowledge Assistant - default configuration values
+# Generated in sync with config/config.schema.yaml (224 settings, 17 locked).
+# =============================================================================
+
 app:
   ui_language: en
   timezone: Asia/Dubai
@@ -9,6 +12,7 @@ app:
   today_override: null
   test_mode: false
   theme: system
+  deployment_mode: single_pc
 network:
   allowed_hosts:
   - 127.0.0.1
@@ -19,11 +23,12 @@ network:
   engine_address_for_clients: http://127.0.0.1:8765
   tls_enabled: false
   client_token: null
+  egress_scan_interval_ms: 250
 sources:
   sql_connections: []
   require_read_only_account: true
   credential_storage: os_keychain
-  sql_driver: pyodbc
+  sql_driver: pymssql
   query_timeout_sec: 30
   max_parallel_queries: 2
   max_rows_per_query: 50000
@@ -35,6 +40,10 @@ sources:
   - xlsx
   - csv
   - txt
+  port: 1433
+  index_db_free_text: false
+  sql_server_enabled: false
+  python_tds_enabled: false
 documents:
   max_file_mb: 50
   ocr_enabled: false
@@ -99,6 +108,8 @@ auto_build:
   exclude_sensitive_columns: true
   excluded_tables: []
   value_index_max_distinct: 5000
+  graph_lambda_ambig: 0.5
+  graph_lambda_len: 0.2
 knowledge:
   domain_packs_folder: domain/packs
   active_domain_pack: ''
@@ -134,6 +145,9 @@ refresh:
   incremental: true
   require_benchmark_pass: true
   schema_change_check: true
+  lease_ttl_sec: 300
+  heartbeat_interval_sec: 30
+  host_mode: catch_up_on_wake
 model:
   engine_type: openai_compatible_local
   model_file: null
@@ -144,6 +158,12 @@ model:
   max_concurrent_requests: 2
   prompts_folder: config/prompts
   plan_mode: free_then_constrained
+  source: local
+  company_api_url: null
+  company_api_enabled: false
+  request_timeout_sec: 60
+  pending_queue_max: 8
+  malformed_output_retries: 1
 conversation:
   max_answer_sec: 90
   chats_kept_per_user: 50
@@ -177,6 +197,11 @@ auth:
   column_salt: password_salt
   column_role: role
   column_active: is_active
+  force_password_change_on_first_login: true
+  lockout_duration_min: 15
+  session_idle_timeout_min: 30
+  session_absolute_timeout_hours: 12
+  bootstrap_token_ttl_min: 15
 roles:
   definitions:
   - name: admin
@@ -267,3 +292,9 @@ features:
   morning_briefing: false
   saved_questions: false
   model_routing: false
+diagnosis:
+  min_effect_pct: 0.02
+verifier:
+  timeout_ms: 5000
+  decimal_abs_tol: 0.005
+  percent_abs_tol: 0.0005

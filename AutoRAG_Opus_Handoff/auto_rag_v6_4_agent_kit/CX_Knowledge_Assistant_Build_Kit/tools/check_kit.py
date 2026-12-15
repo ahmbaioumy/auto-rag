@@ -7,10 +7,11 @@ Scope verified:
 2. config/profiles/*.yaml (every group.key exists in schema, declared types, locked floors,
    allowed values, and numeric ranges).
 3. Config Key Map tables in docs/contracts/*.md (validates EVERY row — FAILS on unknown
-   groups and unknown keys outside config.schema.yaml and the 25 documented OI-01 G1 keys).
+   groups and unknown keys outside config.schema.yaml).
 4. Backticked group.key references across all active *.md (every markdown file except those
    marked HISTORICAL in docs/KIT_FILE_MAP.md); misspelled known groups are rejected.
-5. Schema setting & locked counts (198 settings, 12 locked) in PRD.md, OWNER_DECISIONS.md,
+5. OWN-10 metadata on every schema key (admin_label, description, recommended, group, tier)
+   and schema setting & locked counts (224 settings, 17 locked) in PRD.md, OWNER_DECISIONS.md,
    and PROJECT_HQ/02_STRUCTURE.md.
 """
 
@@ -26,34 +27,8 @@ import yaml
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 
-# Exact 25 documented G1-pending schema keys tracked in OPEN_ITEMS.md OI-01
-G1_PENDING_KEYS_OI_01 = frozenset({
-    "app.deployment_mode",
-    "auth.bootstrap_token_ttl_min",
-    "auth.force_password_change_on_first_login",
-    "auth.lockout_duration_min",
-    "auth.session_absolute_timeout_hours",
-    "auth.session_idle_timeout_min",
-    "auto_build.graph_lambda_ambig",
-    "auto_build.graph_lambda_len",
-    "diagnosis.min_effect_pct",
-    "model.company_api_url",
-    "model.malformed_output_retries",
-    "model.pending_queue_max",
-    "model.request_timeout_sec",
-    "model.source",
-    "network.egress_scan_interval_ms",
-    "refresh.heartbeat_interval_sec",
-    "refresh.host_mode",
-    "refresh.lease_ttl_sec",
-    "sources.index_db_free_text",
-    "sources.max_concurrent_queries",
-    "sources.max_rows",
-    "sources.port",
-    "verifier.decimal_abs_tol",
-    "verifier.percent_abs_tol",
-    "verifier.timeout_ms",
-})
+# OI-01 G1-pending schema keys (aligned in WO-G1 Step 2; must remain empty)
+G1_PENDING_KEYS_OI_01: frozenset[str] = frozenset()
 
 # Documented pack-level YAML keys cited in active docs (not engine config.schema.yaml keys)
 PACK_YAML_KEYS = frozenset({
@@ -66,6 +41,8 @@ PACK_YAML_KEYS = frozenset({
 LEGACY_REMOVED_KEYS = frozenset({
     "evaluation.mapping_accuracy_min_pct",  # removed by D21; only CHANGELOG.md cites it
     "sql.allow_model_written_sql",  # renamed during the config restructure recorded in CHANGELOG.md
+    "sources.max_rows",  # aligned to sources.max_rows_per_query in OI-01; cited in OPEN_ITEMS.md
+    "sources.max_concurrent_queries",  # aligned to sources.max_parallel_queries in OI-01; cited in OPEN_ITEMS.md
 })
 
 # Single fail-closed ignore list for backticked `word.word` tokens that are NOT config keys.
@@ -379,6 +356,39 @@ def _check_doc_group_key_references(
     return map_rows, checked_refs, len(active_docs), errors
 
 
+def _validate_own10_metadata(schema_flat: dict[str, dict[str, Any]]) -> list[str]:
+    """Enforce OWN-10 metadata (admin_label, description, recommended, group, tier) on every schema key."""
+    errs: list[str] = []
+    for full_key, spec in sorted(schema_flat.items()):
+        expected_group = full_key.split(".", 1)[0]
+        label = spec.get("admin_label")
+        if not isinstance(label, str) or not label.strip():
+            errs.append(f"{full_key}: missing or empty OWN-10 'admin_label'")
+        desc = spec.get("description")
+        if not isinstance(desc, str) or not desc.strip():
+            errs.append(f"{full_key}: missing or empty OWN-10 'description'")
+        if "recommended" not in spec:
+            errs.append(f"{full_key}: missing OWN-10 'recommended'")
+        grp = spec.get("group")
+        if not isinstance(grp, str) or not grp.strip():
+            errs.append(f"{full_key}: missing or empty OWN-10 'group'")
+        elif grp != expected_group:
+            errs.append(f"{full_key}: OWN-10 'group' {grp!r} != {expected_group!r}")
+        tier = spec.get("tier")
+        if tier not in ("Basic", "Advanced"):
+            errs.append(f"{full_key}: OWN-10 'tier' must be 'Basic' or 'Advanced', got {tier!r}")
+        declared = str(spec.get("type", "")).strip()
+        if declared in ("int", "float"):
+            rng = spec.get("range")
+            if not isinstance(rng, list) or len(rng) != 2:
+                errs.append(f"{full_key}: numeric type '{declared}' requires 2-item 'range'")
+        elif declared == "enum":
+            allowed = spec.get("allowed")
+            if not isinstance(allowed, list) or not allowed:
+                errs.append(f"{full_key}: enum type requires non-empty 'allowed' list")
+    return errs
+
+
 def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
     errors: list[str] = []
     schema_path = kit_root / "config" / "config.schema.yaml"
@@ -390,6 +400,8 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
     schema_groups = {g for g, v in schema_raw.items() if isinstance(v, dict)}
     schema_flat = _flatten_schema(schema_raw)
     default_flat = _flatten_values(default_raw)
+
+    errors.extend(_validate_own10_metadata(schema_flat))
 
     real_groups = (
         schema_groups

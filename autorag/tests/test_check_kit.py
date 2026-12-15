@@ -174,6 +174,47 @@ class TestCheckKit(unittest.TestCase):
             self.assertEqual(checked, 1)
             self.assertEqual(errs, [])
 
+    def test_g1_pending_keys_oi_01_is_empty(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        self.assertEqual(set(ck.G1_PENDING_KEYS_OI_01), set())
+
+    def test_own10_metadata_required_for_every_schema_key(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        base_spec = {
+            "type": "bool",
+            "default": False,
+            "admin_label": "Test mode",
+            "description": "Enable deterministic test mode.",
+            "recommended": False,
+            "group": "app",
+            "tier": "Advanced",
+        }
+        for missing_field in ("admin_label", "description", "recommended", "group", "tier"):
+            with self.subTest(missing_field=missing_field):
+                spec = dict(base_spec)
+                del spec[missing_field]
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = self._make_kit(tmp)
+                    (root / "config" / "profiles").mkdir(parents=True)
+                    import yaml
+                    (root / "config" / "config.schema.yaml").write_text(
+                        yaml.safe_dump({"app": {"test_mode": spec}}),
+                        encoding="utf-8",
+                    )
+                    (root / "config" / "default.yaml").write_text(
+                        yaml.safe_dump({"app": {"test_mode": False}}),
+                        encoding="utf-8",
+                    )
+                    (root / "docs" / "PRD.md").write_text("1 settings (0 locked)\n", encoding="utf-8")
+                    (root / "docs" / "OWNER_DECISIONS.md").write_text("1 settings (0 locked)\n", encoding="utf-8")
+                    with self.assertRaises(RuntimeError) as ctx:
+                        ck.run_checks(root)
+                    self.assertIn(missing_field, str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
