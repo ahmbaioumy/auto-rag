@@ -1,8 +1,9 @@
-"""Unit tests for PUB-FEAS-023 schtasks + WinVaultKeyring proof (WO-G0 Step 8)."""
+"""Unit tests for PUB-FEAS-023 split schedule/--collect, loud cleanup, and WinVaultKeyring."""
 
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -40,48 +41,86 @@ class TestPubFeas023(unittest.TestCase):
     def test_synthetic_credential_roundtrip_and_cleanup(self):
         store: dict[tuple[str, str], str] = {}
 
-        def _set(svc, key, val):
-            store[(svc, key)] = val
-
-        def _get(svc, key):
-            return store.get((svc, key))
-
-        def _del(svc, key):
-            store.pop((svc, key), None)
-
         with (
-            mock.patch("autorag.proofs.prove_pub_feas_023.keyring.set_password", side_effect=_set),
-            mock.patch("autorag.proofs.prove_pub_feas_023.keyring.get_password", side_effect=_get),
-            mock.patch("autorag.proofs.prove_pub_feas_023.keyring.delete_password", side_effect=_del),
+            mock.patch("autorag.proofs.prove_pub_feas_023.keyring.set_password", side_effect=lambda s, k, v: store.__setitem__((s, k), v)),
+            mock.patch("autorag.proofs.prove_pub_feas_023.keyring.get_password", side_effect=lambda s, k: store.get((s, k))),
+            mock.patch("autorag.proofs.prove_pub_feas_023.keyring.delete_password", side_effect=lambda s, k: store.pop((s, k), None)),
         ):
             ok = pub_mod.test_synthetic_credential_lifecycle("autorag_g0_test", "autorag_g0_synthetic_test_key")
             self.assertTrue(ok)
             self.assertEqual(store, {})
 
-    def test_schtasks_command_uses_rl_limited_and_state_merger(self):
-        cmd = pub_mod.build_schtasks_create_cmd("AutoRAG_G0_PubFeas", "C:\\python.exe -V", "23:59")
-        self.assertIn("/RL", cmd)
-        self.assertIn("LIMITED", cmd)
-        self.assertNotIn("HIGHEST", cmd)
-
+    def test_collect_preserves_prior_states_and_never_falsely_marks_vault_failed_when_task_missed(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "proof_pub_feas_023.json"
-            merged = pub_mod.merge_state_result(
+            tmp_path = Path(tmp)
+            marker_dir = tmp_path / "markers"
+            marker_dir.mkdir()
+            out = tmp_path / "proof_pub_feas_023.json"
+
+            # Pre-existing signed_in PASS
+            pub_mod.merge_state_result(
                 out,
                 state="signed_in",
                 task_executed=True,
                 vault_accessible=True,
                 backend="WinVaultKeyring",
                 forced_vault_refusal_ok=True,
+                within_scheduled_window=True,
             )
-            states = merged["states"]
-            self.assertEqual(states["signed_in"]["status"], "PASS")
-            self.assertTrue(states["signed_in"]["task_executed"])
-            self.assertTrue(states["signed_in"]["vault_accessible"])
-            for pending in ("locked_screen", "sleep_wake", "signed_out"):
-                self.assertEqual(states[pending]["status"], "PENDING_OWNER")
-                self.assertIsNone(states[pending]["task_executed"])
-                self.assertIsNone(states[pending]["vault_accessible"])
+
+            # Simulate locked_screen marker written inside window
+            now = datetime.now(timezone.utc)
+            (marker_dir / "locked_screen.marker.json").write_text(
+                json.dumps(
+                    {
+                        "state": "locked_screen",
+                        "task_executed": True,
+                        "vault_accessible": True,
+                        "scheduled_for_utc": now.isoformat(),
+                        "executed_utc": (now + timedelta(seconds=5)).isoformat(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # Simulate signed_out scheduled in the past with NO marker (task did not run)
+            past = (now - timedelta(minutes=10)).isoformat()
+            (marker_dir / "signed_out.scheduled.json").write_text(
+                json.dumps({"state": "signed_out", "scheduled_for_utc": past}),
+                encoding="utf-8",
+            )
+
+            with mock.patch("autorag.proofs.prove_pub_feas_023.keyring.get_keyring", return_value=_FakeWinVaultBackend()):
+                merged = pub_mod.collect_markers(out, marker_dir=marker_dir)
+
+            self.assertEqual(merged["states"]["signed_in"]["status"], "PASS")
+            self.assertEqual(merged["states"]["locked_screen"]["status"], "PASS")
+            self.assertTrue(merged["states"]["locked_screen"]["within_scheduled_window"])
+            # Missed signed_out task -> task_executed=False, vault_accessible MUST be None (unobserved), NOT False
+            self.assertFalse(merged["states"]["signed_out"]["task_executed"])
+            self.assertIsNone(merged["states"]["signed_out"]["vault_accessible"])
+            self.assertEqual(merged["states"]["signed_out"]["fallback_action"], "catch_up_on_wake (PUB-WAKE-004)")
+            self.assertEqual(merged["states"]["sleep_wake"]["status"], "PENDING_OWNER")
+
+    def test_cleanup_fails_loudly_on_schtasks_or_vault_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker_dir = Path(tmp) / "markers"
+            marker_dir.mkdir()
+            bad_proc = mock.Mock(returncode=1, stdout="", stderr="ERROR: Access is denied.")
+            with (
+                mock.patch("autorag.proofs.prove_pub_feas_023.subprocess.run", return_value=bad_proc),
+                mock.patch("autorag.proofs.prove_pub_feas_023.keyring.delete_password", return_value=None),
+            ):
+                with self.assertRaises(pub_mod.CleanupError):
+                    pub_mod.run_cleanup(marker_dir=marker_dir)
+
+            absent_proc = mock.Mock(returncode=1, stdout="", stderr="ERROR: The system cannot find the file specified.")
+            with (
+                mock.patch("autorag.proofs.prove_pub_feas_023.subprocess.run", return_value=absent_proc),
+                mock.patch("autorag.proofs.prove_pub_feas_023.keyring.delete_password", return_value=None),
+            ):
+                res = pub_mod.run_cleanup(marker_dir=marker_dir)
+                self.assertTrue(res["cleanup_ok"])
 
 
 if __name__ == "__main__":
