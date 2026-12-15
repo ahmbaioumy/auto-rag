@@ -62,7 +62,7 @@ def inspect_pymssql_capability() -> dict[str, Any]:
     }
 
 
-def _generate_ephemeral_ca_and_server_cert(tmp_dir: Path, hostname: str, *, valid_hours: int = 1) -> tuple[Path, Path, Path]:
+def _generate_ephemeral_ca_and_server_cert(tmp_dir: Path, hostname: str, *, valid_hours: int) -> tuple[Path, Path, Path]:
     """Generate in-memory/tempdir ephemeral CA and server cert (zero OS cert-store writes)."""
     now = datetime.now(timezone.utc)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -108,7 +108,7 @@ def _generate_ephemeral_ca_and_server_cert(tmp_dir: Path, hostname: str, *, vali
     return ca_pem, srv_pem, key_pem
 
 
-def _bridge_pair(a: socket.socket, b: socket.socket) -> None:
+def _bridge_pair(a: socket.socket, b: socket.socket, *, join_timeout_s: float) -> None:
     def _pipe(src: socket.socket, dst: socket.socket) -> None:
         try:
             while True:
@@ -128,8 +128,8 @@ def _bridge_pair(a: socket.socket, b: socket.socket) -> None:
     t2 = threading.Thread(target=_pipe, args=(b, a), daemon=True)
     t1.start()
     t2.start()
-    t1.join(timeout=5.0)
-    t2.join(timeout=5.0)
+    t1.join(timeout=join_timeout_s)
+    t2.join(timeout=join_timeout_s)
     for sock in (a, b):
         try:
             sock.close()
@@ -144,6 +144,10 @@ def run_tls_forwarder_component_checks(config_path: Path | None = None) -> dict[
     target_hostname = str(cfg["target_hostname"])
     wrong_hostname = str(cfg["wrong_hostname"])
     sock_timeout = float(cfg["socket_timeout_sec"])
+    upstream_connect_timeout_s = float(cfg["fwd_upstream_connect_timeout_sec"])
+    shutdown_join_timeout_s = float(cfg["fwd_shutdown_join_timeout_sec"])
+    bridge_join_timeout_s = float(cfg["fwd_bridge_join_timeout_sec"])
+    accept_poll_s = float(cfg["fwd_accept_poll_sec"])
     valid_hours = int(cfg["cert_valid_hours"])
     validate_forwarder_bind(bind_ip)
 
@@ -168,7 +172,7 @@ def run_tls_forwarder_component_checks(config_path: Path | None = None) -> dict[
         stop_evt = threading.Event()
 
         def _tls_server_loop() -> None:
-            tls_srv_sock.settimeout(0.2)
+            tls_srv_sock.settimeout(accept_poll_s)
             while not stop_evt.is_set():
                 try:
                     raw_conn, _ = tls_srv_sock.accept()
@@ -187,7 +191,7 @@ def run_tls_forwarder_component_checks(config_path: Path | None = None) -> dict[
                     pass
 
         def _forwarder_loop() -> None:
-            fwd_sock.settimeout(0.2)
+            fwd_sock.settimeout(accept_poll_s)
             while not stop_evt.is_set():
                 try:
                     cli_conn, _ = fwd_sock.accept()
@@ -196,11 +200,18 @@ def run_tls_forwarder_component_checks(config_path: Path | None = None) -> dict[
                 except OSError:
                     break
                 try:
-                    up_conn = socket.create_connection(("127.0.0.1", tls_port), timeout=5.0)
+                    up_conn = socket.create_connection(
+                        ("127.0.0.1", tls_port), timeout=upstream_connect_timeout_s
+                    )
                 except OSError:
                     cli_conn.close()
                     continue
-                threading.Thread(target=_bridge_pair, args=(cli_conn, up_conn), daemon=True).start()
+                threading.Thread(
+                    target=_bridge_pair,
+                    args=(cli_conn, up_conn),
+                    kwargs={"join_timeout_s": bridge_join_timeout_s},
+                    daemon=True,
+                ).start()
 
         t_srv = threading.Thread(target=_tls_server_loop, daemon=True)
         t_fwd = threading.Thread(target=_forwarder_loop, daemon=True)
@@ -232,8 +243,8 @@ def run_tls_forwarder_component_checks(config_path: Path | None = None) -> dict[
             stop_evt.set()
             fwd_sock.close()
             tls_srv_sock.close()
-            t_srv.join(timeout=2.0)
-            t_fwd.join(timeout=2.0)
+            t_srv.join(timeout=shutdown_join_timeout_s)
+            t_fwd.join(timeout=shutdown_join_timeout_s)
 
     # (c) Config negative control: TrustServerCertificate=yes rejected
     tsc_rejected = False

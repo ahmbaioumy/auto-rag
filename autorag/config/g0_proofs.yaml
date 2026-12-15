@@ -171,6 +171,18 @@ off_fwd_016:
   socket_timeout_sec:
     default: 5.0
     description: "Socket timeout in seconds for forwarder component checks."
+  fwd_upstream_connect_timeout_sec:
+    default: 5.0
+    description: "Timeout in seconds for the forwarder's upstream TCP connect to the loopback TLS endpoint."
+  fwd_shutdown_join_timeout_sec:
+    default: 2.0
+    description: "Seconds to join the TLS server and forwarder threads during shutdown."
+  fwd_bridge_join_timeout_sec:
+    default: 5.0
+    description: "Seconds to join the per-connection byte-passthrough bridge threads before closing sockets."
+  fwd_accept_poll_sec:
+    default: 0.2
+    description: "Socket accept timeout in seconds for the forwarder and TLS server polling loops."
   cert_valid_hours:
     default: 1
     description: "Lifetime in hours for ephemeral in-memory self-signed test CA and server cert."
