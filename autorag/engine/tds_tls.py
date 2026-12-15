@@ -13,12 +13,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import idna
 import pytds
 import pytds.tls as _pytds_tls
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from cryptography.x509.verification import DNSName, IPAddress, PolicyBuilder, Store, Subject, VerificationError
 
 from autorag.engine.config import ConfigService, get_engine_setting, get_message
 
@@ -306,96 +308,98 @@ def _generate_ephemeral_ca_and_server_cert(
 _PYTDS_TLS_LOCK = threading.Lock()
 
 
-def _to_idna_ascii(label_or_host: str) -> str | None:
-    """Convert a domain name (including U-labels) to lowercase ASCII A-labels, or None if invalid."""
-    if not label_or_host or label_or_host != label_or_host.strip():
-        return None
-    if label_or_host.endswith(".."):
-        return None
-    cleaned = label_or_host[:-1] if label_or_host.endswith(".") else label_or_host
-    if not cleaned or cleaned.endswith(".") or ".." in cleaned:
-        return None
+def _to_ascii_server_hostname(server_hostname: str) -> str:
+    """Convert a hostname (or IP literal) to ASCII for TLS SNI and verification."""
     try:
-        return cleaned.encode("idna").decode("ascii").lower()
-    except (UnicodeError, ValueError):
-        return None
-
-
-def _match_dns_hostname(pattern: str, hostname: str) -> bool:
-    """RFC 6125 DNS hostname match (IDNA A-label, exact or single leftmost wildcard label)."""
-    if not pattern or not hostname:
-        return False
-    if pattern != pattern.strip() or hostname != hostname.strip():
-        return False
-    if pattern.endswith("..") or hostname.endswith(".."):
-        return False
-
-    host_ascii = _to_idna_ascii(hostname)
-    if host_ascii is None or "*" in host_ascii:
-        return False
-
-    if pattern.startswith("*.") and pattern.count("*") == 1:
-        suffix_ascii = _to_idna_ascii(pattern[2:])
-        if suffix_ascii is None or "." not in suffix_ascii:
-            return False
-        if host_ascii.endswith("." + suffix_ascii):
-            left = host_ascii[: -(len(suffix_ascii) + 1)]
-            return bool(left) and "." not in left
-        return False
-
-    if "*" in pattern:
-        return False
-    pat_ascii = _to_idna_ascii(pattern)
-    if pat_ascii is None:
-        return False
-    return pat_ascii == host_ascii
-
-
-def _validate_host_cryptography(cert: Any, name: bytes | str) -> bool:
-    """Validate TLS peer certificate hostname via cryptography X.509 SANs (pyOpenSSL 26.x compat)."""
-    if cert is None:
-        return False
-    if isinstance(name, (bytes, bytearray)):
-        try:
-            hostname = bytes(name).decode("utf-8")
-        except UnicodeDecodeError:
-            return False
-    else:
-        hostname = str(name)
-
-    if not hostname or hostname != hostname.strip() or hostname.endswith(".."):
-        return False
-
-    crypto_cert = cert.to_cryptography() if hasattr(cert, "to_cryptography") else cert
-    try:
-        san = crypto_cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    except x509.ExtensionNotFound:
-        return False
-
-    try:
-        host_ip = ipaddress.ip_address(hostname)
+        ipaddress.ip_address(server_hostname)
+        return server_hostname
     except ValueError:
-        host_ip = None
+        pass
+    try:
+        return idna.encode(server_hostname).decode("ascii")
+    except (idna.IDNAError, UnicodeError, ValueError) as exc:
+        raise pytds.tds_base.Error(f"Certificate does not match host name '{server_hostname}'") from exc
 
-    if host_ip is not None:
-        ip_sans = san.get_values_for_type(x509.IPAddress)
-        return any(ip_san == host_ip for ip_san in ip_sans)
 
-    dns_names = san.get_values_for_type(x509.DNSName)
-    return any(_match_dns_hostname(dns_name, hostname) for dns_name in dns_names)
+def _verify_peer_cert_chain(
+    peer_chain: list[Any],
+    *,
+    ca_path: Path,
+    server_hostname: str,
+    config_service: ConfigService | None = None,
+) -> None:
+    """Verify peer cert chain using cryptography.x509.verification (RFC 5280 + RFC 6125)."""
+    if not peer_chain:
+        raise pytds.tds_base.Error(f"Certificate does not match host name '{server_hostname}'")
+
+    certs = [c.to_cryptography() if hasattr(c, "to_cryptography") else c for c in peer_chain]
+    leaf = certs[0]
+    intermediates = certs[1:]
+    ca_certs = x509.load_pem_x509_certificates(ca_path.read_bytes())
+
+    try:
+        subject: Subject = IPAddress(ipaddress.ip_address(server_hostname))
+    except ValueError:
+        ascii_host = _to_ascii_server_hostname(server_hostname)
+        try:
+            subject = DNSName(ascii_host)
+        except ValueError as exc:
+            raise pytds.tds_base.Error(f"Certificate does not match host name '{server_hostname}'") from exc
+
+    verifier = (
+        PolicyBuilder()
+        .store(Store(ca_certs))
+        .time(datetime.now(timezone.utc))
+        .build_server_verifier(subject)
+    )
+    try:
+        verifier.verify(leaf, intermediates)
+    except VerificationError as exc:
+        err_text = str(exc)
+        if "missing required extension" in err_text or "invalid extension" in err_text:
+            svc = config_service or ConfigService()
+            raise pytds.tds_base.Error(
+                f"MSG-TDS-04: {svc.get_message('MSG-TDS-04', detail=err_text)}"
+            ) from exc
+        raise pytds.tds_base.Error(f"Certificate does not match host name '{server_hostname}'") from exc
 
 
 @contextmanager
-def _scoped_pytds_tls_compat() -> Iterator[None]:
-    """Temporarily bridge python-tds 1.17.1 validate_host for pyOpenSSL 26.x inside connect_tds_tls."""
+def _scoped_pytds_tls_compat(
+    *,
+    ca_path: Path,
+    server_hostname: str,
+    config_service: ConfigService | None = None,
+) -> Iterator[None]:
+    """Temporarily wrap python-tds 1.17.1 establish_channel to run cryptography.x509.verification."""
     with _PYTDS_TLS_LOCK:
-        orig_validate_host = getattr(_pytds_tls, "validate_host", None)
-        _pytds_tls.validate_host = _validate_host_cryptography  # type: ignore[assignment]
+        orig_establish = getattr(_pytds_tls, "establish_channel")
+
+        def _wrapped_establish(tds_sock: Any) -> None:
+            login = tds_sock.conn._login
+            should_validate = bool(getattr(login, "validate_host", True))
+            if should_validate:
+                login.validate_host = False
+            try:
+                orig_establish(tds_sock)
+            finally:
+                login.validate_host = should_validate
+            if should_validate:
+                enc_sock = tds_sock.conn.sock
+                tls_conn = getattr(enc_sock, "_tls_conn", None)
+                peer_chain = tls_conn.get_peer_cert_chain() if tls_conn is not None else None
+                _verify_peer_cert_chain(
+                    list(peer_chain) if peer_chain else [],
+                    ca_path=ca_path,
+                    server_hostname=server_hostname,
+                    config_service=config_service,
+                )
+
+        _pytds_tls.establish_channel = _wrapped_establish  # type: ignore[assignment]
         try:
             yield
         finally:
-            if orig_validate_host is not None:
-                _pytds_tls.validate_host = orig_validate_host  # type: ignore[assignment]
+            _pytds_tls.establish_channel = orig_establish  # type: ignore[assignment]
 
 
 def connect_tds_tls(
@@ -428,11 +432,16 @@ def connect_tds_tls(
         trust_server_certificate=trust_server_certificate,
         config_service=svc,
     )
+    ascii_dsn = _to_ascii_server_hostname(server_hostname)
     sock = socket.create_connection((forwarder_host, int(forwarder_port)), timeout=resolved_timeout)
     try:
-        with _scoped_pytds_tls_compat():
+        with _scoped_pytds_tls_compat(
+            ca_path=ca_path,
+            server_hostname=server_hostname,
+            config_service=svc,
+        ):
             conn = pytds.connect(
-                dsn=server_hostname,
+                dsn=ascii_dsn,
                 port=int(forwarder_port),
                 sock=sock,
                 cafile=str(ca_path),

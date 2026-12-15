@@ -221,83 +221,151 @@ class TestOi35PytdsTls(unittest.TestCase):
 
 
 class TestOi35HostnameMatcherFix(unittest.TestCase):
-    """F5: Strict RFC 6125 / IDNA / IP SAN hostname matcher and scoped monkeypatch."""
+    """F5: Strict RFC 6125 / IDNA / IP SAN verification and scoped monkeypatch."""
 
     @staticmethod
-    def _build_cert(
+    def _build_ca_and_leaf(
+        tmp_dir: Path,
         *,
         cn: str = _EXPECTED_HOST,
         san_entries: list[Any] | None = None,
-    ) -> Any:
+    ) -> tuple[Path, Any]:
         from datetime import datetime, timedelta, timezone
         from cryptography import x509
-        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
-        from cryptography.x509.oid import NameOID
+        from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
         now = datetime.now(timezone.utc)
+        ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test-F5-CA")])
+        ca_cert = (
+            x509.CertificateBuilder()
+            .subject_name(ca_name)
+            .issuer_name(ca_name)
+            .public_key(ca_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=5))
+            .not_valid_after(now + timedelta(hours=2))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=False,
+                    content_commitment=False,
+                    key_encipherment=False,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=True,
+                    crl_sign=True,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                critical=True,
+            )
+            .sign(ca_key, hashes.SHA256())
+        )
+        ca_pem = tmp_dir / "f5_ca.pem"
+        ca_pem.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
         builder = (
             x509.CertificateBuilder()
             .subject_name(name)
-            .issuer_name(name)
+            .issuer_name(ca_name)
             .public_key(key.public_key())
             .serial_number(x509.random_serial_number())
             .not_valid_before(now - timedelta(minutes=5))
             .not_valid_after(now + timedelta(hours=1))
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False
+            )
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=True,
+                    content_commitment=False,
+                    key_encipherment=True,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=False,
+                    crl_sign=False,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                critical=True,
+            )
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         )
         if san_entries is not None:
             builder = builder.add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
-        return builder.sign(key, hashes.SHA256())
+        return ca_pem, builder.sign(ca_key, hashes.SHA256())
 
     def test_sanless_cert_rejected(self) -> None:
-        from autorag.engine.tds_tls import _validate_host_cryptography
+        from autorag.engine.tds_tls import _verify_peer_cert_chain
 
-        cert = self._build_cert(cn=_EXPECTED_HOST, san_entries=None)
-        self.assertFalse(_validate_host_cryptography(cert, _EXPECTED_HOST.encode("ascii")))
+        with tempfile.TemporaryDirectory() as tmp:
+            ca_pem, cert = self._build_ca_and_leaf(Path(tmp), cn=_EXPECTED_HOST, san_entries=None)
+            with self.assertRaises(pytds.tds_base.Error) as ctx:
+                _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname=_EXPECTED_HOST)
+            self.assertIn("MSG-TDS-04", str(ctx.exception))
 
     def test_ip_san_match_and_mismatch_never_dns_san(self) -> None:
         import ipaddress
         from cryptography import x509
-        from autorag.engine.tds_tls import _validate_host_cryptography
+        from autorag.engine.tds_tls import _verify_peer_cert_chain
 
-        ip_cert = self._build_cert(san_entries=[x509.IPAddress(ipaddress.ip_address("127.0.0.1"))])
-        self.assertTrue(_validate_host_cryptography(ip_cert, b"127.0.0.1"))
-        self.assertFalse(_validate_host_cryptography(ip_cert, b"127.0.0.2"))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ca_pem, ip_cert = self._build_ca_and_leaf(
+                tmp_dir, san_entries=[x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+            )
+            _verify_peer_cert_chain([ip_cert], ca_path=ca_pem, server_hostname="127.0.0.1")
+            with self.assertRaises(pytds.tds_base.Error):
+                _verify_peer_cert_chain([ip_cert], ca_path=ca_pem, server_hostname="127.0.0.2")
 
-        # IP server_hostname must NEVER match a DNSName SAN
-        dns_ip_cert = self._build_cert(san_entries=[x509.DNSName("127.0.0.1")])
-        self.assertFalse(_validate_host_cryptography(dns_ip_cert, b"127.0.0.1"))
+            # IP server_hostname must NEVER match a DNSName SAN
+            ca_pem2, dns_ip_cert = self._build_ca_and_leaf(
+                tmp_dir, san_entries=[x509.DNSName("127.0.0.1")]
+            )
+            with self.assertRaises(pytds.tds_base.Error):
+                _verify_peer_cert_chain([dns_ip_cert], ca_path=ca_pem2, server_hostname="127.0.0.1")
 
     def test_broad_wildcard_rejected(self) -> None:
         from cryptography import x509
-        from autorag.engine.tds_tls import _validate_host_cryptography
+        from autorag.engine.tds_tls import _verify_peer_cert_chain
 
-        cert = self._build_cert(san_entries=[x509.DNSName("*.com")])
-        self.assertFalse(_validate_host_cryptography(cert, b"evil.com"))
+        with tempfile.TemporaryDirectory() as tmp:
+            ca_pem, cert = self._build_ca_and_leaf(Path(tmp), san_entries=[x509.DNSName("*")])
+            with self.assertRaises(pytds.tds_base.Error):
+                _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname="evil.com")
 
-    def test_ulabel_idna_and_non_ascii_bytes_never_raise(self) -> None:
+    def test_ulabel_idna_and_invalid_hostname_rejected(self) -> None:
         from cryptography import x509
-        from autorag.engine.tds_tls import _validate_host_cryptography
+        from autorag.engine.tds_tls import _verify_peer_cert_chain
 
         alabel = "münchen.corp.local".encode("idna").decode("ascii")
-        cert = self._build_cert(san_entries=[x509.DNSName(alabel)])
-        self.assertTrue(_validate_host_cryptography(cert, "münchen.corp.local".encode("utf-8")))
-        self.assertFalse(_validate_host_cryptography(cert, b"\xff\xfe.corp.local"))
+        with tempfile.TemporaryDirectory() as tmp:
+            ca_pem, cert = self._build_ca_and_leaf(Path(tmp), san_entries=[x509.DNSName(alabel)])
+            _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname="münchen.corp.local")
+            with self.assertRaises(pytds.tds_base.Error):
+                _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname="bad\ufffd.corp.local")
 
     def test_whitespace_and_multiple_trailing_dots_rejected(self) -> None:
         from cryptography import x509
-        from autorag.engine.tds_tls import _validate_host_cryptography
+        from autorag.engine.tds_tls import _verify_peer_cert_chain
 
-        cert = self._build_cert(san_entries=[x509.DNSName(_EXPECTED_HOST)])
-        self.assertFalse(_validate_host_cryptography(cert, f" {_EXPECTED_HOST} ".encode("ascii")))
-        self.assertFalse(_validate_host_cryptography(cert, f"{_EXPECTED_HOST}..".encode("ascii")))
+        with tempfile.TemporaryDirectory() as tmp:
+            ca_pem, cert = self._build_ca_and_leaf(Path(tmp), san_entries=[x509.DNSName(_EXPECTED_HOST)])
+            with self.assertRaises(pytds.tds_base.Error):
+                _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname=f" {_EXPECTED_HOST} ")
+            with self.assertRaises(pytds.tds_base.Error):
+                _verify_peer_cert_chain([cert], ca_path=ca_pem, server_hostname=f"{_EXPECTED_HOST}..")
 
     def test_monkeypatch_scoped_and_restored_after_connect(self) -> None:
         import pytds.tls as _pytds_tls
 
-        orig_validate_host = _pytds_tls.validate_host
+        orig_establish = _pytds_tls.establish_channel
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             ca_pem, srv_pem, key_pem = _generate_ephemeral_ca_and_server_cert(
@@ -319,7 +387,7 @@ class TestOi35HostnameMatcherFix(unittest.TestCase):
                             password=_FAKE_TEST_PASS,
                         )
                         conn.close()
-        self.assertIs(_pytds_tls.validate_host, orig_validate_host)
+        self.assertIs(_pytds_tls.establish_channel, orig_establish)
 
 
 if __name__ == "__main__":
@@ -462,3 +530,363 @@ class TestS1ForwarderCounterAndClientGuard(unittest.TestCase):
                 kwargs = mock_pytds.call_args.kwargs
                 self.assertEqual(kwargs["cafile"], str(ca_pem))
                 self.assertIs(kwargs["enc_login_only"], False)
+
+
+class TestOi35X509VerificationV4(unittest.TestCase):
+    """WO-G1-REUSE V3/V4/V5: cryptography.x509.verification RFC 5280/6125 tests + AST guard."""
+
+    @staticmethod
+    def _build_chain(
+        tmp_dir: Path,
+        *,
+        leaf_cn: str = _EXPECTED_HOST,
+        leaf_sans: list[Any] | None = None,
+        with_intermediate: bool = False,
+        leaf_hours: int = 24,
+        leaf_expired: bool = False,
+        self_signed_leaf: bool = False,
+        omit_leaf_eku: bool = False,
+        prefix: str = "v4",
+    ) -> tuple[Path, Path, Path]:
+        from datetime import datetime, timedelta, timezone
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+        now = datetime.now(timezone.utc)
+
+        def _write_pem(path: Path, certs: list[x509.Certificate]) -> Path:
+            path.write_bytes(b"".join(c.public_bytes(serialization.Encoding.PEM) for c in certs))
+            return path
+
+        leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, leaf_cn)])
+        nb = now - timedelta(hours=2) if leaf_expired else now - timedelta(minutes=5)
+        na = now - timedelta(minutes=1) if leaf_expired else now + timedelta(hours=leaf_hours)
+
+        if self_signed_leaf:
+            builder = (
+                x509.CertificateBuilder()
+                .subject_name(leaf_name)
+                .issuer_name(leaf_name)
+                .public_key(leaf_key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(nb)
+                .not_valid_after(na)
+            )
+            if leaf_sans is not None:
+                builder = builder.add_extension(x509.SubjectAlternativeName(leaf_sans), critical=False)
+            leaf_cert = builder.sign(leaf_key, hashes.SHA256())
+            ca_pem = _write_pem(tmp_dir / f"{prefix}_ca.pem", [leaf_cert])
+            srv_pem = _write_pem(tmp_dir / f"{prefix}_srv.pem", [leaf_cert])
+            key_pem = tmp_dir / f"{prefix}_srv.key"
+            key_pem.write_bytes(
+                leaf_key.private_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption(),
+                )
+            )
+            return ca_pem, srv_pem, key_pem
+
+        root_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"{prefix}-Root-CA")])
+        root_cert = (
+            x509.CertificateBuilder()
+            .subject_name(root_name)
+            .issuer_name(root_name)
+            .public_key(root_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(hours=2))
+            .not_valid_after(now + timedelta(hours=48))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(root_key.public_key()), critical=False)
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=False,
+                    content_commitment=False,
+                    key_encipherment=False,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=True,
+                    crl_sign=True,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                critical=True,
+            )
+            .sign(root_key, hashes.SHA256())
+        )
+
+        issuer_key = root_key
+        issuer_name = root_name
+        chain_certs: list[x509.Certificate] = []
+
+        if with_intermediate:
+            inter_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            inter_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"{prefix}-Intermediate-CA")])
+            inter_cert = (
+                x509.CertificateBuilder()
+                .subject_name(inter_name)
+                .issuer_name(root_name)
+                .public_key(inter_key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(hours=1))
+                .not_valid_after(now + timedelta(hours=36))
+                .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+                .add_extension(x509.SubjectKeyIdentifier.from_public_key(inter_key.public_key()), critical=False)
+                .add_extension(
+                    x509.AuthorityKeyIdentifier.from_issuer_public_key(root_key.public_key()), critical=False
+                )
+                .add_extension(
+                    x509.KeyUsage(
+                        digital_signature=False,
+                        content_commitment=False,
+                        key_encipherment=False,
+                        data_encipherment=False,
+                        key_agreement=False,
+                        key_cert_sign=True,
+                        crl_sign=True,
+                        encipher_only=False,
+                        decipher_only=False,
+                    ),
+                    critical=True,
+                )
+                .sign(root_key, hashes.SHA256())
+            )
+            issuer_key = inter_key
+            issuer_name = inter_name
+            chain_certs.append(inter_cert)
+
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(leaf_name)
+            .issuer_name(issuer_name)
+            .public_key(leaf_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(nb)
+            .not_valid_after(na)
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), critical=False
+            )
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=True,
+                    content_commitment=False,
+                    key_encipherment=True,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=False,
+                    crl_sign=False,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                critical=True,
+            )
+        )
+        if not omit_leaf_eku:
+            builder = builder.add_extension(
+                x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
+            )
+        if leaf_sans is not None:
+            builder = builder.add_extension(x509.SubjectAlternativeName(leaf_sans), critical=False)
+        leaf_cert = builder.sign(issuer_key, hashes.SHA256())
+
+        ca_pem = _write_pem(tmp_dir / f"{prefix}_ca.pem", [root_cert])
+        srv_pem = _write_pem(tmp_dir / f"{prefix}_srv.pem", [leaf_cert, *chain_certs])
+        key_pem = tmp_dir / f"{prefix}_srv.key"
+        key_pem.write_bytes(
+            leaf_key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        return ca_pem, srv_pem, key_pem
+
+    def _connect_with_server(self, tmp_dir: Path, srv_pem: Path, key_pem: Path, ca_pem: Path, host: str) -> None:
+        guard = _make_guard(tmp_dir)
+        with LoopbackTdsTlsServer(cert_pem=srv_pem, key_pem=key_pem, prelogin_enc_flag=0x01) as srv:
+            with LoopbackForwarder("127.0.0.1", srv.port) as fwd:
+                guard.allow_loopback_port(fwd.listen_port)
+                guard.allow_loopback_port(srv.port)
+                with guard.socket_guard.intercept_sockets():
+                    conn = connect_tds_tls(
+                        forwarder_host="127.0.0.1",
+                        forwarder_port=fwd.listen_port,
+                        server_hostname=host,
+                        cafile=ca_pem,
+                        validate_host=True,
+                        user=_FAKE_TEST_USER,
+                        password=_FAKE_TEST_PASS,
+                    )
+                    conn.close()
+
+    def test_v3_self_signed_leaf_as_own_anchor_refused_with_rfc5280_message(self) -> None:
+        from cryptography import x509
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ca_ok, srv_ok, key_ok = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName(_EXPECTED_HOST)], prefix="ok"
+            )
+            self._connect_with_server(tmp_dir, srv_ok, key_ok, ca_ok, _EXPECTED_HOST)
+
+            ca_ss, srv_ss, key_ss = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName(_EXPECTED_HOST)], self_signed_leaf=True, prefix="ss"
+            )
+            with self.assertRaises(pytds.tds_base.Error) as ctx:
+                self._connect_with_server(tmp_dir, srv_ss, key_ss, ca_ss, _EXPECTED_HOST)
+            self.assertIn("MSG-TDS-04", str(ctx.exception))
+            self.assertIn("RFC 5280", str(ctx.exception))
+
+    def test_v4_wildcard_and_apex_cases_with_positive_controls(self) -> None:
+        from cryptography import x509
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ca_w, srv_w, key_w = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName("*.corp.local")], prefix="wc"
+            )
+            # Positive control
+            self._connect_with_server(tmp_dir, srv_w, key_w, ca_w, "a.corp.local")
+            # Multi-label wildcard must fail
+            with self.assertRaises(pytds.tds_base.Error) as ctx_multi:
+                self._connect_with_server(tmp_dir, srv_w, key_w, ca_w, "a.b.corp.local")
+            self.assertIn("a.b.corp.local", str(ctx_multi.exception))
+            # Bare apex must fail against *.corp.local
+            with self.assertRaises(pytds.tds_base.Error) as ctx_apex:
+                self._connect_with_server(tmp_dir, srv_w, key_w, ca_w, "corp.local")
+            self.assertIn("corp.local", str(ctx_apex.exception))
+
+            # Partial-label wildcard must fail
+            ca_p, srv_p, key_p = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName("sql-*.corp.local")], prefix="wp"
+            )
+            with self.assertRaises(pytds.tds_base.Error) as ctx_part:
+                self._connect_with_server(tmp_dir, srv_p, key_p, ca_p, "sql-ro.corp.local")
+            self.assertIn("sql-ro.corp.local", str(ctx_part.exception))
+
+            # Broad single-label * wildcard must fail (RFC 6125; pyca has no PSL for *.com)
+            ca_c, srv_c, key_c = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName("*")], prefix="wstar"
+            )
+            with self.assertRaises(pytds.tds_base.Error) as ctx_com:
+                self._connect_with_server(tmp_dir, srv_c, key_c, ca_c, "evil.com")
+            self.assertIn("evil.com", str(ctx_com.exception))
+
+    def test_v4_ip_ipv6_and_dns_mismatch_with_positive_controls(self) -> None:
+        import ipaddress
+        from cryptography import x509
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ca_ip4, srv_ip4, key_ip4 = self._build_chain(
+                tmp_dir,
+                leaf_cn="127.0.0.1",
+                leaf_sans=[x509.IPAddress(ipaddress.ip_address("127.0.0.1"))],
+                prefix="ip4",
+            )
+            self._connect_with_server(tmp_dir, srv_ip4, key_ip4, ca_ip4, "127.0.0.1")
+            with self.assertRaises(pytds.tds_base.Error) as ctx_ip4_mis:
+                self._connect_with_server(tmp_dir, srv_ip4, key_ip4, ca_ip4, "127.0.0.2")
+            self.assertIn("127.0.0.2", str(ctx_ip4_mis.exception))
+
+            # IPv6 literal
+            ca_ip6, srv_ip6, key_ip6 = self._build_chain(
+                tmp_dir,
+                leaf_cn="::1",
+                leaf_sans=[x509.IPAddress(ipaddress.ip_address("::1"))],
+                prefix="ip6",
+            )
+            self._connect_with_server(tmp_dir, srv_ip6, key_ip6, ca_ip6, "::1")
+            with self.assertRaises(pytds.tds_base.Error) as ctx_ip6_mis:
+                self._connect_with_server(tmp_dir, srv_ip6, key_ip6, ca_ip6, "::2")
+            self.assertIn("::2", str(ctx_ip6_mis.exception))
+
+            # IP literal against DNSName SAN must fail
+            ca_dns_ip, srv_dns_ip, key_dns_ip = self._build_chain(
+                tmp_dir,
+                leaf_cn="127.0.0.1",
+                leaf_sans=[x509.DNSName("127.0.0.1")],
+                prefix="dnsip",
+            )
+            with self.assertRaises(pytds.tds_base.Error) as ctx_dns_ip:
+                self._connect_with_server(tmp_dir, srv_dns_ip, key_dns_ip, ca_dns_ip, "127.0.0.1")
+            self.assertIn("127.0.0.1", str(ctx_dns_ip.exception))
+
+    def test_v4_idna_uppercase_trailing_dot_expired_missing_san_and_intermediate_chain(self) -> None:
+        from cryptography import x509
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Uppercase host vs lowercase SAN, and trailing dot rejected
+            ca_up, srv_up, key_up = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName("sql-ro.corp.local")], prefix="up"
+            )
+            self._connect_with_server(tmp_dir, srv_up, key_up, ca_up, "SQL-RO.CORP.LOCAL")
+            with self.assertRaises((pytds.tds_base.Error, ValueError)):
+                self._connect_with_server(tmp_dir, srv_up, key_up, ca_up, "sql-ro.corp.local.")
+
+            # Uppercase SAN vs lowercase host
+            ca_upsan, srv_upsan, key_upsan = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName("SQL-RO.CORP.LOCAL")], prefix="upsan"
+            )
+            self._connect_with_server(tmp_dir, srv_upsan, key_upsan, ca_upsan, "sql-ro.corp.local")
+
+            # U-label host vs A-label SAN
+            alabel = "münchen.corp.local".encode("idna").decode("ascii")
+            ca_idn, srv_idn, key_idn = self._build_chain(
+                tmp_dir, leaf_cn=alabel, leaf_sans=[x509.DNSName(alabel)], prefix="idn"
+            )
+            self._connect_with_server(tmp_dir, srv_idn, key_idn, ca_idn, "münchen.corp.local")
+            with self.assertRaises(pytds.tds_base.Error) as ctx_idn_bad:
+                self._connect_with_server(tmp_dir, srv_idn, key_idn, ca_idn, "berlin.corp.local")
+            self.assertIn("berlin.corp.local", str(ctx_idn_bad.exception))
+
+            # Expired leaf rejected (OpenSSL.SSL.Error)
+            ca_exp, srv_exp, key_exp = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName(_EXPECTED_HOST)], leaf_expired=True, prefix="exp"
+            )
+            with self.assertRaises(OpenSSL.SSL.Error):
+                self._connect_with_server(tmp_dir, srv_exp, key_exp, ca_exp, _EXPECTED_HOST)
+
+            # Missing SAN with matching CN refused with RFC 5280 profile error
+            ca_nosan, srv_nosan, key_nosan = self._build_chain(
+                tmp_dir, leaf_cn=_EXPECTED_HOST, leaf_sans=None, prefix="nosan"
+            )
+            with self.assertRaises(pytds.tds_base.Error) as ctx_nosan:
+                self._connect_with_server(tmp_dir, srv_nosan, key_nosan, ca_nosan, _EXPECTED_HOST)
+            self.assertIn("MSG-TDS-04", str(ctx_nosan.exception))
+
+            # Intermediate CA chain positive control
+            ca_int, srv_int, key_int = self._build_chain(
+                tmp_dir,
+                leaf_sans=[x509.DNSName(_EXPECTED_HOST)],
+                with_intermediate=True,
+                prefix="int",
+            )
+            self._connect_with_server(tmp_dir, srv_int, key_int, ca_int, _EXPECTED_HOST)
+
+    def test_v5_no_handwritten_matcher_in_tds_tls(self) -> None:
+        import ast
+
+        tds_tls_path = Path(__file__).resolve().parents[1] / "engine" / "tds_tls.py"
+        src = tds_tls_path.read_text(encoding="utf-8")
+        for forbidden in ("_match_dns_hostname", "_to_idna_ascii", "_validate_host_cryptography"):
+            self.assertNotIn(forbidden, src)
+
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and node.value == "*":
+                self.fail("tds_tls.py must not contain '*' wildcard literal")
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "split"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == "."
+            ):
+                self.fail("tds_tls.py must not contain .split('.') label-splitting logic")
