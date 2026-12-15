@@ -24,7 +24,7 @@
 | **Step 8** | W6 | `OI-35` real `pytds.connect()` TDS/TLS negotiation through `EgressGuard` loopback forwarder | `2226cda` | `~6 min + fix turn (not separately recorded)` | `unittest autorag.tests.test_oi35_pytds_tls autorag.tests.test_off_fwd_016` + `prove_oi35_pytds_tls` | [proof_oi35_pytds_tls.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_oi35_pytds_tls.json): `"driver_tds_tls_negotiation": "PASS"`, `"wrong_name_login_packets_received": 0`, `"untrusted_ca_login_packets_received": 0`, `"downgrade_login_packets_received": 0`, `"live_sql_status": "DEFERRED_TO_OWNER_SQL"`, `"sql_server_enabled": false`, `"status": "PASS"` |
 | **Step 9** | W7 | Local loopback model adapter & single-GGUF 2-port config-only swap (`CORE-MODEL-01`) | `d0cd958` | `4.84` | `unittest autorag.tests.test_model_adapter` + `prove_g1_model_swap --root autorag_staging` | [proof_g1_model_swap.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_model_swap.json): `"config_only_swap": true`, `"model_swap_status": "PASS"`, `"db_credentials_in_payload": false`, `"orphan_llama_processes": 0`, `"status": "PASS"` |
 | **Step 10** | W8 | `C3` component proof (`truststore` wired, locked gate, ephemeral-CA, pre-send ACL & audit) | `11ad0ca` | `not recorded` | `unittest autorag.tests.test_c3_company_api` + `prove_g1_c3_company_api` | [proof_g1_c3_company_api.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_c3_company_api.json): `"c3_closure_status": "PENDING_OWNER_COMPANY_ENDPOINT"`, `"company_routes_locked_disabled": true`, `"ephemeral_ca_evidence_label": "injected trust, not user-store evidence"`, `"pre_send_acl_denied_requests_sent": 0`, `"status": "PASS"` |
-| **Step 11** | W8/W9 | End-to-end G1 vertical slice proof (`--root`/`--out` CLI) | `7ac0557` | `4` | `unittest autorag.tests.test_vertical_slice` + `prove_g1_vertical_slice --root autorag_staging` | [proof_g1_vertical_slice.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_vertical_slice.json): `"evidence_scope": "bounded_detect_and_kill"`, target 250 ms polling, measured max gap `1092.2 ms` (`polls_completed=25`), `"non_allowlisted_sockets": 0`, `"secrets_in_logs": 0`, `"secrets_in_model_payload": 0`, `"status": "PASS"` |
+| **Step 11** | W8/W9 | End-to-end G1 vertical slice proof (`--root`/`--out` CLI) | `7ac0557` | `4` | `unittest autorag.tests.test_vertical_slice` + `prove_g1_vertical_slice --root autorag_staging` | [proof_g1_vertical_slice.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_vertical_slice.json): `"evidence_scope": "bounded_detect_and_kill"`, target 250 ms polling, measured max gap `1306.97 ms` (`polls_completed=28`), `"non_allowlisted_sockets": 0`, `"secrets_in_logs": 0`, `"secrets_in_model_payload": 0`, `"status": "PASS"` |
 | **Step 12** | W9 | Hardened private CI workflow (`.github/workflows/g1-ci.yml`) & `OWN-10` literal scan | `c8b7bf4` | `8` | `unittest autorag.tests.test_ci_workflow autorag.tests.test_literal_scan` | Covered by fresh `Ran 130 tests in 47.688s` (`OK`) |
 | **Step 13** *(SUPERSEDED)* | W10 | Worker kit restamp (`restamp_kit.py`), bundle `--check`, `check_kit.py`, full unit suite & `G1-EVIDENCE.md` | `3b0ada3` | `~5` | `restamp_kit.py` + `build_v64_bundle.py --check` + `check_kit.py` + `unittest discover -s autorag/tests -t .` | *(SUPERSEDED by `e61cde9` and Round 2: `locked_keys` `17 -> 18`, `130` tests -> current full suite)* |
 
@@ -46,7 +46,7 @@
 | **`G1 BUILD COMPLETE`** | **`PENDING`** (re-audit) | Steps 1–13 and Fix Round 1 (`wo-g1-fix1a`, `wo-g1-fix1b`, `wo-g1-fix1c`, `wo-g1-fix1-restamp`) complete; awaiting re-audit and Opus PM-last review. *(Do NOT claim complete prior to those gates.)* |
 | **`G1 EXIT`** | **`HOLD`** | Blocked on owner prerequisites (`PM Ruling #1`, `V6_2_GATES_G0_G10.md:3,8`): **`OWNER-SQL-01`** (live read-only SQL Server TLS + `HAS_PERMS_BY_NAME` + query proof) and **`OWNER-CI-01`, `-02`, `-03`** (private GitHub repo, first-push OK, clean `windows-latest` CI run). |
 | **`C3` (Company Model API Trust)** | **`PENDING`** | Component wired and tested (`truststore` read-only, `model.company_api_enabled: false` locked, ephemeral-CA controls labelled `"injected trust, not user-store evidence"`); closes only on real company endpoint via **`OWNER-C3-01`** (not required for `G1 EXIT`). |
-| **Carried Risk `N-2`** | **`ACTIVE (CARRIED)`** | `evidence_scope: "bounded_detect_and_kill"` — user-mode `psutil` polling targets `250 ms` polling; measured gaps reported per run (`max_poll_gap_ms: 1092.2 ms` in final Round 3 slice); OS/kernel firewall blocking remains `post-POC` (`OWN-19`). |
+| **Carried Risk `N-2`** | **`ACTIVE (CARRIED)`** | `evidence_scope: "bounded_detect_and_kill"` — user-mode `psutil` polling targets `250 ms` polling; measured gaps reported per run (`max_poll_gap_ms: 1306.97 ms`, `polls_completed=28` in final Round 5 slice); OS/kernel firewall blocking remains `post-POC` (`OWN-19`). |
 
 ---
 
@@ -130,7 +130,7 @@ KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384
 - **R01:** `sql_guard.py` uses ASCII-only case-folding for identifier identity (no NFKC), rejects confusable ambiguity (distinct strings equal under NFKC+casefold) and mixed-script confusables of allowlisted/protected names, preserving Arabic OI-13 identifiers.
 - **R02:** `egress_guard.py` catches any exception in the watchdog loop, sets `EGRESS_HALTED` first, stores error, stops loop, sets `is_healthy() == False`, and raises on `stop_watchdog()`.
 - **R03:** `audit.py` detects pre-chain `audit.sqlite` on open, renames old table to `audit_events_legacy_<utc>` (read-only by triggers), creates chained `audit_events`, and records a `schema_migration` row with legacy row count and SHA-256.
-- **R04/N1:** `prove_g1_vertical_slice.py` starts continuous watchdog before launching both `llama-server` processes, reports `target_poll_ms=250`, `poll_gap_exceeded_target=true`, and honest `evidence_note` using `egress.max_poll_gap_alert_ms` (Round 2 `37f580c`: `1491.58 ms` / `polls_completed=27`; final Round 3 `proof_g1_vertical_slice.json`: `max_poll_gap_ms=1092.2 ms`, `polls_completed=25`).
+- **R04/N1:** `prove_g1_vertical_slice.py` starts continuous watchdog before launching both `llama-server` processes, reports `target_poll_ms=250`, `poll_gap_exceeded_target=true`, and honest `evidence_note` using `egress.max_poll_gap_alert_ms` (Round 2 `37f580c`: `1491.58 ms` / `polls_completed=27`; Round 3 `proof_g1_vertical_slice.json`: `max_poll_gap_ms=1092.2 ms`, `polls_completed=25`; final Round 5 `proof_g1_vertical_slice.json`: `max_poll_gap_ms=1306.97 ms`, `polls_completed=28`).
 - **A02-partial/N6:** Own-PID violations set `EGRESS_HALTED`, audit identical `(pid, remote_ip, remote_port)` once, and `model_adapter`, `sql_connector`, `company_api_tls`, and `tds_tls` refuse while halted via `get_message`.
 - **R05:** `start_watchdog()` raises `WatchdogFailureError` on a second call while active, preventing leaked threads.
 
@@ -196,18 +196,59 @@ KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384
 
 ---
 
-## 7c. Fix round 4 (OWN-21, GPT Luna)
+## 7c. Fix round 4 (`12e5425`, GPT Luna + Claude Sonnet)
 
-Skills applied: sqlserver-readonly, security-baseline, test-golden, work-protocol (read-only probe, fail-closed, tests first, one worker).
+- **Workers:** GPT Luna (stopped at its usage limit mid-task) + Claude Sonnet (finished).
+- **Commit:** `12e5425`
+- **Kit skills:** Round 4 kit skills were NOT read by the finishing worker.
+- **Red output:** Round 4 red output was not captured.
+- **Per-file F4-3 behavior:**
+  - `autorag/engine/sql_connector.py`: writes `sql_test_connection` / `sql_query_executed` audit event, then calls `self._egress_guard.ensure_healthy()` (in `execute_query`, `rows.clear()` happens only on `is_healthy()` check before `_audit`, not after).
+  - `autorag/engine/model_adapter.py`: writes `model_inference` audit event, then calls `self.egress_guard.ensure_healthy()`.
+  - `autorag/engine/company_api_tls.py`: writes `company_api_call` audit event pre-send (before `client.post()`), calls `guard.ensure_healthy()`, and post-call closes `response` and calls `guard.ensure_healthy()` if `not guard.is_healthy()`.
+  - `autorag/engine/tds_tls.py`: has no audit write; it calls `egress_guard.ensure_healthy()` after `pytds.connect()` and closes the connection (`conn.close()`) on halt before raising.
 
 | Item | Finding | Fix | Commit |
 |---|---|---|---|
-| F4-1 | G1-F3-01 / N3-1 | `_verify_sqlite_read_only`: unique random probe table in SAVEPOINT + rollback; only sqlite read-only errors count as refusal; any other error (pre-existing table, locked DB) is not verified; also requires `PRAGMA query_only == 1` or URI mode=ro | `wo-g1-fix4` |
-| F4-2 | C01-exec | `execute_query` refuses (MSG-SQL-07 verification_required) unless `test_connection()` verified this connector | `wo-g1-fix4` |
-| F4-3 | G1-F3-02 | `ensure_healthy()` re-check after success audit write in sql_connector, model_adapter, company_api_tls, tds_tls | `wo-g1-fix4` |
-| F4-4 | R09 | literal scan unwraps BinOp/UnaryOp before Compare allow check; negative self-tests `elapsed > 400 * 1`, `elapsed > -400` | `wo-g1-fix4` |
+| **F4-1** | `G1-F3-01` / `N3-1` | `_verify_sqlite_read_only`: unique random probe table in SAVEPOINT + rollback; only sqlite read-only errors count as refusal; any other error (pre-existing table, locked DB) is not verified; also requires `PRAGMA query_only == 1` or URI `mode=ro`. | `12e5425` |
+| **F4-2** | `C01-exec` | `execute_query` refuses (`MSG-SQL-07 verification_required`) unless `test_connection()` verified this connector. | `12e5425` |
+| **F4-3** | `G1-F3-02` | `ensure_healthy()` re-check after audit write in `sql_connector.py`, `model_adapter.py`, `company_api_tls.py` (pre-send & post-call), and after `pytds.connect()` in `tds_tls.py` (which closes `conn` on halt without audit write). | `12e5425` |
+| **F4-4** | `R09` | Literal scan unwraps `BinOp`/`UnaryOp` before `Compare` allow check; negative self-tests `elapsed > 400 * 1`, `elapsed > -400` *(introduced `G1-F4-01` ordering regression fixed in Round 5)*. | `12e5425` |
 
-Fresh run: 76 targeted tests OK; full suite 181 tests OK; 4 proofs PASS. Slice proof (run last): `"polls_completed": 26`, `"max_poll_gap_ms": 1032.47`, `"poll_gap_exceeded_target": true`, `"non_allowlisted_sockets": 0`.
+Round 4 test counts are superseded by the quoted Round 5 outputs below.
+
+---
+
+## 7d. Fix round 5 (`840f585`, Gemini 4 Hydrogen (Medium))
+
+- **Skills read & applied:** `config-first`, `test-golden`, `audit-checklist`, `work-protocol` (read `SKILL.md` for all 4 before edits; red-first tests captured before fixes).
+
+| Item | Finding | Fix | Commit |
+|---|---|---|---|
+| **F5-1** | `G1-F4-01` (`major`) | Restored float gate and numeric allowlist gate before `ast.Compare` in `autorag/tests/test_literal_scan.py`, kept `BinOp`/`UnaryOp` unwrapping, removed dead code, restricted `Compare` to int literals `0, 1, -1` (`len()` arity `2, 3` permitted in `len()` comparisons only so Do-Not-Touch `config.py`/`egress_guard.py`/`sql_guard.py`/`tds_tls.py` remain untouched), added negative self-tests (`len(items) > 99999`, `row_count > 5000`, `len(items) > 3.5`, `elapsed > 1.0`) and positive tests (`len(x) > 0`, `count == 1`). No engine literals moved. | `840f585` |
+| **F5-2** | `F4-AUD-01` (`minor`) | Added `correlation_id` and append-only compensating `result_discarded_on_halt` (`reason: "EGRESS_HALTED"`) audit event when post-audit `ensure_healthy()` raises in `sql_connector.py` (`test_connection`, `execute_query`), `model_adapter.py` (`complete_json`), and `company_api_tls.py` (`send_company_api_request` pre-send and post-call). Extended halt tests in `test_sql_connector.py`, `test_model_adapter.py`, and `test_c3_company_api.py` to assert the compensating row and `verify_chain() == True`. | `840f585` |
+| **F5-3** | `G1-F4-02` / `F4-EV-01` (`major`) | Rewrote §7c truthfully (Round 4 workers GPT Luna + Claude Sonnet, commit `12e5425`, skills not read by finishing worker, red output not captured, exact per-file behavior including `tds_tls` vs `company_api_tls`) and added this §7d mapping with quoted outputs. | *(evidence commit)* |
+| **F5-4** | `F4-DOC-01` (`minor`) | Re-ran `prove_g1_vertical_slice --root autorag_staging` last, committed regenerated `PROJECT_HQ/WORK_ORDERS/g1_evidence/*.json`, and quoted exact `"max_poll_gap_ms": 1306.97` / `"polls_completed": 28` in Step 11, Carried Risk `N-2`, `R04/N1`, and §7d. | *(evidence commit)* |
+
+### Quoted Fresh Outputs (Fix Round 5)
+
+```text
+$ autorag_staging\python\python.exe -m unittest autorag.tests.test_literal_scan autorag.tests.test_sql_connector autorag.tests.test_model_adapter autorag.tests.test_c3_company_api autorag.tests.test_egress_and_audit
+Ran 58 tests in 44.264s
+
+OK
+
+$ autorag_staging\python\python.exe -m unittest discover -s autorag/tests -t .
+Ran 181 tests in 107.812s
+
+OK
+```
+
+- **Proof JSONs regenerated (Round 5, all `"status": "PASS"`):**
+  - `autorag_staging\python\python.exe -m autorag.proofs.prove_oi35_pytds_tls` -> `"driver_tds_tls_negotiation": "PASS"`, `"live_sql_status": "DEFERRED_TO_OWNER_SQL"`, `"status": "PASS"`
+  - `autorag_staging\python\python.exe -m autorag.proofs.prove_g1_model_swap --root autorag_staging` -> `"config_only_swap": true`, `"model_swap_status": "PASS"`, `"orphan_llama_processes": 0`, `"status": "PASS"`
+  - `autorag_staging\python\python.exe -m autorag.proofs.prove_g1_c3_company_api` -> `"c3_closure_status": "PENDING_OWNER_COMPANY_ENDPOINT"`, `"company_routes_locked_disabled": true`, `"status": "PASS"`
+  - `autorag_staging\python\python.exe -m autorag.proofs.prove_g1_vertical_slice --root autorag_staging` (run LAST) -> `"target_poll_ms": 250`, `"polls_completed": 28`, `"max_poll_gap_ms": 1306.97`, `"poll_gap_exceeded_target": true`, `"non_allowlisted_sockets": 0`, `"secrets_in_logs": 0`, `"secrets_in_model_payload": 0`, `"status": "PASS"`
 
 ---
 
