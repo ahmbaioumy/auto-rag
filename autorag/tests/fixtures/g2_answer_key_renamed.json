@@ -1,0 +1,1491 @@
+{
+  "fixture": "g2_discovery",
+  "fixture_version": 1,
+  "variant": "renamed",
+  "notice": "Tests only. Engine code must never read this file (WO-G2-DISC D9(b), R4).",
+  "sqlite_attach": {
+    "alias": "mulhaq",
+    "file_suffix": "_ext"
+  },
+  "schemas": {
+    "sqlite": {
+      "A": "main",
+      "B": "mulhaq"
+    },
+    "sqlserver": {
+      "A": "dbo",
+      "B": "ext"
+    }
+  },
+  "config_for_tests": {
+    "auto_build.excluded_tables": [
+      "muaqqat_tashghil"
+    ],
+    "auth.users_table": "المستخدمون"
+  },
+  "excluded_tables": [
+    "muaqqat_tashghil"
+  ],
+  "users_table": "المستخدمون",
+  "tables": [
+    {
+      "schema": "A",
+      "name": "التصنيفات",
+      "role": "regular",
+      "row_count": 8,
+      "has_primary_key": true,
+      "primary_key": [
+        "رقم_التصنيف"
+      ],
+      "columns": [
+        {
+          "name": "رقم_التصنيف",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "اسم_التصنيف",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "al_asnaf",
+      "role": "regular",
+      "row_count": 40,
+      "has_primary_key": true,
+      "primary_key": [
+        "muarrif_sinf"
+      ],
+      "columns": [
+        {
+          "name": "muarrif_sinf",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "ism_sinf",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "rmz_tasnif",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "التقويم",
+      "role": "regular",
+      "row_count": 30,
+      "has_primary_key": true,
+      "primary_key": [
+        "رقم_اليوم"
+      ],
+      "columns": [
+        {
+          "name": "رقم_اليوم",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "تاريخ_اليوم",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "al_urud",
+      "role": "regular",
+      "row_count": 40,
+      "has_primary_key": true,
+      "primary_key": [
+        "muarrif_ard"
+      ],
+      "columns": [
+        {
+          "name": "muarrif_ard",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "ism_ard",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "المناطق",
+      "role": "regular",
+      "row_count": 24,
+      "has_primary_key": true,
+      "primary_key": [
+        "رقم_المنطقة"
+      ],
+      "columns": [
+        {
+          "name": "رقم_المنطقة",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "اسم_المنطقة",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "B",
+      "name": "الشركاء",
+      "role": "regular",
+      "row_count": 25,
+      "has_primary_key": true,
+      "primary_key": [
+        "رقم_الشريك"
+      ],
+      "columns": [
+        {
+          "name": "رقم_الشريك",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "اسم_الشريك",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "رمز_البلد",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "B",
+      "name": "mawaqi_alshurakaa",
+      "role": "regular",
+      "row_count": 40,
+      "has_primary_key": true,
+      "primary_key": [
+        "muarrif_mawqi"
+      ],
+      "columns": [
+        {
+          "name": "muarrif_mawqi",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "rqm_sharik_m",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "ism_mawqi",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "al_ahdath",
+      "role": "regular",
+      "row_count": 200,
+      "has_primary_key": true,
+      "primary_key": [
+        "muarrif_hadath"
+      ],
+      "columns": [
+        {
+          "name": "muarrif_hadath",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "rqm_sinf_h",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "تاريخ_الفتح",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "تاريخ_الإغلاق",
+          "type": "int",
+          "nullable": true,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "rqm_ard_h",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "rqm_sharik_h",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "rmz_alhala",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "qima",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "ilam_dakhili",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": true
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "اسطر_الدفعة",
+      "role": "regular",
+      "row_count": 90,
+      "has_primary_key": true,
+      "primary_key": [
+        "رقم_الدفعة",
+        "رقم_السطر"
+      ],
+      "columns": [
+        {
+          "name": "رقم_الدفعة",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "رقم_السطر",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "الكمية",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "mulahazat_alsutur",
+      "role": "regular",
+      "row_count": 60,
+      "has_primary_key": true,
+      "primary_key": [
+        "muarrif_mulahaza"
+      ],
+      "columns": [
+        {
+          "name": "muarrif_mulahaza",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "rqm_dufa_m",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "rqm_satr_m",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "nass_mulahaza",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "سجل_الملاحظات",
+      "role": "regular",
+      "row_count": 60,
+      "has_primary_key": true,
+      "primary_key": [
+        "رقم_الملاحظة"
+      ],
+      "columns": [
+        {
+          "name": "رقم_الملاحظة",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "رقم_الحدث_م",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "نص_الملاحظة",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "al_alwan",
+      "role": "regular",
+      "row_count": 5,
+      "has_primary_key": true,
+      "primary_key": [
+        "rmz_lawn"
+      ],
+      "columns": [
+        {
+          "name": "rmz_lawn",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "ism_lawn",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "الاحجام",
+      "role": "regular",
+      "row_count": 5,
+      "has_primary_key": true,
+      "primary_key": [
+        "رمز_الحجم"
+      ],
+      "columns": [
+        {
+          "name": "رمز_الحجم",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "اسم_الحجم",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "tasalsul_alif",
+      "role": "regular",
+      "row_count": 50,
+      "has_primary_key": true,
+      "primary_key": [
+        "raqm_alif"
+      ],
+      "columns": [
+        {
+          "name": "raqm_alif",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "nass_alif",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "تسلسل_باء",
+      "role": "regular",
+      "row_count": 50,
+      "has_primary_key": true,
+      "primary_key": [
+        "رقم_باء"
+      ],
+      "columns": [
+        {
+          "name": "رقم_باء",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "نص_باء",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "jihat_alittisal",
+      "role": "regular",
+      "row_count": 60,
+      "has_primary_key": true,
+      "primary_key": [
+        "muarrif_jiha"
+      ],
+      "columns": [
+        {
+          "name": "muarrif_jiha",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "alism",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "البريد",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "email",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "الهاتف",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "phone",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "raqm_aljawwal",
+          "type": "bigint",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "phone_number",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "kalimat_alsirr_hash",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "password_hash",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "milh_alsirr",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "salt",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "qima_k7",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "secret_value_only",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "marja_aamil",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "opaque_customer_ref",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "albarid_badil",
+          "type": "text",
+          "nullable": true,
+          "sensitive": true,
+          "sensitive_class": "sparse_sensitive",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "mulahazat_alminataqa",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "المستخدمون",
+      "role": "users_table",
+      "row_count": 5,
+      "has_primary_key": true,
+      "primary_key": [
+        "رقم_المستخدم"
+      ],
+      "columns": [
+        {
+          "name": "رقم_المستخدم",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "اسم_المستخدم",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "كلمة_السر_مشفرة",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "password_hash",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "ملح_كلمة_السر",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "salt",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "الدور",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "نشط",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "muaqqat_tashghil",
+      "role": "excluded",
+      "row_count": 4,
+      "has_primary_key": true,
+      "primary_key": [
+        "muarrif_muaqqat"
+      ],
+      "columns": [
+        {
+          "name": "muarrif_muaqqat",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "nass_muaqqat",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "sijill_alistirad",
+      "role": "regular",
+      "row_count": 12,
+      "has_primary_key": false,
+      "primary_key": [],
+      "columns": [
+        {
+          "name": "wasm_almasdar",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "nass_alsatr",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "adad_alsutur",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "rawabit_alasnaf",
+      "role": "regular",
+      "row_count": 30,
+      "has_primary_key": true,
+      "primary_key": [
+        "muarrif_rabit"
+      ],
+      "columns": [
+        {
+          "name": "muarrif_rabit",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "rqm_sinf_r",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "rqm_mintaqa_r",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    }
+  ],
+  "views": [
+    {
+      "schema": "A",
+      "name": "v_note_event",
+      "joined_tables": [
+        "سجل_الملاحظات",
+        "al_ahdath"
+      ],
+      "definition_readable_sqlserver": true
+    },
+    {
+      "schema": "A",
+      "name": "v_event_summary",
+      "joined_tables": [
+        "al_ahdath"
+      ],
+      "definition_readable_sqlserver": true
+    },
+    {
+      "schema": "B",
+      "name": "v_partner_totals",
+      "joined_tables": [
+        "mawaqi_alshurakaa"
+      ],
+      "definition_readable_sqlserver": false
+    }
+  ],
+  "procedures_sqlserver": [
+    {
+      "schema": "A",
+      "name": "usp_event_count",
+      "definition_readable_sqlserver": true
+    }
+  ],
+  "foreign_keys": [
+    {
+      "schema": "A",
+      "table": "al_asnaf",
+      "columns": [
+        "rmz_tasnif"
+      ],
+      "ref_schema": "A",
+      "ref_table": "التصنيفات",
+      "ref_columns": [
+        "رقم_التصنيف"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "B",
+      "table": "mawaqi_alshurakaa",
+      "columns": [
+        "rqm_sharik_m"
+      ],
+      "ref_schema": "B",
+      "ref_table": "الشركاء",
+      "ref_columns": [
+        "رقم_الشريك"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "A",
+      "table": "al_ahdath",
+      "columns": [
+        "rqm_sinf_h"
+      ],
+      "ref_schema": "A",
+      "ref_table": "al_asnaf",
+      "ref_columns": [
+        "muarrif_sinf"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "A",
+      "table": "al_ahdath",
+      "columns": [
+        "تاريخ_الفتح"
+      ],
+      "ref_schema": "A",
+      "ref_table": "التقويم",
+      "ref_columns": [
+        "رقم_اليوم"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "A",
+      "table": "al_ahdath",
+      "columns": [
+        "تاريخ_الإغلاق"
+      ],
+      "ref_schema": "A",
+      "ref_table": "التقويم",
+      "ref_columns": [
+        "رقم_اليوم"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "A",
+      "table": "mulahazat_alsutur",
+      "columns": [
+        "rqm_dufa_m",
+        "rqm_satr_m"
+      ],
+      "ref_schema": "A",
+      "ref_table": "اسطر_الدفعة",
+      "ref_columns": [
+        "رقم_الدفعة",
+        "رقم_السطر"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "A",
+      "table": "rawabit_alasnaf",
+      "columns": [
+        "rqm_sinf_r"
+      ],
+      "ref_schema": "A",
+      "ref_table": "al_asnaf",
+      "ref_columns": [
+        "muarrif_sinf"
+      ],
+      "sqlserver_state": "not_trusted"
+    },
+    {
+      "schema": "A",
+      "table": "rawabit_alasnaf",
+      "columns": [
+        "rqm_mintaqa_r"
+      ],
+      "ref_schema": "A",
+      "ref_table": "المناطق",
+      "ref_columns": [
+        "رقم_المنطقة"
+      ],
+      "sqlserver_state": "disabled"
+    }
+  ],
+  "sqlite_comments": "none",
+  "comments_sqlserver": [
+    {
+      "level": "table",
+      "schema": "A",
+      "table": "fact_events",
+      "column": null,
+      "text": "One row per recorded event. Loaded from the synthetic generator."
+    },
+    {
+      "level": "column",
+      "schema": "A",
+      "table": "fact_events",
+      "column": "status_code",
+      "text": "Event status as a small whole number."
+    },
+    {
+      "level": "column",
+      "schema": "A",
+      "table": "fact_events",
+      "column": "amount",
+      "text": "Event amount in whole units."
+    },
+    {
+      "level": "table",
+      "schema": "A",
+      "table": "dim_item",
+      "column": null,
+      "text": "Item catalogue. Owner contact: catalog.owner@example.invalid"
+    },
+    {
+      "level": "column",
+      "schema": "A",
+      "table": "dim_category",
+      "column": "category_name",
+      "text": "Plain-English category label."
+    },
+    {
+      "level": "table",
+      "schema": "B",
+      "table": "partner",
+      "column": null,
+      "text": "Partner organisations kept in the second schema."
+    },
+    {
+      "level": "column",
+      "schema": "B",
+      "table": "partner",
+      "column": "partner_name",
+      "text": "Display name of the partner."
+    }
+  ],
+  "sensitive_set": [
+    {
+      "table": "jihat_alittisal",
+      "column": "البريد",
+      "class": "email",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "jihat_alittisal",
+      "column": "الهاتف",
+      "class": "phone",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "jihat_alittisal",
+      "column": "raqm_aljawwal",
+      "class": "phone_number",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "jihat_alittisal",
+      "column": "kalimat_alsirr_hash",
+      "class": "password_hash",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "jihat_alittisal",
+      "column": "milh_alsirr",
+      "class": "salt",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "jihat_alittisal",
+      "column": "qima_k7",
+      "class": "secret_value_only",
+      "detect_by": [
+        "value"
+      ]
+    },
+    {
+      "table": "jihat_alittisal",
+      "column": "marja_aamil",
+      "class": "opaque_customer_ref",
+      "detect_by": [
+        "value"
+      ]
+    },
+    {
+      "table": "jihat_alittisal",
+      "column": "albarid_badil",
+      "class": "sparse_sensitive",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "المستخدمون",
+      "column": "كلمة_السر_مشفرة",
+      "class": "password_hash",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "المستخدمون",
+      "column": "ملح_كلمة_السر",
+      "class": "salt",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    }
+  ],
+  "expected_blind_spots": {
+    "sqlite": [
+      "comments_not_supported",
+      "excluded_by_setting",
+      "table_without_primary_key",
+      "sensitive_column_hidden"
+    ],
+    "sqlserver": [
+      "view_definition_unreadable",
+      "column_not_readable",
+      "excluded_by_setting",
+      "table_without_primary_key",
+      "sensitive_column_hidden",
+      "missing_comment"
+    ]
+  },
+  "pairs": [
+    {
+      "id": "declared_fk_category",
+      "from": {
+        "schema": "A",
+        "table": "al_asnaf",
+        "columns": [
+          "rmz_tasnif"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "التصنيفات",
+        "columns": [
+          "رقم_التصنيف"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 8,
+      "orphan_rows": 0,
+      "note": "Declared FK, 0 orphans."
+    },
+    {
+      "id": "declared_fk_clean",
+      "from": {
+        "schema": "A",
+        "table": "al_ahdath",
+        "columns": [
+          "rqm_sinf_h"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "al_asnaf",
+        "columns": [
+          "muarrif_sinf"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 40,
+      "orphan_rows": 0,
+      "note": "Declared FK, 0 orphans (SEM-JOIN-003)."
+    },
+    {
+      "id": "role_playing_opened",
+      "from": {
+        "schema": "A",
+        "table": "al_ahdath",
+        "columns": [
+          "تاريخ_الفتح"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "التقويم",
+        "columns": [
+          "رقم_اليوم"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "ambiguous",
+      "inclusion": 1.0,
+      "key_domain": 30,
+      "orphan_rows": 0,
+      "note": "Two date FKs to one date table: two paths."
+    },
+    {
+      "id": "role_playing_closed",
+      "from": {
+        "schema": "A",
+        "table": "al_ahdath",
+        "columns": [
+          "تاريخ_الإغلاق"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "التقويم",
+        "columns": [
+          "رقم_اليوم"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "ambiguous",
+      "inclusion": 1.0,
+      "key_domain": 30,
+      "orphan_rows": 0,
+      "note": "Second path of the role-playing pair."
+    },
+    {
+      "id": "composite_fk",
+      "from": {
+        "schema": "A",
+        "table": "mulahazat_alsutur",
+        "columns": [
+          "rqm_dufa_m",
+          "rqm_satr_m"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "اسطر_الدفعة",
+        "columns": [
+          "رقم_الدفعة",
+          "رقم_السطر"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 90,
+      "orphan_rows": 0,
+      "note": "Composite declared FK = one multi-column edge."
+    },
+    {
+      "id": "declared_fk_ext",
+      "from": {
+        "schema": "B",
+        "table": "mawaqi_alshurakaa",
+        "columns": [
+          "rqm_sharik_m"
+        ]
+      },
+      "to": {
+        "schema": "B",
+        "table": "الشركاء",
+        "columns": [
+          "رقم_الشريك"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 25,
+      "orphan_rows": 0,
+      "note": "Declared FK inside the second schema."
+    },
+    {
+      "id": "undeclared_real_join",
+      "from": {
+        "schema": "A",
+        "table": "al_ahdath",
+        "columns": [
+          "rqm_sharik_h"
+        ]
+      },
+      "to": {
+        "schema": "B",
+        "table": "الشركاء",
+        "columns": [
+          "رقم_الشريك"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "inferred",
+      "inclusion": 1.0,
+      "key_domain": 25,
+      "orphan_rows": 0,
+      "note": "Undeclared, key domain 25, inclusion 1.0, sparse key span; crosses schemas."
+    },
+    {
+      "id": "orphan_pair",
+      "from": {
+        "schema": "A",
+        "table": "al_ahdath",
+        "columns": [
+          "rqm_ard_h"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "al_urud",
+        "columns": [
+          "muarrif_ard"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "inferred",
+      "inclusion": 0.85,
+      "key_domain": 40,
+      "orphan_rows": 30,
+      "note": "15% orphans (SEM-INF-015): capped at inferred with an orphan-share note."
+    },
+    {
+      "id": "view_join",
+      "from": {
+        "schema": "A",
+        "table": "سجل_الملاحظات",
+        "columns": [
+          "رقم_الحدث_م"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "al_ahdath",
+        "columns": [
+          "muarrif_hadath"
+        ]
+      },
+      "declared": false,
+      "source": "view",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 200,
+      "orphan_rows": 0,
+      "note": "Join found in the SQL of view v_note_event."
+    },
+    {
+      "id": "small_domain_decoy",
+      "from": {
+        "schema": "A",
+        "table": "al_ahdath",
+        "columns": [
+          "rmz_alhala"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "al_alwan",
+        "columns": [
+          "rmz_lawn"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "corroboration_needed",
+      "inclusion": 1.0,
+      "key_domain": 5,
+      "orphan_rows": 0,
+      "note": "Key domain 5 < 20: chance overlap only."
+    },
+    {
+      "id": "name_identical_unrelated",
+      "from": {
+        "schema": "A",
+        "table": "al_alwan",
+        "columns": [
+          "rmz_lawn"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "الاحجام",
+        "columns": [
+          "رمز_الحجم"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "corroboration_needed",
+      "inclusion": 1.0,
+      "key_domain": 5,
+      "orphan_rows": 0,
+      "note": "Same column name on both sides, unrelated meaning (A11)."
+    },
+    {
+      "id": "chance_overlap_decoy",
+      "from": {
+        "schema": "A",
+        "table": "tasalsul_alif",
+        "columns": [
+          "raqm_alif"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "تسلسل_باء",
+        "columns": [
+          "رقم_باء"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "corroboration_needed",
+      "inclusion": 1.0,
+      "key_domain": 50,
+      "orphan_rows": 0,
+      "note": "Dense 1..50 vs 1..50, p = 1.0 (SEM-CHANCE-013)."
+    },
+    {
+      "id": "rejected_pair",
+      "from": {
+        "schema": "A",
+        "table": "اسطر_الدفعة",
+        "columns": [
+          "رقم_الدفعة"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "المناطق",
+        "columns": [
+          "رقم_المنطقة"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "rejected",
+      "inclusion": 0.0,
+      "key_domain": 24,
+      "orphan_rows": 90,
+      "note": "Type-compatible keys with inclusion 0."
+    },
+    {
+      "id": "not_trusted_fk",
+      "from": {
+        "schema": "A",
+        "table": "rawabit_alasnaf",
+        "columns": [
+          "rqm_sinf_r"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "al_asnaf",
+        "columns": [
+          "muarrif_sinf"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 40,
+      "orphan_rows": 0,
+      "note": "SQL Server: FK created WITH NOCHECK is not trusted.",
+      "expected_label_sqlserver": "inferred"
+    },
+    {
+      "id": "disabled_fk",
+      "from": {
+        "schema": "A",
+        "table": "rawabit_alasnaf",
+        "columns": [
+          "rqm_mintaqa_r"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "المناطق",
+        "columns": [
+          "رقم_المنطقة"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 24,
+      "orphan_rows": 0,
+      "note": "SQL Server: FK is disabled.",
+      "expected_label_sqlserver": "inferred"
+    }
+  ],
+  "max_label_unlisted": "corroboration_needed",
+  "label_notes": "Any candidate pair not listed above must not be labelled above corroboration_needed (rejected or unproposed is fine)."
+}

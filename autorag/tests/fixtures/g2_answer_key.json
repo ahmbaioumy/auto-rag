@@ -1,0 +1,1491 @@
+{
+  "fixture": "g2_discovery",
+  "fixture_version": 1,
+  "variant": "base",
+  "notice": "Tests only. Engine code must never read this file (WO-G2-DISC D9(b), R4).",
+  "sqlite_attach": {
+    "alias": "ext",
+    "file_suffix": "_ext"
+  },
+  "schemas": {
+    "sqlite": {
+      "A": "main",
+      "B": "ext"
+    },
+    "sqlserver": {
+      "A": "dbo",
+      "B": "ext"
+    }
+  },
+  "config_for_tests": {
+    "auto_build.excluded_tables": [
+      "ops_scratch"
+    ],
+    "auth.users_table": "app_users"
+  },
+  "excluded_tables": [
+    "ops_scratch"
+  ],
+  "users_table": "app_users",
+  "tables": [
+    {
+      "schema": "A",
+      "name": "dim_category",
+      "role": "regular",
+      "row_count": 8,
+      "has_primary_key": true,
+      "primary_key": [
+        "category_id"
+      ],
+      "columns": [
+        {
+          "name": "category_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "category_name",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "dim_item",
+      "role": "regular",
+      "row_count": 40,
+      "has_primary_key": true,
+      "primary_key": [
+        "item_id"
+      ],
+      "columns": [
+        {
+          "name": "item_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "item_name",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "category_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "dim_date",
+      "role": "regular",
+      "row_count": 30,
+      "has_primary_key": true,
+      "primary_key": [
+        "date_id"
+      ],
+      "columns": [
+        {
+          "name": "date_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "cal_date",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "dim_promo",
+      "role": "regular",
+      "row_count": 40,
+      "has_primary_key": true,
+      "primary_key": [
+        "promo_id"
+      ],
+      "columns": [
+        {
+          "name": "promo_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "promo_name",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "dim_zone",
+      "role": "regular",
+      "row_count": 24,
+      "has_primary_key": true,
+      "primary_key": [
+        "zone_id"
+      ],
+      "columns": [
+        {
+          "name": "zone_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "zone_name",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "B",
+      "name": "partner",
+      "role": "regular",
+      "row_count": 25,
+      "has_primary_key": true,
+      "primary_key": [
+        "partner_id"
+      ],
+      "columns": [
+        {
+          "name": "partner_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "partner_name",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "country_code",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "B",
+      "name": "partner_site",
+      "role": "regular",
+      "row_count": 40,
+      "has_primary_key": true,
+      "primary_key": [
+        "site_id"
+      ],
+      "columns": [
+        {
+          "name": "site_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "partner_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "site_name",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "fact_events",
+      "role": "regular",
+      "row_count": 200,
+      "has_primary_key": true,
+      "primary_key": [
+        "event_id"
+      ],
+      "columns": [
+        {
+          "name": "event_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "item_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "opened_date_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "closed_date_id",
+          "type": "int",
+          "nullable": true,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "promo_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "partner_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "status_code",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "amount",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "internal_flag",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": true
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "batch_line",
+      "role": "regular",
+      "row_count": 90,
+      "has_primary_key": true,
+      "primary_key": [
+        "batch_id",
+        "line_no"
+      ],
+      "columns": [
+        {
+          "name": "batch_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "line_no",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "qty",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "batch_line_note",
+      "role": "regular",
+      "row_count": 60,
+      "has_primary_key": true,
+      "primary_key": [
+        "note_id"
+      ],
+      "columns": [
+        {
+          "name": "note_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "batch_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "line_no",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "note_text",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "audit_note",
+      "role": "regular",
+      "row_count": 60,
+      "has_primary_key": true,
+      "primary_key": [
+        "note_id"
+      ],
+      "columns": [
+        {
+          "name": "note_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "event_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "note_text",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "ref_color",
+      "role": "regular",
+      "row_count": 5,
+      "has_primary_key": true,
+      "primary_key": [
+        "code"
+      ],
+      "columns": [
+        {
+          "name": "code",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "color_name",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "ref_size",
+      "role": "regular",
+      "row_count": 5,
+      "has_primary_key": true,
+      "primary_key": [
+        "code"
+      ],
+      "columns": [
+        {
+          "name": "code",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "size_name",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "seq_alpha",
+      "role": "regular",
+      "row_count": 50,
+      "has_primary_key": true,
+      "primary_key": [
+        "seq_no"
+      ],
+      "columns": [
+        {
+          "name": "seq_no",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "label_text",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "seq_beta",
+      "role": "regular",
+      "row_count": 50,
+      "has_primary_key": true,
+      "primary_key": [
+        "seq_no"
+      ],
+      "columns": [
+        {
+          "name": "seq_no",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "label_text",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "contact",
+      "role": "regular",
+      "row_count": 60,
+      "has_primary_key": true,
+      "primary_key": [
+        "contact_id"
+      ],
+      "columns": [
+        {
+          "name": "contact_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "email",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "email",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "phone",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "phone",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "mobile_num",
+          "type": "bigint",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "phone_number",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "pwd_hash",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "password_hash",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "pwd_salt",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "salt",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "x_k7",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "secret_value_only",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "cust_ref",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "opaque_customer_ref",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "alt_email",
+          "type": "text",
+          "nullable": true,
+          "sensitive": true,
+          "sensitive_class": "sparse_sensitive",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "region_note",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "app_users",
+      "role": "users_table",
+      "row_count": 5,
+      "has_primary_key": true,
+      "primary_key": [
+        "user_id"
+      ],
+      "columns": [
+        {
+          "name": "user_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "username",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "password_hash",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "password_hash",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "password_salt",
+          "type": "text",
+          "nullable": false,
+          "sensitive": true,
+          "sensitive_class": "salt",
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "role",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "is_active",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "ops_scratch",
+      "role": "excluded",
+      "row_count": 4,
+      "has_primary_key": true,
+      "primary_key": [
+        "scratch_id"
+      ],
+      "columns": [
+        {
+          "name": "scratch_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "scratch_text",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "import_log",
+      "role": "regular",
+      "row_count": 12,
+      "has_primary_key": false,
+      "primary_key": [],
+      "columns": [
+        {
+          "name": "source_label",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "line_text",
+          "type": "text",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "row_count",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    },
+    {
+      "schema": "A",
+      "name": "item_link",
+      "role": "regular",
+      "row_count": 30,
+      "has_primary_key": true,
+      "primary_key": [
+        "link_id"
+      ],
+      "columns": [
+        {
+          "name": "link_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "item_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "zone_id",
+          "type": "int",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
+        }
+      ]
+    }
+  ],
+  "views": [
+    {
+      "schema": "A",
+      "name": "v_note_event",
+      "joined_tables": [
+        "audit_note",
+        "fact_events"
+      ],
+      "definition_readable_sqlserver": true
+    },
+    {
+      "schema": "A",
+      "name": "v_event_summary",
+      "joined_tables": [
+        "fact_events"
+      ],
+      "definition_readable_sqlserver": true
+    },
+    {
+      "schema": "B",
+      "name": "v_partner_totals",
+      "joined_tables": [
+        "partner_site"
+      ],
+      "definition_readable_sqlserver": false
+    }
+  ],
+  "procedures_sqlserver": [
+    {
+      "schema": "A",
+      "name": "usp_event_count",
+      "definition_readable_sqlserver": true
+    }
+  ],
+  "foreign_keys": [
+    {
+      "schema": "A",
+      "table": "dim_item",
+      "columns": [
+        "category_id"
+      ],
+      "ref_schema": "A",
+      "ref_table": "dim_category",
+      "ref_columns": [
+        "category_id"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "B",
+      "table": "partner_site",
+      "columns": [
+        "partner_id"
+      ],
+      "ref_schema": "B",
+      "ref_table": "partner",
+      "ref_columns": [
+        "partner_id"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "A",
+      "table": "fact_events",
+      "columns": [
+        "item_id"
+      ],
+      "ref_schema": "A",
+      "ref_table": "dim_item",
+      "ref_columns": [
+        "item_id"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "A",
+      "table": "fact_events",
+      "columns": [
+        "opened_date_id"
+      ],
+      "ref_schema": "A",
+      "ref_table": "dim_date",
+      "ref_columns": [
+        "date_id"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "A",
+      "table": "fact_events",
+      "columns": [
+        "closed_date_id"
+      ],
+      "ref_schema": "A",
+      "ref_table": "dim_date",
+      "ref_columns": [
+        "date_id"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "A",
+      "table": "batch_line_note",
+      "columns": [
+        "batch_id",
+        "line_no"
+      ],
+      "ref_schema": "A",
+      "ref_table": "batch_line",
+      "ref_columns": [
+        "batch_id",
+        "line_no"
+      ],
+      "sqlserver_state": "trusted"
+    },
+    {
+      "schema": "A",
+      "table": "item_link",
+      "columns": [
+        "item_id"
+      ],
+      "ref_schema": "A",
+      "ref_table": "dim_item",
+      "ref_columns": [
+        "item_id"
+      ],
+      "sqlserver_state": "not_trusted"
+    },
+    {
+      "schema": "A",
+      "table": "item_link",
+      "columns": [
+        "zone_id"
+      ],
+      "ref_schema": "A",
+      "ref_table": "dim_zone",
+      "ref_columns": [
+        "zone_id"
+      ],
+      "sqlserver_state": "disabled"
+    }
+  ],
+  "sqlite_comments": "none",
+  "comments_sqlserver": [
+    {
+      "level": "table",
+      "schema": "A",
+      "table": "fact_events",
+      "column": null,
+      "text": "One row per recorded event. Loaded from the synthetic generator."
+    },
+    {
+      "level": "column",
+      "schema": "A",
+      "table": "fact_events",
+      "column": "status_code",
+      "text": "Event status as a small whole number."
+    },
+    {
+      "level": "column",
+      "schema": "A",
+      "table": "fact_events",
+      "column": "amount",
+      "text": "Event amount in whole units."
+    },
+    {
+      "level": "table",
+      "schema": "A",
+      "table": "dim_item",
+      "column": null,
+      "text": "Item catalogue. Owner contact: catalog.owner@example.invalid"
+    },
+    {
+      "level": "column",
+      "schema": "A",
+      "table": "dim_category",
+      "column": "category_name",
+      "text": "Plain-English category label."
+    },
+    {
+      "level": "table",
+      "schema": "B",
+      "table": "partner",
+      "column": null,
+      "text": "Partner organisations kept in the second schema."
+    },
+    {
+      "level": "column",
+      "schema": "B",
+      "table": "partner",
+      "column": "partner_name",
+      "text": "Display name of the partner."
+    }
+  ],
+  "sensitive_set": [
+    {
+      "table": "contact",
+      "column": "email",
+      "class": "email",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "contact",
+      "column": "phone",
+      "class": "phone",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "contact",
+      "column": "mobile_num",
+      "class": "phone_number",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "contact",
+      "column": "pwd_hash",
+      "class": "password_hash",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "contact",
+      "column": "pwd_salt",
+      "class": "salt",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "contact",
+      "column": "x_k7",
+      "class": "secret_value_only",
+      "detect_by": [
+        "value"
+      ]
+    },
+    {
+      "table": "contact",
+      "column": "cust_ref",
+      "class": "opaque_customer_ref",
+      "detect_by": [
+        "value"
+      ]
+    },
+    {
+      "table": "contact",
+      "column": "alt_email",
+      "class": "sparse_sensitive",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "app_users",
+      "column": "password_hash",
+      "class": "password_hash",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    },
+    {
+      "table": "app_users",
+      "column": "password_salt",
+      "class": "salt",
+      "detect_by": [
+        "name",
+        "value"
+      ]
+    }
+  ],
+  "expected_blind_spots": {
+    "sqlite": [
+      "comments_not_supported",
+      "excluded_by_setting",
+      "table_without_primary_key",
+      "sensitive_column_hidden"
+    ],
+    "sqlserver": [
+      "view_definition_unreadable",
+      "column_not_readable",
+      "excluded_by_setting",
+      "table_without_primary_key",
+      "sensitive_column_hidden",
+      "missing_comment"
+    ]
+  },
+  "pairs": [
+    {
+      "id": "declared_fk_category",
+      "from": {
+        "schema": "A",
+        "table": "dim_item",
+        "columns": [
+          "category_id"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "dim_category",
+        "columns": [
+          "category_id"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 8,
+      "orphan_rows": 0,
+      "note": "Declared FK, 0 orphans."
+    },
+    {
+      "id": "declared_fk_clean",
+      "from": {
+        "schema": "A",
+        "table": "fact_events",
+        "columns": [
+          "item_id"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "dim_item",
+        "columns": [
+          "item_id"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 40,
+      "orphan_rows": 0,
+      "note": "Declared FK, 0 orphans (SEM-JOIN-003)."
+    },
+    {
+      "id": "role_playing_opened",
+      "from": {
+        "schema": "A",
+        "table": "fact_events",
+        "columns": [
+          "opened_date_id"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "dim_date",
+        "columns": [
+          "date_id"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "ambiguous",
+      "inclusion": 1.0,
+      "key_domain": 30,
+      "orphan_rows": 0,
+      "note": "Two date FKs to one date table: two paths."
+    },
+    {
+      "id": "role_playing_closed",
+      "from": {
+        "schema": "A",
+        "table": "fact_events",
+        "columns": [
+          "closed_date_id"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "dim_date",
+        "columns": [
+          "date_id"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "ambiguous",
+      "inclusion": 1.0,
+      "key_domain": 30,
+      "orphan_rows": 0,
+      "note": "Second path of the role-playing pair."
+    },
+    {
+      "id": "composite_fk",
+      "from": {
+        "schema": "A",
+        "table": "batch_line_note",
+        "columns": [
+          "batch_id",
+          "line_no"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "batch_line",
+        "columns": [
+          "batch_id",
+          "line_no"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 90,
+      "orphan_rows": 0,
+      "note": "Composite declared FK = one multi-column edge."
+    },
+    {
+      "id": "declared_fk_ext",
+      "from": {
+        "schema": "B",
+        "table": "partner_site",
+        "columns": [
+          "partner_id"
+        ]
+      },
+      "to": {
+        "schema": "B",
+        "table": "partner",
+        "columns": [
+          "partner_id"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 25,
+      "orphan_rows": 0,
+      "note": "Declared FK inside the second schema."
+    },
+    {
+      "id": "undeclared_real_join",
+      "from": {
+        "schema": "A",
+        "table": "fact_events",
+        "columns": [
+          "partner_id"
+        ]
+      },
+      "to": {
+        "schema": "B",
+        "table": "partner",
+        "columns": [
+          "partner_id"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "inferred",
+      "inclusion": 1.0,
+      "key_domain": 25,
+      "orphan_rows": 0,
+      "note": "Undeclared, key domain 25, inclusion 1.0, sparse key span; crosses schemas."
+    },
+    {
+      "id": "orphan_pair",
+      "from": {
+        "schema": "A",
+        "table": "fact_events",
+        "columns": [
+          "promo_id"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "dim_promo",
+        "columns": [
+          "promo_id"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "inferred",
+      "inclusion": 0.85,
+      "key_domain": 40,
+      "orphan_rows": 30,
+      "note": "15% orphans (SEM-INF-015): capped at inferred with an orphan-share note."
+    },
+    {
+      "id": "view_join",
+      "from": {
+        "schema": "A",
+        "table": "audit_note",
+        "columns": [
+          "event_id"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "fact_events",
+        "columns": [
+          "event_id"
+        ]
+      },
+      "declared": false,
+      "source": "view",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 200,
+      "orphan_rows": 0,
+      "note": "Join found in the SQL of view v_note_event."
+    },
+    {
+      "id": "small_domain_decoy",
+      "from": {
+        "schema": "A",
+        "table": "fact_events",
+        "columns": [
+          "status_code"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "ref_color",
+        "columns": [
+          "code"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "corroboration_needed",
+      "inclusion": 1.0,
+      "key_domain": 5,
+      "orphan_rows": 0,
+      "note": "Key domain 5 < 20: chance overlap only."
+    },
+    {
+      "id": "name_identical_unrelated",
+      "from": {
+        "schema": "A",
+        "table": "ref_color",
+        "columns": [
+          "code"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "ref_size",
+        "columns": [
+          "code"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "corroboration_needed",
+      "inclusion": 1.0,
+      "key_domain": 5,
+      "orphan_rows": 0,
+      "note": "Same column name on both sides, unrelated meaning (A11)."
+    },
+    {
+      "id": "chance_overlap_decoy",
+      "from": {
+        "schema": "A",
+        "table": "seq_alpha",
+        "columns": [
+          "seq_no"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "seq_beta",
+        "columns": [
+          "seq_no"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "corroboration_needed",
+      "inclusion": 1.0,
+      "key_domain": 50,
+      "orphan_rows": 0,
+      "note": "Dense 1..50 vs 1..50, p = 1.0 (SEM-CHANCE-013)."
+    },
+    {
+      "id": "rejected_pair",
+      "from": {
+        "schema": "A",
+        "table": "batch_line",
+        "columns": [
+          "batch_id"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "dim_zone",
+        "columns": [
+          "zone_id"
+        ]
+      },
+      "declared": false,
+      "source": "inference",
+      "expected_label": "rejected",
+      "inclusion": 0.0,
+      "key_domain": 24,
+      "orphan_rows": 90,
+      "note": "Type-compatible keys with inclusion 0."
+    },
+    {
+      "id": "not_trusted_fk",
+      "from": {
+        "schema": "A",
+        "table": "item_link",
+        "columns": [
+          "item_id"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "dim_item",
+        "columns": [
+          "item_id"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 40,
+      "orphan_rows": 0,
+      "note": "SQL Server: FK created WITH NOCHECK is not trusted.",
+      "expected_label_sqlserver": "inferred"
+    },
+    {
+      "id": "disabled_fk",
+      "from": {
+        "schema": "A",
+        "table": "item_link",
+        "columns": [
+          "zone_id"
+        ]
+      },
+      "to": {
+        "schema": "A",
+        "table": "dim_zone",
+        "columns": [
+          "zone_id"
+        ]
+      },
+      "declared": true,
+      "source": "declared_fk",
+      "expected_label": "verified-proof",
+      "inclusion": 1.0,
+      "key_domain": 24,
+      "orphan_rows": 0,
+      "note": "SQL Server: FK is disabled.",
+      "expected_label_sqlserver": "inferred"
+    }
+  ],
+  "max_label_unlisted": "corroboration_needed",
+  "label_notes": "Any candidate pair not listed above must not be labelled above corroboration_needed (rejected or unproposed is fine)."
+}
