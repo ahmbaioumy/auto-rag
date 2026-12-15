@@ -3,5 +3,5 @@
   "evidence_scope": "live_engine_loopback_project_pki",
   "reason": "Missing fixture state file or keyring credential.",
   "status": "LIVE_SQL_NOT_CONFIGURED",
-  "timestamp_utc": "2026-12-15T14:24:14.404169+00:00"
+  "timestamp_utc": "2026-12-15T14:53:55.245068+00:00"
 }

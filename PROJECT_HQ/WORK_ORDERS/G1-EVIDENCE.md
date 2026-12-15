@@ -319,3 +319,47 @@ $ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit
 KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
 ```
 
+
+---
+
+## 11. WO-G1-REUSE (Items a, b, d; V1–V9)
+
+- **Authority:** `PROJECT_HQ/WORK_ORDERS/WO-G1-REUSE-STAMP.md`, `PROJECT_HQ/WORK_ORDERS/WO-G1-REUSE-plan.md` v2 (SHA-256 `3A03DDB550380C5D4608D4D7CECA6BA37189BD7252B27A03244DA52144CBABFA`).
+- **Scope:** Items a (`cryptography.x509.verification` + `idna`), b (`autorag/testsupport/` move + engine import guard + `pyproject.toml` exclude), d (`REUSE_MAP.md` rows); item c excluded per V8.
+- **Note on `*.com`:** `cryptography.x509.verification.PolicyBuilder` implements RFC 6125 without a Public Suffix List, so single-label `*` is rejected while `*.com` is permitted by pyca; V5 forbids hand-written wildcard/label-splitting logic in `tds_tls.py`.
+- **Quoted Fresh Outputs (after final edit):**
+
+```text
+$ autorag_staging\python\python.exe -m unittest autorag.tests.test_oi35_pytds_tls autorag.tests.test_c3_company_api autorag.tests.test_zero_egress autorag.tests.test_sql_connector autorag.tests.test_live_sql_proof
+Ran 60 tests in 71.229s
+OK (skipped=1)
+
+$ autorag_staging\python\python.exe -m unittest discover -s autorag/tests -t .
+Ran 201 tests in 149.404s
+OK (skipped=1)
+
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_oi35_pytds_tls
+"status": "PASS"
+
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_g1_model_swap --root autorag_staging
+"status": "PASS"
+
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_g1_c3_company_api
+"status": "PASS"
+
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_g1_live_sql
+{"status": "LIVE_SQL_NOT_CONFIGURED", "evidence_scope": "live_engine_loopback_project_pki"}
+
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_g1_vertical_slice --root autorag_staging
+"status": "PASS"
+
+$ autorag_staging\python\python.exe PROJECT_HQ/tools/restamp_kit.py
+RESTAMP_OK members=249 zip_sha256=6c14fa3d33bab81381d9a54d109ae950690b344ce1bb36b75145fc44548e0e4e
+MANIFEST_sha256=e8883720146c632366108c2feea229b5059ec751c10f7b02470dd3bc6ac3a3e6
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/build_v64_bundle.py --check
+V64_CHECK_OK members=249 local_links=99 sha256=6c14fa3d33bab81381d9a54d109ae950690b344ce1bb36b75145fc44548e0e4e
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py
+KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
+```
