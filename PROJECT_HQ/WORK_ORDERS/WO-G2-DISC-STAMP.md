@@ -19,3 +19,8 @@
   - No new dependency.
   - No push before S6.
   - Any step that needs elevation is parked.
+
+## PM rulings (S1 audit r1)
+- R1 (M1): plan A8/D9(d) "two paths -> ambiguous" means competing paths over the same FK column set, per SEMANTIC_CONTRACT.md:185 and FIXTURES.md:124. Role-playing FKs on distinct column sets are verified-proof with a role_playing flag. The kit contract wins over the plan wording.
+- R2 (M2): candidate_rules in both answer keys: the parent side is a declared PK/unique constraint OR a data-inferred unique column set (contract section 4:169); view columns are NOT candidate sources, view SQL joins are evidence only; label limits combine by taking the minimum. Every pair these rules generate is listed with its one exact label (item_link pairs included), so nothing a correct S3 produces is unlisted.
+- R3 (m7): the second SQLite schema is test-only; there is no admin key. S2's reader enumerates schemas from PRAGMA database_list and test code does the ATTACH.

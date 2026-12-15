@@ -126,6 +126,7 @@ CREATE TABLE [dbo].[contact] (
     [pwd_hash] NVARCHAR(200) NOT NULL,
     [pwd_salt] NVARCHAR(200) NOT NULL,
     [x_k7] NVARCHAR(200) NOT NULL,
+    [q_m3] NVARCHAR(200) NOT NULL,
     [cust_ref] NVARCHAR(200) NOT NULL,
     [alt_email] NVARCHAR(200) NULL,
     [region_note] NVARCHAR(200) NOT NULL,
@@ -145,6 +146,7 @@ CREATE TABLE [dbo].[app_users] (
 CREATE TABLE [dbo].[ops_scratch] (
     [scratch_id] INT NOT NULL,
     [scratch_text] NVARCHAR(200) NOT NULL,
+    [scratch_email] NVARCHAR(200) NOT NULL,
     CONSTRAINT [pk_ops_scratch] PRIMARY KEY ([scratch_id])
 );
 
@@ -161,17 +163,39 @@ CREATE TABLE [dbo].[item_link] (
     CONSTRAINT [pk_item_link] PRIMARY KEY ([link_id])
 );
 
+CREATE TABLE [dbo].[dim_hub] (
+    [hub_id] INT NOT NULL,
+    [hub_name] NVARCHAR(200) NOT NULL,
+    CONSTRAINT [pk_dim_hub] PRIMARY KEY ([hub_id])
+);
+
+CREATE TABLE [dbo].[hub_map] (
+    [hub_id] INT NOT NULL,
+    [hub_alias] NVARCHAR(200) NOT NULL,
+    CONSTRAINT [pk_hub_map] PRIMARY KEY ([hub_id])
+);
+
+CREATE TABLE [dbo].[route_fact] (
+    [route_id] INT NOT NULL,
+    [hub_id] INT NOT NULL,
+    [route_note] NVARCHAR(200) NOT NULL,
+    CONSTRAINT [pk_route_fact] PRIMARY KEY ([route_id])
+);
+
 GO
 
-ALTER TABLE [dbo].[dim_item] ADD CONSTRAINT [fk_dim_item_category_id] FOREIGN KEY ([category_id]) REFERENCES [dbo].[dim_category] ([category_id]);
-ALTER TABLE [ext].[partner_site] ADD CONSTRAINT [fk_partner_site_partner_id] FOREIGN KEY ([partner_id]) REFERENCES [ext].[partner] ([partner_id]);
-ALTER TABLE [dbo].[fact_events] ADD CONSTRAINT [fk_fact_events_item_id] FOREIGN KEY ([item_id]) REFERENCES [dbo].[dim_item] ([item_id]);
-ALTER TABLE [dbo].[fact_events] ADD CONSTRAINT [fk_fact_events_opened_date_id] FOREIGN KEY ([opened_date_id]) REFERENCES [dbo].[dim_date] ([date_id]);
-ALTER TABLE [dbo].[fact_events] ADD CONSTRAINT [fk_fact_events_closed_date_id] FOREIGN KEY ([closed_date_id]) REFERENCES [dbo].[dim_date] ([date_id]);
-ALTER TABLE [dbo].[batch_line_note] ADD CONSTRAINT [fk_batch_line_note_batch_id_line_no] FOREIGN KEY ([batch_id], [line_no]) REFERENCES [dbo].[batch_line] ([batch_id], [line_no]);
-ALTER TABLE [dbo].[item_link] WITH NOCHECK ADD CONSTRAINT [fk_item_link_item_id] FOREIGN KEY ([item_id]) REFERENCES [dbo].[dim_item] ([item_id]);
-ALTER TABLE [dbo].[item_link] ADD CONSTRAINT [fk_item_link_zone_id] FOREIGN KEY ([zone_id]) REFERENCES [dbo].[dim_zone] ([zone_id]);
-ALTER TABLE [dbo].[item_link] NOCHECK CONSTRAINT [fk_item_link_zone_id];
+ALTER TABLE [dbo].[dim_item] ADD CONSTRAINT [fk_dim_item_category_id_dim_category] FOREIGN KEY ([category_id]) REFERENCES [dbo].[dim_category] ([category_id]);
+ALTER TABLE [ext].[partner_site] ADD CONSTRAINT [fk_partner_site_partner_id_partner] FOREIGN KEY ([partner_id]) REFERENCES [ext].[partner] ([partner_id]);
+ALTER TABLE [dbo].[fact_events] ADD CONSTRAINT [fk_fact_events_item_id_dim_item] FOREIGN KEY ([item_id]) REFERENCES [dbo].[dim_item] ([item_id]);
+ALTER TABLE [dbo].[fact_events] ADD CONSTRAINT [fk_fact_events_opened_date_id_dim_date] FOREIGN KEY ([opened_date_id]) REFERENCES [dbo].[dim_date] ([date_id]);
+ALTER TABLE [dbo].[fact_events] ADD CONSTRAINT [fk_fact_events_closed_date_id_dim_date] FOREIGN KEY ([closed_date_id]) REFERENCES [dbo].[dim_date] ([date_id]);
+ALTER TABLE [dbo].[batch_line_note] ADD CONSTRAINT [fk_batch_line_note_batch_id_line_no_batch_line] FOREIGN KEY ([batch_id], [line_no]) REFERENCES [dbo].[batch_line] ([batch_id], [line_no]);
+ALTER TABLE [dbo].[item_link] WITH NOCHECK ADD CONSTRAINT [fk_item_link_item_id_dim_item] FOREIGN KEY ([item_id]) REFERENCES [dbo].[dim_item] ([item_id]);
+ALTER TABLE [dbo].[item_link] ADD CONSTRAINT [fk_item_link_zone_id_dim_zone] FOREIGN KEY ([zone_id]) REFERENCES [dbo].[dim_zone] ([zone_id]);
+ALTER TABLE [dbo].[item_link] NOCHECK CONSTRAINT [fk_item_link_zone_id_dim_zone];
+ALTER TABLE [dbo].[hub_map] ADD CONSTRAINT [fk_hub_map_hub_id_dim_hub] FOREIGN KEY ([hub_id]) REFERENCES [dbo].[dim_hub] ([hub_id]);
+ALTER TABLE [dbo].[route_fact] ADD CONSTRAINT [fk_route_fact_hub_id_dim_hub] FOREIGN KEY ([hub_id]) REFERENCES [dbo].[dim_hub] ([hub_id]);
+ALTER TABLE [dbo].[route_fact] ADD CONSTRAINT [fk_route_fact_hub_id_hub_map] FOREIGN KEY ([hub_id]) REFERENCES [dbo].[hub_map] ([hub_id]);
 GO
 
 CREATE VIEW [dbo].[v_note_event] AS

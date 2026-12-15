@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -152,7 +153,155 @@ class _StructureTests:
                 self.assertIn(p["expected_label_sqlserver"], _LABELS, p["id"])
                 used.add(p["expected_label_sqlserver"])
         self.assertEqual(_LABELS - used, set())
-        self.assertIn(self.key["max_label_unlisted"], _LABELS)
+        self.assertEqual(self.key["unlisted_pairs"], "none")
+        for c in self.key["candidate_pairs"]:
+            self.assertIn(c["label"], _LABELS)
+            self.assertIn(c.get("label_sqlserver", c["label"]), _LABELS)
+        by_key = {(json.dumps(c["from"], sort_keys=True), json.dumps(c["to"], sort_keys=True)): c for c in self.key["candidate_pairs"]}
+        for p in self.key["pairs"]:
+            c = by_key[(json.dumps(p["from"], sort_keys=True), json.dumps(p["to"], sort_keys=True))]
+            self.assertEqual(c["label"], p["expected_label"], p["id"])
+            self.assertEqual(c.get("label_sqlserver"), p.get("expected_label_sqlserver"), p["id"])
+            self.assertEqual(c["id"], p["id"])
+
+    def test_candidate_rules_block(self) -> None:
+        r = self.key["candidate_rules"]
+        self.assertIn("declared PK/unique", r["parent_side"])
+        self.assertIn("data-inferred", r["parent_side"])
+        self.assertIn("view columns are not candidate sources", r["sources"])
+        self.assertIn("evidence only", r["sources"])
+        self.assertEqual(r["label_limits_combine"], "minimum")
+        self.assertEqual(r["label_order_low_to_high"], ["rejected", "corroboration_needed", "inferred", "verified-proof"])
+        self.assertEqual(self.key["expected_blind_spots"]["list_is"], "minimum_required")
+        self.assertIn("standing_visibility_limit", self.key["expected_blind_spots"]["sqlite"])
+        self.assertIn("too_few_values", self.key["expected_blind_spots"]["sqlserver"])
+        self.assertIn("limit_reached", self.key["expected_blind_spots"]["conditional"])
+        note = self.key["sqlite_attach"]["note"]
+        self.assertIn("tests only", note)
+        self.assertIn("PRAGMA database_list", note)
+
+    def test_candidate_pairs_recomputed_from_data(self) -> None:
+        """Second, independent implementation of the candidate rules, run on the SQLite data."""
+        key = self.key
+        rules = key["candidate_rules"]["thresholds"]
+        sens = self._sensitive_cols()
+        tabs = [t for t in key["tables"] if t["role"] == "regular"]
+        data: dict[tuple[str, str], list] = {}
+        fam: dict[tuple[str, str], str] = {}
+        sch: dict[str, str] = {}
+        with closing(self._conn()) as conn:
+            for t in tabs:
+                sch[t["name"]] = t["schema"]
+                rows = conn.execute(f"SELECT * FROM {self._tbl(t['schema'], t['name'])}").fetchall()
+                for i, c in enumerate(t["columns"]):
+                    if (t["name"], c["name"]) in sens:
+                        continue
+                    data[(t["name"], c["name"])] = [r[i] for r in rows]
+                    fam[(t["name"], c["name"])] = "text" if c["type"] == "text" else "num"
+        nrows = {t["name"]: t["row_count"] for t in tabs}
+        parents = []  # (table, cols)
+        for (tn, cn), vals in data.items():
+            nn = [v for v in vals if v is not None]
+            if len(nn) == nrows[tn] and len(set(nn)) == len(nn):
+                parents.append((tn, (cn,)))
+        for t in tabs:
+            if len(t["primary_key"]) > 1:
+                parents.append((t["name"], tuple(t["primary_key"])))
+        children = [(tn, (cn,)) for (tn, cn) in data]
+        for f in key["foreign_keys"]:
+            if len(f["columns"]) > 1:
+                children.append((f["table"], tuple(f["columns"])))
+
+        def tuples(tn: str, cols: tuple[str, ...]) -> list[tuple]:
+            return list(zip(*[data[(tn, c)] if (tn, c) in data else [] for c in cols])) if all((tn, c) in data for c in cols) else self._composite(tn, cols)
+
+        def chance_p(a: set, b: set) -> float:
+            k, n = len(b), len(a)
+            bn = sorted(b)
+            span = (bn[-1] - bn[0] + 1) if isinstance(bn[0], int) else k
+            big_n = max(span, k)
+            if n > big_n:
+                return 1.0
+            ov = len(a & b)
+            tot = math.comb(big_n, n)
+            return sum(math.comb(k, x) * math.comb(big_n - k, n - x) for x in range(ov, min(n, k) + 1)) / tot
+
+        order = ["rejected", "corroboration_needed", "inferred", "verified-proof"]
+        declared = {(f["table"], tuple(f["columns"]), f["ref_table"], tuple(f["ref_columns"])): f for f in key["foreign_keys"]}
+        got = {}
+        for ct, ccols in children:
+            for pt, pcols in parents:
+                if ct == pt or len(ccols) != len(pcols):
+                    continue
+                if len(ccols) == 1 and fam[(ct, ccols[0])] != fam[(pt, pcols[0])]:
+                    continue
+                if len(ccols) > 1 and (ct, ccols, pt, pcols) not in declared:
+                    continue
+                kids = [r for r in tuples(ct, ccols) if all(v is not None for v in r)]
+                if not kids:
+                    continue
+                pset = set(tuples(pt, pcols))
+                incl = round(sum(1 for r in kids if r in pset) / len(kids), 4)
+                got[(ct, ccols, pt, pcols)] = (incl, len(pset), kids, pset)
+        listed = {
+            (c["from"]["table"], tuple(c["from"]["columns"]), c["to"]["table"], tuple(c["to"]["columns"])): c
+            for c in key["candidate_pairs"]
+        }
+        self.assertEqual(set(got), set(listed))
+        self.assertGreater(len(listed), 50)
+        for k, (incl, dom, kids, pset) in got.items():
+            c = listed[k]
+            self.assertAlmostEqual(c["inclusion"], incl, delta=0.0001, msg=str(k))
+            self.assertEqual(c["key_domain"], dom, str(k))
+            if c["basis"] != "statistics":
+                continue
+            if incl < rules["reject_inclusion_max"]:
+                want = "rejected"
+            else:
+                lims = ["inferred"]
+                if dom < rules["min_key_domain_size"]:
+                    lims.append("corroboration_needed")
+                if len(k[1]) == 1:
+                    a = {r[0] for r in kids}
+                    b = {r[0] for r in pset}
+                    if chance_p(a, b) > rules["chance_overlap_alpha"]:
+                        lims.append("corroboration_needed")
+                want = min(lims, key=order.index)
+            self.assertEqual(c["label"], want, str(k))
+        for k, c in listed.items():
+            if c["basis"] == "declared_fk":
+                self.assertIn(k, declared, k)
+            if c["basis"] == "competing_path":
+                self.assertEqual(c["label"], "ambiguous")
+
+    def _composite(self, tn: str, cols: tuple[str, ...]) -> list[tuple]:
+        t = next(t for t in self.key["tables"] if t["name"] == tn)
+        with closing(self._conn()) as conn:
+            sel = ", ".join(_q(c) for c in cols)
+            return conn.execute(f"SELECT {sel} FROM {self._tbl(t['schema'], tn)}").fetchall()
+
+    def test_competing_paths_found_in_fk_graph(self) -> None:
+        """Two valid FK routes over the same column set between the same two tables = ambiguous (kit contract)."""
+        edges = [(f["table"], tuple(f["columns"]), f["ref_table"]) for f in self.key["foreign_keys"]]
+        found = set()
+        for a, cols, b in edges:
+            for a2, cols2, x in edges:
+                if a2 == a and cols2 == cols and x != b:
+                    for x2, _c, b2 in edges:
+                        if x2 == x and b2 == b:
+                            found |= {(a, cols, b), (a2, cols2, x), (x2, _c, b2)}
+        self.assertEqual(len(found), 3)
+        amb = {
+            (c["from"]["table"], tuple(c["from"]["columns"]), c["to"]["table"])
+            for c in self.key["candidate_pairs"]
+            if c["label"] == "ambiguous"
+        }
+        self.assertEqual(amb, found)
+        # role-playing FKs on DISTINCT column sets are not competing paths
+        rp = [p for p in self.key["pairs"] if p.get("role_playing")]
+        self.assertEqual(len(rp), 2)
+        for p in rp:
+            self.assertEqual(p["expected_label"], "verified-proof")
 
     def test_deterministic_content(self) -> None:
         def digest(paths: g2.G2Sqlite) -> str:
@@ -188,8 +337,12 @@ class _StructureTests:
         self.assertLess(by_id["small_domain_decoy"]["key_domain"], 20)
         self.assertEqual(by_id["small_domain_decoy"]["expected_label"], "corroboration_needed")
         self.assertEqual(by_id["chance_overlap_decoy"]["expected_label"], "corroboration_needed")
-        self.assertEqual(by_id["role_playing_opened"]["expected_label"], "ambiguous")
-        self.assertEqual(by_id["role_playing_closed"]["expected_label"], "ambiguous")
+        self.assertEqual(by_id["role_playing_opened"]["expected_label"], "verified-proof")
+        self.assertEqual(by_id["role_playing_closed"]["expected_label"], "verified-proof")
+        self.assertTrue(by_id["role_playing_opened"]["role_playing"] and by_id["role_playing_closed"]["role_playing"])
+        for pid in ("competing_path_direct", "competing_path_via_map", "competing_path_map_to_hub"):
+            self.assertEqual(by_id[pid]["expected_label"], "ambiguous", pid)
+            self.assertTrue(by_id[pid]["declared"])
         self.assertEqual(by_id["role_playing_opened"]["to"], by_id["role_playing_closed"]["to"])
         self.assertNotEqual(by_id["role_playing_opened"]["from"]["columns"], by_id["role_playing_closed"]["from"]["columns"])
         self.assertEqual(by_id["composite_fk"]["expected_label"], "verified-proof")
@@ -203,6 +356,8 @@ class _StructureTests:
         self.assertEqual(by_id["not_trusted_fk"]["expected_label"], "verified-proof")
         self.assertEqual(by_id["not_trusted_fk"]["expected_label_sqlserver"], "inferred")
         self.assertEqual(by_id["disabled_fk"]["expected_label_sqlserver"], "inferred")
+        for pid in ("competing_path_direct", "competing_path_via_map"):
+            self.assertEqual(by_id[pid]["competing_group"], "hub_route")
 
     # ---- sensitive data --------------------------------------------------------------------------
     def _sensitive_cols(self) -> dict[tuple[str, str], dict]:
@@ -218,7 +373,7 @@ class _StructureTests:
         self.assertEqual(listed, set(self._sensitive_cols()))
         classes = {s["class"] for s in self.key["sensitive_set"]}
         self.assertTrue(
-            {"password_hash", "salt", "email", "phone", "phone_number", "secret_value_only", "opaque_customer_ref", "sparse_sensitive"}
+            {"password_hash", "salt", "email", "phone", "phone_number", "secret_value_only", "secret_bcrypt_value_only", "opaque_customer_ref", "sparse_sensitive", "excluded_table_content"}
             <= classes,
             classes,
         )
@@ -252,6 +407,7 @@ class _StructureTests:
             "email": _EMAIL_RE,
             "phone": _PHONE_RE,
             "secret_value_only": _HEX64_RE,
+            "secret_bcrypt_value_only": _BCRYPT_RE,
             "opaque_customer_ref": _CUSTREF_RE,
         }
         with closing(self._conn()) as conn:
@@ -276,7 +432,7 @@ class _StructureTests:
 
     def test_value_only_secret_and_opaque_ref_have_opaque_names(self) -> None:
         for s in self.key["sensitive_set"]:
-            if s["class"] in ("secret_value_only", "opaque_customer_ref"):
+            if s["class"] in ("secret_value_only", "secret_bcrypt_value_only", "opaque_customer_ref"):
                 low = s["column"].lower()
                 self.assertFalse(any(tok in low for tok in _NAME_TOKENS), s)
                 self.assertEqual(s["detect_by"], ["value"])
@@ -292,11 +448,48 @@ class _StructureTests:
                         s = str(v)
                         self.assertFalse(re.search(r"[^\W\d_]", s) and re.search(r"\d", s), f"{t['name']}.{c['name']}={s!r} looks id-like")
 
-    def test_arabic_digits_not_needed_but_unicode_safe(self) -> None:
-        # All values are synthetic; email/phone use the reserved .invalid / 555 ranges.
+    def test_emails_use_reserved_invalid_domain(self) -> None:
         with closing(self._conn()) as conn:
             emails = [r[0] for r in conn.execute(f"SELECT {_q(next(s['column'] for s in self.key['sensitive_set'] if s['class']=='email'))} FROM {self._tbl('A', next(s['table'] for s in self.key['sensitive_set'] if s['class']=='email'))}")]
         self.assertTrue(all(e.endswith("@example.invalid") for e in emails))
+
+    def test_arabic_indic_digit_phone_value_present(self) -> None:
+        ph = next(s for s in self.key["sensitive_set"] if s["class"] == "phone")
+        with closing(self._conn()) as conn:
+            vals = [r[0] for r in conn.execute(f"SELECT {_q(ph['column'])} FROM {self._tbl('A', ph['table'])}")]
+        self.assertEqual(sum(1 for v in vals if re.search(r"[\u0660-\u0669]", v)), 1)
+        self.assertTrue(all(_PHONE_RE.search(v) for v in vals))
+
+    def test_users_and_excluded_tables_not_scanned_in_key(self) -> None:
+        by = {(s["table"], s["column"]): s for s in self.key["sensitive_set"]}
+        users, excl = self.key["users_table"], self.key["excluded_tables"]
+        seen_u = seen_e = 0
+        for (t, c), s in by.items():
+            if t == users:
+                self.assertEqual(s["detect_by"], ["not_scanned_users_table"], (t, c))
+                seen_u += 1
+            elif t in excl:
+                self.assertEqual(s["detect_by"], ["not_scanned_excluded_table"], (t, c))
+                seen_e += 1
+            else:
+                self.assertNotIn("not_scanned", " ".join(s["detect_by"]))
+        self.assertGreaterEqual(seen_u, 2)
+        self.assertGreaterEqual(seen_e, 1)
+        absent = self.key["names_must_be_absent_from_outputs"]
+        self.assertEqual(sorted(absent["tables"]), sorted([users] + excl))
+        cols = {c["name"] for t in self.key["tables"] if t["name"] in absent["tables"] for c in t["columns"]}
+        self.assertEqual(set(absent["columns"]), cols)
+
+    def test_per_variant_detect_by_and_too_few_values(self) -> None:
+        by = {(s["table"], s["column"]): s for s in self.key["sensitive_set"]}
+        sparse = next(s for s in self.key["sensitive_set"] if s["class"] == "sparse_sensitive")
+        self.assertEqual(sparse["reason_id"], "too_few_values")
+        self.assertNotIn("value", sparse["detect_by"])
+        if self.variant == "renamed":
+            self.assertEqual(sparse["detect_by"], [])
+            for s in by.values():
+                if s["class"] in ("email", "phone", "password_hash", "salt") and not s["detect_by"][0].startswith("not_scanned"):
+                    self.assertEqual(s["detect_by"], ["value"], s)
 
 
 class TestG2BaseVariant(_StructureTests, unittest.TestCase):
@@ -422,6 +615,30 @@ class TestG2SqlServerScripts(unittest.TestCase):
         self.assertNotRegex(self.ps1, r"(?i)param\([^)]*password")
         self.assertNotRegex(self.ps1, r"\$req\.password")
 
+    def test_ps1_drop_target_is_the_fixture_constant(self) -> None:
+        self.assertIn("$p.Value = $FixtureDb", self.ps1)
+        self.assertIn("QUOTENAME(@db)", self.ps1)
+        self.assertEqual(len(re.findall(r"DROP DATABASE", self.ps1)), 1)
+
+    def test_sql_string_escape(self) -> None:
+        self.assertEqual(g2._sql_str("it's"), "it''s")
+        self.assertEqual(g2._sql_str("plain"), "plain")
+        self.assertNotIn("'", re.sub(r"N'[^']*(?:''[^']*)*'", "", "N'it''s'"))
+
+    def test_sql_comments_are_escaped_in_script(self) -> None:
+        for c in self.key["comments_sqlserver"]:
+            self.assertIn("N'" + g2._sql_str(c["text"]) + "'", self.sql)
+
+    def test_index_marks_notes_folder_references(self) -> None:
+        idx = (_REPO_ROOT / "PROJECT_HQ" / "WORK_ORDERS" / "INDEX.md").read_text(encoding="utf-8")
+        row = next(line for line in idx.splitlines() if "WO-G2-DISC (automatic data discovery)" in line)
+        self.assertIn("(notes folder)", row)
+        self.assertIn("G2-probe.md", row)
+
+    def test_fk_names_unique(self) -> None:
+        names = re.findall(r"ADD CONSTRAINT \[(\w+)\] FOREIGN KEY", self.sql)
+        self.assertEqual(len(names), len(set(names)))
+
     def test_ps1_ops_and_fixture_db_constant(self) -> None:
         self.assertEqual(len(re.findall(r"AutoRAG_G2_Discovery", self.ps1)), 1, "DB name appears once, as a constant")
         for op in ("setup", "teardown", "snapshot"):
@@ -485,6 +702,7 @@ class TestG2LiveReadOnly(unittest.TestCase):
         self.assertTrue(r["insert_refused"], r)
         self.assertTrue(r["deny_column_refused"], r)
         self.assertTrue(r["view_definition_hidden_in_ext"], r)
+        self.assertTrue(r["procedure_definition_visible_in_dbo"], r)
         self.assertTrue(r["view_definition_visible_in_dbo"], r)
 
 

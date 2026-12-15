@@ -145,6 +145,15 @@ def verify_ro_readonly(*, keyring_service: str = "autorag-sql", username: str = 
             == 1
         )
         result["view_definition_visible_in_dbo"] = bool(result["view_definition_visible_in_dbo"])
+        result["procedure_definition_visible_in_dbo"] = (
+            scalar(
+                conn,
+                "SELECT COUNT(*) FROM sys.sql_modules AS m INNER JOIN sys.objects AS o ON o.object_id = m.object_id "
+                "INNER JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
+                "WHERE s.name = 'dbo' AND o.type = 'P' AND m.definition IS NOT NULL",
+            )
+            == 1
+        )
     finally:
         conn.close()
     result["insert_refused"], result["insert_detail"] = refused("INSERT INTO dbo.ops_scratch (scratch_id, scratch_text) VALUES (9999, 'x')")

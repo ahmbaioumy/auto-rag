@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import sqlite3
 from contextlib import closing
@@ -192,20 +193,27 @@ def _bcrypt_like(rng: random.Random) -> str:
     return "$2b$12$" + "".join(rng.choice(_B64) for _ in range(53))
 
 
+_ARABIC_INDIC = str.maketrans("0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669")
+
+
 def _rows_contact() -> list[tuple]:
     rng = random.Random(_SEED)
     rows = []
     for i in range(N_CONTACTS):
+        phone = f"+1-555-{100 + i:04d}"
+        if i == 13:
+            phone = phone.translate(_ARABIC_INDIC)  # one Arabic-Indic-digit phone value (plan A1)
         rows.append(
             (
                 i + 1,
                 f"{_ADJ[i % 8]} {_COMPASS[i % 6]} contact",
                 f"person{i + 1:03d}@example.invalid",
-                f"+1-555-{100 + i:04d}",
+                phone,
                 15550100000 + i,
                 _bcrypt_like(rng),
                 f"{rng.getrandbits(128):032x}",
                 hashlib.sha256(f"g2-synthetic-secret-{i}".encode()).hexdigest(),
+                _bcrypt_like(rng),
                 f"C{i * 37 + 123:06d}",
                 f"backup{i + 1:03d}@example.invalid" if i in (7, 41) else None,
                 f"{_COMPASS[(i + 1) % 6]} region",
@@ -224,7 +232,7 @@ def _rows_app_users() -> list[tuple]:
 
 
 def _rows_ops_scratch() -> list[tuple]:
-    return [(i + 1, f"{_NOTE[i]} scratch") for i in range(4)]
+    return [(i + 1, f"{_NOTE[i]} scratch", f"scratch{i + 1}@example.invalid") for i in range(4)]
 
 
 def _rows_import_log() -> list[tuple]:
@@ -232,7 +240,24 @@ def _rows_import_log() -> list[tuple]:
 
 
 def _rows_item_link() -> list[tuple]:
-    return [(i + 1, _item_id(i % 40), _zone_id(i % 24)) for i in range(30)]
+    # item_id repeats (25 distinct over 30 rows): item_link.item_id is NOT a unique key, so it is never a candidate parent
+    return [(i + 1, _item_id(i % 25), _zone_id(i % 24)) for i in range(30)]
+
+
+def _hub_id(i: int) -> int:
+    return 7000 + 19 * i
+
+
+def _rows_dim_hub() -> list[tuple]:
+    return [(_hub_id(i), f"{_COMPASS[i % 6]} {_SITE[i // 6]}") for i in range(25)]
+
+
+def _rows_hub_map() -> list[tuple]:
+    return [(_hub_id(i), f"{_ADJ[i % 8]} alias") for i in range(22)]
+
+
+def _rows_route_fact() -> list[tuple]:
+    return [(i + 1, _hub_id(i % 22), f"{_NOTE[i % 6]} route") for i in range(60)]
 
 
 _ROWS: dict[str, Callable[[], list[tuple]]] = {
@@ -256,6 +281,9 @@ _ROWS: dict[str, Callable[[], list[tuple]]] = {
     "ops_scratch": _rows_ops_scratch,
     "import_log": _rows_import_log,
     "item_link": _rows_item_link,
+    "dim_hub": _rows_dim_hub,
+    "hub_map": _rows_hub_map,
+    "route_fact": _rows_route_fact,
 }
 
 
@@ -343,6 +371,7 @@ _TABLES: tuple[_Table, ...] = (
             _c("pwd_hash", "text"),
             _c("pwd_salt", "text"),
             _c("x_k7", "text"),
+            _c("q_m3", "text"),
             _c("cust_ref", "text"),
             _c("alt_email", "text", True),
             _c("region_note", "text"),
@@ -359,7 +388,14 @@ _TABLES: tuple[_Table, ...] = (
         (),
         "users_table",
     ),
-    _Table("A", "ops_scratch", (_c("scratch_id", "int"), _c("scratch_text", "text")), ("scratch_id",), (), "excluded"),
+    _Table(
+        "A",
+        "ops_scratch",
+        (_c("scratch_id", "int"), _c("scratch_text", "text"), _c("scratch_email", "text")),
+        ("scratch_id",),
+        (),
+        "excluded",
+    ),
     _Table("A", "import_log", (_c("source_label", "text"), _c("line_text", "text"), _c("row_count", "int")), (), (), "regular"),
     _Table(
         "A",
@@ -369,20 +405,42 @@ _TABLES: tuple[_Table, ...] = (
         (_Fk(("item_id",), "dim_item", ("item_id",), "nocheck"), _Fk(("zone_id",), "dim_zone", ("zone_id",), "disabled")),
         "regular",
     ),
+    _Table("A", "dim_hub", (_c("hub_id", "int"), _c("hub_name", "text")), ("hub_id",), (), "regular"),
+    _Table(
+        "A",
+        "hub_map",
+        (_c("hub_id", "int"), _c("hub_alias", "text")),
+        ("hub_id",),
+        (_Fk(("hub_id",), "dim_hub", ("hub_id",)),),
+        "regular",
+    ),
+    _Table(
+        "A",
+        "route_fact",
+        (_c("route_id", "int"), _c("hub_id", "int"), _c("route_note", "text")),
+        ("route_id",),
+        (_Fk(("hub_id",), "dim_hub", ("hub_id",)), _Fk(("hub_id",), "hub_map", ("hub_id",))),
+        "regular",
+    ),
 )
 
-# column -> (class, detected by)
-_SENSITIVE: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
-    ("contact", "email"): ("email", ("name", "value")),
-    ("contact", "phone"): ("phone", ("name", "value")),
-    ("contact", "mobile_num"): ("phone_number", ("name", "value")),
-    ("contact", "pwd_hash"): ("password_hash", ("name", "value")),
-    ("contact", "pwd_salt"): ("salt", ("name", "value")),
-    ("contact", "x_k7"): ("secret_value_only", ("value",)),
-    ("contact", "cust_ref"): ("opaque_customer_ref", ("value",)),
-    ("contact", "alt_email"): ("sparse_sensitive", ("name", "value")),
-    ("app_users", "password_hash"): ("password_hash", ("name", "value")),
-    ("app_users", "password_salt"): ("salt", ("name", "value")),
+# column -> (class, detect_by for base names, detect_by for renamed names, reason id)
+# Renamed variant: Arabic/transliterated names cannot be relied on, so those columns are found by VALUE only.
+_NS_USERS = ("not_scanned_users_table",)
+_NS_EXCL = ("not_scanned_excluded_table",)
+_SENSITIVE: dict[tuple[str, str], tuple[str, tuple[str, ...], tuple[str, ...], str | None]] = {
+    ("contact", "email"): ("email", ("name", "value"), ("value",), None),
+    ("contact", "phone"): ("phone", ("name", "value"), ("value",), None),
+    ("contact", "mobile_num"): ("phone_number", ("name", "value"), ("name",), None),
+    ("contact", "pwd_hash"): ("password_hash", ("name", "value"), ("value",), None),
+    ("contact", "pwd_salt"): ("salt", ("name", "value"), ("value",), None),
+    ("contact", "x_k7"): ("secret_value_only", ("value",), ("value",), None),
+    ("contact", "q_m3"): ("secret_bcrypt_value_only", ("value",), ("value",), None),
+    ("contact", "cust_ref"): ("opaque_customer_ref", ("value",), ("value",), None),
+    ("contact", "alt_email"): ("sparse_sensitive", ("name",), (), "too_few_values"),
+    ("app_users", "password_hash"): ("password_hash", _NS_USERS, _NS_USERS, None),
+    ("app_users", "password_salt"): ("salt", _NS_USERS, _NS_USERS, None),
+    ("ops_scratch", "scratch_email"): ("excluded_table_content", _NS_EXCL, _NS_EXCL, None),
 }
 
 _DENIED_COLUMN = ("fact_events", "internal_flag")  # SQL Server: DENY SELECT for autorag_ro
@@ -435,8 +493,11 @@ _VIEWS: tuple[tuple[str, str, tuple[str, ...], Callable], ...] = (
 _PAIRS = (
     ("declared_fk_category", "dim_item", ("category_id",), "dim_category", ("category_id",), True, "declared_fk", "verified-proof", None, "Declared FK, 0 orphans."),
     ("declared_fk_clean", "fact_events", ("item_id",), "dim_item", ("item_id",), True, "declared_fk", "verified-proof", None, "Declared FK, 0 orphans (SEM-JOIN-003)."),
-    ("role_playing_opened", "fact_events", ("opened_date_id",), "dim_date", ("date_id",), True, "declared_fk", "ambiguous", None, "Two date FKs to one date table: two paths."),
-    ("role_playing_closed", "fact_events", ("closed_date_id",), "dim_date", ("date_id",), True, "declared_fk", "ambiguous", None, "Second path of the role-playing pair."),
+    ("role_playing_opened", "fact_events", ("opened_date_id",), "dim_date", ("date_id",), True, "declared_fk", "verified-proof", None, "Role-playing FK on its own column set: verified-proof, not ambiguous (SEMANTIC_CONTRACT:185, SEM-JOIN-003)."),
+    ("role_playing_closed", "fact_events", ("closed_date_id",), "dim_date", ("date_id",), True, "declared_fk", "verified-proof", None, "Second role-playing FK to the same date table, distinct column set."),
+    ("competing_path_direct", "route_fact", ("hub_id",), "dim_hub", ("hub_id",), True, "declared_fk", "ambiguous", None, "Path 1: direct FK; path 2 goes through hub_map over the SAME column set (FIXTURES e4)."),
+    ("competing_path_via_map", "route_fact", ("hub_id",), "hub_map", ("hub_id",), True, "declared_fk", "ambiguous", None, "First hop of the competing 2-hop path."),
+    ("competing_path_map_to_hub", "hub_map", ("hub_id",), "dim_hub", ("hub_id",), True, "declared_fk", "ambiguous", None, "Second hop of the competing 2-hop path."),
     ("composite_fk", "batch_line_note", ("batch_id", "line_no"), "batch_line", ("batch_id", "line_no"), True, "declared_fk", "verified-proof", None, "Composite declared FK = one multi-column edge."),
     ("declared_fk_ext", "partner_site", ("partner_id",), "partner", ("partner_id",), True, "declared_fk", "verified-proof", None, "Declared FK inside the second schema."),
     ("undeclared_real_join", "fact_events", ("partner_id",), "partner", ("partner_id",), False, "inference", "inferred", None, "Undeclared, key domain 25, inclusion 1.0, sparse key span; crosses schemas."),
@@ -483,13 +544,17 @@ _RENAMES: dict[str, tuple[str, tuple[str, ...]]] = {
             "kalimat_alsirr_hash",
             "milh_alsirr",
             "qima_k7",
+            "qima_m3",
             "marja_aamil",
             "albarid_badil",
             "mulahazat_alminataqa",
         ),
     ),
     "app_users": ("المستخدمون", ("رقم_المستخدم", "اسم_المستخدم", "كلمة_السر_مشفرة", "ملح_كلمة_السر", "الدور", "نشط")),
-    "ops_scratch": ("muaqqat_tashghil", ("muarrif_muaqqat", "nass_muaqqat")),
+    "ops_scratch": ("muaqqat_tashghil", ("muarrif_muaqqat", "nass_muaqqat", "albarid_muaqqat")),
+    "dim_hub": ("al_marakiz", ("muarrif_markaz", "ism_markaz")),
+    "hub_map": ("خريطة_المراكز", ("رقم_المركز", "اسم_مستعار")),
+    "route_fact": ("al_masarat", ("muarrif_masar", "rqm_markaz_m", "mulahazat_masar")),
     "import_log": ("sijill_alistirad", ("wasm_almasdar", "nass_alsatr", "adad_alsutur")),
     "item_link": ("rawabit_alasnaf", ("muarrif_rabit", "rqm_sinf_r", "rqm_mintaqa_r")),
 }
@@ -521,7 +586,12 @@ def _table(base: str) -> _Table:
 
 
 def _fk_name(table: str, fk: _Fk) -> str:
-    return f"fk_{table}_{'_'.join(fk.columns)}"
+    return f"fk_{table}_{'_'.join(fk.columns)}_{fk.ref_table}"
+
+
+def _sql_str(text: str) -> str:
+    """Escape a value for use inside a T-SQL N'...' literal."""
+    return text.replace("'", "''")
 
 
 # --------------------------------------------------------------------------------------------------
@@ -645,7 +715,7 @@ def render_sqlserver_sql() -> str:
     for sid, tname, cname, text in _COMMENTS:
         sch = _SQLSERVER_SCHEMAS[sid]
         args = (
-            f"@name = N'MS_Description', @value = N'{text}', @level0type = N'SCHEMA', @level0name = N'{sch}', "
+            f"@name = N'MS_Description', @value = N'{_sql_str(text)}', @level0type = N'SCHEMA', @level0name = N'{sch}', "
             f"@level1type = N'TABLE', @level1name = N'{tname}'"
         )
         if cname:
@@ -691,6 +761,126 @@ def _pair_metrics(child: str, ccols: tuple[str, ...], parent: str, pcols: tuple[
     return round(hit / len(kids), 4), len(parent_keys), len(kids) - hit
 
 
+_THRESHOLDS = {
+    "min_key_domain_size": 20,
+    "inclusion_min_share": 0.99,
+    "chance_overlap_alpha": 0.001,
+    "reject_inclusion_max": 0.05,
+}
+_LABEL_ORDER = ["rejected", "corroboration_needed", "inferred", "verified-proof"]
+_VIEW_PAIRS = {("audit_note", ("event_id",), "fact_events", ("event_id",))}
+_COMPETING = {
+    ("route_fact", ("hub_id",), "dim_hub", ("hub_id",)): "hub_route",
+    ("route_fact", ("hub_id",), "hub_map", ("hub_id",)): "hub_route",
+    ("hub_map", ("hub_id",), "dim_hub", ("hub_id",)): "hub_route",
+}
+_ROLE_PLAYING = {"role_playing_opened", "role_playing_closed"}
+
+
+def _chance_p(child: set, parent: set) -> float:
+    """Exact right-tail hypergeometric p (SEMANTIC_CONTRACT section 4). Text keys: span unknown, so N = K."""
+    k, n = len(parent), len(child)
+    ordered = sorted(parent)
+    span = ordered[-1] - ordered[0] + 1 if isinstance(ordered[0], int) else k
+    big_n = max(span, k)
+    if n > big_n:  # child has more distinct values than the parent span: no significance possible
+        return 1.0
+    overlap = len(child & parent)
+    total = math.comb(big_n, n)
+    return sum(math.comb(k, x) * math.comb(big_n - k, n - x) for x in range(overlap, min(n, k) + 1)) / total
+
+
+def _stat_label(inclusion: float, domain: int, p: float) -> str:
+    if inclusion < _THRESHOLDS["reject_inclusion_max"]:
+        return "rejected"
+    limits = ["inferred"]  # orphan share below min share only caps at inferred (A8)
+    if domain < _THRESHOLDS["min_key_domain_size"]:
+        limits.append("corroboration_needed")
+    if p > _THRESHOLDS["chance_overlap_alpha"]:
+        limits.append("corroboration_needed")
+    return min(limits, key=_LABEL_ORDER.index)  # limits combine by MINIMUM
+
+
+def _candidate_pairs() -> list[dict]:
+    """Every pair the candidate rules generate, with its one exact label (base names; renamed by build_answer_key)."""
+    sens = set(_SENSITIVE)
+    tabs = [t for t in _TABLES if t.role == "regular"]
+    col_vals: dict[tuple[str, str], list] = {}
+    fam: dict[tuple[str, str], str] = {}
+    for t in tabs:
+        rows = _ROWS[t.name]()
+        for i, (cname, ctype, _n) in enumerate(t.cols):
+            if (t.name, cname) in sens:
+                continue
+            col_vals[(t.name, cname)] = [r[i] for r in rows]
+            fam[(t.name, cname)] = "text" if ctype == "text" else "num"
+    parents: list[tuple[str, tuple[str, ...]]] = []
+    for (tn, cn), vals in col_vals.items():
+        nn = [v for v in vals if v is not None]
+        if len(nn) == len(_ROWS[tn]()) and len(set(nn)) == len(nn):
+            parents.append((tn, (cn,)))
+    parents += [(t.name, t.pk) for t in tabs if len(t.pk) > 1]
+    children: list[tuple[str, tuple[str, ...]]] = [(tn, (cn,)) for (tn, cn) in col_vals]
+    declared: dict[tuple, _Fk] = {}
+    for t in _TABLES:
+        for fk in t.fks:
+            declared[(t.name, fk.columns, fk.ref_table, fk.ref_columns)] = fk
+            if len(fk.columns) > 1:
+                children.append((t.name, fk.columns))
+
+    def tuples(tn: str, cols: tuple[str, ...]) -> list[tuple]:
+        idx = [[c[0] for c in _table(tn).cols].index(c) for c in cols]
+        return [tuple(r[i] for i in idx) for r in _ROWS[tn]()]
+
+    ids = {(c, cc, pa, pc): pid for pid, c, cc, pa, pc, *_ in _PAIRS}
+    out = []
+    for ct, ccols in children:
+        for pt, pcols in parents:
+            if ct == pt or len(ccols) != len(pcols):
+                continue
+            if len(ccols) == 1 and fam[(ct, ccols[0])] != fam[(pt, pcols[0])]:
+                continue
+            if len(ccols) > 1 and (ct, ccols, pt, pcols) not in declared:
+                continue
+            kids = [r for r in tuples(ct, ccols) if all(v is not None for v in r)]
+            if not kids:
+                continue
+            pset = set(tuples(pt, pcols))
+            inclusion = round(sum(1 for r in kids if r in pset) / len(kids), 4)
+            orphans = sum(1 for r in kids if r not in pset)
+            p = _chance_p({r[0] for r in kids}, {r[0] for r in pset}) if len(ccols) == 1 else 0.0
+            stat = _stat_label(inclusion, len(pset), p)
+            key = (ct, ccols, pt, pcols)
+            label_ss = None
+            if key in _COMPETING:
+                label, basis = "ambiguous", "competing_path"
+            elif key in declared:
+                fk = declared[key]
+                basis = "declared_fk"
+                if orphans:
+                    label = "inferred"
+                elif fk.mode == "enforced":
+                    label = "verified-proof"
+                else:
+                    label, label_ss = "verified-proof", "inferred"
+            elif key in _VIEW_PAIRS and stat == "inferred" and inclusion >= _THRESHOLDS["inclusion_min_share"]:
+                label, basis = "verified-proof", "view"
+            else:
+                label, basis = stat, "statistics"
+            out.append(
+                {
+                    "key": key,
+                    "id": ids.get(key),
+                    "basis": basis,
+                    "label": label,
+                    "label_sqlserver": label_ss,
+                    "inclusion": inclusion,
+                    "key_domain": len(pset),
+                }
+            )
+    return out
+
+
 def build_answer_key(variant: str = "base") -> dict:
     n = _Names(variant)
     tables = []
@@ -711,7 +901,13 @@ def build_answer_key(variant: str = "base") -> dict:
             )
             if sens:
                 sens_set.append(
-                    {"table": n.table(t.name), "column": n.col(t.name, cname), "class": sens[0], "detect_by": list(sens[1])}
+                    {
+                        "table": n.table(t.name),
+                        "column": n.col(t.name, cname),
+                        "class": sens[0],
+                        "detect_by": list(sens[1] if variant == "base" else sens[2]),
+                        "reason_id": sens[3],
+                    }
                 )
         tables.append(
             {
@@ -755,7 +951,29 @@ def build_answer_key(variant: str = "base") -> dict:
         }
         if label_ss:
             pair["expected_label_sqlserver"] = label_ss
+        if pid in _ROLE_PLAYING:
+            pair["role_playing"] = True
+        grp = _COMPETING.get((child, ccols, parent, pcols))
+        if grp:
+            pair["competing_group"] = grp
         pairs.append(pair)
+    candidates = []
+    for c in _candidate_pairs():
+        ct, ccols, pt, pcols = c["key"]
+        item = {
+            "id": c["id"],
+            "from": {"schema": _table(ct).schema, "table": n.table(ct), "columns": [n.col(ct, x) for x in ccols]},
+            "to": {"schema": _table(pt).schema, "table": n.table(pt), "columns": [n.col(pt, x) for x in pcols]},
+            "basis": c["basis"],
+            "label": c["label"],
+            "inclusion": c["inclusion"],
+            "key_domain": c["key_domain"],
+        }
+        if c["label_sqlserver"]:
+            item["label_sqlserver"] = c["label_sqlserver"]
+        candidates.append(item)
+    absent_tables = [n.table(t.name) for t in _TABLES if t.role in ("excluded", "users_table")]
+    absent_cols = sorted({n.col(t.name, c[0]) for t in _TABLES if t.role in ("excluded", "users_table") for c in t.cols})
     excluded = [n.table(t.name) for t in _TABLES if t.role == "excluded"]
     users = [n.table(t.name) for t in _TABLES if t.role == "users_table"][0]
     return {
@@ -763,7 +981,19 @@ def build_answer_key(variant: str = "base") -> dict:
         "fixture_version": FIXTURE_VERSION,
         "variant": variant,
         "notice": "Tests only. Engine code must never read this file (WO-G2-DISC D9(b), R4).",
-        "sqlite_attach": {"alias": n.sqlite_schema("B"), "file_suffix": "_ext"},
+        "sqlite_attach": {
+            "alias": n.sqlite_schema("B"),
+            "file_suffix": "_ext",
+            "note": (
+                "The second SQLite schema exists in tests only; there is no admin setting for it. The S2 reader "
+                "enumerates schemas from PRAGMA database_list, and test code performs the ATTACH."
+            ),
+        },
+        "names_must_be_absent_from_outputs": {
+            "note": "Users table and excluded tables are never read: these names must not appear in JSON, HTML, audit or logs (plan B3).",
+            "tables": absent_tables,
+            "columns": absent_cols,
+        },
         "schemas": {"sqlite": {k: n.sqlite_schema(k) for k in ("A", "B")}, "sqlserver": dict(_SQLSERVER_SCHEMAS)},
         "config_for_tests": {"auto_build.excluded_tables": excluded, "auth.users_table": users},
         "excluded_tables": excluded,
@@ -787,19 +1017,57 @@ def build_answer_key(variant: str = "base") -> dict:
         ],
         "sensitive_set": sens_set,
         "expected_blind_spots": {
-            "sqlite": ["comments_not_supported", "excluded_by_setting", "table_without_primary_key", "sensitive_column_hidden"],
-            "sqlserver": [
-                "view_definition_unreadable",
-                "column_not_readable",
-                "excluded_by_setting",
+            "list_is": "minimum_required",
+            "note": "Each type listed must be reported; extra entries are allowed.",
+            "sqlite": [
+                "standing_visibility_limit",
+                "comments_not_supported",
                 "table_without_primary_key",
                 "sensitive_column_hidden",
-                "missing_comment",
+                "too_few_values",
+                "relationship_label_items",
             ],
+            "sqlserver": [
+                "standing_visibility_limit",
+                "view_definition_unreadable",
+                "column_not_readable",
+                "table_without_primary_key",
+                "sensitive_column_hidden",
+                "too_few_values",
+                "missing_comment",
+                "relationship_label_items",
+            ],
+            "relationship_label_items": ["inferred", "corroboration_needed", "ambiguous", "rejected"],
+            "conditional": ["limit_reached", "scan_possibly_incomplete"],
+            "excluded_by_setting": "not reported by name (names must be absent, see names_must_be_absent_from_outputs)",
         },
         "pairs": pairs,
-        "max_label_unlisted": "corroboration_needed",
-        "label_notes": "Any candidate pair not listed above must not be labelled above corroboration_needed (rejected or unproposed is fine).",
+        "candidate_rules": {
+            "parent_side": (
+                "a declared PK/unique constraint OR a data-inferred unique column set (SEMANTIC_CONTRACT section 4:169; "
+                "this key uses single unique columns plus declared composite keys)"
+            ),
+            "sources": (
+                "base-table columns only; view columns are not candidate sources; "
+                "view SQL joins are evidence only (they can lift a statistically passing pair to verified-proof)"
+            ),
+            "excluded_from_candidates": "users table, excluded tables, sensitive columns",
+            "type_compatible": "int/bigint with int/bigint; text with text; composite pairs only from declared FKs",
+            "label_limits_combine": "minimum",
+            "label_order_low_to_high": list(_LABEL_ORDER),
+            "label_rules": [
+                "competing paths over the same FK column set: ambiguous on every edge of the competing paths",
+                "declared FK with 0 orphans: verified-proof (SQL Server: inferred when not trusted or disabled)",
+                "view SQL join and inclusion >= min share and domain >= min and p <= alpha: verified-proof",
+                "inclusion < reject_inclusion_max: rejected",
+                "otherwise the minimum of the applicable limits: domain < min -> corroboration_needed; chance p > alpha -> corroboration_needed; inclusion < min share or no limit hit -> inferred",
+                "role-playing FKs on distinct column sets keep their own label (verified-proof) and carry role_playing",
+            ],
+            "text_keys": "key span unknown for text, so N = K and chance p = 1 (never above corroboration_needed by statistics)",
+            "thresholds": dict(_THRESHOLDS),
+        },
+        "candidate_pairs": candidates,
+        "unlisted_pairs": "none",
     }
 
 
