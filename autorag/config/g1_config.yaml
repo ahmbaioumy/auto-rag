@@ -36,6 +36,7 @@ tds_tls:
   cert_validity_days: 5
   cert_skew_minutes: 5
   server_join_timeout_sec: 1.0
+  tls_content_types: [20, 21, 22, 23]
 
 egress:
   forwarder_listen_pending_limit: 8
@@ -106,3 +107,16 @@ sql_guard:
     - typeof
     - upper
     - year
+
+live_sql_proof:
+  host: "127.0.0.1"
+  port: 14330
+  expected_hostname: "localhost"
+  database: "AutoRAG_G1_Test"
+  tls_cafile: "autorag_staging/sql_test_pki/ca.pem"
+  keyring_service: "autorag-sql"
+  username: "autorag_ro"
+  fixture_state_path: "autorag_staging/sql_test_fixture_state.json"
+  probe_table: "ro_write_probe"
+  halt_delay_sec: 1.0
+  slow_query_waitfor: "00:00:05"

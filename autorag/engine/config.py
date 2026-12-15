@@ -30,6 +30,47 @@ _G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_confi
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _TRUST_CERT_RE = re.compile(r"trust\s*server\s*certificate\s*=\s*(?:yes|true|1)\b", re.IGNORECASE)
+_PROOF_OVERRIDE_ALLOWLIST: frozenset[str] = frozenset(
+    {"sources.sql_server_enabled", "sources.python_tds_enabled"}
+)
+_PROOF_OVERRIDE_UNLOCKED_KEYS: frozenset[str] = frozenset({"sources.sql_driver"})
+
+
+class SqlConnectionItem(BaseModel):
+    """Typed validator for a single sources.sql_connections[] entry (A5, OWN-10)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: Optional[StrictStr] = None
+    name: Optional[StrictStr] = None
+    dialect: Optional[Literal["sql_server", "sqlite"]] = None
+    server: StrictStr
+    port: Optional[StrictInt] = None
+    database: StrictStr
+    username: Optional[StrictStr] = None
+    password: Optional[StrictStr] = None
+    tls_cafile: Optional[StrictStr] = None
+    expected_hostname: Optional[StrictStr] = None
+
+    @field_validator("server", "database")
+    @classmethod
+    def _non_empty_required(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(get_message("MSG-CFG-24", setting_path=value))
+        return value
+
+    @field_validator("tls_cafile", "expected_hostname")
+    @classmethod
+    def _non_empty_optional(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError(get_message("MSG-CFG-24", setting_path=value))
+        return value
+
+
+def resolve_sql_connection_port(conn: dict[str, Any], cfg: EngineConfig) -> int:
+    """Resolve per-connection port, falling back to sources.port when absent."""
+    raw = conn.get("port")
+    return int(raw) if raw is not None else int(cfg.get("sources.port"))
 
 
 class ConfigError(ValueError):
@@ -186,6 +227,8 @@ class ConfigService:
         strings_path: Path | str | None = None,
         user_config_path: Path | str | None = None,
         v6_defaults_path: Path | str | None = None,
+        *,
+        proof_override_path: Path | str | None = None,
     ) -> None:
         g1_paths = load_proof_config(_G1_PATHS_CONFIG).get("paths", {})
         self.schema_path = _resolve_repo_path(schema_path or g1_paths["schema_path"])
@@ -197,6 +240,9 @@ class ConfigService:
             else _resolve_repo_path(g1_paths["v6_defaults_path"])
         )
         self.user_config_path = _resolve_repo_path(user_config_path) if user_config_path else None
+        self.proof_override_path = (
+            _resolve_repo_path(proof_override_path) if proof_override_path is not None else None
+        )
 
         self._schema = self._read_yaml_dict(self.schema_path, "schema")
         self._locked_keys: dict[str, Any] = {}
@@ -279,11 +325,68 @@ class ConfigService:
             )
         return prompt_path.read_text(encoding="utf-8").strip()
 
-    def _validate_and_build(self, merged: dict[str, Any]) -> EngineConfig:
+    def _validate_proof_overrides(self) -> dict[str, Any]:
+        if self.proof_override_path is None:
+            return {}
+        raw = self._read_yaml_dict(self.proof_override_path, "proof overrides")
+        for group, entries in raw.items():
+            if not isinstance(entries, dict):
+                raise ConfigError(self.get_message("MSG-CFG-25", config_key=str(group)))
+            for key, val in entries.items():
+                dotted = f"{group}.{key}"
+                if dotted in _PROOF_OVERRIDE_ALLOWLIST:
+                    if type(val) is not bool or val is not True:
+                        raise ConfigError(self.get_message("MSG-CFG-29", config_key=dotted))
+                elif dotted in _PROOF_OVERRIDE_UNLOCKED_KEYS:
+                    continue
+                else:
+                    raise ConfigError(self.get_message("MSG-CFG-30", config_key=dotted))
+        return raw
+
+    def _validate_sql_connections(self, connections: list[dict[str, Any]]) -> None:
+        port_range = self._schema.get("sources", {}).get("port", {}).get("range", [])
+        min_port = int(port_range[0])
+        max_port = int(port_range[1])
+        for idx, conn in enumerate(connections):
+            setting_path = f"sources.sql_connections[{idx}]"
+            if not isinstance(conn, dict):
+                raise ConfigError(self.get_message("MSG-CFG-24", setting_path=setting_path))
+            if "host" in conn:
+                raise ConfigError(self.get_message("MSG-CFG-26", setting_path=f"{setting_path}.host"))
+            try:
+                item = SqlConnectionItem.model_validate(conn)
+            except ValidationError as exc:
+                first = exc.errors()[0]
+                loc = ".".join(str(p) for p in first.get("loc", ()))
+                raise ConfigError(
+                    self.get_message(
+                        "MSG-CFG-28",
+                        setting_path=f"{setting_path}.{loc}" if loc else setting_path,
+                        detail=str(first.get("msg")),
+                    )
+                ) from exc
+            if item.port is not None and not (min_port <= item.port <= max_port):
+                raise ConfigError(
+                    self.get_message(
+                        "MSG-CFG-27",
+                        setting_path=f"{setting_path}.port",
+                        min_port=min_port,
+                        max_port=max_port,
+                    )
+                )
+
+    def _validate_and_build(
+        self,
+        merged: dict[str, Any],
+        *,
+        unlocked_proof_keys: frozenset[str] = frozenset(),
+    ) -> EngineConfig:
         # 1. Enforce locked keys first with clear field-naming error.
         for dotted, locked_val in self._locked_keys.items():
             group, key = dotted.split(".", 1)
             actual = merged.get(group, {}).get(key)
+            if dotted in unlocked_proof_keys and type(actual) is bool and actual is True:
+                continue
             if actual != locked_val:
                 raise ConfigError(
                     self.get_message(
@@ -374,6 +477,7 @@ class ConfigService:
             cfg.get("sources.sql_connections"),
             format_msg=self.get_message,
         )
+        self._validate_sql_connections(cfg.get("sources.sql_connections"))
         return cfg
 
     def load(self) -> EngineConfig:
@@ -383,8 +487,13 @@ class ConfigService:
         if self.user_config_path is not None and self.user_config_path.is_file():
             overlay = self._read_yaml_dict(self.user_config_path, "user config")
             merged = _deep_merge(defaults, overlay)
+        unlocked_proof_keys: frozenset[str] = frozenset()
+        if self.proof_override_path is not None:
+            proof_overlay = self._validate_proof_overrides()
+            merged = _deep_merge(merged, proof_overlay)
+            unlocked_proof_keys = _PROOF_OVERRIDE_ALLOWLIST
         # OFF-N1-009: v6-defaults.json is strictly inert design metadata and never merged.
-        return self._validate_and_build(merged)
+        return self._validate_and_build(merged, unlocked_proof_keys=unlocked_proof_keys)
 
     def save(
         self,

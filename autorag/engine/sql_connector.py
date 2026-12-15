@@ -8,9 +8,10 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Collection, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator, Protocol
 
 import keyring
 from sqlalchemy import create_engine, event, text
@@ -18,18 +19,24 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.pool import NullPool
 
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigService, EngineConfig, get_engine_setting, get_message
-from autorag.engine.egress_guard import EgressBlockedError, EgressGuard
+from autorag.engine.config import ConfigService, EngineConfig, get_message
+from autorag.engine.egress_guard import EgressBlockedError, EgressGuard, LoopbackForwarder
 from autorag.engine.sql_guard import validate_and_bound_sql
+from autorag.engine.tds_tls import connect_tds_tls, get_tds_tls_protocol_version
 
 _FORBIDDEN_SQLSERVER_PERMS: frozenset[str] = frozenset(
-    {"INSERT", "UPDATE", "DELETE", "ALTER", "CONTROL"}
+    {"INSERT", "UPDATE", "DELETE", "ALTER", "CONTROL", "EXECUTE"}
 )
 
 HAS_PERMS_BY_NAME_SQL = (
     "SELECT permission_name, HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', permission_name) AS has_permission "
     "FROM (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('ALTER'), ('CONTROL')) AS p(permission_name);"
 )
+EXECUTE_PERM_SQL = (
+    "SELECT 'EXECUTE' AS permission_name, "
+    "HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'EXECUTE') AS has_permission;"
+)
+ENCRYPT_OPTION_SQL = "SELECT CONNECTIONPROPERTY('encrypt_option') AS encrypt_option;"
 
 
 class ConnectorSecurityError(PermissionError):
@@ -52,8 +59,37 @@ class ConnectionStatus:
     error_code: str | None = None
 
 
-def check_sqlserver_least_privilege(rows: Iterable[Mapping[str, Any]]) -> None:
-    """Enforce HAS_PERMS_BY_NAME contract: reject any principal with write/DDL/control rights."""
+@dataclass(frozen=True)
+class _ProbeResult:
+    ok: bool
+    read_only_enforced: bool
+    principal_checked: bool
+    error_code: str | None = None
+    encrypt_option: str | None = None
+    tls_version: str | None = None
+
+
+class _SqlExecutor(Protocol):
+    def _probe(self) -> _ProbeResult: ...
+
+    def _execute(
+        self,
+        sql: str,
+        params: Mapping[str, Any] | None,
+        timeout: float,
+        *,
+        max_rows: int | None = None,
+    ) -> list[dict[str, Any]]: ...
+
+    def close(self) -> None: ...
+
+
+def check_sqlserver_least_privilege(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    config_service: ConfigService | None = None,
+) -> None:
+    """Enforce HAS_PERMS_BY_NAME contract: reject any principal with write/DDL/control/execute rights."""
     saw_select = False
     row_count = 0
     for row in rows:
@@ -62,21 +98,308 @@ def check_sqlserver_least_privilege(rows: Iterable[Mapping[str, Any]]) -> None:
         raw_has = row.get("has_permission", 0)
         has_perm = bool(int(raw_has)) if isinstance(raw_has, (int, float, str)) else bool(raw_has)
         if perm in _FORBIDDEN_SQLSERVER_PERMS and has_perm:
-            raise ConnectorSecurityError(get_message("MSG-SQL-01", perm=perm))
+            msg = (
+                config_service.get_message("MSG-SQL-01", perm=perm)
+                if config_service is not None
+                else get_message("MSG-SQL-01", perm=perm)
+            )
+            raise ConnectorSecurityError(msg)
         if perm == "SELECT" and has_perm:
             saw_select = True
 
     if row_count == 0 or not saw_select:
-        raise ConnectorSecurityError(get_message("MSG-SQL-02"))
+        msg = (
+            config_service.get_message("MSG-SQL-02")
+            if config_service is not None
+            else get_message("MSG-SQL-02")
+        )
+        raise ConnectorSecurityError(msg)
 
 
-class ReadOnlySqlConnector:
-    """Unconditionally read-only SQL connector backed by SQLAlchemy and Step 6 sql_guard."""
+def _verify_sqlite_read_only_conn(conn: Any, config_service: ConfigService) -> bool:
+    """Verify SQLite read-only mode using query_only and a unique rolled-back write probe."""
+    conn.execute(text("SELECT 1")).scalar()
+    query_only = conn.execute(text("PRAGMA query_only")).scalar()
+    uri_mode_ro = bool(getattr(conn, "info", {}).get("sqlite_uri_mode_ro"))
+    token_bytes = int(config_service.engine_setting("sql_connector", "sqlite_probe_token_bytes"))
+    probe_name = f"__autorag_ro_probe_{secrets.token_hex(token_bytes)}"
+    savepoint = f"autorag_ro_{secrets.token_hex(token_bytes)}"
+    try:
+        conn.execute(text(f'SAVEPOINT "{savepoint}"'))
+        conn.execute(text(f'CREATE TABLE "{probe_name}" (x INTEGER)'))
+    except Exception as exc:
+        sqlite_error = exc if isinstance(exc, sqlite3.Error) else getattr(exc, "orig", None)
+        if not isinstance(sqlite_error, sqlite3.Error):
+            return False
+        message = str(sqlite_error).lower()
+        readonly_text = str(config_service.engine_setting("sql_connector", "sqlite_readonly_error_text"))
+        if readonly_text not in message and "query_only" not in message:
+            return False
+        return query_only == 1 or uri_mode_ro
+    finally:
+        try:
+            conn.execute(text(f'ROLLBACK TO SAVEPOINT "{savepoint}"'))
+            conn.execute(text(f'RELEASE SAVEPOINT "{savepoint}"'))
+        except Exception:
+            pass
+    return False
+
+
+class SqliteSqlAlchemyExecutor:
+    """Internal executor backed by SQLAlchemy (SQLite mode=ro and synthetic SQLAlchemy mocks)."""
 
     def __init__(
         self,
         *,
         engine: Engine,
+        dialect: str,
+        config: EngineConfig,
+        egress_guard: EgressGuard,
+        config_service: ConfigService,
+    ) -> None:
+        self._engine = engine
+        self._dialect = dialect
+        self._config = config
+        self._egress_guard = egress_guard
+        self._config_service = config_service
+
+    def _verify_sqlserver_conn(self, conn: Any) -> None:
+        conn.execute(text("SELECT 1")).scalar()
+        perm_rows = conn.execute(text(HAS_PERMS_BY_NAME_SQL)).mappings().all()
+        check_sqlserver_least_privilege(perm_rows, config_service=self._config_service)
+
+    def _probe(self) -> _ProbeResult:
+        with self._engine.connect() as conn:
+            if self._dialect == "sqlite":
+                ro_enforced = _verify_sqlite_read_only_conn(conn, self._config_service)
+                self._egress_guard.ensure_healthy()
+                if not ro_enforced:
+                    return _ProbeResult(
+                        ok=False,
+                        read_only_enforced=False,
+                        principal_checked=False,
+                        error_code="READ_ONLY_NOT_ENFORCED",
+                    )
+                return _ProbeResult(ok=True, read_only_enforced=True, principal_checked=False)
+
+            self._verify_sqlserver_conn(conn)
+            self._egress_guard.ensure_healthy()
+            return _ProbeResult(ok=True, read_only_enforced=True, principal_checked=True)
+
+    def _execute(
+        self,
+        sql: str,
+        params: Mapping[str, Any] | None,
+        timeout: float,
+        *,
+        max_rows: int | None = None,
+    ) -> list[dict[str, Any]]:
+        deadline = time.monotonic() + float(timeout)
+        rows: list[dict[str, Any]] = []
+        with self._engine.connect() as conn:
+            if self._dialect != "sqlite":
+                self._verify_sqlserver_conn(conn)
+                self._egress_guard.ensure_healthy()
+            raw_conn = getattr(conn.connection, "driver_connection", None) or getattr(
+                conn.connection, "connection", None
+            )
+            if self._dialect == "sqlite" and isinstance(raw_conn, sqlite3.Connection):
+                steps = int(self._config_service.engine_setting("sql_connector", "sqlite_progress_handler_steps"))
+                raw_conn.set_progress_handler(
+                    lambda: 1 if (time.monotonic() > deadline or not self._egress_guard.is_healthy()) else 0,
+                    steps,
+                )
+            try:
+                exec_conn = (
+                    conn if self._dialect == "sqlite" else conn.execution_options(timeout=float(timeout))
+                )
+                result = exec_conn.execute(text(sql), dict(params or {}))
+                if max_rows is not None:
+                    rows = [dict(row) for row in result.mappings().fetchmany(max_rows)]
+                else:
+                    rows = [dict(row) for row in result.mappings().fetchall()]
+            except Exception:
+                if not self._egress_guard.is_healthy():
+                    rows.clear()
+                    self._egress_guard.ensure_healthy()
+                raise
+            finally:
+                if self._dialect == "sqlite" and isinstance(raw_conn, sqlite3.Connection):
+                    raw_conn.set_progress_handler(None, 0)
+
+        if not self._egress_guard.is_healthy():
+            rows.clear()
+            self._egress_guard.ensure_healthy()
+        if time.monotonic() > deadline:
+            rows.clear()
+            raise TimeoutError(self._config_service.get_message("MSG-SQL-31"))
+        return rows
+
+    def close(self) -> None:
+        self._engine.dispose()
+
+
+class TdsReadOnlyExecutor:
+    """Internal read-only SQL Server executor using python-tds over connect_tds_tls + LoopbackForwarder."""
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        database: str,
+        username: str,
+        password: str | None,
+        tls_cafile: str | Path | None,
+        expected_hostname: str,
+        config: EngineConfig,
+        egress_guard: EgressGuard,
+        config_service: ConfigService,
+    ) -> None:
+        self._host = host
+        self._port = int(port)
+        self._database = database
+        self._username = username
+        self._password = password
+        self._tls_cafile = tls_cafile
+        self._expected_hostname = expected_hostname
+        self._config = config
+        self._egress_guard = egress_guard
+        self._config_service = config_service
+        self.last_encrypt_option: str | None = None
+        self.last_tls_version: str | None = None
+        self.last_cleartext_login7_count: int = 0
+        self.last_client_bytes_after_handshake: int = 0
+
+    @contextmanager
+    def _open_connection(self, timeout: float) -> Iterator[Any]:
+        self._egress_guard.ensure_healthy()
+        engine_host = str(self._config.get("network.engine_host"))
+        pinned_ip = (
+            self._host
+            if self._host == engine_host
+            else self._egress_guard.resolve_host_ipv4(self._host, self._port)
+        )
+        with LoopbackForwarder(
+            pinned_ip,
+            self._port,
+            connect_timeout_sec=timeout,
+            config_service=self._config_service,
+            egress_guard=self._egress_guard,
+        ) as fwd:
+            self._egress_guard.allow_loopback_port(fwd.listen_port)
+            if pinned_ip == engine_host:
+                self._egress_guard.allow_loopback_port(self._port)
+            conn = connect_tds_tls(
+                forwarder_host=fwd.listen_host,
+                forwarder_port=fwd.listen_port,
+                server_hostname=self._expected_hostname,
+                cafile=self._tls_cafile,
+                user=self._username,
+                password=self._password,
+                database=self._database,
+                login_timeout=timeout,
+                timeout=timeout,
+                config_service=self._config_service,
+                egress_guard=self._egress_guard,
+            )
+            try:
+                yield conn
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                self.last_cleartext_login7_count = fwd.cleartext_login7_count
+                self.last_client_bytes_after_handshake = fwd.client_bytes_after_handshake
+
+    def _verify_connection(self, conn: Any) -> tuple[str | None, str | None]:
+        cur = conn.cursor()
+        try:
+            cur.execute(HAS_PERMS_BY_NAME_SQL)
+            perm_rows = [
+                {"permission_name": r[0], "has_permission": r[1]} for r in cur.fetchall()
+            ]
+            cur.execute(EXECUTE_PERM_SQL)
+            exec_rows = [
+                {"permission_name": r[0], "has_permission": r[1]} for r in cur.fetchall()
+            ]
+            check_sqlserver_least_privilege(
+                perm_rows + exec_rows, config_service=self._config_service
+            )
+            cur.execute(ENCRYPT_OPTION_SQL)
+            enc_rows = cur.fetchall()
+            enc_opt = str(enc_rows[0][0]) if enc_rows and enc_rows[0] else None
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        tls_ver = get_tds_tls_protocol_version(conn)
+        self.last_encrypt_option = enc_opt
+        self.last_tls_version = tls_ver
+        return enc_opt, tls_ver
+
+    def _probe(self) -> _ProbeResult:
+        timeout = float(self._config.get("sources.query_timeout_sec"))
+        with self._open_connection(timeout) as conn:
+            enc_opt, tls_ver = self._verify_connection(conn)
+            self._egress_guard.ensure_healthy()
+            return _ProbeResult(
+                ok=True,
+                read_only_enforced=True,
+                principal_checked=True,
+                encrypt_option=enc_opt,
+                tls_version=tls_ver,
+            )
+
+    def _execute(
+        self,
+        sql: str,
+        params: Mapping[str, Any] | None,
+        timeout: float,
+        *,
+        max_rows: int | None = None,
+    ) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        with self._open_connection(timeout) as conn:
+            self._verify_connection(conn)
+            self._egress_guard.ensure_healthy()
+            cur = conn.cursor()
+            try:
+                if params:
+                    cur.execute(sql, dict(params))
+                else:
+                    cur.execute(sql)
+                fetched = cur.fetchmany(max_rows) if max_rows is not None else cur.fetchall()
+                cols = [str(col[0]) for col in (cur.description or ())]
+                rows = [dict(zip(cols, row)) for row in fetched]
+            except Exception:
+                if not self._egress_guard.is_healthy():
+                    rows.clear()
+                    self._egress_guard.ensure_healthy()
+                raise
+            finally:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+        if not self._egress_guard.is_healthy():
+            rows.clear()
+            self._egress_guard.ensure_healthy()
+        return rows
+
+    def close(self) -> None:
+        pass
+
+
+class ReadOnlySqlConnector:
+    """Unconditionally read-only SQL connector backed by _SqlExecutor and Step 6 sql_guard."""
+
+    def __init__(
+        self,
+        *,
+        engine: Engine | None = None,
         dialect: str,
         allowed_tables: Collection[str],
         config: EngineConfig,
@@ -84,6 +407,7 @@ class ReadOnlySqlConnector:
         config_service: ConfigService | None = None,
         audit_store: AuditStore | None = None,
         principal_checked: bool = False,
+        executor: _SqlExecutor | None = None,
     ) -> None:
         svc = config_service or ConfigService()
         if not isinstance(config, EngineConfig):
@@ -109,6 +433,18 @@ class ReadOnlySqlConnector:
         self._principal_checked = False
         self._connection_verified = False
         self._egress_guard = egress_guard
+        if executor is not None:
+            self._executor: _SqlExecutor = executor
+        else:
+            if engine is None:
+                raise ConnectorSecurityError(svc.get_message("MSG-SQL-27"))
+            self._executor = SqliteSqlAlchemyExecutor(
+                engine=engine,
+                dialect=dialect_norm,
+                config=config,
+                egress_guard=egress_guard,
+                config_service=svc,
+            )
 
     def _audit(
         self,
@@ -119,13 +455,14 @@ class ReadOnlySqlConnector:
     ) -> None:
         if self._audit_store is None:
             return
+        protocol = "SQLITE" if self._dialect == "sqlite" else "TDS"
         self._audit_store.record_event(
             kind=kind,
             rule_id=rule_id,
             pid=os.getpid(),
-            protocol=self._dialect.upper(),
+            protocol=protocol,
             remote_ip=str(self._config.get("network.engine_host")),
-            remote_port=int(get_engine_setting("audit", "sentinel_no_port")),
+            remote_port=int(self._config_service.engine_setting("audit", "sentinel_no_port")),
             details=details or {},
         )
 
@@ -186,15 +523,19 @@ class ReadOnlySqlConnector:
         username: str,
         password: str | None = None,
         allowed_tables: Collection[str],
+        port: int | None = None,
+        tls_cafile: str | Path | None = None,
+        expected_hostname: str | None = None,
         config_service: ConfigService | None = None,
         audit_store: AuditStore | None = None,
         egress_guard: Any | None = None,
     ) -> ReadOnlySqlConnector:
-        """Refuse live SQL Server connections while sources.sql_server_enabled is false."""
+        """Create a read-only TDS SQL Server connector when all three TDS gates are enabled."""
         if egress_guard is not None:
             egress_guard.ensure_healthy()
         svc = config_service or ConfigService()
         cfg = svc.load()
+        resolved_port = int(port) if port is not None else int(cfg.get("sources.port"))
         if not cfg.get("sources.sql_server_enabled"):
             if audit_store is not None:
                 audit_store.record_event(
@@ -203,7 +544,7 @@ class ReadOnlySqlConnector:
                     pid=os.getpid(),
                     protocol="TDS",
                     remote_ip=host,
-                    remote_port=int(svc.engine_setting("sql_connector", "default_sqlserver_port")),
+                    remote_port=resolved_port,
                     details={
                         "database": database,
                         "username": username,
@@ -211,7 +552,55 @@ class ReadOnlySqlConnector:
                     },
                 )
             raise ConnectorSecurityError(svc.get_message("MSG-SQL-04"))
-        raise ConnectorSecurityError(svc.get_message("MSG-SQL-05"))
+        if not (
+            bool(cfg.get("sources.python_tds_enabled"))
+            and str(cfg.get("sources.sql_driver")) == "python-tds"
+        ):
+            if audit_store is not None:
+                audit_store.record_event(
+                    kind="sql_connect_blocked",
+                    rule_id="CORE-DB-SQLSERVER-DRIVER-GATED",
+                    pid=os.getpid(),
+                    protocol="TDS",
+                    remote_ip=host,
+                    remote_port=resolved_port,
+                    details={
+                        "database": database,
+                        "username": username,
+                        "sql_driver": str(cfg.get("sources.sql_driver")),
+                        "python_tds_enabled": bool(cfg.get("sources.python_tds_enabled")),
+                    },
+                )
+            raise ConnectorSecurityError(svc.get_message("MSG-SQL-05"))
+
+        resolved_guard = (
+            egress_guard
+            if egress_guard is not None
+            else EgressGuard.from_config(cfg, config_service=svc)
+        )
+        executor = TdsReadOnlyExecutor(
+            host=host,
+            port=resolved_port,
+            database=database,
+            username=username,
+            password=password,
+            tls_cafile=tls_cafile,
+            expected_hostname=expected_hostname or host,
+            config=cfg,
+            egress_guard=resolved_guard,
+            config_service=svc,
+        )
+        return cls(
+            engine=None,
+            dialect="tsql",
+            allowed_tables=allowed_tables,
+            config=cfg,
+            egress_guard=resolved_guard,
+            config_service=svc,
+            audit_store=audit_store,
+            principal_checked=False,
+            executor=executor,
+        )
 
     @staticmethod
     def fetch_vault_secret(
@@ -233,7 +622,7 @@ class ReadOnlySqlConnector:
                     pid=os.getpid(),
                     protocol="KEYRING",
                     remote_ip=str(svc.safety_floor("network.engine_host")),
-                    remote_port=int(get_engine_setting("audit", "sentinel_no_port")),
+                    remote_port=int(svc.engine_setting("audit", "sentinel_no_port")),
                     details={"service_name": service_name, "username": username, "error": type(exc).__name__},
                 )
             raise CredentialVaultError(svc.get_message("MSG-ACC-04")) from exc
@@ -246,135 +635,74 @@ class ReadOnlySqlConnector:
                     pid=os.getpid(),
                     protocol="KEYRING",
                     remote_ip=str(svc.safety_floor("network.engine_host")),
-                    remote_port=int(get_engine_setting("audit", "sentinel_no_port")),
+                    remote_port=int(svc.engine_setting("audit", "sentinel_no_port")),
                     details={"service_name": service_name, "username": username},
                 )
             raise CredentialVaultError(svc.get_message("MSG-ACC-04"))
         return secret
 
-    @staticmethod
-    def _verify_sqlite_read_only(conn: Any) -> bool:
-        """Verify SQLite read-only mode using query_only and a unique rolled-back write probe."""
-        conn.execute(text("SELECT 1")).scalar()
-        query_only = conn.execute(text("PRAGMA query_only")).scalar()
-        uri_mode_ro = bool(getattr(conn, "info", {}).get("sqlite_uri_mode_ro"))
-        token_bytes = int(get_engine_setting("sql_connector", "sqlite_probe_token_bytes"))
-        probe_name = f"__autorag_ro_probe_{secrets.token_hex(token_bytes)}"
-        savepoint = f"autorag_ro_{secrets.token_hex(token_bytes)}"
-        try:
-            conn.execute(text(f'SAVEPOINT "{savepoint}"'))
-            conn.execute(text(f'CREATE TABLE "{probe_name}" (x INTEGER)'))
-        except Exception as exc:
-            sqlite_error = exc if isinstance(exc, sqlite3.Error) else getattr(exc, "orig", None)
-            if not isinstance(sqlite_error, sqlite3.Error):
-                return False
-            message = str(sqlite_error).lower()
-            readonly_text = str(get_engine_setting("sql_connector", "sqlite_readonly_error_text"))
-            if readonly_text not in message and "query_only" not in message:
-                return False
-            return query_only == 1 or uri_mode_ro
-        finally:
-            try:
-                conn.execute(text(f'ROLLBACK TO SAVEPOINT "{savepoint}"'))
-                conn.execute(text(f'RELEASE SAVEPOINT "{savepoint}"'))
-            except Exception:
-                pass
-        return False
-
-    def _verify_sqlserver_least_privilege(self, conn: Any) -> None:
-        """Execute HAS_PERMS_BY_NAME on live SQL Server connection and enforce least privilege."""
-        conn.execute(text("SELECT 1")).scalar()
-        perm_rows = conn.execute(text(HAS_PERMS_BY_NAME_SQL)).mappings().all()
-        check_sqlserver_least_privilege(perm_rows)
-        self._principal_checked = True
-
     def test_connection(self) -> ConnectionStatus:
-        """Execute a live read-only probe and derive read_only_enforced / principal_checked from real checks."""
+        """Execute a live read-only probe via the single executor gate path."""
         self._egress_guard.ensure_healthy()
         self._connection_verified = False
         try:
             if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
                 raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
 
-            with self._engine.connect() as conn:
-                if self._dialect == "sqlite":
-                    ro_enforced = self._verify_sqlite_read_only(conn)
-                    self._egress_guard.ensure_healthy()
-                    if not ro_enforced:
-                        self._connection_verified = False
-                        self._audit(
-                            kind="sql_test_connection_failed",
-                            rule_id="CORE-DB-01",
-                            details={"ok": False, "dialect": self._dialect, "reason": "writable_sqlite"},
-                        )
-                        return ConnectionStatus(
-                            ok=False,
-                            dialect=self._dialect,
-                            read_only_enforced=False,
-                            principal_checked=False,
-                            message=self._config_service.get_message("MSG-SQL-29"),
-                            error_code="READ_ONLY_NOT_ENFORCED",
-                        )
-                    correlation_id = uuid.uuid4().hex
-                    self._audit(
-                        kind="sql_test_connection",
-                        rule_id="CORE-DB-01",
-                        details={
-                            "ok": True,
-                            "dialect": self._dialect,
-                            "read_only_enforced": True,
-                            "correlation_id": correlation_id,
-                        },
-                    )
-                    try:
-                        self._egress_guard.ensure_healthy()
-                    except EgressBlockedError:
-                        self._audit(
-                            kind="result_discarded_on_halt",
-                            rule_id="CORE-DB-01",
-                            details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
-                        )
-                        raise
-                    self._connection_verified = True
-                    return ConnectionStatus(
-                        ok=True,
-                        dialect=self._dialect,
-                        read_only_enforced=True,
-                        principal_checked=False,
-                        message=get_message("MSG-SQL-06"),
-                    )
-
-                self._verify_sqlserver_least_privilege(conn)
-                self._egress_guard.ensure_healthy()
-                correlation_id = uuid.uuid4().hex
+            probe = self._executor._probe()  # noqa: SLF001
+            self._egress_guard.ensure_healthy()
+            if not probe.ok or not probe.read_only_enforced:
+                self._principal_checked = False
+                self._connection_verified = False
                 self._audit(
-                    kind="sql_test_connection",
+                    kind="sql_test_connection_failed",
                     rule_id="CORE-DB-01",
-                    details={
-                        "ok": True,
-                        "dialect": self._dialect,
-                        "read_only_enforced": True,
-                        "principal_checked": True,
-                        "correlation_id": correlation_id,
-                    },
+                    details={"ok": False, "dialect": self._dialect, "reason": probe.error_code or "probe_failed"},
                 )
-                try:
-                    self._egress_guard.ensure_healthy()
-                except EgressBlockedError:
-                    self._audit(
-                        kind="result_discarded_on_halt",
-                        rule_id="CORE-DB-01",
-                        details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
-                    )
-                    raise
-                self._connection_verified = True
                 return ConnectionStatus(
-                    ok=True,
+                    ok=False,
                     dialect=self._dialect,
-                    read_only_enforced=True,
-                    principal_checked=True,
-                    message=get_message("MSG-SQL-06"),
+                    read_only_enforced=False,
+                    principal_checked=False,
+                    message=self._config_service.get_message("MSG-SQL-29"),
+                    error_code=probe.error_code or "READ_ONLY_NOT_ENFORCED",
                 )
+
+            self._principal_checked = probe.principal_checked
+            correlation_id = uuid.uuid4().hex
+            audit_details: dict[str, Any] = {
+                "ok": True,
+                "dialect": self._dialect,
+                "read_only_enforced": True,
+                "principal_checked": probe.principal_checked,
+                "correlation_id": correlation_id,
+            }
+            if probe.encrypt_option is not None:
+                audit_details["encrypt_option"] = probe.encrypt_option
+            if probe.tls_version is not None:
+                audit_details["tls_version"] = probe.tls_version
+            self._audit(
+                kind="sql_test_connection",
+                rule_id="CORE-DB-01",
+                details=audit_details,
+            )
+            try:
+                self._egress_guard.ensure_healthy()
+            except EgressBlockedError:
+                self._audit(
+                    kind="result_discarded_on_halt",
+                    rule_id="CORE-DB-01",
+                    details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
+                )
+                raise
+            self._connection_verified = True
+            return ConnectionStatus(
+                ok=True,
+                dialect=self._dialect,
+                read_only_enforced=True,
+                principal_checked=probe.principal_checked,
+                message=self._config_service.get_message("MSG-SQL-06"),
+            )
         except EgressBlockedError:
             raise
         except Exception as exc:
@@ -390,7 +718,7 @@ class ReadOnlySqlConnector:
                 dialect=self._dialect,
                 read_only_enforced=False,
                 principal_checked=False,
-                message=get_message("MSG-SQL-07", error_type=type(exc).__name__),
+                message=self._config_service.get_message("MSG-SQL-07", error_type=type(exc).__name__),
                 error_code="CONNECTION_FAILED",
             )
 
@@ -399,7 +727,7 @@ class ReadOnlySqlConnector:
         sql: str,
         params: Mapping[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """Validate SQL unconditionally via Step 6 sql_guard and execute read-only."""
+        """Validate SQL unconditionally via Step 6 sql_guard and execute read-only via one gate path."""
         self._egress_guard.ensure_healthy()
         if not self._connection_verified:
             raise ConnectorSecurityError(
@@ -412,42 +740,14 @@ class ReadOnlySqlConnector:
             allowed_tables=self._allowed_tables,
             config=self._config,
             dialect=self._dialect,
+            config_service=self._config_service,
         )
-        deadline = time.monotonic() + float(guarded.timeout_sec)
-
-        rows: list[dict[str, Any]] = []
-        with self._engine.connect() as conn:
-            if self._dialect != "sqlite":
-                self._verify_sqlserver_least_privilege(conn)
-                self._egress_guard.ensure_healthy()
-            raw_conn = getattr(conn.connection, "driver_connection", None) or getattr(
-                conn.connection, "connection", None
-            )
-            if self._dialect == "sqlite" and isinstance(raw_conn, sqlite3.Connection):
-                raw_conn.set_progress_handler(
-                    lambda: 1 if (time.monotonic() > deadline or not self._egress_guard.is_healthy()) else 0,
-                    int(get_engine_setting("sql_connector", "sqlite_progress_handler_steps")),
-                )
-            try:
-                exec_conn = conn if self._dialect == "sqlite" else conn.execution_options(timeout=float(guarded.timeout_sec))
-                result = exec_conn.execute(text(guarded.sql), dict(params or {}))
-                rows = [dict(row) for row in result.mappings().fetchmany(guarded.max_rows)]
-            except Exception:
-                if not self._egress_guard.is_healthy():
-                    rows.clear()
-                    self._egress_guard.ensure_healthy()
-                raise
-            finally:
-                if self._dialect == "sqlite" and isinstance(raw_conn, sqlite3.Connection):
-                    raw_conn.set_progress_handler(None, 0)
-
-        if not self._egress_guard.is_healthy():
-            rows.clear()
-            self._egress_guard.ensure_healthy()
-        if time.monotonic() > deadline:
-            rows.clear()
-            raise TimeoutError(self._config_service.get_message("MSG-SQL-31"))
-
+        rows = self._executor._execute(  # noqa: SLF001
+            guarded.sql,
+            params,
+            float(guarded.timeout_sec),
+            max_rows=guarded.max_rows,
+        )
         correlation_id = uuid.uuid4().hex
         self._audit(
             kind="sql_query_executed",
@@ -472,5 +772,5 @@ class ReadOnlySqlConnector:
         return rows
 
     def close(self) -> None:
-        """Dispose the underlying SQLAlchemy engine."""
-        self._engine.dispose()
+        """Close the underlying executor."""
+        self._executor.close()

@@ -324,3 +324,141 @@ class TestOi35HostnameMatcherFix(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestS1ForwarderCounterAndClientGuard(unittest.TestCase):
+    """WO-G1-SQL S1 tests for TLS-aware forwarder counter, stop() on halt, and A3 client config guard."""
+
+    def test_tds_tls_stream_counter_synthetic_and_captured_bytes(self) -> None:
+        import struct
+        from autorag.engine.tds_tls import TdsTlsStreamCounter
+
+        def _tds_pkt(pkt_type: int, payload: bytes) -> bytes:
+            hdr = struct.pack(">BBHHBB", pkt_type, 0x01, 8 + len(payload), 0, 1, 0)
+            return hdr + payload
+
+        # Case 1: PRELOGIN (0x12), then TLS ClientHello (0x16) and Application Data (0x17)
+        c1 = TdsTlsStreamCounter()
+        c1.feed_client(_tds_pkt(0x12, b"\x00\x01\x02"))
+        c1.feed_server(_tds_pkt(0x04, b"\x01\x00"))
+        # Raw TLS record (starts with 0x16 Handshake) followed by 0x17 AppData split across chunks
+        c1.feed_client(b"\x16\x03\x01\x00\x05hello")
+        c1.feed_client(b"\x17\x03\x03\x00\x04data")
+        self.assertEqual(c1.cleartext_login7_count, 0)
+        self.assertEqual(c1.client_bytes_after_handshake, 10 + 9)
+
+        # Case 2: Cleartext LOGIN7 (0x10) before TLS starts
+        c2 = TdsTlsStreamCounter()
+        c2.feed_client(_tds_pkt(0x12, b"\x00\x01"))
+        c2.feed_client(_tds_pkt(0x10, b"cleartext_login"))
+        self.assertEqual(c2.cleartext_login7_count, 1)
+        self.assertEqual(c2.client_bytes_after_handshake, 0)
+
+        # Case 3: Malformed/truncated header never raises or breaks pipe
+        c3 = TdsTlsStreamCounter()
+        c3.feed_client(b"\x99\x00\x00\x02")
+        self.assertEqual(c3.cleartext_login7_count, 0)
+
+    def test_forwarder_counter_with_synthetic_tds_tls_server(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ca_pem, srv_pem, key_pem = _generate_ephemeral_ca_and_server_cert(
+                tmp_dir, _EXPECTED_HOST, valid_hours=24
+            )
+            guard = _make_guard(tmp_dir)
+            with LoopbackTdsTlsServer(cert_pem=srv_pem, key_pem=key_pem, prelogin_enc_flag=0x01) as srv:
+                with LoopbackForwarder("127.0.0.1", srv.port, config_service=guard.config_service) as fwd:
+                    guard.allow_loopback_port(fwd.listen_port)
+                    guard.allow_loopback_port(srv.port)
+                    with guard.socket_guard.intercept_sockets():
+                        conn = connect_tds_tls(
+                            forwarder_host="127.0.0.1",
+                            forwarder_port=fwd.listen_port,
+                            server_hostname=_EXPECTED_HOST,
+                            cafile=ca_pem,
+                            user=_FAKE_TEST_USER,
+                            password=_FAKE_TEST_PASS,
+                            config_service=guard.config_service,
+                        )
+                        conn.close()
+                    self.assertEqual(fwd.cleartext_login7_count, 0)
+                    self.assertGreater(fwd.client_bytes_after_handshake, 0)
+                    self.assertEqual(fwd.accepted, 1)
+
+    def test_forwarder_stop_registered_with_egress_guard_halt(self) -> None:
+        import socket as _socket
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            guard = _make_guard(tmp_dir)
+            # Echo/blackhole server
+            srv = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(4)
+            srv_port = srv.getsockname()[1]
+            try:
+                fwd = LoopbackForwarder("127.0.0.1", srv_port, config_service=guard.config_service, egress_guard=guard)
+                try:
+                    client = _socket.create_connection(("127.0.0.1", fwd.listen_port), timeout=2.0)
+                    peer, _ = srv.accept()
+                    time.sleep(0.05)
+                    guard.halt(reason="test_stop_forwarder")
+                    client.settimeout(1.0)
+                    data = client.recv(1024)
+                    self.assertEqual(data, b"")
+                    client.close()
+                    peer.close()
+                finally:
+                    fwd.close()
+            finally:
+                srv.close()
+
+    def test_client_config_guard_a3_pins_cafile_and_enc_login_only_false(self) -> None:
+        import inspect
+        from unittest.mock import patch
+
+        sig = inspect.signature(connect_tds_tls)
+        self.assertNotIn("enc_login_only", sig.parameters)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            guard = _make_guard(tmp_dir)
+            with LoopbackForwarder("127.0.0.1", 14330, config_service=guard.config_service) as fwd:
+                with patch("autorag.engine.tds_tls.socket.create_connection") as mock_conn:
+                    with self.assertRaises(ForwarderConfigError):
+                        connect_tds_tls(
+                            forwarder_host="127.0.0.1",
+                            forwarder_port=fwd.listen_port,
+                            server_hostname=_EXPECTED_HOST,
+                            cafile=None,
+                            config_service=guard.config_service,
+                        )
+                    with self.assertRaises(ForwarderConfigError):
+                        connect_tds_tls(
+                            forwarder_host="127.0.0.1",
+                            forwarder_port=fwd.listen_port,
+                            server_hostname=_EXPECTED_HOST,
+                            cafile=tmp_dir / "missing_ca.pem",
+                            config_service=guard.config_service,
+                        )
+                    mock_conn.assert_not_called()
+                self.assertEqual(fwd.accepted, 0)
+
+        # Verify pytds.connect receives cafile and enc_login_only=False
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ca_pem = tmp_dir / "ca.pem"
+            ca_pem.write_text("dummy", encoding="utf-8")
+            with patch("autorag.engine.tds_tls.socket.create_connection"), patch(
+                "autorag.engine.tds_tls.pytds.connect"
+            ) as mock_pytds:
+                connect_tds_tls(
+                    forwarder_host="127.0.0.1",
+                    forwarder_port=14330,
+                    server_hostname=_EXPECTED_HOST,
+                    cafile=ca_pem,
+                )
+                kwargs = mock_pytds.call_args.kwargs
+                self.assertEqual(kwargs["cafile"], str(ca_pem))
+                self.assertIs(kwargs["enc_login_only"], False)

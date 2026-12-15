@@ -169,7 +169,10 @@ class LoopbackForwarder:
         listen_port: int = 0,
         connect_timeout_sec: float | None = None,
         config_service: ConfigService | None = None,
+        egress_guard: EgressGuard | None = None,
     ) -> None:
+        from autorag.engine.tds_tls import TdsTlsStreamCounter
+
         svc = config_service or ConfigService()
         expected_host = str(svc.safety_floor("network.engine_host"))
         resolved_listen = listen_host if listen_host is not None else expected_host
@@ -182,22 +185,55 @@ class LoopbackForwarder:
             if connect_timeout_sec is not None
             else float(svc.load().get("sources.query_timeout_sec"))
         )
+        self._join_timeout_sec = float(svc.engine_setting("egress", "forwarder_join_timeout_sec"))
+        self._counter = TdsTlsStreamCounter(config_service=svc)
+        self._lock = threading.Lock()
+        self._accepted = 0
+        self._active_sockets: set[socket.socket] = set()
+        self._egress_guard = egress_guard
+
         self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server_sock.bind((resolved_listen, listen_port))
         self._server_sock.listen(int(svc.engine_setting("egress", "forwarder_listen_pending_limit")))
         self._server_sock.settimeout(float(svc.engine_setting("egress", "forwarder_accept_poll_sec")))
         self.listen_host, self.listen_port = self._server_sock.getsockname()
         self._stop_event = threading.Event()
+        if self._egress_guard is not None:
+            self._egress_guard.register_halt_hook(self.stop)
         self._thread = threading.Thread(target=self._serve_loop, daemon=True)
         self._thread.start()
 
+    @property
+    def accepted(self) -> int:
+        with self._lock:
+            return self._accepted
+
+    @property
+    def cleartext_login7_count(self) -> int:
+        return self._counter.cleartext_login7_count
+
+    @property
+    def client_bytes_after_handshake(self) -> int:
+        return self._counter.client_bytes_after_handshake
+
+    @property
+    def server_bytes_after_handshake(self) -> int:
+        return self._counter.server_bytes_after_handshake
+
     @staticmethod
-    def _pipe(src: socket.socket, dst: socket.socket, stop_event: threading.Event) -> None:
+    def _pipe(
+        src: socket.socket,
+        dst: socket.socket,
+        stop_event: threading.Event,
+        on_data: Callable[[bytes], None] | None = None,
+    ) -> None:
         try:
             while not stop_event.is_set():
                 data = src.recv(4096)
                 if not data:
                     break
+                if on_data is not None:
+                    on_data(data)
                 dst.sendall(data)
         except OSError:
             pass
@@ -216,14 +252,33 @@ class LoopbackForwarder:
         except OSError:
             client_sock.close()
             return
-        t1 = threading.Thread(target=self._pipe, args=(client_sock, upstream, self._stop_event), daemon=True)
-        t2 = threading.Thread(target=self._pipe, args=(upstream, client_sock, self._stop_event), daemon=True)
-        t1.start()
-        t2.start()
-        t1.join(timeout=self._connect_timeout_sec)
-        t2.join(timeout=self._connect_timeout_sec)
-        client_sock.close()
-        upstream.close()
+        with self._lock:
+            self._active_sockets.add(client_sock)
+            self._active_sockets.add(upstream)
+        try:
+            t1 = threading.Thread(
+                target=self._pipe,
+                args=(client_sock, upstream, self._stop_event, self._counter.feed_client),
+                daemon=True,
+            )
+            t2 = threading.Thread(
+                target=self._pipe,
+                args=(upstream, client_sock, self._stop_event, self._counter.feed_server),
+                daemon=True,
+            )
+            t1.start()
+            t2.start()
+            t1.join(timeout=self._connect_timeout_sec)
+            t2.join(timeout=self._connect_timeout_sec)
+        finally:
+            with self._lock:
+                self._active_sockets.discard(client_sock)
+                self._active_sockets.discard(upstream)
+            for s in (client_sock, upstream):
+                try:
+                    s.close()
+                except OSError:
+                    pass
 
     def _serve_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -233,15 +288,34 @@ class LoopbackForwarder:
                 continue
             except OSError:
                 break
+            with self._lock:
+                self._accepted += 1
             threading.Thread(target=self._handle_client, args=(client_sock,), daemon=True).start()
 
-    def close(self) -> None:
+    def stop(self) -> None:
+        """Stop accepting and shut down all active forwarded sockets immediately."""
         self._stop_event.set()
         try:
             self._server_sock.close()
         except OSError:
             pass
-        self._thread.join(timeout=float(get_engine_setting("egress", "forwarder_join_timeout_sec")))
+        with self._lock:
+            sockets = list(self._active_sockets)
+        for sock in sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        self.stop()
+        if self._egress_guard is not None:
+            self._egress_guard.unregister_halt_hook(self.stop)
+        self._thread.join(timeout=self._join_timeout_sec)
 
     def __enter__(self) -> LoopbackForwarder:
         return self
@@ -547,6 +621,8 @@ class EgressGuard:
         self._watchdog_root_pid: int | None = None
         self._watchdog_kill_on_violation: bool = True
         self._managed_children: list[Any] = []
+        self._halt_hooks: list[Callable[[], None]] = []
+        self._halt_lock = threading.Lock()
         self._watchdog_error: BaseException | None = None
         self._audited_violations: set[tuple[int, str, int]] = set()
         self._watchdog_stats: dict[str, Any] = {
@@ -784,6 +860,15 @@ class EgressGuard:
                 except Exception:
                     pass
 
+    def register_halt_hook(self, hook: Callable[[], None]) -> None:
+        with self._halt_lock:
+            if hook not in self._halt_hooks:
+                self._halt_hooks.append(hook)
+
+    def unregister_halt_hook(self, hook: Callable[[], None]) -> None:
+        with self._halt_lock:
+            self._halt_hooks = [h for h in self._halt_hooks if h != hook]
+
     def halt(self, *, reason: str = "", block_info: dict[str, Any] | None = None) -> None:
         """Transition guard to EGRESS_HALTED and terminate all managed child processes."""
         self.state = "EGRESS_HALTED"
@@ -795,11 +880,18 @@ class EgressGuard:
                 "rule_id": "OFF-HALT-017",
                 "pid": os.getpid(),
                 "remote_ip": self.engine_host,
-                "remote_port": int(get_engine_setting("audit", "sentinel_no_port")),
+                "remote_port": int(self.config_service.engine_setting("audit", "sentinel_no_port")),
                 "protocol": "UNKNOWN",
                 "reason": reason,
             }
         self._terminate_managed_children()
+        with self._halt_lock:
+            hooks = list(self._halt_hooks)
+        for hook in hooks:
+            try:
+                hook()
+            except Exception:
+                pass
 
     def check_http_target(self, host: str | None, port: int) -> str:
         self.ensure_healthy()

@@ -1,6 +1,6 @@
 {
   "proof": "g1_model_swap",
-  "timestamp_utc": "2026-12-15T13:12:56.940781+00:00",
+  "timestamp_utc": "2026-12-15T14:24:04.014301+00:00",
   "staging_root": "autorag_staging",
   "single_gguf_path": "autorag_staging/models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
   "gguf_sha256": "74A4DA8C9FDBCD15BD1F6D01D621410D31C6FC00986F5EB687824E7B93D7A9DB",
@@ -8,14 +8,14 @@
   "llama_server_sha256": "51C54D87C7DAA1A74FB5A4704FF1CE0B8F11F964F49E41B8DF97E7C8E337E68C",
   "llama_server_sha256_verified": true,
   "slot_a_engine_type": "bundled_llama_cpp",
-  "slot_a_port": 60548,
+  "slot_a_port": 61450,
   "slot_a_ctx_size": 1024,
   "slot_a_response": {
     "confidence": ">0.9",
     "intent": "query"
   },
   "slot_b_engine_type": "openai_compatible_local",
-  "slot_b_port": 60555,
+  "slot_b_port": 61460,
   "slot_b_ctx_size": 512,
   "slot_b_response": {
     "confidence": ">0.9",
@@ -25,6 +25,6 @@
   "model_swap_status": "PASS",
   "db_credentials_in_payload": false,
   "orphan_llama_processes": 0,
-  "elapsed_sec": 12.916,
+  "elapsed_sec": 18.373,
   "status": "PASS"
 }

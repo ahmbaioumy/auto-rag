@@ -386,12 +386,13 @@ def validate_and_bound_sql(
     allowed_tables: Collection[str],
     config: EngineConfig | None = None,
     dialect: str = "tsql",
+    config_service: ConfigService | None = None,
 ) -> GuardedQuery:
     """Unconditionally validate a single read-only SELECT via AST/function allowlists and apply config-driven bounds."""
+    svc = config_service or ConfigService()
     if not isinstance(sql, str) or not sql.strip():
-        raise SqlSafetyError(get_message("MSG-SQL-20"))
+        raise SqlSafetyError(svc.get_message("MSG-SQL-20"))
 
-    svc = ConfigService()
     cfg = config if config is not None else svc.load()
     allowed_functions = svc.sql_allowed_functions()
     max_rows = int(cfg.get("sources.max_rows_per_query"))

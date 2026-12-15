@@ -205,3 +205,95 @@ class TestConfigService(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestS1ConfigValidationAndProofUnlock(unittest.TestCase):
+    """WO-G1-SQL S1 tests for sql_connections typed validator and proof-only unlock."""
+
+    def setUp(self) -> None:
+        self.service = ConfigService(
+            schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
+            defaults_path=KIT_CONFIG_DIR / "default.yaml",
+            strings_path=KIT_CONFIG_DIR / "strings.en.yaml",
+            v6_defaults_path=KIT_CONFIG_DIR / "v6-defaults.json",
+        )
+
+    def test_sql_connection_typed_validator_and_port_fallback(self) -> None:
+        from autorag.engine.config import resolve_sql_connection_port
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            valid_conn = {
+                "id": "live1",
+                "name": "live_ro",
+                "dialect": "sql_server",
+                "server": "127.0.0.1",
+                "port": 14330,
+                "database": "AutoRAG_G1_Test",
+                "username": "autorag_ro",
+                "tls_cafile": "autorag_staging/sql_test_pki/ca.pem",
+                "expected_hostname": "localhost",
+            }
+            saved = self.service.save({"sources": {"sql_connections": [valid_conn]}}, target_path=target)
+            self.assertEqual(resolve_sql_connection_port(saved.get("sources.sql_connections")[0], saved), 14330)
+
+            # Fallback to sources.port when per-connection port is omitted
+            no_port_conn = {k: v for k, v in valid_conn.items() if k != "port"}
+            saved2 = self.service.save({"sources": {"sql_connections": [no_port_conn]}}, target_path=target)
+            self.assertEqual(resolve_sql_connection_port(saved2.get("sources.sql_connections")[0], saved2), 1433)
+
+            # Reject 'host' key
+            bad_host_conn = {**valid_conn, "host": "127.0.0.1"}
+            with self.assertRaises(ConfigError):
+                self.service.save({"sources": {"sql_connections": [bad_host_conn]}}, target_path=target)
+
+            # Reject out-of-range or bool port
+            for bad_port in (0, 65536, True, "14330"):
+                with self.assertRaises(ConfigError):
+                    self.service.save(
+                        {"sources": {"sql_connections": [{**valid_conn, "port": bad_port}]}},
+                        target_path=target,
+                    )
+
+    def test_proof_only_unlock_allowlist_and_safety_floors(self) -> None:
+        override_path = REPO_ROOT / "autorag" / "proofs" / "live_sql_proof_overrides.yaml"
+        proof_svc = ConfigService(proof_override_path=override_path)
+        cfg = proof_svc.load()
+        self.assertTrue(cfg.get("sources.sql_server_enabled"))
+        self.assertTrue(cfg.get("sources.python_tds_enabled"))
+        self.assertEqual(cfg.get("sources.sql_driver"), "python-tds")
+        # Other safety floors remain intact
+        self.assertEqual(cfg.get("app.deployment_mode"), "single_pc")
+        self.assertEqual(cfg.get("network.engine_host"), "127.0.0.1")
+        self.assertTrue(cfg.get("sources.require_read_only_account"))
+
+        # Default ConfigService still keeps shipped defaults False
+        default_cfg = self.service.load()
+        self.assertFalse(default_cfg.get("sources.sql_server_enabled"))
+        self.assertFalse(default_cfg.get("sources.python_tds_enabled"))
+
+        # Reject any other key or non-boolean value in proof_override_path
+        with tempfile.TemporaryDirectory() as tmp:
+            bad1 = Path(tmp) / "bad1.yaml"
+            bad1.write_text(
+                yaml.safe_dump({"sources": {"sql_server_enabled": True, "python_tds_enabled": True, "require_read_only_account": False}}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                ConfigService(proof_override_path=bad1).load()
+
+            bad2 = Path(tmp) / "bad2.yaml"
+            bad2.write_text(
+                yaml.safe_dump({"sources": {"sql_server_enabled": 1, "python_tds_enabled": True}}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                ConfigService(proof_override_path=bad2).load()
+
+            bad3 = Path(tmp) / "bad3.yaml"
+            bad3.write_text(
+                yaml.safe_dump({"app": {"deployment_mode": "shared_pc_rdp"}}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                ConfigService(proof_override_path=bad3).load()

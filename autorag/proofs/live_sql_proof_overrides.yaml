@@ -1,0 +1,5 @@
+# Proof-only overrides for WO-G1-SQL (loaded exclusively by prove_g1_live_sql.py and test_live_sql_proof.py)
+sources:
+  sql_server_enabled: true
+  python_tds_enabled: true
+  sql_driver: python-tds

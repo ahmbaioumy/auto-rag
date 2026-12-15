@@ -493,3 +493,210 @@ class TestSqlConnector(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSqlExecutorAndTdsPath(unittest.TestCase):
+    """WO-G1-SQL S1 tests for _SqlExecutor interface, TdsReadOnlyExecutor, and for_sql_server gating."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+        self.db_path = build_f1_retail_sqlite(self.root / "f1_retail.sqlite")
+        self.audit_db = self.root / "audit.sqlite"
+        self.config_svc = ConfigService()
+        self.config = self.config_svc.load()
+        self.audit_store = AuditStore(self.audit_db)
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def test_executor_interface_shared_by_sqlite_and_tds(self) -> None:
+        from autorag.engine.sql_connector import SqliteSqlAlchemyExecutor, TdsReadOnlyExecutor
+
+        sqlite_conn = ReadOnlySqlConnector.for_sqlite(
+            self.db_path,
+            allowed_tables=F1_ALLOWED_TABLES,
+            config_service=self.config_svc,
+            audit_store=self.audit_store,
+        )
+        try:
+            self.assertIsInstance(sqlite_conn._executor, SqliteSqlAlchemyExecutor)  # noqa: SLF001
+            self.assertTrue(hasattr(sqlite_conn._executor, "_probe"))  # noqa: SLF001
+            self.assertTrue(hasattr(sqlite_conn._executor, "_execute"))  # noqa: SLF001
+            self.assertTrue(hasattr(TdsReadOnlyExecutor, "_probe"))
+            self.assertTrue(hasattr(TdsReadOnlyExecutor, "_execute"))
+        finally:
+            sqlite_conn.close()
+
+    def test_for_sql_server_requires_all_three_flags(self) -> None:
+        from autorag.engine.egress_guard import EgressGuard
+
+        guard = EgressGuard.from_config(self.config, config_service=self.config_svc)
+        base = self.config.to_dict()
+
+        # Case 1: sql_server_enabled=True, python_tds_enabled=False, sql_driver=pymssql -> refused
+        cfg1 = self.config_svc._model_cls.model_validate(  # noqa: SLF001
+            {**base, "sources": {**base["sources"], "sql_server_enabled": True, "python_tds_enabled": False, "sql_driver": "pymssql"}}
+        )
+        with patch.object(self.config_svc, "load", return_value=cfg1):
+            with self.assertRaises(ConnectorSecurityError):
+                ReadOnlySqlConnector.for_sql_server(
+                    host="127.0.0.1",
+                    database="AutoRAG_G1_Test",
+                    username="autorag_ro",
+                    password="pw",
+                    allowed_tables=F1_ALLOWED_TABLES,
+                    config_service=self.config_svc,
+                    audit_store=self.audit_store,
+                    egress_guard=guard,
+                )
+
+        # Case 2: sql_server_enabled=True, python_tds_enabled=True, sql_driver=pymssql -> refused
+        cfg2 = self.config_svc._model_cls.model_validate(  # noqa: SLF001
+            {**base, "sources": {**base["sources"], "sql_server_enabled": True, "python_tds_enabled": True, "sql_driver": "pymssql"}}
+        )
+        with patch.object(self.config_svc, "load", return_value=cfg2):
+            with self.assertRaises(ConnectorSecurityError):
+                ReadOnlySqlConnector.for_sql_server(
+                    host="127.0.0.1",
+                    database="AutoRAG_G1_Test",
+                    username="autorag_ro",
+                    password="pw",
+                    allowed_tables=F1_ALLOWED_TABLES,
+                    config_service=self.config_svc,
+                    audit_store=self.audit_store,
+                    egress_guard=guard,
+                )
+
+        # Case 3: all three true -> returns connector backed by TdsReadOnlyExecutor
+        from autorag.engine.sql_connector import TdsReadOnlyExecutor
+
+        cfg3 = self.config_svc._model_cls.model_validate(  # noqa: SLF001
+            {**base, "sources": {**base["sources"], "sql_server_enabled": True, "python_tds_enabled": True, "sql_driver": "python-tds"}}
+        )
+        with patch.object(self.config_svc, "load", return_value=cfg3):
+            conn = ReadOnlySqlConnector.for_sql_server(
+                host="127.0.0.1",
+                port=14330,
+                database="AutoRAG_G1_Test",
+                username="autorag_ro",
+                password="pw",
+                tls_cafile=self.root / "ca.pem",
+                expected_hostname="localhost",
+                allowed_tables=F1_ALLOWED_TABLES,
+                config_service=self.config_svc,
+                audit_store=self.audit_store,
+                egress_guard=guard,
+            )
+            self.assertIsInstance(conn._executor, TdsReadOnlyExecutor)  # noqa: SLF001
+
+    def test_tds_executor_one_conn_per_op_timeout_execute_check_and_encrypt_prop(self) -> None:
+        from autorag.engine.egress_guard import EgressGuard
+        from autorag.engine.sql_connector import TdsReadOnlyExecutor
+
+        ca_pem = self.root / "ca.pem"
+        ca_pem.write_text("dummy", encoding="utf-8")
+        guard = EgressGuard.from_config(self.config, config_service=self.config_svc)
+        base = self.config.to_dict()
+        cfg = self.config_svc._model_cls.model_validate(  # noqa: SLF001
+            {
+                **base,
+                "sources": {
+                    **base["sources"],
+                    "sql_server_enabled": True,
+                    "python_tds_enabled": True,
+                    "sql_driver": "python-tds",
+                    "query_timeout_sec": 17,
+                },
+            }
+        )
+
+        executed_sql: list[str] = []
+        connect_calls: list[dict[str, object]] = []
+
+        class _FakeCursor:
+            def __init__(self) -> None:
+                self._last_sql = ""
+                self.description = [("col",)]
+
+            def execute(self, sql: str, params: object = None) -> None:
+                self._last_sql = sql
+                executed_sql.append(sql)
+
+            def fetchall(self) -> list[tuple[object, ...]]:
+                if "VALUES ('SELECT')" in self._last_sql:
+                    self.description = [("permission_name",), ("has_permission",)]
+                    return [
+                        ("SELECT", 1),
+                        ("INSERT", 0),
+                        ("UPDATE", 0),
+                        ("DELETE", 0),
+                        ("ALTER", 0),
+                        ("CONTROL", 0),
+                    ]
+                if "'EXECUTE'" in self._last_sql:
+                    self.description = [("permission_name",), ("has_permission",)]
+                    return [("EXECUTE", 0)]
+                if "CONNECTIONPROPERTY('encrypt_option')" in self._last_sql:
+                    self.description = [("encrypt_option",)]
+                    return [("TRUE",)]
+                self.description = [("cnt",)]
+                return [(3,)]
+
+            def fetchmany(self, size: int) -> list[tuple[object, ...]]:
+                return self.fetchall()[:size]
+
+            def close(self) -> None:
+                pass
+
+        class _FakeTdsConn:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def cursor(self) -> _FakeCursor:
+                return _FakeCursor()
+
+            def close(self) -> None:
+                self.closed = True
+
+        fake_conns: list[_FakeTdsConn] = []
+
+        def _fake_connect_tds_tls(**kwargs: object) -> _FakeTdsConn:
+            connect_calls.append(kwargs)
+            c = _FakeTdsConn()
+            fake_conns.append(c)
+            return c
+
+        with patch.object(self.config_svc, "load", return_value=cfg):
+            connector = ReadOnlySqlConnector.for_sql_server(
+                host="127.0.0.1",
+                port=14330,
+                database="AutoRAG_G1_Test",
+                username="autorag_ro",
+                password="pw",
+                tls_cafile=ca_pem,
+                expected_hostname="localhost",
+                allowed_tables=F1_ALLOWED_TABLES,
+                config_service=self.config_svc,
+                audit_store=self.audit_store,
+                egress_guard=guard,
+            )
+
+        with patch("autorag.engine.sql_connector.connect_tds_tls", side_effect=_fake_connect_tds_tls), patch(
+            "autorag.engine.sql_connector.get_tds_tls_protocol_version", return_value="TLSv1.2"
+        ):
+            status = connector.test_connection()
+            self.assertTrue(status.ok)
+            self.assertTrue(status.principal_checked)
+            self.assertEqual(len(connect_calls), 1)
+            self.assertEqual(connect_calls[0]["timeout"], 17.0)
+            self.assertTrue(fake_conns[0].closed)
+
+            rows = connector.execute_query("SELECT COUNT(*) AS cnt FROM dim_store")
+            self.assertEqual(rows, [{"cnt": 3}])
+            self.assertEqual(len(connect_calls), 2)
+            self.assertTrue(fake_conns[1].closed)
+            self.assertTrue(any("'EXECUTE'" in s for s in executed_sql))
+            self.assertTrue(any("CONNECTIONPROPERTY('encrypt_option')" in s for s in executed_sql))
+            self.assertEqual(connector._executor.last_encrypt_option, "TRUE")  # noqa: SLF001
+            self.assertEqual(connector._executor.last_tls_version, "TLSv1.2")  # noqa: SLF001

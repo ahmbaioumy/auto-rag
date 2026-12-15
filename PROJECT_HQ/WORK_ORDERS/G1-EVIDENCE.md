@@ -276,3 +276,46 @@ OK
 - §7d claims red-first tests without quoting red output there. The red output is in the round-5 worker report only.
 - Earlier carried items (section 8) still apply: settings-page exposure of g1_config internals before G7; audit chain has no external anchor; OWNER-SQL-01 SAN certificates; poll gap above target.
 
+---
+
+## 10. WO-G1-SQL S1 (Live SQL Server Engine Path, Pre-Server)
+
+- **Authority:** `PROJECT_HQ/WORK_ORDERS/WO-G1-SQL-STAMP.md` (S1), `PROJECT_HQ/WORK_ORDERS/WO-G1-SQL-plan.md` v3 (SHA-256 `38B6C21CBC96D4AE71B2EA996F257769E3BDD5FECD71D897EAE4804310BF481E`).
+- **Scope:** D6, D7, D8 as amended by §6 A1–A6; no connection to any real SQL Server.
+- **Quoted Fresh Outputs (after final edit):**
+
+```text
+$ autorag_staging\python\python.exe -m unittest autorag.tests.test_sql_connector autorag.tests.test_oi35_pytds_tls autorag.tests.test_egress_and_audit autorag.tests.test_config autorag.tests.test_live_sql_proof autorag.tests.test_literal_scan
+Ran 77 tests in 61.521s
+OK (skipped=1)
+
+$ autorag_staging\python\python.exe -m unittest discover -s autorag/tests -t .
+Ran 194 tests in 153.179s
+OK (skipped=1)
+
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_oi35_pytds_tls
+"status": "PASS"
+
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_g1_model_swap --root autorag_staging
+"status": "PASS"
+
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_g1_c3_company_api
+"status": "PASS"
+
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_g1_live_sql
+{"status": "LIVE_SQL_NOT_CONFIGURED", "evidence_scope": "live_engine_loopback_project_pki"}
+
+$ autorag_staging\python\python.exe -m autorag.proofs.prove_g1_vertical_slice --root autorag_staging
+"status": "PASS"
+
+$ autorag_staging\python\python.exe PROJECT_HQ/tools/restamp_kit.py
+RESTAMP_OK members=249 zip_sha256=3a0c80d085415f2950ed6ce1df22edf72eff6c9be29f7fb25b26b61e227592b1
+MANIFEST_sha256=0277743d88a4d70f24855539cfd201585b4056f78403da67321d14f86ba09316
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/build_v64_bundle.py --check
+V64_CHECK_OK members=249 local_links=99 sha256=3a0c80d085415f2950ed6ce1df22edf72eff6c9be29f7fb25b26b61e227592b1
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py
+KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
+```
+

@@ -6,6 +6,8 @@ __pycache__/
 Thumbs.db
 desktop.ini
 autorag_staging/
+autorag_staging/sql_test_pki/
+autorag_staging/sql_test_fixture_state.json
 *.gguf
 *.whl
 *.onnx

@@ -29,6 +29,121 @@ _TDS_TYPE_PRELOGIN = 0x12
 _TDS_STATUS_EOM = 0x01
 
 
+class _DirectionCounter:
+    """Incremental TDS-until-TLS packet/byte state for one stream direction."""
+
+    def __init__(self, *, count_login7: bool, tls_content_types: frozenset[int]) -> None:
+        self._count_login7 = count_login7
+        self._tls_content_types = tls_content_types
+        self.tls_started = False
+        self.login7_count = 0
+        self.bytes_after_handshake = 0
+        self._hdr_buf = bytearray()
+        self._remaining_in_pkt = 0
+
+    def feed(self, data: bytes) -> None:
+        if not data:
+            return
+        if self.tls_started:
+            self.bytes_after_handshake += len(data)
+            return
+
+        idx = 0
+        n = len(data)
+        while idx < n:
+            if self._remaining_in_pkt > 0:
+                take = min(self._remaining_in_pkt, n - idx)
+                self._remaining_in_pkt -= take
+                idx += take
+                continue
+
+            if not self._hdr_buf and data[idx] in self._tls_content_types:
+                self.tls_started = True
+                self.bytes_after_handshake += n - idx
+                return
+
+            need = _TDS_HDR_STRUCT.size - len(self._hdr_buf)
+            take = min(need, n - idx)
+            self._hdr_buf.extend(data[idx : idx + take])
+            idx += take
+            if len(self._hdr_buf) < _TDS_HDR_STRUCT.size:
+                continue
+
+            pkt_type = self._hdr_buf[0]
+            pkt_len = struct.unpack_from(">H", self._hdr_buf, 2)[0]
+            self._hdr_buf.clear()
+            if pkt_len < _TDS_HDR_STRUCT.size:
+                return
+            if self._count_login7 and pkt_type == _TDS_TYPE_LOGIN:
+                self.login7_count += 1
+            self._remaining_in_pkt = pkt_len - _TDS_HDR_STRUCT.size
+
+
+class TdsTlsStreamCounter:
+    """Thread-safe TLS-aware TDS stream counter (A1): never raises or breaks the pipe."""
+
+    def __init__(self, *, config_service: ConfigService | None = None) -> None:
+        self._lock = threading.Lock()
+        raw_types = (
+            config_service.engine_setting("tds_tls", "tls_content_types")
+            if config_service is not None
+            else get_engine_setting("tds_tls", "tls_content_types")
+        )
+        tls_types = frozenset(int(x) for x in raw_types)
+        self._client = _DirectionCounter(count_login7=True, tls_content_types=tls_types)
+        self._server = _DirectionCounter(count_login7=False, tls_content_types=tls_types)
+
+    def feed_client(self, data: bytes) -> None:
+        try:
+            with self._lock:
+                self._client.feed(data)
+        except Exception:
+            pass
+
+    def feed_server(self, data: bytes) -> None:
+        try:
+            with self._lock:
+                self._server.feed(data)
+        except Exception:
+            pass
+
+    @property
+    def cleartext_login7_count(self) -> int:
+        with self._lock:
+            return self._client.login7_count
+
+    @property
+    def client_bytes_after_handshake(self) -> int:
+        with self._lock:
+            return self._client.bytes_after_handshake
+
+    @property
+    def server_bytes_after_handshake(self) -> int:
+        with self._lock:
+            return self._server.bytes_after_handshake
+
+    @property
+    def tls_started(self) -> bool:
+        with self._lock:
+            return self._client.tls_started
+
+
+def get_tds_tls_protocol_version(conn: Any) -> str | None:
+    """Extract client TLS protocol version name (e.g. 'TLSv1.2') from a pytds connection."""
+    candidates = [
+        getattr(getattr(conn, "_conn", None), "sock", None),
+        getattr(getattr(getattr(conn, "main_session", None), "_writer", None), "_transport", None),
+    ]
+    for sock in candidates:
+        tls_conn = getattr(sock, "_tls_conn", None)
+        if tls_conn is not None and hasattr(tls_conn, "get_protocol_version_name"):
+            try:
+                return str(tls_conn.get_protocol_version_name())
+            except Exception:
+                return None
+    return None
+
+
 class ForwarderConfigError(ValueError):
     """Raised when forwarder bind or TLS config violates OFF-FWD-016 / MSG-OFF-03."""
 
@@ -264,6 +379,7 @@ def connect_tds_tls(
     password: str | None = None,
     database: str | None = None,
     login_timeout: float | None = None,
+    timeout: float | None = None,
     config_service: ConfigService | None = None,
     egress_guard: Any | None = None,
 ) -> pytds.Connection:
@@ -271,11 +387,9 @@ def connect_tds_tls(
     if egress_guard is not None:
         egress_guard.ensure_healthy()
     svc = config_service or ConfigService()
-    resolved_timeout = (
-        float(login_timeout)
-        if login_timeout is not None
-        else float(svc.load().get("sources.query_timeout_sec"))
-    )
+    cfg_timeout = float(svc.load().get("sources.query_timeout_sec"))
+    resolved_timeout = float(login_timeout) if login_timeout is not None else cfg_timeout
+    resolved_query_timeout = float(timeout) if timeout is not None else cfg_timeout
     validate_forwarder_bind(forwarder_host, config_service=svc)
     ca_path = validate_tds_tls_options(
         cafile=cafile,
@@ -299,6 +413,7 @@ def connect_tds_tls(
                 password=password,
                 database=database,
                 login_timeout=resolved_timeout,
+                timeout=resolved_query_timeout,
                 disable_connect_retry=True,
             )
         if egress_guard is not None:

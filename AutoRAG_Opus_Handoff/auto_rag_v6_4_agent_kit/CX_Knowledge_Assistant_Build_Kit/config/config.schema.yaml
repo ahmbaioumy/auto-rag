@@ -17,7 +17,9 @@
 # Custom types (structured values; each field is edited on the screen named in `screen`)
 #   connection     one saved database connection (sources.sql_connections):
 #                    {id: string, name: string, dialect: sql_server | sqlite, server: string,
-#                     database: string (sqlite: the file path), username: string, password: secret string}
+#                     port: int (optional, range 1..65535; falls back to sources.port),
+#                     database: string (sqlite: the file path), username: string, password: secret string,
+#                     tls_cafile: path (optional), expected_hostname: string (optional)}
 #                  The Test button must confirm the account cannot write (rule 9).
 #   source_refresh  one per-source refresh override (refresh.per_source_overrides):
 #                    {source_id: string, schedule: string (cron-like or daily_time), max_age_hours: int,
