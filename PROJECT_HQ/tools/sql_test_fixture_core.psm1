@@ -18,12 +18,24 @@ $script:TargetIp = '127.0.0.1'
 $script:CspProvider = 'Microsoft Enhanced RSA and AES Cryptographic Provider'
 $script:DefaultBaseSqlKey = 'SOFTWARE\Microsoft\Microsoft SQL Server\MSSQL16.SQLEXPRESS\MSSQLServer'
 $script:DefaultMachineKeysDir = Join-Path $env:ProgramData 'Microsoft\Crypto\RSA\MachineKeys'
+# Absolute native tool paths: a bare name can resolve to another tool earlier on PATH (e.g. Git's whoami.exe).
+$script:System32Dir = Join-Path $env:SystemRoot 'System32'
+$script:CertutilExe = Join-Path $script:System32Dir 'certutil.exe'
+$script:IcaclsExe = Join-Path $script:System32Dir 'icacls.exe'
+$script:NetshExe = Join-Path $script:System32Dir 'netsh.exe'
+$script:WindowsPowerShellExe = Join-Path $script:System32Dir 'WindowsPowerShell\v1.0\powershell.exe'
 
 function Invoke-NativeCommand {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
         [Parameter(Mandatory = $true)][string[]]$Arguments
     )
+    if (-not [IO.Path]::IsPathRooted($FilePath)) {
+        throw "Native command must use an absolute path (PATH-hijack guard): $FilePath"
+    }
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        throw "Native command not found: $FilePath"
+    }
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -101,7 +113,7 @@ function New-RealSqlFixtureOps {
         }
         ImportPfx = {
             param([string]$PfxPath, [string]$Password, [string]$CspProvider)
-            return Invoke-NativeCommand -FilePath 'certutil.exe' -Arguments @('-f', '-p', $Password, '-csp', $CspProvider, '-importpfx', 'My', $PfxPath, 'NoRoot')
+            return Invoke-NativeCommand -FilePath $script:CertutilExe -Arguments @('-f', '-p', $Password, '-csp', $CspProvider, '-importpfx', 'My', $PfxPath, 'NoRoot')
         }
         GetCertKeyInfo = {
             param([string]$Thumbprint, [string]$CertStoreRoot = 'Cert:\LocalMachine\My')
@@ -144,8 +156,14 @@ function New-RealSqlFixtureOps {
             }
         }
         VerifyCertStore = {
-            param([string]$Thumbprint)
-            return Invoke-NativeCommand -FilePath 'certutil.exe' -Arguments @('-v', '-store', 'My', $Thumbprint)
+            param([string]$Thumbprint, [string]$StoreScope = 'LocalMachine')
+            if ($StoreScope -eq 'CurrentUser') {
+                return Invoke-NativeCommand -FilePath $script:CertutilExe -Arguments @('-user', '-v', '-store', 'My', $Thumbprint)
+            }
+            if ($StoreScope -ne 'LocalMachine') {
+                throw "Unsupported certificate store scope: $StoreScope"
+            }
+            return Invoke-NativeCommand -FilePath $script:CertutilExe -Arguments @('-v', '-store', 'My', $Thumbprint)
         }
         TestMachineKeyFile = {
             param([string]$UniqueName)
@@ -154,11 +172,11 @@ function New-RealSqlFixtureOps {
         }
         GrantMachineKeyAcl = {
             param([string]$UniqueName, [string]$Account)
-            return Invoke-NativeCommand -FilePath 'icacls.exe' -Arguments @((Join-Path $script:DefaultMachineKeysDir $UniqueName), '/grant', "${Account}:R")
+            return Invoke-NativeCommand -FilePath $script:IcaclsExe -Arguments @((Join-Path $script:DefaultMachineKeysDir $UniqueName), '/grant', "${Account}:R")
         }
         ReadMachineKeyAcl = {
             param([string]$UniqueName)
-            return Invoke-NativeCommand -FilePath 'icacls.exe' -Arguments @((Join-Path $script:DefaultMachineKeysDir $UniqueName))
+            return Invoke-NativeCommand -FilePath $script:IcaclsExe -Arguments @((Join-Path $script:DefaultMachineKeysDir $UniqueName))
         }
         TestCertExists = {
             param([string]$Thumbprint)
@@ -173,14 +191,14 @@ function New-RealSqlFixtureOps {
         }
         DelKeyCsp = {
             param([string]$CspProvider, [string]$KeyContainerName)
-            return Invoke-NativeCommand -FilePath 'certutil.exe' -Arguments @('-delkey', '-csp', $CspProvider, $KeyContainerName)
+            return Invoke-NativeCommand -FilePath $script:CertutilExe -Arguments @('-delkey', '-csp', $CspProvider, $KeyContainerName)
         }
         GetTcpListeners = {
             param([int]$Port)
             return @(Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue)
         }
         GetExcludedPortRanges = {
-            return Invoke-NativeCommand -FilePath 'netsh.exe' -Arguments @('int', 'ipv4', 'show', 'excludedportrange', 'protocol=tcp')
+            return Invoke-NativeCommand -FilePath $script:NetshExe -Arguments @('int', 'ipv4', 'show', 'excludedportrange', 'protocol=tcp')
         }
         GetWinEvents = {
             param([string]$ProviderName, [datetime]$StartTime)
@@ -198,12 +216,17 @@ function New-RealSqlFixtureOps {
         ReadErrorLogTail = {
             param([string]$LogPath)
             if (-not $LogPath -or -not (Test-Path -LiteralPath $LogPath)) { return '' }
-            $fs = [IO.File]::Open($LogPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
             try {
-                $sr = [IO.StreamReader]::new($fs, [Text.Encoding]::Unicode, $true)
-                try { return $sr.ReadToEnd() } finally { $sr.Close() }
+                $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+                $fs = [IO.File]::Open($LogPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+                try {
+                    $sr = [IO.StreamReader]::new($fs, [Text.Encoding]::Unicode, $true)
+                    try { return $sr.ReadToEnd() } finally { $sr.Close() }
+                }
+                finally { $fs.Close() }
             }
-            finally { $fs.Close() }
+            catch [IO.IOException] { return '' }
+            catch [UnauthorizedAccessException] { return '' }
         }
     }
 }
@@ -443,6 +466,15 @@ function Get-ErrorLogLinesSince {
     return @($accepted)
 }
 
+function Read-ErrorLogTailSafe {
+    param([hashtable]$Ops, [string]$LogPath)
+    try {
+        return [string](& $Ops.ReadErrorLogTail $LogPath)
+    }
+    catch [IO.IOException] { return '' }
+    catch [UnauthorizedAccessException] { return '' }
+}
+
 function Wait-SqlRestartAndVerify {
     param(
         [hashtable]$Ops,
@@ -481,7 +513,7 @@ function Wait-SqlRestartAndVerify {
 
     while ($true) {
         $events = @(& $Ops.GetWinEvents $script:ServiceName $RestartStart)
-        $rawLog = [string](& $Ops.ReadErrorLogTail $logPath)
+        $rawLog = Read-ErrorLogTailSafe -Ops $Ops -LogPath $logPath
         $logLines = @(Get-ErrorLogLinesSince -LogText $rawLog -SinceTime $RestartStart)
 
         foreach ($ev in $events) {
@@ -579,7 +611,7 @@ function Wait-SqlRestartAndVerify {
         & $Ops.SleepMs 1000
     }
 
-    $tail = & $Ops.ReadErrorLogTail $logPath
+    $tail = Read-ErrorLogTailSafe -Ops $Ops -LogPath $logPath
     throw "Timed out after $($Ops.LogVerifyTimeoutSec) s waiting for SQL Server startup verification. ErrorLog tail length=$($tail.Length)."
 }
 
@@ -610,6 +642,49 @@ function Remove-ImportedCertAndKey {
     }
     if (& $Ops.TestCertExists $Thumbprint) {
         throw "Failed to delete certificate from LocalMachine\My: $Thumbprint"
+    }
+}
+
+function Get-FixtureLaunchPlan {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('Apply', 'Undo')][string]$Mode,
+        [Parameter(Mandatory = $true)][string]$AdminScript,
+        [Parameter(Mandatory = $true)][string]$StatePath,
+        [Parameter(Mandatory = $true)][string]$ResultPath,
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [string]$PfxPath = '',
+        [string]$PfxPasswordPath = '',
+        [scriptblock]$SidProvider = { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+    )
+    $callerSid = [string](& $SidProvider)
+    if ([string]::IsNullOrWhiteSpace($callerSid)) {
+        throw 'PRECHECK_FAILED: could not determine the current Windows user SID; refusing to launch the elevated process.'
+    }
+    if (-not (Test-Path -LiteralPath $script:WindowsPowerShellExe -PathType Leaf)) {
+        throw "PRECHECK_FAILED: Windows PowerShell not found at $($script:WindowsPowerShellExe)."
+    }
+    $argList = @(
+        '-NoProfile',
+        '-ExecutionPolicy', 'Bypass',
+        '-File', "`"$AdminScript`"",
+        '-Mode', "`"$Mode`"",
+        '-StatePath', "`"$StatePath`"",
+        '-ResultPath', "`"$ResultPath`"",
+        '-RepoRoot', "`"$RepoRoot`""
+    )
+    if ($Mode -eq 'Apply') {
+        $argList += @('-ExpectedUserSid', "`"$callerSid`"")
+    }
+    if ($PfxPath) {
+        $argList += @('-PfxPath', "`"$PfxPath`"")
+    }
+    if ($PfxPasswordPath) {
+        $argList += @('-PfxPasswordPath', "`"$PfxPasswordPath`"")
+    }
+    return @{
+        PowerShellExe = $script:WindowsPowerShellExe
+        ArgList = $argList
+        CallerSid = $callerSid
     }
 }
 
@@ -1041,6 +1116,8 @@ function Invoke-SqlTestFixtureAdmin {
 Export-ModuleMember -Function @(
     'New-RealSqlFixtureOps',
     'Invoke-SqlTestFixtureAdmin',
+    'Invoke-NativeCommand',
+    'Get-FixtureLaunchPlan',
     'Read-RegistryKeySnapshot',
     'Set-RegistryValueWithKind',
     'Remove-RegistryValueIfPresent',

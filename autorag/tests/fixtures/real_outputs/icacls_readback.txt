@@ -1,4 +1,4 @@
-﻿C:\Users\lenovo\AppData\Local\Temp\icacls_probe_dbe30af9e7ba4d2e9096e239bcc86bec.txt NT SERVICE\MSSQL$SQLEXPRESS:(R)
+﻿<TEMP>\icacls_probe_dbe30af9e7ba4d2e9096e239bcc86bec.txt NT SERVICE\MSSQL$SQLEXPRESS:(R)
                                                                                      NT AUTHORITY\SYSTEM:(I)(F)
                                                                                      BUILTIN\Administrators:(I)(F)
 

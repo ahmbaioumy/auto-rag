@@ -171,7 +171,7 @@ $decText = [Text.Encoding]::UTF8.GetString($decBytes)
 $sid = & $ops.GetCurrentUserSid
 
 # 6. icacls read-back format check on scratch file
-$icaclsRead = & icacls.exe $env:SCRATCH_ACL_FILE 2>&1
+$icaclsRead = & (Join-Path $env:SystemRoot 'System32\icacls.exe') $env:SCRATCH_ACL_FILE 2>&1
 $icaclsRc = $LASTEXITCODE
 $icaclsJoined = $icaclsRead -join "`n"
 
@@ -180,12 +180,13 @@ $thumb = ''
 $keyInfo = $null
 $storeVHasKeySpec1 = $false
 try {
-    $impOut = & certutil.exe -user -f -p $env:PFX_PW -csp 'Microsoft Enhanced RSA and AES Cryptographic Provider' -importpfx My $env:PFX_PATH NoRoot 2>&1
+    $impOut = & (Join-Path $env:SystemRoot 'System32\certutil.exe') -user -f -p $env:PFX_PW -csp 'Microsoft Enhanced RSA and AES Cryptographic Provider' -importpfx My $env:PFX_PATH NoRoot 2>&1
     if ($LASTEXITCODE -ne 0) { throw "certutil -user -importpfx failed: $($impOut -join ' ')" }
     $c = Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -eq 'CN=localhost' -and $_.Issuer -eq 'CN=AutoRAG-Ephemeral-CA' } | Select-Object -First 1
     $thumb = $c.Thumbprint
     $keyInfo = & $ops.GetCertKeyInfo $thumb 'Cert:\CurrentUser\My'
-    $vOut = (& certutil.exe -user -v -store My $thumb 2>&1) -join "`n"
+    $vRes = & $ops.VerifyCertStore $thumb 'CurrentUser'
+    $vOut = ($vRes.output) -join "`n"
     $storeVHasKeySpec1 = ($vOut -match 'KeySpec\s*=\s*1\b') -and ($vOut -match 'Microsoft Enhanced RSA and AES Cryptographic Provider')
 }
 finally {

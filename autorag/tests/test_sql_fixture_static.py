@@ -219,6 +219,41 @@ $diffCmp = Compare-RegistrySnapshots -ExpectedSnapshots $parsed -ActualSnapshots
         self.assertTrue(any("added_value" in d and "UnexpectedAdded" in d for d in diffs))
         self.assertTrue(any("value_mismatch" in d and "BinVal" in d for d in diffs))
 
+    def test_no_bare_native_tool_names_in_fixture_scripts(self) -> None:
+        bare = {"certutil", "icacls", "netsh", "whoami", "powershell", "sqlcmd", "reg", "sc", "net", "cmd"}
+        for path in (_ADMIN_PS1, _CORE_PSM1, _REGLIB_PS1, _RUN_PS1, _DB_PS1):
+            ast_info = _parse_ps1_ast(path)
+            for c in ast_info["commands"]:  # type: ignore[union-attr]
+                name = str(c.get("name", "")).lower()
+                stem = name[:-4] if name.endswith(".exe") else name
+                self.assertNotIn(stem, bare, f"Bare native call '{name}' in {path.name}: {c.get('text')}")
+            src = path.read_text(encoding="utf-8")
+            code = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("#"))
+            self.assertIsNone(
+                re.search(r"(?i)-FilePath\s+['\"]?(?:certutil|icacls|netsh|whoami|powershell|sqlcmd)(?:\.exe)?['\"]?(?:\s|$)", code),
+                f"Bare -FilePath native name in {path.name}",
+            )
+            self.assertIsNone(
+                re.search(r"(?im)^\s*&?\s*['\"]?(?:certutil|icacls|netsh|whoami|powershell|sqlcmd)(?:\.exe)?['\"]?\s", code),
+                f"Bare native invocation at line start in {path.name}",
+            )
+        run_src = _RUN_PS1.read_text(encoding="utf-8")
+        self.assertNotIn("whoami", "\n".join(ln for ln in run_src.splitlines() if not ln.lstrip().startswith("#")))
+        self.assertIn("Get-FixtureLaunchPlan", run_src)
+
+    def test_fixtures_have_no_user_identifiers(self) -> None:
+        fixtures = _REPO_ROOT / "autorag" / "tests" / "fixtures" / "real_outputs"
+        user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+        needles = ["C:\\Users\\", "c:\\users\\", "S-1-5-21-"]
+        if user:
+            needles.append(user.lower())
+        files = [p for p in fixtures.rglob("*") if p.is_file()]
+        self.assertTrue(files)
+        for p in files:
+            text = p.read_bytes().decode("utf-8", errors="replace").lower()
+            for n in needles:
+                self.assertNotIn(n.lower(), text, f"{p.name} leaks {n!r}")
+
     def test_fixture_sql_grep_safety(self) -> None:
         self.assertTrue(_FIXTURE_SQL.is_file(), f"Missing {_FIXTURE_SQL}")
         sql = _FIXTURE_SQL.read_text(encoding="utf-8")

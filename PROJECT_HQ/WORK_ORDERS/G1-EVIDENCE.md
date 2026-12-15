@@ -322,6 +322,12 @@ KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384
 
 ---
 
+## 10b. Live SQL — pending S3
+
+- Status: **pending S3** (no live SQL run yet; S2 proves the fixture only against fakes + read-only/CurrentUser real ops).
+- Caveat: the 26013 / 26022 fakes in `test_sql_fixture_behavior.ps1` are built from the `sys.messages` templates (`autorag/tests/fixtures/real_outputs/sys_messages_1033.json`), because those messages do not exist in this box's logs before S3 (no cert-bound restart has happened yet). The real 26013/26022 lines (WinEvent and ERRORLOG) get captured at S3 and must replace/confirm the fakes.
+- Mutation check: `PROJECT_HQ/tools/mutation_check_sql_fixture.py` (15 mutants, all KILLED at fix 3).
+
 ## 11. WO-G1-REUSE (Items a, b, d; V1–V9)
 
 - **Authority:** `PROJECT_HQ/WORK_ORDERS/WO-G1-REUSE-STAMP.md`, `PROJECT_HQ/WORK_ORDERS/WO-G1-REUSE-plan.md` v2 (SHA-256 `3A03DDB550380C5D4608D4D7CECA6BA37189BD7252B27A03244DA52144CBABFA`).

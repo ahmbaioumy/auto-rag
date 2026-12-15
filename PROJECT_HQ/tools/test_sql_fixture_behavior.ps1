@@ -211,6 +211,16 @@ function New-FakeEnv {
         fail_f4_non_loopback_listener = $false
         use_errorlog_only = $false
         fail_errorlog_26018 = $false
+        errorlog_wrong_thumb = $false
+        errorlog_nonloopback = $false
+        errorlog_with_26018 = $false
+        errorlog_throw_polls = 0
+        errorlog_reads = 0
+        restore_listen_only = $false
+        fail_restore_verify = $false
+        fail_f4_nonloopback_26022_event = $false
+        fail_cng_with_names = $false
+        delkey_ineffective = $false
         inject_drift_on_restart = $false
         fail_restore_restart = $false
         post_apply_listening = $false
@@ -238,6 +248,8 @@ function New-FakeEnv {
     $msg26014 = Format-SysMessage -Id '26014' -ArgsList @($newThumb)
     $msg26018 = Format-SysMessage -Id '26018'
     $msg26022Loop = Format-SysMessage -Id '26022' -ArgsList @('127.0.0.1', 'ipv4', 14330, 1)
+    $msg26022Other = Format-SysMessage -Id '26022' -ArgsList @('192.168.0.168', 'ipv4', 14330, 1)
+    $msg26022Any = Format-SysMessage -Id '26022' -ArgsList @('any', 'ipv4', 1433, 1)
 
     $ops = @{
         RegistryHive = [Microsoft.Win32.RegistryHive]::CurrentUser
@@ -330,6 +342,9 @@ function New-FakeEnv {
         GetCertKeyInfo = {
             param([string]$Thumb)
             $fake.calls.Add("get_key_info:$Thumb")
+            if ($fake.fail_cng_with_names) {
+                return @{ is_cng = $true; key_container_name = "kc_$Thumb"; unique_key_container_name = "ukc_$Thumb"; provider_name = ''; key_number = '' }
+            }
             if ($fake.fail_cng) {
                 return @{ is_cng = $true; key_container_name = ''; unique_key_container_name = ''; provider_name = ''; key_number = '' }
             }
@@ -394,7 +409,9 @@ function New-FakeEnv {
             param([string]$Csp, [string]$Kc)
             $fake.calls.Add("delkey_csp:$Kc")
             $thumb = $Kc -replace '^kc_', ''
-            [void]$fake.key_files.Remove("ukc_$thumb")
+            if (-not $fake.delkey_ineffective) {
+                [void]$fake.key_files.Remove("ukc_$thumb")
+            }
             return @{ exit_code = 0; output = @('CertUtil: -delkey command completed successfully.') }
         }.GetNewClosure()
         GetTcpListeners = {
@@ -427,6 +444,15 @@ function New-FakeEnv {
             param([string]$ProviderName, [datetime]$StartTime)
             if ($fake.use_errorlog_only -or $fake.fail_errorlog_26018) {
                 return @()
+            }
+            if ($fake.fail_restore_verify -and $fake.restart_count -ge 2) {
+                return @()
+            }
+            if ($fake.restart_count -eq 1 -and $fake.fail_f4_nonloopback_26022_event) {
+                return @(
+                    [pscustomobject]@{ Id = 26013; Message = $msg26013Good },
+                    [pscustomobject]@{ Id = 26022; Message = $msg26022Other }
+                )
             }
             if ($fake.restart_count -eq 1 -and $fake.fail_f4_26018_with_valid) {
                 # 26018 alongside 26013+26022 (kills mutant M7!)
@@ -461,13 +487,28 @@ function New-FakeEnv {
             param([string]$P)
             $oldTs = (Get-Date).AddMinutes(-10).ToString('yyyy-MM-dd HH:mm:ss.ff')
             $nowTs = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.ff')
+            $fake.errorlog_reads++
+            if ($fake.errorlog_reads -le $fake.errorlog_throw_polls) {
+                throw [IO.IOException]::new('simulated transient ERRORLOG sharing violation')
+            }
+            if ($fake.fail_restore_verify -and $fake.restart_count -ge 2) {
+                return ''
+            }
+            if ($fake.restore_listen_only -and $fake.restart_count -ge 2) {
+                # Only the 'Server is listening on' line is available after restore (kills mutant N14)
+                return "$nowTs Server      $msg26022Any`r`n"
+            }
             if ($fake.fail_errorlog_26018) {
                 return "$nowTs spid12s     $msg26018`r`n"
             }
             if ($fake.use_errorlog_only) {
                 if ($fake.post_apply_listening) {
+                    $goodMsg = if ($fake.errorlog_wrong_thumb) { $msg26013Wrong } else { $msg26013Good }
                     # Include an OLD pre-restart 26018 line to prove time filtering ignores it!
-                    return "$oldTs spid10s     $msg26018`r`n$nowTs spid12s     $msg26013Good`r`n$nowTs Server      $msg26022Loop`r`n"
+                    $txt = "$oldTs spid10s     $msg26018`r`n$nowTs spid12s     $goodMsg`r`n$nowTs Server      $msg26022Loop`r`n"
+                    if ($fake.errorlog_nonloopback) { $txt += "$nowTs Server      $msg26022Other`r`n" }
+                    if ($fake.errorlog_with_26018) { $txt += "$nowTs spid12s     $msg26018`r`n" }
+                    return $txt
                 }
                 return "$nowTs spid12s     $msg26018`r`n"
             }
@@ -549,13 +590,27 @@ Invoke-Case -Name 'a_happy_path_apply_errorlog_only' -Body {
     Assert-Equal 'errorlog' $res.verification.source 'Source must be errorlog when WinEvent is empty'
 }
 
+Invoke-Case -Name 'a_errorlog_read_throws_for_n_polls_then_succeeds' -Body {
+    param($basePath, $tempDir)
+    New-ScratchHkcuTree -BasePath $basePath
+    $envObj = New-FakeEnv -BasePath $basePath -TempDir $tempDir -Overrides @{ use_errorlog_only = $true; errorlog_throw_polls = 3 }
+    Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $envObj.pfx_path -PfxPasswordPath $envObj.dpapi_path `
+        -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
+
+    $res = Get-Content -LiteralPath $envObj.result_path -Raw | ConvertFrom-Json
+    Assert-Equal 'PASS' $res.status 'Transient ERRORLOG read errors must be retried, then PASS'
+    Assert-Equal 'errorlog' $res.verification.source 'Source must be errorlog'
+    Assert-True ($envObj.fake.errorlog_reads -gt 3) 'ERRORLOG must have been polled again after the transient failures'
+}
+
 # =============================================================================
 # (b) Failure injected at EVERY step + mutant killers (M2/M3/M7/M8/M10/M13)
 # =============================================================================
 $preRegFaults = @(
     @{ name = 'b_fail_import'; ov = @{ fail_import = $true } },
     @{ name = 'b_fail_import_multi_certs'; ov = @{ import_two_certs = $true } },
-    @{ name = 'b_fail_cng_private_key'; ov = @{ fail_cng = $true } },
+    @{ name = 'b_fail_cng_private_key'; ov = @{ fail_cng = $true }; err_like = '*CNG*' },
+    @{ name = 'b_fail_cng_private_key_with_names'; ov = @{ fail_cng_with_names = $true }; err_like = '*CNG*' },
     @{ name = 'b_fail_provider_check'; ov = @{ fail_provider = $true } },
     @{ name = 'b_fail_keyspec_check'; ov = @{ fail_keyspec = $true } },
     @{ name = 'b_fail_key_names'; ov = @{ fail_key_names = $true } },
@@ -575,6 +630,9 @@ foreach ($f in $preRegFaults) {
 
         $res = Get-Content -LiteralPath $envObj.result_path -Raw | ConvertFrom-Json
         Assert-Equal 'ROLLED_BACK' $res.status "$($f.name) must return ROLLED_BACK"
+        if ($f.ContainsKey('err_like')) {
+            Assert-True ($res.error -like $f.err_like) "$($f.name) error must match $($f.err_like) (got: $($res.error))"
+        }
         Assert-Equal 0 $envObj.fake.restart_count "$($f.name) must NOT restart SQL Server before registry writes"
         Assert-Equal $beforeExport (Export-FullHkcuTree -BasePath $basePath) "$($f.name) registry must be byte-exact"
         Assert-True ($envObj.fake.certs.Count -eq 1 -and $envObj.fake.certs.Contains($envObj.fake.existing_thumb)) "$($f.name) must leave only existing unrelated cert"
@@ -617,7 +675,11 @@ $postRegFaults = @(
     @{ name = 'b_fail_f4_26014'; ov = @{ fail_f4_26014 = $true } },
     @{ name = 'b_fail_f4_26013_wrong_thumbprint'; ov = @{ fail_f4_wrong_thumb = $true } },
     @{ name = 'b_fail_f4_non_loopback_listener'; ov = @{ fail_f4_non_loopback_listener = $true } },
-    @{ name = 'b_fail_errorlog_26018'; ov = @{ fail_errorlog_26018 = $true } }
+    @{ name = 'b_fail_errorlog_26018'; ov = @{ fail_errorlog_26018 = $true } },
+    @{ name = 'b_fail_errorlog_only_wrong_thumbprint'; ov = @{ use_errorlog_only = $true; errorlog_wrong_thumb = $true } },
+    @{ name = 'b_fail_errorlog_only_non_loopback_listen_line'; ov = @{ use_errorlog_only = $true; errorlog_nonloopback = $true } },
+    @{ name = 'b_fail_errorlog_only_26018_alongside_valid_lines'; ov = @{ use_errorlog_only = $true; errorlog_with_26018 = $true } },
+    @{ name = 'b_fail_f4_non_loopback_26022_event'; ov = @{ fail_f4_nonloopback_26022_event = $true } }
 )
 foreach ($f in $postRegFaults) {
     Invoke-Case -Name $f.name -Body {
@@ -653,6 +715,36 @@ Invoke-Case -Name 'b_fail_rollback_readback_detects_drift' -Body {
     Assert-True ($res.rollback_error -like '*StrayDriftValue*') 'Rollback error must name StrayDriftValue'
     Assert-True ($envObj.fake.certs.Contains($envObj.fake.new_thumb)) 'Cert kept on read-back verification failure'
     Assert-True (Test-Path -LiteralPath $envObj.state_path) 'State file kept on read-back verification failure'
+}
+
+# Restore verify (not the restart) fails -> CRASHED and cert KEPT (kills mutant N2)
+Invoke-Case -Name 'b_fail_restore_verify_keeps_cert' -Body {
+    param($basePath, $tempDir)
+    New-ScratchHkcuTree -BasePath $basePath
+    $envObj = New-FakeEnv -BasePath $basePath -TempDir $tempDir -Overrides @{ fail_f4_26018 = $true; fail_restore_verify = $true }
+    Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $envObj.pfx_path -PfxPasswordPath $envObj.dpapi_path `
+        -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
+
+    $res = Get-Content -LiteralPath $envObj.result_path -Raw | ConvertFrom-Json
+    Assert-Equal 'CRASHED' $res.status 'Restore verification failure must return CRASHED (kills N2)'
+    Assert-True ($res.rollback_error -like '*Timed out*') 'Rollback error must be the restore verification timeout'
+    Assert-True ($envObj.fake.certs.Contains($envObj.fake.new_thumb)) 'Cert MUST BE KEPT when restore verification fails'
+    Assert-True (Test-Path -LiteralPath $envObj.state_path) 'State file MUST BE KEPT when restore verification fails'
+}
+
+# MachineKeys file survives cert + delkey -> rollback must CRASH, not claim ROLLED_BACK (kills mutant N10)
+Invoke-Case -Name 'b_fail_key_file_left_behind_crashes' -Body {
+    param($basePath, $tempDir)
+    New-ScratchHkcuTree -BasePath $basePath
+    $envObj = New-FakeEnv -BasePath $basePath -TempDir $tempDir -Overrides @{ fail_icacls_grant = $true; delkey_fallback_needed = $true; delkey_ineffective = $true }
+    Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $envObj.pfx_path -PfxPasswordPath $envObj.dpapi_path `
+        -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
+
+    $res = Get-Content -LiteralPath $envObj.result_path -Raw | ConvertFrom-Json
+    Assert-Equal 'CRASHED' $res.status 'Leftover MachineKeys file must return CRASHED (kills N10)'
+    Assert-True ($res.rollback_error -like '*MachineKeys*') 'Rollback error must name the MachineKeys file'
+    Assert-True ($envObj.fake.key_files.Contains("ukc_$($envObj.fake.new_thumb)")) 'Leftover key file is still present'
+    Assert-True (Test-Path -LiteralPath $envObj.state_path) 'State file MUST BE KEPT'
 }
 
 # Restore-restart failure -> CRASHED and cert KEPT!
@@ -733,6 +825,7 @@ Invoke-Case -Name 'e_undo_happy_path' -Body {
     Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $envObj.pfx_path -PfxPasswordPath $envObj.dpapi_path `
         -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
     Assert-True ((Export-FullHkcuTree -BasePath $basePath) -ne $beforeExport) 'Apply must have modified HKCU'
+    $envObj.fake.restarted_deps.Clear()
 
     $undoResult = Join-Path $tempDir 'undo_result.json'
     Invoke-SqlTestFixtureAdmin -Mode Undo -StatePath $envObj.state_path -ResultPath $undoResult -RepoRoot $tempDir -Ops $envObj.ops
@@ -744,6 +837,40 @@ Invoke-Case -Name 'e_undo_happy_path' -Body {
     $idxUndoRestart = $envObj.fake.calls.IndexOf('restart_service#2:MSSQL$SQLEXPRESS')
     $idxUndoDelCert = $envObj.fake.calls.IndexOf("remove_cert:$($envObj.fake.new_thumb)")
     Assert-True ($idxUndoRestart -ge 0 -and $idxUndoDelCert -gt $idxUndoRestart) 'Undo deletes cert only AFTER verified restart'
+    Assert-True ($envObj.fake.restarted_deps.Contains('SQLAgent$SQLEXPRESS')) 'Undo must restart the running dependent service (kills N7)'
+    Assert-True (-not $envObj.fake.restarted_deps.Contains('StoppedDep')) 'Undo must NOT start the stopped dependent'
+}
+
+Invoke-Case -Name 'e_undo_registry_drift_detected' -Body {
+    param($basePath, $tempDir)
+    New-ScratchHkcuTree -BasePath $basePath
+    $envObj = New-FakeEnv -BasePath $basePath -TempDir $tempDir
+    Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $envObj.pfx_path -PfxPasswordPath $envObj.dpapi_path `
+        -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
+    $hkcu = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64)
+    $k = $hkcu.OpenSubKey("$basePath\SuperSocketNetLib", $true)
+    $k.SetValue('StrayDriftValue', [int]999, [Microsoft.Win32.RegistryValueKind]::DWord)
+    $k.Close(); $hkcu.Close()
+
+    $undoResult = Join-Path $tempDir 'undo_result.json'
+    Invoke-SqlTestFixtureAdmin -Mode Undo -StatePath $envObj.state_path -ResultPath $undoResult -RepoRoot $tempDir -Ops $envObj.ops
+    $res = Get-Content -LiteralPath $undoResult -Raw | ConvertFrom-Json
+    Assert-Equal 'CRASHED' $res.status 'Undo with registry drift must return CRASHED (kills N6)'
+    Assert-True ($res.error -like '*StrayDriftValue*') 'Undo error must name StrayDriftValue'
+    Assert-True ($envObj.fake.certs.Contains($envObj.fake.new_thumb)) 'Undo drift must KEEP cert'
+    Assert-True (Test-Path -LiteralPath $envObj.state_path) 'Undo drift must KEEP state file'
+}
+
+Invoke-Case -Name 'e_undo_restore_verified_by_errorlog_listening_line' -Body {
+    param($basePath, $tempDir)
+    New-ScratchHkcuTree -BasePath $basePath
+    $envObj = New-FakeEnv -BasePath $basePath -TempDir $tempDir -Overrides @{ use_errorlog_only = $true; restore_listen_only = $true }
+    Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $envObj.pfx_path -PfxPasswordPath $envObj.dpapi_path `
+        -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
+    $undoResult = Join-Path $tempDir 'undo_result.json'
+    Invoke-SqlTestFixtureAdmin -Mode Undo -StatePath $envObj.state_path -ResultPath $undoResult -RepoRoot $tempDir -Ops $envObj.ops
+    $res = Get-Content -LiteralPath $undoResult -Raw | ConvertFrom-Json
+    Assert-Equal 'PASS' $res.status 'Restore verified by the ERRORLOG listening line alone must PASS (kills N14)'
 }
 
 Invoke-Case -Name 'e_undo_failed_restart_keeps_cert' -Body {
@@ -772,6 +899,91 @@ Invoke-Case -Name 'e_undo_missing_state_precheck_failed' -Body {
     Assert-Equal 'PRECHECK_FAILED' $res.status 'Undo with missing state must return PRECHECK_FAILED'
     Assert-Equal $false $res.changed 'Undo missing state changed must be false'
     Assert-Equal 0 $envObj.fake.restart_count 'No restart on missing state'
+}
+
+# =============================================================================
+# (f) Real-op behaviour that needs no admin: ERRORLOG locks, PATH-hijack immunity, launch plan
+# =============================================================================
+Invoke-Case -Name 'f_real_readerrorlog_tolerates_locks' -Body {
+    param($basePath, $tempDir)
+    $ops = New-RealSqlFixtureOps
+    $f = Join-Path $tempDir 'ERRORLOG'
+    [IO.File]::WriteAllText($f, "2026-12-15 10:00:00.00 Server      line1`r`n", [Text.Encoding]::Unicode)
+    $h = [IO.File]::Open($f, [IO.FileMode]::Open, [IO.FileAccess]::Write, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        $r = [string](& $ops.ReadErrorLogTail $f)
+        Assert-True ($r -like '*line1*') 'ERRORLOG held open for write by another process must be readable'
+    }
+    finally { $h.Close() }
+    $h = [IO.File]::Open($f, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $r2 = [string](& $ops.ReadErrorLogTail $f)
+        Assert-Equal '' $r2 'Exclusively locked ERRORLOG must return empty (retry next poll), not throw'
+    }
+    finally { $h.Close() }
+    Assert-Equal '' ([string](& $ops.ReadErrorLogTail (Join-Path $tempDir 'missing.log'))) 'Missing ERRORLOG returns empty'
+}
+
+Invoke-Case -Name 'f_native_calls_ignore_hijacked_path' -Body {
+    param($basePath, $tempDir)
+    $fakeBin = Join-Path $tempDir 'fakebin'
+    New-Item -ItemType Directory -Path $fakeBin -Force | Out-Null
+    $src = @'
+using System; using System.IO; using System.Reflection;
+public static class FakeTool { public static int Main(string[] a) {
+  File.AppendAllText(Assembly.GetExecutingAssembly().Location + ".called", string.Join(" ", a) + "\n");
+  Console.WriteLine("FAKE_TOOL_HIJACKED"); return 77; } }
+'@
+    $master = Join-Path $fakeBin 'fake_master.exe'
+    Add-Type -TypeDefinition $src -OutputAssembly $master -OutputType ConsoleApplication
+    foreach ($n in @('whoami', 'certutil', 'icacls', 'netsh', 'powershell')) {
+        Copy-Item -LiteralPath $master -Destination (Join-Path $fakeBin "$n.exe")
+    }
+    $oldPath = $env:PATH
+    $env:PATH = "$fakeBin;$oldPath"
+    try {
+        foreach ($n in @('whoami', 'certutil', 'icacls', 'netsh', 'powershell')) {
+            $resolved = (Get-Command "$n.exe" -CommandType Application | Select-Object -First 1).Source
+            Assert-Equal (Join-Path $fakeBin "$n.exe") $resolved "Precondition: fake $n.exe must come first on PATH"
+        }
+        $realSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $plan = Get-FixtureLaunchPlan -Mode Apply -AdminScript 'C:\x\admin.ps1' -StatePath 'C:\x\s.json' -ResultPath 'C:\x\r.json' -RepoRoot 'C:\x' -PfxPath 'C:\x\a.pfx' -PfxPasswordPath 'C:\x\a.dpapi'
+        Assert-Equal $realSid $plan.CallerSid 'Caller SID must come from .NET, not a hijacked whoami.exe'
+        Assert-Equal (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') $plan.PowerShellExe 'powershell.exe must be the absolute System32 path'
+        Assert-True ($plan.ArgList -contains '-ExpectedUserSid') 'Apply plan must pass -ExpectedUserSid'
+        $undoPlan = Get-FixtureLaunchPlan -Mode Undo -AdminScript 'C:\x\admin.ps1' -StatePath 'C:\x\s.json' -ResultPath 'C:\x\r.json' -RepoRoot 'C:\x'
+        Assert-True (-not ($undoPlan.ArgList -contains '-ExpectedUserSid')) 'Undo plan must not pass -ExpectedUserSid'
+
+        $ops = New-RealSqlFixtureOps
+        $net = & $ops.GetExcludedPortRanges
+        Assert-Equal 0 $net.exit_code 'Real netsh must be used (exit 0)'
+        Assert-True (-not (($net.output -join "`n") -match 'FAKE_TOOL_HIJACKED')) 'netsh must not be the fake'
+        $cu = & $ops.VerifyCertStore '0000000000000000000000000000000000000000' 'CurrentUser'
+        Assert-True ($cu.exit_code -ne 77) 'certutil must not be the fake'
+        Assert-True (-not (($cu.output -join "`n") -match 'FAKE_TOOL_HIJACKED')) 'certutil output must not come from the fake'
+        Assert-True ((($cu.output -join "`n") -match '(?i)certutil')) 'Real certutil output expected'
+        $ic = & $ops.ReadMachineKeyAcl 'nonexistent_probe_key_999'
+        Assert-True ($ic.exit_code -ne 77) 'icacls must not be the fake'
+        Assert-True (-not (($ic.output -join "`n") -match 'FAKE_TOOL_HIJACKED')) 'icacls output must not come from the fake'
+        $threw = $false
+        try { Invoke-NativeCommand -FilePath 'certutil.exe' -Arguments @('-?') | Out-Null } catch { $threw = $true }
+        Assert-True $threw 'Invoke-NativeCommand must refuse a bare (non-absolute) command name'
+    }
+    finally { $env:PATH = $oldPath }
+    $called = @(Get-ChildItem -LiteralPath $fakeBin -Filter '*.called' -ErrorAction SilentlyContinue)
+    Assert-Equal 0 $called.Count 'No fake tool may have been executed'
+}
+
+Invoke-Case -Name 'f_launch_plan_fails_closed_on_empty_sid' -Body {
+    param($basePath, $tempDir)
+    $threw = $false
+    $msg = ''
+    try {
+        Get-FixtureLaunchPlan -Mode Apply -AdminScript 'C:\x\admin.ps1' -StatePath 'C:\x\s.json' -ResultPath 'C:\x\r.json' -RepoRoot 'C:\x' -SidProvider { '' } | Out-Null
+    }
+    catch { $threw = $true; $msg = $_.Exception.Message }
+    Assert-True $threw 'Empty SID must abort the launch plan'
+    Assert-True ($msg -like 'PRECHECK_FAILED*') 'Empty SID error must be a PRECHECK_FAILED message'
 }
 
 $summary = @{

@@ -40,6 +40,27 @@ if (-not (Test-Path -LiteralPath $AdminScript)) {
     throw "Missing admin script: $AdminScript"
 }
 
+Import-Module -Name (Join-Path $PSScriptRoot 'sql_test_fixture_core.psm1') -Force
+
+function Remove-TempSecretFiles {
+    foreach ($f in @($PfxPath, $PfxPasswordPath)) {
+        if ($f -and (Test-Path -LiteralPath $f)) {
+            Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# Pre-launch part (testable without RunAs): caller SID via .NET (never a bare whoami.exe) + absolute powershell.exe path. Fails CLOSED.
+try {
+    $plan = Get-FixtureLaunchPlan -Mode $Mode -AdminScript $AdminScript -StatePath $StatePath -ResultPath $ResultPath `
+        -RepoRoot $RepoRoot -PfxPath $PfxPath -PfxPasswordPath $PfxPasswordPath
+}
+catch {
+    Remove-TempSecretFiles
+    Write-Output (@{ status = 'PRECHECK_FAILED'; changed = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    exit 1
+}
+
 if (Test-Path -LiteralPath $ResultPath) {
     $ts = Get-Date -Format 'yyyyMMddHHmmss'
     $archived = "$ResultPath.old-$ts"
@@ -47,44 +68,13 @@ if (Test-Path -LiteralPath $ResultPath) {
     Write-Host "Archived stale result file to $archived"
 }
 
-# Record caller Windows SID (whoami /user) so admin script detects UAC approval under a different account (DPAPI CurrentUser)
-$callerSid = ''
-$whoamiLine = (& whoami.exe /user /fo csv /nh 2>&1) | Select-Object -First 1
-if ($LASTEXITCODE -eq 0 -and $whoamiLine -match '"[^"]+","([^"]+)"') {
-    $callerSid = $Matches[1]
-}
-
-$argList = @(
-    '-NoProfile',
-    '-ExecutionPolicy', 'Bypass',
-    '-File', "`"$AdminScript`"",
-    '-Mode', "`"$Mode`"",
-    '-StatePath', "`"$StatePath`"",
-    '-ResultPath', "`"$ResultPath`"",
-    '-RepoRoot', "`"$RepoRoot`""
-)
-if ($callerSid -and $Mode -eq 'Apply') {
-    $argList += @('-ExpectedUserSid', "`"$callerSid`"")
-}
-if ($PfxPath) {
-    $argList += @('-PfxPath', "`"$PfxPath`"")
-}
-if ($PfxPasswordPath) {
-    $argList += @('-PfxPasswordPath', "`"$PfxPasswordPath`"")
-}
-
 Write-Host "Waiting for Windows admin prompt ($Mode)..."
 try {
-    $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -Verb RunAs -WindowStyle Hidden -PassThru
+    $proc = Start-Process -FilePath $plan.PowerShellExe -ArgumentList $plan.ArgList -Verb RunAs -WindowStyle Hidden -PassThru
 }
 catch [System.ComponentModel.Win32Exception] {
     if ($_.Exception.NativeErrorCode -eq 1223) {
-        if ($PfxPath -and (Test-Path -LiteralPath $PfxPath)) {
-            Remove-Item -LiteralPath $PfxPath -Force -ErrorAction SilentlyContinue
-        }
-        if ($PfxPasswordPath -and (Test-Path -LiteralPath $PfxPasswordPath)) {
-            Remove-Item -LiteralPath $PfxPasswordPath -Force -ErrorAction SilentlyContinue
-        }
+        Remove-TempSecretFiles
         Write-Output '{"status":"NO_ELEVATION","reason":"User cancelled or declined UAC prompt (Win32 1223)."}'
         exit 2
     }
