@@ -33,13 +33,22 @@ tds_tls:
   listen_pending_limit: 8
   cert_validity_days: 5
   cert_skew_minutes: 5
+  server_join_timeout_sec: 1.0
 
 egress:
   forwarder_listen_pending_limit: 8
   forwarder_accept_poll_sec: 0.2
+  forwarder_join_timeout_sec: 1.0
+  child_kill_wait_sec: 2.0
   watchdog_min_poll_sec: 0.01
   max_poll_gap_alert_ms: 500
   self_test_detect_exit_code: 99
+
+model_adapter:
+  startup_error_tail_chars: 400
+
+audit:
+  sentinel_no_port: 0
 
 pack_validator:
   formula_error_snippet_len: 25

@@ -106,7 +106,7 @@ class ReadOnlySqlConnector:
             pid=os.getpid(),
             protocol=self._dialect.upper(),
             remote_ip=str(self._config.get("network.engine_host")),
-            remote_port=0,
+            remote_port=int(get_engine_setting("audit", "sentinel_no_port")),
             details=details or {},
         )
 
@@ -208,7 +208,7 @@ class ReadOnlySqlConnector:
                     pid=os.getpid(),
                     protocol="KEYRING",
                     remote_ip=str(svc.safety_floor("network.engine_host")),
-                    remote_port=0,
+                    remote_port=int(get_engine_setting("audit", "sentinel_no_port")),
                     details={"service_name": service_name, "username": username, "error": type(exc).__name__},
                 )
             raise CredentialVaultError(svc.get_message("MSG-ACC-04")) from exc
@@ -221,7 +221,7 @@ class ReadOnlySqlConnector:
                     pid=os.getpid(),
                     protocol="KEYRING",
                     remote_ip=str(svc.safety_floor("network.engine_host")),
-                    remote_port=0,
+                    remote_port=int(get_engine_setting("audit", "sentinel_no_port")),
                     details={"service_name": service_name, "username": username},
                 )
             raise CredentialVaultError(svc.get_message("MSG-ACC-04"))

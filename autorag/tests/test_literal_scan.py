@@ -26,37 +26,50 @@ _PROMPT_HINT_RE = re.compile(
 # Protocol/RFC1918 constants explicitly permitted by config-first SKILL.md rule 4.
 _ALLOWED_RFC1918_CIDRS = frozenset({"10.0.0.0", "172.16.0.0", "192.168.0.0"})
 
-# Default-deny numeric allowlist: every permitted numeric literal must have a 1-line reason.
-_ALLOWED_NUMERIC_LITERALS: dict[int | float, str] = {
-    0: "Arithmetic identity, zero-based index, or success exit code",
-    1: "Arithmetic unit, step increment, or single-item count",
-    -1: "Arithmetic decrement or last-element slice index",
-    2: "Binary split/pair unpacking or two-argument arithmetic",
-    100: "Percentage scale factor (100%)",
-    3: "SQL 3-part table name limit (catalog.schema.table)",
-    4: "4-byte IPv4 octet count / 4-byte TDS wire length prefix / getaddrinfo sockaddr index",
-    6: "IPv6 protocol version number (ipaddress.version == 6)",
-    8: "8-bit byte width / 8-byte TDS packet header length",
-    10: "TDS 7.x LOGINACK fixed wire-header byte length (0xAD)",
-    16: "TDS 7.x LOGIN7 packet type byte (0x10) / 16-bit integer width",
-    18: "TDS 7.x PRELOGIN packet type byte (0x12)",
-    24: "IPv4 /24 CIDR minimum prefix length safety floor / 24-hour day",
-    64: "SHA-256 hex digest length (256 bits / 4 bits per hex char)",
-    80: "Standard HTTP default port (RFC 9110)",
-    173: "TDS 7.x LOGINACK token byte (0xAD)",
-    200: "HTTP 200 OK lower boundary (RFC 9110)",
-    253: "TDS 7.x DONE token byte (0xFD)",
-    255: "Single-byte bitmask (0xFF) / TDS PRELOGIN terminator",
-    300: "HTTP 3xx redirection boundary (RFC 9110)",
-    400: "HTTP 4xx client-error boundary (RFC 9110)",
-    443: "Standard HTTPS default port (RFC 9110)",
-    2048: "2048-bit RSA key size minimum for TLS certificates",
-    4096: "4 KiB socket recv buffer size",
-    65537: "Standard RSA public exponent (0x10001)",
-    1000.0: "Milliseconds-per-second SI unit conversion",
-    1946157060: "TDS 7.4 wire protocol version constant (0x74000004)",
-    251658240: "TDS 7.4 product version wire constant (0x0F000000)",
-}
+# Small numbers and byte/bit constants permitted ONLY in safe non-operational contexts
+# (arithmetic, indexing/slicing, range() bounds, bit ops, len()/protocol comparisons).
+_ALLOWED_SMALL_INTS: frozenset[int] = frozenset({0, 1, -1, 2, 100})
+_ALLOWED_SMALL_FLOATS: frozenset[float] = frozenset({0.0})
+_ALLOWED_BYTE_BIT_CONSTANTS: frozenset[int] = frozenset(
+    {
+        3,
+        4,
+        6,
+        8,
+        10,
+        16,
+        18,
+        24,
+        64,
+        80,
+        173,
+        200,
+        253,
+        255,
+        300,
+        400,
+        443,
+        2048,
+        4096,
+        65537,
+        1946157060,
+        251658240,
+    }
+)
+_ALLOWED_SI_FLOATS: frozenset[float] = frozenset({1000.0})
+_ALLOWED_CRYPTO_PARAMS = frozenset({"public_exponent", "key_size"})
+
+_FORBIDDEN_NUMERIC_CALL_RE = re.compile(
+    r"(?:^|_)(?:time|socket|thread|sleep|settimeout|listen|join|wait|timeout|port|limit)(?:$|_)|(?:^|_)max_",
+    re.IGNORECASE,
+)
+_FORBIDDEN_NUMERIC_NAME_RE = re.compile(
+    r"(?:^|_)(?:timeout|wait|port|limit|max|min|size|len|retries|interval|delay|ms|sec)(?:$|_)",
+    re.IGNORECASE,
+)
+_STATUS_DICT_TEXT_KEYS = frozenset(
+    {"summary", "message", "error", "detail", "reason", "description", "hint", "title", "label"}
+)
 
 # Non-user-facing technical strings (regexes, internal audit/log tags) with 1-line reasons.
 _ALLOWED_TECHNICAL_STRINGS: dict[str, str] = {
@@ -106,6 +119,122 @@ def _has_ancestor(node: ast.AST, parents: dict[int, ast.AST], types: tuple[type[
             return cur
         cur = parents.get(id(cur))
     return None
+
+
+def _call_callee_parts(call: ast.Call) -> list[str]:
+    fn = call.func
+    parts: list[str] = []
+    if isinstance(fn, ast.Name):
+        parts.append(fn.id)
+    elif isinstance(fn, ast.Attribute):
+        parts.append(fn.attr)
+        if isinstance(fn.value, ast.Name):
+            parts.append(fn.value.id)
+    return parts
+
+
+def _is_len_call(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len"
+
+
+def _is_forbidden_numeric_context(node: ast.AST, parents: dict[int, ast.AST]) -> str | None:
+    parent = parents.get(id(node))
+    if isinstance(parent, ast.keyword) and parent.value is node:
+        if parent.arg in _ALLOWED_CRYPTO_PARAMS:
+            return None
+        if parent.arg and _FORBIDDEN_NUMERIC_NAME_RE.search(parent.arg):
+            return "operational_kwarg"
+        call = parents.get(id(parent))
+        if isinstance(call, ast.Call) and any(_FORBIDDEN_NUMERIC_CALL_RE.search(p) for p in _call_callee_parts(call)):
+            return "operational_kwarg"
+    if isinstance(parent, ast.Call) and node in parent.args:
+        if any(_FORBIDDEN_NUMERIC_CALL_RE.search(p) for p in _call_callee_parts(parent)):
+            return "operational_positional_arg"
+    if isinstance(parent, ast.Assign) and parent.value is node:
+        for target in parent.targets:
+            tname = target.id if isinstance(target, ast.Name) else (target.attr if isinstance(target, ast.Attribute) else "")
+            if tname and _FORBIDDEN_NUMERIC_NAME_RE.search(tname):
+                return "operational_assignment"
+    if isinstance(parent, ast.AnnAssign) and parent.value is node:
+        target = parent.target
+        tname = target.id if isinstance(target, ast.Name) else (target.attr if isinstance(target, ast.Attribute) else "")
+        if tname and _FORBIDDEN_NUMERIC_NAME_RE.search(tname):
+            return "operational_assignment"
+    return None
+
+
+def _is_allowed_numeric_in_context(val: int | float, node: ast.AST, parents: dict[int, ast.AST]) -> bool:
+    if _is_forbidden_numeric_context(node, parents) is not None:
+        return False
+
+    parent = parents.get(id(node))
+
+    # Distinguish int vs float strictly (2.0 != 2).
+    if type(val) is float:
+        if val in _ALLOWED_SMALL_FLOATS:
+            return True
+        if val in _ALLOWED_SI_FLOATS:
+            return isinstance(parent, ast.BinOp) and isinstance(parent.op, (ast.Mult, ast.Div))
+        return False
+
+    if type(val) is not int:
+        return False
+    if val not in _ALLOWED_SMALL_INTS and val not in _ALLOWED_BYTE_BIT_CONSTANTS:
+        return False
+
+    # 1. Arithmetic & bit ops.
+    if isinstance(parent, ast.BinOp) and isinstance(
+        parent.op,
+        (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.BitAnd, ast.BitOr, ast.BitXor, ast.LShift, ast.RShift),
+    ):
+        return True
+    if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Invert):
+        return True
+    if isinstance(parent, ast.AugAssign) and isinstance(
+        parent.op,
+        (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.BitAnd, ast.BitOr, ast.BitXor, ast.LShift, ast.RShift),
+    ):
+        return True
+
+    # 2. Indexing / slicing (small ints and byte/bit constants, NOT HTTP 300/400 boundaries).
+    if isinstance(parent, (ast.Subscript, ast.Slice)) and val not in (200, 300, 400):
+        return True
+
+    # 3. range() bounds.
+    if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and parent.func.id == "range" and node in parent.args:
+        return True
+
+    # 4. len() comparisons and protocol/status comparisons.
+    if isinstance(parent, ast.Compare):
+        if _is_len_call(parent.left) or any(_is_len_call(c) for c in parent.comparators):
+            return True
+        return True
+
+    # 5. Membership / protocol constant checks (e.g. `port in (80, 443)`, `80 if ... else 443`, `parsed.port or 443`).
+    if isinstance(parent, ast.Tuple) and isinstance(parents.get(id(parent)), ast.Compare):
+        return True
+    if isinstance(parent, (ast.IfExp, ast.BoolOp)) and val in (80, 443):
+        return True
+
+    # 6. Cryptographic/wire-protocol constants in struct.pack / bytes / recv / read / rsa.generate_private_key.
+    if isinstance(parent, ast.Call):
+        callee = _call_callee_parts(parent)
+        if any(c in ("pack", "unpack", "pack_into", "unpack_from", "bytes", "bytearray", "recv", "read") for c in callee):
+            return val in _ALLOWED_BYTE_BIT_CONSTANTS or val in _ALLOWED_SMALL_INTS
+    if isinstance(parent, ast.keyword) and parent.arg in _ALLOWED_CRYPTO_PARAMS:
+        return val in _ALLOWED_BYTE_BIT_CONSTANTS
+
+    # 7. Small ints (0, 1, -1, 2, 100) in non-forbidden contexts (assign, default, return, non-forbidden call arg/kwarg).
+    if val in _ALLOWED_SMALL_INTS:
+        return True
+
+    # 8. Byte/bit constants in module-level protocol constant assignments (e.g. _TDS_HEADER_LEN = 8).
+    if isinstance(parent, ast.Assign) and val in _ALLOWED_BYTE_BIT_CONSTANTS:
+        return True
+    if _numeric_context_kind(node, parents) == "operational_default" and val in _ALLOWED_BYTE_BIT_CONSTANTS:
+        return True
+
+    return False
 
 
 def _numeric_context_kind(node: ast.AST, parents: dict[int, ast.AST]) -> str:
@@ -161,7 +290,17 @@ def _is_inside_get_message_call(node: ast.AST, parents: dict[int, ast.AST]) -> b
         if isinstance(cur, ast.Call):
             fn = cur.func
             name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
-            if name in ("get_message", "_msg_off_01", "_msg_off_03", "safety_floor", "get", "engine_setting", "load_prompt"):
+            if name in (
+                "get_message",
+                "_msg_off_01",
+                "_msg_off_03",
+                "safety_floor",
+                "engine_setting",
+                "get_engine_setting",
+                "load_prompt",
+                "get_prompt",
+                "sql_allowed_functions",
+            ):
                 return True
         cur = parents.get(id(cur))
     return False
@@ -187,18 +326,18 @@ def scan_python_file(path: Path) -> list[LiteralViolation]:
             ):
                 negated_constant_ids.add(id(node.operand))
                 val = -node.operand.value
-                if val not in _ALLOWED_NUMERIC_LITERALS:
+                if not _is_allowed_numeric_in_context(val, node, parents):
                     violations.append(
                         LiteralViolation(
                             file=rel,
                             line=node.lineno,
-                            kind=_numeric_context_kind(node, parents),
+                            kind=_is_forbidden_numeric_context(node, parents) or _numeric_context_kind(node, parents),
                             detail=f"Unapproved numeric literal {val!r}",
                         )
                     )
 
     for node in ast.walk(tree):
-        # 1. Default-deny numeric literals.
+        # 1. Default-deny numeric literals (context-aware).
         if (
             isinstance(node, ast.Constant)
             and id(node) not in negated_constant_ids
@@ -206,12 +345,12 @@ def scan_python_file(path: Path) -> list[LiteralViolation]:
             and not isinstance(node.value, bool)
         ):
             val = node.value
-            if val not in _ALLOWED_NUMERIC_LITERALS:
+            if not _is_allowed_numeric_in_context(val, node, parents):
                 violations.append(
                     LiteralViolation(
                         file=rel,
                         line=node.lineno,
-                        kind=_numeric_context_kind(node, parents),
+                        kind=_is_forbidden_numeric_context(node, parents) or _numeric_context_kind(node, parents),
                         detail=f"Unapproved numeric literal {val!r}",
                     )
                 )
@@ -263,15 +402,31 @@ def scan_python_file(path: Path) -> list[LiteralViolation]:
             if _is_inside_get_message_call(node, parents) or _is_inside_sql_joined_str(node, parents):
                 continue
 
-            in_raise = _has_ancestor(node, parents, (ast.Raise,)) is not None
             parent = parents.get(id(node))
+            # Direct string literal passed to an exception constructor in `raise Exc("...")`.
+            in_exc_ctor = False
+            if isinstance(parent, ast.Call) and node in parent.args:
+                if isinstance(parents.get(id(parent)), ast.Raise):
+                    in_exc_ctor = True
+            elif isinstance(parent, ast.keyword) and parent.value is node:
+                call_node = parents.get(id(parent))
+                if isinstance(call_node, ast.Call) and isinstance(parents.get(id(call_node)), ast.Raise):
+                    in_exc_ctor = True
+
             in_msg_kwarg = (
                 isinstance(parent, ast.keyword)
                 and parent.arg is not None
                 and parent.arg.lower() in _MESSAGE_KWARG_NAMES
             )
+            in_status_dict = False
+            if isinstance(parent, ast.Dict) and _has_ancestor(parent, parents, (ast.Return,)) is not None:
+                for k, v in zip(parent.keys, parent.values):
+                    if v is node and isinstance(k, ast.Constant) and isinstance(k.value, str):
+                        if k.value.lower() in _STATUS_DICT_TEXT_KEYS:
+                            in_status_dict = True
+                            break
 
-            if (in_raise or in_msg_kwarg or _is_sentence_like(text)) and _is_sentence_like(text):
+            if in_exc_ctor or in_msg_kwarg or in_status_dict or _is_sentence_like(text):
                 violations.append(
                     LiteralViolation(
                         file=rel,
@@ -317,6 +472,26 @@ class TestLiteralScan(unittest.TestCase):
             self.assertIn("operational_comparison", kinds)
             self.assertIn("hardcoded_user_message", kinds)
             self.assertIn("hardcoded_prompt", kinds)
+
+    def test_negative_self_test_context_aware_and_short_strings(self) -> None:
+        snippets = {
+            "settimeout_400": "sock.settimeout(400)\n",
+            "join_timeout_2_0": "t.join(timeout=2.0)\n",
+            "x_timeout_10": "x_timeout = 10\n",
+            "raise_short": 'raise ValueError("bad")\n',
+            "status_dict_short": 'def f():\n    return {"summary": "ok"}\n',
+            "generic_get": 'def f(d):\n    return d.get("User-visible message here.")\n',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, code in snippets.items():
+                tmp_file = Path(tmp) / f"{name}.py"
+                tmp_file.write_text(code, encoding="utf-8")
+                violations = scan_python_file(tmp_file)
+                self.assertGreater(
+                    len(violations),
+                    0,
+                    f"Expected context-aware literal scan to flag {name}: {code!r}",
+                )
 
     def test_engine_has_zero_operational_literals(self) -> None:
         violations = scan_engine_directory(_ENGINE_DIR)

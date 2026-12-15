@@ -223,6 +223,27 @@ class TestCheckKit(unittest.TestCase):
         self.assertTrue(ck._check_schema_descriptions(bad_id))
         bad_own = {"app.y": {"admin_label": "Y", "description": "Set per OWN-18."}}
         self.assertTrue(ck._check_schema_descriptions(bad_own))
+        for short_id in ("D6", "E4", "C3", "P1"):
+            bad_short = {"app.sid": {"admin_label": "S", "description": f"Follows {short_id} rule."}}
+            self.assertTrue(ck._check_schema_descriptions(bad_short), f"Should reject {short_id}")
+        bad_enum_snake = {
+            "sources.sql_driver": {
+                "type": "enum",
+                "allowed": ["pymssql", "python-tds"],
+                "admin_label": "Driver",
+                "description": "Use pymssql or python_tds.",
+            }
+        }
+        self.assertTrue(ck._check_schema_descriptions(bad_enum_snake))
+        bad_enum_tick = {
+            "refresh.sql_stale_behavior": {
+                "type": "enum",
+                "allowed": ["fail_closed"],
+                "admin_label": "Stale policy",
+                "description": "Never use `fail_open` here.",
+            }
+        }
+        self.assertTrue(ck._check_schema_descriptions(bad_enum_tick))
         bad_repeat = {"app.z": {"admin_label": "Encrypt files", "description": "Encrypt files."}}
         self.assertTrue(ck._check_schema_descriptions(bad_repeat))
         good = {

@@ -444,11 +444,12 @@ class LlamaServerProcess:
             while time.perf_counter() < deadline:
                 if self.proc.poll() is not None:
                     err = (self.proc.stderr.read() or b"").decode("utf-8", errors="replace") if self.proc.stderr else ""
+                    tail_chars = int(self.config_service.engine_setting("model_adapter", "startup_error_tail_chars"))
                     raise ModelAdapterError(
                         self.config_service.get_message(
                             "MSG-MOD-09",
                             returncode=self.proc.returncode,
-                            tail=err[:400],
+                            tail=err[:tail_chars],
                         )
                     )
                 try:

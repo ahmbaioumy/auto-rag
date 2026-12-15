@@ -293,7 +293,7 @@ sources:
     screen: Sources > Databases > Advanced
     help: How the app talks to SQL Server (pymssql is the zero-admin default; python-tds is gated by sources.python_tds_enabled).
     admin_label: SQL Server driver
-    description: Chooses which database driver connects to SQL Server. Leave on pymssql for standard setups; switch to python_tds only when IT instructs you to use the fallback driver.
+    description: Chooses which database driver connects to SQL Server. Leave on pymssql for standard setups; switch to python-tds only when IT instructs you to use the fallback driver.
     recommended: pymssql
     group: sources
     tier: Advanced
@@ -955,7 +955,7 @@ auto_build:
     screen: Knowledge > Build
     help: Always on. Two classes of columns are found by their values. Secrets (password hashes, salts, national or government ID numbers, card-like numbers) are never indexed, sent to the model or shown. Contact data (phone numbers, email addresses, customer references) is never put in the search index or sent to the model as context; it may still appear in query results shown to users who are allowed to see that data while customer-data masking is off (privacy.mask_customer_data, D6).
     admin_label: Exclude sensitive columns automatically
-    description: Always on. Two classes of columns are found by their values. Secrets (password hashes, salts, national or government ID numbers, card-like numbers) are never indexed, sent to the model or shown. Contact data (phone numbers, email addresses, customer references) is never put in the search index or sent to the model as context; it may still appear in query results shown to users who are allowed to see that data while customer-data masking is off (privacy.mask_customer_data, D6).
+    description: Always on. Two classes of columns are found by their values. Secrets (password hashes, salts, national or government ID numbers, card-like numbers) are never indexed, sent to the model or shown. Contact data (phone numbers, email addresses, customer references) is never put in the search index or sent to the model as context; it may still appear in query results shown to users who are allowed to see that data while customer-data masking is off (privacy.mask_customer_data).
     recommended: true
     group: auto_build
     tier: Basic
@@ -1240,7 +1240,7 @@ refresh:
     screen: Refresh > Sources
     help: When freshness cannot be shown, keep the last verified generation labelled stale and refuse questions that need the latest data. The source watermark advances only after a complete validated publish.
     admin_label: Stale SQL safety policy
-    description: Keeps the last verified data labelled as out of date when a refresh fails and blocks questions that require live numbers. Do not change unless you want outdated data hidden completely.
+    description: Keeps the last verified data labelled as out of date when a refresh fails and blocks questions that require live numbers. This safety policy cannot be changed so outdated data is never mistaken for current numbers.
     recommended: fail_closed
     group: refresh
     tier: Basic
@@ -1550,7 +1550,7 @@ model:
     locked: true
     screen: Settings > Model > Advanced
     admin_label: Enable company model API route
-    description: Safety gate keeping remote company model API routes disabled until company endpoint trust (C3) is configured and verified.
+    description: Safety gate keeping remote company model API routes disabled until company endpoint trust is configured and verified.
     help: Locked disabled (false) until C3 company-endpoint trust closure (OWNER-C3-01).
     tier: Advanced
     recommended: false
@@ -2027,7 +2027,7 @@ evaluation:
     screen: Benchmark > Gates
     help: 'Spike mark A1 (also gates E2, E3 and E17): lowest F1 score of the automatically built semantic model against the answer key on the development databases, per item type (joins, grains, additivity, identities, metric formulas, sample tables, sensitive columns).'
     admin_label: Min structure F1 score (dev)
-    description: 'Spike mark A1 (also gates E2, E3 and E17): lowest F1 score of the automatically built semantic model against the answer key on the development databases, per item type (joins, grains, additivity, identities, metric formulas, sample tables, sensitive columns).'
+    description: Lowest F1 score of the automatically built semantic model against the answer key on the development databases, per item type (joins, grains, additivity, identities, metric formulas, sample tables, sensitive columns).
     recommended: 0.8
     group: evaluation
     tier: Advanced
@@ -2040,7 +2040,7 @@ evaluation:
     screen: Benchmark > Gates
     help: 'Spike mark A1 (also gates E2, E3 and E17): same, on each held-out database the builder never saw. Wrong additivity on held-out databases must be zero regardless (A1-add).'
     admin_label: Min structure F1 score (held-out)
-    description: 'Spike mark A1 (also gates E2, E3 and E17): same, on each held-out database the builder never saw. Wrong additivity on held-out databases must be zero regardless (A1-add).'
+    description: Lowest F1 score of the automatically built semantic model on each held-out database the builder never saw. Wrong additivity on held-out databases must be zero regardless.
     recommended: 0.7
     group: evaluation
     tier: Advanced
@@ -2053,7 +2053,7 @@ evaluation:
     screen: Benchmark > Gates
     help: 'E4 and spike mark D1: share of test questions whose supporting document passage is in the top 5 results (85 by decision D24).'
     admin_label: Min retrieval recall@5 (%)
-    description: 'E4 and spike mark D1: share of test questions whose supporting document passage is in the top 5 results (85 by decision D24).'
+    description: Share of test questions whose supporting document passage is in the top 5 results (default 85%).
     recommended: 85
     group: evaluation
     tier: Advanced
@@ -2066,7 +2066,7 @@ evaluation:
     screen: Benchmark > Gates
     help: 'E5 (Arabic questions). DEFERRED by owner decision D5: v1 accepts English questions only, so this is not a gate. The key stays so the gate can be switched on when Arabic questions are built.'
     admin_label: Min Arabic retrieval recall@5 (%)
-    description: 'E5 (Arabic questions). DEFERRED by owner decision D5: v1 accepts English questions only, so this is not a gate. The key stays so the gate can be switched on when Arabic questions are built.'
+    description: 'Arabic retrieval gate (deferred in v1): v1 accepts English questions only, so this is not an active gate. The key stays so the gate can be switched on when Arabic questions are built.'
     recommended: 80
     group: evaluation
     tier: Advanced
@@ -2092,7 +2092,7 @@ evaluation:
     screen: Benchmark > Gates
     help: 'Spike mark A2(b): the 95% lower bound of precision that automatically accepted knowledge, pooled across item types, must reach on the unseen (held-out) test databases. Per-type bounds are reported only. If the pooled bound is missed, accepted items keep their labels and the label rate (M11) is re-checked.'
     admin_label: Min calibration precision lower bound
-    description: 'Spike mark A2(b): the 95% lower bound of precision that automatically accepted knowledge, pooled across item types, must reach on the unseen (held-out) test databases. Per-type bounds are reported only. If the pooled bound is missed, accepted items keep their labels and the label rate (M11) is re-checked.'
+    description: The 95% lower bound of precision that automatically accepted knowledge, pooled across item types, must reach on the unseen (held-out) test databases. Per-type bounds are reported only. If the pooled bound is missed, accepted items keep their labels and the label rate is re-checked.
     recommended: 0.9
     group: evaluation
     tier: Advanced
@@ -2105,7 +2105,7 @@ evaluation:
     screen: Benchmark > Gates
     help: 'E8: planted causes that must be ranked first (out of 5).'
     admin_label: Planted root causes ranked first
-    description: 'E8: planted causes that must be ranked first (out of 5).'
+    description: Planted causes that must be ranked first (out of 5).
     recommended: 5
     group: evaluation
     tier: Advanced

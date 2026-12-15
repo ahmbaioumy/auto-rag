@@ -547,7 +547,7 @@ class LoopbackTdsTlsServer:
             self._sock.close()
         except OSError:
             pass
-        self._thread.join(timeout=1.0)
+        self._thread.join(timeout=float(get_engine_setting("tds_tls", "server_join_timeout_sec")))
 
     def __enter__(self) -> LoopbackTdsTlsServer:
         return self

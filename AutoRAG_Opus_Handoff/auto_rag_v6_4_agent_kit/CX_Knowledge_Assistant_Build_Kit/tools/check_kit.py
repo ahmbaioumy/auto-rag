@@ -114,11 +114,15 @@ IGNORE_CONFIG_REF_RULES: tuple[tuple[str, str, str], ...] = (
 
 _TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_INTERNAL_ID_RE = re.compile(r"\b(?:OFF-\w+|OWN-\d+|D-REUSE|OI-\d+|MSG-\w+)\b")
+_INTERNAL_ID_RE = re.compile(
+    r"\b(?:OFF-\w+|OWN-\d+|D-REUSE|OI-\d+|MSG-\w+|D\d+|E\d+|C\d|P\d|A\d+)\b"
+)
+_ENUM_SNAKE_TOKEN_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+_ENUM_BACKTICK_TOKEN_RE = re.compile(r"`([a-z0-9_-]+)`")
 
 
 def _check_schema_descriptions(schema_flat: dict[str, dict[str, Any]]) -> list[str]:
-    """Fail if any schema description contains an internal ID or repeats its admin_label."""
+    """Fail if any schema description contains an internal ID, repeats admin_label, or mentions invalid enum values."""
     errs: list[str] = []
     for k, spec in schema_flat.items():
         desc = str(spec.get("description") or "").strip()
@@ -128,6 +132,18 @@ def _check_schema_descriptions(schema_flat: dict[str, dict[str, Any]]) -> list[s
         m = _INTERNAL_ID_RE.search(desc)
         if m:
             errs.append(f"{k}: description contains internal ID {m.group(0)!r}")
+        if spec.get("type") == "enum" and isinstance(spec.get("allowed"), list):
+            allowed_strs = {str(v) for v in spec["allowed"]}
+            for tok in _ENUM_SNAKE_TOKEN_RE.findall(desc):
+                if tok not in allowed_strs:
+                    errs.append(f"{k}: description mentions enum value {tok!r} not in allowed {sorted(allowed_strs)}")
+            for tok in _ENUM_BACKTICK_TOKEN_RE.findall(desc):
+                if tok not in allowed_strs:
+                    errs.append(f"{k}: description mentions enum value {tok!r} not in allowed {sorted(allowed_strs)}")
+            for av in allowed_strs:
+                alt = av.replace("-", "_") if "-" in av else (av.replace("_", "-") if "_" in av else "")
+                if alt and re.search(rf"\b{re.escape(alt)}\b", desc):
+                    errs.append(f"{k}: description mentions variant {alt!r} instead of allowed {av!r}")
     return errs
 
 

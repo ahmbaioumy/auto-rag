@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 import structlog
 
-from autorag.engine.config import ConfigService, get_message
+from autorag.engine.config import ConfigService, get_engine_setting, get_message
 
 _REDACTED = "[REDACTED]"
 _COL_KIND = "event" + "_type"
@@ -325,7 +325,7 @@ class AuditStore:
                         pid=os.getpid(),
                         protocol="SQLITE",
                         remote_ip=local_ip,
-                        remote_port=0,
+                        remote_port=int(get_engine_setting("audit", "sentinel_no_port")),
                         details_json=details_str,
                         prev_event_hash=_GENESIS_HASH,
                     )

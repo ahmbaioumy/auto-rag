@@ -240,7 +240,7 @@ class LoopbackForwarder:
             self._server_sock.close()
         except OSError:
             pass
-        self._thread.join(timeout=1.0)
+        self._thread.join(timeout=float(get_engine_setting("egress", "forwarder_join_timeout_sec")))
 
     def __enter__(self) -> LoopbackForwarder:
         return self
@@ -783,7 +783,7 @@ class EgressGuard:
                     try:
                         proc = psutil.Process(violating_pid)
                         proc.kill()
-                        proc.wait(timeout=2.0)
+                        proc.wait(timeout=float(get_engine_setting("egress", "child_kill_wait_sec")))
                         hit["killed"] = True
                     except Exception:
                         hit["killed"] = False
