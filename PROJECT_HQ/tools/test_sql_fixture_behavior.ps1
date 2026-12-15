@@ -1075,7 +1075,7 @@ Invoke-Case -Name 'g_admin_entry_import_failure_writes_precheck_failed' -Body {
     $admin = Join-Path $PSScriptRoot 'sql_test_fixture_admin.ps1'
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $oldEnv = $env:AUTORAG_FIXTURE_CORE_PATH
-    $env:AUTORAG_FIXTURE_CORE_PATH = Join-Path $tempDir 'does_not_exist.psm1'
+    $env:AUTORAG_FIXTURE_CORE_PATH = Join-Path $PSScriptRoot 'does_not_exist_probe.psm1'
     try {
         $out = & $psExe -NoProfile -ExecutionPolicy Bypass -File $admin -Mode Apply -PfxPath $sec.pfx -PfxPasswordPath $sec.pw `
             -StatePath (Join-Path $tempDir 'state.json') -ResultPath $resPath -RepoRoot $tempDir 2>&1
@@ -1091,6 +1091,62 @@ Invoke-Case -Name 'g_admin_entry_import_failure_writes_precheck_failed' -Body {
     Assert-True ([bool]$res.error) 'error text present'
     Assert-True (-not (Test-Path -LiteralPath $sec.pfx)) 'PFX deleted by entry point'
     Assert-True (-not (Test-Path -LiteralPath $sec.pw)) 'DPAPI deleted by entry point'
+}
+
+Invoke-Case -Name 'g_admin_entry_core_path_outside_script_root_rejected' -Body {
+    param($basePath, $tempDir)
+    $sec = New-SecretFilePair -Dir $tempDir
+    $resPath = Join-Path $tempDir 'entry_result.json'
+    $marker = Join-Path $tempDir 'marker.txt'
+    $fake = Join-Path $tempDir 'fake_core.psm1'
+    [IO.File]::WriteAllText($fake, "[IO.File]::WriteAllText('$($marker -replace "'", "''")', 'imported')")
+    $admin = Join-Path $PSScriptRoot 'sql_test_fixture_admin.ps1'
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $oldEnv = $env:AUTORAG_FIXTURE_CORE_PATH
+    $env:AUTORAG_FIXTURE_CORE_PATH = $fake
+    try {
+        $out = & $psExe -NoProfile -ExecutionPolicy Bypass -File $admin -Mode Apply -PfxPath $sec.pfx -PfxPasswordPath $sec.pw `
+            -StatePath (Join-Path $tempDir 'state.json') -ResultPath $resPath -RepoRoot $tempDir 2>&1
+        $rc = $LASTEXITCODE
+    }
+    finally { $env:AUTORAG_FIXTURE_CORE_PATH = $oldEnv }
+    Assert-Equal 1 $rc "must exit 1 (out: $out)"
+    Assert-True (-not (Test-Path -LiteralPath $marker)) 'fake module outside script folder must NOT be imported'
+    $res = Get-Content -LiteralPath $resPath -Raw | ConvertFrom-Json
+    Assert-Equal 'PRECHECK_FAILED' $res.status 'status PRECHECK_FAILED'
+    Assert-True ($res.error -like '*not under the script folder*') 'error names the path rule'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pfx)) 'PFX deleted'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pw)) 'DPAPI deleted'
+}
+
+Invoke-Case -Name 'g_admin_entry_assume_elevated_ignores_core_path_override' -Body {
+    param($basePath, $tempDir)
+    $sec = New-SecretFilePair -Dir $tempDir
+    $resPath = Join-Path $tempDir 'entry_result.json'
+    $marker = Join-Path $tempDir 'marker.txt'
+    $fake = Join-Path $tempDir 'fake_core.psm1'
+    [IO.File]::WriteAllText($fake, "[IO.File]::WriteAllText('$($marker -replace "'", "''")', 'imported')")
+    $admin = Join-Path $PSScriptRoot 'sql_test_fixture_admin.ps1'
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $oldCore = $env:AUTORAG_FIXTURE_CORE_PATH
+    $oldAssume = $env:AUTORAG_FIXTURE_TEST_ASSUME_ELEVATED
+    $env:AUTORAG_FIXTURE_CORE_PATH = $fake
+    $env:AUTORAG_FIXTURE_TEST_ASSUME_ELEVATED = '1'
+    try {
+        $out = & $psExe -NoProfile -ExecutionPolicy Bypass -File $admin -Mode Apply -PfxPath $sec.pfx -PfxPasswordPath $sec.pw `
+            -StatePath (Join-Path $tempDir 'state.json') -ResultPath $resPath -RepoRoot $tempDir 2>&1
+    }
+    finally {
+        $env:AUTORAG_FIXTURE_CORE_PATH = $oldCore
+        $env:AUTORAG_FIXTURE_TEST_ASSUME_ELEVATED = $oldAssume
+    }
+    Assert-True (-not (Test-Path -LiteralPath $marker)) "fake module must NOT be imported when elevated (out: $out)"
+    Assert-True (Test-Path -LiteralPath $resPath) 'real core must write a result'
+    $res = Get-Content -LiteralPath $resPath -Raw | ConvertFrom-Json
+    Assert-Equal 'PRECHECK_FAILED' $res.status 'real core reaches its own elevation pre-check (not really elevated)'
+    Assert-True (@($res.notes) -contains 'AUTORAG_FIXTURE_CORE_PATH ignored (elevated)') 'ignored-override note recorded in result'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pfx)) 'PFX deleted'
+    Assert-True (-not (Test-Path -LiteralPath $sec.pw)) 'DPAPI deleted'
 }
 
 $summary = @{

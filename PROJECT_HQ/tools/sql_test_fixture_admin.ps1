@@ -32,12 +32,31 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$entryNotes = @()
 try {
     Add-Type -AssemblyName System.Security
-    # Test-only override (AUTORAG_FIXTURE_CORE_PATH); unset in real use -> default module next to this script.
+    $defaultCore = Join-Path $PSScriptRoot 'sql_test_fixture_core.psm1'
+    # Elevated => never honour the test-only core-path override. AUTORAG_FIXTURE_TEST_ASSUME_ELEVATED=1 can only make
+    # this script BEHAVE AS IF elevated (more restrictive); it never grants anything.
+    $isElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ([Environment]::GetEnvironmentVariable('AUTORAG_FIXTURE_TEST_ASSUME_ELEVATED') -eq '1') { $isElevated = $true }
     $overridePath = [Environment]::GetEnvironmentVariable('AUTORAG_FIXTURE_CORE_PATH')
-    $corePath = if ($overridePath) { $overridePath } else { Join-Path $PSScriptRoot 'sql_test_fixture_core.psm1' }
-    Import-Module -Name $corePath -Force
+    $corePath = $defaultCore
+    if ($overridePath) {
+        if ($isElevated) {
+            $entryNotes += 'AUTORAG_FIXTURE_CORE_PATH ignored (elevated)'
+        }
+        else {
+            $corePath = $overridePath
+        }
+    }
+    # The resolved core module must live under the script folder (full path, case-insensitive).
+    $rootFull = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\') + '\'
+    $coreFull = [IO.Path]::GetFullPath($corePath)
+    if (-not $coreFull.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "core module path is not under the script folder: $coreFull"
+    }
+    Import-Module -Name $coreFull -Force
 }
 catch {
     # Entry-point failure before the core module is usable: inline writer (no module needed) + temp secret cleanup.
@@ -74,3 +93,14 @@ Invoke-SqlTestFixtureAdmin `
     -RepoRoot $RepoRoot `
     -ExpectedUserSid $ExpectedUserSid `
     -Ops (New-RealSqlFixtureOps)
+
+if ($entryNotes.Count -gt 0) {
+    try {
+        if (Test-Path -LiteralPath $ResultPath) {
+            $obj = Get-Content -LiteralPath $ResultPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $obj | Add-Member -NotePropertyName notes -NotePropertyValue @($entryNotes) -Force
+            [IO.File]::WriteAllText($ResultPath, ($obj | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false))
+        }
+    }
+    catch { [Console]::Error.WriteLine("NOTE_WRITE_FAILED: $($_.Exception.Message)") }
+}
