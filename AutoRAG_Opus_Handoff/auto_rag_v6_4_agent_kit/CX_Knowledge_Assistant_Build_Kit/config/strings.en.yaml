@@ -150,3 +150,4 @@ messages:
   MSG-TDS-02: "OFF-FWD-016: Only IPv4 {expected_ip} bind allowed, got {bind_ip}"
   MSG-TDS-03: "Unexpected EOF while reading TDS packet"
   MSG-TDS-04: "SQL Server certificate does not meet RFC 5280 profile (missing required extension): {detail}"
+  MSG-TDS-05: "Certificate does not match host name '{server_hostname}'"

@@ -36,7 +36,7 @@ from autorag.engine.company_api_tls import (
 )
 from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
-from autorag.engine.tds_tls import _generate_ephemeral_ca_and_server_cert
+from autorag.testsupport.tds_fixtures import _generate_ephemeral_ca_and_server_cert
 
 DEFAULT_OUT_PATH = Path("PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_c3_company_api.json")
 _EXPECTED_HOST = "llm-internal.corp.local"

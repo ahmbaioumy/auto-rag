@@ -19,13 +19,15 @@ from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard, LoopbackForwarder
 from autorag.engine.tds_tls import (
     ForwarderConfigError,
-    LoopbackTdsTlsServer,
-    _generate_ephemeral_ca_and_server_cert,
     connect_tds_tls,
     get_live_sql_status,
-    measure_bytes_to_other_dest,
     reject_trust_server_certificate,
     validate_tds_tls_options,
+)
+from autorag.testsupport.tds_fixtures import (
+    LoopbackTdsTlsServer,
+    _generate_ephemeral_ca_and_server_cert,
+    measure_bytes_to_other_dest,
 )
 
 DEFAULT_OUT_PATH = Path("PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_oi35_pytds_tls.json")

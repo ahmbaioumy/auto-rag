@@ -26,10 +26,10 @@ from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.engine.sql_guard import SqlSafetyError
 from autorag.engine.tds_tls import (
     ForwarderConfigError,
-    _generate_ephemeral_ca_and_server_cert,
     connect_tds_tls,
     get_tds_tls_protocol_version,
 )
+from autorag.testsupport.tds_fixtures import _generate_ephemeral_ca_and_server_cert
 from autorag.tests.fixtures.f1_retail import F1_ALLOWED_TABLES, build_f1_retail_sqlite
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent

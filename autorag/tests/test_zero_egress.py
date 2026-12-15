@@ -170,7 +170,9 @@ class TestZeroEgress(unittest.TestCase):
             self.assertIsNone(res)
 
     def test_soak_pass_marks_enforce_max_gap_health_and_disconnected(self):
-        ok = egress_mod.evaluate_soak_pass_marks(
+        from autorag.testsupport.egress_fixtures import evaluate_soak_pass_marks
+
+        ok = evaluate_soak_pass_marks(
             non_allowlisted_count=0,
             unreadable_socket_errors=0,
             max_poll_gap_ms=245.99,
@@ -183,7 +185,7 @@ class TestZeroEgress(unittest.TestCase):
         self.assertTrue(ok["all_passed"])
 
         # Fails when max_poll_gap_ms exceeds limit
-        bad_gap = egress_mod.evaluate_soak_pass_marks(
+        bad_gap = evaluate_soak_pass_marks(
             non_allowlisted_count=0,
             unreadable_socket_errors=0,
             max_poll_gap_ms=650.0,
@@ -196,7 +198,7 @@ class TestZeroEgress(unittest.TestCase):
         self.assertFalse(bad_gap["checks"]["max_poll_gap_within_limit"])
 
         # Fails when health probes below expected
-        bad_health = egress_mod.evaluate_soak_pass_marks(
+        bad_health = evaluate_soak_pass_marks(
             non_allowlisted_count=0,
             unreadable_socket_errors=0,
             max_poll_gap_ms=220.0,
@@ -209,7 +211,7 @@ class TestZeroEgress(unittest.TestCase):
         self.assertFalse(bad_health["checks"]["health_probes_meet_expected"])
 
         # Fails when require_disconnected=True and NIC is still connected
-        bad_nic = egress_mod.evaluate_soak_pass_marks(
+        bad_nic = evaluate_soak_pass_marks(
             non_allowlisted_count=0,
             unreadable_socket_errors=0,
             max_poll_gap_ms=220.0,
@@ -268,7 +270,9 @@ class TestZeroEgress(unittest.TestCase):
         soak_gap_ms = 150.0
         effective = egress_mod.effective_max_poll_gap_ms(readiness_gap_ms, soak_gap_ms)
         self.assertEqual(effective, readiness_gap_ms)
-        marks = egress_mod.evaluate_soak_pass_marks(
+        from autorag.testsupport.egress_fixtures import evaluate_soak_pass_marks
+
+        marks = evaluate_soak_pass_marks(
             non_allowlisted_count=0,
             unreadable_socket_errors=0,
             max_poll_gap_ms=effective,

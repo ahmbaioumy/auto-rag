@@ -25,11 +25,13 @@ from autorag.engine.egress_guard import (
     SocketGuard,
     WatchdogFailureError,
     effective_max_poll_gap_ms,
-    evaluate_soak_pass_marks,
-    run_engine_self_halt_worker,
     scan_pid_tree_once as _engine_scan_pid_tree_once,
     wait_for_server_ready as _engine_wait_for_server_ready,
     wait_for_violation_and_kill as _engine_wait_for_violation_and_kill,
+)
+from autorag.testsupport.egress_fixtures import (
+    evaluate_soak_pass_marks,
+    run_engine_self_halt_worker,
 )
 from autorag.tools.config_loader import load_proof_config
 from autorag.tools.manifest import sha256_file, verify_manifest

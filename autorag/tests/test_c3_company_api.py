@@ -37,7 +37,7 @@ from autorag.engine.company_api_tls import (
 )
 from autorag.engine.config import ConfigError, ConfigService
 from autorag.engine.egress_guard import EgressGuard
-from autorag.engine.tds_tls import _generate_ephemeral_ca_and_server_cert
+from autorag.testsupport.tds_fixtures import LoopbackTdsTlsServer, _generate_ephemeral_ca_and_server_cert
 
 _FAKE_TEST_API_KEY = "sk-test-fake-c3-api-key-never-in-logs-9999"
 _RAW_CUSTOMER_TEXT = "Customer Jane Doe account 987654 phone 555-0199 complaint note"
@@ -432,7 +432,7 @@ class TestC3Group4PreSendAclAndAudit(unittest.TestCase):
 
     def test_r08_halt_during_company_api_and_tds_tls_discards_response(self) -> None:
         from autorag.engine.egress_guard import EgressBlockedError, LoopbackForwarder
-        from autorag.engine.tds_tls import LoopbackTdsTlsServer, connect_tds_tls
+        from autorag.engine.tds_tls import connect_tds_tls
 
         svc = ConfigService()
         cfg = svc.load()

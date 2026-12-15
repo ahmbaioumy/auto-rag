@@ -17,10 +17,10 @@ import pymssql
 
 from autorag.engine.tds_tls import (
     ForwarderConfigError,
-    _generate_ephemeral_ca_and_server_cert,
     reject_trust_server_certificate,
     validate_forwarder_bind,
 )
+from autorag.testsupport.tds_fixtures import _generate_ephemeral_ca_and_server_cert
 from autorag.tools.config_loader import load_proof_config
 
 
