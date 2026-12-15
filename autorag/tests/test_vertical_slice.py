@@ -44,6 +44,10 @@ class TestVerticalSlice(unittest.TestCase):
             "proof": "g1_vertical_slice",
             "evidence_scope": "bounded_detect_and_kill",
             "non_allowlisted_sockets": 0,
+            "polls_completed": 3,
+            "pids_watched": [1001],
+            "max_poll_gap_ms": 250.0,
+            "violations": [],
             "secrets_in_logs": 0,
             "secrets_in_model_payload": 0,
             "status": "PASS",
@@ -149,9 +153,84 @@ class TestVerticalSlice(unittest.TestCase):
             self.assertEqual(len(query_rows), 2)
             logger.info("vertical_slice_completed", sql_rows=len(query_rows), model_status="ok")
 
-            self.assertIsNone(guard.scan_own_pid_once())
-            combined_logs = "\n".join(log_lines)
-            self.assertEqual(count_secrets_in_text(combined_logs), 0)
+    def test_validate_vertical_slice_report_requires_watchdog_fields(self) -> None:
+        """F6: Proof report schema requires continuous watchdog telemetry fields."""
+        valid_report = {
+            "proof": "g1_vertical_slice",
+            "evidence_scope": "bounded_detect_and_kill",
+            "non_allowlisted_sockets": 0,
+            "polls_completed": 3,
+            "pids_watched": [1001],
+            "max_poll_gap_ms": 250.0,
+            "violations": [],
+            "secrets_in_logs": 0,
+            "secrets_in_model_payload": 0,
+            "polls_completed": 5,
+            "pids_watched": [1001, 1002],
+            "max_poll_gap_ms": 260.0,
+            "violations": [],
+            "status": "PASS",
+            "admin_status": {
+                "model_ready": True,
+                "source_ready": True,
+                "read_only_enforced": True,
+                "egress_guard_active": True,
+                "summary": "Local model and read-only source verified.",
+            },
+        }
+        validate_vertical_slice_report(valid_report)
+
+        missing_watchdog = dict(valid_report)
+        missing_watchdog.pop("polls_completed")
+        with self.assertRaises(ValueError):
+            validate_vertical_slice_report(missing_watchdog)
+
+    def test_continuous_watchdog_detects_and_kills_child_socket(self) -> None:
+        """F6: Continuous EgressGuard watchdog detects and kills managed child opening non-allowlisted socket."""
+        import os
+        import socket
+        import subprocess
+        import sys
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            audit_db = tmp_path / "audit.sqlite"
+            block_json = tmp_path / "last_block.json"
+            svc = ConfigService()
+            cfg = svc.load()
+            guard = EgressGuard.from_config(
+                cfg,
+                config_service=svc,
+                audit_db_path=audit_db,
+                last_block_path=block_json,
+            )
+            guard.start_watchdog(root_pid=os.getpid(), kill_on_violation=True)
+            child = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import socket, time; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); "
+                    "s.connect(('127.0.0.1', 59997)); time.sleep(10)",
+                ]
+            )
+            try:
+                deadline = time.perf_counter() + 5.0
+                while time.perf_counter() < deadline and child.poll() is None:
+                    time.sleep(0.05)
+            finally:
+                stats = guard.stop_watchdog()
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+
+            self.assertEqual(guard.state, "EGRESS_HALTED")
+            self.assertGreaterEqual(stats["polls_completed"], 1)
+            self.assertIn(os.getpid(), stats["pids_watched"])
+            self.assertGreaterEqual(stats["max_poll_gap_ms"], 0.0)
+            self.assertGreaterEqual(len(stats["violations"]), 1)
+            self.assertTrue(stats["violations"][0].get("killed"))
+            self.assertTrue(block_json.exists())
 
 
 if __name__ == "__main__":

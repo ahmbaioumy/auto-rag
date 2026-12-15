@@ -1,7 +1,10 @@
-"""Structured audit logging (structlog) and append-only audit.sqlite with secret/PII redaction."""
+"""Structured audit logging (structlog) and audit.sqlite (append-only by triggers + hash chain) with secret/PII redaction."""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import ipaddress
 import json
 import os
 import re
@@ -15,6 +18,11 @@ import structlog
 
 _REDACTED = "[REDACTED]"
 _COL_KIND = "event" + "_type"
+_GENESIS_HASH = "0" * 64
+_KIND_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_RULE_ID_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{0,63}$")
+_ALLOWED_PROTOCOLS = frozenset({"TCP", "UDP", "HTTP", "HTTPS", "TDS", "SQLITE", "KEYRING", "UNKNOWN"})
+_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
 
 _SENSITIVE_KEYS = frozenset(
     {
@@ -142,8 +150,67 @@ def configure_audit_logger(
     )
 
 
+def _validate_structured_fields(
+    *,
+    kind: str,
+    rule_id: str,
+    protocol: str,
+    remote_ip: str,
+) -> tuple[str, str, str, str]:
+    """Enforce strict allow-list/format validation on structured audit fields (no free text)."""
+    clean_kind = str(kind)
+    if not _KIND_RE.fullmatch(clean_kind):
+        raise ValueError(f"Invalid audit kind {kind!r}; must match {_KIND_RE.pattern}")
+    clean_rule = str(rule_id)
+    if not _RULE_ID_RE.fullmatch(clean_rule):
+        raise ValueError(f"Invalid audit rule_id {rule_id!r}; must match {_RULE_ID_RE.pattern}")
+    clean_proto = str(protocol).upper()
+    if clean_proto not in _ALLOWED_PROTOCOLS:
+        raise ValueError(f"Invalid audit protocol {protocol!r}; allowed: {sorted(_ALLOWED_PROTOCOLS)}")
+    try:
+        clean_ip = str(ipaddress.ip_address(str(remote_ip)))
+    except ValueError as exc:
+        candidate = str(remote_ip)
+        if not _HOSTNAME_RE.fullmatch(candidate):
+            raise ValueError(
+                f"Invalid audit remote_ip {remote_ip!r}; must be an IPv4/IPv6 literal or hostname"
+            ) from exc
+        clean_ip = candidate
+    return clean_kind, clean_rule, clean_proto, clean_ip
+
+
+def _compute_event_hash(
+    *,
+    timestamp_utc: str,
+    kind: str,
+    rule_id: str,
+    pid: int,
+    protocol: str,
+    remote_ip: str,
+    remote_port: int,
+    details_json: str,
+    prev_event_hash: str,
+) -> str:
+    canonical = json.dumps(
+        {
+            "timestamp_utc": timestamp_utc,
+            _COL_KIND: kind,
+            "rule_id": rule_id,
+            "pid": int(pid),
+            "protocol": protocol,
+            "remote_ip": remote_ip,
+            "remote_port": int(remote_port),
+            "details_json": details_json,
+            "prev_event_hash": prev_event_hash,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 class AuditStore:
-    """Append-only SQLite audit log with synchronous durability and automatic redaction."""
+    """SQLite audit log (append-only by triggers + hash chain) with synchronous durability and automatic redaction."""
 
     def __init__(self, db_path: Path, *, log_sensitive_text: bool = False) -> None:
         self.db_path = Path(db_path)
@@ -164,20 +231,22 @@ class AuditStore:
                 "protocol TEXT NOT NULL, "
                 "remote_ip TEXT NOT NULL, "
                 "remote_port INTEGER NOT NULL, "
-                "details_json TEXT NOT NULL DEFAULT '{}')"
+                "details_json TEXT NOT NULL DEFAULT '{}', "
+                "prev_event_hash TEXT NOT NULL, "
+                "event_hash TEXT NOT NULL)"
             )
             conn.execute(
                 "CREATE TRIGGER IF NOT EXISTS trg_audit_no_update "
                 "BEFORE UPDATE ON audit_events "
                 "BEGIN "
-                "SELECT RAISE(ABORT, 'audit_events is append-only; UPDATE forbidden'); "
+                "SELECT RAISE(ABORT, 'audit_events is append-only by triggers + hash chain; UPDATE forbidden'); "
                 "END;"
             )
             conn.execute(
                 "CREATE TRIGGER IF NOT EXISTS trg_audit_no_delete "
                 "BEFORE DELETE ON audit_events "
                 "BEGIN "
-                "SELECT RAISE(ABORT, 'audit_events is append-only; DELETE forbidden'); "
+                "SELECT RAISE(ABORT, 'audit_events is append-only by triggers + hash chain; DELETE forbidden'); "
                 "END;"
             )
             conn.commit()
@@ -194,26 +263,81 @@ class AuditStore:
         timestamp_utc: str | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
+        clean_kind, clean_rule, clean_proto, clean_ip = _validate_structured_fields(
+            kind=kind,
+            rule_id=rule_id,
+            protocol=protocol,
+            remote_ip=remote_ip,
+        )
         ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
         safe_details = redact_mapping(details or {}, log_sensitive_text=self.log_sensitive_text)
+        details_str = json.dumps(safe_details, sort_keys=True)
         with closing(sqlite3.connect(self.db_path)) as conn:
             conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT event_hash FROM audit_events ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            prev_hash = str(row[0]) if row is not None else _GENESIS_HASH
+            ev_hash = _compute_event_hash(
+                timestamp_utc=ts,
+                kind=clean_kind,
+                rule_id=clean_rule,
+                pid=int(pid),
+                protocol=clean_proto,
+                remote_ip=clean_ip,
+                remote_port=int(remote_port),
+                details_json=details_str,
+                prev_event_hash=prev_hash,
+            )
             conn.execute(
                 "INSERT INTO audit_events "
-                f"(timestamp_utc, {_COL_KIND}, rule_id, pid, protocol, remote_ip, remote_port, details_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                f"(timestamp_utc, {_COL_KIND}, rule_id, pid, protocol, remote_ip, remote_port, "
+                "details_json, prev_event_hash, event_hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     ts,
-                    str(kind),
-                    str(rule_id),
+                    clean_kind,
+                    clean_rule,
                     int(pid),
-                    str(protocol),
-                    str(remote_ip),
+                    clean_proto,
+                    clean_ip,
                     int(remote_port),
-                    json.dumps(safe_details, sort_keys=True),
+                    details_str,
+                    prev_hash,
+                    ev_hash,
                 ),
             )
             conn.commit()
+
+    def verify_chain(self) -> bool:
+        """Verify the SHA-256 hash chain across all rows in audit_events."""
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            rows = conn.execute(
+                f"SELECT timestamp_utc, {_COL_KIND}, rule_id, pid, protocol, remote_ip, "
+                "remote_port, details_json, prev_event_hash, event_hash "
+                "FROM audit_events ORDER BY id ASC"
+            ).fetchall()
+        expected_prev = _GENESIS_HASH
+        for row in rows:
+            ts, kind, rule_id, pid, proto, rip, rport, details_str, prev_hash, ev_hash = row
+            if not hmac.compare_digest(str(prev_hash), expected_prev):
+                return False
+            expected_hash = _compute_event_hash(
+                timestamp_utc=str(ts),
+                kind=str(kind),
+                rule_id=str(rule_id),
+                pid=int(pid),
+                protocol=str(proto),
+                remote_ip=str(rip),
+                remote_port=int(rport),
+                details_json=str(details_str),
+                prev_event_hash=expected_prev,
+            )
+            if not hmac.compare_digest(str(ev_hash), expected_hash):
+                return False
+            expected_prev = expected_hash
+        return True
 
 
 def record_egress_block(
@@ -223,7 +347,7 @@ def record_egress_block(
     *,
     log_sensitive_text: bool = False,
 ) -> None:
-    """Synchronously flush egress_blocked row to append-only audit.sqlite and atomic last_egress_block.json."""
+    """Synchronously flush egress_blocked row to audit.sqlite (append-only by triggers + hash chain) and atomic last_egress_block.json."""
     safe_payload = redact_mapping(payload, log_sensitive_text=log_sensitive_text)
     if audit_db_path is not None:
         store = AuditStore(audit_db_path, log_sensitive_text=log_sensitive_text)

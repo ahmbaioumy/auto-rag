@@ -155,45 +155,99 @@ def _generate_ephemeral_ca_and_server_cert(
     return ca_pem, srv_pem, key_pem
 
 
+_PYTDS_TLS_LOCK = threading.Lock()
+
+
+def _to_idna_ascii(label_or_host: str) -> str | None:
+    """Convert a domain name (including U-labels) to lowercase ASCII A-labels, or None if invalid."""
+    if not label_or_host or label_or_host != label_or_host.strip():
+        return None
+    if label_or_host.endswith(".."):
+        return None
+    cleaned = label_or_host[:-1] if label_or_host.endswith(".") else label_or_host
+    if not cleaned or cleaned.endswith(".") or ".." in cleaned:
+        return None
+    try:
+        return cleaned.encode("idna").decode("ascii").lower()
+    except (UnicodeError, ValueError):
+        return None
+
+
 def _match_dns_hostname(pattern: str, hostname: str) -> bool:
-    """RFC 6125 DNS hostname match (exact or single leftmost wildcard label)."""
-    pat = pattern.strip().lower().rstrip(".")
-    host = hostname.strip().lower().rstrip(".")
-    if not pat or not host:
+    """RFC 6125 DNS hostname match (IDNA A-label, exact or single leftmost wildcard label)."""
+    if not pattern or not hostname:
         return False
-    if pat == host:
-        return True
-    if pat.startswith("*.") and pat.count("*") == 1:
-        suffix = pat[2:]
-        if "." in suffix and host.endswith("." + suffix):
-            left = host[: -(len(suffix) + 1)]
+    if pattern != pattern.strip() or hostname != hostname.strip():
+        return False
+    if pattern.endswith("..") or hostname.endswith(".."):
+        return False
+
+    host_ascii = _to_idna_ascii(hostname)
+    if host_ascii is None or "*" in host_ascii:
+        return False
+
+    if pattern.startswith("*.") and pattern.count("*") == 1:
+        suffix_ascii = _to_idna_ascii(pattern[2:])
+        if suffix_ascii is None or "." not in suffix_ascii:
+            return False
+        if host_ascii.endswith("." + suffix_ascii):
+            left = host_ascii[: -(len(suffix_ascii) + 1)]
             return bool(left) and "." not in left
-    return False
+        return False
+
+    if "*" in pattern:
+        return False
+    pat_ascii = _to_idna_ascii(pattern)
+    if pat_ascii is None:
+        return False
+    return pat_ascii == host_ascii
 
 
-def _validate_host_cryptography(cert: Any, name: bytes) -> bool:
-    """Validate TLS peer certificate hostname via cryptography X.509 APIs (pyOpenSSL 26.x compat)."""
+def _validate_host_cryptography(cert: Any, name: bytes | str) -> bool:
+    """Validate TLS peer certificate hostname via cryptography X.509 SANs (pyOpenSSL 26.x compat)."""
     if cert is None:
         return False
-    hostname = name.decode("ascii") if isinstance(name, (bytes, bytearray)) else str(name)
+    if isinstance(name, (bytes, bytearray)):
+        try:
+            hostname = bytes(name).decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+    else:
+        hostname = str(name)
+
+    if not hostname or hostname != hostname.strip() or hostname.endswith(".."):
+        return False
+
     crypto_cert = cert.to_cryptography() if hasattr(cert, "to_cryptography") else cert
     try:
         san = crypto_cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     except x509.ExtensionNotFound:
-        san = None
+        return False
 
-    if san is not None:
-        dns_names = san.get_values_for_type(x509.DNSName)
-        return any(_match_dns_hostname(dns_name, hostname) for dns_name in dns_names)
+    try:
+        host_ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        host_ip = None
 
-    cn_attrs = crypto_cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
-    return any(_match_dns_hostname(str(attr.value), hostname) for attr in cn_attrs)
+    if host_ip is not None:
+        ip_sans = san.get_values_for_type(x509.IPAddress)
+        return any(ip_san == host_ip for ip_san in ip_sans)
+
+    dns_names = san.get_values_for_type(x509.DNSName)
+    return any(_match_dns_hostname(dns_name, hostname) for dns_name in dns_names)
 
 
-def _ensure_pytds_tls_compat() -> None:
-    """Bridge python-tds 1.17.1 validate_host for pyOpenSSL 26.x (which removed X509.get_extension)."""
-    if getattr(_pytds_tls, "validate_host", None) is not _validate_host_cryptography:
+@contextmanager
+def _scoped_pytds_tls_compat() -> Iterator[None]:
+    """Temporarily bridge python-tds 1.17.1 validate_host for pyOpenSSL 26.x inside connect_tds_tls."""
+    with _PYTDS_TLS_LOCK:
+        orig_validate_host = getattr(_pytds_tls, "validate_host", None)
         _pytds_tls.validate_host = _validate_host_cryptography  # type: ignore[assignment]
+        try:
+            yield
+        finally:
+            if orig_validate_host is not None:
+                _pytds_tls.validate_host = orig_validate_host  # type: ignore[assignment]
 
 
 def connect_tds_tls(
@@ -224,24 +278,24 @@ def connect_tds_tls(
         trust_server_certificate=trust_server_certificate,
         config_service=svc,
     )
-    _ensure_pytds_tls_compat()
     sock = socket.create_connection((forwarder_host, int(forwarder_port)), timeout=resolved_timeout)
     try:
-        return pytds.connect(
-            dsn=server_hostname,
-            port=int(forwarder_port),
-            sock=sock,
-            cafile=str(ca_path),
-            validate_host=True,
-            enc_login_only=False,
-            autocommit=True,
-            readonly=True,
-            user=user,
-            password=password,
-            database=database,
-            login_timeout=resolved_timeout,
-            disable_connect_retry=True,
-        )
+        with _scoped_pytds_tls_compat():
+            return pytds.connect(
+                dsn=server_hostname,
+                port=int(forwarder_port),
+                sock=sock,
+                cafile=str(ca_path),
+                validate_host=True,
+                enc_login_only=False,
+                autocommit=True,
+                readonly=True,
+                user=user,
+                password=password,
+                database=database,
+                login_timeout=resolved_timeout,
+                disable_connect_retry=True,
+            )
     except Exception:
         try:
             sock.close()

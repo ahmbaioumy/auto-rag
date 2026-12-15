@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sqlite3
 import tempfile
@@ -92,6 +93,17 @@ def validate_vertical_slice_report(report: dict[str, Any]) -> None:
         raise ValueError("admin_status must be a non-empty structured status object")
     if admin_status.get("egress_guard_active") is not True:
         raise ValueError("admin_status.egress_guard_active must be True")
+    if int(report.get("polls_completed", 0)) < 1:
+        raise ValueError("polls_completed must be >= 1")
+    pids_watched = report.get("pids_watched")
+    if not isinstance(pids_watched, list) or not pids_watched or not all(isinstance(p, int) for p in pids_watched):
+        raise ValueError("pids_watched must be a non-empty list of integer PIDs")
+    max_gap = report.get("max_poll_gap_ms")
+    if not isinstance(max_gap, (int, float)) or float(max_gap) < 0.0:
+        raise ValueError("max_poll_gap_ms must be a non-negative number")
+    violations = report.get("violations")
+    if not isinstance(violations, list) or len(violations) != 0:
+        raise ValueError("violations must be an empty list for PASS")
 
 
 def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
@@ -175,10 +187,17 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
         audit = AuditStore(audit_db)
         logger = configure_audit_logger(sink=log_lines.append)
 
+        watchdog_stats: dict[str, Any] = {
+            "polls_completed": 0,
+            "pids_watched": [],
+            "max_poll_gap_ms": 0.0,
+            "violations": [],
+        }
         try:
             url_a = proc_a.start()
             url_b = proc_b.start()
             guard.allowlisted_ports.update({proc_a.port, proc_b.port})
+            guard.start_watchdog(root_pid=os.getpid(), kill_on_violation=True)
 
             slot_a = ModelSlotConfig(
                 slot_name="slot_a",
@@ -240,11 +259,13 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
             )
             connector.close()
             logger.info("sql_slice_ok", row_count=len(sql_rows), read_only=True)
-
-            socket_violation = guard.scan_own_pid_once()
         finally:
-            proc_b.stop()
-            proc_a.stop()
+            try:
+                if guard._watchdog_thread is not None:
+                    watchdog_stats = guard.stop_watchdog()
+            finally:
+                proc_b.stop()
+                proc_a.stop()
 
         with closing(sqlite3.connect(audit_db)) as audit_conn:
             audit_rows = audit_conn.execute("SELECT * FROM audit_events").fetchall()
@@ -252,7 +273,8 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
 
     secrets_in_logs = count_secrets_in_text(combined_log_text)
     secrets_in_payload = int(bool(res_a["db_credentials_in_payload"] or res_b["db_credentials_in_payload"]))
-    non_allowlisted_sockets = 1 if socket_violation is not None else 0
+    violations = list(watchdog_stats["violations"])
+    non_allowlisted_sockets = len(violations)
     elapsed_sec = round(time.perf_counter() - t0, 3)
 
     report: dict[str, Any] = {
@@ -261,6 +283,10 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
         "staging_root": str(resolved_root),
         "evidence_scope": "bounded_detect_and_kill",
         "non_allowlisted_sockets": non_allowlisted_sockets,
+        "polls_completed": int(watchdog_stats["polls_completed"]),
+        "pids_watched": list(watchdog_stats["pids_watched"]),
+        "max_poll_gap_ms": float(watchdog_stats["max_poll_gap_ms"]),
+        "violations": violations,
         "secrets_in_logs": secrets_in_logs,
         "secrets_in_model_payload": secrets_in_payload,
         "model_swap": {

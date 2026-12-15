@@ -220,5 +220,107 @@ class TestOi35PytdsTls(unittest.TestCase):
         self.assertFalse(status["python_tds_enabled"])
 
 
+class TestOi35HostnameMatcherFix(unittest.TestCase):
+    """F5: Strict RFC 6125 / IDNA / IP SAN hostname matcher and scoped monkeypatch."""
+
+    @staticmethod
+    def _build_cert(
+        *,
+        cn: str = _EXPECTED_HOST,
+        san_entries: list[Any] | None = None,
+    ) -> Any:
+        from datetime import datetime, timedelta, timezone
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        now = datetime.now(timezone.utc)
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=5))
+            .not_valid_after(now + timedelta(hours=1))
+        )
+        if san_entries is not None:
+            builder = builder.add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+        return builder.sign(key, hashes.SHA256())
+
+    def test_sanless_cert_rejected(self) -> None:
+        from autorag.engine.tds_tls import _validate_host_cryptography
+
+        cert = self._build_cert(cn=_EXPECTED_HOST, san_entries=None)
+        self.assertFalse(_validate_host_cryptography(cert, _EXPECTED_HOST.encode("ascii")))
+
+    def test_ip_san_match_and_mismatch_never_dns_san(self) -> None:
+        import ipaddress
+        from cryptography import x509
+        from autorag.engine.tds_tls import _validate_host_cryptography
+
+        ip_cert = self._build_cert(san_entries=[x509.IPAddress(ipaddress.ip_address("127.0.0.1"))])
+        self.assertTrue(_validate_host_cryptography(ip_cert, b"127.0.0.1"))
+        self.assertFalse(_validate_host_cryptography(ip_cert, b"127.0.0.2"))
+
+        # IP server_hostname must NEVER match a DNSName SAN
+        dns_ip_cert = self._build_cert(san_entries=[x509.DNSName("127.0.0.1")])
+        self.assertFalse(_validate_host_cryptography(dns_ip_cert, b"127.0.0.1"))
+
+    def test_broad_wildcard_rejected(self) -> None:
+        from cryptography import x509
+        from autorag.engine.tds_tls import _validate_host_cryptography
+
+        cert = self._build_cert(san_entries=[x509.DNSName("*.com")])
+        self.assertFalse(_validate_host_cryptography(cert, b"evil.com"))
+
+    def test_ulabel_idna_and_non_ascii_bytes_never_raise(self) -> None:
+        from cryptography import x509
+        from autorag.engine.tds_tls import _validate_host_cryptography
+
+        alabel = "münchen.corp.local".encode("idna").decode("ascii")
+        cert = self._build_cert(san_entries=[x509.DNSName(alabel)])
+        self.assertTrue(_validate_host_cryptography(cert, "münchen.corp.local".encode("utf-8")))
+        self.assertFalse(_validate_host_cryptography(cert, b"\xff\xfe.corp.local"))
+
+    def test_whitespace_and_multiple_trailing_dots_rejected(self) -> None:
+        from cryptography import x509
+        from autorag.engine.tds_tls import _validate_host_cryptography
+
+        cert = self._build_cert(san_entries=[x509.DNSName(_EXPECTED_HOST)])
+        self.assertFalse(_validate_host_cryptography(cert, f" {_EXPECTED_HOST} ".encode("ascii")))
+        self.assertFalse(_validate_host_cryptography(cert, f"{_EXPECTED_HOST}..".encode("ascii")))
+
+    def test_monkeypatch_scoped_and_restored_after_connect(self) -> None:
+        import pytds.tls as _pytds_tls
+
+        orig_validate_host = _pytds_tls.validate_host
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ca_pem, srv_pem, key_pem = _generate_ephemeral_ca_and_server_cert(
+                tmp_dir, _EXPECTED_HOST, valid_hours=24
+            )
+            guard = _make_guard(tmp_dir)
+            with LoopbackTdsTlsServer(cert_pem=srv_pem, key_pem=key_pem, prelogin_enc_flag=0x01) as srv:
+                with LoopbackForwarder("127.0.0.1", srv.port) as fwd:
+                    guard.allow_loopback_port(fwd.listen_port)
+                    guard.allow_loopback_port(srv.port)
+                    with guard.socket_guard.intercept_sockets():
+                        conn = connect_tds_tls(
+                            forwarder_host="127.0.0.1",
+                            forwarder_port=fwd.listen_port,
+                            server_hostname=_EXPECTED_HOST,
+                            cafile=ca_pem,
+                            validate_host=True,
+                            user=_FAKE_TEST_USER,
+                            password=_FAKE_TEST_PASS,
+                        )
+                        conn.close()
+        self.assertIs(_pytds_tls.validate_host, orig_validate_host)
+
+
 if __name__ == "__main__":
     unittest.main()

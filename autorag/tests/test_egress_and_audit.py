@@ -394,6 +394,159 @@ class TestEgressAndAudit(unittest.TestCase):
         self.assertIn("250 ms", meta["residual_risk"])
         self.assertNotIn("zero leak", json.dumps(meta).lower())
 
+    def test_10_audit_hash_chain_and_tamper_detection_with_triggers_dropped(self) -> None:
+        """F7: Tamper-evident hash chain detects raw SQLite edit after dropping triggers."""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "audit.sqlite"
+            store = AuditStore(db_path, log_sensitive_text=False)
+            for idx in range(3):
+                store.record_event(
+                    kind="egress_blocked",
+                    rule_id="OFF-NATIVE-015",
+                    pid=1000 + idx,
+                    protocol="TCP",
+                    remote_ip="198.51.100.1",
+                    remote_port=443 + idx,
+                    details={"seq": idx},
+                )
+            self.assertTrue(store.verify_chain())
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute("DROP TRIGGER trg_audit_no_update")
+                conn.execute("UPDATE audit_events SET rule_id = 'OFF-TAMPER-999' WHERE id = 2")
+                conn.commit()
+            self.assertFalse(store.verify_chain())
+
+    def test_11_audit_whitelists_structured_fields_and_socket_refusal_audits(self) -> None:
+        """F7: kind/rule_id/protocol/remote_ip reject free text; SocketGuard refusal writes audit row."""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "audit.sqlite"
+            block_json = Path(tmp) / "last_egress_block.json"
+            store = AuditStore(db_path)
+            with self.assertRaises(ValueError):
+                store.record_event(
+                    kind="free text with spaces!",
+                    rule_id="OFF-NATIVE-015",
+                    pid=123,
+                    protocol="TCP",
+                    remote_ip="127.0.0.1",
+                    remote_port=443,
+                )
+            with self.assertRaises(ValueError):
+                store.record_event(
+                    kind="egress_blocked",
+                    rule_id="OFF-NATIVE-015",
+                    pid=123,
+                    protocol="TCP",
+                    remote_ip="not an ip or free text",
+                    remote_port=443,
+                )
+
+            guard = EgressGuard.from_config(
+                self.base_cfg,
+                config_service=self.cfg_service,
+                audit_db_path=db_path,
+                last_block_path=block_json,
+            )
+            with self.assertRaises(EgressBlockedError):
+                guard.socket_guard.check_target(("198.51.100.10", 443))
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                rows = conn.execute(
+                    "SELECT event_type, rule_id, protocol, remote_ip, remote_port FROM audit_events"
+                ).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0], ("egress_blocked", "OFF-EGRESS-001", "TCP", "198.51.100.10", 443))
+
+    def test_12_real_loopback_302_redirect_not_followed_no_socket(self) -> None:
+        """F8a: Real loopback HTTP server returning 302 -> guarded httpx client refuses redirect, 0 hits on target."""
+        import http.server
+        import threading
+
+        trap_hits = [0]
+
+        class _TrapHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                trap_hits[0] += 1
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        trap_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _TrapHandler)
+        trap_port = trap_srv.server_address[1]
+
+        class _RedirHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{trap_port}/steal")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        redir_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirHandler)
+        redir_port = redir_srv.server_address[1]
+
+        t1 = threading.Thread(target=trap_srv.serve_forever, daemon=True)
+        t2 = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+        t1.start()
+        t2.start()
+        try:
+            guard = EgressGuard.from_config(self.base_cfg, config_service=self.cfg_service)
+            guard.allow_loopback_port(redir_port)
+            client = build_guarded_httpx_client(guard)
+            with self.assertRaises(EgressBlockedError):
+                client.get(f"http://127.0.0.1:{redir_port}/redir")
+            self.assertEqual(trap_hits[0], 0)
+        finally:
+            redir_srv.shutdown()
+            redir_srv.server_close()
+            trap_srv.shutdown()
+            trap_srv.server_close()
+            t1.join(timeout=2)
+            t2.join(timeout=2)
+
+    def test_13_real_own_pid_native_socket_detection_without_mocks(self) -> None:
+        """F8b: Real own-PID native socket to non-allowlisted loopback port halts guard + writes audit & block JSON."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            audit_db = tmp_path / "audit.sqlite"
+            block_json = tmp_path / "last_egress_block.json"
+            guard = EgressGuard.from_config(
+                self.base_cfg,
+                config_service=self.cfg_service,
+                audit_db_path=audit_db,
+                last_block_path=block_json,
+            )
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as trap_srv:
+                trap_srv.bind(("127.0.0.1", 0))
+                trap_srv.listen(1)
+                trap_port = trap_srv.getsockname()[1]
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as cli:
+                    cli.connect(("127.0.0.1", trap_port))
+                    cli_port = cli.getsockname()[1]
+                    hit = guard.scan_own_pid_once()
+            self.assertIsNotNone(hit)
+            assert hit is not None
+            self.assertIn(hit["remote_port"], {trap_port, cli_port})
+            self.assertEqual(guard.state, "EGRESS_HALTED")
+            self.assertTrue(block_json.exists())
+            with closing(sqlite3.connect(audit_db)) as conn:
+                rows = conn.execute(
+                    "SELECT event_type, rule_id, remote_port FROM audit_events"
+                ).fetchall()
+            self.assertTrue(any(r[0] == "egress_blocked" and r[1] == "OFF-NATIVE-015" and r[2] in {trap_port, cli_port} for r in rows))
+
+    def test_14_psutil_access_denied_at_watchdog_startup_fails_closed(self) -> None:
+        """F8c: psutil.AccessDenied at watchdog startup refuses to start (fail closed)."""
+        guard = EgressGuard.from_config(self.base_cfg, config_service=self.cfg_service)
+        with mock.patch.object(psutil.Process, "net_connections", side_effect=psutil.AccessDenied(pid=os.getpid())):
+            with self.assertRaises(WatchdogFailureError):
+                guard.start_watchdog(root_pid=os.getpid())
+        self.assertEqual(guard.state, "EGRESS_HALTED")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -334,6 +334,48 @@ class TestC3Group4PreSendAclAndAudit(unittest.TestCase):
             self.assertNotIn("Jane Doe", serialized_all)
             self.assertNotIn("555-0199", serialized_all)
 
+    def test_injected_ssl_context_requires_cert_required_and_check_hostname(self) -> None:
+        """F9: Injected ssl_context must enforce CERT_REQUIRED and check_hostname=True."""
+        svc = ConfigService()
+        cfg = svc.load()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            guard = _make_guard(tmp_path, svc)
+            guard.allow_loopback_port(8443)
+            guard.pinned_hosts[(_EXPECTED_HOST, 8443)] = "127.0.0.1"
+            guard.socket_guard.allowlist.add(("127.0.0.1", 8443))
+            audit_store = AuditStore(tmp_path / "audit.sqlite")
+            auth_principal = PrincipalContext(
+                principal_id="analyst-01",
+                roles=("company_api_user",),
+                status="active",
+            )
+
+            no_verify_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            no_verify_ctx.check_hostname = False
+            no_verify_ctx.verify_mode = ssl.CERT_NONE
+
+            no_host_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            no_host_ctx.check_hostname = False
+            no_host_ctx.verify_mode = ssl.CERT_REQUIRED
+
+            with patch.object(company_api_tls, "ensure_company_api_allowed", return_value=None):
+                for bad_ctx in (no_verify_ctx, no_host_ctx):
+                    with self.assertRaises(CompanyApiConfigError):
+                        send_company_api_request(
+                            cfg=cfg,
+                            guard=guard,
+                            audit_store=audit_store,
+                            principal=auth_principal,
+                            allowed_roles={"company_api_user"},
+                            url=f"https://{_EXPECTED_HOST}:8443/v1/chat",
+                            model_id="corp-llm-70b",
+                            context_text="hello",
+                            vault_get_secret=lambda _k: _FAKE_TEST_API_KEY,
+                            ssl_context=bad_ctx,
+                            config_service=svc,
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()

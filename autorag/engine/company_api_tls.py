@@ -229,6 +229,12 @@ def send_company_api_request(
         raise CompanyApiAccessDeniedError("MSG-ACC-01: Access denied for principal.")
     assert principal is not None
 
+    if ssl_context is not None:
+        if ssl_context.verify_mode != ssl.CERT_REQUIRED or not bool(ssl_context.check_hostname):
+            raise CompanyApiConfigError(
+                "MSG-OFF-03: Injected ssl_context must require verify_mode=CERT_REQUIRED and check_hostname=True."
+            )
+
     host, port = validate_company_api_url(url, guard=guard, config_service=svc)
     pinned_ip = guard.check_http_target(host, port)
 
