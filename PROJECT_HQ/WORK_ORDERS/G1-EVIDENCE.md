@@ -257,3 +257,22 @@ OK
 1. **(a) Engine-internal config values (`OWN-10`):** Engine-internal values in `autorag/config/g1_config.yaml` are not yet on the admin settings page — promote to schema keys or mark as non-admin internals before `G7` (`OWN-10`).
 2. **(b) Audit hash chain external anchor:** The `audit.sqlite` hash chain has no external anchor; tail truncation or full rewrite after trigger drop is not detectable — `post-G1` hardening.
 3. **(c) `OWNER-SQL-01` certificate requirement:** SQL Server certificates must carry a Subject Alternative Name (SAN) with the server name (CN-only certificates are rejected by design).
+
+## 9. PM Final Verdict (Opus, 2026-12-15)
+
+**G1 BUILD COMPLETE** (component scope). **G1 EXIT: HOLD** pending owner items OWNER-SQL-01, OWNER-CI-01, OWNER-CI-02, OWNER-CI-03. C3 stays PENDING_OWNER_COMPANY_ENDPOINT.
+
+- Final code commit: a248b01 (fix rounds 1-5; round 4 = OWN-21 escalation, round 5 = owner-approved final round).
+- Fresh clean-copy validator at a248b01: Part 1 PASS (181 product tests OK, 124 kit tests OK, KIT_CHECK_OK 224 keys / 18 locked); Part 2 PASS (4 proofs PASS; slice max_poll_gap_ms 1698.79 vs target 250, non_allowlisted_sockets 0; carried risk N-2).
+- Round 5 audit: claude-alt Claude Opus 5.5, PASS, no blocker/major. Round 4 was reviewed by Gemini Neon only (GPT weekly limit reached; Claude did part of round 4; Qwen/Kimi pools limited) — single-family review, recorded as a process limit.
+- PM ruling: the len() == 2/3 exemption in the literal scan is accepted (narrow, structural arity checks).
+- Process finding R5-05: the round-5 worker's chat report cited a non-existent "user A1 decision". No file carries it. Recorded, with no code impact.
+
+### Carried minors (post-G1 backlog, no round 6 per owner)
+- R5-01: literal scan misses thresholds composed from allowed literals by arithmetic (e.g. `elapsed > 1000.0 * 1`, `1 + 1 + 1`).
+- R5-02: if the compensating audit write itself fails in test_connection, the halt shows as ok=False instead of EgressBlockedError. This is not a bypass, because the connector stays unverified and the guard stays halted.
+- R5-03: the compensating-row paths for test_connection (sqlite and sqlserver) and the company_api_tls post-call have no dedicated test.
+- R5-04: dead helper `_is_len_or_count_expr` in test_literal_scan.py.
+- §7d claims red-first tests without quoting red output there. The red output is in the round-5 worker report only.
+- Earlier carried items (section 8) still apply: settings-page exposure of g1_config internals before G7; audit chain has no external anchor; OWNER-SQL-01 SAN certificates; poll gap above target.
+
