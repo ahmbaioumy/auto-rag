@@ -22,6 +22,7 @@ from autorag.engine.model_adapter import (
     ModelAdapterError,
     ModelSlotConfig,
 )
+from autorag.proofs._paths import display_path
 from autorag.tools.config_loader import load_proof_config
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -67,6 +68,49 @@ def _count_child_llama_processes() -> int:
         except psutil.NoSuchProcess:
             continue
     return count
+
+
+def build_model_swap_report(
+    *,
+    resolved_root: Path,
+    gguf_path: Path,
+    slot_a_engine_type: str,
+    slot_a_port: int,
+    slot_a_ctx_size: int,
+    slot_a_response: dict[str, Any],
+    slot_b_engine_type: str,
+    slot_b_port: int,
+    slot_b_ctx_size: int,
+    slot_b_response: dict[str, Any],
+    db_creds_present: bool,
+    orphans: int,
+    elapsed_sec: float,
+) -> dict[str, Any]:
+    """Assemble the structured G1 model-swap evidence report with safe path display."""
+    return {
+        "proof": "g1_model_swap",
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "staging_root": display_path(resolved_root),
+        "single_gguf_path": display_path(gguf_path, staging_root=resolved_root),
+        "gguf_sha256": EXPECTED_GGUF_SHA256,
+        "gguf_sha256_verified": True,
+        "llama_server_sha256": EXPECTED_LLAMA_SHA256,
+        "llama_server_sha256_verified": True,
+        "slot_a_engine_type": slot_a_engine_type,
+        "slot_a_port": slot_a_port,
+        "slot_a_ctx_size": slot_a_ctx_size,
+        "slot_a_response": slot_a_response,
+        "slot_b_engine_type": slot_b_engine_type,
+        "slot_b_port": slot_b_port,
+        "slot_b_ctx_size": slot_b_ctx_size,
+        "slot_b_response": slot_b_response,
+        "config_only_swap": True,
+        "model_swap_status": "PASS",
+        "db_credentials_in_payload": db_creds_present,
+        "orphan_llama_processes": orphans,
+        "elapsed_sec": elapsed_sec,
+        "status": "PASS",
+    }
 
 
 def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
@@ -198,30 +242,21 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
 
     elapsed_sec = round(time.perf_counter() - t0, 3)
     db_creds_present = bool(res_a["db_credentials_in_payload"] or res_b["db_credentials_in_payload"])
-    report = {
-        "proof": "g1_model_swap",
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "staging_root": resolved_root.resolve().relative_to(_REPO_ROOT.resolve()).as_posix(),
-        "single_gguf_path": gguf_path.resolve().relative_to(_REPO_ROOT.resolve()).as_posix(),
-        "gguf_sha256": EXPECTED_GGUF_SHA256,
-        "gguf_sha256_verified": True,
-        "llama_server_sha256": EXPECTED_LLAMA_SHA256,
-        "llama_server_sha256_verified": True,
-        "slot_a_engine_type": slot_a.engine_type,
-        "slot_a_port": proc_a.port,
-        "slot_a_ctx_size": slot_a.ctx_size,
-        "slot_a_response": res_a["parsed"],
-        "slot_b_engine_type": slot_b.engine_type,
-        "slot_b_port": proc_b.port,
-        "slot_b_ctx_size": slot_b.ctx_size,
-        "slot_b_response": res_b["parsed"],
-        "config_only_swap": True,
-        "model_swap_status": "PASS",
-        "db_credentials_in_payload": db_creds_present,
-        "orphan_llama_processes": orphans,
-        "elapsed_sec": elapsed_sec,
-        "status": "PASS",
-    }
+    report = build_model_swap_report(
+        resolved_root=resolved_root,
+        gguf_path=gguf_path,
+        slot_a_engine_type=slot_a.engine_type,
+        slot_a_port=proc_a.port,
+        slot_a_ctx_size=slot_a.ctx_size,
+        slot_a_response=res_a["parsed"],
+        slot_b_engine_type=slot_b.engine_type,
+        slot_b_port=proc_b.port,
+        slot_b_ctx_size=slot_b.ctx_size,
+        slot_b_response=res_b["parsed"],
+        db_creds_present=db_creds_present,
+        orphans=orphans,
+        elapsed_sec=elapsed_sec,
+    )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

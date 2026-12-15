@@ -25,6 +25,7 @@ from autorag.engine.model_adapter import (
     validate_loopback_endpoint,
     verify_gguf_sha256,
 )
+from autorag.proofs._paths import display_path
 from autorag.tools.config_loader import DEFAULT_CONFIG_PATH, load_proof_config
 from autorag.tools.manifest import verify_manifest
 
@@ -190,7 +191,7 @@ def run_proof(
     report = {
         "proof": "llm_loopback",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "config_path": str(config_path if config_path is not None else DEFAULT_CONFIG_PATH),
+        "config_path": display_path(config_path if config_path is not None else DEFAULT_CONFIG_PATH),
         "endpoint": base_url,
         "model_asset_id": gguf_asset["asset_id"],
         "manifest_verified_assets": manifest_res["verified_assets"],

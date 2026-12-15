@@ -25,6 +25,7 @@ from autorag.engine.model_adapter import (
 )
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.engine.sql_guard import SqlSafetyError
+from autorag.proofs._paths import display_path
 from autorag.tests.fixtures.f1_retail import F1_ALLOWED_TABLES, build_f1_retail_sqlite
 from autorag.tools.config_loader import load_proof_config
 
@@ -104,6 +105,66 @@ def validate_vertical_slice_report(report: dict[str, Any]) -> None:
     violations = report.get("violations")
     if not isinstance(violations, list) or len(violations) != 0:
         raise ValueError("violations must be an empty list for PASS")
+
+
+def build_vertical_slice_report(
+    *,
+    resolved_root: Path,
+    watchdog_stats: dict[str, Any],
+    secrets_in_logs: int,
+    secrets_in_payload: int,
+    slot_a_port: int,
+    slot_b_port: int,
+    slot_a_response: dict[str, Any],
+    slot_b_response: dict[str, Any],
+    sql_status_read_only: bool,
+    write_rejected: bool,
+    f1_rows: list[dict[str, Any]],
+    elapsed_sec: float,
+    sql_dialect: str = "sqlite",
+    source_ready: bool = True,
+    egress_guard_active: bool = True,
+) -> dict[str, Any]:
+    """Assemble the structured G1 vertical-slice evidence report with safe path display."""
+    violations = list(watchdog_stats["violations"])
+    return {
+        "proof": "g1_vertical_slice",
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "staging_root": display_path(resolved_root),
+        "evidence_scope": "bounded_detect_and_kill",
+        "non_allowlisted_sockets": len(violations),
+        "polls_completed": int(watchdog_stats["polls_completed"]),
+        "pids_watched": list(watchdog_stats["pids_watched"]),
+        "max_poll_gap_ms": float(watchdog_stats["max_poll_gap_ms"]),
+        "violations": violations,
+        "secrets_in_logs": secrets_in_logs,
+        "secrets_in_model_payload": secrets_in_payload,
+        "model_swap": {
+            "slot_a_port": slot_a_port,
+            "slot_b_port": slot_b_port,
+            "slot_a_response": slot_a_response,
+            "slot_b_response": slot_b_response,
+        },
+        "sql_connector": {
+            "dialect": sql_dialect,
+            "read_only_enforced": sql_status_read_only,
+            "write_rejected": write_rejected,
+            "f1_row_count": len(f1_rows),
+            "f1_rows": f1_rows,
+        },
+        "admin_status": {
+            "model_ready": True,
+            "source_ready": source_ready,
+            "read_only_enforced": sql_status_read_only,
+            "egress_guard_active": egress_guard_active,
+            "summary": (
+                f"Local model verified (ports {slot_a_port}->{slot_b_port}) and "
+                f"read-only {sql_dialect} source verified ({len(f1_rows)} F1 rows)."
+            ),
+        },
+        "elapsed_sec": elapsed_sec,
+        "status": "PASS",
+    }
 
 
 def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
@@ -273,48 +334,25 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
 
     secrets_in_logs = count_secrets_in_text(combined_log_text)
     secrets_in_payload = int(bool(res_a["db_credentials_in_payload"] or res_b["db_credentials_in_payload"]))
-    violations = list(watchdog_stats["violations"])
-    non_allowlisted_sockets = len(violations)
     elapsed_sec = round(time.perf_counter() - t0, 3)
 
-    report: dict[str, Any] = {
-        "proof": "g1_vertical_slice",
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "staging_root": resolved_root.resolve().relative_to(_REPO_ROOT.resolve()).as_posix(),
-        "evidence_scope": "bounded_detect_and_kill",
-        "non_allowlisted_sockets": non_allowlisted_sockets,
-        "polls_completed": int(watchdog_stats["polls_completed"]),
-        "pids_watched": list(watchdog_stats["pids_watched"]),
-        "max_poll_gap_ms": float(watchdog_stats["max_poll_gap_ms"]),
-        "violations": violations,
-        "secrets_in_logs": secrets_in_logs,
-        "secrets_in_model_payload": secrets_in_payload,
-        "model_swap": {
-            "slot_a_port": proc_a.port,
-            "slot_b_port": proc_b.port,
-            "slot_a_response": res_a["parsed"],
-            "slot_b_response": res_b["parsed"],
-        },
-        "sql_connector": {
-            "dialect": conn_status.dialect,
-            "read_only_enforced": conn_status.read_only_enforced,
-            "write_rejected": write_rejected,
-            "f1_row_count": len(sql_rows),
-            "f1_rows": sql_rows,
-        },
-        "admin_status": {
-            "model_ready": True,
-            "source_ready": conn_status.ok,
-            "read_only_enforced": conn_status.read_only_enforced,
-            "egress_guard_active": guard.state == "RUNNING",
-            "summary": (
-                f"Local model verified (ports {proc_a.port}->{proc_b.port}) and "
-                f"read-only {conn_status.dialect} source verified ({len(sql_rows)} F1 rows)."
-            ),
-        },
-        "elapsed_sec": elapsed_sec,
-        "status": "PASS",
-    }
+    report = build_vertical_slice_report(
+        resolved_root=resolved_root,
+        watchdog_stats=watchdog_stats,
+        secrets_in_logs=secrets_in_logs,
+        secrets_in_payload=secrets_in_payload,
+        slot_a_port=proc_a.port,
+        slot_b_port=proc_b.port,
+        slot_a_response=res_a["parsed"],
+        slot_b_response=res_b["parsed"],
+        sql_status_read_only=conn_status.read_only_enforced,
+        write_rejected=write_rejected,
+        f1_rows=sql_rows,
+        elapsed_sec=elapsed_sec,
+        sql_dialect=conn_status.dialect,
+        source_ready=conn_status.ok,
+        egress_guard_active=guard.state == "RUNNING",
+    )
     validate_vertical_slice_report(report)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

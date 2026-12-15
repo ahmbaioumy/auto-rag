@@ -87,6 +87,7 @@ OK
 | **F11** | `wo-g1-fix1c` | `fixed` | Rewrote jargon, internal-ID, and repeating descriptions in `config/config.schema.yaml` into plain English (40 flagged before -> 0 internal IDs, 0 repeating after; types/defaults/locks unchanged) and added `_check_schema_descriptions` in `tools/check_kit.py` + unit test in `autorag/tests/test_check_kit.py`. |
 | **F12** | `wo-g1-fix1c` | `fixed` | Updated `autorag/proofs/prove_g1_model_swap.py` and `autorag/proofs/prove_g1_vertical_slice.py` to emit repo-relative POSIX paths and regenerated `PROJECT_HQ/WORK_ORDERS/g1_evidence/*.json` (0 absolute `C:\Users\...` paths remaining). |
 | **F13** | `wo-g1-fix1-restamp` | `fixed` | Re-ran restamp, bundle `--check`, `check_kit.py`, Step 1 `manifest --verify` + `G1_IMPORTS_OK`, all 4 proofs, and full 152-test suite; updated `G1-EVIDENCE.md`. |
+| **F12-reg** | `wo-g1-fix1d` | `fixed` | Added shared `autorag/proofs/_paths.py` (`display_path`) and proof report builders so external `--root` paths outside a clean-copy repo emit username-free placeholders (`<external>/...`, `<staging_root>/...`) instead of raising `ValueError`; verified via `test_proof_paths` + full 155-test suite + clean-copy `git archive` repro (no kit files changed, restamp not needed). |
 
 ### Quoted Fresh Outputs (Fix Round 1)
 
