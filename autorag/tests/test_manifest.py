@@ -21,7 +21,7 @@ class TestManifestVerifier(unittest.TestCase):
         *,
         pkg_name: str = "psutil",
         licence: str = "BSD-3-Clause",
-        dynamically_replaceable: bool = True,
+        extra_fields: dict | None = None,
         include_tree: bool = False,
     ):
         staging = root / "staging"
@@ -30,21 +30,21 @@ class TestManifestVerifier(unittest.TestCase):
         content = b"wheel-binary-content-12345"
         artifact.write_bytes(content)
 
-        assets = [
-            {
-                "asset_id": pkg_name,
-                "category": "wheel",
-                "entry_type": "file",
-                "version": "1.0.0",
-                "local_path": f"{pkg_name}.whl",
-                "sha256": _sha256_bytes(content),
-                "size_bytes": len(content),
-                "code_licence": licence,
-                "weight_licence": None,
-                "dynamically_replaceable": dynamically_replaceable,
-                "source_origin": "https://pypi.org/simple",
-            }
-        ]
+        asset_entry = {
+            "asset_id": pkg_name,
+            "category": "wheel",
+            "entry_type": "file",
+            "version": "1.0.0",
+            "local_path": f"{pkg_name}.whl",
+            "sha256": _sha256_bytes(content),
+            "size_bytes": len(content),
+            "code_licence": licence,
+            "weight_licence": None,
+            "source_origin": "https://pypi.org/simple",
+        }
+        if extra_fields:
+            asset_entry.update(extra_fields)
+        assets = [asset_entry]
 
         dll_file = None
         if include_tree:
@@ -130,37 +130,48 @@ class TestManifestVerifier(unittest.TestCase):
                 res = manifest_mod.verify_manifest(manifest_path, anchor_path, staging)
                 self.assertEqual(res["status"], "PASS")
 
-        # MPL-2.0 allowed ONLY for python-build-standalone and certifi
+        # MPL-2.0 allowed ONLY for exact asset names (reject startswith bypass like certifi-evil)
         for allowed_mpl in ("python-build-standalone", "certifi==2026.11.20"):
             with tempfile.TemporaryDirectory() as tmp:
                 staging, _, _, manifest_path, anchor_path = self._create_fixture(Path(tmp), pkg_name=allowed_mpl, licence="MPL-2.0")
                 res = manifest_mod.verify_manifest(manifest_path, anchor_path, staging)
                 self.assertEqual(res["status"], "PASS")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            staging, _, _, manifest_path, anchor_path = self._create_fixture(Path(tmp), pkg_name="otherpkg", licence="MPL-2.0")
-            with self.assertRaises(manifest_mod.ManifestVerificationError):
-                manifest_mod.verify_manifest(manifest_path, anchor_path, staging)
+        for disallowed_mpl in ("otherpkg", "certifi-evil==1.0.0", "python-build-standalone-fork"):
+            with tempfile.TemporaryDirectory() as tmp:
+                staging, _, _, manifest_path, anchor_path = self._create_fixture(Path(tmp), pkg_name=disallowed_mpl, licence="MPL-2.0")
+                with self.assertRaises(manifest_mod.ManifestVerificationError):
+                    manifest_mod.verify_manifest(manifest_path, anchor_path, staging)
 
-        # LGPL-2.1 allowed ONLY for dynamically_replaceable pymssql
+        # LGPL-2.1 allowed ONLY for exact pymssql with strict boolean dynamic_link=True and unmodified=True
         with tempfile.TemporaryDirectory() as tmp:
             staging, _, _, manifest_path, anchor_path = self._create_fixture(
-                Path(tmp), pkg_name="pymssql==2.4.8", licence="LGPL-2.1", dynamically_replaceable=True
+                Path(tmp),
+                pkg_name="pymssql==2.4.8",
+                licence="LGPL-2.1",
+                extra_fields={"dynamic_link": True, "unmodified": True},
             )
             res = manifest_mod.verify_manifest(manifest_path, anchor_path, staging)
             self.assertEqual(res["status"], "PASS")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            staging, _, _, manifest_path, anchor_path = self._create_fixture(
-                Path(tmp), pkg_name="pymssql==2.4.8", licence="LGPL-2.1", dynamically_replaceable=False
-            )
-            with self.assertRaises(manifest_mod.ManifestVerificationError):
-                manifest_mod.verify_manifest(manifest_path, anchor_path, staging)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            staging, _, _, manifest_path, anchor_path = self._create_fixture(Path(tmp), pkg_name="otherpkg", licence="LGPL-2.1")
-            with self.assertRaises(manifest_mod.ManifestVerificationError):
-                manifest_mod.verify_manifest(manifest_path, anchor_path, staging)
+        # Missing, non-boolean, or False dynamic_link / unmodified -> FAIL
+        bad_lgpl_cases = [
+            ("pymssql==2.4.8", {}),
+            ("pymssql==2.4.8", {"dynamic_link": False, "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamic_link": "true", "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamic_link": 1, "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamic_link": True}),
+            ("pymssql==2.4.8", {"dynamic_link": True, "unmodified": "true"}),
+            ("pymssql-evil==1.0.0", {"dynamic_link": True, "unmodified": True}),
+            ("otherpkg==1.0.0", {"dynamic_link": True, "unmodified": True}),
+        ]
+        for pkg, fields in bad_lgpl_cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                staging, _, _, manifest_path, anchor_path = self._create_fixture(
+                    Path(tmp), pkg_name=pkg, licence="LGPL-2.1", extra_fields=fields
+                )
+                with self.assertRaises(manifest_mod.ManifestVerificationError):
+                    manifest_mod.verify_manifest(manifest_path, anchor_path, staging)
 
         # Punctuation-only, unlisted, copyleft, and non-commercial licences rejected
         for bad_lic in ("/", "///", "Unlicense", "GPL-3.0", "AGPL-3.0", "CC-BY-SA-4.0", "Non-Commercial"):

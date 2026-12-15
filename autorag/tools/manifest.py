@@ -20,8 +20,13 @@ PERMISSIVE_LICENCES = frozenset({
     "Public Domain",
 })
 
-# PM Ruling #7 + Fix Round 1 PM exception for certifi
-MPL_2_ALLOWED_PREFIXES = ("python-build-standalone", "certifi")
+# Exact-match scoped exceptions (PM Ruling #7 + Fix Round 1 PM exception for certifi; zero startswith matching)
+LGPL_2_1_EXACT_ASSETS = frozenset({"pymssql"})
+MPL_2_ALLOWED_EXACT_ASSETS = frozenset({
+    "python-build-standalone",
+    "python-build-standalone-runtime-tree",
+    "certifi",
+})
 
 REJECTED_MARKERS = (
     "GPL",
@@ -92,17 +97,25 @@ def validate_licence(
 
     norm = licence.strip()
     upper = norm.upper()
-    aid_lower = asset_id.lower()
+    base_pkg = asset_id.split("==", 1)[0].strip().lower()
 
-    # LGPL-2.1 exception: ONLY unmodified dynamically replaceable pymssql (D22)
+    # LGPL-2.1 exception: ONLY exact-match unmodified dynamically linked pymssql (D22)
     if norm == "LGPL-2.1":
-        if not aid_lower.startswith("pymssql"):
+        if base_pkg not in LGPL_2_1_EXACT_ASSETS:
             raise ManifestVerificationError(
-                f"LGPL-2.1 is only permitted for pymssql (D22), rejected for '{asset_id}'"
+                f"LGPL-2.1 is only permitted for exact packages {sorted(LGPL_2_1_EXACT_ASSETS)} (D22), rejected for '{asset_id}'"
             )
-        if asset is not None and asset.get("dynamically_replaceable") is False:
+        if asset is None:
+            raise ManifestVerificationError(f"LGPL-2.1 for '{asset_id}' requires asset metadata with boolean dynamic_link=true and unmodified=true")
+        dyn = asset.get("dynamic_link")
+        if type(dyn) is not bool or dyn is not True:
             raise ManifestVerificationError(
-                f"LGPL-2.1 for '{asset_id}' requires dynamically_replaceable=true (D22)"
+                f"LGPL-2.1 for '{asset_id}' requires strict boolean dynamic_link=true (got {dyn!r})"
+            )
+        unmod = asset.get("unmodified")
+        if type(unmod) is not bool or unmod is not True:
+            raise ManifestVerificationError(
+                f"LGPL-2.1 for '{asset_id}' requires strict boolean unmodified=true (got {unmod!r})"
             )
         return
 
@@ -124,10 +137,10 @@ def validate_licence(
         if part in PERMISSIVE_LICENCES:
             continue
         if part == "MPL-2.0":
-            if any(aid_lower.startswith(pref) for pref in MPL_2_ALLOWED_PREFIXES):
+            if base_pkg in MPL_2_ALLOWED_EXACT_ASSETS:
                 continue
             raise ManifestVerificationError(
-                f"MPL-2.0 is scoped to {MPL_2_ALLOWED_PREFIXES} only, rejected for '{asset_id}'"
+                f"MPL-2.0 is scoped to exact assets {sorted(MPL_2_ALLOWED_EXACT_ASSETS)} only, rejected for '{asset_id}'"
             )
         raise ManifestVerificationError(
             f"Unlisted {kind} licence '{norm}' (token '{part}') for '{asset_id}' (not in PM Ruling #7 allow-list)"

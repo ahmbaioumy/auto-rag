@@ -319,7 +319,9 @@
       "weight_licence": null,
       "source_origin": "https://pypi.org/simple",
       "dynamically_replaceable": true,
-      "pm_exception": "PM Ruling #7 / D22: unmodified dynamically replaceable LGPL-2.1 wheel"
+      "pm_exception": "PM Ruling #7 / D22: unmodified dynamically replaceable LGPL-2.1 wheel",
+      "dynamic_link": true,
+      "unmodified": true
     },
     {
       "asset_id": "pytest==9.2.0",
