@@ -89,7 +89,15 @@ egress:
     description: "HTTP timeout in seconds for loopback /health probes during soak."
   soak_initial_health_delay_sec:
     default: 3.0
-    description: "Initial startup delay in seconds before the first loopback /health probe during soak."
+    description: "Initial startup delay in seconds before the first loopback /health probe during soak (measured from soak start, after server readiness)."
+  soak_server_ready_timeout_sec:
+    default: 120.0
+    recommended: 120.0
+    description: "Maximum seconds to wait for llama-server /health = 200 before the soak timer and probe schedule start; FAIL with a clear error if not ready in time."
+  soak_server_ready_poll_sec:
+    default: 0.5
+    recommended: 0.5
+    description: "Polling interval in seconds while waiting for llama-server /health readiness before the soak timer starts; egress polling stays active during this wait."
   soak_health_interval_sec:
     default: 30.0
     description: "Interval in seconds between loopback /health probes during soak."

@@ -14,7 +14,7 @@ import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import httpx
 import psutil
@@ -255,6 +255,37 @@ def evaluate_soak_pass_marks(
         "checks": checks,
         "all_passed": all(checks.values()),
     }
+
+
+def wait_for_server_ready(
+    *,
+    probe: Callable[[], bool],
+    on_tick: Callable[[], None],
+    timeout_s: float,
+    poll_s: float,
+    probe_interval_s: float | None = None,
+    clock: Callable[[], float] = time.perf_counter,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> int:
+    """Poll probe() until it returns True while calling on_tick() every poll_s (egress stays covered).
+
+    probe() is attempted at most every probe_interval_s (defaults to poll_s). Returns the number of
+    on_tick() calls performed. Raises RuntimeError if the server is not ready within timeout_s.
+    """
+    started = clock()
+    next_probe_s = 0.0
+    probe_every = probe_interval_s if probe_interval_s is not None else poll_s
+    ticks = 0
+    while clock() - started < timeout_s:
+        on_tick()
+        ticks += 1
+        now_s = clock() - started
+        if now_s >= next_probe_s:
+            if probe():
+                return ticks
+            next_probe_s = now_s + probe_every
+        sleeper(poll_s)
+    raise RuntimeError(f"llama-server /health not ready within {timeout_s:g}s; cannot start offline soak")
 
 
 def run_engine_self_halt_worker(trap_port: int, audit_db_path: Path, last_block_path: Path) -> int:
@@ -501,6 +532,8 @@ def run_offline_soak_mode(
     progress_interval_s = float(e_cfg["soak_progress_interval_sec"])
     shutdown_timeout_s = float(e_cfg["soak_shutdown_timeout_sec"])
     kill_wait_s = float(e_cfg["soak_kill_wait_sec"])
+    ready_timeout_s = float(e_cfg["soak_server_ready_timeout_sec"])
+    ready_poll_s = float(e_cfg["soak_server_ready_poll_sec"])
     allowed_sys = set(int(x) for x in e_cfg.get("allowed_system_pids", []))
     host = str(llm_cfg["host"])
 
@@ -546,13 +579,12 @@ def run_offline_soak_mode(
     health_probes_ok = 0
     unreadable_socket_errors = 0
     non_allowlisted: list[dict[str, Any]] = []
-    started = time.perf_counter()
-    last_poll_t = started
+    guard_started = time.perf_counter()
+    last_poll_t = guard_started
     max_poll_gap_ms = 0.0
     gap_sum_ms = 0.0
     duration_s = max(1.0, dur_min * 60.0)
     next_log_s = 0.0
-    next_health_s = initial_health_delay_s
 
     def _emit_progress(msg: str) -> None:
         line = f"[{datetime.now(timezone.utc).isoformat()}] {msg}"
@@ -568,23 +600,13 @@ def run_offline_soak_mode(
     client = httpx.Client(trust_env=False, timeout=http_timeout_s)
     try:
         engine_proc = psutil.Process(os.getpid())
-        _emit_progress(
-            f"SOAK_START engine_pid={engine_proc.pid} child_pid={proc.pid} duration_min={dur_min} "
-            f"manifest_assets={manifest_res['verified_assets']} nic_disconnected={nic_snapshot['nic_disconnected']}"
-        )
-        while (time.perf_counter() - started) < duration_s:
-            now_t = time.perf_counter()
-            if polls > 0:
-                gap_ms = (now_t - last_poll_t) * 1000.0
-                gap_sum_ms += gap_ms
-                if gap_ms > max_poll_gap_ms:
-                    max_poll_gap_ms = gap_ms
-            last_poll_t = now_t
 
+        def _scan_egress_once() -> None:
+            nonlocal unreadable_socket_errors
             if proc.poll() is not None:
                 raise RuntimeError(f"llama-server exited unexpectedly during soak: {proc.returncode}")
-            procs = [engine_proc] + engine_proc.children(recursive=True)
-            for p in procs:
+            scanned = [engine_proc] + engine_proc.children(recursive=True)
+            for p in scanned:
                 try:
                     conns = p.net_connections(kind="inet")
                 except psutil.NoSuchProcess:
@@ -603,15 +625,64 @@ def run_offline_soak_mode(
                         c.raddr and c.raddr.ip not in ("127.0.0.1", "::1")
                     ):
                         non_allowlisted.append({"pid": p.pid, "proto": "TCP", "laddr": str(c.laddr), "raddr": str(c.raddr)})
+
+        def _egress_tick() -> None:
+            nonlocal last_poll_t, max_poll_gap_ms, gap_sum_ms, polls
+            now_t = time.perf_counter()
+            if polls > 0:
+                gap_ms = (now_t - last_poll_t) * 1000.0
+                gap_sum_ms += gap_ms
+                if gap_ms > max_poll_gap_ms:
+                    max_poll_gap_ms = gap_ms
+            last_poll_t = now_t
+            _scan_egress_once()
             polls += 1
+
+        def _probe_health(timeout_s: float | None = None) -> bool:
+            try:
+                resp = client.get(f"http://{host}:{port}/health", timeout=timeout_s) if timeout_s is not None else client.get(
+                    f"http://{host}:{port}/health"
+                )
+                return resp.status_code == 200
+            except httpx.HTTPError:
+                return False
+
+        _emit_progress(
+            f"SOAK_START engine_pid={engine_proc.pid} child_pid={proc.pid} duration_min={dur_min} "
+            f"manifest_assets={manifest_res['verified_assets']} nic_disconnected={nic_snapshot['nic_disconnected']} "
+            f"ready_timeout_s={ready_timeout_s}"
+        )
+        # Wait for llama-server readiness BEFORE the soak timer and probe schedule start,
+        # while egress polling stays active across the whole wait (tick at the soak poll cadence;
+        # each readiness probe is capped so it cannot create a >max_poll_gap_limit_ms blind spot).
+        tick_interval_s = poll_interval_ms / 1000.0
+        ready_probe_timeout_s = min(ready_poll_s, tick_interval_s)
+        ready_ticks = wait_for_server_ready(
+            probe=lambda: _probe_health(ready_probe_timeout_s),
+            on_tick=_egress_tick,
+            timeout_s=ready_timeout_s,
+            poll_s=tick_interval_s,
+            probe_interval_s=ready_poll_s,
+        )
+        ready_wait_s = round(time.perf_counter() - guard_started, 2)
+        _emit_progress(
+            f"SOAK_SERVER_READY ready_wait_s={ready_wait_s} ready_ticks={ready_ticks}; starting soak timer"
+        )
+
+        # Readiness wait is covered by egress scans above; the soak gap pass-marks measure the
+        # soak window itself, so reset the cadence counters at soak start.
+        started = time.perf_counter()
+        last_poll_t = started
+        polls = 0
+        gap_sum_ms = 0.0
+        max_poll_gap_ms = 0.0
+        next_health_s = initial_health_delay_s
+        while (time.perf_counter() - started) < duration_s:
+            _egress_tick()
             elapsed = time.perf_counter() - started
             if elapsed >= next_health_s:
-                try:
-                    r = client.get(f"http://{host}:{port}/health")
-                    if r.status_code == 200:
-                        health_probes_ok += 1
-                except httpx.HTTPError:
-                    pass
+                if _probe_health():
+                    health_probes_ok += 1
                 next_health_s = elapsed + health_interval_s
             if elapsed >= next_log_s:
                 _emit_progress(
@@ -661,6 +732,8 @@ def run_offline_soak_mode(
         "dpapi_anchors_verified": manifest_res["dpapi_anchors_verified"],
         "network_interfaces_snapshot": nic_snapshot,
         "duration_min_requested": dur_min,
+        "server_ready_wait_sec": ready_wait_s,
+        "server_ready_poll_ticks": ready_ticks,
         "elapsed_sec": elapsed_s,
         "poll_interval_ms": poll_interval_ms,
         "max_poll_gap_ms": round(max_poll_gap_ms, 2),

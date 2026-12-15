@@ -222,6 +222,63 @@ class TestZeroEgress(unittest.TestCase):
         self.assertFalse(bad_nic["all_passed"])
         self.assertFalse(bad_nic["checks"]["network_disconnected_required"])
 
+    def test_wait_for_server_ready_ticks_egress_until_ready(self):
+        ticks = {"n": 0}
+        probes = {"n": 0}
+
+        def on_tick() -> None:
+            ticks["n"] += 1
+
+        def probe() -> bool:
+            probes["n"] += 1
+            return probes["n"] >= 3
+
+        result = egress_mod.wait_for_server_ready(
+            probe=probe,
+            on_tick=on_tick,
+            timeout_s=5.0,
+            poll_s=0.001,
+        )
+        self.assertEqual(result, 3)
+        self.assertEqual(ticks["n"], 3)
+        self.assertEqual(probes["n"], 3)
+
+    def test_wait_for_server_ready_ticks_egress_more_often_than_probe(self):
+        ticks = {"n": 0}
+        probes = {"n": 0}
+
+        def on_tick() -> None:
+            ticks["n"] += 1
+
+        def probe() -> bool:
+            probes["n"] += 1
+            return probes["n"] >= 3
+
+        egress_mod.wait_for_server_ready(
+            probe=probe,
+            on_tick=on_tick,
+            timeout_s=5.0,
+            poll_s=0.002,
+            probe_interval_s=0.02,
+        )
+        self.assertGreater(ticks["n"], probes["n"])
+
+    def test_wait_for_server_ready_fails_clearly_on_timeout(self):
+        ticks = {"n": 0}
+
+        def on_tick() -> None:
+            ticks["n"] += 1
+
+        with self.assertRaises(RuntimeError) as ctx:
+            egress_mod.wait_for_server_ready(
+                probe=lambda: False,
+                on_tick=on_tick,
+                timeout_s=0.02,
+                poll_s=0.005,
+            )
+        self.assertIn("not ready", str(ctx.exception))
+        self.assertGreaterEqual(ticks["n"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
