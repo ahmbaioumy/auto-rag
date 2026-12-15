@@ -1,0 +1,10 @@
+{
+  "17120": "SQL Server could not spawn %s thread. Check the SQL Server error log and the operating system error log for information about possible related problems.",
+  "17182": "TDSSNIClient initialization failed with error 0x%lx, status code 0x%lx. Reason: %S_MSG %.*ls",
+  "26013": "The certificate [Cert Hash(sha1) \"%hs\"] was successfully loaded for encryption.",
+  "26014": "Unable to load user-specified certificate [Cert Hash(sha1) \"%hs\"]. The server will not accept a connection. You should verify that the certificate is correctly installed. See \"Configuring Certificate for Use by SSL\" in Books Online.",
+  "26018": "A self-generated certificate was successfully loaded for encryption.",
+  "26022": "Server is listening on [ %s <%s> %d] accept sockets %d.",
+  "26023": "Server TCP provider failed to listen on [ %s <%s> %d]. Tcp port is already in use.",
+  "26024": "Server failed to listen on %s <%s> %d. Error: %#x. To proceed, notify your system administrator."
+}

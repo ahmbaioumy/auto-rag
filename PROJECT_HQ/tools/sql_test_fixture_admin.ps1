@@ -23,7 +23,10 @@ param(
     [string]$ResultPath,
 
     [Parameter(Mandatory = $true)]
-    [string]$RepoRoot
+    [string]$RepoRoot,
+
+    [Parameter(Mandatory = $false)]
+    [string]$ExpectedUserSid = ''
 )
 
 Set-StrictMode -Version Latest
@@ -39,4 +42,5 @@ Invoke-SqlTestFixtureAdmin `
     -StatePath $StatePath `
     -ResultPath $ResultPath `
     -RepoRoot $RepoRoot `
+    -ExpectedUserSid $ExpectedUserSid `
     -Ops (New-RealSqlFixtureOps)

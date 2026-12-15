@@ -96,7 +96,7 @@ class TestSqlFixtureStaticAndPki(unittest.TestCase):
         admin_ast = _parse_ps1_ast(_ADMIN_PS1)
         self.assertEqual(
             [str(p) for p in admin_ast["params"]],  # type: ignore[index]
-            ["Mode", "PfxPath", "PfxPasswordPath", "StatePath", "ResultPath", "RepoRoot"],
+            ["Mode", "PfxPath", "PfxPasswordPath", "StatePath", "ResultPath", "RepoRoot", "ExpectedUserSid"],
         )
 
         # Add-Type -AssemblyName System.Security precedes first ProtectedData type use in core module
@@ -124,6 +124,8 @@ $ErrorActionPreference = 'Stop'
 
 $binOrig = [byte[]]@(0x01, 0xA5, 0xFF, 0x00, 0x42)
 $multiOrig = [string[]]@('alpha', 'beta', 'gamma')
+$multiEmpty = [string[]]@()
+$multiSingle = [string[]]@('solo-item')
 
 $snap = @(
     @{
@@ -134,7 +136,9 @@ $snap = @(
             'QwVal' = @{ kind = 'QWord'; value = Encode-RegistryValueForJson -Value ([long]5000000000) -Kind 'QWord' }
             'StrVal' = @{ kind = 'String'; value = Encode-RegistryValueForJson -Value '' -Kind 'String' }
             'ExpVal' = @{ kind = 'ExpandString'; value = Encode-RegistryValueForJson -Value '%ProgramData%\x' -Kind 'ExpandString' }
-            'MultiVal' = @{ kind = 'MultiString'; value = Encode-RegistryValueForJson -Value $multiOrig -Kind 'MultiString' }
+            'EmptyMulti' = @{ kind = 'MultiString'; value = [string[]](Encode-RegistryValueForJson -Value $multiEmpty -Kind 'MultiString') }
+            'SingleMulti' = @{ kind = 'MultiString'; value = [string[]](Encode-RegistryValueForJson -Value $multiSingle -Kind 'MultiString') }
+            'MultiVal' = @{ kind = 'MultiString'; value = [string[]](Encode-RegistryValueForJson -Value $multiOrig -Kind 'MultiString') }
             'BinVal' = @{ kind = 'Binary'; value = Encode-RegistryValueForJson -Value $binOrig -Kind 'Binary' }
         }
     }
@@ -149,6 +153,8 @@ $qw = Convert-RegistryValueForKind -Value $vals.QwVal.value -Kind 'QWord'
 $str = Convert-RegistryValueForKind -Value $vals.StrVal.value -Kind 'String'
 $exp = Convert-RegistryValueForKind -Value $vals.ExpVal.value -Kind 'ExpandString'
 $multi = Convert-RegistryValueForKind -Value $vals.MultiVal.value -Kind 'MultiString'
+$multi0 = Convert-RegistryValueForKind -Value $vals.EmptyMulti.value -Kind 'MultiString'
+$multi1 = Convert-RegistryValueForKind -Value $vals.SingleMulti.value -Kind 'MultiString'
 $bin = Convert-RegistryValueForKind -Value $vals.BinVal.value -Kind 'Binary'
 $defKey = ConvertFrom-SnapshotValueKey -Key '__DEFAULT__'
 
@@ -169,6 +175,11 @@ $diffCmp = Compare-RegistrySnapshots -ExpectedSnapshots $parsed -ActualSnapshots
     exp_val = $exp
     multi_type = $multi.GetType().FullName
     multi_len = $multi.Length
+    multi0_type = $multi0.GetType().FullName
+    multi0_len = $multi0.Length
+    multi1_type = $multi1.GetType().FullName
+    multi1_len = $multi1.Length
+    json_has_empty_array = ($json -match '"EmptyMulti"\s*:\s*\{\s*"value"\s*:\s*\[\s*\]|"EmptyMulti"\s*:\s*\{\s*"kind"\s*:\s*"MultiString"\s*,\s*"value"\s*:\s*\[\s*\]')
     bin_type = $bin.GetType().FullName
     bin_hex = ([BitConverter]::ToString($bin))
     default_key_empty = ($defKey -eq '')
@@ -194,6 +205,11 @@ $diffCmp = Compare-RegistrySnapshots -ExpectedSnapshots $parsed -ActualSnapshots
         self.assertEqual(res["exp_val"], r"%ProgramData%\x")
         self.assertEqual(res["multi_type"], "System.String[]")
         self.assertEqual(res["multi_len"], 3)
+        self.assertEqual(res["multi0_type"], "System.String[]")
+        self.assertEqual(res["multi0_len"], 0)
+        self.assertEqual(res["multi1_type"], "System.String[]")
+        self.assertEqual(res["multi1_len"], 1)
+        self.assertTrue(res["json_has_empty_array"])
         self.assertEqual(res["bin_type"], "System.Byte[]")
         self.assertEqual(res["bin_hex"], "01-A5-FF-00-42")
         self.assertTrue(res["default_key_empty"])

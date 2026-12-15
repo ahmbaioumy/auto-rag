@@ -1,0 +1,12 @@
+Cert Hash(md5): 71736b4389fadbdf7e7bddd0512365ca
+Cert Hash(sha1): f1e970032be05b37758dc0a3d866dad82ce35b91
+Cert Hash(sha256): ccb2e586837ddf6a6d9d4d2f20669d538c5a3d8852a2312ec8349c4a9f03d7da
+    Key Container = localhost-ae17e353-9d4a-4942-9424-982e7e61ecfe
+  Unique container name: 28aaccc0945c86754b2ccba84f59da93_d2b36e26-c948-44c1-9b03-4494173f1889
+    Provider = Microsoft Enhanced RSA and AES Cryptographic Provider
+    ProviderType = 18
+    KeySpec = 1 -- AT_KEYEXCHANGE
+  Provider = Microsoft Enhanced RSA and AES Cryptographic Provider
+  ProviderType = 18
+  Unique container name: 28aaccc0945c86754b2ccba84f59da93_d2b36e26-c948-44c1-9b03-4494173f1889
+Encryption test passed

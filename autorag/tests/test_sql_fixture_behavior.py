@@ -1,18 +1,25 @@
-"""Python unittest wrapper for WO-G1-SQL real behavior tests (a-e, standard user, scratch HKCU)."""
+"""Python unittest wrapper for WO-G1-SQL real behavior tests (a-e) + read-only real-ops smoke & HKLM parity (S2 fix2)."""
 
 from __future__ import annotations
 
 import json
+import os
+import secrets
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from cryptography.hazmat.primitives.serialization import BestAvailableEncryption, pkcs12
+
 from autorag.proofs.prove_g1_live_sql import compare_db_snapshots
-from autorag.testsupport.sql_fixture_driver import capture_db_snapshot
+from autorag.testsupport.sql_fixture_driver import capture_db_snapshot, read_sql_registry_snapshots
+from autorag.testsupport.tds_fixtures import _build_ephemeral_ca_and_server_cert_in_memory
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _PS1_BEHAVIOR_SUITE = _REPO_ROOT / "PROJECT_HQ" / "tools" / "test_sql_fixture_behavior.ps1"
+_CORE_PSM1 = _REPO_ROOT / "PROJECT_HQ" / "tools" / "sql_test_fixture_core.psm1"
 
 
 def _make_fake_sqlcmd_rows(
@@ -51,10 +58,10 @@ class TestSqlFixtureBehavior(unittest.TestCase):
         summary = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertEqual(summary["failed_count"], 0, f"Failed cases: {summary['failed']}")
         passed = set(summary["passed"])
-        # Verify all required groups (a, b, c, e) executed
-        self.assertIn("a_happy_path_apply", passed)
-        self.assertGreaterEqual(sum(1 for p in passed if p.startswith("b_")), 22)
-        self.assertGreaterEqual(sum(1 for p in passed if p.startswith("c_")), 7)
+        self.assertIn("a_happy_path_apply_winevent", passed)
+        self.assertIn("a_happy_path_apply_errorlog_only", passed)
+        self.assertGreaterEqual(sum(1 for p in passed if p.startswith("b_")), 28)
+        self.assertGreaterEqual(sum(1 for p in passed if p.startswith("c_")), 9)
         self.assertGreaterEqual(sum(1 for p in passed if p.startswith("e_")), 3)
 
     def test_d_14_db_before_after_and_online_polling_with_fake_sqlcmd(self) -> None:
@@ -114,6 +121,169 @@ class TestSqlFixtureBehavior(unittest.TestCase):
         res_timeout = compare_db_snapshots(before_snap, after_timeout)
         self.assertFalse(res_timeout["passed"])
         self.assertTrue(any("db_not_online" in d for d in res_timeout["diffs"]))
+
+    def test_real_ops_readonly_smoke_and_sqlexpress_hklm_parity(self) -> None:
+        """Finding 2 + 5a: call safe read-only New-RealSqlFixtureOps ops for real (standard user, CI-safe)."""
+        ca, srv, key = _build_ephemeral_ca_and_server_cert_in_memory(
+            "localhost", valid_hours=24, ip_addresses=("127.0.0.1",)
+        )
+        pw = secrets.token_hex(16)
+        pfx_bytes = pkcs12.serialize_key_and_certificates(
+            name=b"smoke-cu-probe",
+            key=key,
+            cert=srv,
+            cas=None,
+            encryption_algorithm=BestAvailableEncryption(pw.encode("utf-8")),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pfx_file = Path(tmp) / "smoke.pfx"
+            pfx_file.write_bytes(pfx_bytes)
+            scratch_acl_file = Path(tmp) / "acl_probe.txt"
+            scratch_acl_file.write_text("probe", encoding="utf-8")
+
+            ps_smoke = r"""
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+Import-Module -Name $env:CORE_PSM1 -Force
+$ops = New-RealSqlFixtureOps
+
+# 1. TestMachineKeyFile on missing name (exercises $script:DefaultMachineKeysDir closure!)
+$mkMissing = & $ops.TestMachineKeyFile 'nonexistent_probe_xyz_999'
+
+# 2. GetTcpListeners on free high port
+$listeners = @(& $ops.GetTcpListeners 59997)
+
+# 3. GetExcludedPortRanges
+$netsh = & $ops.GetExcludedPortRanges
+
+# 4. UnprotectDpapi roundtrip on scratch blob
+$secret = 'SmokeDpapiRoundtrip_2026!'
+$enc = [Security.Cryptography.ProtectedData]::Protect(
+    [Text.Encoding]::UTF8.GetBytes($secret),
+    $null,
+    [Security.Cryptography.DataProtectionScope]::CurrentUser
+)
+$decBytes = [byte[]](& $ops.UnprotectDpapi $enc)
+$decText = [Text.Encoding]::UTF8.GetString($decBytes)
+
+# 5. GetCurrentUserSid
+$sid = & $ops.GetCurrentUserSid
+
+# 6. icacls read-back format check on scratch file
+$icaclsRead = & icacls.exe $env:SCRATCH_ACL_FILE 2>&1
+$icaclsRc = $LASTEXITCODE
+$icaclsJoined = $icaclsRead -join "`n"
+
+# 7. CurrentUser throwaway CSP cert -> real GetCertKeyInfo + certutil -user -v -store (deleted in finally)
+$thumb = ''
+$keyInfo = $null
+$storeVHasKeySpec1 = $false
+try {
+    $impOut = & certutil.exe -user -f -p $env:PFX_PW -csp 'Microsoft Enhanced RSA and AES Cryptographic Provider' -importpfx My $env:PFX_PATH NoRoot 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "certutil -user -importpfx failed: $($impOut -join ' ')" }
+    $c = Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -eq 'CN=localhost' -and $_.Issuer -eq 'CN=AutoRAG-Ephemeral-CA' } | Select-Object -First 1
+    $thumb = $c.Thumbprint
+    $keyInfo = & $ops.GetCertKeyInfo $thumb 'Cert:\CurrentUser\My'
+    $vOut = (& certutil.exe -user -v -store My $thumb 2>&1) -join "`n"
+    $storeVHasKeySpec1 = ($vOut -match 'KeySpec\s*=\s*1\b') -and ($vOut -match 'Microsoft Enhanced RSA and AES Cryptographic Provider')
+}
+finally {
+    if ($thumb -and (Test-Path -LiteralPath "Cert:\CurrentUser\My\$thumb")) {
+        Remove-Item -LiteralPath "Cert:\CurrentUser\My\$thumb" -DeleteKey -Force
+    }
+}
+
+# 8. Real SQLEXPRESS HKLM snapshot round-trip (skipped gracefully if SQLEXPRESS absent, e.g. CI)
+$hklmPresent = $false
+$hklmSnaps = @()
+$hklmRoundtripOk = $false
+$netSnap = Read-RegistryKeySnapshot -Ops $ops -SubKeyPath "$($ops.BaseSqlKey)\SuperSocketNetLib"
+if ($null -ne $netSnap) {
+    $hklmPresent = $true
+    $all = [System.Collections.Generic.List[object]]::new()
+    $loginSnap = Read-RegistryKeySnapshot -Ops $ops -SubKeyPath $ops.BaseSqlKey -OnlyNames @('LoginMode')
+    if ($null -ne $loginSnap) { $all.Add($loginSnap) }
+    $all.Add($netSnap)
+    $all.Add((Read-RegistryKeySnapshot -Ops $ops -SubKeyPath "$($ops.BaseSqlKey)\SuperSocketNetLib\Tcp"))
+    $all.Add((Read-RegistryKeySnapshot -Ops $ops -SubKeyPath "$($ops.BaseSqlKey)\SuperSocketNetLib\Np"))
+    $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey($ops.RegistryHive, $ops.RegistryView)
+    $tk = $hklm.OpenSubKey("$($ops.BaseSqlKey)\SuperSocketNetLib\Tcp", $false)
+    foreach ($sub in ($tk.GetSubKeyNames() | Sort-Object)) {
+        $all.Add((Read-RegistryKeySnapshot -Ops $ops -SubKeyPath "$($ops.BaseSqlKey)\SuperSocketNetLib\Tcp\$sub"))
+    }
+    $tk.Close(); $hklm.Close()
+    $jsonSnaps = @($all) | ConvertTo-Json -Depth 10
+    $parsedSnaps = $jsonSnaps | ConvertFrom-Json
+    if ($parsedSnaps -isnot [array]) { $parsedSnaps = @($parsedSnaps) }
+    Test-RestoredRegistrySnapshots -Ops $ops -Snapshots $parsedSnaps
+    $hklmRoundtripOk = $true
+    $hklmSnaps = @($all)
+}
+
+@{
+    mk_missing = $mkMissing
+    listeners_count = $listeners.Count
+    netsh_exit = $netsh.exit_code
+    netsh_lines = @($netsh.output).Count
+    dpapi_match = ($decText -eq $secret)
+    sid_valid = ($sid -match '^S-1-')
+    icacls_rc = $icaclsRc
+    icacls_has_perm = ($icaclsJoined -match ':(?:\([^)]*\))*\([^)]*[RFM][^)]*\)')
+    cert_is_cng = $keyInfo.is_cng
+    cert_provider = $keyInfo.provider_name
+    cert_key_number = $keyInfo.key_number
+    cert_has_ukc = (-not [string]::IsNullOrEmpty($keyInfo.unique_key_container_name))
+    store_v_keyspec1 = $storeVHasKeySpec1
+    hklm_present = $hklmPresent
+    hklm_roundtrip_ok = $hklmRoundtripOk
+    hklm_snapshots = $hklmSnaps
+} | ConvertTo-Json -Depth 12 -Compress
+"""
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_smoke],
+                text=True,
+                capture_output=True,
+                env={
+                    **os.environ,
+                    "CORE_PSM1": str(_CORE_PSM1),
+                    "PFX_PATH": str(pfx_file),
+                    "PFX_PW": pw,
+                    "SCRATCH_ACL_FILE": str(scratch_acl_file),
+                },
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Read-only real-ops smoke test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            res = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertFalse(res["mk_missing"])
+            self.assertEqual(res["netsh_exit"], 0)
+            self.assertGreater(res["netsh_lines"], 0)
+            self.assertTrue(res["dpapi_match"])
+            self.assertTrue(res["sid_valid"])
+            self.assertEqual(res["icacls_rc"], 0)
+            self.assertTrue(res["icacls_has_perm"])
+            self.assertFalse(res["cert_is_cng"])
+            self.assertEqual(res["cert_provider"], "Microsoft Enhanced RSA and AES Cryptographic Provider")
+            self.assertEqual(res["cert_key_number"], "Exchange")
+            self.assertTrue(res["cert_has_ukc"])
+            self.assertTrue(res["store_v_keyspec1"])
+
+            if res["hklm_present"]:
+                self.assertTrue(res["hklm_roundtrip_ok"])
+                py_snaps = read_sql_registry_snapshots()
+                ps_snaps = res["hklm_snapshots"]
+                py_map = {s["subkey"].lower(): s["values"] for s in py_snaps}
+                ps_map = {s["subkey"].lower(): s["values"] for s in ps_snaps}
+                self.assertEqual(set(py_map.keys()), set(ps_map.keys()))
+                for subk in sorted(py_map):
+                    self.assertEqual(
+                        ps_map[subk],
+                        py_map[subk],
+                        f"PS vs Python HKLM registry snapshot parity mismatch on {subk}",
+                    )
 
 
 if __name__ == "__main__":

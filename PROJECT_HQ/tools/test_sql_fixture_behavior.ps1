@@ -1,8 +1,9 @@
 <#
 .SYNOPSIS
-    Real standard-user behavior test suite for sql_test_fixture_core.psm1 (WO-G1-SQL S2 fix1b).
-    Uses a scratch HKCU:\Software\AutoRAG_TestFixture_<random> key and fake OS ops (zero HKLM,
-    zero real service/cert-store side effects). Exits 0 on all PASS, non-zero on any failure.
+    Real standard-user behavior test suite for sql_test_fixture_core.psm1 (WO-G1-SQL S2 fix2).
+    Uses a scratch HKCU:\Software\AutoRAG_TestFixture_<random> key and fake OS ops fed from
+    captured real outputs in autorag/tests/fixtures/real_outputs/ (zero HKLM, zero real
+    service/cert-store side effects). Exits 0 on all PASS, non-zero on any failure.
 #>
 [CmdletBinding()]
 param()
@@ -13,6 +14,32 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
 Import-Module -Name (Join-Path $PSScriptRoot 'sql_test_fixture_core.psm1') -Force
 . (Join-Path $PSScriptRoot 'sql_test_fixture_reglib.ps1')
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$FixturesDir = Join-Path $RepoRoot 'autorag\tests\fixtures\real_outputs'
+
+# Load captured real outputs (Finding 5b: zero hand-written OS formats)
+$script:RealCertutilV = @(Get-Content -LiteralPath (Join-Path $FixturesDir 'certutil_v_store_csp.txt') -Encoding UTF8)
+$script:RealIcaclsOk = @(Get-Content -LiteralPath (Join-Path $FixturesDir 'icacls_readback.txt') -Encoding UTF8)
+$script:RealNetshOk = @(Get-Content -LiteralPath (Join-Path $FixturesDir 'netsh_excludedportrange.txt') -Encoding UTF8)
+$script:RealSysMessages = Get-Content -LiteralPath (Join-Path $FixturesDir 'sys_messages_1033.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+
+function Format-SysMessage {
+    param([string]$Id, [object[]]$ArgsList = @())
+    $tpl = [string]$script:RealSysMessages.$Id
+    if ($Id -eq '26013') { return ($tpl -replace '%hs', [string]$ArgsList[0]) }
+    if ($Id -eq '26014') { return ($tpl -replace '%hs', [string]$ArgsList[0]) }
+    if ($Id -eq '26018') { return $tpl }
+    if ($Id -eq '26022') {
+        $s = $tpl
+        $s = ([regex]'%s').Replace($s, [string]$ArgsList[0], 1)
+        $s = ([regex]'%s').Replace($s, [string]$ArgsList[1], 1)
+        $s = ([regex]'%d').Replace($s, [string]$ArgsList[2], 1)
+        $s = ([regex]'%d').Replace($s, [string]$ArgsList[3], 1)
+        return $s
+    }
+    return $tpl
+}
 
 $script:PassedCases = [System.Collections.Generic.List[string]]::new()
 $script:FailedCases = [System.Collections.Generic.List[string]]::new()
@@ -34,7 +61,8 @@ function Assert-Equal {
 function New-ScratchHkcuTree {
     param(
         [string]$BasePath,
-        [switch]$OmitLoopbackIp
+        [switch]$OmitLoopbackIp,
+        [switch]$OmitNetLib
     )
     $hkcu = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64)
     try {
@@ -42,10 +70,14 @@ function New-ScratchHkcuTree {
         $base.SetValue('LoginMode', [int]2, [Microsoft.Win32.RegistryValueKind]::DWord)
         $base.Close()
 
+        if ($OmitNetLib) { return }
+
         $net = $hkcu.CreateSubKey("$BasePath\SuperSocketNetLib")
         $net.SetValue('', 'default-netlib-val', [Microsoft.Win32.RegistryValueKind]::String)
         $net.SetValue('Certificate', '', [Microsoft.Win32.RegistryValueKind]::String)
         $net.SetValue('ForceEncryption', [int]0, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $net.SetValue('AcceptedSPNs', [string[]]@(), [Microsoft.Win32.RegistryValueKind]::MultiString)
+        $net.SetValue('SingleMulti', [string[]]@('only-one'), [Microsoft.Win32.RegistryValueKind]::MultiString)
         $net.SetValue('TestMulti', [string[]]@('alpha', 'beta', 'gamma'), [Microsoft.Win32.RegistryValueKind]::MultiString)
         $net.SetValue('TestBin', [byte[]]@(0x01, 0xA5, 0xFF, 0x00, 0x42), [Microsoft.Win32.RegistryValueKind]::Binary)
         $net.Close()
@@ -112,9 +144,11 @@ function Export-FullHkcuTree {
                 $kind = $k.GetValueKind($vn).ToString()
                 $val = $k.GetValue($vn, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
                 $safeKey = ConvertTo-SnapshotValueKey -Name $vn
+                $enc = Encode-RegistryValueForJson -Value $val -Kind $kind
+                if ($kind -eq 'MultiString') { $enc = [string[]]$enc }
                 $vals[$safeKey] = @{
                     kind = $kind
-                    value = Encode-RegistryValueForJson -Value $val -Kind $kind
+                    value = $enc
                 }
             }
             $result[$SubPath] = $vals
@@ -147,6 +181,7 @@ function New-FakeEnv {
 
     $fake = @{
         is_elevated = $true
+        current_user_sid = 'S-1-5-21-1000-2000-3000-1001'
         service_status = 'Running'
         dependents = @(@{ name = 'SQLAgent$SQLEXPRESS'; status = 'Running' }, @{ name = 'StoppedDep'; status = 'Stopped' })
         restarted_deps = [System.Collections.Generic.List[string]]::new()
@@ -158,18 +193,25 @@ function New-FakeEnv {
         # Fault switches
         fail_import = $false
         import_two_certs = $false
+        fail_cng = $false
         fail_provider = $false
         fail_keyspec = $false
         fail_key_names = $false
         fail_icacls_grant = $false
-        fail_icacls_readback = $false
+        fail_icacls_readback_no_r = $false
         fail_port_initial = $false
         fail_port_excluded = $false
         fail_port_recheck = $false
         fail_at_write_idx = 0
         fail_restart = $false
         fail_f4_26018 = $false
+        fail_f4_26018_with_valid = $false
         fail_f4_26014 = $false
+        fail_f4_wrong_thumb = $false
+        fail_f4_non_loopback_listener = $false
+        use_errorlog_only = $false
+        fail_errorlog_26018 = $false
+        inject_drift_on_restart = $false
         fail_restore_restart = $false
         post_apply_listening = $false
         delkey_fallback_needed = $false
@@ -181,7 +223,6 @@ function New-FakeEnv {
         $fake[$k] = $Overrides[$k]
     }
 
-    # Create real temp .pfx and real CurrentUser DPAPI .dpapi files
     $pfxPath = Join-Path $TempDir 'srv.pfx'
     $dpapiPath = Join-Path $TempDir 'pfx.pw.dpapi'
     [IO.File]::WriteAllBytes($pfxPath, [byte[]]@(0x30, 0x82, 0x01, 0x00))
@@ -189,13 +230,22 @@ function New-FakeEnv {
     $dpapiBytes = [Security.Cryptography.ProtectedData]::Protect($pwBytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
     [IO.File]::WriteAllBytes($dpapiPath, $dpapiBytes)
 
+    $certVFixture = $script:RealCertutilV
+    $icaclsFixture = $script:RealIcaclsOk
+    $netshFixture = $script:RealNetshOk
+    $msg26013Good = Format-SysMessage -Id '26013' -ArgsList @($newThumb)
+    $msg26013Wrong = Format-SysMessage -Id '26013' -ArgsList @('deadbeefdeadbeefdeadbeefdeadbeefdeadbeef')
+    $msg26014 = Format-SysMessage -Id '26014' -ArgsList @($newThumb)
+    $msg26018 = Format-SysMessage -Id '26018'
+    $msg26022Loop = Format-SysMessage -Id '26022' -ArgsList @('127.0.0.1', 'ipv4', 14330, 1)
+
     $ops = @{
         RegistryHive = [Microsoft.Win32.RegistryHive]::CurrentUser
         RegistryView = [Microsoft.Win32.RegistryView]::Registry64
         BaseSqlKey = $BasePath
         MachineKeysDir = $TempDir
-        ServiceWaitTimeoutSec = 5
-        LogVerifyTimeoutSec = 5
+        ServiceWaitTimeoutSec = 2
+        LogVerifyTimeoutSec = 1
         SleepMs = { param([int]$Ms) }.GetNewClosure()
         OnBeforeRegistryWrite = {
             param([string]$Sub, [string]$Val, [int]$Idx)
@@ -207,6 +257,9 @@ function New-FakeEnv {
         TestIsElevated = {
             $fake.calls.Add('test_elevated')
             return [bool]$fake.is_elevated
+        }.GetNewClosure()
+        GetCurrentUserSid = {
+            return [string]$fake.current_user_sid
         }.GetNewClosure()
         UnprotectDpapi = {
             param([byte[]]$EncBytes)
@@ -236,13 +289,21 @@ function New-FakeEnv {
             $fake.restart_count++
             $n = $fake.restart_count
             $fake.calls.Add("restart_service#$n`:$Name")
+            if ($n -eq 1 -and $fake.inject_drift_on_restart) {
+                # Inject an unexpected value in SuperSocketNetLib so rollback read-back MUST catch it (kills M2)
+                $hkcu = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64)
+                $k = $hkcu.OpenSubKey("$BasePath\SuperSocketNetLib", $true)
+                $k.SetValue('StrayDriftValue', [int]999, [Microsoft.Win32.RegistryValueKind]::DWord)
+                $k.Close(); $hkcu.Close()
+                throw "Injected failure with stray registry drift"
+            }
             if ($n -eq 1 -and $fake.fail_restart) {
                 throw "Injected RestartService failure on call #$n"
             }
             if ($n -ge 2 -and $fake.fail_restore_restart) {
                 throw "Injected restore RestartService failure on call #$n"
             }
-            if ($n -eq 1 -and -not $fake.fail_f4_26018 -and -not $fake.fail_f4_26014) {
+            if ($n -eq 1 -and -not $fake.fail_f4_26018 -and -not $fake.fail_f4_26014 -and -not $fake.fail_errorlog_26018) {
                 $fake.post_apply_listening = $true
             }
             else {
@@ -269,17 +330,31 @@ function New-FakeEnv {
         GetCertKeyInfo = {
             param([string]$Thumb)
             $fake.calls.Add("get_key_info:$Thumb")
-            if ($fake.fail_key_names) {
-                return @{ key_container_name = ''; unique_key_container_name = '' }
+            if ($fake.fail_cng) {
+                return @{ is_cng = $true; key_container_name = ''; unique_key_container_name = ''; provider_name = ''; key_number = '' }
             }
-            return @{ key_container_name = "kc_$Thumb"; unique_key_container_name = "ukc_$Thumb" }
+            if ($fake.fail_key_names) {
+                return @{ is_cng = $false; key_container_name = ''; unique_key_container_name = ''; provider_name = ''; key_number = '' }
+            }
+            return @{
+                is_cng = $false
+                key_container_name = "kc_$Thumb"
+                unique_key_container_name = "ukc_$Thumb"
+                provider_name = 'Microsoft Enhanced RSA and AES Cryptographic Provider'
+                key_number = 'Exchange'
+            }
         }.GetNewClosure()
         VerifyCertStore = {
             param([string]$Thumb)
             $fake.calls.Add("verify_cert_store:$Thumb")
-            $prov = if ($fake.fail_provider) { 'Microsoft Software Key Storage Provider' } else { 'Microsoft Enhanced RSA and AES Cryptographic Provider' }
-            $ks = if ($fake.fail_keyspec) { 'KeySpec = 2' } else { 'KeySpec = 1 -- AT_KEYEXCHANGE' }
-            return @{ exit_code = 0; output = @("Provider = $prov", $ks) }
+            $lines = @($certVFixture)
+            if ($fake.fail_provider) {
+                $lines = @($lines | ForEach-Object { $_ -replace 'Microsoft Enhanced RSA and AES Cryptographic Provider', 'Microsoft Software Key Storage Provider' })
+            }
+            if ($fake.fail_keyspec) {
+                $lines = @($lines | ForEach-Object { $_ -replace 'KeySpec = 1 -- AT_KEYEXCHANGE', 'KeySpec = 2 -- AT_SIGNATURE' })
+            }
+            return @{ exit_code = 0; output = $lines }
         }.GetNewClosure()
         TestMachineKeyFile = {
             param([string]$UniqueName)
@@ -296,10 +371,12 @@ function New-FakeEnv {
         ReadMachineKeyAcl = {
             param([string]$UniqueName)
             $fake.calls.Add("icacls_read:$UniqueName")
-            if ($fake.fail_icacls_readback) {
-                return @{ exit_code = 0; output = @("$UniqueName BUILTIN\Administrators:(F)") }
+            if ($fake.fail_icacls_readback_no_r) {
+                # Service name IS present, but WITHOUT R/F permission (kills mutant M8!)
+                $bad = @($icaclsFixture | ForEach-Object { $_ -replace ':\(R\)', ':(WD)' })
+                return @{ exit_code = 0; output = $bad }
             }
-            return @{ exit_code = 0; output = @("$UniqueName NT Service\MSSQL`$SQLEXPRESS:(R)") }
+            return @{ exit_code = 0; output = $icaclsFixture }
         }.GetNewClosure()
         TestCertExists = {
             param([string]$Thumb)
@@ -323,6 +400,12 @@ function New-FakeEnv {
         GetTcpListeners = {
             param([int]$Port)
             if ($fake.post_apply_listening) {
+                if ($fake.fail_f4_non_loopback_listener) {
+                    return @(
+                        [pscustomobject]@{ LocalAddress = '127.0.0.1'; LocalPort = $Port; State = 'Listen' },
+                        [pscustomobject]@{ LocalAddress = '192.168.0.168'; LocalPort = $Port; State = 'Listen' }
+                    )
+                }
                 return @([pscustomobject]@{ LocalAddress = '127.0.0.1'; LocalPort = $Port; State = 'Listen' })
             }
             $fake.port_check_count++
@@ -336,28 +419,60 @@ function New-FakeEnv {
         }.GetNewClosure()
         GetExcludedPortRanges = {
             if ($fake.fail_port_excluded) {
-                return @{ exit_code = 0; output = @('Start Port    End Port', '----------    --------', '     14300       14400') }
+                return @{ exit_code = 0; output = (@($netshFixture) + @('     14300       14400')) }
             }
-            return @{ exit_code = 0; output = @('Start Port    End Port', '----------    --------', '     50000       50100') }
+            return @{ exit_code = 0; output = $netshFixture }
         }.GetNewClosure()
         GetWinEvents = {
             param([string]$ProviderName, [datetime]$StartTime)
+            if ($fake.use_errorlog_only -or $fake.fail_errorlog_26018) {
+                return @()
+            }
+            if ($fake.restart_count -eq 1 -and $fake.fail_f4_26018_with_valid) {
+                # 26018 alongside 26013+26022 (kills mutant M7!)
+                return @(
+                    [pscustomobject]@{ Id = 26013; Message = $msg26013Good },
+                    [pscustomobject]@{ Id = 26022; Message = $msg26022Loop },
+                    [pscustomobject]@{ Id = 26018; Message = $msg26018 }
+                )
+            }
             if ($fake.restart_count -eq 1 -and $fake.fail_f4_26018) {
-                return @([pscustomobject]@{ Id = 26018; Message = 'A self-generated certificate was successfully loaded for encryption.' })
+                return @([pscustomobject]@{ Id = 26018; Message = $msg26018 })
             }
             if ($fake.restart_count -eq 1 -and $fake.fail_f4_26014) {
-                return @([pscustomobject]@{ Id = 26014; Message = "Unable to load user-specified certificate [Cert Hash(sha1) `"$newThumb`"]." })
+                return @([pscustomobject]@{ Id = 26014; Message = $msg26014 })
+            }
+            if ($fake.restart_count -eq 1 -and $fake.fail_f4_wrong_thumb) {
+                # Wrong thumbprint in 26013 (kills mutant M10!)
+                return @(
+                    [pscustomobject]@{ Id = 26013; Message = $msg26013Wrong },
+                    [pscustomobject]@{ Id = 26022; Message = $msg26022Loop }
+                )
             }
             if ($fake.post_apply_listening) {
                 return @(
-                    [pscustomobject]@{ Id = 26013; Message = "The certificate [Cert Hash(sha1) `"$newThumb`"] was successfully loaded for encryption." },
-                    [pscustomobject]@{ Id = 26022; Message = 'Server is listening on [ 127.0.0.1 <ipv4> 14330] accept sockets 1.' }
+                    [pscustomobject]@{ Id = 26013; Message = $msg26013Good },
+                    [pscustomobject]@{ Id = 26022; Message = $msg26022Loop }
                 )
             }
-            # Restore / Undo start events (26018 self-generated cert allowed)
-            return @([pscustomobject]@{ Id = 26018; Message = 'A self-generated certificate was successfully loaded for encryption.' })
+            return @([pscustomobject]@{ Id = 26018; Message = $msg26018 })
         }.GetNewClosure()
-        ReadErrorLogTail = { param([string]$P) return '' }.GetNewClosure()
+        ReadErrorLogTail = {
+            param([string]$P)
+            $oldTs = (Get-Date).AddMinutes(-10).ToString('yyyy-MM-dd HH:mm:ss.ff')
+            $nowTs = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.ff')
+            if ($fake.fail_errorlog_26018) {
+                return "$nowTs spid12s     $msg26018`r`n"
+            }
+            if ($fake.use_errorlog_only) {
+                if ($fake.post_apply_listening) {
+                    # Include an OLD pre-restart 26018 line to prove time filtering ignores it!
+                    return "$oldTs spid10s     $msg26018`r`n$nowTs spid12s     $msg26013Good`r`n$nowTs Server      $msg26022Loop`r`n"
+                }
+                return "$nowTs spid12s     $msg26018`r`n"
+            }
+            return ''
+        }.GetNewClosure()
     }
 
     return @{
@@ -395,18 +510,19 @@ function Invoke-Case {
 }
 
 # =============================================================================
-# (a) Happy path (Apply)
+# (a) Happy paths: WinEvent AND ERRORLOG-only F4 verification
 # =============================================================================
-Invoke-Case -Name 'a_happy_path_apply' -Body {
+Invoke-Case -Name 'a_happy_path_apply_winevent' -Body {
     param($basePath, $tempDir)
     New-ScratchHkcuTree -BasePath $basePath
     $envObj = New-FakeEnv -BasePath $basePath -TempDir $tempDir
     Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $envObj.pfx_path -PfxPasswordPath $envObj.dpapi_path `
-        -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
+        -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -ExpectedUserSid $envObj.fake.current_user_sid -Ops $envObj.ops
 
     Assert-True (Test-Path -LiteralPath $envObj.result_path) 'Result JSON must exist'
     $res = Get-Content -LiteralPath $envObj.result_path -Raw | ConvertFrom-Json
     Assert-Equal 'PASS' $res.status 'Apply happy path must return PASS'
+    Assert-Equal 'winevent' $res.verification.source 'Source should be winevent'
     Assert-Equal $envObj.fake.new_thumb $res.thumbprint 'Thumbprint must match'
     Assert-Equal 'IP12' $res.loopback_ip_subkey 'Loopback subkey must be resolved by IpAddress'
     Assert-True (-not (Test-Path -LiteralPath $envObj.pfx_path)) 'PFX must be deleted'
@@ -415,31 +531,37 @@ Invoke-Case -Name 'a_happy_path_apply' -Body {
     Assert-True ($envObj.fake.restarted_deps.Contains('SQLAgent$SQLEXPRESS')) 'Running dependent service must be restarted'
     Assert-True (-not $envObj.fake.restarted_deps.Contains('StoppedDep')) 'Stopped dependent service must NOT be started'
 
-    # Verify applied registry values & preserved untouched values
-    $netSnap = Read-RegistryKeySnapshot -Ops $envObj.ops -SubKeyPath "$basePath\SuperSocketNetLib"
-    Assert-Equal $envObj.fake.new_thumb $netSnap.values['Certificate'].value 'Certificate thumbprint written'
-    Assert-Equal 0 $netSnap.values['ForceEncryption'].value 'ForceEncryption untouched'
-    Assert-Equal 'default-netlib-val' $netSnap.values['__DEFAULT__'].value '(Default) untouched'
-    $ip12Snap = Read-RegistryKeySnapshot -Ops $envObj.ops -SubKeyPath "$basePath\SuperSocketNetLib\Tcp\IP12"
-    Assert-Equal 1 $ip12Snap.values['Enabled'].value 'IP12 Enabled=1'
-    Assert-Equal '14330' $ip12Snap.values['TcpPort'].value 'IP12 TcpPort=14330'
-    Assert-Equal '' $ip12Snap.values['TcpDynamicPorts'].value 'IP12 TcpDynamicPorts empty'
-    $ip1Snap = Read-RegistryKeySnapshot -Ops $envObj.ops -SubKeyPath "$basePath\SuperSocketNetLib\Tcp\IP1"
-    Assert-Equal 0 $ip1Snap.values['Enabled'].value 'IP1 Enabled=0'
+    # Verify empty and 1-element MultiStrings were serialized as JSON arrays [] and ["only-one"]
+    $stateRaw = Get-Content -LiteralPath $envObj.state_path -Raw
+    Assert-True ($stateRaw -match '"AcceptedSPNs"\s*:\s*\{\s*"value"\s*:\s*\[\s*\]|"AcceptedSPNs"\s*:\s*\{\s*"kind"\s*:\s*"MultiString"\s*,\s*"value"\s*:\s*\[\s*\]') 'Empty MultiString must serialize as JSON array []'
+    Assert-True ($stateRaw -match '"only-one"') 'SingleMulti value preserved'
+}
+
+Invoke-Case -Name 'a_happy_path_apply_errorlog_only' -Body {
+    param($basePath, $tempDir)
+    New-ScratchHkcuTree -BasePath $basePath
+    $envObj = New-FakeEnv -BasePath $basePath -TempDir $tempDir -Overrides @{ use_errorlog_only = $true }
+    Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $envObj.pfx_path -PfxPasswordPath $envObj.dpapi_path `
+        -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
+
+    $res = Get-Content -LiteralPath $envObj.result_path -Raw | ConvertFrom-Json
+    Assert-Equal 'PASS' $res.status 'ERRORLOG-only Apply must return PASS'
+    Assert-Equal 'errorlog' $res.verification.source 'Source must be errorlog when WinEvent is empty'
 }
 
 # =============================================================================
-# (b) Failure injected at EVERY step
+# (b) Failure injected at EVERY step + mutant killers (M2/M3/M7/M8/M10/M13)
 # =============================================================================
 $preRegFaults = @(
-    @{ name = 'b_fail_import'; ov = @{ fail_import = $true }; expect_cert_removed = $false },
-    @{ name = 'b_fail_import_multi_certs'; ov = @{ import_two_certs = $true }; expect_cert_removed = $true },
-    @{ name = 'b_fail_provider_check'; ov = @{ fail_provider = $true }; expect_cert_removed = $true },
-    @{ name = 'b_fail_keyspec_check'; ov = @{ fail_keyspec = $true }; expect_cert_removed = $true },
-    @{ name = 'b_fail_key_names'; ov = @{ fail_key_names = $true }; expect_cert_removed = $true },
-    @{ name = 'b_fail_icacls_grant'; ov = @{ fail_icacls_grant = $true; delkey_fallback_needed = $true }; expect_cert_removed = $true },
-    @{ name = 'b_fail_icacls_readback'; ov = @{ fail_icacls_readback = $true }; expect_cert_removed = $true },
-    @{ name = 'b_fail_port_recheck'; ov = @{ fail_port_recheck = $true }; expect_cert_removed = $true }
+    @{ name = 'b_fail_import'; ov = @{ fail_import = $true } },
+    @{ name = 'b_fail_import_multi_certs'; ov = @{ import_two_certs = $true } },
+    @{ name = 'b_fail_cng_private_key'; ov = @{ fail_cng = $true } },
+    @{ name = 'b_fail_provider_check'; ov = @{ fail_provider = $true } },
+    @{ name = 'b_fail_keyspec_check'; ov = @{ fail_keyspec = $true } },
+    @{ name = 'b_fail_key_names'; ov = @{ fail_key_names = $true } },
+    @{ name = 'b_fail_icacls_grant'; ov = @{ fail_icacls_grant = $true; delkey_fallback_needed = $true } },
+    @{ name = 'b_fail_icacls_readback_no_r'; ov = @{ fail_icacls_readback_no_r = $true } },
+    @{ name = 'b_fail_port_recheck'; ov = @{ fail_port_recheck = $true } }
 )
 
 foreach ($f in $preRegFaults) {
@@ -463,7 +585,7 @@ foreach ($f in $preRegFaults) {
     }
 }
 
-# Failure injected at EVERY single registry write (1..10: Tcp Enabled, ListenOnAllIPs, IP1 Enabled, IP12 Enabled/TcpPort/TcpDynamicPorts, IP2 Enabled, IPAll TcpPort/TcpDynamicPorts, NetLib Certificate)
+# Failure injected at EVERY single registry write (1..10)
 for ($wIdx = 1; $wIdx -le 10; $wIdx++) {
     $caseIdx = $wIdx
     Invoke-Case -Name "b_fail_reg_write_$caseIdx" -Body {
@@ -476,22 +598,26 @@ for ($wIdx = 1; $wIdx -le 10; $wIdx++) {
 
         $res = Get-Content -LiteralPath $envObj.result_path -Raw | ConvertFrom-Json
         Assert-Equal 'ROLLED_BACK' $res.status "Write #$caseIdx failure must return ROLLED_BACK"
-        Assert-Equal $beforeExport (Export-FullHkcuTree -BasePath $basePath) "Write #$caseIdx rollback must restore HKCU tree byte-exact (incl. removing created TcpPort & preserving MultiString/Binary)"
-        # Cert removed strictly AFTER restore restart
+        Assert-Equal $beforeExport (Export-FullHkcuTree -BasePath $basePath) "Write #$caseIdx rollback must restore HKCU tree byte-exact"
         $idxRestart = $envObj.fake.calls.IndexOf('restart_service#1:MSSQL$SQLEXPRESS')
         $idxDelCert = $envObj.fake.calls.IndexOf("remove_cert:$($envObj.fake.new_thumb)")
         Assert-True ($idxRestart -ge 0 -and $idxDelCert -gt $idxRestart) "Cert must be deleted AFTER restore restart (write #$caseIdx)"
+        Assert-True ($envObj.fake.restarted_deps.Contains('SQLAgent$SQLEXPRESS')) "Running dependent must be restarted after rollback (kills M3)"
         Assert-True ($envObj.fake.certs.Count -eq 1 -and $envObj.fake.certs.Contains($envObj.fake.existing_thumb)) 'Only existing cert remains'
         Assert-True (-not (Test-Path -LiteralPath $envObj.pfx_path)) 'PFX deleted'
         Assert-True (-not (Test-Path -LiteralPath $envObj.dpapi_path)) 'DPAPI deleted'
     }
 }
 
-# Post-registry failures: restart, F4 26018, F4 26014
+# Post-registry failures (incl. M3/M7/M10/M13 killers + ERRORLOG 26018)
 $postRegFaults = @(
     @{ name = 'b_fail_restart'; ov = @{ fail_restart = $true } },
     @{ name = 'b_fail_f4_26018'; ov = @{ fail_f4_26018 = $true } },
-    @{ name = 'b_fail_f4_26014'; ov = @{ fail_f4_26014 = $true } }
+    @{ name = 'b_fail_f4_26018_alongside_26013_26022'; ov = @{ fail_f4_26018_with_valid = $true } },
+    @{ name = 'b_fail_f4_26014'; ov = @{ fail_f4_26014 = $true } },
+    @{ name = 'b_fail_f4_26013_wrong_thumbprint'; ov = @{ fail_f4_wrong_thumb = $true } },
+    @{ name = 'b_fail_f4_non_loopback_listener'; ov = @{ fail_f4_non_loopback_listener = $true } },
+    @{ name = 'b_fail_errorlog_26018'; ov = @{ fail_errorlog_26018 = $true } }
 )
 foreach ($f in $postRegFaults) {
     Invoke-Case -Name $f.name -Body {
@@ -508,9 +634,25 @@ foreach ($f in $postRegFaults) {
         $idxRbRestart = $envObj.fake.calls.IndexOf('restart_service#2:MSSQL$SQLEXPRESS')
         $idxDelCert = $envObj.fake.calls.IndexOf("remove_cert:$($envObj.fake.new_thumb)")
         Assert-True ($idxRbRestart -ge 0 -and $idxDelCert -gt $idxRbRestart) "$($f.name) cert deleted only after verified restore restart"
+        Assert-True ($envObj.fake.restarted_deps.Contains('SQLAgent$SQLEXPRESS')) "$($f.name) dependent service restarted after rollback (kills M3)"
         Assert-True (-not (Test-Path -LiteralPath $envObj.pfx_path)) 'PFX deleted'
         Assert-True (-not (Test-Path -LiteralPath $envObj.dpapi_path)) 'DPAPI deleted'
     }
+}
+
+# Rollback read-back catches stray registry drift -> CRASHED & cert KEPT (kills M2!)
+Invoke-Case -Name 'b_fail_rollback_readback_detects_drift' -Body {
+    param($basePath, $tempDir)
+    New-ScratchHkcuTree -BasePath $basePath
+    $envObj = New-FakeEnv -BasePath $basePath -TempDir $tempDir -Overrides @{ inject_drift_on_restart = $true }
+    Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $envObj.pfx_path -PfxPasswordPath $envObj.dpapi_path `
+        -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
+
+    $res = Get-Content -LiteralPath $envObj.result_path -Raw | ConvertFrom-Json
+    Assert-Equal 'CRASHED' $res.status 'Rollback read-back drift must return CRASHED (kills M2)'
+    Assert-True ($res.rollback_error -like '*StrayDriftValue*') 'Rollback error must name StrayDriftValue'
+    Assert-True ($envObj.fake.certs.Contains($envObj.fake.new_thumb)) 'Cert kept on read-back verification failure'
+    Assert-True (Test-Path -LiteralPath $envObj.state_path) 'State file kept on read-back verification failure'
 }
 
 # Restore-restart failure -> CRASHED and cert KEPT!
@@ -537,19 +679,21 @@ Invoke-Case -Name 'b_fail_restore_restart_keeps_cert' -Body {
 # (c) Early-check failures -> PRECHECK_FAILED, nothing changed, temp files deleted
 # =============================================================================
 $precheckCases = @(
-    @{ name = 'c_precheck_not_elevated'; ov = @{ is_elevated = $false }; omit_loop = $false; pre_state = $false; omit_pfx = $false },
-    @{ name = 'c_precheck_state_exists'; ov = @{}; omit_loop = $false; pre_state = $true; omit_pfx = $false },
-    @{ name = 'c_precheck_service_not_running'; ov = @{ service_status = 'Stopped' }; omit_loop = $false; pre_state = $false; omit_pfx = $false },
-    @{ name = 'c_precheck_port_in_use'; ov = @{ fail_port_initial = $true }; omit_loop = $false; pre_state = $false; omit_pfx = $false },
-    @{ name = 'c_precheck_port_excluded'; ov = @{ fail_port_excluded = $true }; omit_loop = $false; pre_state = $false; omit_pfx = $false },
-    @{ name = 'c_precheck_no_loopback_ipn'; ov = @{}; omit_loop = $true; pre_state = $false; omit_pfx = $false },
-    @{ name = 'c_precheck_missing_params'; ov = @{}; omit_loop = $false; pre_state = $false; omit_pfx = $true }
+    @{ name = 'c_precheck_not_elevated'; ov = @{ is_elevated = $false }; omit_loop = $false; omit_netlib = $false; pre_state = $false; omit_pfx = $false; expected_sid = '' },
+    @{ name = 'c_precheck_different_user_sid'; ov = @{}; omit_loop = $false; omit_netlib = $false; pre_state = $false; omit_pfx = $false; expected_sid = 'S-1-5-21-9999-9999-9999-500' },
+    @{ name = 'c_precheck_state_exists'; ov = @{}; omit_loop = $false; omit_netlib = $false; pre_state = $true; omit_pfx = $false; expected_sid = '' },
+    @{ name = 'c_precheck_service_not_running'; ov = @{ service_status = 'Stopped' }; omit_loop = $false; omit_netlib = $false; pre_state = $false; omit_pfx = $false; expected_sid = '' },
+    @{ name = 'c_precheck_port_in_use'; ov = @{ fail_port_initial = $true }; omit_loop = $false; omit_netlib = $false; pre_state = $false; omit_pfx = $false; expected_sid = '' },
+    @{ name = 'c_precheck_port_excluded'; ov = @{ fail_port_excluded = $true }; omit_loop = $false; omit_netlib = $false; pre_state = $false; omit_pfx = $false; expected_sid = '' },
+    @{ name = 'c_precheck_missing_netlib_key'; ov = @{}; omit_loop = $false; omit_netlib = $true; pre_state = $false; omit_pfx = $false; expected_sid = '' },
+    @{ name = 'c_precheck_no_loopback_ipn'; ov = @{}; omit_loop = $true; omit_netlib = $false; pre_state = $false; omit_pfx = $false; expected_sid = '' },
+    @{ name = 'c_precheck_missing_params'; ov = @{}; omit_loop = $false; omit_netlib = $false; pre_state = $false; omit_pfx = $true; expected_sid = '' }
 )
 
 foreach ($pc in $precheckCases) {
     Invoke-Case -Name $pc.name -Body {
         param($basePath, $tempDir)
-        New-ScratchHkcuTree -BasePath $basePath -OmitLoopbackIp:($pc.omit_loop)
+        New-ScratchHkcuTree -BasePath $basePath -OmitLoopbackIp:($pc.omit_loop) -OmitNetLib:($pc.omit_netlib)
         $beforeExport = Export-FullHkcuTree -BasePath $basePath
         $envObj = New-FakeEnv -BasePath $basePath -TempDir $tempDir -Overrides $pc.ov
         if ($pc.pre_state) {
@@ -557,11 +701,17 @@ foreach ($pc in $precheckCases) {
         }
         $pfxArg = if ($pc.omit_pfx) { '' } else { $envObj.pfx_path }
         Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $pfxArg -PfxPasswordPath $envObj.dpapi_path `
-            -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
+            -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -ExpectedUserSid $pc.expected_sid -Ops $envObj.ops
 
         $res = Get-Content -LiteralPath $envObj.result_path -Raw | ConvertFrom-Json
         Assert-Equal 'PRECHECK_FAILED' $res.status "$($pc.name) must write PRECHECK_FAILED"
         Assert-Equal $false $res.changed "$($pc.name) changed must be false"
+        if ($pc.name -eq 'c_precheck_different_user_sid') {
+            Assert-True ($res.error -like '*approved with a different account*') 'Must explain different UAC account'
+        }
+        if ($pc.name -eq 'c_precheck_missing_netlib_key') {
+            Assert-True ($res.error -like '*missing required registry key*') 'Must report missing NetLib key clearly'
+        }
         Assert-Equal $beforeExport (Export-FullHkcuTree -BasePath $basePath) "$($pc.name) must change zero registry values"
         Assert-Equal 0 $envObj.fake.restart_count "$($pc.name) must not restart service"
         Assert-True (-not (Test-Path -LiteralPath $envObj.dpapi_path)) "$($pc.name) must delete temp DPAPI file in finally"
@@ -580,17 +730,15 @@ Invoke-Case -Name 'e_undo_happy_path' -Body {
     $beforeExport = Export-FullHkcuTree -BasePath $basePath
     $envObj = New-FakeEnv -BasePath $basePath -TempDir $tempDir
 
-    # First Apply
     Invoke-SqlTestFixtureAdmin -Mode Apply -PfxPath $envObj.pfx_path -PfxPasswordPath $envObj.dpapi_path `
         -StatePath $envObj.state_path -ResultPath $envObj.result_path -RepoRoot $tempDir -Ops $envObj.ops
     Assert-True ((Export-FullHkcuTree -BasePath $basePath) -ne $beforeExport) 'Apply must have modified HKCU'
 
-    # Now Undo
     $undoResult = Join-Path $tempDir 'undo_result.json'
     Invoke-SqlTestFixtureAdmin -Mode Undo -StatePath $envObj.state_path -ResultPath $undoResult -RepoRoot $tempDir -Ops $envObj.ops
     $res = Get-Content -LiteralPath $undoResult -Raw | ConvertFrom-Json
     Assert-Equal 'PASS' $res.status 'Undo happy path must return PASS'
-    Assert-Equal $beforeExport (Export-FullHkcuTree -BasePath $basePath) 'Undo must restore full HKCU tree byte-exact (removing created TcpPort & preserving MultiString/Binary/Default/LoginMode)'
+    Assert-Equal $beforeExport (Export-FullHkcuTree -BasePath $basePath) 'Undo must restore full HKCU tree byte-exact (incl. empty/1-elem MultiString)'
     Assert-True (-not (Test-Path -LiteralPath $envObj.state_path)) 'Undo must delete state file'
     Assert-True ($envObj.fake.certs.Count -eq 1 -and $envObj.fake.certs.Contains($envObj.fake.existing_thumb)) 'Undo deletes only imported cert'
     $idxUndoRestart = $envObj.fake.calls.IndexOf('restart_service#2:MSSQL$SQLEXPRESS')

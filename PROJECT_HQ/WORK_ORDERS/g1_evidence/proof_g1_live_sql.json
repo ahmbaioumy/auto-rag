@@ -3,5 +3,5 @@
   "evidence_scope": "live_sqlexpress_loopback_server_tls",
   "reason": "Missing fixture state file or keyring credential.",
   "status": "LIVE_SQL_NOT_CONFIGURED",
-  "timestamp_utc": "2026-12-15T16:33:31.103921+00:00"
+  "timestamp_utc": "2026-12-15T16:56:41.626366+00:00"
 }

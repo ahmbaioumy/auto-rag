@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    WO-G1-SQL injectable core module for sql_test_fixture_admin.ps1 (S2 fix1b).
-    All OS interactions (registry hive/base, service, cert store, certutil/icacls,
-    event log, port/excluded-range, DPAPI) run through one injectable $Ops hashtable
-    so behavior tests run the exact same code path against an HKCU scratch root.
+    WO-G1-SQL injectable core module for sql_test_fixture_admin.ps1 (S2 fix2).
+    All OS interactions (registry hive/base, service, cert store, certutil -v / icacls,
+    event log + ERRORLOG, port/excluded-range, DPAPI, user SID) run through one injectable
+    $Ops hashtable so behavior tests execute the exact same code path against a scratch HKCU root.
 #>
 
 Set-StrictMode -Version Latest
@@ -40,12 +40,11 @@ function Invoke-NativeCommand {
 }
 
 function New-RealSqlFixtureOps {
-    $mkDir = $script:DefaultMachineKeysDir
     return @{
         RegistryHive = [Microsoft.Win32.RegistryHive]::LocalMachine
         RegistryView = [Microsoft.Win32.RegistryView]::Registry64
         BaseSqlKey = $script:DefaultBaseSqlKey
-        MachineKeysDir = $mkDir
+        MachineKeysDir = $script:DefaultMachineKeysDir
         ServiceWaitTimeoutSec = 90
         LogVerifyTimeoutSec = 120
         OnBeforeRegistryWrite = $null
@@ -57,6 +56,9 @@ function New-RealSqlFixtureOps {
             $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
             $principal = [Security.Principal.WindowsPrincipal]::new($identity)
             return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        }
+        GetCurrentUserSid = {
+            return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         }
         UnprotectDpapi = {
             param([byte[]]$EncBytes)
@@ -78,9 +80,9 @@ function New-RealSqlFixtureOps {
         StartService = {
             param([string]$Name, [int]$WaitSec)
             $depSvc = Get-Service -Name $Name -ErrorAction SilentlyContinue
-            if ($null -ne $depSvc -and $depSvc.Status -ne [ServiceProcess.ServiceControllerStatus]::Running) {
+            if ($null -ne $depSvc -and $depSvc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Running) {
                 Start-Service -Name $Name
-                $depSvc.WaitForStatus([ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds($WaitSec))
+                $depSvc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds($WaitSec))
                 return $true
             }
             return $false
@@ -102,39 +104,61 @@ function New-RealSqlFixtureOps {
             return Invoke-NativeCommand -FilePath 'certutil.exe' -Arguments @('-f', '-p', $Password, '-csp', $CspProvider, '-importpfx', 'My', $PfxPath, 'NoRoot')
         }
         GetCertKeyInfo = {
-            param([string]$Thumbprint)
-            $kc = ''
-            $ukc = ''
-            try {
-                $cert = Get-Item -LiteralPath "Cert:\LocalMachine\My\$Thumbprint" -ErrorAction Stop
-                $cspInfo = $cert.PrivateKey.CspKeyContainerInfo
-                if ($null -ne $cspInfo) {
-                    $kc = [string]$cspInfo.KeyContainerName
-                    $ukc = [string]$cspInfo.UniqueKeyContainerName
+            param([string]$Thumbprint, [string]$CertStoreRoot = 'Cert:\LocalMachine\My')
+            $cert = Get-Item -LiteralPath (Join-Path $CertStoreRoot $Thumbprint) -ErrorAction Stop
+            $privKey = $cert.PrivateKey
+            if ($null -eq $privKey) {
+                $isCng = $false
+                try {
+                    $rsaCng = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+                    if ($null -ne $rsaCng) { $isCng = $true }
+                }
+                catch {
+                    $isCng = $false
+                }
+                return @{
+                    is_cng = $isCng
+                    key_container_name = ''
+                    unique_key_container_name = ''
+                    provider_name = ''
+                    key_number = ''
                 }
             }
-            catch {
-                $kc = ''
-                $ukc = ''
+            $hasCspProp = ($null -ne $privKey.PSObject.Properties['CspKeyContainerInfo'])
+            if (-not $hasCspProp -or $null -eq $privKey.CspKeyContainerInfo) {
+                return @{
+                    is_cng = $true
+                    key_container_name = ''
+                    unique_key_container_name = ''
+                    provider_name = ''
+                    key_number = ''
+                }
             }
-            return @{ key_container_name = $kc; unique_key_container_name = $ukc }
+            $cspInfo = $privKey.CspKeyContainerInfo
+            return @{
+                is_cng = $false
+                key_container_name = [string]$cspInfo.KeyContainerName
+                unique_key_container_name = [string]$cspInfo.UniqueKeyContainerName
+                provider_name = [string]$cspInfo.ProviderName
+                key_number = [string]$cspInfo.KeyNumber
+            }
         }
         VerifyCertStore = {
             param([string]$Thumbprint)
-            return Invoke-NativeCommand -FilePath 'certutil.exe' -Arguments @('-store', 'My', $Thumbprint)
+            return Invoke-NativeCommand -FilePath 'certutil.exe' -Arguments @('-v', '-store', 'My', $Thumbprint)
         }
         TestMachineKeyFile = {
             param([string]$UniqueName)
             if (-not $UniqueName) { return $false }
-            return (Test-Path -LiteralPath (Join-Path $mkDir $UniqueName))
+            return (Test-Path -LiteralPath (Join-Path $script:DefaultMachineKeysDir $UniqueName))
         }
         GrantMachineKeyAcl = {
             param([string]$UniqueName, [string]$Account)
-            return Invoke-NativeCommand -FilePath 'icacls.exe' -Arguments @((Join-Path $mkDir $UniqueName), '/grant', "${Account}:R")
+            return Invoke-NativeCommand -FilePath 'icacls.exe' -Arguments @((Join-Path $script:DefaultMachineKeysDir $UniqueName), '/grant', "${Account}:R")
         }
         ReadMachineKeyAcl = {
             param([string]$UniqueName)
-            return Invoke-NativeCommand -FilePath 'icacls.exe' -Arguments @((Join-Path $mkDir $UniqueName))
+            return Invoke-NativeCommand -FilePath 'icacls.exe' -Arguments @((Join-Path $script:DefaultMachineKeysDir $UniqueName))
         }
         TestCertExists = {
             param([string]$Thumbprint)
@@ -230,9 +254,13 @@ function Read-RegistryKeySnapshot {
             }
             $kind = $key.GetValueKind($name).ToString()
             $safeKey = ConvertTo-SnapshotValueKey -Name $name
+            $encoded = Encode-RegistryValueForJson -Value $val -Kind $kind
+            if ($kind -eq 'MultiString') {
+                $encoded = [string[]]$encoded
+            }
             $values[$safeKey] = @{
                 kind = $kind
-                value = Encode-RegistryValueForJson -Value $val -Kind $kind
+                value = $encoded
             }
         }
         return @{
@@ -390,6 +418,31 @@ function Get-SqlErrorLogPath {
     return $null
 }
 
+function Get-ErrorLogLinesSince {
+    param(
+        [AllowEmptyString()][string]$LogText,
+        [datetime]$SinceTime
+    )
+    if ([string]::IsNullOrWhiteSpace($LogText)) {
+        return @()
+    }
+    $cutoff = $SinceTime.AddSeconds(-2)
+    $accepted = [System.Collections.Generic.List[string]]::new()
+    $inWindow = $false
+    foreach ($rawLine in ($LogText -split "`r?`n")) {
+        if ($rawLine -match '^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+') {
+            $parsedTs = [datetime]::MinValue
+            if ([datetime]::TryParse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeLocal, [ref]$parsedTs)) {
+                $inWindow = ($parsedTs -ge $cutoff)
+            }
+        }
+        if ($inWindow -and -not [string]::IsNullOrWhiteSpace($rawLine)) {
+            $accepted.Add($rawLine)
+        }
+    }
+    return @($accepted)
+}
+
 function Wait-SqlRestartAndVerify {
     param(
         [hashtable]$Ops,
@@ -415,62 +468,108 @@ function Wait-SqlRestartAndVerify {
     }
 
     $failIds = @(26014, 17182, 17120, 26023, 26024)
+    $failErrorLogPatterns = @(
+        'Unable to load user-specified certificate',
+        'TDSSNIClient initialization failed',
+        'SQL Server could not spawn',
+        'Tcp port is already in use',
+        'Server failed to listen on'
+    )
     $deadlineLog = (Get-Date).AddSeconds([int]$Ops.LogVerifyTimeoutSec)
     $thumbLower = if ($ExpectedThumbprint) { $ExpectedThumbprint.ToLowerInvariant() } else { '' }
     $logPath = Get-SqlErrorLogPath -Ops $Ops -BaseSqlKey $BaseSqlKey
 
     while ($true) {
         $events = @(& $Ops.GetWinEvents $script:ServiceName $RestartStart)
+        $rawLog = [string](& $Ops.ReadErrorLogTail $logPath)
+        $logLines = @(Get-ErrorLogLinesSince -LogText $rawLog -SinceTime $RestartStart)
 
         foreach ($ev in $events) {
             if ($failIds -contains $ev.Id) {
                 throw "SQL Server startup error event $($ev.Id): $($ev.Message)"
             }
         }
-
-        if ($IsRestore) {
-            if ($events.Count -gt 0) {
-                $hasSelfOrListen = @($events | Where-Object { $_.Id -in @(26018, 26022, 17126, 26026) }).Count -gt 0
-                if ($hasSelfOrListen) {
-                    return @{ verified = $true; mode = 'restore'; event_count = $events.Count }
+        foreach ($ln in $logLines) {
+            foreach ($pat in $failErrorLogPatterns) {
+                if ($ln -match $pat) {
+                    throw "SQL Server ERRORLOG startup error: $ln"
                 }
             }
         }
+
+        if ($IsRestore) {
+            $hasEvRestore = @($events | Where-Object { $_.Id -in @(26018, 26022, 17126) }).Count -gt 0
+            $hasLogRestore = @($logLines | Where-Object {
+                $_ -match 'A self-generated certificate was successfully loaded for encryption' -or
+                $_ -match 'Server is listening on \[' -or
+                $_ -match 'SQL Server is now ready for client connections'
+            }).Count -gt 0
+            if ($hasEvRestore -or $hasLogRestore) {
+                $src = if ($hasEvRestore -and $hasLogRestore) { 'both' } elseif ($hasEvRestore) { 'winevent' } else { 'errorlog' }
+                return @{ verified = $true; mode = 'restore'; source = $src; event_count = $events.Count; log_line_count = $logLines.Count }
+            }
+        }
         else {
+            # Check 26018 (self-generated cert) in EITHER WinEvent OR ERRORLOG -> fail fast
+            $ev26018 = @($events | Where-Object { $_.Id -eq 26018 })
+            $log26018 = @($logLines | Where-Object { $_ -match 'A self-generated certificate was successfully loaded for encryption' })
+            if ($ev26018.Count -gt 0 -or $log26018.Count -gt 0) {
+                throw "F4 failed: SQL Server loaded self-generated certificate (26018)."
+            }
+
+            # Check 26013 with our exact thumbprint in EITHER WinEvent OR ERRORLOG
             $ev26013 = @($events | Where-Object {
                 $_.Id -eq 26013 -and
-                $_.Message -match 'was successfully loaded for encryption' -and
+                $_.Message -match 'The certificate \[Cert Hash\(sha1\) "[^"]+"\] was successfully loaded for encryption\.' -and
                 $_.Message.ToLowerInvariant().Contains($thumbLower)
             })
-            $ev26018 = @($events | Where-Object { $_.Id -eq 26018 })
-            $ev26022All = @($events | Where-Object { $_.Id -eq 26022 })
-            $ev26022Loopback = @($ev26022All | Where-Object {
-                $_.Message -match "Server is listening on \[\s*127\.0\.0\.1\s+<ipv4>\s+$($script:TargetPort)\s*\]"
+            $log26013 = @($logLines | Where-Object {
+                $_ -match 'The certificate \[Cert Hash\(sha1\) "[^"]+"\] was successfully loaded for encryption\.' -and
+                $_.ToLowerInvariant().Contains($thumbLower)
             })
-            $otherTcpListen = @($ev26022All | Where-Object {
+
+            # Check 26022 loopback-only TCP listener in EITHER WinEvent OR ERRORLOG
+            $loopbackPattern = "Server is listening on \[\s*127\.0\.0\.1\s+<ipv4>\s+$($script:TargetPort)\s*\]"
+            $ev26022All = @($events | Where-Object { $_.Id -eq 26022 })
+            $ev26022Loop = @($ev26022All | Where-Object { $_.Message -match $loopbackPattern })
+            $evOtherTcp = @($ev26022All | Where-Object {
                 $_.Message -match 'Server is listening on \[' -and
                 $_.Message -match '<ipv4>|<ipv6>' -and
-                $_.Message -notmatch "Server is listening on \[\s*127\.0\.0\.1\s+<ipv4>\s+$($script:TargetPort)\s*\]"
+                $_.Message -notmatch $loopbackPattern
+            })
+            $log26022All = @($logLines | Where-Object { $_ -match 'Server is listening on \[' })
+            $log26022Loop = @($log26022All | Where-Object { $_ -match $loopbackPattern })
+            $logOtherTcp = @($log26022All | Where-Object {
+                $_ -match '<ipv4>|<ipv6>' -and
+                $_ -notmatch $loopbackPattern
             })
 
-            if ($ev26018.Count -gt 0) {
-                throw "F4 failed: SQL Server loaded self-generated certificate (event 26018)."
+            if ($evOtherTcp.Count -gt 0) {
+                throw "F4 failed: unexpected TCP listener event 26022: $($evOtherTcp[0].Message)"
             }
-            if ($otherTcpListen.Count -gt 0) {
-                throw "F4 failed: unexpected TCP listener event 26022: $($otherTcpListen[0].Message)"
+            if ($logOtherTcp.Count -gt 0) {
+                throw "F4 failed: unexpected TCP listener in ERRORLOG: $($logOtherTcp[0])"
             }
 
-            if ($ev26013.Count -gt 0 -and $ev26022Loopback.Count -gt 0) {
+            $has26013 = ($ev26013.Count -gt 0 -or $log26013.Count -gt 0)
+            $has26022 = ($ev26022Loop.Count -gt 0 -or $log26022Loop.Count -gt 0)
+
+            if ($has26013 -and $has26022) {
                 $tcpConns = @(& $Ops.GetTcpListeners $script:TargetPort | Where-Object { $_.State -eq 'Listen' })
                 $addrs = @($tcpConns | ForEach-Object { $_.LocalAddress } | Select-Object -Unique)
                 if ($addrs.Count -eq 1 -and $addrs[0] -eq $script:TargetIp) {
+                    $src = if ($ev26013.Count -gt 0 -and $ev26022Loop.Count -gt 0) { 'winevent' } elseif ($log26013.Count -gt 0 -and $log26022Loop.Count -gt 0) { 'errorlog' } else { 'mixed' }
                     return @{
                         verified = $true
                         mode = 'apply'
+                        source = $src
                         listening_ips = $addrs
-                        event_26013 = $ev26013[0].Message
-                        event_26022 = $ev26022Loopback[0].Message
+                        event_26013 = if ($ev26013.Count -gt 0) { $ev26013[0].Message } else { $log26013[0] }
+                        event_26022 = if ($ev26022Loop.Count -gt 0) { $ev26022Loop[0].Message } else { $log26022Loop[0] }
                     }
+                }
+                elseif ($addrs.Count -gt 0) {
+                    throw "F4 failed: TCP port $($script:TargetPort) listening on non-loopback address(es): $($addrs -join ', ')"
                 }
             }
         }
@@ -537,6 +636,9 @@ function Invoke-SqlTestFixtureAdmin {
         [string]$RepoRoot,
 
         [Parameter(Mandatory = $false)]
+        [string]$ExpectedUserSid = '',
+
+        [Parameter(Mandatory = $false)]
         [hashtable]$Ops = $null
     )
 
@@ -567,6 +669,12 @@ function Invoke-SqlTestFixtureAdmin {
             if (-not $PfxPath -or -not $PfxPasswordPath) {
                 throw "-PfxPath and -PfxPasswordPath are required for -Mode Apply."
             }
+            if ($ExpectedUserSid) {
+                $actualSid = [string](& $Ops.GetCurrentUserSid)
+                if ($actualSid -ne $ExpectedUserSid) {
+                    throw "Pre-check failed: approved with a different account (expected SID $ExpectedUserSid, got $actualSid)."
+                }
+            }
             if (Test-Path -LiteralPath $StatePath) {
                 throw "Write-once guard: state file already exists at $StatePath. Run -Mode Undo first."
             }
@@ -581,17 +689,25 @@ function Invoke-SqlTestFixtureAdmin {
             $steps.Add('port_precheck_ok')
 
             # Snapshot all relevant registry keys with exact kinds (including LoginMode read-only)
+            $netSnap = Read-RegistryKeySnapshot -Ops $Ops -SubKeyPath $NetLibSubKey
+            if ($null -eq $netSnap) { throw "Pre-check failed: missing required registry key $NetLibSubKey" }
+            $tcpSnap = Read-RegistryKeySnapshot -Ops $Ops -SubKeyPath $TcpSubKey
+            if ($null -eq $tcpSnap) { throw "Pre-check failed: missing required registry key $TcpSubKey" }
+            $npSnap = Read-RegistryKeySnapshot -Ops $Ops -SubKeyPath $NpSubKey
+            if ($null -eq $npSnap) { throw "Pre-check failed: missing required registry key $NpSubKey" }
+
             $tcpSubKeys = @(Get-TcpIpSubKeys -Ops $Ops -TcpSubKey $TcpSubKey)
             $loopbackIpSubKey = $null
             $snapshots = [System.Collections.Generic.List[object]]::new()
             $loginSnap = Read-RegistryKeySnapshot -Ops $Ops -SubKeyPath $BaseSqlKey -OnlyNames @('LoginMode')
             if ($null -ne $loginSnap) { $snapshots.Add($loginSnap) }
-            $snapshots.Add((Read-RegistryKeySnapshot -Ops $Ops -SubKeyPath $NetLibSubKey))
-            $snapshots.Add((Read-RegistryKeySnapshot -Ops $Ops -SubKeyPath $TcpSubKey))
-            $snapshots.Add((Read-RegistryKeySnapshot -Ops $Ops -SubKeyPath $NpSubKey))
+            $snapshots.Add($netSnap)
+            $snapshots.Add($tcpSnap)
+            $snapshots.Add($npSnap)
             foreach ($sub in $tcpSubKeys) {
                 $fullSub = "$TcpSubKey\$sub"
                 $snap = Read-RegistryKeySnapshot -Ops $Ops -SubKeyPath $fullSub
+                if ($null -eq $snap) { throw "Pre-check failed: missing TCP subkey $fullSub" }
                 $snapshots.Add($snap)
                 if ($sub -ne 'IPAll' -and $snap.values.ContainsKey('IpAddress') -and ([string]$snap.values['IpAddress'].value).Trim() -eq $script:TargetIp) {
                     $loopbackIpSubKey = $sub
@@ -640,10 +756,17 @@ function Invoke-SqlTestFixtureAdmin {
             $afterThumbs = @(& $Ops.ListCertThumbprints | Where-Object { $existingThumbs -notcontains $_ })
             foreach ($th in $afterThumbs) {
                 $kInfo = & $Ops.GetCertKeyInfo $th
+                $isCng = $false
+                if ($kInfo.ContainsKey('is_cng')) { $isCng = [bool]$kInfo.is_cng }
+                $provName = if ($kInfo.ContainsKey('provider_name')) { [string]$kInfo.provider_name } else { '' }
+                $keyNum = if ($kInfo.ContainsKey('key_number')) { [string]$kInfo.key_number } else { '' }
                 $importedCerts.Add(@{
                     thumbprint = $th
+                    is_cng = $isCng
                     key_container_name = [string]$kInfo.key_container_name
                     unique_key_container_name = [string]$kInfo.unique_key_container_name
+                    provider_name = $provName
+                    key_number = $keyNum
                 })
             }
             $stateObj['imported_certs'] = @($importedCerts)
@@ -657,17 +780,28 @@ function Invoke-SqlTestFixtureAdmin {
             if ($afterThumbs.Count -ne 1) {
                 throw "Expected exactly 1 newly imported certificate in LocalMachine\My, found $($afterThumbs.Count)."
             }
-            $importedThumb = $importedCerts[0].thumbprint
-            $uniqueKeyContainer = $importedCerts[0].unique_key_container_name
+            $importedCert = $importedCerts[0]
+            $importedThumb = $importedCert.thumbprint
+            $uniqueKeyContainer = $importedCert.unique_key_container_name
+
+            if ($importedCert.is_cng) {
+                throw "Imported certificate $importedThumb uses a CNG private key (no CspKeyContainerInfo); SQL Server 2022 RTM requires legacy CSP '$($script:CspProvider)'."
+            }
             if (-not $uniqueKeyContainer) {
                 throw "Could not resolve UniqueKeyContainerName for imported certificate $importedThumb."
             }
+            if ($importedCert.provider_name -and $importedCert.provider_name -ne $script:CspProvider) {
+                throw "Imported certificate .NET CSP ProviderName mismatch: '$($importedCert.provider_name)' != '$($script:CspProvider)'."
+            }
+            if ($importedCert.key_number -and $importedCert.key_number -ne 'Exchange') {
+                throw "Imported certificate .NET CSP KeyNumber mismatch: '$($importedCert.key_number)' != 'Exchange'."
+            }
 
-            # Verify provider and KeySpec = 1 via certutil -store before any registry write
+            # Verify provider and KeySpec = 1 via certutil -v -store before any registry write
             $storeRes = & $Ops.VerifyCertStore $importedThumb
             $storeOut = $storeRes.output -join "`n"
             if ($storeRes.exit_code -ne 0) {
-                throw "certutil -store My $importedThumb failed (exit=$($storeRes.exit_code))."
+                throw "certutil -v -store My $importedThumb failed (exit=$($storeRes.exit_code))."
             }
             if ($storeOut -notmatch [regex]::Escape($script:CspProvider)) {
                 throw "Imported certificate provider mismatch; expected '$($script:CspProvider)'."
@@ -690,7 +824,7 @@ function Invoke-SqlTestFixtureAdmin {
                 throw "icacls read-back failed (exit=$($checkRes.exit_code)): $($checkRes.output -join ' ')"
             }
             $icaclsCheck = $checkRes.output -join "`n"
-            $aclPattern = [regex]::Escape($script:ServiceAccount) + ':\([^)]*[RF][^)]*\)'
+            $aclPattern = [regex]::Escape($script:ServiceAccount) + ':(?:\(I\))*\([^)]*[RF][^)]*\)'
             if ($icaclsCheck -notmatch $aclPattern) {
                 throw "Private key ACL verification failed: '$($script:ServiceAccount)' Read permission not present in icacls output."
             }
@@ -911,5 +1045,6 @@ Export-ModuleMember -Function @(
     'Set-RegistryValueWithKind',
     'Remove-RegistryValueIfPresent',
     'Restore-WrittenRegistryValues',
-    'Test-RestoredRegistrySnapshots'
+    'Test-RestoredRegistrySnapshots',
+    'Get-ErrorLogLinesSince'
 )

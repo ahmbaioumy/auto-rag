@@ -47,6 +47,13 @@ if (Test-Path -LiteralPath $ResultPath) {
     Write-Host "Archived stale result file to $archived"
 }
 
+# Record caller Windows SID (whoami /user) so admin script detects UAC approval under a different account (DPAPI CurrentUser)
+$callerSid = ''
+$whoamiLine = (& whoami.exe /user /fo csv /nh 2>&1) | Select-Object -First 1
+if ($LASTEXITCODE -eq 0 -and $whoamiLine -match '"[^"]+","([^"]+)"') {
+    $callerSid = $Matches[1]
+}
+
 $argList = @(
     '-NoProfile',
     '-ExecutionPolicy', 'Bypass',
@@ -56,6 +63,9 @@ $argList = @(
     '-ResultPath', "`"$ResultPath`"",
     '-RepoRoot', "`"$RepoRoot`""
 )
+if ($callerSid -and $Mode -eq 'Apply') {
+    $argList += @('-ExpectedUserSid', "`"$callerSid`"")
+}
 if ($PfxPath) {
     $argList += @('-PfxPath', "`"$PfxPath`"")
 }

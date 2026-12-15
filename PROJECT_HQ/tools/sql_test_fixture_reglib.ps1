@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Pure-PowerShell registry value kind conversion & snapshot comparison helpers (WO-G1-SQL S2 fix1).
+    Pure-PowerShell registry value kind conversion & snapshot comparison helpers (WO-G1-SQL S2 fix2).
     Contains zero registry I/O so it can be dot-sourced and unit-tested directly without elevation.
 #>
 
@@ -41,8 +41,14 @@ function Encode-RegistryValueForJson {
             return [string]$Value
         }
         'MultiString' {
-            if ($null -eq $Value) { return @() }
-            return @($Value | ForEach-Object { [string]$_ })
+            if ($null -eq $Value) { return ,([string[]]@()) }
+            $list = [System.Collections.Generic.List[string]]::new()
+            foreach ($item in @($Value)) {
+                if ($null -ne $item) {
+                    $list.Add([string]$item)
+                }
+            }
+            return ,($list.ToArray())
         }
         'Binary' {
             if ($null -eq $Value) { return '' }
@@ -72,7 +78,18 @@ function Convert-RegistryValueForKind {
         }
         'MultiString' {
             if ($null -eq $Value) { return ,([string[]]@()) }
-            return ,([string[]]@($Value | ForEach-Object { [string]$_ }))
+            $list = [System.Collections.Generic.List[string]]::new()
+            if ($Value -is [string]) {
+                $list.Add($Value)
+            }
+            else {
+                foreach ($item in @($Value)) {
+                    if ($null -ne $item) {
+                        $list.Add([string]$item)
+                    }
+                }
+            }
+            return ,($list.ToArray())
         }
         'Binary' {
             if ($null -eq $Value) { return ,([byte[]]@()) }
@@ -109,11 +126,9 @@ function Get-SnapshotValueMap {
 
 function Test-RegistryValueEqual {
     param($ExpectedValue, $ActualValue, [string]$Kind)
-    $e = Convert-RegistryValueForKind -Value $ExpectedValue -Kind $Kind
-    $a = Convert-RegistryValueForKind -Value $ActualValue -Kind $Kind
     if ($Kind -eq 'MultiString') {
-        $ea = [string[]]@($e)
-        $aa = [string[]]@($a)
+        $ea = [string[]](Convert-RegistryValueForKind -Value $ExpectedValue -Kind $Kind)
+        $aa = [string[]](Convert-RegistryValueForKind -Value $ActualValue -Kind $Kind)
         if ($ea.Length -ne $aa.Length) { return $false }
         for ($i = 0; $i -lt $ea.Length; $i++) {
             if ($ea[$i] -cne $aa[$i]) { return $false }
@@ -121,14 +136,16 @@ function Test-RegistryValueEqual {
         return $true
     }
     if ($Kind -eq 'Binary') {
-        $eb = [byte[]]@($e)
-        $ab = [byte[]]@($a)
+        $eb = [byte[]](Convert-RegistryValueForKind -Value $ExpectedValue -Kind $Kind)
+        $ab = [byte[]](Convert-RegistryValueForKind -Value $ActualValue -Kind $Kind)
         if ($eb.Length -ne $ab.Length) { return $false }
         for ($i = 0; $i -lt $eb.Length; $i++) {
             if ($eb[$i] -ne $ab[$i]) { return $false }
         }
         return $true
     }
+    $e = Convert-RegistryValueForKind -Value $ExpectedValue -Kind $Kind
+    $a = Convert-RegistryValueForKind -Value $ActualValue -Kind $Kind
     if ($Kind -eq 'DWord' -or $Kind -eq 'QWord') {
         return ($e -eq $a)
     }
