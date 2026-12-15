@@ -8,10 +8,13 @@
 | 2 | Kit review (product, team, reuse) | ✔ Done | Produced B1–B3, M1–M11, N1, role sheet, reuse map |
 | 3 | K1 kit fixes | ✔ Done | 21 files (5 new + 16 changed, incl. `OWN-09`); `fix3` passed 81 tests + `check_agent_skills.py` (`check_review_record.py` not re-run in `fix3`; no post-fix3 re-audit archived) |
 | 4 | K2 core design contracts (`WO-K2`) | ✔ **CLOSED** (2026-12-14, owner order) | Scope v4 built (`472be51`, `efaba9c`, `859472b`); final audit and final challenge (Gemini Neon, `WORK_ORDERS\HQ-final-audit.md`, `final-challenge.md`) fixed in `setup-final-fix` and `challenge-fix`. `client_proxy` and `area_manager` are recorded as covered by the final challenge plus `challenge-fix` (owner order); the round-3 re-audit by the strong auditors was not run. |
-| 5 | G0 inventory & environment proof | **G0 plan stamped — execution authorized** (`WO-G0-STAMP.md`) | `WO-G0-plan.md` (`29dcb14e…`) stamped by Opus PM (2026-12-15); dev PC only, standard user (`OWN-19`), SQL disabled |
-| 6 | G1+ core build & subsequent gates | Not started | Follows G0–G10 sequence |
+| 5 | G0 inventory & environment proof | ✔ **CLOSED** (exit stamp commit `7ff5eec`, `G0-EXIT-STAMP.md`) | Plan `WO-G0-plan.md` (`29dcb14e…`) stamped 2026-12-15; dev PC only, standard user (`OWN-19`), SQL disabled |
+| 6 | G1 local model + DB connectors | ✔ **CLOSED** 2026-12-15 (exit stamp commit `aaa50b1`, `WO-G1-SQL-STAMP.md`) | G1 EXIT PASS (`OWNER-SQL-02` carried: company network); CI green |
+| 7 | G2+ core build & subsequent gates | G2 **Planning** (2026-12-15); G3–G10 not started | Follows G0–G10 sequence |
 
 **G0 plan stamped — execution authorized ([WO-G0-STAMP.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G0-STAMP.md), 2026-12-15, plan SHA-256 `29dcb14e…`; prior start stamp [12_START_STAMP.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/12_START_STAMP.md), commit `99c8824`, GO with conditions C1–C4).** `OD-01..OD-07` are resolved (`OD-07` firewall is `post-POC`); `OWN-11..OWN-19` are recorded; `OWN-19` locks the POC to `single_pc` with **zero IT / PC-admin requirements** (standard-user `psutil`/audit/socket-guard proofs only; `OWN-15` shared-PC modes and `OD-08` stay designed-for / `post-POC`, due before P4 Stage 2). Conditions C1–C4 and re-check minors (`OI-34`) are tracked in `I\docs\OPEN_ITEMS.md`. Next: execute `WO-G0` on the dev PC only (standard user `OWN-19`, one-time downloads into `autorag_staging` only, SQL product connectivity disabled).
+
+**Current status (2026-12-15):** G0 CLOSED (exit stamp commit `7ff5eec`, [G0-EXIT-STAMP.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/G0-EXIT-STAMP.md)). G1 CLOSED ("G1 EXIT PASS (OWNER-SQL-02 carried: company network)", exit stamp in [WO-G1-SQL-STAMP.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G1-SQL-STAMP.md), commit `aaa50b1`, CI green). Carried item `OWNER-SQL-02` (company-network TLS) stays open and locked. G2 is in planning; G3–G10 not started.
 
 ### K2 History (`WO-K2`, 2026-12-14; evidence in `WORK_ORDERS\INDEX.md`)
 - **Scope:** v1 `6eabc851…` -> v2 `b52996cd…` -> v3 `867531a6…` -> v4 `9b04a853…` (frozen). v4 votes: A Gemini Neon approve, B GPT Sol approve (first try was an incomplete review, see `WORK_ORDERS\K2-panel-v4-votes.md`), C Claude Sonnet approve.
@@ -50,9 +53,9 @@ Source: `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md`.
 
 | Gate | One-Line Purpose | Status |
 |---|---|---|
-| **G0** Environment & dependencies | Standard-user, offline-ready development proof repeatable on target Windows baseline. | Not started |
-| **G1** Local model + DB connectors | User selects an existing local model and connects a read-only source; no model DB credentials. | Not started |
-| **G2** Automatic data discovery | Nontechnical owner can inspect discovered tables, columns, keys, comments, views, and safe samples. | Not started |
+| **G0** Environment & dependencies | Standard-user, offline-ready development proof repeatable on target Windows baseline. | CLOSED (`7ff5eec`) |
+| **G1** Local model + DB connectors | User selects an existing local model and connects a read-only source; no model DB credentials. | CLOSED 2026-12-15 (`aaa50b1`; `OWNER-SQL-02` carried) |
+| **G2** Automatic data discovery | Nontechnical owner can inspect discovered tables, columns, keys, comments, views, and safe samples. | Planning (2026-12-15) |
 | **G3** Knowledge layer | Independently versioned company knowledge preserves source, scope, effective date, grain, and authority. | Not started |
 | **G4** QA answers | Answers use the right path (metric/SQL, identifier, text, or mixed) and show permitted evidence. | Not started |
 | **G5** Refresh | Authorized source inserts, updates, deletes, and ACL changes become visible; "latest" fails closed if unknown. | Not started |
