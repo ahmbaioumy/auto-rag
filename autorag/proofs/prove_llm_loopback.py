@@ -16,60 +16,17 @@ from urllib.parse import urlparse
 import httpx
 import psutil
 
+from autorag.engine.model_adapter import (
+    PROXY_ENV_KEYS,
+    LlmLoopbackError,
+    _pick_ephemeral_port,
+    build_offline_env,
+    parse_json_schema_content,
+    validate_loopback_endpoint,
+    verify_gguf_sha256,
+)
 from autorag.tools.config_loader import DEFAULT_CONFIG_PATH, load_proof_config
-from autorag.tools.manifest import sha256_file, verify_manifest
-
-PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
-
-
-class LlmLoopbackError(RuntimeError):
-    """Raised when loopback, offline, checksum, or JSON-schema checks fail."""
-
-
-def validate_loopback_endpoint(url: str) -> None:
-    """Reject any non-127.0.0.1 endpoint (OFF-HOST-007)."""
-    parsed = urlparse(url)
-    if parsed.hostname != "127.0.0.1":
-        raise LlmLoopbackError(f"OFF-HOST-007: Non-loopback endpoint rejected: {url}")
-
-
-def build_offline_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
-    """Return environment with proxy vars stripped and offline flags forced."""
-    env = dict(base_env if base_env is not None else os.environ)
-    for k in PROXY_ENV_KEYS:
-        env.pop(k, None)
-    env["HF_HUB_OFFLINE"] = "1"
-    env["TRANSFORMERS_OFFLINE"] = "1"
-    env["PIP_NO_INDEX"] = "1"
-    env["NO_PROXY"] = "*"
-    return env
-
-
-def verify_gguf_sha256(gguf_path: Path, expected_sha256: str) -> bool:
-    """Verify GGUF weights SHA-256 before load (OFF-CHK-006)."""
-    if not gguf_path.is_file():
-        raise LlmLoopbackError(f"OFF-CHK-006: Missing GGUF file {gguf_path}")
-    actual = sha256_file(gguf_path)
-    if actual != expected_sha256.strip().upper():
-        raise LlmLoopbackError(f"OFF-CHK-006: GGUF SHA-256 mismatch: {actual} != {expected_sha256}")
-    return True
-
-
-def parse_json_schema_content(content: str, required_keys: set[str]) -> dict[str, Any]:
-    """Parse JSON response and validate required schema keys."""
-    try:
-        obj = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise LlmLoopbackError(f"Invalid JSON-schema output from llama-server: {exc}") from exc
-    if not isinstance(obj, dict) or not required_keys.issubset(obj.keys()):
-        raise LlmLoopbackError(f"JSON-schema output missing required keys {required_keys}: {obj}")
-    return obj
-
-
-def _pick_ephemeral_port(host: str) -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind((host, 0))
-        return int(s.getsockname()[1])
+from autorag.tools.manifest import verify_manifest
 
 
 def run_proof(

@@ -1,0 +1,341 @@
+"""Unit tests for local loopback model adapter & single-GGUF 2-port config-only swap (WO-G1 Step 9)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from autorag.engine.audit import AuditStore
+from autorag.engine.config import ConfigService
+from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.model_adapter import (
+    LocalModelAdapter,
+    ModelAdapterError,
+    ModelSlotConfig,
+    assert_no_db_credentials,
+    build_offline_env,
+    parse_json_schema_content,
+    validate_loopback_endpoint,
+    verify_gguf_sha256,
+)
+from autorag.proofs.prove_g1_model_swap import parse_args as parse_swap_args
+
+
+def _make_guard_and_audit(tmp_dir: Path) -> tuple[ConfigService, EgressGuard, AuditStore]:
+    svc = ConfigService()
+    cfg = svc.load()
+    audit_db = tmp_dir / "audit.sqlite"
+    guard = EgressGuard.from_config(
+        cfg,
+        config_service=svc,
+        audit_db_path=audit_db,
+        last_block_path=tmp_dir / "last_block.json",
+    )
+    audit = AuditStore(audit_db)
+    return svc, guard, audit
+
+
+class TestModelAdapter(unittest.TestCase):
+    def test_rejects_non_loopback_endpoint_off_host_007(self) -> None:
+        for bad_url in (
+            "http://0.0.0.0:8080",
+            "http://192.168.1.10:8080",
+            "https://api.openai.com/v1",
+            "http://localhost:8080",
+        ):
+            with self.assertRaises(ModelAdapterError) as ctx:
+                validate_loopback_endpoint(bad_url)
+            self.assertIn("OFF-HOST-007", str(ctx.exception))
+
+        validate_loopback_endpoint("http://127.0.0.1:18080/v1/chat/completions")
+
+    def test_flipped_byte_gguf_sha256_rejected_msg_off_02(self) -> None:
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            gguf = Path(tmp) / "model.gguf"
+            raw = bytearray(b"GGUF-valid-weights-payload-12345")
+            gguf.write_bytes(bytes(raw))
+            expected_sha = hashlib.sha256(bytes(raw)).hexdigest().upper()
+            self.assertTrue(verify_gguf_sha256(gguf, expected_sha, config_service=svc))
+
+            # Flip one byte
+            raw[10] ^= 0xFF
+            gguf.write_bytes(bytes(raw))
+            with self.assertRaises(ModelAdapterError) as ctx:
+                verify_gguf_sha256(gguf, expected_sha, config_service=svc)
+            msg = str(ctx.exception)
+            self.assertIn("MSG-OFF-02", msg)
+            self.assertIn("OFF-CHK-006", msg)
+
+    def test_malformed_json_retry_then_refusal_msg_off_05(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            svc, guard, audit = _make_guard_and_audit(tmp_path)
+
+            # Case 1: 1 malformed response, then valid JSON on retry -> succeeds
+            attempts_retry_ok = 0
+
+            def _handler_retry_ok(request: httpx.Request) -> httpx.Response:
+                nonlocal attempts_retry_ok
+                attempts_retry_ok += 1
+                if attempts_retry_ok == 1:
+                    content = "not-valid-json{"
+                else:
+                    content = json.dumps({"intent": "metric_query", "confidence": "high"})
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": content}}],
+                        "usage": {"completion_tokens": 12},
+                    },
+                )
+
+            slot = ModelSlotConfig(
+                slot_name="slot_a",
+                engine_type="bundled_llama_cpp",
+                endpoint_url="http://127.0.0.1:18101",
+                model_id="qwen2.5-0.5b",
+                ctx_size=1024,
+                temperature=0.0,
+                max_tokens=64,
+                request_timeout_sec=5.0,
+                malformed_output_retries=1,
+                pending_limit=4,
+                max_concurrent_requests=2,
+            )
+            adapter = LocalModelAdapter(
+                slot,
+                guard,
+                audit_store=audit,
+                config_service=svc,
+                transport=httpx.MockTransport(_handler_retry_ok),
+            )
+            result = adapter.complete_json("total calls yesterday", {"intent", "confidence"})
+            self.assertEqual(result["parsed"]["intent"], "metric_query")
+            self.assertEqual(attempts_retry_ok, 2)
+
+            # Case 2: All attempts return malformed JSON -> refuses with MSG-OFF-05
+            attempts_fail = 0
+
+            def _handler_always_bad(request: httpx.Request) -> httpx.Response:
+                nonlocal attempts_fail
+                attempts_fail += 1
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [{"message": {"content": "still-not-json"}}],
+                        "usage": {"completion_tokens": 5},
+                    },
+                )
+
+            adapter_bad = LocalModelAdapter(
+                slot,
+                guard,
+                audit_store=audit,
+                config_service=svc,
+                transport=httpx.MockTransport(_handler_always_bad),
+            )
+            with self.assertRaises(ModelAdapterError) as ctx:
+                adapter_bad.complete_json("total calls yesterday", {"intent", "confidence"})
+            self.assertIn("MSG-OFF-05", str(ctx.exception))
+            self.assertEqual(attempts_fail, 2)  # initial + 1 retry
+
+    def test_queue_overflow_rejected_msg_off_06(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            svc, guard, audit = _make_guard_and_audit(tmp_path)
+
+            entered = threading.Event()
+            release = threading.Event()
+
+            def _blocking_handler(request: httpx.Request) -> httpx.Response:
+                entered.set()
+                release.wait(timeout=5.0)
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {"message": {"content": json.dumps({"intent": "ok", "confidence": "high"})}}
+                        ],
+                        "usage": {"completion_tokens": 4},
+                    },
+                )
+
+            # max_concurrent_requests=1, pending_limit=1 -> 1st in-flight, 2nd waiting, 3rd overflows
+            slot = ModelSlotConfig(
+                slot_name="slot_a",
+                engine_type="bundled_llama_cpp",
+                endpoint_url="http://127.0.0.1:18102",
+                model_id="qwen2.5-0.5b",
+                ctx_size=1024,
+                temperature=0.0,
+                max_tokens=64,
+                request_timeout_sec=5.0,
+                malformed_output_retries=1,
+                pending_limit=1,
+                max_concurrent_requests=1,
+            )
+            adapter = LocalModelAdapter(
+                slot,
+                guard,
+                audit_store=audit,
+                config_service=svc,
+                transport=httpx.MockTransport(_blocking_handler),
+            )
+
+            results: list[Any] = []
+            errors: list[Exception] = []
+
+            def _worker() -> None:
+                try:
+                    results.append(adapter.complete_json("hello", {"intent", "confidence"}))
+                except Exception as exc:
+                    errors.append(exc)
+
+            t1 = threading.Thread(target=_worker)
+            t1.start()
+            self.assertTrue(entered.wait(timeout=2.0))
+
+            t2 = threading.Thread(target=_worker)
+            t2.start()
+            # Give t2 a brief moment to enter the pending wait
+            time.sleep(0.05)
+
+            # 3rd request must be rejected immediately with MSG-OFF-06
+            with self.assertRaises(ModelAdapterError) as ctx:
+                adapter.complete_json("overflow", {"intent", "confidence"})
+            self.assertIn("MSG-OFF-06", str(ctx.exception))
+
+            release.set()
+            t1.join(timeout=3.0)
+            t2.join(timeout=3.0)
+            self.assertEqual(len(errors), 0, f"Unexpected worker errors: {errors}")
+            self.assertEqual(len(results), 2)
+
+    def test_timeout_handling_raises_model_adapter_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            svc, guard, audit = _make_guard_and_audit(tmp_path)
+
+            def _timeout_handler(request: httpx.Request) -> httpx.Response:
+                raise httpx.ReadTimeout("timed out", request=request)
+
+            slot = ModelSlotConfig(
+                slot_name="slot_a",
+                engine_type="bundled_llama_cpp",
+                endpoint_url="http://127.0.0.1:18103",
+                model_id="qwen2.5-0.5b",
+                ctx_size=1024,
+                temperature=0.0,
+                max_tokens=64,
+                request_timeout_sec=0.5,
+                malformed_output_retries=1,
+                pending_limit=4,
+                max_concurrent_requests=2,
+            )
+            adapter = LocalModelAdapter(
+                slot,
+                guard,
+                audit_store=audit,
+                config_service=svc,
+                transport=httpx.MockTransport(_timeout_handler),
+            )
+            with self.assertRaises(ModelAdapterError) as ctx:
+                adapter.complete_json("slow query", {"intent", "confidence"})
+            self.assertIn("MSG-OFF-05", str(ctx.exception))
+
+    def test_cli_root_and_out_parsing(self) -> None:
+        args_default = parse_swap_args([])
+        self.assertIsNotNone(args_default.root)
+        self.assertIsNotNone(args_default.out)
+
+        args_custom = parse_swap_args(["--root", "D:\\readonly_stage", "--out", "C:\\tmp\\out.json"])
+        self.assertEqual(args_custom.root, Path("D:\\readonly_stage"))
+        self.assertEqual(args_custom.out, Path("C:\\tmp\\out.json"))
+
+    def test_config_only_slot_swap_without_code_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            svc, guard, audit = _make_guard_and_audit(tmp_path)
+            seen_urls: list[str] = []
+            seen_payloads: list[dict[str, Any]] = []
+
+            def _swap_handler(request: httpx.Request) -> httpx.Response:
+                seen_urls.append(str(request.url))
+                payload = json.loads(request.content.decode("utf-8"))
+                seen_payloads.append(payload)
+                return httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {"intent": "metric_query", "confidence": "high"}
+                                    )
+                                }
+                            }
+                        ],
+                        "usage": {"completion_tokens": 10},
+                    },
+                )
+
+            slot_a = ModelSlotConfig(
+                slot_name="slot_a",
+                engine_type="bundled_llama_cpp",
+                endpoint_url="http://127.0.0.1:18201",
+                model_id="qwen2.5-0.5b-instruct-q4_k_m",
+                ctx_size=1024,
+                temperature=0.0,
+                max_tokens=64,
+                request_timeout_sec=10.0,
+                malformed_output_retries=1,
+                pending_limit=4,
+                max_concurrent_requests=2,
+            )
+            slot_b = ModelSlotConfig(
+                slot_name="slot_b",
+                engine_type="openai_compatible_local",
+                endpoint_url="http://127.0.0.1:18202",
+                model_id="qwen2.5-0.5b-instruct-q4_k_m",
+                ctx_size=512,
+                temperature=0.0,
+                max_tokens=64,
+                request_timeout_sec=10.0,
+                malformed_output_retries=1,
+                pending_limit=4,
+                max_concurrent_requests=2,
+            )
+
+            adapter = LocalModelAdapter(
+                slot_a,
+                guard,
+                audit_store=audit,
+                config_service=svc,
+                transport=httpx.MockTransport(_swap_handler),
+            )
+            res_a = adapter.complete_json("total calls yesterday", {"intent", "confidence"})
+            self.assertEqual(res_a["slot_name"], "slot_a")
+
+            # Config-only swap: no code changes, just swap ModelSlotConfig
+            adapter.swap_slot(slot_b)
+            res_b = adapter.complete_json("total calls yesterday", {"intent", "confidence"})
+            self.assertEqual(res_b["slot_name"], "slot_b")
+
+            self.assertEqual(len(seen_urls), 2)
+            self.assertTrue(seen_urls[0].startswith("http://127.0.0.1:18201/"))
+            self.assertTrue(seen_urls[1].startswith("http://127.0.0.1:18202/"))
+            for payload in seen_payloads:
+                self.assertTrue(assert_no_db_credentials(payload))
+
+
+if __name__ == "__main__":
+    unittest.main()

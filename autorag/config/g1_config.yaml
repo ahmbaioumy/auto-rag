@@ -16,3 +16,6 @@ paths:
   domain_packs_folder:
     default: "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/domain/packs"
     description: "Folder containing domain packs."
+  staging_root:
+    default: "autorag_staging"
+    description: "Git-ignored folder containing staged offline Python runtime, wheels, llama-server, and GGUF weights."
