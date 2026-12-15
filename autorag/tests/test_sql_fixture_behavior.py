@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import secrets
@@ -66,9 +67,22 @@ class TestSqlFixtureBehavior(unittest.TestCase):
         self.assertGreaterEqual(sum(1 for p in passed if p.startswith("c_")), 9)
         self.assertGreaterEqual(sum(1 for p in passed if p.startswith("e_")), 3)
         self.assertGreaterEqual(sum(1 for p in passed if p.startswith("g_run_")), 5)
-        self.assertIn("g_admin_entry_import_failure_writes_precheck_failed", passed)
-        self.assertIn("g_admin_entry_core_path_outside_script_root_rejected", passed)
-        self.assertIn("g_admin_entry_assume_elevated_ignores_core_path_override", passed)
+        admin_entry_cases = (
+            "g_admin_entry_import_failure_writes_precheck_failed",
+            "g_admin_entry_core_path_outside_script_root_rejected",
+            "g_admin_entry_assume_elevated_ignores_core_path_override",
+        )
+        # The branch is decided by the real elevation state of this process (never "either"):
+        # an elevated CI runner skips these cases (the suite must say so), a standard user must pass them.
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            skipped = list(summary.get("skipped", []))
+            for name in admin_entry_cases:
+                matches = [x for x in skipped if x.startswith(name + ": SKIP: process is elevated")]
+                self.assertEqual(len(matches), 1, f"{name} must be skipped (elevated); skipped={skipped}")
+                self.assertNotIn(name, passed)
+        else:
+            for name in admin_entry_cases:
+                self.assertIn(name, passed)
 
     def test_d_14_db_before_after_and_online_polling_with_fake_sqlcmd(self) -> None:
         baseline_stdout = _make_fake_sqlcmd_rows(14)
