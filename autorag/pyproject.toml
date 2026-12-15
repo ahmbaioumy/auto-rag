@@ -9,6 +9,7 @@ dependencies = [
     "pydantic==2.14.4",
     "structlog==26.1.0",
     "python-tds==1.17.1",
+    "pyOpenSSL==26.5.1",
     "truststore==0.10.5",
 ]
 

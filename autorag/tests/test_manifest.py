@@ -212,6 +212,7 @@ class TestG1OfflineManifestAndRequirements(unittest.TestCase):
         "pydantic-core",
         "structlog",
         "python-tds",
+        "pyopenssl",
         "truststore",
     )
 

@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "generated_utc": "2026-12-15T08:54:42.897672+00:00",
+  "generated_utc": "2026-12-15T09:48:37.860831+00:00",
   "assets": [
     {
       "asset_id": "python-build-standalone",
@@ -20,9 +20,9 @@
       "entry_type": "directory_tree",
       "version": "3.12.16+20261211",
       "local_path": "python",
-      "sha256": "3CE6CCCD72F9E425E51765CB36D786922D3C2870252BA1B43BEE2CE866C217D4",
-      "file_count": 4630,
-      "size_bytes": 193553042,
+      "sha256": "DFB62832C29C22D3A9539EDD626495A5ACD5767AADAAAC4139EA2C8373A22B19",
+      "file_count": 4645,
+      "size_bytes": 193780446,
       "code_licence": "PSF-2.0 / MPL-2.0",
       "weight_licence": null,
       "source_origin": "https://github.com/astral-sh/python-build-standalone/releases/tag/20261211"
@@ -428,6 +428,18 @@
       "sha256": "35CB210B1A54E5CCC91570A83D4E9A2A16682CBEB00BEDE06FD6CDF9AFA9762F",
       "size_bytes": 86635,
       "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "pyOpenSSL==26.5.1",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "26.5.1",
+      "local_path": "wheelhouse/pyopenssl-26.5.1-py3-none-any.whl",
+      "sha256": "4BAC4BDF7C4A8004318AFBF6291B0A67DA0AC5C83C70A277215CD7A846F5DF1C",
+      "size_bytes": 56919,
+      "code_licence": "Apache-2.0",
       "weight_licence": null,
       "source_origin": "https://pypi.org/simple"
     },

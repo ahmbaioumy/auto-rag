@@ -36,3 +36,4 @@
 - annotated_types-0.8.0-py3-none-any.whl: MIT
 - pydantic-2.14.4-py3-none-any.whl: MIT
 - pydantic_core-2.50.5-cp312-cp312-win_amd64.whl: MIT
+- pyopenssl-26.5.1-py3-none-any.whl: Apache-2.0

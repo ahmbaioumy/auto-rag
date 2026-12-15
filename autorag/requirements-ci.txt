@@ -49,6 +49,8 @@ pygments==2.21.0 \
     --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
 pymssql==2.4.8 \
     --hash=sha256:6e9441c94246a87364ad32e5eed92f77fb00f273287fd587376b51304e827018
+pyOpenSSL==26.5.1 \
+    --hash=sha256:4bac4bdf7c4a8004318afbf6291b0a67da0ac5c83c70a277215cd7a846f5df1c
 pytest==9.2.0 \
     --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588
 python-tds==1.17.1 \
