@@ -15,7 +15,7 @@ _ENGINE_DIR = _REPO_ROOT / "autorag" / "engine"
 _URL_RE = re.compile(r"https?://|wss?://|ftp://", re.IGNORECASE)
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _SQL_PREFIX_RE = re.compile(
-    r"^\s*(?:SELECT|INSERT|CREATE|PRAGMA|BEGIN|WITH|FROM|WHERE|DROP|UPDATE|DELETE)\b",
+    r"^\s*(?:SELECT|INSERT|CREATE|PRAGMA|BEGIN|WITH|FROM|WHERE|DROP|UPDATE|DELETE|SAVEPOINT|ROLLBACK|RELEASE)\b",
     re.IGNORECASE,
 )
 _PROMPT_HINT_RE = re.compile(
@@ -75,7 +75,7 @@ _STATUS_DICT_TEXT_KEYS = frozenset(
 _ALLOWED_TECHNICAL_STRINGS: dict[str, str] = {
     "injected trust, not user-store evidence": "Internal audit metadata tag for C3 test-only trust injection",
     "Before/after sha256 thumbprint snapshot via ssl.enum_certificates('ROOT') and ssl.enum_certificates('CA')": "Internal audit evidence method description in company_api_tls",
-    "ms native short-burst polling residual risk (bounded_detect_and_kill; not kernel-level prevention)": "Internal machine-readable residual risk suffix in egress_guard",
+    "ms polling; measured gaps reported per run (bounded_detect_and_kill; not kernel-level prevention)": "Internal machine-readable residual risk suffix in egress_guard",
     "sources.sql_server_enabled is false": "Internal audit detail reason referencing schema key",
     "Bearer ": "HTTP Authorization header scheme prefix (RFC 6750)",
     "User-Agent": "Standard HTTP header name",
@@ -137,9 +137,33 @@ def _is_len_call(node: ast.AST) -> bool:
     return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len"
 
 
+def _is_len_or_count_expr(node: ast.AST) -> bool:
+    if _is_len_call(node):
+        return True
+    if isinstance(node, ast.Name) and "count" in node.id.lower():
+        return True
+    if isinstance(node, ast.Attribute) and "count" in node.attr.lower():
+        return True
+    if isinstance(node, ast.Call) and any("count" in p.lower() for p in _call_callee_parts(node)):
+        return True
+    return False
+
+
 def _is_forbidden_numeric_context(node: ast.AST, parents: dict[int, ast.AST]) -> str | None:
-    parent = parents.get(id(node))
-    if isinstance(parent, ast.keyword) and parent.value is node:
+    direct_parent = parents.get(id(node))
+    is_si_unit_factor = (
+        isinstance(node, ast.Constant)
+        and type(node.value) is float
+        and node.value in _ALLOWED_SI_FLOATS
+        and isinstance(direct_parent, ast.BinOp)
+        and isinstance(direct_parent.op, (ast.Mult, ast.Div))
+    )
+    cur = node
+    parent = direct_parent
+    while isinstance(parent, (ast.BinOp, ast.UnaryOp)):
+        cur = parent
+        parent = parents.get(id(cur))
+    if isinstance(parent, ast.keyword) and parent.value is cur:
         if parent.arg in _ALLOWED_CRYPTO_PARAMS:
             return None
         if parent.arg and _FORBIDDEN_NUMERIC_NAME_RE.search(parent.arg):
@@ -147,15 +171,19 @@ def _is_forbidden_numeric_context(node: ast.AST, parents: dict[int, ast.AST]) ->
         call = parents.get(id(parent))
         if isinstance(call, ast.Call) and any(_FORBIDDEN_NUMERIC_CALL_RE.search(p) for p in _call_callee_parts(call)):
             return "operational_kwarg"
-    if isinstance(parent, ast.Call) and node in parent.args:
+    if isinstance(parent, ast.Call) and cur in parent.args:
         if any(_FORBIDDEN_NUMERIC_CALL_RE.search(p) for p in _call_callee_parts(parent)):
             return "operational_positional_arg"
-    if isinstance(parent, ast.Assign) and parent.value is node:
+    if isinstance(parent, ast.Assign) and parent.value is cur:
+        if is_si_unit_factor:
+            return None
         for target in parent.targets:
             tname = target.id if isinstance(target, ast.Name) else (target.attr if isinstance(target, ast.Attribute) else "")
             if tname and _FORBIDDEN_NUMERIC_NAME_RE.search(tname):
                 return "operational_assignment"
-    if isinstance(parent, ast.AnnAssign) and parent.value is node:
+    if isinstance(parent, ast.AnnAssign) and parent.value is cur:
+        if is_si_unit_factor:
+            return None
         target = parent.target
         tname = target.id if isinstance(target, ast.Name) else (target.attr if isinstance(target, ast.Attribute) else "")
         if tname and _FORBIDDEN_NUMERIC_NAME_RE.search(tname):
@@ -204,11 +232,13 @@ def _is_allowed_numeric_in_context(val: int | float, node: ast.AST, parents: dic
     if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and parent.func.id == "range" and node in parent.args:
         return True
 
-    # 4. len() comparisons and protocol/status comparisons.
+    # 4. Comparisons allowed only with 0/1/-1 or len()/count contexts.
     if isinstance(parent, ast.Compare):
-        if _is_len_call(parent.left) or any(_is_len_call(c) for c in parent.comparators):
+        if val in (0, 1, -1):
             return True
-        return True
+        if _is_len_or_count_expr(parent.left) or any(_is_len_or_count_expr(c) for c in parent.comparators):
+            return True
+        return False
 
     # 5. Membership / protocol constant checks (e.g. `port in (80, 443)`, `80 if ... else 443`, `parsed.port or 443`).
     if isinstance(parent, ast.Tuple) and isinstance(parents.get(id(parent)), ast.Compare):
@@ -284,26 +314,31 @@ def _is_inside_sql_joined_str(node: ast.AST, parents: dict[int, ast.AST]) -> boo
     return False
 
 
-def _is_inside_get_message_call(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
-    cur = parents.get(id(node))
-    while cur is not None:
-        if isinstance(cur, ast.Call):
-            fn = cur.func
-            name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
-            if name in (
-                "get_message",
-                "_msg_off_01",
-                "_msg_off_03",
-                "safety_floor",
-                "engine_setting",
-                "get_engine_setting",
-                "load_prompt",
-                "get_prompt",
-                "sql_allowed_functions",
-            ):
-                return True
-        cur = parents.get(id(cur))
-    return False
+_ACCESSOR_CALL_NAMES = frozenset(
+    {
+        "get_message",
+        "_msg_off_01",
+        "_msg_off_03",
+        "safety_floor",
+        "engine_setting",
+        "get_engine_setting",
+        "load_prompt",
+        "get_prompt",
+        "sql_allowed_functions",
+    }
+)
+
+
+def _is_catalogue_key_arg(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
+    """Exempt only the first positional string argument passed directly to a config/message accessor."""
+    parent = parents.get(id(node))
+    if not isinstance(parent, ast.Call):
+        return False
+    fn = parent.func
+    name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+    if name not in _ACCESSOR_CALL_NAMES:
+        return False
+    return bool(parent.args) and parent.args[0] is node
 
 
 def scan_python_file(path: Path) -> list[LiteralViolation]:
@@ -399,7 +434,7 @@ def scan_python_file(path: Path) -> list[LiteralViolation]:
                 )
                 continue
 
-            if _is_inside_get_message_call(node, parents) or _is_inside_sql_joined_str(node, parents):
+            if _is_catalogue_key_arg(node, parents) or _is_inside_sql_joined_str(node, parents):
                 continue
 
             parent = parents.get(id(node))
@@ -476,11 +511,18 @@ class TestLiteralScan(unittest.TestCase):
     def test_negative_self_test_context_aware_and_short_strings(self) -> None:
         snippets = {
             "settimeout_400": "sock.settimeout(400)\n",
+            "settimeout_arith": "sock.settimeout(400 * 1)\n",
+            "settimeout_neg": "sock.settimeout(-400)\n",
             "join_timeout_2_0": "t.join(timeout=2.0)\n",
+            "join_timeout_arith": "t.join(timeout=1 + 2)\n",
             "x_timeout_10": "x_timeout = 10\n",
+            "x_timeout_arith": "x_timeout = 400 * 1\n",
+            "elapsed_gt_400": "def f(elapsed):\n    return elapsed > 400\n",
             "raise_short": 'raise ValueError("bad")\n',
             "status_dict_short": 'def f():\n    return {"summary": "ok"}\n',
             "generic_get": 'def f(d):\n    return d.get("User-visible message here.")\n',
+            "accessor_kwarg": 'get_message("MSG-SQL-01", detail="Hardcoded user message here.")\n',
+            "accessor_nested": 'get_message("MSG-SQL-01", detail=helper("User message here."))\n',
         }
         with tempfile.TemporaryDirectory() as tmp:
             for name, code in snippets.items():
@@ -492,6 +534,22 @@ class TestLiteralScan(unittest.TestCase):
                     0,
                     f"Expected context-aware literal scan to flag {name}: {code!r}",
                 )
+
+    def test_r09_allows_safe_comparisons_and_catalogue_key(self) -> None:
+        safe_code = (
+            "def f(items, row_count):\n"
+            "    a = len(items) > 3\n"
+            "    b = row_count == 2\n"
+            "    c = row_count > 0\n"
+            "    d = row_count != -1\n"
+            '    msg = get_message("MSG-SQL-01")\n'
+            "    return (a, b, c, d, msg)\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_file = Path(tmp) / "safe.py"
+            tmp_file.write_text(safe_code, encoding="utf-8")
+            violations = scan_python_file(tmp_file)
+            self.assertEqual(violations, [])
 
     def test_engine_has_zero_operational_literals(self) -> None:
         violations = scan_engine_directory(_ENGINE_DIR)

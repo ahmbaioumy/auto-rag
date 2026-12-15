@@ -422,6 +422,82 @@ class TestC3Group4PreSendAclAndAudit(unittest.TestCase):
                     egress_guard=guard,
                 )
 
+    def test_r08_halt_during_company_api_and_tds_tls_discards_response(self) -> None:
+        from autorag.engine.egress_guard import EgressBlockedError, LoopbackForwarder
+        from autorag.engine.tds_tls import LoopbackTdsTlsServer, connect_tds_tls
+
+        svc = ConfigService()
+        cfg = svc.load()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ca_pem, srv_pem, key_pem = _generate_ephemeral_ca_and_server_cert(tmp_path, _EXPECTED_HOST)
+            ephemeral_ctx = ssl.create_default_context(cafile=str(ca_pem))
+            guard = _make_guard(tmp_path, svc)
+            audit_store = AuditStore(tmp_path / "audit.sqlite")
+            auth_principal = PrincipalContext(
+                principal_id="analyst-01",
+                roles=("company_api_user",),
+                status="active",
+            )
+
+            # 1. Halt triggered during in-flight company API HTTPS call discards response
+            with _loopback_https_server(srv_pem, key_pem) as port:
+                guard.allow_loopback_port(port)
+                guard.pinned_hosts[(_EXPECTED_HOST, port)] = "127.0.0.1"
+                guard.socket_guard.allowlist.add(("127.0.0.1", port))
+
+                orig_post = httpx.Client.post
+
+                def _halt_during_post(client_self: httpx.Client, *args: Any, **kwargs: Any) -> httpx.Response:
+                    resp = orig_post(client_self, *args, **kwargs)
+                    guard.halt(reason="r08_company_api_inflight_test")
+                    return resp
+
+                with patch.object(company_api_tls, "ensure_company_api_allowed", return_value=None):
+                    with patch.object(httpx.Client, "post", _halt_during_post):
+                        with self.assertRaises(EgressBlockedError):
+                            send_company_api_request(
+                                cfg=cfg,
+                                guard=guard,
+                                audit_store=audit_store,
+                                principal=auth_principal,
+                                allowed_roles={"company_api_user"},
+                                url=f"https://{_EXPECTED_HOST}:{port}/v1/chat",
+                                model_id="corp-llm-70b",
+                                context_text="hello",
+                                vault_get_secret=lambda _k: _FAKE_TEST_API_KEY,
+                                ssl_context=ephemeral_ctx,
+                                config_service=svc,
+                            )
+
+            # 2. Halt triggered during in-flight pytds TLS handshake discards connection
+            guard2 = _make_guard(tmp_path, svc)
+            with LoopbackTdsTlsServer(cert_pem=srv_pem, key_pem=key_pem, prelogin_enc_flag=0x01) as srv:
+                with LoopbackForwarder("127.0.0.1", srv.port) as fwd:
+                    guard2.allow_loopback_port(fwd.listen_port)
+                    guard2.allow_loopback_port(srv.port)
+                    import pytds
+
+                    orig_connect = pytds.connect
+
+                    def _halt_during_tds(*args: Any, **kwargs: Any) -> Any:
+                        conn = orig_connect(*args, **kwargs)
+                        guard2.halt(reason="r08_tds_tls_inflight_test")
+                        return conn
+
+                    with patch("autorag.engine.tds_tls.pytds.connect", side_effect=_halt_during_tds):
+                        with self.assertRaises(EgressBlockedError):
+                            connect_tds_tls(
+                                forwarder_host="127.0.0.1",
+                                forwarder_port=fwd.listen_port,
+                                server_hostname=_EXPECTED_HOST,
+                                cafile=ca_pem,
+                                validate_host=True,
+                                user="ro_user",
+                                password="pw",
+                                egress_guard=guard2,
+                            )
+
 
 if __name__ == "__main__":
     unittest.main()

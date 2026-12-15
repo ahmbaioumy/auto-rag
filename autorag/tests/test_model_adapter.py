@@ -365,6 +365,75 @@ class TestModelAdapter(unittest.TestCase):
             with self.assertRaises(EgressBlockedError):
                 adapter.complete_json("blocked while halted", {"intent", "confidence"})
 
+    def test_r08_halt_during_model_request_discards_response(self) -> None:
+        import http.server
+        from autorag.engine.egress_guard import EgressBlockedError
+
+        entered = threading.Event()
+        allow_reply = threading.Event()
+
+        class _SlowHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                entered.set()
+                allow_reply.wait(timeout=3.0)
+                body = json.dumps(
+                    {
+                        "choices": [
+                            {"message": {"content": json.dumps({"intent": "metric_query", "confidence": "high"})}}
+                        ],
+                        "usage": {"completion_tokens": 5},
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
+        port = srv.server_address[1]
+        srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                svc, guard, audit = _make_guard_and_audit(Path(tmp))
+                slot = ModelSlotConfig(
+                    slot_name="slot_a",
+                    engine_type="bundled_llama_cpp",
+                    endpoint_url=f"http://127.0.0.1:{port}",
+                    model_id="qwen2.5-0.5b",
+                    ctx_size=1024,
+                    temperature=0.0,
+                    max_tokens=64,
+                    request_timeout_sec=5.0,
+                    malformed_output_retries=1,
+                    pending_limit=4,
+                    max_concurrent_requests=2,
+                )
+                adapter = LocalModelAdapter(slot, guard, audit_store=audit, config_service=svc)
+
+                def _halt_when_inflight() -> None:
+                    if entered.wait(timeout=3.0):
+                        guard.halt(reason="r08_model_inflight_test")
+                        allow_reply.set()
+
+                halter = threading.Thread(target=_halt_when_inflight, daemon=True)
+                halter.start()
+                with self.assertRaises(EgressBlockedError):
+                    adapter.complete_json("slow in-flight request", {"intent", "confidence"})
+                halter.join(timeout=2.0)
+        finally:
+            allow_reply.set()
+            srv.shutdown()
+            srv.server_close()
+            srv_thread.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

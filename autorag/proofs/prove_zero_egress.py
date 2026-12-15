@@ -224,7 +224,7 @@ def run_guard_mode(out_path: Path, *, config_path: Path | None = None) -> dict[s
         "proof": "zero_egress_guard",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "evidence_scope": "bounded_detect_and_kill",
-        "residual_risk": "<250 ms native short-burst residual risk retained (user-mode psutil polling)",
+        "residual_risk": f"target {poll_ms} ms polling; measured gaps reported per run (user-mode psutil polling)",
         "poll_interval_ms": poll_ms,
         "checks": {
             "python_socket_guard_real_intercept": python_guard_blocked,
@@ -499,7 +499,7 @@ def run_offline_soak_mode(
         "violations": non_allowlisted[:10],
         "pass_marks": pass_marks,
         "evidence_scope": "bounded_detect_and_kill",
-        "residual_risk": "<250 ms target polling + measured max_poll_gap_ms native short-burst residual risk retained",
+        "residual_risk": f"target {poll_interval_ms} ms polling; measured gaps reported per run (max_poll_gap_ms recorded)",
         "status": "PASS" if passed else "FAIL",
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)

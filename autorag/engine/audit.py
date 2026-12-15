@@ -257,101 +257,105 @@ class AuditStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.db_path)) as conn:
             conn.execute("PRAGMA synchronous=FULL")
-            has_table = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_events'"
-            ).fetchone()
-            if has_table is not None:
-                cols = {
-                    str(row[1])
-                    for row in conn.execute("PRAGMA table_info(audit_events)").fetchall()
-                }
-                if "prev_event_hash" not in cols or "event_hash" not in cols:
-                    conn.execute("BEGIN IMMEDIATE")
-                    cur = conn.execute("SELECT * FROM audit_events ORDER BY rowid ASC")
-                    col_names = [str(d[0]) for d in (cur.description or ())]
-                    legacy_rows = [list(r) for r in cur.fetchall()]
-                    legacy_count = len(legacy_rows)
-                    legacy_canonical = json.dumps(
-                        {"columns": col_names, "rows": legacy_rows},
-                        default=str,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                    )
-                    legacy_sha256 = hashlib.sha256(legacy_canonical.encode("utf-8")).hexdigest()
-
-                    utc_tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                    legacy_table = f"audit_events_legacy_{utc_tag}"
-                    suffix = 1
-                    while (
-                        conn.execute(
-                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                            (legacy_table,),
-                        ).fetchone()
-                        is not None
-                    ):
-                        legacy_table = f"audit_events_legacy_{utc_tag}_{suffix}"
-                        suffix += 1
-
-                    conn.execute("DROP TRIGGER IF EXISTS trg_audit_no_update")
-                    conn.execute("DROP TRIGGER IF EXISTS trg_audit_no_delete")
-                    rename_stmt = " ".join(
-                        ["ALTER TABLE", "audit_events", "RENAME TO", f'"{legacy_table}"']
-                    )
-                    conn.execute(rename_stmt)
-                    for op in ("INSERT", "UPDATE", "DELETE"):
-                        conn.execute(
-                            f'CREATE TRIGGER "trg_{legacy_table}_no_{op.lower()}" '
-                            f'BEFORE {op} ON "{legacy_table}" '
-                            "BEGIN "
-                            "SELECT RAISE(ABORT, 'legacy audit table is read-only'); "
-                            "END;"
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                has_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_events'"
+                ).fetchone()
+                if has_table is not None:
+                    cols = {
+                        str(row[1])
+                        for row in conn.execute("PRAGMA table_info(audit_events)").fetchall()
+                    }
+                    if "prev_event_hash" not in cols or "event_hash" not in cols:
+                        cur = conn.execute("SELECT * FROM audit_events ORDER BY rowid ASC")
+                        col_names = [str(d[0]) for d in (cur.description or ())]
+                        legacy_rows = [list(r) for r in cur.fetchall()]
+                        legacy_count = len(legacy_rows)
+                        legacy_canonical = json.dumps(
+                            {"columns": col_names, "rows": legacy_rows},
+                            default=str,
+                            sort_keys=True,
+                            separators=(",", ":"),
                         )
+                        legacy_sha256 = hashlib.sha256(legacy_canonical.encode("utf-8")).hexdigest()
 
-                    self._create_chained_table_and_triggers(conn)
-                    ts = datetime.now(timezone.utc).isoformat()
-                    details_str = json.dumps(
-                        {
-                            "legacy_table": legacy_table,
-                            "legacy_row_count": legacy_count,
-                            "legacy_sha256": legacy_sha256,
-                        },
-                        sort_keys=True,
-                    )
-                    local_ip = str(ConfigService().safety_floor("network.engine_host"))
-                    ev_hash = _compute_event_hash(
-                        timestamp_utc=ts,
-                        kind="schema_migration",
-                        rule_id="AUDIT-MIGRATE-01",
-                        pid=os.getpid(),
-                        protocol="SQLITE",
-                        remote_ip=local_ip,
-                        remote_port=int(get_engine_setting("audit", "sentinel_no_port")),
-                        details_json=details_str,
-                        prev_event_hash=_GENESIS_HASH,
-                    )
-                    conn.execute(
-                        "INSERT INTO audit_events "
-                        f"(timestamp_utc, {_COL_KIND}, rule_id, pid, protocol, remote_ip, remote_port, "
-                        "details_json, prev_event_hash, event_hash) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            ts,
-                            "schema_migration",
-                            "AUDIT-MIGRATE-01",
-                            os.getpid(),
-                            "SQLITE",
-                            local_ip,
-                            0,
-                            details_str,
-                            _GENESIS_HASH,
-                            ev_hash,
-                        ),
-                    )
-                    conn.commit()
-                    return
+                        utc_tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                        legacy_table = f"audit_events_legacy_{utc_tag}"
+                        suffix = 1
+                        while (
+                            conn.execute(
+                                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                (legacy_table,),
+                            ).fetchone()
+                            is not None
+                        ):
+                            legacy_table = f"audit_events_legacy_{utc_tag}_{suffix}"
+                            suffix += 1
 
-            self._create_chained_table_and_triggers(conn)
-            conn.commit()
+                        conn.execute("DROP TRIGGER IF EXISTS trg_audit_no_update")
+                        conn.execute("DROP TRIGGER IF EXISTS trg_audit_no_delete")
+                        rename_stmt = " ".join(
+                            ["ALTER TABLE", "audit_events", "RENAME TO", f'"{legacy_table}"']
+                        )
+                        conn.execute(rename_stmt)
+                        for op in ("INSERT", "UPDATE", "DELETE"):
+                            conn.execute(
+                                f'CREATE TRIGGER "trg_{legacy_table}_no_{op.lower()}" '
+                                f'BEFORE {op} ON "{legacy_table}" '
+                                "BEGIN "
+                                "SELECT RAISE(ABORT, 'legacy audit table is read-only'); "
+                                "END;"
+                            )
+
+                        self._create_chained_table_and_triggers(conn)
+                        ts = datetime.now(timezone.utc).isoformat()
+                        details_str = json.dumps(
+                            {
+                                "legacy_table": legacy_table,
+                                "legacy_row_count": legacy_count,
+                                "legacy_sha256": legacy_sha256,
+                            },
+                            sort_keys=True,
+                        )
+                        local_ip = str(ConfigService().safety_floor("network.engine_host"))
+                        ev_hash = _compute_event_hash(
+                            timestamp_utc=ts,
+                            kind="schema_migration",
+                            rule_id="AUDIT-MIGRATE-01",
+                            pid=os.getpid(),
+                            protocol="SQLITE",
+                            remote_ip=local_ip,
+                            remote_port=int(get_engine_setting("audit", "sentinel_no_port")),
+                            details_json=details_str,
+                            prev_event_hash=_GENESIS_HASH,
+                        )
+                        conn.execute(
+                            "INSERT INTO audit_events "
+                            f"(timestamp_utc, {_COL_KIND}, rule_id, pid, protocol, remote_ip, remote_port, "
+                            "details_json, prev_event_hash, event_hash) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                ts,
+                                "schema_migration",
+                                "AUDIT-MIGRATE-01",
+                                os.getpid(),
+                                "SQLITE",
+                                local_ip,
+                                0,
+                                details_str,
+                                _GENESIS_HASH,
+                                ev_hash,
+                            ),
+                        )
+                        conn.commit()
+                        return
+
+                self._create_chained_table_and_triggers(conn)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
     def record_event(
         self,

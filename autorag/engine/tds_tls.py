@@ -50,7 +50,7 @@ def validate_forwarder_bind(
         addr = ipaddress.ip_address(bind_ip)
     except ValueError as exc:
         raise ForwarderConfigError(svc.get_message("MSG-TDS-01", bind_ip=repr(bind_ip))) from exc
-    if addr.version != 4 or str(addr) != expected_ip:
+    if not isinstance(addr, ipaddress.IPv4Address) or str(addr) != expected_ip:
         raise ForwarderConfigError(
             svc.get_message("MSG-TDS-02", expected_ip=expected_ip, bind_ip=repr(bind_ip))
         )
@@ -286,7 +286,7 @@ def connect_tds_tls(
     sock = socket.create_connection((forwarder_host, int(forwarder_port)), timeout=resolved_timeout)
     try:
         with _scoped_pytds_tls_compat():
-            return pytds.connect(
+            conn = pytds.connect(
                 dsn=server_hostname,
                 port=int(forwarder_port),
                 sock=sock,
@@ -301,6 +301,13 @@ def connect_tds_tls(
                 login_timeout=resolved_timeout,
                 disable_connect_retry=True,
             )
+        if egress_guard is not None and not egress_guard.is_healthy():
+            try:
+                conn.close()
+            except Exception:
+                pass
+            egress_guard.ensure_healthy()
+        return conn
     except Exception:
         try:
             sock.close()

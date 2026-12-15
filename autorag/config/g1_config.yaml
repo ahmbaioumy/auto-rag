@@ -42,6 +42,7 @@ egress:
   child_kill_wait_sec: 2.0
   watchdog_min_poll_sec: 0.01
   max_poll_gap_alert_ms: 500
+  min_cidr_prefixlen: 24
   self_test_detect_exit_code: 99
 
 model_adapter:

@@ -388,11 +388,12 @@ class TestEgressAndAudit(unittest.TestCase):
                     conn.execute("DELETE FROM audit_events")
 
     def test_09_honest_bounded_detect_and_kill_residual_risk_label(self) -> None:
-        """Item 9: Honest N-2 residual risk label (bounded_detect_and_kill, <250 ms polling, no zero-leak overclaim)."""
+        """Item 9: Honest N-2 residual risk label (target polling, measured gaps reported per run, no <250 ms promise)."""
         guard = EgressGuard.from_config(self.base_cfg, config_service=self.cfg_service)
         meta = guard.get_evidence_metadata()
         self.assertEqual(meta["evidence_scope"], "bounded_detect_and_kill")
-        self.assertIn("250 ms", meta["residual_risk"])
+        self.assertNotIn("<250 ms", meta["residual_risk"])
+        self.assertIn("target 250 ms polling; measured gaps reported per run", meta["residual_risk"])
         self.assertNotIn("zero leak", json.dumps(meta).lower())
 
     def test_10_audit_hash_chain_and_tamper_detection_with_triggers_dropped(self) -> None:
@@ -673,6 +674,151 @@ class TestEgressAndAudit(unittest.TestCase):
                 self.assertIs(guard._watchdog_thread, first_thread)
             finally:
                 guard.stop_watchdog()
+
+    def test_19_r08_managed_child_killed_on_egress_halt(self) -> None:
+        """R08(a): On EGRESS_HALTED, guard terminates all managed child processes it watches."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            guard = EgressGuard.from_config(
+                self.base_cfg,
+                config_service=self.cfg_service,
+                audit_db_path=tmp_path / "audit.sqlite",
+                last_block_path=tmp_path / "last_block.json",
+            )
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            try:
+                guard.register_managed_process(child)
+                guard.halt(reason="r08_managed_child_test")
+                rc = child.wait(timeout=3.0)
+                self.assertIsNotNone(rc)
+                self.assertEqual(guard.state, "EGRESS_HALTED")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=3.0)
+
+    def test_20_new2_no_false_refusal_window_during_start_watchdog(self) -> None:
+        """NEW-2: ensure_healthy/is_healthy must not false-refuse before watchdog thread.start() completes."""
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            guard = EgressGuard.from_config(
+                self.base_cfg,
+                config_service=self.cfg_service,
+                audit_db_path=tmp_path / "audit.sqlite",
+                last_block_path=tmp_path / "last_block.json",
+            )
+            orig_start = threading.Thread.start
+            observed_healthy: list[bool] = []
+
+            def _checked_start(thread_self: threading.Thread) -> None:
+                if thread_self.name == "autorag-egress-watchdog":
+                    observed_healthy.append(guard.is_healthy())
+                    guard.ensure_healthy()
+                orig_start(thread_self)
+
+            with mock.patch.object(threading.Thread, "start", _checked_start):
+                guard.start_watchdog(root_pid=os.getpid())
+                try:
+                    self.assertEqual(observed_healthy, [True])
+                    self.assertTrue(guard.is_healthy())
+                finally:
+                    guard.stop_watchdog()
+
+    def test_21_new4_concurrent_legacy_audit_migration_no_double_migrate(self) -> None:
+        """NEW-4: Legacy detection inside BEGIN IMMEDIATE prevents two connections from double-migrating."""
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "audit.sqlite"
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute(
+                    "CREATE TABLE audit_events ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "timestamp_utc TEXT NOT NULL, "
+                    "event_type TEXT NOT NULL, "
+                    "rule_id TEXT NOT NULL, "
+                    "pid INTEGER NOT NULL, "
+                    "protocol TEXT NOT NULL, "
+                    "remote_ip TEXT NOT NULL, "
+                    "remote_port INTEGER NOT NULL, "
+                    "details_json TEXT NOT NULL DEFAULT '{}')"
+                )
+                conn.execute(
+                    "INSERT INTO audit_events (timestamp_utc, event_type, rule_id, pid, protocol, remote_ip, remote_port, details_json) "
+                    "VALUES ('2026-01-01T00:00:00Z', 'egress_blocked', 'OFF-NATIVE-015', 100, 'TCP', '1.2.3.4', 80, '{}')"
+                )
+                conn.commit()
+
+            conn1 = sqlite3.connect(db_path, timeout=10.0)
+            errors: list[BaseException] = []
+            try:
+                conn1.execute("BEGIN IMMEDIATE")
+
+                def _second_opener() -> None:
+                    try:
+                        AuditStore(db_path)
+                    except BaseException as exc:  # noqa: BLE001
+                        errors.append(exc)
+
+                t2 = threading.Thread(target=_second_opener, daemon=True)
+                t2.start()
+                time.sleep(0.15)
+
+                # Connection 1 completes migration while holding BEGIN IMMEDIATE lock.
+                conn1.execute('ALTER TABLE audit_events RENAME TO "audit_events_legacy_conn1"')
+                AuditStore._create_chained_table_and_triggers(AuditStore.__new__(AuditStore), conn1)  # type: ignore[arg-type]
+                from autorag.engine.audit import _GENESIS_HASH, _compute_event_hash
+
+                ts = "2026-12-15T00:00:00+00:00"
+                details_str = '{"legacy_row_count": 1, "legacy_table": "audit_events_legacy_conn1"}'
+                ev_hash = _compute_event_hash(
+                    timestamp_utc=ts,
+                    kind="schema_migration",
+                    rule_id="AUDIT-MIGRATE-01",
+                    pid=os.getpid(),
+                    protocol="SQLITE",
+                    remote_ip="127.0.0.1",
+                    remote_port=0,
+                    details_json=details_str,
+                    prev_event_hash=_GENESIS_HASH,
+                )
+                conn1.execute(
+                    "INSERT INTO audit_events "
+                    "(timestamp_utc, event_type, rule_id, pid, protocol, remote_ip, remote_port, "
+                    "details_json, prev_event_hash, event_hash) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        ts,
+                        "schema_migration",
+                        "AUDIT-MIGRATE-01",
+                        os.getpid(),
+                        "SQLITE",
+                        "127.0.0.1",
+                        0,
+                        details_str,
+                        _GENESIS_HASH,
+                        ev_hash,
+                    ),
+                )
+                conn1.commit()
+                t2.join(timeout=5.0)
+            finally:
+                conn1.close()
+
+            self.assertEqual(errors, [])
+            with closing(sqlite3.connect(db_path)) as check_conn:
+                legacy_tables = [
+                    r[0]
+                    for r in check_conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'audit_events_legacy_%'"
+                    ).fetchall()
+                ]
+                rows = check_conn.execute("SELECT event_type, details_json FROM audit_events").fetchall()
+            self.assertEqual(legacy_tables, ["audit_events_legacy_conn1"])
+            self.assertEqual(len(rows), 1)
+            self.assertTrue(AuditStore(db_path).verify_chain())
 
 
 if __name__ == "__main__":

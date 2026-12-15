@@ -300,6 +300,8 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
             "violations": [],
         }
         try:
+            proc_a.egress_guard = guard
+            proc_b.egress_guard = guard
             guard.allowlisted_ports.update({port_a, port_b})
             guard.start_watchdog(root_pid=os.getpid(), kill_on_violation=True)
             url_a = proc_a.start()

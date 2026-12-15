@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -71,7 +72,7 @@ def _is_ipv6_literal(host: str) -> bool:
     if ":" in host:
         return True
     try:
-        return ipaddress.ip_address(host).version == 6
+        return isinstance(ipaddress.ip_address(host), ipaddress.IPv6Address)
     except ValueError:
         return False
 
@@ -295,7 +296,7 @@ def scan_pid_tree_once(
             if proc.pid in allowed_sys:
                 continue
             raise WatchdogFailureError(
-                get_message("MSG-EGR-07", pid=proc.pid, error="not in allowed_system_pids")
+                get_message("MSG-EGR-07", pid=proc.pid, error=get_message("MSG-EGR-13"))
             ) from exc
         except Exception as exc:
             raise WatchdogFailureError(
@@ -542,6 +543,10 @@ class EgressGuard:
         self._watchdog_lock = threading.Lock()
         self._watchdog_stop: threading.Event | None = None
         self._watchdog_thread: threading.Thread | None = None
+        self._watchdog_starting: bool = False
+        self._watchdog_root_pid: int | None = None
+        self._watchdog_kill_on_violation: bool = True
+        self._managed_children: list[Any] = []
         self._watchdog_error: BaseException | None = None
         self._audited_violations: set[tuple[int, str, int]] = set()
         self._watchdog_stats: dict[str, Any] = {
@@ -613,7 +618,7 @@ class EgressGuard:
                 raise EgressConfigError(self._msg_off_03("network.allowed_cidrs")) from exc
             if not isinstance(net, ipaddress.IPv4Network):
                 raise EgressConfigError(self._msg_off_03("network.allowed_cidrs"))
-            if net.prefixlen < 24 or net.network_address.is_unspecified:
+            if net.prefixlen < int(self.config_service.engine_setting("egress", "min_cidr_prefixlen")) or net.network_address.is_unspecified:
                 raise EgressConfigError(self._msg_off_03("network.allowed_cidrs"))
             if not (_is_allowed_private_ipv4(net.network_address) and _is_allowed_private_ipv4(net.broadcast_address)):
                 raise EgressConfigError(self._msg_off_03("network.allowed_cidrs"))
@@ -714,11 +719,13 @@ class EgressGuard:
         """Return False if guard is halted, watchdog errored, or active watchdog thread died."""
         if self.state != "RUNNING" or self._watchdog_error is not None:
             return False
+        thread = self._watchdog_thread
+        stop = self._watchdog_stop
         if (
-            self._watchdog_thread is not None
-            and not self._watchdog_thread.is_alive()
-            and self._watchdog_stop is not None
-            and not self._watchdog_stop.is_set()
+            thread is not None
+            and not thread.is_alive()
+            and stop is not None
+            and not stop.is_set()
         ):
             return False
         return True
@@ -727,6 +734,72 @@ class EgressGuard:
         """Fail closed if EgressGuard is halted or unhealthy."""
         if not self.is_healthy():
             raise EgressBlockedError(get_message("MSG-EGR-11", state=self.state))
+
+    def register_managed_process(self, proc: Any) -> None:
+        """Register a managed child process (e.g. llama-server / Popen) for termination on halt."""
+        with self._watchdog_lock:
+            if proc not in self._managed_children:
+                self._managed_children.append(proc)
+
+    def unregister_managed_process(self, proc: Any) -> None:
+        """Unregister a managed child process after normal shutdown."""
+        with self._watchdog_lock:
+            self._managed_children = [p for p in self._managed_children if p is not proc]
+
+    def _terminate_managed_children(self) -> None:
+        """Terminate all registered and watched descendant child processes immediately on halt."""
+        kill_wait = float(get_engine_setting("egress", "child_kill_wait_sec"))
+        with self._watchdog_lock:
+            registered = list(self._managed_children)
+            root_pid = self._watchdog_root_pid
+            kill_descendants = self._watchdog_kill_on_violation
+
+        for proc in registered:
+            try:
+                if hasattr(proc, "stop") and callable(proc.stop):
+                    proc.stop()
+                elif hasattr(proc, "poll") and hasattr(proc, "kill"):
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=kill_wait)
+                elif isinstance(proc, psutil.Process):
+                    proc.kill()
+                    proc.wait(timeout=kill_wait)
+                elif isinstance(proc, int) and proc != os.getpid():
+                    psutil.Process(proc).kill()
+            except Exception:
+                pass
+
+        if root_pid is not None and kill_descendants:
+            try:
+                children = psutil.Process(root_pid).children(recursive=True)
+            except Exception:
+                children = []
+            for child in children:
+                if child.pid == os.getpid():
+                    continue
+                try:
+                    child.kill()
+                    child.wait(timeout=kill_wait)
+                except Exception:
+                    pass
+
+    def halt(self, *, reason: str = "", block_info: dict[str, Any] | None = None) -> None:
+        """Transition guard to EGRESS_HALTED and terminate all managed child processes."""
+        self.state = "EGRESS_HALTED"
+        if block_info is not None:
+            self.last_block = block_info
+        elif reason and self.last_block is None:
+            self.last_block = {
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "rule_id": "OFF-HALT-017",
+                "pid": os.getpid(),
+                "remote_ip": self.engine_host,
+                "remote_port": int(get_engine_setting("audit", "sentinel_no_port")),
+                "protocol": "UNKNOWN",
+                "reason": reason,
+            }
+        self._terminate_managed_children()
 
     def check_http_target(self, host: str | None, port: int) -> str:
         self.ensure_healthy()
@@ -751,8 +824,7 @@ class EgressGuard:
             log_sensitive_text=self.log_sensitive_text,
         )
         if hit is not None:
-            self.state = "EGRESS_HALTED"
-            self.last_block = hit
+            self.halt(block_info=hit)
         return hit
 
     def _poll_tree_once(self, target_root: int, *, kill_on_violation: bool) -> dict[str, Any] | None:
@@ -787,6 +859,7 @@ class EgressGuard:
                         hit["killed"] = True
                     except Exception:
                         hit["killed"] = False
+            self._terminate_managed_children()
             if not hit.get("already_audited"):
                 with self._watchdog_lock:
                     self._watchdog_stats["violations"].append(hit)
@@ -797,8 +870,11 @@ class EgressGuard:
         target_root = os.getpid() if root_pid is None else int(root_pid)
         stop_event = threading.Event()
         with self._watchdog_lock:
-            if self._watchdog_thread is not None and self._watchdog_thread.is_alive():
+            if (self._watchdog_thread is not None and self._watchdog_thread.is_alive()) or self._watchdog_starting:
                 raise WatchdogFailureError(get_message("MSG-EGR-12"))
+            self._watchdog_starting = True
+            self._watchdog_root_pid = target_root
+            self._watchdog_kill_on_violation = bool(kill_on_violation)
             self._watchdog_stop = stop_event
             self._watchdog_error = None
             self._watchdog_stats = {
@@ -808,42 +884,51 @@ class EgressGuard:
                 "violations": [],
             }
 
-        # Fail-closed startup verification before returning
         try:
-            self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
-        except Exception as exc:
-            self.state = "EGRESS_HALTED"
-            self._watchdog_error = exc
+            # Fail-closed startup verification before returning
+            try:
+                self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
+            except Exception as exc:
+                self.state = "EGRESS_HALTED"
+                self._watchdog_error = exc
+                self._terminate_managed_children()
+                raise
+            with self._watchdog_lock:
+                self._watchdog_stats["polls_completed"] = 1
+
+            poll_delay_s = max(
+                float(get_engine_setting("egress", "watchdog_min_poll_sec")),
+                float(self.poll_ms) / 1000.0,
+            )
+
+            def _loop() -> None:
+                last_t = time.perf_counter()
+                while not stop_event.wait(poll_delay_s):
+                    now_t = time.perf_counter()
+                    gap_ms = (now_t - last_t) * 1000.0
+                    last_t = now_t
+                    try:
+                        self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
+                    except Exception as exc:
+                        self.state = "EGRESS_HALTED"
+                        self._watchdog_error = exc
+                        stop_event.set()
+                        self._terminate_managed_children()
+                        break
+                    with self._watchdog_lock:
+                        self._watchdog_stats["polls_completed"] += 1
+                        if gap_ms > float(self._watchdog_stats["max_poll_gap_ms"]):
+                            self._watchdog_stats["max_poll_gap_ms"] = round(gap_ms, 2)
+
+            thread = threading.Thread(target=_loop, daemon=True, name="autorag-egress-watchdog")
+            thread.start()
+            with self._watchdog_lock:
+                self._watchdog_thread = thread
+                self._watchdog_starting = False
+        except BaseException:
+            with self._watchdog_lock:
+                self._watchdog_starting = False
             raise
-        with self._watchdog_lock:
-            self._watchdog_stats["polls_completed"] = 1
-
-        poll_delay_s = max(
-            float(get_engine_setting("egress", "watchdog_min_poll_sec")),
-            float(self.poll_ms) / 1000.0,
-        )
-
-        def _loop() -> None:
-            last_t = time.perf_counter()
-            while not stop_event.wait(poll_delay_s):
-                now_t = time.perf_counter()
-                gap_ms = (now_t - last_t) * 1000.0
-                last_t = now_t
-                try:
-                    self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
-                except Exception as exc:
-                    self.state = "EGRESS_HALTED"
-                    self._watchdog_error = exc
-                    stop_event.set()
-                    break
-                with self._watchdog_lock:
-                    self._watchdog_stats["polls_completed"] += 1
-                    if gap_ms > float(self._watchdog_stats["max_poll_gap_ms"]):
-                        self._watchdog_stats["max_poll_gap_ms"] = round(gap_ms, 2)
-
-        thread = threading.Thread(target=_loop, daemon=True, name="autorag-egress-watchdog")
-        self._watchdog_thread = thread
-        thread.start()
 
     def stop_watchdog(self) -> dict[str, Any]:
         """Stop the continuous watchdog and return collected telemetry."""
@@ -880,7 +965,7 @@ class EgressGuard:
             "evidence_scope": "bounded_detect_and_kill",
             "poll_ms": self.poll_ms,
             "residual_risk": (
-                f"<{self.poll_ms} ms native short-burst polling residual risk "
+                f"target {self.poll_ms} ms polling; measured gaps reported per run "
                 "(bounded_detect_and_kill; not kernel-level prevention)"
             ),
         }
@@ -902,7 +987,8 @@ def build_guarded_httpx_client(
         guard.check_http_target(request.url.host, port)
 
     def _on_response(response: httpx.Response) -> None:
-        if 300 <= response.status_code < 400:
+        guard.ensure_healthy()
+        if HTTPStatus.MULTIPLE_CHOICES <= response.status_code < HTTPStatus.BAD_REQUEST:
             location = response.headers.get("Location", "<redirect>")
             raise EgressBlockedError(guard._msg_off_01(location))
 

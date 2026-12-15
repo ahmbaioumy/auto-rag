@@ -192,6 +192,8 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
         audit = AuditStore(audit_db)
 
         try:
+            proc_a.egress_guard = guard
+            proc_b.egress_guard = guard
             url_a = proc_a.start()
             url_b = proc_b.start()
             if proc_a.port == proc_b.port:

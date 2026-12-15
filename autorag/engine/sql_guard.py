@@ -132,14 +132,21 @@ def _ascii_casefold(value: str) -> str:
     return "".join(ch.lower() if "A" <= ch <= "Z" else ch for ch in value)
 
 
+def _has_edge_whitespace_or_control(name: str) -> bool:
+    """Return True if identifier has leading/trailing whitespace or any Unicode control/format char."""
+    if not name:
+        return False
+    if name != name.strip():
+        return True
+    return any(unicodedata.category(ch).startswith("C") for ch in name)
+
+
 def _normalize_identifier(name: str) -> str:
-    cleaned = name.strip().strip('"').strip("`").strip("[]")
-    return _ascii_casefold(cleaned)
+    return _ascii_casefold(name)
 
 
 def _nfkc_casefold(name: str) -> str:
-    cleaned = name.strip().strip('"').strip("`").strip("[]")
-    return unicodedata.normalize("NFKC", cleaned).casefold()
+    return unicodedata.normalize("NFKC", name).casefold()
 
 
 def _confusable_skeleton(name: str) -> str:
@@ -211,6 +218,8 @@ def _validate_identifier_confusables(
     seen_nfkc: dict[str, str] = {}
     seen_skel: dict[str, str] = {}
     for ident in raw_idents:
+        if _has_edge_whitespace_or_control(ident):
+            raise SqlSafetyError(get_message("MSG-SQL-30", ident=ident))
         norm = _normalize_identifier(ident)
         if not norm:
             continue
@@ -246,6 +255,8 @@ def _validate_tables_in_scope(
         local_ctes = set(visible_ctes)
         for cte in with_clause.expressions:
             alias = cte.alias_or_name
+            if alias and _has_edge_whitespace_or_control(alias):
+                raise SqlSafetyError(get_message("MSG-SQL-30", ident=alias))
             norm_alias = _normalize_identifier(alias) if alias else ""
             if norm_alias and norm_alias in blocked_tables:
                 raise SqlSafetyError(get_message("MSG-SQL-12", alias_name=alias))
@@ -299,6 +310,9 @@ def _validate_tables_in_scope(
             raise SqlSafetyError(get_message("MSG-SQL-13"))
         if len(parts) > 3:
             raise SqlSafetyError(get_message("MSG-SQL-14", parts=".".join(parts)))
+        for part in parts:
+            if _has_edge_whitespace_or_control(part):
+                raise SqlSafetyError(get_message("MSG-SQL-30", ident=part))
 
         norm_full = _normalize_table_parts(parts)
         norm_leaf = _normalize_identifier(parts[-1])
@@ -382,7 +396,7 @@ def validate_and_bound_sql(
     allowed_functions = svc.sql_allowed_functions()
     max_rows = int(cfg.get("sources.max_rows_per_query"))
     timeout_sec = int(cfg.get("sources.query_timeout_sec"))
-    configured_users_table = str(cfg.get("auth.users_table") or "").strip()
+    configured_users_table = str(cfg.get("auth.users_table") or "")
 
     try:
         parsed = sqlglot.parse(sql, read=dialect)
@@ -399,15 +413,15 @@ def validate_and_bound_sql(
     _validate_ast_allowlist(stmt, allowed_functions)
     _validate_from_and_join_sources(stmt)
 
-    # Build normalized allowlist and always-blocked auth users table names.
+    # Build normalized allowlist and always-blocked auth users table names (untrimmed).
     normalized_allowed_set: set[str] = set()
     for tbl in allowed_tables:
-        parts = [p for p in str(tbl).split(".") if p.strip()]
-        if parts:
+        parts = [p for p in str(tbl).split(".") if p]
+        if parts and not any(_has_edge_whitespace_or_control(p) for p in parts):
             normalized_allowed_set.add(_normalize_table_parts(parts))
 
     blocked_tables_set: set[str] = {"auth.users_table"}
-    if configured_users_table:
+    if configured_users_table and not _has_edge_whitespace_or_control(configured_users_table):
         blocked_tables_set.add(_normalize_identifier(configured_users_table))
 
     _validate_identifier_confusables(

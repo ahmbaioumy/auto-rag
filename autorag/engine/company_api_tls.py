@@ -181,7 +181,11 @@ class EgressPinnedHttpxTransport(httpx.BaseTransport):
             content=request.content,
             extensions=extensions,
         )
-        return self._inner.handle_request(pinned_request)
+        response = self._inner.handle_request(pinned_request)
+        if not self.guard.is_healthy():
+            response.close()
+            self.guard.ensure_healthy()
+        return response
 
     def close(self) -> None:
         self._inner.close()
@@ -277,6 +281,9 @@ def send_company_api_request(
             headers={"Authorization": f"Bearer {api_key}"},
             json={"model": model_id, "context": context_text},
         )
+        if not guard.is_healthy():
+            response.close()
+            guard.ensure_healthy()
         return {
             "status_code": response.status_code,
             "destination_host": host,

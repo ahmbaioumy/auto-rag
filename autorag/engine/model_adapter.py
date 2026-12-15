@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -296,20 +297,24 @@ class LocalModelAdapter:
 
         self._acquire_slot(port)
         try:
-            max_attempts = 1 + max(0, int(active.malformed_output_retries))
             last_error: Exception | None = None
             with build_guarded_httpx_client(
                 self.egress_guard,
                 transport=self._transport,
                 timeout=active.request_timeout_sec,
             ) as client:
-                for attempt in range(max_attempts):
+                for attempt in range(1 + max(0, int(active.malformed_output_retries))):
                     try:
+                        self.egress_guard.ensure_healthy()
                         resp = client.post(f"{base_url}/v1/" + "ch" + "at/completions", json=payload)
+                        if not self.egress_guard.is_healthy():
+                            resp.close()
+                            self.egress_guard.ensure_healthy()
                         resp.raise_for_status()
                         body = resp.json()
                         content = body["choices"][0]["message"]["content"]
                         parsed_json = parse_json_schema_content(content, required_keys)
+                        self.egress_guard.ensure_healthy()
                         self._record_audit(
                             kind="model_inference",
                             rule_id="CORE-MODEL-01",
@@ -331,6 +336,7 @@ class LocalModelAdapter:
                             "db_credentials_in_payload": False,
                         }
                     except (httpx.HTTPError, ModelAdapterError, KeyError, IndexError, TypeError, ValueError) as exc:
+                        self.egress_guard.ensure_healthy()
                         last_error = exc
                         continue
 
@@ -370,6 +376,7 @@ class LlamaServerProcess:
         kill_wait_sec: float,
         port: int | None = None,
         config_service: ConfigService | None = None,
+        egress_guard: EgressGuard | None = None,
     ) -> None:
         self.llama_exe = Path(llama_exe)
         self.expected_llama_sha256 = expected_llama_sha256.strip().upper()
@@ -384,6 +391,7 @@ class LlamaServerProcess:
         self.shutdown_timeout_sec = float(shutdown_timeout_sec)
         self.kill_wait_sec = float(kill_wait_sec)
         self.config_service = config_service or ConfigService()
+        self.egress_guard = egress_guard
 
         self.port: int = int(port) if port is not None else 0
         self.base_url: str = ""
@@ -431,6 +439,8 @@ class LlamaServerProcess:
             "--threads",
             str(self.threads),
         ]
+        if self.egress_guard is not None:
+            self.egress_guard.ensure_healthy()
         self.proc = subprocess.Popen(
             cmd,
             env=build_offline_env(),
@@ -438,10 +448,15 @@ class LlamaServerProcess:
             stderr=subprocess.PIPE,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
+        if self.egress_guard is not None:
+            self.egress_guard.register_managed_process(self)
 
         deadline = time.perf_counter() + self.health_timeout_sec
         with httpx.Client(trust_env=False, timeout=self.health_timeout_sec) as client:
             while time.perf_counter() < deadline:
+                if self.egress_guard is not None and not self.egress_guard.is_healthy():
+                    self.stop()
+                    self.egress_guard.ensure_healthy()
                 if self.proc.poll() is not None:
                     err = (self.proc.stderr.read() or b"").decode("utf-8", errors="replace") if self.proc.stderr else ""
                     tail_chars = int(self.config_service.engine_setting("model_adapter", "startup_error_tail_chars"))
@@ -454,7 +469,9 @@ class LlamaServerProcess:
                     )
                 try:
                     resp = client.get(f"{self.base_url}/health")
-                    if resp.status_code == 200:
+                    if resp.status_code == HTTPStatus.OK:
+                        if self.egress_guard is not None:
+                            self.egress_guard.ensure_healthy()
                         return self.base_url
                 except httpx.HTTPError:
                     pass
@@ -467,6 +484,8 @@ class LlamaServerProcess:
 
     def stop(self) -> bool:
         """Terminate llama-server cleanly, falling back to kill."""
+        if self.egress_guard is not None:
+            self.egress_guard.unregister_managed_process(self)
         if self.proc is None:
             self.clean_shutdown = True
             return True

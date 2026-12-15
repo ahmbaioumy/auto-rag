@@ -8,10 +8,12 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.pool import NullPool
 
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService
@@ -162,6 +164,212 @@ class TestSqlConnector(unittest.TestCase):
                 conn.execute_query("SELECT store_id FROM dim_store")
         finally:
             conn.close()
+
+    def test_c01_direct_constructor_requires_guard_and_config_and_rejects_tsql_before_connect(self) -> None:
+        from autorag.engine.egress_guard import EgressGuard
+
+        class _RecordingFakeEngine:
+            dialect = SimpleNamespace(name="tsql")
+            connect_calls = 0
+
+            def connect(self) -> None:
+                self.connect_calls += 1
+                raise AssertionError("engine.connect() must not be called")
+
+            def dispose(self) -> None:
+                return None
+
+        fake_engine = _RecordingFakeEngine()
+        guard = EgressGuard.from_config(self.config, config_service=self.config_svc)
+
+        # Missing guard or config -> refused before engine.connect()
+        with self.assertRaises((TypeError, ConnectorSecurityError)):
+            ReadOnlySqlConnector(
+                engine=fake_engine,  # type: ignore[arg-type]
+                dialect="tsql",
+                allowed_tables=F1_ALLOWED_TABLES,
+                config=self.config,
+            )
+        with self.assertRaises((TypeError, ConnectorSecurityError)):
+            ReadOnlySqlConnector(
+                engine=fake_engine,  # type: ignore[arg-type]
+                dialect="tsql",
+                allowed_tables=F1_ALLOWED_TABLES,
+                config=self.config,
+                egress_guard=None,  # type: ignore[arg-type]
+            )
+        with self.assertRaises((TypeError, ConnectorSecurityError)):
+            ReadOnlySqlConnector(
+                engine=fake_engine,  # type: ignore[arg-type]
+                dialect="tsql",
+                allowed_tables=F1_ALLOWED_TABLES,
+                egress_guard=guard,
+            )
+
+        # Default config (sql_server_enabled=False) + tsql -> refused before engine.connect()
+        with self.assertRaises(ConnectorSecurityError):
+            ReadOnlySqlConnector(
+                engine=fake_engine,  # type: ignore[arg-type]
+                dialect="tsql",
+                allowed_tables=F1_ALLOWED_TABLES,
+                config=self.config,
+                egress_guard=guard,
+            )
+        self.assertEqual(fake_engine.connect_calls, 0)
+
+    def test_c01_writable_sqlite_engine_via_public_constructor_not_read_only(self) -> None:
+        from autorag.engine.egress_guard import EgressGuard
+
+        guard = EgressGuard.from_config(self.config, config_service=self.config_svc)
+        writable_engine = create_engine(f"sqlite:///{self.db_path}", poolclass=NullPool)
+        try:
+            connector = ReadOnlySqlConnector(
+                engine=writable_engine,
+                dialect="sqlite",
+                allowed_tables=F1_ALLOWED_TABLES,
+                config_service=self.config_svc,
+                config=self.config,
+                audit_store=self.audit_store,
+                egress_guard=guard,
+            )
+            self.assertFalse(connector._principal_checked)  # noqa: SLF001
+            status = connector.test_connection()
+            self.assertFalse(status.read_only_enforced)
+            self.assertFalse(status.ok)
+            # Rolled-back write probe must leave zero extra tables behind.
+            with closing(sqlite3.connect(self.db_path)) as raw:
+                tables = {
+                    r[0]
+                    for r in raw.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+            self.assertNotIn("__autorag_ro_probe__", tables)
+        finally:
+            writable_engine.dispose()
+
+    def test_c01_sqlserver_read_only_derived_from_live_has_perms_by_name(self) -> None:
+        from autorag.engine.egress_guard import EgressGuard
+
+        enabled_cfg = self.config.model_copy(
+            update={
+                "sources": self.config.sources.model_copy(update={"sql_server_enabled": True}),
+            }
+        )
+        guard = EgressGuard.from_config(enabled_cfg, config_service=self.config_svc)
+
+        def _make_fake_tsql_engine(perm_rows: list[dict[str, object]]) -> object:
+            class _FakeMappings:
+                def __init__(self, rows: list[dict[str, object]]) -> None:
+                    self._rows = rows
+
+                def all(self) -> list[dict[str, object]]:
+                    return self._rows
+
+            class _FakeResult:
+                def __init__(self, scalar_val: object = 1, rows: list[dict[str, object]] | None = None) -> None:
+                    self._scalar = scalar_val
+                    self._rows = rows or []
+
+                def scalar(self) -> object:
+                    return self._scalar
+
+                def mappings(self) -> _FakeMappings:
+                    return _FakeMappings(self._rows)
+
+            class _FakeConn:
+                def __enter__(self) -> _FakeConn:
+                    return self
+
+                def __exit__(self, *_args: object) -> None:
+                    return None
+
+                def execute(self, stmt: object, _params: object = None) -> _FakeResult:
+                    sql_txt = str(stmt)
+                    if "HAS_PERMS_BY_NAME" in sql_txt:
+                        return _FakeResult(rows=perm_rows)
+                    return _FakeResult(scalar_val=1)
+
+            class _FakeEngine:
+                dialect = SimpleNamespace(name="mssql")
+
+                def connect(self) -> _FakeConn:
+                    return _FakeConn()
+
+                def dispose(self) -> None:
+                    return None
+
+            return _FakeEngine()
+
+        bad_engine = _make_fake_tsql_engine(
+            [
+                {"permission_name": "SELECT", "has_permission": 1},
+                {"permission_name": "INSERT", "has_permission": 1},
+            ]
+        )
+        bad_conn = ReadOnlySqlConnector(
+            engine=bad_engine,  # type: ignore[arg-type]
+            dialect="tsql",
+            allowed_tables=F1_ALLOWED_TABLES,
+            config_service=self.config_svc,
+            config=enabled_cfg,
+            egress_guard=guard,
+        )
+        bad_status = bad_conn.test_connection()
+        self.assertFalse(bad_status.ok)
+        self.assertFalse(bad_status.read_only_enforced)
+        self.assertFalse(bad_status.principal_checked)
+
+        good_engine = _make_fake_tsql_engine(
+            [
+                {"permission_name": "SELECT", "has_permission": 1},
+                {"permission_name": "INSERT", "has_permission": 0},
+                {"permission_name": "UPDATE", "has_permission": 0},
+                {"permission_name": "DELETE", "has_permission": 0},
+                {"permission_name": "ALTER", "has_permission": 0},
+                {"permission_name": "CONTROL", "has_permission": 0},
+            ]
+        )
+        good_conn = ReadOnlySqlConnector(
+            engine=good_engine,  # type: ignore[arg-type]
+            dialect="tsql",
+            allowed_tables=F1_ALLOWED_TABLES,
+            config_service=self.config_svc,
+            config=enabled_cfg,
+            egress_guard=guard,
+        )
+        good_status = good_conn.test_connection()
+        self.assertTrue(good_status.ok)
+        self.assertTrue(good_status.read_only_enforced)
+        self.assertTrue(good_status.principal_checked)
+
+    def test_r08_halt_during_slow_sqlite_query_aborts_and_discards_rows(self) -> None:
+        import threading
+        from autorag.engine.egress_guard import EgressBlockedError, EgressGuard
+
+        guard = EgressGuard.from_config(self.config, config_service=self.config_svc)
+        connector = ReadOnlySqlConnector.for_sqlite(
+            self.db_path,
+            allowed_tables=F1_ALLOWED_TABLES,
+            config_service=self.config_svc,
+            audit_store=self.audit_store,
+            egress_guard=guard,
+        )
+        try:
+            def _halt_soon() -> None:
+                import time
+
+                time.sleep(0.05)
+                guard.halt(reason="r08_sqlite_inflight_test")
+
+            t = threading.Thread(target=_halt_soon, daemon=True)
+            t.start()
+            with self.assertRaises(EgressBlockedError):
+                connector.execute_query(
+                    "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5000000) "
+                    "SELECT COUNT(n) AS total FROM r"
+                )
+            t.join(timeout=2.0)
+        finally:
+            connector.close()
 
 
 if __name__ == "__main__":

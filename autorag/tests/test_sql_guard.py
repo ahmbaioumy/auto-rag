@@ -76,6 +76,29 @@ class TestSqlGuard(unittest.TestCase):
         )
         self.assertIn("مبيعات_يومية", res.referenced_tables)
 
+    def test_r07_rejects_quoted_whitespace_and_control_char_identifiers(self) -> None:
+        bad_cases = (
+            'SELECT * FROM " sales "',
+            "SELECT * FROM [ sales ]",
+            'WITH "secret " AS (SELECT 1 AS x) SELECT * FROM secret',
+            "WITH [secret ] AS (SELECT 1 AS x) SELECT * FROM secret",
+            'SELECT * FROM "sales\x00"',
+            'SELECT * FROM "sales\u200b"',
+            'SELECT * FROM "\tsales"',
+            'SELECT * FROM "[sales]"',
+            'SELECT * FROM "\uff53\uff41\uff4c\uff45\uff53 "',
+        )
+        for dialect in ("sqlite", "tsql"):
+            for bad_sql in bad_cases:
+                with self.subTest(dialect=dialect, sql=bad_sql):
+                    with self.assertRaises(SqlSafetyError):
+                        validate_and_bound_sql(
+                            bad_sql,
+                            allowed_tables=("sales", "secret", "F1.dim_store"),
+                            config=self.config,
+                            dialect=dialect,
+                        )
+
     def test_row_and_time_bounds_applied_from_config(self) -> None:
         res = validate_and_bound_sql(
             "SELECT store_id, revenue FROM F1.fact_sales_daily",
@@ -342,6 +365,29 @@ class TestSqlGuard(unittest.TestCase):
             dialect="sqlite",
         )
         self.assertIn("مبيعات_يومية", res.referenced_tables)
+
+    def test_r07_rejects_quoted_whitespace_and_control_char_identifiers(self) -> None:
+        bad_cases = (
+            'SELECT * FROM " sales "',
+            "SELECT * FROM [ sales ]",
+            'WITH "secret " AS (SELECT 1 AS x) SELECT * FROM secret',
+            "WITH [secret ] AS (SELECT 1 AS x) SELECT * FROM secret",
+            'SELECT * FROM "sales\x00"',
+            'SELECT * FROM "sales\u200b"',
+            'SELECT * FROM "\tsales"',
+            'SELECT * FROM "[sales]"',
+            'SELECT * FROM "\uff53\uff41\uff4c\uff45\uff53 "',
+        )
+        for dialect in ("sqlite", "tsql"):
+            for bad_sql in bad_cases:
+                with self.subTest(dialect=dialect, sql=bad_sql):
+                    with self.assertRaises(SqlSafetyError):
+                        validate_and_bound_sql(
+                            bad_sql,
+                            allowed_tables=("sales", "secret", "F1.dim_store"),
+                            config=self.config,
+                            dialect=dialect,
+                        )
 
 
 if __name__ == "__main__":
