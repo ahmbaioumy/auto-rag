@@ -38,14 +38,20 @@ def _msg_off_03(config_key: str, *, config_service: ConfigService | None = None)
     return f"MSG-OFF-03: {svc.get_message('MSG-OFF-03', config_key=config_key)}"
 
 
-def validate_forwarder_bind(bind_ip: str) -> None:
-    """Enforce strict IPv4 loopback bind (127.0.0.1 only)."""
+def validate_forwarder_bind(
+    bind_ip: str,
+    *,
+    config_service: ConfigService | None = None,
+) -> None:
+    """Enforce strict IPv4 loopback bind (locked schema network.engine_host only)."""
+    svc = config_service or ConfigService()
+    expected_ip = str(svc.safety_floor("network.engine_host"))
     try:
         addr = ipaddress.ip_address(bind_ip)
     except ValueError as exc:
         raise ForwarderConfigError(f"Invalid bind IP {bind_ip!r}") from exc
-    if addr.version != 4 or str(addr) != "127.0.0.1":
-        raise ForwarderConfigError(f"OFF-FWD-016: Only IPv4 127.0.0.1 bind allowed, got {bind_ip!r}")
+    if addr.version != 4 or str(addr) != expected_ip:
+        raise ForwarderConfigError(f"OFF-FWD-016: Only IPv4 {expected_ip} bind allowed, got {bind_ip!r}")
 
 
 def reject_trust_server_certificate(
@@ -201,19 +207,25 @@ def connect_tds_tls(
     user: str | None = None,
     password: str | None = None,
     database: str | None = None,
-    login_timeout: float = 5.0,
+    login_timeout: float | None = None,
     config_service: ConfigService | None = None,
 ) -> pytds.Connection:
     """Connect real pytds.connect() over a pinned loopback forwarder preserving TLS server_hostname."""
-    validate_forwarder_bind(forwarder_host)
+    svc = config_service or ConfigService()
+    resolved_timeout = (
+        float(login_timeout)
+        if login_timeout is not None
+        else float(svc.load().get("sources.query_timeout_sec"))
+    )
+    validate_forwarder_bind(forwarder_host, config_service=svc)
     ca_path = validate_tds_tls_options(
         cafile=cafile,
         validate_host=validate_host,
         trust_server_certificate=trust_server_certificate,
-        config_service=config_service,
+        config_service=svc,
     )
     _ensure_pytds_tls_compat()
-    sock = socket.create_connection((forwarder_host, int(forwarder_port)), timeout=login_timeout)
+    sock = socket.create_connection((forwarder_host, int(forwarder_port)), timeout=resolved_timeout)
     try:
         return pytds.connect(
             dsn=server_hostname,
@@ -227,7 +239,7 @@ def connect_tds_tls(
             user=user,
             password=password,
             database=database,
-            login_timeout=login_timeout,
+            login_timeout=resolved_timeout,
             disable_connect_retry=True,
         )
     except Exception:
@@ -319,16 +331,19 @@ class LoopbackTdsTlsServer:
         cert_pem: Path,
         key_pem: Path,
         prelogin_enc_flag: int = 0x01,
-        bind_ip: str = "127.0.0.1",
+        bind_ip: str | None = None,
+        config_service: ConfigService | None = None,
     ) -> None:
-        validate_forwarder_bind(bind_ip)
+        svc = config_service or ConfigService()
+        resolved_bind = bind_ip if bind_ip is not None else str(svc.safety_floor("network.engine_host"))
+        validate_forwarder_bind(resolved_bind, config_service=svc)
         self.cert_pem = Path(cert_pem)
         self.key_pem = Path(key_pem)
         self.prelogin_enc_flag = int(prelogin_enc_flag)
-        self.bind_ip = bind_ip
+        self.bind_ip = resolved_bind
 
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.bind((bind_ip, 0))
+        self._sock.bind((resolved_bind, 0))
         self._sock.listen(8)
         self._sock.settimeout(0.2)
         self.port: int = self._sock.getsockname()[1]

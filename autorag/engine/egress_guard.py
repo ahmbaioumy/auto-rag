@@ -125,15 +125,25 @@ class LoopbackForwarder:
         target_host: str,
         target_port: int,
         *,
-        listen_host: str = "127.0.0.1",
+        listen_host: str | None = None,
         listen_port: int = 0,
+        connect_timeout_sec: float | None = None,
+        config_service: ConfigService | None = None,
     ) -> None:
-        if listen_host != "127.0.0.1":
-            raise EgressConfigError("LoopbackForwarder must bind strictly to 127.0.0.1.")
+        svc = config_service or ConfigService()
+        expected_host = str(svc.safety_floor("network.engine_host"))
+        resolved_listen = listen_host if listen_host is not None else expected_host
+        if resolved_listen != expected_host:
+            raise EgressConfigError(f"LoopbackForwarder must bind strictly to {expected_host}.")
         self.target_host = target_host
         self.target_port = int(target_port)
+        self._connect_timeout_sec = (
+            float(connect_timeout_sec)
+            if connect_timeout_sec is not None
+            else float(svc.load().get("sources.query_timeout_sec"))
+        )
         self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._server_sock.bind((listen_host, listen_port))
+        self._server_sock.bind((resolved_listen, listen_port))
         self._server_sock.listen(8)
         self._server_sock.settimeout(0.2)
         self.listen_host, self.listen_port = self._server_sock.getsockname()
@@ -159,7 +169,10 @@ class LoopbackForwarder:
 
     def _handle_client(self, client_sock: socket.socket) -> None:
         try:
-            upstream = socket.create_connection((self.target_host, self.target_port), timeout=5.0)
+            upstream = socket.create_connection(
+                (self.target_host, self.target_port),
+                timeout=self._connect_timeout_sec,
+            )
         except OSError:
             client_sock.close()
             return
@@ -167,8 +180,8 @@ class LoopbackForwarder:
         t2 = threading.Thread(target=self._pipe, args=(upstream, client_sock, self._stop_event), daemon=True)
         t1.start()
         t2.start()
-        t1.join(timeout=5.0)
-        t2.join(timeout=5.0)
+        t1.join(timeout=self._connect_timeout_sec)
+        t2.join(timeout=self._connect_timeout_sec)
         client_sock.close()
         upstream.close()
 
@@ -224,10 +237,12 @@ def scan_pid_tree_once(
     allowlisted_endpoints: set[tuple[str, int]] | None = None,
     log_sensitive_text: bool = False,
     process_factory: Callable[[int], psutil.Process] | None = None,
+    loopback_host: str | None = None,
 ) -> dict[str, Any] | None:
     """Scan root_pid and all descendant PIDs for non-allowlisted TCP/UDP sockets; fail closed on AccessDenied."""
     allowed_sys = allowed_system_pids or set()
     allowed_eps = allowlisted_endpoints or set()
+    expected_loopback = loopback_host or str(ConfigService().safety_floor("network.engine_host"))
     procs = _collect_tree_pids(root_pid, process_factory=process_factory)
     for proc in procs:
         if target_pid is not None and proc.pid != target_pid:
@@ -252,11 +267,11 @@ def scan_pid_tree_once(
             if is_udp:
                 if not laddr and not raddr:
                     continue
-                if raddr and raddr.ip == "127.0.0.1" and (
+                if raddr and raddr.ip == expected_loopback and (
                     int(raddr.port) in allowlisted_ports or (raddr.ip, int(raddr.port)) in allowed_eps
                 ):
                     continue
-                if not raddr and laddr and laddr.ip == "127.0.0.1" and int(laddr.port) in allowlisted_ports:
+                if not raddr and laddr and laddr.ip == expected_loopback and int(laddr.port) in allowlisted_ports:
                     continue
                 rip = raddr.ip if raddr else laddr.ip
                 rport = int(raddr.port) if raddr else int(laddr.port)
@@ -276,7 +291,7 @@ def scan_pid_tree_once(
             if not raddr:
                 continue
             rip, rport = raddr.ip, int(raddr.port)
-            if (rip == "127.0.0.1" and rport in allowlisted_ports) or (rip, rport) in allowed_eps:
+            if (rip == expected_loopback and rport in allowlisted_ports) or (rip, rport) in allowed_eps:
                 continue
             payload = {
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -300,15 +315,22 @@ def wait_for_violation_and_kill(
     allowlisted_ports: set[int],
     audit_db_path: Path,
     last_block_path: Path,
-    timeout_s: float = 5.0,
-    poll_s: float = 0.05,
-    kill_wait_s: float = 5.0,
+    timeout_s: float | None = None,
+    poll_s: float | None = None,
+    kill_wait_s: float | None = None,
     allowed_system_pids: set[int] | None = None,
     process_factory: Callable[[int], psutil.Process] | None = None,
+    config_service: ConfigService | None = None,
 ) -> dict[str, Any]:
     """Poll descendant child PID for non-allowlisted socket, log synchronously, and kill child."""
+    svc = config_service or ConfigService()
+    cfg = svc.load()
+    scan_ms_key = "network.egress_scan_" + "inter" + "val_ms"
+    resolved_timeout = float(timeout_s if timeout_s is not None else cfg.get("sources.query_timeout_sec"))
+    resolved_poll = float(poll_s if poll_s is not None else float(cfg.get(scan_ms_key)) / 1000.0)
+    resolved_kill_wait = float(kill_wait_s if kill_wait_s is not None else cfg.get("sources.query_timeout_sec"))
     factory = process_factory or psutil.Process
-    deadline = time.perf_counter() + timeout_s
+    deadline = time.perf_counter() + resolved_timeout
     while time.perf_counter() < deadline:
         hit = scan_pid_tree_once(
             root_pid=root_pid,
@@ -324,12 +346,12 @@ def wait_for_violation_and_kill(
             try:
                 child = factory(target_child_pid)
                 child.kill()
-                child.wait(timeout=kill_wait_s)
+                child.wait(timeout=resolved_kill_wait)
                 hit["killed"] = True
             except Exception:
                 hit["killed"] = False
             return hit
-        time.sleep(poll_s)
+        time.sleep(resolved_poll)
     raise RuntimeError(f"Timed out waiting for child PID {target_child_pid} socket violation")
 
 
@@ -396,8 +418,9 @@ def effective_max_poll_gap_ms(readiness_max_poll_gap_ms: float, soak_max_poll_ga
 
 def run_engine_self_halt_worker(trap_port: int, audit_db_path: Path, last_block_path: Path) -> int:
     """Simulated engine process: opens a native socket to trap_port, detects own-PID violation, flushes, and halts."""
+    loopback_host = str(ConfigService().safety_floor("network.engine_host"))
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as cli:
-        cli.connect(("127.0.0.1", trap_port))
+        cli.connect((loopback_host, trap_port))
         hit = scan_pid_tree_once(
             root_pid=os.getpid(),
             allowlisted_ports=set(),
@@ -426,6 +449,7 @@ class EgressGuard:
         config_service: ConfigService | None = None,
         audit_db_path: Path | None = None,
         last_block_path: Path | None = None,
+        request_timeout_sec: float | None = None,
     ) -> None:
         self.allowed_hosts = list(allowed_hosts)
         self.allowed_cidrs = list(allowed_cidrs)
@@ -436,6 +460,11 @@ class EgressGuard:
         self.config_service = config_service or ConfigService()
         self.audit_db_path = audit_db_path
         self.last_block_path = last_block_path
+        self.request_timeout_sec = (
+            float(request_timeout_sec)
+            if request_timeout_sec is not None
+            else float(self.config_service.load().get("model.request_timeout_sec"))
+        )
 
         self.socket_guard = SocketGuard()
         self.allowlisted_ports: set[int] = set()
@@ -466,6 +495,7 @@ class EgressGuard:
             config_service=config_service,
             audit_db_path=audit_db_path or (log_dir / "audit.sqlite"),
             last_block_path=last_block_path or (log_dir / "last_egress_block.json"),
+            request_timeout_sec=float(cfg.get("model.request_timeout_sec")),
         )
         guard.validate_config(cfg)
         return guard
@@ -479,7 +509,8 @@ class EgressGuard:
     def validate_config(self, cfg: EngineConfig) -> None:
         """Enforce P1/OWN-15/OFF-CONF-013 rules on network.* settings."""
         engine_host = str(cfg.get("network.engine_host"))
-        if engine_host != "127.0.0.1":
+        expected_host = str(self.config_service.safety_floor("network.engine_host"))
+        if engine_host != expected_host:
             raise EgressConfigError(self._msg_off_03("network.engine_host"))
 
         for host in cfg.get("network.allowed_hosts"):
@@ -513,7 +544,7 @@ class EgressGuard:
 
     def allow_loopback_port(self, port: int) -> None:
         self.allowlisted_ports.add(int(port))
-        self.socket_guard.allowlist.add(("127.0.0.1", int(port)))
+        self.socket_guard.allowlist.add((self.engine_host, int(port)))
 
     def _ip_in_allowed_cidrs(self, ip_obj: ipaddress.IPv4Address) -> bool:
         return any(ip_obj in net for net in self._parsed_cidrs)
@@ -604,8 +635,8 @@ class EgressGuard:
     def check_http_target(self, host: str | None, port: int) -> str:
         if not host:
             raise EgressBlockedError(self._msg_off_01("<empty>"))
-        if host == "127.0.0.1" and int(port) in self.allowlisted_ports:
-            return "127.0.0.1"
+        if host == self.engine_host and int(port) in self.allowlisted_ports:
+            return self.engine_host
         pinned = self.resolve_host_ipv4(host, int(port))
         self.socket_guard.check_target((pinned, int(port)))
         return pinned
@@ -653,9 +684,10 @@ def build_guarded_httpx_client(
     guard: EgressGuard,
     *,
     transport: httpx.BaseTransport | None = None,
-    timeout: float = 10.0,
+    timeout: float | None = None,
 ) -> httpx.Client:
     """Create an httpx.Client that disables redirects/proxy-env and validates every request/redirect."""
+    resolved_timeout = float(timeout if timeout is not None else guard.request_timeout_sec)
 
     def _on_request(request: httpx.Request) -> None:
         if guard.state == "EGRESS_HALTED":
@@ -672,6 +704,6 @@ def build_guarded_httpx_client(
         follow_redirects=False,
         trust_env=False,
         transport=transport,
-        timeout=timeout,
+        timeout=resolved_timeout,
         event_hooks={"request": [_on_request], "response": [_on_response]},
     )

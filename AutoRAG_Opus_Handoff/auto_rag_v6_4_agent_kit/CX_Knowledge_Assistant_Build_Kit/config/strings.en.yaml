@@ -13,3 +13,8 @@ messages:
   MSG-OFF-06: "The app is busy answering other questions right now (waiting list full). Please wait a moment and try again."
   MSG-OFF-07: "Startup stopped: Run-from-share mode (post-POC) requires IT to place each role's published data in its own Windows-protected folder (NTFS permissions) and never store SQL credentials on user PCs. Ask IT to set up role folders or use Remote Desktop mode."
   MSG-ACC-04: "The secure credential store on this computer is unavailable, so protected connections cannot be opened."
+  MSG-CFG-01: "Unsafe setting in '{setting_path}': TrustServerCertificate=yes is prohibited."
+  MSG-CFG-02: "Locked setting '{config_key}' cannot be changed from {locked_val} (got {actual_val})."
+  MSG-CFG-03: "Invalid setting '{config_key}': {detail}"
+  MSG-CFG-04: "Safety floor violation on '{config_key}': must be {expected_val}."
+  MSG-CFG-05: "Invalid setting '{config_key}': '{value}' requires '{required_key}' to be true."

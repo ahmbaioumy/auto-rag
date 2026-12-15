@@ -107,7 +107,7 @@ class ReadOnlySqlConnector:
             rule_id=rule_id,
             pid=os.getpid(),
             protocol=self._dialect.upper(),
-            remote_ip="127.0.0.1",
+            remote_ip=str(self._config.get("network.engine_host")),
             remote_port=0,
             details=details or {},
         )
@@ -208,7 +208,7 @@ class ReadOnlySqlConnector:
                     rule_id="MSG-ACC-04",
                     pid=os.getpid(),
                     protocol="KEYRING",
-                    remote_ip="127.0.0.1",
+                    remote_ip=str(svc.safety_floor("network.engine_host")),
                     remote_port=0,
                     details={"service_name": service_name, "username": username, "error": type(exc).__name__},
                 )
@@ -221,7 +221,7 @@ class ReadOnlySqlConnector:
                     rule_id="MSG-ACC-04",
                     pid=os.getpid(),
                     protocol="KEYRING",
-                    remote_ip="127.0.0.1",
+                    remote_ip=str(svc.safety_floor("network.engine_host")),
                     remote_port=0,
                     details={"service_name": service_name, "username": username},
                 )

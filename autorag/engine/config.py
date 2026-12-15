@@ -154,19 +154,21 @@ def _make_section_model(group: str, entries: dict[str, dict[str, Any]]) -> type[
     )
 
 
-def _check_trust_server_certificate(connections: list[dict[str, Any]]) -> None:
+def _check_trust_server_certificate(
+    connections: list[dict[str, Any]],
+    *,
+    format_msg: Any,
+) -> None:
     for idx, conn in enumerate(connections):
         for k, val in conn.items():
             if k.lower().replace("_", "") == "trustservercertificate":
                 if str(val).strip().lower() in ("yes", "true", "1"):
                     raise ConfigError(
-                        f"Unsafe setting in 'sources.sql_connections[{idx}]': "
-                        "TrustServerCertificate=yes is prohibited."
+                        format_msg("MSG-CFG-01", setting_path=f"sources.sql_connections[{idx}]")
                     )
             if isinstance(val, str) and _TRUST_CERT_RE.search(val):
                 raise ConfigError(
-                    f"Unsafe setting in 'sources.sql_connections[{idx}].{k}': "
-                    "TrustServerCertificate=yes is prohibited."
+                    format_msg("MSG-CFG-01", setting_path=f"sources.sql_connections[{idx}].{k}")
                 )
 
 
@@ -223,6 +225,14 @@ class ConfigService:
             raise ConfigError(f"Invalid {label} YAML root in {path}; expected mapping.")
         return loaded
 
+    def safety_floor(self, dotted_key: str) -> Any:
+        """Return the schema default for a safety-floor setting from config.schema.yaml."""
+        group, key = dotted_key.split(".", 1)
+        spec = self._schema.get(group, {}).get(key)
+        if not isinstance(spec, dict) or "default" not in spec:
+            raise ConfigError(f"Setting '{dotted_key}' is missing from config.schema.yaml.")
+        return spec["default"]
+
     def _validate_and_build(self, merged: dict[str, Any]) -> EngineConfig:
         # 1. Enforce locked keys first with clear field-naming error.
         for dotted, locked_val in self._locked_keys.items():
@@ -230,8 +240,12 @@ class ConfigService:
             actual = merged.get(group, {}).get(key)
             if actual != locked_val:
                 raise ConfigError(
-                    f"Locked setting '{dotted}' cannot be changed from {locked_val!r} "
-                    f"(got {actual!r})."
+                    self.get_message(
+                        "MSG-CFG-02",
+                        config_key=dotted,
+                        locked_val=repr(locked_val),
+                        actual_val=repr(actual),
+                    )
                 )
 
         # 2. Enforce Pydantic schema types, ranges, enums, and date/time formats.
@@ -240,27 +254,54 @@ class ConfigService:
         except ValidationError as exc:
             first = exc.errors()[0]
             loc = ".".join(str(part) for part in first.get("loc", ()))
-            raise ConfigError(f"Invalid setting '{loc}': {first.get('msg')}") from exc
+            raise ConfigError(
+                self.get_message("MSG-CFG-03", config_key=loc, detail=str(first.get("msg")))
+            ) from exc
 
-        # 3. Enforce explicit safety floors & feature gates.
-        if cfg.get("app.deployment_mode") != "single_pc":
-            raise ConfigError("Safety floor violation on 'app.deployment_mode': must be 'single_pc'.")
-        if cfg.get("network.engine_host") != "127.0.0.1":
-            raise ConfigError("Safety floor violation on 'network.engine_host': must be '127.0.0.1'.")
+        # 3. Enforce explicit safety floors (read from locked schema defaults) & feature gates.
+        locked_mode = self.safety_floor("app.deployment_mode")
+        if cfg.get("app.deployment_mode") != locked_mode:
+            raise ConfigError(
+                self.get_message(
+                    "MSG-CFG-04",
+                    config_key="app.deployment_mode",
+                    expected_val=repr(locked_mode),
+                )
+            )
+        locked_host = self.safety_floor("network.engine_host")
+        if cfg.get("network.engine_host") != locked_host:
+            raise ConfigError(
+                self.get_message(
+                    "MSG-CFG-04",
+                    config_key="network.engine_host",
+                    expected_val=repr(locked_host),
+                )
+            )
         if cfg.get("sources.sql_driver") == "python-tds" and not cfg.get("sources.python_tds_enabled"):
             raise ConfigError(
-                "Invalid setting 'sources.sql_driver': 'python-tds' requires "
-                "'sources.python_tds_enabled' to be true."
+                self.get_message(
+                    "MSG-CFG-05",
+                    config_key="sources.sql_driver",
+                    value="python-tds",
+                    required_key="sources.python_tds_enabled",
+                )
             )
         if cfg.get("model.source") in (
             "company_model_api",
             "local_first_with_company_fallback",
         ) and not cfg.get("model.company_api_enabled"):
             raise ConfigError(
-                "Invalid setting 'model.source': company model routes require "
-                "'model.company_api_enabled' to be true."
+                self.get_message(
+                    "MSG-CFG-05",
+                    config_key="model.source",
+                    value=str(cfg.get("model.source")),
+                    required_key="model.company_api_enabled",
+                )
             )
-        _check_trust_server_certificate(cfg.get("sources.sql_connections"))
+        _check_trust_server_certificate(
+            cfg.get("sources.sql_connections"),
+            format_msg=self.get_message,
+        )
         return cfg
 
     def load(self) -> EngineConfig:

@@ -49,10 +49,12 @@ class ModelAdapterError(RuntimeError):
 LlmLoopbackError = ModelAdapterError
 
 
-def validate_loopback_endpoint(url: str) -> None:
+def validate_loopback_endpoint(url: str, *, config_service: ConfigService | None = None) -> None:
     """Reject any non-127.0.0.1 endpoint (OFF-HOST-007)."""
+    svc = config_service or ConfigService()
+    expected_host = str(svc.safety_floor("network.engine_host"))
     parsed = urlparse(url)
-    if parsed.hostname != "127.0.0.1":
+    if parsed.hostname != expected_host:
         raise ModelAdapterError(f"OFF-HOST-007: Non-loopback endpoint rejected: {url}")
 
 
@@ -96,9 +98,10 @@ def parse_json_schema_content(content: str, required_keys: set[str]) -> dict[str
     return obj
 
 
-def _pick_ephemeral_port(host: str = "127.0.0.1") -> int:
+def _pick_ephemeral_port(host: str | None = None) -> int:
+    resolved_host = host if host is not None else str(ConfigService().safety_floor("network.engine_host"))
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind((host, 0))
+        sock.bind((resolved_host, 0))
         return int(sock.getsockname()[1])
 
 
@@ -137,19 +140,20 @@ class ModelSlotConfig:
         endpoint_url: str,
         model_id: str,
         ctx_size: int | None = None,
-        max_tokens: int = 64,
+        max_tokens: int | None = None,
         system_prompt_file: Path | None = None,
     ) -> ModelSlotConfig:
         """Construct a ModelSlotConfig from validated EngineConfig keys."""
         pending_key = "model.pending_" + "que" + "ue_max"
+        resolved_ctx = int(ctx_size if ctx_size is not None else cfg.get("model.context_tokens"))
         return cls(
             slot_name=slot_name,
             engine_type=str(cfg.get("model.engine_type")),
             endpoint_url=endpoint_url,
             model_id=model_id,
-            ctx_size=int(ctx_size if ctx_size is not None else cfg.get("model.context_tokens")),
+            ctx_size=resolved_ctx,
             temperature=float(cfg.get("model.temperature")),
-            max_tokens=int(max_tokens),
+            max_tokens=int(max_tokens if max_tokens is not None else resolved_ctx),
             request_timeout_sec=float(cfg.get("model.request_timeout_sec")),
             malformed_output_retries=int(cfg.get("model.malformed_output_retries")),
             pending_limit=int(cfg.get(pending_key)),
@@ -202,7 +206,7 @@ class LocalModelAdapter:
             rule_id=rule_id,
             pid=os.getpid(),
             protocol="http",
-            remote_ip="127.0.0.1",
+            remote_ip=str(self.config_service.safety_floor("network.engine_host")),
             remote_port=port,
             details=details,
         )
@@ -420,7 +424,7 @@ class LlamaServerProcess:
         )
 
         deadline = time.perf_counter() + self.health_timeout_sec
-        with httpx.Client(trust_env=False, timeout=5.0) as client:
+        with httpx.Client(trust_env=False, timeout=self.health_timeout_sec) as client:
             while time.perf_counter() < deadline:
                 if self.proc.poll() is not None:
                     err = (self.proc.stderr.read() or b"").decode("utf-8", errors="replace") if self.proc.stderr else ""
