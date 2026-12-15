@@ -16,7 +16,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.pool import NullPool
 
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.config import ConfigService, EngineConfig, get_engine_setting, get_message
 from autorag.engine.sql_guard import validate_and_bound_sql
 
 _FORBIDDEN_SQLSERVER_PERMS: frozenset[str] = frozenset(
@@ -59,16 +59,12 @@ def check_sqlserver_least_privilege(rows: Iterable[Mapping[str, Any]]) -> None:
         raw_has = row.get("has_permission", 0)
         has_perm = bool(int(raw_has)) if isinstance(raw_has, (int, float, str)) else bool(raw_has)
         if perm in _FORBIDDEN_SQLSERVER_PERMS and has_perm:
-            raise ConnectorSecurityError(
-                f"SQL Server principal rejected: forbidden write/control permission '{perm}' is granted."
-            )
+            raise ConnectorSecurityError(get_message("MSG-SQL-01", perm=perm))
         if perm == "SELECT" and has_perm:
             saw_select = True
 
     if row_count == 0 or not saw_select:
-        raise ConnectorSecurityError(
-            "SQL Server principal rejected: missing required SELECT permission or empty HAS_PERMS_BY_NAME result."
-        )
+        raise ConnectorSecurityError(get_message("MSG-SQL-02"))
 
 
 class ReadOnlySqlConnector:
@@ -127,7 +123,7 @@ class ReadOnlySqlConnector:
         timeout_sec = float(cfg.get("sources.query_timeout_sec"))
         resolved = Path(db_path).resolve()
         if not resolved.is_file():
-            raise FileNotFoundError(f"SQLite fixture/database not found: {resolved}")
+            raise FileNotFoundError(svc.get_message("MSG-SQL-03", db_path=resolved))
 
         ro_uri = f"{resolved.as_uri()}?mode=ro"
 
@@ -175,19 +171,15 @@ class ReadOnlySqlConnector:
                     pid=os.getpid(),
                     protocol="TDS",
                     remote_ip=host,
-                    remote_port=1433,
+                    remote_port=int(svc.engine_setting("sql_connector", "default_sqlserver_port")),
                     details={
                         "database": database,
                         "username": username,
                         "reason": "sources.sql_server_enabled is false",
                     },
                 )
-            raise ConnectorSecurityError(
-                "Live SQL Server connections are disabled (sources.sql_server_enabled=false)."
-            )
-        raise ConnectorSecurityError(
-            "Live SQL Server driver wiring is gated behind Step 8/OWNER-SQL-01 proof."
-        )
+            raise ConnectorSecurityError(svc.get_message("MSG-SQL-04"))
+        raise ConnectorSecurityError(svc.get_message("MSG-SQL-05"))
 
     @staticmethod
     def fetch_vault_secret(
@@ -243,7 +235,7 @@ class ReadOnlySqlConnector:
                 dialect=self._dialect,
                 read_only_enforced=True,
                 principal_checked=self._principal_checked,
-                message="Read-only connection verified.",
+                message=get_message("MSG-SQL-06"),
             )
         except Exception as exc:
             self._audit(
@@ -256,7 +248,7 @@ class ReadOnlySqlConnector:
                 dialect=self._dialect,
                 read_only_enforced=True,
                 principal_checked=self._principal_checked,
-                message=f"Connection probe failed: {type(exc).__name__}",
+                message=get_message("MSG-SQL-07", error_type=type(exc).__name__),
                 error_code="CONNECTION_FAILED",
             )
 
@@ -281,7 +273,7 @@ class ReadOnlySqlConnector:
             if self._dialect == "sqlite" and isinstance(raw_conn, sqlite3.Connection):
                 raw_conn.set_progress_handler(
                     lambda: 1 if time.monotonic() > deadline else 0,
-                    10000,
+                    int(get_engine_setting("sql_connector", "sqlite_progress_handler_steps")),
                 )
             try:
                 result = conn.execute(text(guarded.sql), dict(params or {}))

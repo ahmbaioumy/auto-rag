@@ -115,7 +115,7 @@ app:
     screen: Settings > Advanced
     help: Set only by the POC test profile. Shows a red TEST MODE banner on every screen and in every export.
     admin_label: Test mode banner
-    description: Set only by the POC test profile. Shows a red TEST MODE banner on every screen and in every export.
+    description: Shows a red Test Mode banner on every screen and in every export. Turn on only during trial or test runs, never for normal company use.
     recommended: false
     group: app
     tier: Advanced
@@ -143,7 +143,7 @@ app:
     locked: true
     screen: Settings > General
     admin_label: Deployment mode
-    description: How the app is deployed. Locked to single_pc during POC; shared-PC modes are post-POC only.
+    description: Controls whether the app runs on one computer or in a shared-PC setup. Leave on the single-computer setting for normal use; change only when IT sets up a shared server.
     help: POC runs in single_pc mode only (OWN-19, zero IT/admin). Shared-PC modes unlock post-POC after IT approval.
     tier: Basic
     recommended: single_pc
@@ -156,7 +156,7 @@ network:
     screen: Settings > Network
     help: 'Computer names the app may connect to. Default is this computer only (P1 / OWN-14: NO internet ever; admin-approved company LAN services such as read-only SQL servers, backup share, or company model API are allowed). Internet addresses are always blocked.'
     admin_label: Allowed hostnames / IPs
-    description: 'Computer names the app may connect to. Default is this computer only (P1 / OWN-14: NO internet ever; admin-approved company LAN services such as read-only SQL servers, backup share, or company model API are allowed). Internet addresses are always blocked.'
+    description: Company server names the app is allowed to reach, in addition to this computer. Keep the default for offline-only use, or add approved internal database, backup, or company AI servers. Internet addresses are always blocked.
     recommended: *id001
     group: network
     tier: Basic
@@ -188,7 +188,7 @@ network:
     help: 'Where the engine listens. Locked to 127.0.0.1 only (OWN-15: NO LAN web hosting; shared PC uses Remote Desktop or Run-from-share with IT NTFS folders).'
     locked: true
     admin_label: Local engine bind address
-    description: 'Where the engine listens. Locked to 127.0.0.1 only (OWN-15: NO LAN web hosting; shared PC uses Remote Desktop or Run-from-share with IT NTFS folders).'
+    description: Locks the engine to listen only on this computer so other machines on the network cannot connect to it. Do not change this setting.
     recommended: 127.0.0.1
     group: network
     tier: Basic
@@ -293,7 +293,7 @@ sources:
     screen: Sources > Databases > Advanced
     help: How the app talks to SQL Server (pymssql is the zero-admin default; python-tds is gated by sources.python_tds_enabled).
     admin_label: SQL Server driver
-    description: How the app talks to SQL Server (pymssql is the zero-admin default; python-tds is gated by sources.python_tds_enabled).
+    description: Chooses which database driver connects to SQL Server. Leave on pymssql for standard setups; switch to python_tds only when IT instructs you to use the fallback driver.
     recommended: pymssql
     group: sources
     tier: Advanced
@@ -379,7 +379,7 @@ sources:
     - 65535
     screen: Sources > Connections
     admin_label: SQL Server TCP port
-    description: Fixed TCP port of your read-only SQL Server. The app does not scan the network for named instances.
+    description: Network port number of your read-only database server. Change this only if your database administrator runs SQL Server on a non-standard port.
     help: The fixed TCP port of your read-only SQL Server. The app does not search for named instances on the network.
     tier: Basic
     recommended: 1433
@@ -400,7 +400,7 @@ sources:
     locked: true
     screen: Sources > Databases > Advanced
     admin_label: Enable live SQL Server connections
-    description: Safety gate keeping live SQL Server connections disabled until read-only TLS verification passes.
+    description: Safety switch that keeps live SQL Server connections turned off until encrypted read-only verification passes. Leave off unless your administrator has verified live database security.
     help: Locked disabled (false) until live read-only SQL Server TLS proof passes (OWNER-SQL-01).
     tier: Advanced
     recommended: false
@@ -411,7 +411,7 @@ sources:
     locked: true
     screen: Sources > Databases > Advanced
     admin_label: Enable python-tds fallback driver
-    description: Safety gate keeping the python-tds fallback driver disabled until live TDS TLS verification passes.
+    description: Safety switch that keeps the backup database driver turned off until encrypted connection verification passes. Leave off unless IT specifically enables it.
     help: 'Locked disabled (false) until live SQL Server TDS TLS proof passes (OI-35, PM Ruling #3).'
     tier: Advanced
     recommended: false
@@ -560,7 +560,7 @@ web_reader:
     screen: Sources > Web sites > Advanced
     help: Web address types the reader may open. Plain http is allowed only if you add it.
     admin_label: Allowed web URL schemes
-    description: Web address types the reader may open. Plain http is allowed only if you add it.
+    description: Types of web addresses the web reader is allowed to open. Leave as https for encrypted sites only; add http only for trusted internal pages.
     recommended: *id008
     group: web_reader
     tier: Advanced
@@ -1118,7 +1118,7 @@ knowledge:
     screen: Settings > Model
     help: Local embedding model folder.
     admin_label: Local embedding model folder
-    description: Local embedding model folder.
+    description: Folder on this computer where the local text-search embedding model is stored. Change only if you move the model files to a different folder.
     recommended: models/bge-m3
     group: knowledge
     tier: Basic
@@ -1168,7 +1168,7 @@ refresh:
     screen: Refresh
     help: 'How refresh starts. Default is scheduled per source (owner principle P3, 2026-12-14: scheduled per-source refresh is critical). A closed app cannot run a schedule by itself; any OS task or always-on host must be explicit, and missed runs show a truthful stale state.'
     admin_label: Refresh trigger mode
-    description: 'How refresh starts. Default is scheduled per source (owner principle P3, 2026-12-14: scheduled per-source refresh is critical). A closed app cannot run a schedule by itself; any OS task or always-on host must be explicit, and missed runs show a truthful stale state.'
+    description: Controls how data refreshes are triggered. Leave on scheduled so each source updates on its own timetable; missed runs show a clear out-of-date warning.
     recommended: scheduled
     group: refresh
     tier: Basic
@@ -1188,7 +1188,7 @@ refresh:
     screen: Refresh > Sources
     help: 'Default schedule for SQL sources: a cron-like expression, or the word daily_time to use the fallback time above. Override per source in refresh.per_source_overrides.'
     admin_label: Default SQL refresh schedule
-    description: 'Default schedule for SQL sources: a cron-like expression, or the word daily_time to use the fallback time above. Override per source in refresh.per_source_overrides.'
+    description: Default timetable for updating database sources, using either a schedule pattern or a daily time. Change this if you want database refreshes to run at a different hour.
     recommended: daily_time
     group: refresh
     tier: Basic
@@ -1201,7 +1201,7 @@ refresh:
     screen: Refresh > Sources
     help: Longest age of the last verified SQL generation before it is marked stale.
     admin_label: Max SQL data age before stale (hours)
-    description: Longest age of the last verified SQL generation before it is marked stale.
+    description: Maximum hours before verified database data is marked as out of date. Lower this if your team needs fresher numbers; raise it if refreshes run less often.
     recommended: 24
     group: refresh
     tier: Basic
@@ -1214,7 +1214,7 @@ refresh:
     screen: Refresh > Sources
     help: Retries for a failed SQL source refresh.
     admin_label: SQL refresh retry attempts
-    description: Retries for a failed SQL source refresh.
+    description: Number of times the app retries a failed database refresh before reporting an error. Raise this if your network has brief dropouts.
     recommended: 3
     group: refresh
     tier: Advanced
@@ -1227,7 +1227,7 @@ refresh:
     screen: Refresh > Sources
     help: Minutes between SQL source retries.
     admin_label: Minutes between SQL refresh retries
-    description: Minutes between SQL source retries.
+    description: Wait time in minutes between retry attempts after a failed database refresh. Increase this if your database server needs longer to recover from busy periods.
     recommended: 15
     group: refresh
     tier: Advanced
@@ -1240,7 +1240,7 @@ refresh:
     screen: Refresh > Sources
     help: When freshness cannot be shown, keep the last verified generation labelled stale and refuse questions that need the latest data. The source watermark advances only after a complete validated publish.
     admin_label: Stale SQL safety policy
-    description: When freshness cannot be shown, keep the last verified generation labelled stale and refuse questions that need the latest data. The source watermark advances only after a complete validated publish.
+    description: Keeps the last verified data labelled as out of date when a refresh fails and blocks questions that require live numbers. Do not change unless you want outdated data hidden completely.
     recommended: fail_closed
     group: refresh
     tier: Basic
@@ -1250,7 +1250,7 @@ refresh:
     screen: Refresh > Sources
     help: 'Default schedule for document sources: a cron-like expression, or the word daily_time to use the fallback time above.'
     admin_label: Default document refresh schedule
-    description: 'Default schedule for document sources: a cron-like expression, or the word daily_time to use the fallback time above.'
+    description: Default timetable for updating document folders, using either a schedule pattern or a daily time. Change this to control when new or edited documents are indexed.
     recommended: daily_time
     group: refresh
     tier: Basic
@@ -1302,7 +1302,7 @@ refresh:
     screen: Refresh > Sources
     help: 'Same rule as SQL sources: keep the last verified generation labelled stale; never present it as latest.'
     admin_label: Stale document safety policy
-    description: 'Same rule as SQL sources: keep the last verified generation labelled stale; never present it as latest.'
+    description: Keeps the last verified document index labelled as out of date when a refresh fails instead of presenting old files as current. Leave on the default for safe reporting.
     recommended: fail_closed
     group: refresh
     tier: Basic
@@ -1421,7 +1421,7 @@ model:
     screen: Settings > Model
     help: Default is a user-supplied local model server reached on the loopback address (v6.1 core defaults, Q26a). The bundled runtime is optional. An in-house model on a private LAN is superseded at runtime by owner principle P1 (2026-12-14).
     admin_label: Local AI server type
-    description: Default is a user-supplied local model server reached on the loopback address (v6.1 core defaults, Q26a). The bundled runtime is optional. An in-house model on a private LAN is superseded at runtime by owner principle P1 (2026-12-14).
+    description: Chooses which local AI model server the app uses on this computer. Leave on the default user-supplied local server unless you are using the bundled model runner.
     recommended: openai_compatible_local
     group: model
     tier: Basic
@@ -1430,8 +1430,8 @@ model:
     default: null
     screen: Settings > Model
     help: Model file (GGUF) for the bundled runtime. Import new models from a file.
-    admin_label: Local model file (GGUF)
-    description: Model file (GGUF) for the bundled runtime. Import new models from a file.
+    admin_label: Local AI model file
+    description: Model file used by the built-in local AI runner. Change this when you import a different local model file.
     recommended: null
     group: model
     tier: Basic
@@ -1683,7 +1683,7 @@ conversation:
     screen: Settings > Chat
     help: Reuse answers to identical questions until the next refresh. Answers are cached per data-access scope, never shared across scopes. The cache key includes source watermark and ACL epoch (Q26b). The cache is cleared at every refresh and is never used for a question whose period includes today, which is always read live.
     admin_label: Cache answers until next refresh
-    description: Reuse answers to identical questions until the next refresh. Answers are cached per data-access scope, never shared across scopes. The cache key includes source watermark and ACL epoch (Q26b). The cache is cleared at every refresh and is never used for a question whose period includes today, which is always read live.
+    description: Reuses answers to identical questions until the next data refresh, kept separate per user permission group. Cleared at every refresh and never used for questions about today's live numbers.
     recommended: true
     group: conversation
     tier: Basic
@@ -1694,7 +1694,7 @@ conversation:
     screen: Settings > Chat
     help: Always on (Q26b). Questions that need the latest or current data bypass the answer cache unless the source watermark and ACL epoch are revalidated live.
     admin_label: Bypass cache for latest-data questions
-    description: Always on (Q26b). Questions that need the latest or current data bypass the answer cache unless the source watermark and ACL epoch are revalidated live.
+    description: Ensures questions asking for the latest or current data always skip saved answers and check live data and permissions. Keep this enabled.
     recommended: true
     group: conversation
     tier: Basic
@@ -1719,7 +1719,7 @@ uploads:
     screen: Settings > Uploads
     help: 'Deferred past G8 (OI-33): Attach button is hidden until an upload & prompt-injection contract is added.'
     admin_label: Allowed chat upload file types
-    description: 'Deferred past G8 (OI-33): Attach button is hidden until an upload & prompt-injection contract is added.'
+    description: File types users are allowed to attach in chat. Currently disabled and hidden until upload safety rules are added.
     recommended: *id014
     group: uploads
     tier: Advanced
@@ -1756,7 +1756,7 @@ auth:
     screen: Users > Login
     help: Where usernames and passwords are kept. Locked to local = app-managed accounts always (OWN-18; includes CSV bulk import, forced password change on first login, and admin reset; no Active Directory). auth.method=sql_table is rejected at startup/save.
     admin_label: User authentication method
-    description: Where usernames and passwords are kept. Locked to local = app-managed accounts always (OWN-18; includes CSV bulk import, forced password change on first login, and admin reset; no Active Directory). auth.method=sql_table is rejected at startup/save.
+    description: Controls where user accounts and passwords are stored. Locked to app-managed local accounts with bulk spreadsheet import, first-login password change, and admin reset.
     recommended: local
     group: auth
     tier: Basic
@@ -1770,7 +1770,7 @@ auth:
     screen: Users > Login
     help: How passwords are stored. Local users are always stored with pbkdf2_sha256 (strong, salted, slow). For the sql_table method this names the method your users table already uses. sha256_salt_prefix is for POC test data only.
     admin_label: Password hashing algorithm
-    description: How passwords are stored. Local users are always stored with pbkdf2_sha256 (strong, salted, slow). For the sql_table method this names the method your users table already uses. sha256_salt_prefix is for POC test data only.
+    description: Controls how user passwords are protected in storage. Leave on the strong default method; the weaker option is for test data only.
     recommended: pbkdf2_sha256
     group: auth
     tier: Basic
@@ -1782,8 +1782,8 @@ auth:
     - 10000000
     screen: Users > Login > Advanced
     help: How many times a password is scrambled before it is stored. Higher is safer and slightly slower at login. The default follows current industry guidance for PBKDF2-SHA256; do not lower it.
-    admin_label: PBKDF2 password hash iterations
-    description: How many times a password is scrambled before it is stored. Higher is safer and slightly slower at login. The default follows current industry guidance for PBKDF2-SHA256; do not lower it.
+    admin_label: Password scramble strength (iterations)
+    description: How many times a password is scrambled before it is saved. Higher is safer and slightly slower at sign-in; do not lower the default.
     recommended: 600000
     group: auth
     tier: Advanced
@@ -1806,7 +1806,7 @@ auth:
     screen: Users > Login > Advanced
     help: Legacy fixture-only switch (OWN-18; sql_table is rejected at startup/save). Local users can never use a weak method.
     admin_label: Allow weak hashing (legacy fixture only)
-    description: Legacy fixture-only switch (OWN-18; sql_table is rejected at startup/save). Local users can never use a weak method.
+    description: Legacy test-only switch that is blocked for normal app accounts. Leave off so all user passwords use strong protection.
     recommended: false
     group: auth
     tier: Advanced
@@ -1828,8 +1828,8 @@ auth:
     default: null
     screen: Users > Login
     help: Legacy fixture-only (OWN-18). Saved database connection name for legacy sql_table fixtures.
-    admin_label: Legacy users SQL connection
-    description: Legacy fixture-only (OWN-18). Saved database connection name for legacy sql_table fixtures.
+    admin_label: Legacy users database connection
+    description: Legacy test-only setting naming a saved database connection for old user tables. Leave blank for normal local accounts.
     recommended: null
     group: auth
     tier: Advanced
@@ -1839,7 +1839,7 @@ auth:
     screen: Users > Login
     help: Legacy fixture-only (OWN-18). Table with usernames and passwords. The build never reads this table.
     admin_label: Legacy users table name
-    description: Legacy fixture-only (OWN-18). Table with usernames and passwords. The build never reads this table.
+    description: Legacy test-only setting naming an old database user table. The app never reads this table; leave blank for normal use.
     recommended: app_users
     group: auth
     tier: Advanced
@@ -1849,7 +1849,7 @@ auth:
     screen: Users > Login
     help: Legacy fixture-only (OWN-18). Username column.
     admin_label: Legacy username column
-    description: Legacy fixture-only (OWN-18). Username column.
+    description: Legacy test-only setting for the username column in an old user table. Not used with local accounts.
     recommended: username
     group: auth
     tier: Advanced
@@ -1859,7 +1859,7 @@ auth:
     screen: Users > Login
     help: Legacy fixture-only (OWN-18). Password column (hashed).
     admin_label: Legacy password hash column
-    description: Legacy fixture-only (OWN-18). Password column (hashed).
+    description: Legacy test-only setting for the hashed password column in an old user table. Not used with local accounts.
     recommended: password_hash
     group: auth
     tier: Advanced
@@ -1869,7 +1869,7 @@ auth:
     screen: Users > Login
     help: Legacy fixture-only (OWN-18). Salt column, if used.
     admin_label: Legacy password salt column
-    description: Legacy fixture-only (OWN-18). Salt column, if used.
+    description: Legacy test-only setting for the password salt column in an old user table. Not used with local accounts.
     recommended: password_salt
     group: auth
     tier: Advanced
@@ -1879,7 +1879,7 @@ auth:
     screen: Users > Login
     help: Legacy fixture-only (OWN-18). Role column.
     admin_label: Legacy role column
-    description: Legacy fixture-only (OWN-18). Role column.
+    description: Legacy test-only setting for the role column in an old user table. Not used with local accounts.
     recommended: role
     group: auth
     tier: Advanced
@@ -1889,7 +1889,7 @@ auth:
     screen: Users > Login
     help: Legacy fixture-only (OWN-18). Active flag column.
     admin_label: Legacy active flag column
-    description: Legacy fixture-only (OWN-18). Active flag column.
+    description: Legacy test-only setting for the active-status column in an old user table. Not used with local accounts.
     recommended: is_active
     group: auth
     tier: Advanced
@@ -1978,7 +1978,7 @@ roles:
     screen: Users > Roles
     help: Legacy fixture-only (OWN-18). With local users the admin sets each user's values on the Users screen.
     admin_label: Legacy user scope column
-    description: Legacy fixture-only (OWN-18). With local users the admin sets each user's values on the Users screen.
+    description: Legacy test-only setting for the data-scope column in an old user table. With local accounts, set each user's access scope on the Users screen.
     recommended: null
     group: roles
     tier: Advanced
@@ -2212,7 +2212,7 @@ answer:
     screen: Settings > Answers
     help: Decided off by the lead architect (D19). When a question cannot be expressed as a typed query, the model may write SQL over virtual views written as CTEs inside the query (nothing is created in the source) that carry the role filters; checked and labelled. Off = refuse those questions. Only the separate measured fallback arm of the proof gate (G4) turns it on.
     admin_label: Allow generated SQL fallback
-    description: Decided off by the lead architect (D19). When a question cannot be expressed as a typed query, the model may write SQL over virtual views written as CTEs inside the query (nothing is created in the source) that carry the role filters; checked and labelled. Off = refuse those questions. Only the separate measured fallback arm of the proof gate (G4) turns it on.
+    description: Controls whether the AI may write a custom read-only query when a question does not match a standard report. Keep off unless specifically enabled for controlled evaluation.
     recommended: false
     group: answer
     tier: Advanced
@@ -2385,7 +2385,7 @@ retrieval:
     screen: Knowledge > Search
     help: 'Re-score the best candidates with a local reranking model. Off by default (Q22): enable only after a held-out quality gain and latency budget are proven.'
     admin_label: Enable local reranking model
-    description: 'Re-score the best candidates with a local reranking model. Off by default (Q22): enable only after a held-out quality gain and latency budget are proven.'
+    description: Re-orders top search results using a second local model for higher accuracy. Leave off unless you have verified the speed and quality trade-off.
     recommended: false
     group: retrieval
     tier: Advanced
@@ -2395,7 +2395,7 @@ retrieval:
     screen: Settings > Model
     help: Local reranking model folder.
     admin_label: Local reranking model folder
-    description: Local reranking model folder.
+    description: Folder on this computer where the optional local result-reranking model is stored. Set this only if you turn on local reranking.
     recommended: models/reranker
     group: retrieval
     tier: Advanced
@@ -2468,7 +2468,7 @@ privacy:
     screen: Settings > Privacy
     help: Hide customer names, phone numbers, emails and IDs in answers, exports and evidence panels. ON by default (OWN-17, 2026-12-15); disabling shows a privacy warning that the admin must confirm.
     admin_label: Mask customer personal data
-    description: Hide customer names, phone numbers, emails and IDs in answers, exports and evidence panels. ON by default (OWN-17, 2026-12-15); disabling shows a privacy warning that the admin must confirm.
+    description: Hides customer names, phone numbers, emails, and IDs in answers, exports, and evidence panels. Keep on by default; turning it off shows a privacy warning.
     recommended: true
     group: privacy
     tier: Basic
@@ -2499,7 +2499,7 @@ temp_files:
     screen: Settings > Advanced
     help: Encrypt temporary files.
     admin_label: Encrypt temporary files
-    description: Encrypt temporary files.
+    description: Encrypts temporary working files created while indexing or answering questions. Keep on to protect sensitive company data on disk.
     recommended: true
     group: temp_files
     tier: Advanced

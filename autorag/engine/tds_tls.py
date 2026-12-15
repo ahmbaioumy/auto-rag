@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from autorag.engine.config import ConfigService
+from autorag.engine.config import ConfigService, get_engine_setting, get_message
 
 _TDS_HDR_STRUCT = struct.Struct(">BBHHBB")
 _TDS_TYPE_REPLY = 0x04
@@ -49,9 +49,11 @@ def validate_forwarder_bind(
     try:
         addr = ipaddress.ip_address(bind_ip)
     except ValueError as exc:
-        raise ForwarderConfigError(f"Invalid bind IP {bind_ip!r}") from exc
+        raise ForwarderConfigError(svc.get_message("MSG-TDS-01", bind_ip=repr(bind_ip))) from exc
     if addr.version != 4 or str(addr) != expected_ip:
-        raise ForwarderConfigError(f"OFF-FWD-016: Only IPv4 {expected_ip} bind allowed, got {bind_ip!r}")
+        raise ForwarderConfigError(
+            svc.get_message("MSG-TDS-02", expected_ip=expected_ip, bind_ip=repr(bind_ip))
+        )
 
 
 def reject_trust_server_certificate(
@@ -120,7 +122,7 @@ def _generate_ephemeral_ca_and_server_cert(
         .issuer_name(ca_name)
         .public_key(ca_key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_before(now - timedelta(minutes=int(get_engine_setting("tds_tls", "cert_skew_minutes"))))
         .not_valid_after(now + timedelta(hours=valid_hours))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .sign(ca_key, hashes.SHA256())
@@ -134,7 +136,7 @@ def _generate_ephemeral_ca_and_server_cert(
         .issuer_name(ca_name)
         .public_key(srv_key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_before(now - timedelta(minutes=int(get_engine_setting("tds_tls", "cert_skew_minutes"))))
         .not_valid_after(now + timedelta(hours=valid_hours))
         .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
         .sign(ca_key, hashes.SHA256())
@@ -321,7 +323,7 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
     while remaining > 0:
         chunk = sock.recv(remaining)
         if not chunk:
-            raise EOFError("Unexpected EOF while reading TDS packet")
+            raise EOFError(get_message("MSG-TDS-03"))
         chunks.append(chunk)
         remaining -= len(chunk)
     return b"".join(chunks)
@@ -398,8 +400,8 @@ class LoopbackTdsTlsServer:
 
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.bind((resolved_bind, 0))
-        self._sock.listen(8)
-        self._sock.settimeout(0.2)
+        self._sock.listen(int(svc.engine_setting("tds_tls", "listen_pending_limit")))
+        self._sock.settimeout(float(svc.engine_setting("tds_tls", "accept_poll_sec")))
         self.port: int = self._sock.getsockname()[1]
 
         self._stop_event = threading.Event()
@@ -424,7 +426,7 @@ class LoopbackTdsTlsServer:
             threading.Thread(target=self._handle_conn, args=(conn,), daemon=True).start()
 
     def _handle_conn(self, conn: socket.socket) -> None:
-        conn.settimeout(5.0)
+        conn.settimeout(float(get_engine_setting("tds_tls", "conn_timeout_sec")))
         try:
             pkt_type, prelogin_payload = _recv_tds_message(conn)
             with self._lock:

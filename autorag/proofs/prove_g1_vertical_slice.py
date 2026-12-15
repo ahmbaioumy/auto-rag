@@ -280,7 +280,7 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
     report: dict[str, Any] = {
         "proof": "g1_vertical_slice",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "staging_root": str(resolved_root),
+        "staging_root": resolved_root.resolve().relative_to(_REPO_ROOT.resolve()).as_posix(),
         "evidence_scope": "bounded_detect_and_kill",
         "non_allowlisted_sockets": non_allowlisted_sockets,
         "polls_completed": int(watchdog_stats["polls_completed"]),

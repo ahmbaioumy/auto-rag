@@ -215,6 +215,24 @@ class TestCheckKit(unittest.TestCase):
                         ck.run_checks(root)
                     self.assertIn(missing_field, str(ctx.exception))
 
+    def test_schema_description_check_rejects_internal_ids_and_repeats(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        bad_id = {"app.x": {"admin_label": "X", "description": "Blocked by OFF-HOST-007 rule."}}
+        self.assertTrue(ck._check_schema_descriptions(bad_id))
+        bad_own = {"app.y": {"admin_label": "Y", "description": "Set per OWN-18."}}
+        self.assertTrue(ck._check_schema_descriptions(bad_own))
+        bad_repeat = {"app.z": {"admin_label": "Encrypt files", "description": "Encrypt files."}}
+        self.assertTrue(ck._check_schema_descriptions(bad_repeat))
+        good = {
+            "app.ok": {
+                "admin_label": "Encrypt files",
+                "description": "Protects temporary files on disk. Keep enabled for company data.",
+            }
+        }
+        self.assertEqual(ck._check_schema_descriptions(good), [])
+
 
 if __name__ == "__main__":
     unittest.main()

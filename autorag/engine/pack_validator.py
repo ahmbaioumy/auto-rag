@@ -13,6 +13,8 @@ import yaml
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
+from autorag.engine.config import get_engine_setting, get_message
+
 CORE_CONTRACT_VERSION = "1.1.0"
 
 _REQUIRED_MANIFEST_KEYS = (
@@ -73,35 +75,45 @@ def _check_formula_tokens(
     known_identifiers: set[str],
 ) -> list[str]:
     if not isinstance(formula, str) or not formula.strip():
-        return [f"D-03: {kpi_id} {label} has empty or non-string formula."]
+        return [get_message("MSG-PAK-01", kpi_id=kpi_id, label=label)]
     errs: list[str] = []
     pos = 0
     depth = 0
+    snippet_len = int(get_engine_setting("pack_validator", "formula_error_snippet_len"))
     while pos < len(formula):
         match = _TOKEN_RE.match(formula, pos)
         if not match or match.end() == pos:
             if not formula[pos:].strip():
                 break
-            errs.append(f"D-03: {kpi_id} {label} cannot parse near {formula[pos:pos + 25]!r}.")
+            errs.append(
+                get_message(
+                    "MSG-PAK-02",
+                    kpi_id=kpi_id,
+                    label=label,
+                    snippet=repr(formula[pos : pos + snippet_len]),
+                )
+            )
             return errs
         pos = match.end()
         ident, _num, op = match.groups()
         if ident:
             if ident not in _ALLOWED_FUNCS and ident not in known_identifiers:
-                errs.append(f"D-03: {kpi_id} {label} references unknown identifier '{ident}'.")
+                errs.append(
+                    get_message("MSG-PAK-03", kpi_id=kpi_id, label=label, ident=ident)
+                )
         elif op:
             depth += op.count("(") - op.count(")")
             if depth < 0:
-                errs.append(f"D-03: {kpi_id} {label} has unbalanced parentheses.")
+                errs.append(get_message("MSG-PAK-04", kpi_id=kpi_id, label=label))
                 return errs
     if depth != 0:
-        errs.append(f"D-03: {kpi_id} {label} has unbalanced parentheses.")
+        errs.append(get_message("MSG-PAK-04", kpi_id=kpi_id, label=label))
     return errs
 
 
 def _validate_plugin_entry(pack_dir: Path, plugin: Any) -> tuple[list[str], bool]:
     if not isinstance(plugin, dict):
-        return ["D-05: plugin entry must be a mapping."], True
+        return [get_message("MSG-PAK-38")], True
 
     plugin_id = str(plugin.get("id") or "?")
     errs: list[str] = []
@@ -110,18 +122,18 @@ def _validate_plugin_entry(pack_dir: Path, plugin: Any) -> tuple[list[str], bool
     # D-10: applicability declaration
     supports = plugin.get("supports_channels")
     if not isinstance(supports, list) or not supports:
-        errs.append(f"D-10: plugin '{plugin_id}' must declare non-empty supports_channels.")
+        errs.append(get_message("MSG-PAK-39", plugin_id=plugin_id))
         disabled = True
 
     entry = plugin.get("entry")
     if not isinstance(entry, str) or ":" not in entry:
-        errs.append(f"D-05: plugin '{plugin_id}' has invalid entry '{entry}'.")
+        errs.append(get_message("MSG-PAK-40", plugin_id=plugin_id, entry=entry))
         return errs, True
 
     rel_file, func_name = entry.split(":", 1)
     entry_path = (pack_dir / rel_file).resolve()
     if not entry_path.is_file() or not entry_path.is_relative_to(pack_dir.resolve()):
-        errs.append(f"D-05: plugin '{plugin_id}' entry file missing or outside pack: '{rel_file}'.")
+        errs.append(get_message("MSG-PAK-41", plugin_id=plugin_id, rel_file=rel_file))
         return errs, True
 
     expected_sha = plugin.get("sha256")
@@ -129,25 +141,29 @@ def _validate_plugin_entry(pack_dir: Path, plugin: Any) -> tuple[list[str], bool
         actual_sha = hashlib.sha256(entry_path.read_bytes()).hexdigest()
         if actual_sha.lower() != str(expected_sha).lower():
             errs.append(
-                f"D-05: plugin '{plugin_id}' sha256 mismatch "
-                f"(expected {expected_sha}, got {actual_sha})."
+                get_message(
+                    "MSG-PAK-05",
+                    plugin_id=plugin_id,
+                    expected=expected_sha,
+                    actual=actual_sha,
+                )
             )
             disabled = True
 
     spec = importlib.util.spec_from_file_location(f"_pack_plugin_{plugin_id}", entry_path)
     if spec is None or spec.loader is None:
-        errs.append(f"D-05: plugin '{plugin_id}' could not load module spec.")
+        errs.append(get_message("MSG-PAK-28", plugin_id=plugin_id))
         return errs, True
     module = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
-        errs.append(f"D-05: plugin '{plugin_id}' failed to import: {exc}")
+        errs.append(get_message("MSG-PAK-06", plugin_id=plugin_id, error=exc))
         return errs, True
 
     target_fn = getattr(module, func_name, None)
     if not callable(target_fn):
-        errs.append(f"D-05: plugin '{plugin_id}' entry function '{func_name}' is not callable.")
+        errs.append(get_message("MSG-PAK-29", plugin_id=plugin_id, func_name=func_name))
         disabled = True
 
     return errs, disabled
@@ -171,7 +187,7 @@ def validate_pack(
             valid=False,
             pack_id="",
             version="",
-            errors=[f"D-01: missing manifest.yaml in {root}."],
+            errors=[get_message("MSG-PAK-07", pack_dir=root)],
         )
 
     try:
@@ -181,7 +197,7 @@ def validate_pack(
             valid=False,
             pack_id="",
             version="",
-            errors=[f"D-01: manifest.yaml failed to parse: {exc}"],
+            errors=[get_message("MSG-PAK-08", error=exc)],
         )
 
     if not isinstance(manifest, dict):
@@ -189,7 +205,7 @@ def validate_pack(
             valid=False,
             pack_id="",
             version="",
-            errors=["D-01: manifest.yaml root must be a mapping."],
+            errors=[get_message("MSG-PAK-09")],
         )
 
     pack_id = str(manifest.get("id") or "")
@@ -198,29 +214,29 @@ def validate_pack(
     # D-01: required manifest keys, pack id format, semver, core_contract syntax
     for key in _REQUIRED_MANIFEST_KEYS:
         if key not in manifest:
-            errors.append(f"D-01: manifest.yaml missing required key '{key}'.")
+            errors.append(get_message("MSG-PAK-10", key=key))
     if not pack_id or not _PACK_ID_RE.match(pack_id):
-        errors.append(f"D-01: manifest.id '{pack_id}' must be lowercase alphanumeric/underscore.")
+        errors.append(get_message("MSG-PAK-30", pack_id=pack_id))
     try:
         Version(version_str)
     except InvalidVersion:
-        errors.append(f"D-01: manifest.version '{version_str}' is not a valid semantic version.")
+        errors.append(get_message("MSG-PAK-11", version=version_str))
 
     spec_raw = manifest.get("core_contract")
     spec_set: SpecifierSet | None = None
     if not isinstance(spec_raw, str) or not spec_raw.strip():
-        errors.append("D-01: manifest.core_contract must be a non-empty version specifier string.")
+        errors.append(get_message("MSG-PAK-31"))
     else:
         normalized_spec = ",".join(part.strip() for part in spec_raw.split() if part.strip())
         try:
             spec_set = SpecifierSet(normalized_spec)
         except InvalidSpecifier:
-            errors.append(f"D-01: manifest.core_contract '{spec_raw}' failed to parse.")
+            errors.append(get_message("MSG-PAK-12", contract=spec_raw))
 
     # D-02: core_contract includes running core version
     if spec_set is not None and Version(core_version) not in spec_set:
         errors.append(
-            f"D-02: core_contract '{spec_raw}' does not include running core version {core_version}."
+            get_message("MSG-PAK-32", spec_raw=spec_raw, core_version=core_version)
         )
 
     # D-05 & D-10: plugins
@@ -232,13 +248,13 @@ def validate_pack(
             if p_disabled and isinstance(plugin, dict):
                 disabled_plugins.append(str(plugin.get("id") or "?"))
     elif "plugins" in manifest:
-        errors.append("D-01: manifest.plugins must be a list.")
+        errors.append(get_message("MSG-PAK-42"))
 
     # Locate definitions.yaml
     files_meta = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
     defs_rel = files_meta.get("definitions")
     if not isinstance(defs_rel, str) or not defs_rel:
-        errors.append("D-01: manifest.files.definitions is required.")
+        errors.append(get_message("MSG-PAK-43"))
         return PackValidationResult(
             valid=False,
             pack_id=pack_id,
@@ -252,7 +268,7 @@ def validate_pack(
 
     defs_path = (root / defs_rel).resolve()
     if not defs_path.is_file() or not defs_path.is_relative_to(root.resolve()):
-        errors.append(f"D-01: definitions file '{defs_rel}' missing or outside pack.")
+        errors.append(get_message("MSG-PAK-44", defs_rel=defs_rel))
         return PackValidationResult(
             valid=False,
             pack_id=pack_id,
@@ -267,7 +283,7 @@ def validate_pack(
     try:
         defs = _read_yaml(defs_path)
     except Exception as exc:
-        errors.append(f"D-01: definitions YAML failed to parse: {exc}")
+        errors.append(get_message("MSG-PAK-13", error=exc))
         return PackValidationResult(
             valid=False,
             pack_id=pack_id,
@@ -280,7 +296,7 @@ def validate_pack(
         )
 
     if not isinstance(defs, dict):
-        errors.append("D-01: definitions YAML root must be a mapping.")
+        errors.append(get_message("MSG-PAK-33"))
         return PackValidationResult(
             valid=False,
             pack_id=pack_id,
@@ -294,43 +310,45 @@ def validate_pack(
 
     for section in _REQUIRED_DEF_SECTIONS:
         if section not in defs:
-            errors.append(f"D-01: definitions.yaml missing required section '{section}'.")
+            errors.append(get_message("MSG-PAK-14", sec=section))
 
     # D-09: standard_fields additivity & time_grains seconds + rolls_up_to
     std_fields = defs.get("standard_fields") or {}
     if not isinstance(std_fields, dict):
-        errors.append("D-09: standard_fields must be a mapping.")
+        errors.append(get_message("MSG-PAK-34"))
         std_fields = {}
     for fname, fmeta in std_fields.items():
         declared_terms.add(str(fname).lower())
         if not isinstance(fmeta, dict):
-            errors.append(f"D-09: standard field '{fname}' must be a mapping.")
+            errors.append(get_message("MSG-PAK-15", fid=fname))
             continue
         additivity = fmeta.get("additivity")
         if not additivity or not _ADDITIVITY_RE.match(str(additivity)):
-            errors.append(f"D-09: standard field '{fname}' has invalid or missing additivity '{additivity}'.")
+            errors.append(get_message("MSG-PAK-16", fid=fname, additivity=additivity))
 
     time_grains = defs.get("time_grains") or {}
     if not isinstance(time_grains, dict):
-        errors.append("D-09: time_grains must be a mapping.")
+        errors.append(get_message("MSG-PAK-35"))
         time_grains = {}
     for gname, gmeta in time_grains.items():
         declared_terms.add(str(gname).lower())
         if not isinstance(gmeta, dict):
-            errors.append(f"D-09: time grain '{gname}' must be a mapping.")
+            errors.append(get_message("MSG-PAK-17", gid=gname))
             continue
         secs = gmeta.get("seconds")
         if not isinstance(secs, (int, float)) or isinstance(secs, bool) or secs <= 0:
-            errors.append(f"D-09: time grain '{gname}' must declare positive numeric 'seconds'.")
+            errors.append(get_message("MSG-PAK-18", gid=gname))
         if "rolls_up_to" not in gmeta:
-            errors.append(f"D-09: time grain '{gname}' must declare 'rolls_up_to'.")
+            errors.append(get_message("MSG-PAK-19", gid=gname))
 
     entities = defs.get("entities") or {}
     if isinstance(entities, dict):
         for ename, emeta in entities.items():
             declared_terms.add(str(ename).lower())
             if isinstance(emeta, dict) and emeta.get("primitive") not in _ALLOWED_PRIMITIVES:
-                errors.append(f"D-01: entity '{ename}' has invalid primitive '{emeta.get('primitive')}'.")
+                errors.append(
+                    get_message("MSG-PAK-20", eid=ename, primitive=emeta.get("primitive"))
+                )
 
     channels = defs.get("channels") or {}
     if isinstance(channels, dict):
@@ -339,12 +357,12 @@ def validate_pack(
 
     for rule in defs.get("validation_rules") or []:
         if isinstance(rule, dict) and rule.get("severity") not in ("error", "warning"):
-            errors.append(f"D-01: validation rule '{rule.get('id')}' has invalid severity.")
+            errors.append(get_message("MSG-PAK-21", rid=rule.get("id")))
 
     # D-03 & D-04: KPIs, formulas, variants
     kpis = defs.get("kpis") or []
     if not isinstance(kpis, list):
-        errors.append("D-03: kpis must be a list.")
+        errors.append(get_message("MSG-PAK-36"))
         kpis = []
 
     kpi_ids: set[str] = set()
@@ -352,7 +370,7 @@ def validate_pack(
         if isinstance(kpi, dict) and kpi.get("id"):
             kid = str(kpi["id"])
             if kid in kpi_ids:
-                errors.append(f"D-03: duplicate KPI id '{kid}'.")
+                errors.append(get_message("MSG-PAK-22", kid=kid))
             kpi_ids.add(kid)
             declared_terms.add(kid.lower())
             if kpi.get("name"):
@@ -365,12 +383,12 @@ def validate_pack(
 
     for kpi in kpis:
         if not isinstance(kpi, dict):
-            errors.append("D-03: KPI entry must be a mapping.")
+            errors.append(get_message("MSG-PAK-37"))
             continue
         kid = str(kpi.get("id") or "?")
         direction = kpi.get("direction")
         if direction is not None and direction not in _ALLOWED_DIRECTIONS:
-            errors.append(f"D-03: KPI '{kid}' has invalid direction '{direction}'.")
+            errors.append(get_message("MSG-PAK-23", kid=kid, direction=direction))
 
         extra_params = set((kpi.get("parameters") or {}).keys())
         local_known = known_identifiers | extra_params
@@ -378,7 +396,7 @@ def validate_pack(
         has_formula = "formula" in kpi
         has_variants = "formula_variants" in kpi
         if has_formula == has_variants:
-            errors.append(f"D-04: KPI '{kid}' must define exactly one of formula or formula_variants.")
+            errors.append(get_message("MSG-PAK-24", kid=kid))
             disabled_kpis.append(kid)
             continue
 
@@ -390,12 +408,14 @@ def validate_pack(
             active_var = kpi.get("active_variant")
             if not isinstance(variants, dict) or not active_var or active_var not in variants:
                 kpi_errs.append(
-                    f"D-04: KPI '{kid}' active_variant '{active_var}' not found in formula_variants."
+                    get_message("MSG-PAK-25", kid=kid, active_variant=active_var)
                 )
             if isinstance(variants, dict):
                 for vname, vmeta in variants.items():
                     if not isinstance(vmeta, dict) or "formula" not in vmeta:
-                        kpi_errs.append(f"D-04: KPI '{kid}' variant '{vname}' missing formula.")
+                        kpi_errs.append(
+                            get_message("MSG-PAK-26", kid=kid, variant_name=vname)
+                        )
                     else:
                         kpi_errs.extend(
                             _check_formula_tokens(kid, f"variant '{vname}'", vmeta["formula"], local_known)
@@ -418,7 +438,7 @@ def validate_pack(
         ref_kpi = entry.get("kpi")
         if ref_kpi and ref_kpi not in kpi_ids:
             warnings.append(
-                f"D-06: glossary term '{entry.get('term')}' points to unknown KPI '{ref_kpi}'."
+                get_message("MSG-PAK-27", term=entry.get("term"), kpi_ref=ref_kpi)
             )
 
     return PackValidationResult(

@@ -16,7 +16,7 @@ import httpx
 import psutil
 
 from autorag.engine.audit import record_egress_block
-from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.config import ConfigService, EngineConfig, get_engine_setting, get_message
 
 
 class EgressBlockedError(RuntimeError):
@@ -120,17 +120,17 @@ class SocketGuard:
         unspec_ip = str(ipaddress.IPv4Address(0))
         if not isinstance(addr, tuple) or len(addr) < 2:
             self._audit_refusal(unspec_ip, 0, "non_ip_target")
-            raise EgressBlockedError(f"Blocked non-IP egress target {addr!r}")
+            raise EgressBlockedError(get_message("MSG-EGR-01", address=repr(addr)))
         if len(addr) > 2:
             self._audit_refusal(unspec_ip, 0, "ipv6_target")
-            raise EgressBlockedError(f"Blocked IPv6 egress target {addr!r}")
+            raise EgressBlockedError(get_message("MSG-EGR-03", address=repr(addr)))
         host, port = str(addr[0]), int(addr[1])
         if _is_ipv6_literal(host):
             self._audit_refusal(host, port, "ipv6_target")
-            raise EgressBlockedError(f"Blocked IPv6 egress target {host}:{port}")
+            raise EgressBlockedError(get_message("MSG-EGR-02", host=host))
         if (host, port) not in self.allowlist:
             self._audit_refusal(host, port, "not_in_allowlist")
-            raise EgressBlockedError(f"Blocked non-allowlisted egress target {host}:{port}")
+            raise EgressBlockedError(get_message("MSG-EGR-04", ip_str=host, port=port))
 
     @contextmanager
     def intercept_sockets(self) -> Iterator[None]:
@@ -173,7 +173,7 @@ class LoopbackForwarder:
         expected_host = str(svc.safety_floor("network.engine_host"))
         resolved_listen = listen_host if listen_host is not None else expected_host
         if resolved_listen != expected_host:
-            raise EgressConfigError(f"LoopbackForwarder must bind strictly to {expected_host}.")
+            raise EgressConfigError(svc.get_message("MSG-EGR-05", expected_host=expected_host))
         self.target_host = target_host
         self.target_port = int(target_port)
         self._connect_timeout_sec = (
@@ -183,8 +183,8 @@ class LoopbackForwarder:
         )
         self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server_sock.bind((resolved_listen, listen_port))
-        self._server_sock.listen(8)
-        self._server_sock.settimeout(0.2)
+        self._server_sock.listen(int(svc.engine_setting("egress", "forwarder_listen_pending_limit")))
+        self._server_sock.settimeout(float(svc.engine_setting("egress", "forwarder_accept_poll_sec")))
         self.listen_host, self.listen_port = self._server_sock.getsockname()
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._serve_loop, daemon=True)
@@ -261,7 +261,7 @@ def _collect_tree_pids(
         procs.extend(root_proc.children(recursive=True))
         return procs
     except Exception as exc:
-        raise WatchdogFailureError(f"Watchdog process tree inspection failed: {exc}") from exc
+        raise WatchdogFailureError(get_message("MSG-EGR-06", error=exc)) from exc
 
 
 def scan_pid_tree_once(
@@ -294,10 +294,12 @@ def scan_pid_tree_once(
             if proc.pid in allowed_sys:
                 continue
             raise WatchdogFailureError(
-                f"Fail-closed: AccessDenied reading sockets for PID {proc.pid} (not in allowed_system_pids)"
+                get_message("MSG-EGR-07", pid=proc.pid, error="not in allowed_system_pids")
             ) from exc
         except Exception as exc:
-            raise WatchdogFailureError(f"Watchdog net_connections failed for PID {proc.pid}: {exc}") from exc
+            raise WatchdogFailureError(
+                get_message("MSG-EGR-10", pid=proc.pid, error=exc)
+            ) from exc
 
         for conn in conns:
             is_udp = conn.type == socket.SOCK_DGRAM
@@ -400,7 +402,7 @@ def wait_for_violation_and_kill(
                 hit["killed"] = False
             return hit
         time.sleep(resolved_poll)
-    raise RuntimeError(f"Timed out waiting for child PID {target_child_pid} socket violation")
+    raise RuntimeError(get_message("MSG-EGR-08", pid=target_child_pid))
 
 
 def evaluate_soak_pass_marks(
@@ -456,7 +458,7 @@ def wait_for_server_ready(
                 return ticks
             next_probe_s = now_s + probe_every
         sleeper(poll_s)
-    raise RuntimeError(f"llama-server /health not ready within {timeout_s:g}s; cannot start offline soak")
+    raise RuntimeError(get_message("MSG-EGR-09", timeout_s=f"{timeout_s:g}"))
 
 
 def effective_max_poll_gap_ms(readiness_max_poll_gap_ms: float, soak_max_poll_gap_ms: float) -> float:
@@ -478,7 +480,7 @@ def run_engine_self_halt_worker(trap_port: int, audit_db_path: Path, last_block_
             target_pid=os.getpid(),
         )
         if hit is not None:
-            return 99
+            return int(get_engine_setting("egress", "self_test_detect_exit_code"))
     return 0
 
 
@@ -778,7 +780,10 @@ class EgressGuard:
         with self._watchdog_lock:
             self._watchdog_stats["polls_completed"] = 1
 
-        poll_delay_s = max(0.01, float(self.poll_ms) / 1000.0)
+        poll_delay_s = max(
+            float(get_engine_setting("egress", "watchdog_min_poll_sec")),
+            float(self.poll_ms) / 1000.0,
+        )
 
         def _loop() -> None:
             last_t = time.perf_counter()

@@ -10,7 +10,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
-from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.config import ConfigService, EngineConfig, get_message
 
 
 class SqlSafetyError(ValueError):
@@ -120,7 +120,7 @@ def _validate_ast_allowlist(stmt: exp.Expression, allowed_functions: frozenset[s
     """Enforce default-deny allowlist on AST node types and SQL functions."""
     for node in stmt.walk():
         if isinstance(node, exp.Select) and node.args.get("into") is not None:
-            raise SqlSafetyError("SELECT ... INTO is forbidden.")
+            raise SqlSafetyError(get_message("MSG-SQL-24"))
         if isinstance(node, _ALLOWED_NODE_TYPES):
             continue
         if isinstance(node, exp.Func):
@@ -130,12 +130,10 @@ def _validate_ast_allowlist(stmt: exp.Expression, allowed_functions: frozenset[s
                 fn_name = (node.sql_name() or "").strip().lower()
             if not fn_name or fn_name not in allowed_functions:
                 raise SqlSafetyError(
-                    f"SQL function '{fn_name or type(node).__name__}' is not in the allowlist."
+                    get_message("MSG-SQL-10", fn_name=fn_name or type(node).__name__)
                 )
             continue
-        raise SqlSafetyError(
-            f"Disallowed SQL AST node '{type(node).__name__}' (default-deny allowlist)."
-        )
+        raise SqlSafetyError(get_message("MSG-SQL-11", node_type=type(node).__name__))
 
 
 def _validate_tables_in_scope(
@@ -155,9 +153,7 @@ def _validate_tables_in_scope(
             alias = cte.alias_or_name
             norm_alias = _normalize_identifier(alias) if alias else ""
             if norm_alias and norm_alias in blocked_tables:
-                raise SqlSafetyError(
-                    f"CTE alias '{alias}' cannot shadow protected auth table."
-                )
+                raise SqlSafetyError(get_message("MSG-SQL-12", alias_name=alias))
             cte_scope = (
                 frozenset(local_ctes | {norm_alias})
                 if (is_recursive and norm_alias)
@@ -200,30 +196,28 @@ def _validate_tables_in_scope(
     if isinstance(node, exp.CTE):
         alias = node.alias_or_name
         if alias and _normalize_identifier(alias) in blocked_tables:
-            raise SqlSafetyError(f"CTE alias '{alias}' cannot shadow protected auth table.")
+            raise SqlSafetyError(get_message("MSG-SQL-12", alias_name=alias))
 
     if isinstance(node, exp.Table):
         parts = _extract_table_parts(node)
         if not parts:
-            raise SqlSafetyError("Empty table reference is forbidden.")
+            raise SqlSafetyError(get_message("MSG-SQL-13"))
         if len(parts) > 3:
-            raise SqlSafetyError(
-                f"4-part linked-server table reference '{'.'.join(parts)}' is forbidden."
-            )
+            raise SqlSafetyError(get_message("MSG-SQL-14", parts=".".join(parts)))
 
         norm_full = _normalize_table_parts(parts)
         norm_leaf = _normalize_identifier(parts[-1])
 
         # Protected auth table check runs independently of CTE names.
         if norm_full in blocked_tables or norm_leaf in blocked_tables:
-            raise SqlSafetyError(f"Access to protected auth table '{'.'.join(parts)}' is forbidden.")
+            raise SqlSafetyError(get_message("MSG-SQL-15", tbl_name=".".join(parts)))
 
         # CTE references are single-part names visible in the current or enclosing scope.
         if len(parts) == 1 and norm_leaf in visible_ctes:
             return
 
         if norm_full not in normalized_allowed:
-            raise SqlSafetyError(f"Unauthorized physical table '{'.'.join(parts)}' is forbidden.")
+            raise SqlSafetyError(get_message("MSG-SQL-16", tbl_name=".".join(parts)))
 
         raw_name = ".".join(parts)
         if raw_name not in referenced:
@@ -249,17 +243,21 @@ def _validate_from_and_join_sources(root: exp.Expression) -> None:
                 continue
             if isinstance(target, exp.Func) or isinstance(target, exp.Anonymous):
                 raise SqlSafetyError(
-                    f"Table-valued function or external rowset call is forbidden in {container_type.__name__}."
+                    get_message("MSG-SQL-17", context=container_type.__name__)
                 )
             raise SqlSafetyError(
-                f"Unsupported relation type '{type(target).__name__}' in {container_type.__name__}."
+                get_message(
+                    "MSG-SQL-18",
+                    rel_type=type(target).__name__,
+                    context=container_type.__name__,
+                )
             )
 
 
 def _apply_row_cap(stmt: exp.Expression, max_rows: int, dialect: str) -> exp.Expression:
     """Enforce sources.max_rows_per_query on the outer query."""
     if not isinstance(stmt, (exp.Select, exp.SetOperation)):
-        raise SqlSafetyError(f"Expected SELECT query, got '{type(stmt).__name__}'.")
+        raise SqlSafetyError(get_message("MSG-SQL-19", query_type=type(stmt).__name__))
 
     limit_node = stmt.args.get("limit")
     if limit_node is None:
@@ -282,7 +280,7 @@ def validate_and_bound_sql(
 ) -> GuardedQuery:
     """Unconditionally validate a single read-only SELECT via AST/function allowlists and apply config-driven bounds."""
     if not isinstance(sql, str) or not sql.strip():
-        raise SqlSafetyError("Empty or non-string SQL is rejected (fail closed).")
+        raise SqlSafetyError(get_message("MSG-SQL-20"))
 
     svc = ConfigService()
     cfg = config if config is not None else svc.load()
@@ -294,16 +292,14 @@ def validate_and_bound_sql(
     try:
         parsed = sqlglot.parse(sql, read=dialect)
     except ParseError as exc:
-        raise SqlSafetyError(f"Unparseable SQL rejected (fail closed): {exc}") from exc
+        raise SqlSafetyError(svc.get_message("MSG-SQL-21", error=exc)) from exc
 
     if not parsed or len(parsed) != 1 or parsed[0] is None:
-        raise SqlSafetyError("Only a single SQL statement is permitted.")
+        raise SqlSafetyError(svc.get_message("MSG-SQL-22"))
 
     stmt = parsed[0]
     if not isinstance(stmt, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
-        raise SqlSafetyError(
-            f"Only SELECT queries are permitted; got '{type(stmt).__name__}'."
-        )
+        raise SqlSafetyError(svc.get_message("MSG-SQL-23", stmt_type=type(stmt).__name__))
 
     _validate_ast_allowlist(stmt, allowed_functions)
     _validate_from_and_join_sources(stmt)

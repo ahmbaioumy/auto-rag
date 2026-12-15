@@ -1,24 +1,24 @@
 {
   "proof": "g1_vertical_slice",
-  "timestamp_utc": "2026-12-15T11:02:38.490091+00:00",
-  "staging_root": "C:\\Users\\lenovo\\Desktop\\Auto_RAG\\autorag_staging",
+  "timestamp_utc": "2026-12-15T11:15:43.168400+00:00",
+  "staging_root": "autorag_staging",
   "evidence_scope": "bounded_detect_and_kill",
   "non_allowlisted_sockets": 0,
   "polls_completed": 9,
   "pids_watched": [
-    2548,
-    5796,
-    9304,
-    9616,
-    15116
+    8300,
+    17252,
+    22980,
+    25448,
+    26944
   ],
-  "max_poll_gap_ms": 1022.33,
+  "max_poll_gap_ms": 1359.44,
   "violations": [],
   "secrets_in_logs": 0,
   "secrets_in_model_payload": 0,
   "model_swap": {
-    "slot_a_port": 52000,
-    "slot_b_port": 52004,
+    "slot_a_port": 52267,
+    "slot_b_port": 52272,
     "slot_a_response": {
       "confidence": ">0.9",
       "intent": "query"
@@ -49,8 +49,8 @@
     "source_ready": true,
     "read_only_enforced": true,
     "egress_guard_active": true,
-    "summary": "Local model verified (ports 52000->52004) and read-only sqlite source verified (2 F1 rows)."
+    "summary": "Local model verified (ports 52267->52272) and read-only sqlite source verified (2 F1 rows)."
   },
-  "elapsed_sec": 13.915,
+  "elapsed_sec": 15.473,
   "status": "PASS"
 }

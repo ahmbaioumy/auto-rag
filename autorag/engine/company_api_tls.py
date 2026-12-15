@@ -14,7 +14,7 @@ import keyring
 import truststore
 
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.egress_guard import (
     EgressBlockedError,
     EgressGuard,
@@ -199,9 +199,7 @@ def is_principal_authorized(
 def _default_vault_reader(secret_name: str) -> str:
     val = keyring.get_password("autorag", secret_name)
     if not val:
-        raise CompanyApiVaultError(
-            "MSG-ACC-04: The secure credential store on this computer is unavailable or missing key."
-        )
+        raise CompanyApiVaultError(get_message("MSG-ACC-04-DETAIL"))
     return val
 
 
@@ -226,14 +224,12 @@ def send_company_api_request(
 
     # Pre-send ACL check BEFORE any HTTP request is constructed or sent.
     if not is_principal_authorized(principal, allowed_roles):
-        raise CompanyApiAccessDeniedError("MSG-ACC-01: Access denied for principal.")
+        raise CompanyApiAccessDeniedError(svc.get_message("MSG-ACC-01"))
     assert principal is not None
 
     if ssl_context is not None:
         if ssl_context.verify_mode != ssl.CERT_REQUIRED or not bool(ssl_context.check_hostname):
-            raise CompanyApiConfigError(
-                "MSG-OFF-03: Injected ssl_context must require verify_mode=CERT_REQUIRED and check_hostname=True."
-            )
+            raise CompanyApiConfigError(svc.get_message("MSG-OFF-03-SSL"))
 
     host, port = validate_company_api_url(url, guard=guard, config_service=svc)
     pinned_ip = guard.check_http_target(host, port)

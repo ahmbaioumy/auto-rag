@@ -45,11 +45,11 @@ class EngineConfig(BaseModel):
         """Return a setting value by 'group.key'."""
         parts = dotted_key.split(".", 1)
         if len(parts) != 2:
-            raise ConfigError(f"Invalid config key format '{dotted_key}'; expected 'group.key'.")
+            raise ConfigError(get_message("MSG-CFG-07", dotted_key=dotted_key))
         group, key = parts
         section = getattr(self, group, None)
         if section is None or not hasattr(section, key):
-            raise ConfigError(f"Unknown config key '{dotted_key}'.")
+            raise ConfigError(get_message("MSG-CFG-08", dotted_key=dotted_key))
         return getattr(section, key)
 
     def to_dict(self) -> dict[str, dict[str, Any]]:
@@ -95,7 +95,7 @@ def _build_field_spec(dotted_key: str, meta: dict[str, Any]) -> tuple[Any, Any]:
     elif declared_type == "enum":
         allowed = tuple(meta.get("allowed") or ())
         if not allowed:
-            raise ConfigError(f"Schema enum '{dotted_key}' has no allowed values.")
+            raise ConfigError(get_message("MSG-CFG-09", dotted_key=dotted_key))
         base_type = Literal[allowed]  # type: ignore[valid-type]
     elif declared_type in ("time", "date"):
         base_type = StrictStr
@@ -112,7 +112,9 @@ def _build_field_spec(dotted_key: str, meta: dict[str, Any]) -> tuple[Any, Any]:
     elif declared_type == "business_profile":
         base_type = dict[str, Any]
     else:
-        raise ConfigError(f"Unsupported schema type '{declared_type}' on '{dotted_key}'.")
+        raise ConfigError(
+            get_message("MSG-CFG-10", declared_type=declared_type, dotted_key=dotted_key)
+        )
 
     annotation = Optional[base_type] if nullable else base_type
     return annotation, Field(**field_kwargs)
@@ -130,7 +132,7 @@ def _make_section_model(group: str, entries: dict[str, dict[str, Any]]) -> type[
 
             def _validate_time(cls: Any, v: Any, _k: str = dotted) -> Any:
                 if v is not None and not _TIME_RE.match(v):
-                    raise ValueError(f"Invalid time for '{_k}': expected HH:MM, got {v!r}.")
+                    raise ValueError(get_message("MSG-CFG-11", config_key=_k, value=repr(v)))
                 return v
 
             validators[f"validate_{key}_time"] = field_validator(key)(_validate_time)
@@ -141,7 +143,9 @@ def _make_section_model(group: str, entries: dict[str, dict[str, Any]]) -> type[
                     try:
                         _dt.date.fromisoformat(v)
                     except ValueError as exc:
-                        raise ValueError(f"Invalid ISO date for '{_k}': {v!r}.") from exc
+                        raise ValueError(
+                            get_message("MSG-CFG-12", config_key=_k, value=repr(v))
+                        ) from exc
                 return v
 
             validators[f"validate_{key}_date"] = field_validator(key)(_validate_date)
@@ -203,7 +207,9 @@ class ConfigService:
 
         for group, entries in self._schema.items():
             if not isinstance(entries, dict):
-                raise ConfigError(f"Invalid schema group '{group}' in {self.schema_path}.")
+                raise ConfigError(
+                    self.get_message("MSG-CFG-13", group=group, schema_path=self.schema_path)
+                )
             for key, meta in entries.items():
                 dotted = f"{group}.{key}"
                 self.schema_keys.add(dotted)
@@ -225,10 +231,14 @@ class ConfigService:
     @staticmethod
     def _read_yaml_dict(path: Path, label: str) -> dict[str, Any]:
         if not path.is_file():
-            raise ConfigError(f"Missing {label} file: {path}")
+            if label == "strings":
+                raise ConfigError(f"missing:{label}:{path}")
+            raise ConfigError(get_message("MSG-CFG-14", label=label, path=path))
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(loaded, dict):
-            raise ConfigError(f"Invalid {label} YAML root in {path}; expected mapping.")
+            if label == "strings":
+                raise ConfigError(f"invalid_yaml_root:{label}:{path}")
+            raise ConfigError(get_message("MSG-CFG-15", label=label, path=path))
         return loaded
 
     def safety_floor(self, dotted_key: str) -> Any:
@@ -236,7 +246,7 @@ class ConfigService:
         group, key = dotted_key.split(".", 1)
         spec = self._schema.get(group, {}).get(key)
         if not isinstance(spec, dict) or "default" not in spec:
-            raise ConfigError(f"Setting '{dotted_key}' is missing from config.schema.yaml.")
+            raise ConfigError(self.get_message("MSG-CFG-16", dotted_key=dotted_key))
         return spec["default"]
 
     def sql_allowed_functions(self) -> frozenset[str]:
@@ -244,8 +254,30 @@ class ConfigService:
         g1_cfg = load_proof_config(_G1_PATHS_CONFIG)
         raw = g1_cfg.get("sql_guard", {}).get("allowed_functions")
         if not isinstance(raw, list) or not raw:
-            raise ConfigError("Missing or empty 'sql_guard.allowed_functions' in g1_config.yaml.")
+            raise ConfigError(self.get_message("MSG-CFG-17"))
         return frozenset(str(fn).strip().lower() for fn in raw if str(fn).strip())
+
+    def engine_setting(self, section: str, key: str) -> Any:
+        """Return an operational engine setting from autorag/config/g1_config.yaml."""
+        g1_cfg = load_proof_config(_G1_PATHS_CONFIG)
+        sec = g1_cfg.get(section)
+        if not isinstance(sec, dict) or key not in sec:
+            raise ConfigError(self.get_message("MSG-CFG-21", section=section, key=key))
+        return sec[key]
+
+    def load_prompt(self, prompt_key: str) -> str:
+        """Load a prompt template from autorag/config/prompts/ via g1_config.yaml paths."""
+        g1_cfg = load_proof_config(_G1_PATHS_CONFIG)
+        entry = g1_cfg.get("paths", {}).get(prompt_key)
+        raw_path = entry.get("default") if isinstance(entry, dict) else entry
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ConfigError(self.get_message("MSG-CFG-22", prompt_key=prompt_key))
+        prompt_path = _resolve_repo_path(raw_path)
+        if not prompt_path.is_file():
+            raise ConfigError(
+                self.get_message("MSG-CFG-23", prompt_key=prompt_key, path=prompt_path)
+            )
+        return prompt_path.read_text(encoding="utf-8").strip()
 
     def _validate_and_build(self, merged: dict[str, Any]) -> EngineConfig:
         # 1. Enforce locked keys first with clear field-naming error.
@@ -362,7 +394,7 @@ class ConfigService:
         """Validate updates against schema/safety floors and atomically persist to YAML."""
         dest = _resolve_repo_path(target_path) if target_path is not None else self.user_config_path
         if dest is None:
-            raise ConfigError("No target_path or user_config_path specified for save().")
+            raise ConfigError(self.get_message("MSG-CFG-18"))
         current = self.load().to_dict()
         candidate = _deep_merge(current, updates)
         validated = self._validate_and_build(candidate)
@@ -380,20 +412,45 @@ class ConfigService:
             raise
         return validated
 
-    def get_message(self, key: str, **kwargs: Any) -> str:
+    def get_message(self, message_id: str, /, **kwargs: Any) -> str:
         """Load a user-facing string from strings.en.yaml by message ID or dotted path."""
         strings = self._read_yaml_dict(self.strings_path, "strings")
         messages = strings.get("messages", {})
-        if isinstance(messages, dict) and key in messages:
-            template = messages[key]
+        if isinstance(messages, dict) and message_id in messages:
+            template = messages[message_id]
         else:
             node: Any = strings
-            for part in key.split("."):
+            for part in message_id.split("."):
                 if isinstance(node, dict) and part in node:
                     node = node[part]
                 else:
-                    raise ConfigError(f"Unknown message key '{key}' in {self.strings_path}.")
+                    raise ConfigError(f"unknown_message_key:{message_id}:{self.strings_path}")
             template = node
         if not isinstance(template, str):
-            raise ConfigError(f"Message key '{key}' did not resolve to a string.")
+            raise ConfigError(f"non_string_message_key:{message_id}")
         return template.format(**kwargs) if kwargs else template
+
+
+_DEFAULT_STRINGS_SERVICE: ConfigService | None = None
+
+
+def _default_service() -> ConfigService:
+    global _DEFAULT_STRINGS_SERVICE
+    if _DEFAULT_STRINGS_SERVICE is None:
+        _DEFAULT_STRINGS_SERVICE = ConfigService()
+    return _DEFAULT_STRINGS_SERVICE
+
+
+def get_message(message_id: str, /, **kwargs: Any) -> str:
+    """Resolve a user-facing string from strings.en.yaml via the default ConfigService."""
+    return _default_service().get_message(message_id, **kwargs)
+
+
+def get_engine_setting(section: str, key: str) -> Any:
+    """Resolve an operational setting from g1_config.yaml via the default ConfigService."""
+    return _default_service().engine_setting(section, key)
+
+
+def get_prompt(prompt_key: str) -> str:
+    """Load a prompt template from autorag/config/prompts/ via the default ConfigService."""
+    return _default_service().load_prompt(prompt_key)

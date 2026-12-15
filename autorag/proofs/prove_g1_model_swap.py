@@ -201,8 +201,8 @@ def run_proof(*, staging_root: Path, out_path: Path) -> dict[str, Any]:
     report = {
         "proof": "g1_model_swap",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "staging_root": str(resolved_root),
-        "single_gguf_path": str(gguf_path),
+        "staging_root": resolved_root.resolve().relative_to(_REPO_ROOT.resolve()).as_posix(),
+        "single_gguf_path": gguf_path.resolve().relative_to(_REPO_ROOT.resolve()).as_posix(),
         "gguf_sha256": EXPECTED_GGUF_SHA256,
         "gguf_sha256_verified": True,
         "llama_server_sha256": EXPECTED_LLAMA_SHA256,

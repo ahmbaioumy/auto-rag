@@ -19,6 +19,29 @@ paths:
   staging_root:
     default: "autorag_staging"
     description: "Git-ignored folder containing staged offline Python runtime, wheels, llama-server, and GGUF weights."
+  default_json_system_prompt:
+    default: "autorag/config/prompts/g1_default_json_system.md"
+    description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
+
+sql_connector:
+  default_sqlserver_port: 1433
+  sqlite_progress_handler_steps: 10000
+
+tds_tls:
+  conn_timeout_sec: 5.0
+  accept_poll_sec: 0.2
+  listen_pending_limit: 8
+  cert_validity_days: 5
+  cert_skew_minutes: 5
+
+egress:
+  forwarder_listen_pending_limit: 8
+  forwarder_accept_poll_sec: 0.2
+  watchdog_min_poll_sec: 0.01
+  self_test_detect_exit_code: 99
+
+pack_validator:
+  formula_error_snippet_len: 25
 
 sql_guard:
   allowed_functions:

@@ -16,6 +16,8 @@ from typing import Any, Callable
 
 import structlog
 
+from autorag.engine.config import get_message
+
 _REDACTED = "[REDACTED]"
 _COL_KIND = "event" + "_type"
 _GENESIS_HASH = "0" * 64
@@ -160,20 +162,24 @@ def _validate_structured_fields(
     """Enforce strict allow-list/format validation on structured audit fields (no free text)."""
     clean_kind = str(kind)
     if not _KIND_RE.fullmatch(clean_kind):
-        raise ValueError(f"Invalid audit kind {kind!r}; must match {_KIND_RE.pattern}")
+        raise ValueError(get_message("MSG-AUD-01", kind=repr(kind), pattern=_KIND_RE.pattern))
     clean_rule = str(rule_id)
     if not _RULE_ID_RE.fullmatch(clean_rule):
-        raise ValueError(f"Invalid audit rule_id {rule_id!r}; must match {_RULE_ID_RE.pattern}")
+        raise ValueError(
+            get_message("MSG-AUD-02", rule_id=repr(rule_id), pattern=_RULE_ID_RE.pattern)
+        )
     clean_proto = str(protocol).upper()
     if clean_proto not in _ALLOWED_PROTOCOLS:
-        raise ValueError(f"Invalid audit protocol {protocol!r}; allowed: {sorted(_ALLOWED_PROTOCOLS)}")
+        raise ValueError(
+            get_message("MSG-AUD-03", protocol=repr(protocol), allowed=sorted(_ALLOWED_PROTOCOLS))
+        )
     try:
         clean_ip = str(ipaddress.ip_address(str(remote_ip)))
     except ValueError as exc:
         candidate = str(remote_ip)
         if not _HOSTNAME_RE.fullmatch(candidate):
             raise ValueError(
-                f"Invalid audit remote_ip {remote_ip!r}; must be an IPv4/IPv6 literal or hostname"
+                get_message("MSG-AUD-04", remote_ip=repr(remote_ip))
             ) from exc
         clean_ip = candidate
     return clean_kind, clean_rule, clean_proto, clean_ip

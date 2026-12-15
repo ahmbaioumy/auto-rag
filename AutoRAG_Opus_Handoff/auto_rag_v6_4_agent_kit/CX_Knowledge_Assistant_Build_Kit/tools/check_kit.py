@@ -114,6 +114,21 @@ IGNORE_CONFIG_REF_RULES: tuple[tuple[str, str, str], ...] = (
 
 _TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_INTERNAL_ID_RE = re.compile(r"\b(?:OFF-\w+|OWN-\d+|D-REUSE|OI-\d+|MSG-\w+)\b")
+
+
+def _check_schema_descriptions(schema_flat: dict[str, dict[str, Any]]) -> list[str]:
+    """Fail if any schema description contains an internal ID or repeats its admin_label."""
+    errs: list[str] = []
+    for k, spec in schema_flat.items():
+        desc = str(spec.get("description") or "").strip()
+        label = str(spec.get("admin_label") or "").strip()
+        if desc and label and desc.rstrip(".").lower() == label.rstrip(".").lower():
+            errs.append(f"{k}: description repeats admin_label {label!r}")
+        m = _INTERNAL_ID_RE.search(desc)
+        if m:
+            errs.append(f"{k}: description contains internal ID {m.group(0)!r}")
+    return errs
 
 
 def _flatten_schema(schema: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -442,6 +457,7 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
         kit_root, schema_groups, set(schema_flat.keys())
     )
     errors.extend(ref_errors)
+    errors.extend(_check_schema_descriptions(schema_flat))
 
     locked_count = sum(1 for spec in schema_flat.values() if spec.get("locked") is True)
     total_count = len(schema_flat)

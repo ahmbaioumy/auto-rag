@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.config import ConfigService, EngineConfig, get_message, get_prompt
 from autorag.engine.egress_guard import (
     EgressGuard,
     build_guarded_httpx_client,
@@ -55,7 +55,7 @@ def validate_loopback_endpoint(url: str, *, config_service: ConfigService | None
     expected_host = str(svc.safety_floor("network.engine_host"))
     parsed = urlparse(url)
     if parsed.hostname != expected_host:
-        raise ModelAdapterError(f"OFF-HOST-007: Non-loopback endpoint rejected: {url}")
+        raise ModelAdapterError(svc.get_message("MSG-MOD-01", endpoint_url=url))
 
 
 def build_offline_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
@@ -78,11 +78,16 @@ def verify_gguf_sha256(
     svc = config_service or ConfigService()
     msg_off_02 = svc.get_message("MSG-OFF-02", filename=gguf_path.name)
     if not gguf_path.is_file():
-        raise ModelAdapterError(f"OFF-CHK-006 / MSG-OFF-02: {msg_off_02} (missing {gguf_path})")
+        raise ModelAdapterError(svc.get_message("MSG-MOD-02", label=msg_off_02, path=gguf_path))
     actual = sha256_file(gguf_path)
     if actual != expected_sha256.strip().upper():
         raise ModelAdapterError(
-            f"OFF-CHK-006 / MSG-OFF-02: {msg_off_02} ({actual} != {expected_sha256})"
+            svc.get_message(
+                "MSG-MOD-03",
+                label=msg_off_02,
+                actual=actual,
+                expected=expected_sha256,
+            )
         )
     return True
 
@@ -92,9 +97,11 @@ def parse_json_schema_content(content: str, required_keys: set[str]) -> dict[str
     try:
         obj = json.loads(content)
     except json.JSONDecodeError as exc:
-        raise ModelAdapterError(f"Invalid JSON-schema output from llama-server: {exc}") from exc
+        raise ModelAdapterError(get_message("MSG-MOD-04", error=exc)) from exc
     if not isinstance(obj, dict) or not required_keys.issubset(obj.keys()):
-        raise ModelAdapterError(f"JSON-schema output missing required keys {required_keys}: {obj}")
+        raise ModelAdapterError(
+            get_message("MSG-MOD-05", missing=required_keys, payload=obj)
+        )
     return obj
 
 
@@ -243,7 +250,7 @@ class LocalModelAdapter:
             return system_prompt.strip()
         if self._slot.system_prompt_file is not None:
             return self._slot.system_prompt_file.read_text(encoding="utf-8").strip()
-        return "Respond only with valid JSON matching the requested schema."
+        return self.config_service.load_prompt("default_json_system_prompt")
 
     def complete_json(
         self,
@@ -284,7 +291,7 @@ class LocalModelAdapter:
             },
         }
         if not assert_no_db_credentials(payload):
-            raise ModelAdapterError("OFF-SEC-001: Database credentials detected in model payload.")
+            raise ModelAdapterError(self.config_service.get_message("MSG-MOD-06"))
 
         self._acquire_slot(port)
         try:
@@ -384,11 +391,17 @@ class LlamaServerProcess:
     def start(self) -> str:
         """Verify binary and GGUF SHA-256, bind 127.0.0.1 ephemeral port, and wait for /health."""
         if not self.llama_exe.is_file():
-            raise ModelAdapterError(f"OFF-CHK-006: Missing llama-server binary: {self.llama_exe}")
+            raise ModelAdapterError(
+                self.config_service.get_message("MSG-MOD-07", exe_path=self.llama_exe)
+            )
         actual_bin_sha = sha256_file(self.llama_exe)
         if actual_bin_sha != self.expected_llama_sha256:
             raise ModelAdapterError(
-                f"OFF-CHK-006: llama-server SHA-256 mismatch: {actual_bin_sha} != {self.expected_llama_sha256}"
+                self.config_service.get_message(
+                    "MSG-MOD-08",
+                    actual=actual_bin_sha,
+                    expected=self.expected_llama_sha256,
+                )
             )
         verify_gguf_sha256(self.gguf_path, self.expected_gguf_sha256, config_service=self.config_service)
 
@@ -429,7 +442,11 @@ class LlamaServerProcess:
                 if self.proc.poll() is not None:
                     err = (self.proc.stderr.read() or b"").decode("utf-8", errors="replace") if self.proc.stderr else ""
                     raise ModelAdapterError(
-                        f"llama-server exited early ({self.proc.returncode}): {err[:400]}"
+                        self.config_service.get_message(
+                            "MSG-MOD-09",
+                            returncode=self.proc.returncode,
+                            tail=err[:400],
+                        )
                     )
                 try:
                     resp = client.get(f"{self.base_url}/health")
@@ -440,7 +457,9 @@ class LlamaServerProcess:
                 time.sleep(self.health_poll_sec)
 
         self.stop()
-        raise ModelAdapterError(f"Timed out waiting for llama-server /health at {self.base_url}")
+        raise ModelAdapterError(
+            self.config_service.get_message("MSG-MOD-10", health_url=self.base_url)
+        )
 
     def stop(self) -> bool:
         """Terminate llama-server cleanly, falling back to kill."""
