@@ -390,6 +390,34 @@ Not proven here: company network use, i.e. internal hostname / private-IP pinnin
 - "Owner override 2026-12-15: final S2 audit by sonnet-investigator (same model as round-3/Tiny worker) per owner instruction; all other-family seats limited/blocked/broken."
 - "S5.a fix db2600c audited by sonnet-investigator: PASS, 4 minors to post-G1 list."
 
+### 10c.9 Admin: certificate expiry, Undo and teardown
+SQLEXPRESS uses a test certificate until 2036-12-12. Run the Undo command before then, or replace the certificate.
+
+Order: teardown first (non-elevated), then Undo (elevated). `<REPO>` is the absolute path of the repo checkout.
+
+1. Teardown (non-elevated, no UAC): drops database `AutoRAG_G1_Test`, login `autorag_ro` and the keyring entry (service `autorag-sql`, user `autorag_ro`):
+```powershell
+<REPO>\autorag_staging\python\python.exe -c "from autorag.testsupport.sql_fixture_driver import run_fixture_db_teardown as t; print(t())"
+```
+(Run from `<REPO>`. It calls `PROJECT_HQ/tools/sql_test_fixture_db.ps1` with `{"op":"teardown"}` on stdin; expected last line `{"status":"PASS","op":"teardown"}`.)
+
+2. Undo the server change (one UAC click; same `-StatePath`/`-ResultPath`/`-RepoRoot` as the Apply):
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "<REPO>\PROJECT_HQ\tools\sql_test_fixture_run.ps1" -Mode Undo -StatePath "<REPO>\autorag_staging\sql_test_fixture_state.json" -ResultPath "<REPO>\autorag_staging\sql_test_fixture_result.json" -RepoRoot "<REPO>"
+```
+Undo restores the saved registry values, removes the test certificate and its private key by saved thumbprint, and restarts the SQLEXPRESS service. It was not run in this WO.
+
+The 7 registry keys changed by Apply (under `HKLM\SOFTWARE\Microsoft\Microsoft SQL Server\MSSQL16.SQLEXPRESS\MSSQLServer`, before -> after):
+- `SuperSocketNetLib\Certificate`: "" -> `4acdab0d3d82f5f788f8eb8959061dc37a224f65`
+- `SuperSocketNetLib\Tcp\Enabled`: 0 -> 1
+- `SuperSocketNetLib\Tcp\ListenOnAllIPs`: 1 -> 0
+- `SuperSocketNetLib\Tcp\IP12\Enabled`: 0 -> 1 (IP12 = 127.0.0.1)
+- `SuperSocketNetLib\Tcp\IP12\TcpDynamicPorts`: "0" -> ""
+- `SuperSocketNetLib\Tcp\IP12\TcpPort`: "" -> "14330"
+- `SuperSocketNetLib\Tcp\IPAll\TcpDynamicPorts`: "0" -> ""
+
+S5.b note: per-negative counters (cleartext_login7_count, client_bytes_after_handshake) are enforced == 0 in code (prove_g1_live_sql.py:669-673); JSON records the booleans.
+
 ## 11. WO-G1-REUSE (Items a, b, d; V1–V9)
 
 - **Authority:** `PROJECT_HQ/WORK_ORDERS/WO-G1-REUSE-STAMP.md`, `PROJECT_HQ/WORK_ORDERS/WO-G1-REUSE-plan.md` v2 (SHA-256 `3A03DDB550380C5D4608D4D7CECA6BA37189BD7252B27A03244DA52144CBABFA`).
