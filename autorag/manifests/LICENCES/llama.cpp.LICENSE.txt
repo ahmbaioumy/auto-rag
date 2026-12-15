@@ -1,3 +1,0 @@
-ggml-org/llama.cpp (release b13269)
-Licensed under the MIT License.
-Source: https://github.com/ggml-org/llama.cpp/releases/tag/b13269

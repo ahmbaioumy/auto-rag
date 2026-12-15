@@ -1,10 +1,11 @@
 {
-  "schema_version": 1,
-  "generated_utc": "2026-12-14T22:27:43.842654+00:00",
+  "schema_version": 2,
+  "generated_utc": "2026-12-15T00:04:07.260240+00:00",
   "assets": [
     {
       "asset_id": "python-build-standalone",
       "category": "python_runtime",
+      "entry_type": "file",
       "version": "3.12.16+20261211",
       "local_path": "python/python.exe",
       "sha256": "038048509F740557C452715B3868D887B33299E162F917C6EB0837C4777D0F24",
@@ -14,8 +15,22 @@
       "source_origin": "https://github.com/astral-sh/python-build-standalone/releases/tag/20261211"
     },
     {
+      "asset_id": "python-build-standalone-runtime-tree",
+      "category": "python_runtime_tree",
+      "entry_type": "directory_tree",
+      "version": "3.12.16+20261211",
+      "local_path": "python",
+      "sha256": "DE291B39DE6DDF091116F8C31505D7AEEE2AC5BA92533023C3B393DDC050C5D6",
+      "file_count": 3936,
+      "size_bytes": 171449773,
+      "code_licence": "PSF-2.0 / MPL-2.0",
+      "weight_licence": null,
+      "source_origin": "https://github.com/astral-sh/python-build-standalone/releases/tag/20261211"
+    },
+    {
       "asset_id": "llama-server",
       "category": "llm_binary",
+      "entry_type": "file",
       "version": "b13269",
       "local_path": "llama_cpp/llama-server.exe",
       "sha256": "51C54D87C7DAA1A74FB5A4704FF1CE0B8F11F964F49E41B8DF97E7C8E337E68C",
@@ -25,19 +40,36 @@
       "source_origin": "https://github.com/ggml-org/llama.cpp/releases/tag/b13269"
     },
     {
+      "asset_id": "llama-cpp-runtime-tree",
+      "category": "llm_runtime_tree",
+      "entry_type": "directory_tree",
+      "version": "b13269",
+      "local_path": "llama_cpp",
+      "sha256": "D951CCF839E82B3FC68219F7370705C5D38FE755742A7E66EAD2FF32829F5060",
+      "file_count": 52,
+      "size_bytes": 71404317,
+      "code_licence": "MIT / Apache-2.0",
+      "weight_licence": null,
+      "source_origin": "https://github.com/ggml-org/llama.cpp/releases/tag/b13269"
+    },
+    {
       "asset_id": "qwen2.5-0.5b-instruct-q4_k_m",
       "category": "gguf_model",
+      "entry_type": "file",
       "version": "9217f5db79a29953eb74d5343926648285ec7e67",
       "local_path": "models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
       "sha256": "74A4DA8C9FDBCD15BD1F6D01D621410D31C6FC00986F5EB687824E7B93D7A9DB",
       "size_bytes": 491400032,
       "code_licence": "Apache-2.0",
       "weight_licence": "Apache-2.0",
+      "dpapi_keyring_service": "autorag_g0",
+      "dpapi_keyring_key": "qwen2.5-0.5b-instruct-q4_k_m",
       "source_origin": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/commit/9217f5db79a29953eb74d5343926648285ec7e67"
     },
     {
       "asset_id": "anyio==4.16.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "4.16.0",
       "local_path": "wheelhouse/anyio-4.16.0-py3-none-any.whl",
       "sha256": "C66AE634E0B8228396B801741BEB3294326D4B6102F7BBA4041C0DFB58C29026",
@@ -49,17 +81,20 @@
     {
       "asset_id": "certifi==2026.11.20",
       "category": "wheel",
+      "entry_type": "file",
       "version": "2026.11.20",
       "local_path": "wheelhouse/certifi-2026.11.20-py3-none-any.whl",
       "sha256": "7422DF25243767B9877031A2248CB14D09DDAC9BEEE846F4CEF3D5C9191D488F",
       "size_bytes": 127913,
       "code_licence": "MPL-2.0",
       "weight_licence": null,
-      "source_origin": "https://pypi.org/simple"
+      "source_origin": "https://pypi.org/simple",
+      "pm_exception": "PM Fix Round 1 explicit MPL-2.0 exception for certifi"
     },
     {
       "asset_id": "cffi==2.1.1",
       "category": "wheel",
+      "entry_type": "file",
       "version": "2.1.1",
       "local_path": "wheelhouse/cffi-2.1.1-cp312-cp312-win_amd64.whl",
       "sha256": "F53E442B08449D42821FA4A4FBA000095AF9F62742A500F978A9F557EC44339A",
@@ -71,6 +106,7 @@
     {
       "asset_id": "colorama==0.4.6",
       "category": "wheel",
+      "entry_type": "file",
       "version": "0.4.6",
       "local_path": "wheelhouse/colorama-0.4.6-py2.py3-none-any.whl",
       "sha256": "4F1D9991F5ACC0CA119F9D443620B77F9D6B33703E51011C16BAF57AFB285FC6",
@@ -82,6 +118,7 @@
     {
       "asset_id": "cryptography==51.0.1",
       "category": "wheel",
+      "entry_type": "file",
       "version": "51.0.1",
       "local_path": "wheelhouse/cryptography-51.0.1-cp311-abi3-win_amd64.whl",
       "sha256": "4CFF43C6FDE29ACF0466ADCA952A9BE5832E08FC4486D2E2BC500578B15C4854",
@@ -93,6 +130,7 @@
     {
       "asset_id": "h11==0.16.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "0.16.0",
       "local_path": "wheelhouse/h11-0.16.0-py3-none-any.whl",
       "sha256": "63CF8BBE7522DE3BF65932FDA1D9C2772064FFB3DAE62D55932DA54B31CB6C86",
@@ -104,6 +142,7 @@
     {
       "asset_id": "httpcore==1.0.9",
       "category": "wheel",
+      "entry_type": "file",
       "version": "1.0.9",
       "local_path": "wheelhouse/httpcore-1.0.9-py3-none-any.whl",
       "sha256": "2D400746A40668FC9DEC9810239072B40B4484B640A8C38FD654A024C7A1BF55",
@@ -115,6 +154,7 @@
     {
       "asset_id": "httpx==0.29.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "0.29.0",
       "local_path": "wheelhouse/httpx-0.29.0-py3-none-any.whl",
       "sha256": "6734DCF742CED6E8018E45D3F9F7728975B6B3E1085A24F3E2C056069D858BD1",
@@ -126,6 +166,7 @@
     {
       "asset_id": "idna==3.22",
       "category": "wheel",
+      "entry_type": "file",
       "version": "3.22",
       "local_path": "wheelhouse/idna-3.22-py3-none-any.whl",
       "sha256": "31A31AF1332D71003834BBA75D6ACE36B5C68932A27E803D745D3FB0E78988E4",
@@ -137,6 +178,7 @@
     {
       "asset_id": "iniconfig==2.3.1",
       "category": "wheel",
+      "entry_type": "file",
       "version": "2.3.1",
       "local_path": "wheelhouse/iniconfig-2.3.1-py3-none-any.whl",
       "sha256": "9121E2C1FDB355232495BE3194C8DFE87CCC2D5DEE45947B78E68F499790D7A7",
@@ -148,6 +190,7 @@
     {
       "asset_id": "jaraco.classes==3.4.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "3.4.0",
       "local_path": "wheelhouse/jaraco.classes-3.4.0-py3-none-any.whl",
       "sha256": "F662826B6BED8CACE05E7FF873CE0F9283B5C924470FE664FFF1C2F00F581790",
@@ -159,6 +202,7 @@
     {
       "asset_id": "jaraco_context==6.1.2",
       "category": "wheel",
+      "entry_type": "file",
       "version": "6.1.2",
       "local_path": "wheelhouse/jaraco_context-6.1.2-py3-none-any.whl",
       "sha256": "BF8150B79A2D5D91AE48629D8B427A8F7BA0E1097DD6202A9059F29A36379535",
@@ -170,6 +214,7 @@
     {
       "asset_id": "jaraco_functools==4.6.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "4.6.0",
       "local_path": "wheelhouse/jaraco_functools-4.6.0-py3-none-any.whl",
       "sha256": "99E3DC0060C5CBE8FCD1CDB36258E2A65CA40F1566B2033B12ABB1BB44DD3C30",
@@ -181,6 +226,7 @@
     {
       "asset_id": "keyring==25.7.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "25.7.0",
       "local_path": "wheelhouse/keyring-25.7.0-py3-none-any.whl",
       "sha256": "BE4A0B195F149690C166E850609A477C532DDBFBAED96A404D4E43F8D5E2689F",
@@ -192,6 +238,7 @@
     {
       "asset_id": "more_itertools==11.2.1",
       "category": "wheel",
+      "entry_type": "file",
       "version": "11.2.1",
       "local_path": "wheelhouse/more_itertools-11.2.1-py3-none-any.whl",
       "sha256": "35A7377EDD1DD6608DCB2CDF534DED55EA32D49448875AD042CD3F879FB1DED0",
@@ -203,6 +250,7 @@
     {
       "asset_id": "packaging==26.4",
       "category": "wheel",
+      "entry_type": "file",
       "version": "26.4",
       "local_path": "wheelhouse/packaging-26.4-py3-none-any.whl",
       "sha256": "81383611A09C1BC0B08B76E0FD5829D7C6824C65B27A6AEE339DA133F4233EA2",
@@ -214,6 +262,7 @@
     {
       "asset_id": "pluggy==1.7.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "1.7.0",
       "local_path": "wheelhouse/pluggy-1.7.0-py3-none-any.whl",
       "sha256": "7DD7B0D8832BA3CB632C306926DED123429211B83641B35DC5C41AD2D34F9BEC",
@@ -225,6 +274,7 @@
     {
       "asset_id": "psutil==7.0.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "7.0.0",
       "local_path": "wheelhouse/psutil-7.0.0-cp37-abi3-win_amd64.whl",
       "sha256": "4CF3D4EB1AA9B348DEC30105C55CD9B7D4629285735A102BEB4441E38DB90553",
@@ -236,6 +286,7 @@
     {
       "asset_id": "pycparser==3.12",
       "category": "wheel",
+      "entry_type": "file",
       "version": "3.12",
       "local_path": "wheelhouse/pycparser-3.12-py3-none-any.whl",
       "sha256": "A076F3F489B39B43ED13563A1DAFE42447445BEC2E294154EC5C57FCDDA4C85E",
@@ -247,6 +298,7 @@
     {
       "asset_id": "pygments==2.21.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "2.21.0",
       "local_path": "wheelhouse/pygments-2.21.0-py3-none-any.whl",
       "sha256": "2363C69B61C4A97C838DA3B130DCD6468F4848992B21A82F2A63EC34377137D9",
@@ -258,17 +310,21 @@
     {
       "asset_id": "pymssql==2.4.8",
       "category": "wheel",
+      "entry_type": "file",
       "version": "2.4.8",
       "local_path": "wheelhouse/pymssql-2.4.8-cp312-cp312-win_amd64.whl",
       "sha256": "6E9441C94246A87364AD32E5EED92F77FB00F273287FD587376B51304E827018",
       "size_bytes": 2466051,
       "code_licence": "LGPL-2.1",
       "weight_licence": null,
-      "source_origin": "https://pypi.org/simple"
+      "source_origin": "https://pypi.org/simple",
+      "dynamically_replaceable": true,
+      "pm_exception": "PM Ruling #7 / D22: unmodified dynamically replaceable LGPL-2.1 wheel"
     },
     {
       "asset_id": "pytest==9.2.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "9.2.0",
       "local_path": "wheelhouse/pytest-9.2.0-py3-none-any.whl",
       "sha256": "07ACDCF88EC174F907DC01AF70BF52D49B014BBAB03FAEEADE31C96B18C2E588",
@@ -280,6 +336,7 @@
     {
       "asset_id": "pywin32_ctypes==0.2.3",
       "category": "wheel",
+      "entry_type": "file",
       "version": "0.2.3",
       "local_path": "wheelhouse/pywin32_ctypes-0.2.3-py3-none-any.whl",
       "sha256": "8A1513379D709975552D202D942D9837758905C8D01EB82B8BCC30918929E7B8",
@@ -291,6 +348,7 @@
     {
       "asset_id": "pyyaml==6.0.4",
       "category": "wheel",
+      "entry_type": "file",
       "version": "6.0.4",
       "local_path": "wheelhouse/pyyaml-6.0.4-cp312-cp312-win_amd64.whl",
       "sha256": "131D11BD9B60D705A6388366D77ED67850995A4D2BE85FE149785A257C17E531",
@@ -302,6 +360,7 @@
     {
       "asset_id": "typing_extensions==4.16.0",
       "category": "wheel",
+      "entry_type": "file",
       "version": "4.16.0",
       "local_path": "wheelhouse/typing_extensions-4.16.0-py3-none-any.whl",
       "sha256": "481CAA481374E813C1B176ADA14E97F1F67A4539CE9CFEB3F350D78D6370C2E8",

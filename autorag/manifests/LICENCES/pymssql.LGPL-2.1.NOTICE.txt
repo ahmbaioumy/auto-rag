@@ -1,2 +1,0 @@
-pymssql 2.4.8 (unmodified cp312-win_amd64 wheel, dynamically replaceable).
-Licensed under LGPL-2.1 (permitted per PM Ruling #7 / D22).

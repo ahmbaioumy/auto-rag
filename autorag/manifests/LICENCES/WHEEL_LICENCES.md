@@ -1,4 +1,4 @@
-# G0 Staged Binary Wheel Licences
+# G0 Staged Binary Wheel Licences (Upstream Texts Extracted)
 
 - anyio-4.16.0-py3-none-any.whl: MIT
 - certifi-2026.11.20-py3-none-any.whl: MPL-2.0
