@@ -8,8 +8,8 @@ Scope verified:
    allowed values, and numeric ranges).
 3. Config Key Map tables in docs/contracts/*.md (validates EVERY row — FAILS on unknown
    groups and unknown keys outside config.schema.yaml and the 25 documented OI-01 G1 keys).
-4. Backticked group.key references across active docs (docs/contracts/*.md,
-   docs/OWNER_DECISIONS.md, docs/PRD.md).
+4. Backticked group.key references across all active *.md (every markdown file except those
+   marked HISTORICAL in docs/KIT_FILE_MAP.md); misspelled known groups are rejected.
 5. Schema setting & locked counts (198 settings, 12 locked) in PRD.md, OWNER_DECISIONS.md,
    and PROJECT_HQ/02_STRUCTURE.md.
 """
@@ -55,9 +55,16 @@ G1_PENDING_KEYS_OI_01 = frozenset({
     "verifier.timeout_ms",
 })
 
-# Documented pack-level YAML keys cited in PRD.md (not engine config.schema.yaml keys)
+# Documented pack-level YAML keys cited in active docs (not engine config.schema.yaml keys)
 PACK_YAML_KEYS = frozenset({
     "diagnosis.materiality",  # PRD.md:776 — domain pack YAML key (DIAGNOSTIC_VALIDATION.md)
+    "diagnosis.checks",  # diagnosis-engine SKILL.md — domain pack check list
+    "files.definitions",  # docs/DOMAIN_PACK_CONTRACT.md:55 — domain pack file definitions
+})
+
+# Keys removed by an owner decision; historical docs may cite them without implying they exist.
+LEGACY_REMOVED_KEYS = frozenset({
+    "evaluation.mapping_accuracy_min_pct",  # removed by D21; only CHANGELOG.md cites it
 })
 
 _TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
@@ -192,36 +199,79 @@ def _check_config_key_map_tables(
     return rows_checked, errors
 
 
+def _historical_doc_paths(kit_root: Path) -> set[Path]:
+    """Return resolved paths of docs marked HISTORICAL in docs/KIT_FILE_MAP.md (column 6)."""
+    file_map = kit_root / "docs" / "KIT_FILE_MAP.md"
+    if not file_map.is_file():
+        return set()
+    historical: set[Path] = set()
+    prefix = kit_root.name + "/"
+    for line in file_map.read_text(encoding="utf-8").splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 7 or cells[5] != "HISTORICAL":
+            continue
+        ref = cells[0].strip("`").strip()
+        if not ref:
+            continue
+        if ref.startswith(prefix):
+            ref = ref[len(prefix):]
+        historical.add((kit_root / ref).resolve())
+    return historical
+
+
+def _active_doc_files(kit_root: Path) -> list[Path]:
+    """All *.md under the kit root except docs marked HISTORICAL in KIT_FILE_MAP.md."""
+    historical = _historical_doc_paths(kit_root)
+    return sorted(p for p in kit_root.rglob("*.md") if p.resolve() not in historical)
+
+
 def _check_doc_group_key_references(
     kit_root: Path,
     schema_groups: set[str],
     schema_keys: set[str],
-) -> tuple[int, int, list[str]]:
-    """Validate Config Key Map tables (strict on unknown groups) and backticked group.key refs across active docs."""
+) -> tuple[int, int, int, list[str]]:
+    """Validate Config Key Map tables and backticked group.key refs across all active docs.
+
+    A backticked token is treated as a config reference when its group is a schema/G1 group OR
+    its key name is a known schema/G1 key name (catching misspelled groups), or when it is a
+    documented pack-level key. Filenames and module attributes are therefore ignored.
+    """
     contract_docs = sorted((kit_root / "docs" / "contracts").glob("*.md"))
-    active_docs = list(contract_docs) + [
-        kit_root / "docs" / "OWNER_DECISIONS.md",
-        kit_root / "docs" / "PRD.md",
-    ]
     map_rows, errors = _check_config_key_map_tables(contract_docs, schema_groups, schema_keys)
 
     g1_groups = {k.split(".")[0] for k in G1_PENDING_KEYS_OI_01}
     all_known_groups = schema_groups | g1_groups
+    all_known_keys = set(schema_keys) | set(G1_PENDING_KEYS_OI_01)
+    known_key_names = {k.split(".", 1)[1] for k in all_known_keys}
     pat = re.compile(r"`([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)`")
     checked_refs = 0
+    active_docs = _active_doc_files(kit_root)
     for md in active_docs:
-        if not md.is_file():
+        try:
+            text = md.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
             continue
-        text = md.read_text(encoding="utf-8")
         for m in pat.finditer(text):
             ref = m.group(1)
-            grp = ref.split(".", 1)[0]
-            if grp not in all_known_groups:
+            grp, key_name = ref.split(".", 1)
+            if ref in LEGACY_REMOVED_KEYS:
+                continue
+            if grp not in all_known_groups and key_name not in known_key_names and ref not in PACK_YAML_KEYS:
                 continue
             checked_refs += 1
-            if ref not in schema_keys and ref not in G1_PENDING_KEYS_OI_01 and ref not in PACK_YAML_KEYS:
-                errors.append(f"{md.name}: unknown config reference '{ref}' (not in config.schema.yaml or OI-01)")
-    return map_rows, checked_refs, errors
+            if ref in all_known_keys or ref in PACK_YAML_KEYS:
+                continue
+            if grp not in all_known_groups:
+                errors.append(
+                    f"{md.name}: unknown config group '{grp}' in reference '{ref}' (misspelled group)"
+                )
+            else:
+                errors.append(
+                    f"{md.name}: unknown config reference '{ref}' (not in config.schema.yaml or OI-01)"
+                )
+    return map_rows, checked_refs, len(active_docs), errors
 
 
 def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
@@ -264,7 +314,7 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
                     for msg in _validate_value(k, val, schema_flat[k], is_profile=True)
                 )
 
-    map_rows, refs_checked, ref_errors = _check_doc_group_key_references(
+    map_rows, refs_checked, ref_docs_checked, ref_errors = _check_doc_group_key_references(
         kit_root, schema_groups, set(schema_flat.keys())
     )
     errors.extend(ref_errors)
@@ -296,8 +346,9 @@ def run_checks(kit_root: Path = KIT_ROOT) -> dict[str, Any]:
         "profiles_checked": profile_count,
         "map_rows_checked": map_rows,
         "doc_refs_checked": refs_checked,
+        "ref_docs_checked": ref_docs_checked,
         "docs_checked": len(doc_targets),
-        "ref_scan_scope": "docs/contracts/*.md + docs/OWNER_DECISIONS.md + docs/PRD.md",
+        "ref_scan_scope": "all active *.md (KIT_FILE_MAP HISTORICAL excluded)",
     }
 
 

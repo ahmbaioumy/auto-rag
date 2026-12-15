@@ -52,5 +52,50 @@ class TestCheckKit(unittest.TestCase):
             self.assertIn("unknown config group 'bogus_group'", errs[0])
 
 
+    def _make_kit(self, tmp: str) -> Path:
+        root = Path(tmp) / "CX_Knowledge_Assistant_Build_Kit"
+        (root / "docs" / "contracts").mkdir(parents=True)
+        return root
+
+    def test_doc_ref_flags_misspelled_group_with_known_key(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_kit(tmp)
+            (root / "docs" / "ACTIVE.md").write_text("See `ap.test_mode`.\n", encoding="utf-8")
+            _rows, checked, _docs, errs = ck._check_doc_group_key_references(
+                root, {"app"}, {"app.test_mode"}
+            )
+            self.assertEqual(checked, 1)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("unknown config group 'ap'", errs[0])
+
+    def test_doc_ref_ignores_historical_and_legacy_removed(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_kit(tmp)
+            (root / "docs" / "KIT_FILE_MAP.md").write_text(
+                "| File | A | B | C | D | E | F |\n"
+                "|---|---|---|---|---|---|---|\n"
+                "| `docs/OLD.md` | a | b | c | d | HISTORICAL | f |\n",
+                encoding="utf-8",
+            )
+            (root / "docs" / "OLD.md").write_text("Old `app.stale_key`.\n", encoding="utf-8")
+            (root / "docs" / "ACTIVE.md").write_text(
+                "Good `app.test_mode`; removed `evaluation.mapping_accuracy_min_pct`.\n",
+                encoding="utf-8",
+            )
+            _rows, checked, _docs, errs = ck._check_doc_group_key_references(
+                root,
+                {"app", "evaluation"},
+                {"app.test_mode"},
+            )
+            self.assertEqual(checked, 1)
+            self.assertEqual(errs, [])
+
+
 if __name__ == "__main__":
     unittest.main()
