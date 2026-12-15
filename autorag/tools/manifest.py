@@ -106,7 +106,15 @@ def validate_licence(
                 f"LGPL-2.1 is only permitted for exact packages {sorted(LGPL_2_1_EXACT_ASSETS)} (D22), rejected for '{asset_id}'"
             )
         if asset is None:
-            raise ManifestVerificationError(f"LGPL-2.1 for '{asset_id}' requires asset metadata with boolean dynamic_link=true and unmodified=true")
+            raise ManifestVerificationError(
+                f"LGPL-2.1 for '{asset_id}' requires asset metadata with strict booleans "
+                "dynamically_replaceable=true, dynamic_link=true and unmodified=true"
+            )
+        repl = asset.get("dynamically_replaceable")
+        if type(repl) is not bool or repl is not True:
+            raise ManifestVerificationError(
+                f"LGPL-2.1 for '{asset_id}' requires strict boolean dynamically_replaceable=true (got {repl!r})"
+            )
         dyn = asset.get("dynamic_link")
         if type(dyn) is not bool or dyn is not True:
             raise ManifestVerificationError(

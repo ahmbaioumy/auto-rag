@@ -143,27 +143,31 @@ class TestManifestVerifier(unittest.TestCase):
                 with self.assertRaises(manifest_mod.ManifestVerificationError):
                     manifest_mod.verify_manifest(manifest_path, anchor_path, staging)
 
-        # LGPL-2.1 allowed ONLY for exact pymssql with strict boolean dynamic_link=True and unmodified=True
+        # LGPL-2.1 allowed ONLY for exact pymssql with strict booleans dynamically_replaceable/dynamic_link/unmodified=True
         with tempfile.TemporaryDirectory() as tmp:
             staging, _, _, manifest_path, anchor_path = self._create_fixture(
                 Path(tmp),
                 pkg_name="pymssql==2.4.8",
                 licence="LGPL-2.1",
-                extra_fields={"dynamic_link": True, "unmodified": True},
+                extra_fields={"dynamically_replaceable": True, "dynamic_link": True, "unmodified": True},
             )
             res = manifest_mod.verify_manifest(manifest_path, anchor_path, staging)
             self.assertEqual(res["status"], "PASS")
 
-        # Missing, non-boolean, or False dynamic_link / unmodified -> FAIL
+        # Missing, non-boolean, or False dynamically_replaceable / dynamic_link / unmodified -> FAIL
         bad_lgpl_cases = [
             ("pymssql==2.4.8", {}),
-            ("pymssql==2.4.8", {"dynamic_link": False, "unmodified": True}),
-            ("pymssql==2.4.8", {"dynamic_link": "true", "unmodified": True}),
-            ("pymssql==2.4.8", {"dynamic_link": 1, "unmodified": True}),
-            ("pymssql==2.4.8", {"dynamic_link": True}),
-            ("pymssql==2.4.8", {"dynamic_link": True, "unmodified": "true"}),
-            ("pymssql-evil==1.0.0", {"dynamic_link": True, "unmodified": True}),
-            ("otherpkg==1.0.0", {"dynamic_link": True, "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamic_link": True, "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamically_replaceable": False, "dynamic_link": True, "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamically_replaceable": "true", "dynamic_link": True, "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamically_replaceable": 1, "dynamic_link": True, "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamically_replaceable": True, "dynamic_link": False, "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamically_replaceable": True, "dynamic_link": "true", "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamically_replaceable": True, "dynamic_link": 1, "unmodified": True}),
+            ("pymssql==2.4.8", {"dynamically_replaceable": True, "dynamic_link": True}),
+            ("pymssql==2.4.8", {"dynamically_replaceable": True, "dynamic_link": True, "unmodified": "true"}),
+            ("pymssql-evil==1.0.0", {"dynamically_replaceable": True, "dynamic_link": True, "unmodified": True}),
+            ("otherpkg==1.0.0", {"dynamically_replaceable": True, "dynamic_link": True, "unmodified": True}),
         ]
         for pkg, fields in bad_lgpl_cases:
             with tempfile.TemporaryDirectory() as tmp:
