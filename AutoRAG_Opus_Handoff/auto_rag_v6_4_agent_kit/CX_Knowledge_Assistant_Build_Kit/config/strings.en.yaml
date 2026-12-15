@@ -18,3 +18,4 @@ messages:
   MSG-CFG-03: "Invalid setting '{config_key}': {detail}"
   MSG-CFG-04: "Safety floor violation on '{config_key}': must be {expected_val}."
   MSG-CFG-05: "Invalid setting '{config_key}': '{value}' requires '{required_key}' to be true."
+  MSG-CFG-06: "Secret setting '{config_key}' cannot be saved in plain-text config; store secrets in the OS keychain only."

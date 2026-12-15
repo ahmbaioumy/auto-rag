@@ -196,6 +196,8 @@ class ConfigService:
 
         self._schema = self._read_yaml_dict(self.schema_path, "schema")
         self._locked_keys: dict[str, Any] = {}
+        self._secret_keys: set[str] = set()
+        self._secret_list_fields: dict[str, tuple[str, ...]] = {}
         self.schema_keys: set[str] = set()
         section_fields: dict[str, tuple[Any, Any]] = {}
 
@@ -207,6 +209,10 @@ class ConfigService:
                 self.schema_keys.add(dotted)
                 if meta.get("locked"):
                     self._locked_keys[dotted] = meta.get("default")
+                if meta.get("secret"):
+                    self._secret_keys.add(dotted)
+                if meta.get("type") in ("list[connection]", "list[web_site]"):
+                    self._secret_list_fields[dotted] = ("password",)
             section_model = _make_section_model(group, entries)
             section_fields[group] = (section_model, Field(...))
 
@@ -232,6 +238,14 @@ class ConfigService:
         if not isinstance(spec, dict) or "default" not in spec:
             raise ConfigError(f"Setting '{dotted_key}' is missing from config.schema.yaml.")
         return spec["default"]
+
+    def sql_allowed_functions(self) -> frozenset[str]:
+        """Return the normalized SQL function allowlist from g1_config.yaml."""
+        g1_cfg = load_proof_config(_G1_PATHS_CONFIG)
+        raw = g1_cfg.get("sql_guard", {}).get("allowed_functions")
+        if not isinstance(raw, list) or not raw:
+            raise ConfigError("Missing or empty 'sql_guard.allowed_functions' in g1_config.yaml.")
+        return frozenset(str(fn).strip().lower() for fn in raw if str(fn).strip())
 
     def _validate_and_build(self, merged: dict[str, Any]) -> EngineConfig:
         # 1. Enforce locked keys first with clear field-naming error.
@@ -277,6 +291,32 @@ class ConfigService:
                     expected_val=repr(locked_host),
                 )
             )
+        locked_resolve = self.safety_floor("network.resolve_and_check_ip")
+        if cfg.get("network.resolve_and_check_ip") is not bool(locked_resolve):
+            raise ConfigError(
+                self.get_message(
+                    "MSG-CFG-04",
+                    config_key="network.resolve_and_check_ip",
+                    expected_val=repr(locked_resolve),
+                )
+            )
+        for dotted in sorted(self._secret_keys):
+            if cfg.get(dotted) is not None:
+                raise ConfigError(self.get_message("MSG-CFG-06", config_key=dotted))
+        for dotted, secret_fields in sorted(self._secret_list_fields.items()):
+            items = cfg.get(dotted)
+            if isinstance(items, list):
+                for idx, item in enumerate(items):
+                    if not isinstance(item, dict):
+                        continue
+                    for field_name in secret_fields:
+                        if field_name in item and item[field_name] is not None:
+                            raise ConfigError(
+                                self.get_message(
+                                    "MSG-CFG-06",
+                                    config_key=f"{dotted}[{idx}].{field_name}",
+                                )
+                            )
         if cfg.get("sources.sql_driver") == "python-tds" and not cfg.get("sources.python_tds_enabled"):
             raise ConfigError(
                 self.get_message(

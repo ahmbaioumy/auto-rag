@@ -173,6 +173,7 @@ network:
   resolve_and_check_ip:
     type: bool
     default: true
+    locked: true
     screen: Settings > Network
     help: Check the real address a name resolves to before connecting, so a name cannot point outside the allowed list.
     admin_label: Verify host IP before connect

@@ -159,6 +159,49 @@ class TestConfigService(unittest.TestCase):
             raw = yaml.safe_load(target.read_text(encoding="utf-8"))
             self.assertEqual(raw["app"]["company_name"], "Acme Corp")
 
+    def test_f3_rejects_resolve_and_check_ip_false(self) -> None:
+        cfg = self.service.load()
+        self.assertTrue(cfg.get("network.resolve_and_check_ip"))
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            with self.assertRaises(ConfigError) as ctx:
+                self.service.save({"network": {"resolve_and_check_ip": False}}, target_path=target)
+            self.assertIn("network.resolve_and_check_ip", str(ctx.exception))
+            self.assertFalse(target.exists())
+
+    def test_f4_rejects_saving_plaintext_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            with self.assertRaises(ConfigError) as ctx_tok:
+                self.service.save({"network": {"client_token": "plain-secret-token"}}, target_path=target)
+            self.assertIn("network.client_token", str(ctx_tok.exception))
+            self.assertFalse(target.exists())
+
+            conn = {
+                "id": "c1",
+                "name": "ro_sql",
+                "dialect": "sql_server",
+                "server": "10.0.0.5",
+                "database": "metrics_db",
+                "username": "ro_user",
+                "password": "plain-password",
+            }
+            with self.assertRaises(ConfigError) as ctx_pwd:
+                self.service.save({"sources": {"sql_connections": [conn]}}, target_path=target)
+            self.assertIn("password", str(ctx_pwd.exception).lower())
+            self.assertFalse(target.exists())
+
+            site = {
+                "name": "intranet",
+                "address": "https://intranet.local",
+                "username": "u",
+                "password": "plain-site-password",
+            }
+            with self.assertRaises(ConfigError) as ctx_site:
+                self.service.save({"web_reader": {"sites": [site]}}, target_path=target)
+            self.assertIn("password", str(ctx_site.exception).lower())
+            self.assertFalse(target.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

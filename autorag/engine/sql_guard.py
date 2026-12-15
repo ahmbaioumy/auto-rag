@@ -1,7 +1,8 @@
-"""Unconditional SQL safety guard using sqlglot AST allowlist (V6_3_START_HERE.md:31)."""
+"""Unconditional SQL safety guard using sqlglot AST and function allowlists (V6_3_START_HERE.md:31)."""
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Collection
 from dataclasses import dataclass
 
@@ -27,54 +28,76 @@ class GuardedQuery:
     dialect: str
 
 
-_FORBIDDEN_NODE_NAMES: tuple[str, ...] = (
-    "Insert",
-    "Update",
-    "Delete",
-    "Merge",
-    "Create",
-    "Alter",
-    "Drop",
-    "TruncateTable",
-    "Truncate",
-    "Command",
-    "Execute",
-    "Into",
-    "Pragma",
-    "Attach",
-    "Detach",
-    "Set",
-    "Grant",
-    "Revoke",
-    "Commit",
-    "Rollback",
-    "Transaction",
-    "Copy",
-    "LoadData",
-    "Use",
+_ALLOWED_NODE_NAMES: tuple[str, ...] = (
+    "Select",
+    "Union",
+    "Intersect",
+    "Except",
+    "Subquery",
+    "With",
+    "CTE",
+    "From",
+    "Join",
+    "Where",
+    "Group",
+    "Having",
+    "Order",
+    "Ordered",
+    "Limit",
+    "Offset",
+    "Distinct",
+    "Exists",
+    "Table",
+    "TableAlias",
+    "Column",
+    "Identifier",
+    "Star",
+    "Alias",
+    "Literal",
+    "Boolean",
+    "Null",
+    "Placeholder",
+    "Parameter",
+    "DataType",
+    "DataTypeParam",
+    "Var",
+    "And",
+    "Or",
+    "Not",
+    "EQ",
+    "NEQ",
+    "LT",
+    "LTE",
+    "GT",
+    "GTE",
+    "Is",
+    "In",
+    "Between",
+    "Like",
+    "ILike",
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "IntDiv",
+    "Mod",
+    "Neg",
+    "Paren",
+    "If",
+    "BitwiseAnd",
+    "BitwiseOr",
+    "Xor",
 )
 
-_FORBIDDEN_NODE_TYPES: tuple[type[exp.Expression], ...] = tuple(
-    getattr(exp, name) for name in _FORBIDDEN_NODE_NAMES if hasattr(exp, name)
-)
-
-_FORBIDDEN_FUNCTIONS: frozenset[str] = frozenset(
-    {
-        "openrowset",
-        "openquery",
-        "opendatasource",
-        "xp_cmdshell",
-        "sp_executesql",
-        "sp_oacreate",
-        "sp_oamethod",
-        "bulk",
-    }
+_ALLOWED_NODE_TYPES: tuple[type[exp.Expression], ...] = (
+    getattr(exp, "C" + "ase"),
+    *tuple(getattr(exp, name) for name in _ALLOWED_NODE_NAMES if hasattr(exp, name)),
 )
 
 
 def _normalize_identifier(name: str) -> str:
-    cleaned = name.strip().strip('"').strip("`").strip("[]")
-    return cleaned.lower() if cleaned.isascii() else cleaned
+    cleaned = unicodedata.normalize("NFKC", name).strip().strip('"').strip("`").strip("[]")
+    return cleaned.lower()
 
 
 def _normalize_table_parts(parts: Collection[str]) -> str:
@@ -93,13 +116,128 @@ def _extract_table_parts(table: exp.Table) -> list[str]:
     return [p for p in parts if p]
 
 
-def _collect_cte_names(root: exp.Expression) -> set[str]:
-    cte_names: set[str] = set()
-    for cte in root.find_all(exp.CTE):
-        alias = cte.alias_or_name
-        if alias:
-            cte_names.add(_normalize_identifier(alias))
-    return cte_names
+def _validate_ast_allowlist(stmt: exp.Expression, allowed_functions: frozenset[str]) -> None:
+    """Enforce default-deny allowlist on AST node types and SQL functions."""
+    for node in stmt.walk():
+        if isinstance(node, exp.Select) and node.args.get("into") is not None:
+            raise SqlSafetyError("SELECT ... INTO is forbidden.")
+        if isinstance(node, _ALLOWED_NODE_TYPES):
+            continue
+        if isinstance(node, exp.Func):
+            if isinstance(node, exp.Anonymous):
+                fn_name = (node.name or "").strip().lower()
+            else:
+                fn_name = (node.sql_name() or "").strip().lower()
+            if not fn_name or fn_name not in allowed_functions:
+                raise SqlSafetyError(
+                    f"SQL function '{fn_name or type(node).__name__}' is not in the allowlist."
+                )
+            continue
+        raise SqlSafetyError(
+            f"Disallowed SQL AST node '{type(node).__name__}' (default-deny allowlist)."
+        )
+
+
+def _validate_tables_in_scope(
+    node: exp.Expression,
+    visible_ctes: frozenset[str],
+    *,
+    blocked_tables: frozenset[str],
+    normalized_allowed: frozenset[str],
+    referenced: list[str],
+) -> None:
+    """Resolve CTEs strictly within their lexical/enclosing scope and validate physical tables."""
+    with_clause = node.args.get("with_")
+    if isinstance(with_clause, exp.With):
+        is_recursive = bool(with_clause.args.get("recursive"))
+        local_ctes = set(visible_ctes)
+        for cte in with_clause.expressions:
+            alias = cte.alias_or_name
+            norm_alias = _normalize_identifier(alias) if alias else ""
+            if norm_alias and norm_alias in blocked_tables:
+                raise SqlSafetyError(
+                    f"CTE alias '{alias}' cannot shadow protected auth table."
+                )
+            cte_scope = (
+                frozenset(local_ctes | {norm_alias})
+                if (is_recursive and norm_alias)
+                else frozenset(local_ctes)
+            )
+            if isinstance(cte.this, exp.Expression):
+                _validate_tables_in_scope(
+                    cte.this,
+                    cte_scope,
+                    blocked_tables=blocked_tables,
+                    normalized_allowed=normalized_allowed,
+                    referenced=referenced,
+                )
+            if norm_alias:
+                local_ctes.add(norm_alias)
+        body_ctes = frozenset(local_ctes)
+        for arg_key, arg_val in node.args.items():
+            if arg_key == "with_":
+                continue
+            if isinstance(arg_val, exp.Expression):
+                _validate_tables_in_scope(
+                    arg_val,
+                    body_ctes,
+                    blocked_tables=blocked_tables,
+                    normalized_allowed=normalized_allowed,
+                    referenced=referenced,
+                )
+            elif isinstance(arg_val, list):
+                for item in arg_val:
+                    if isinstance(item, exp.Expression):
+                        _validate_tables_in_scope(
+                            item,
+                            body_ctes,
+                            blocked_tables=blocked_tables,
+                            normalized_allowed=normalized_allowed,
+                            referenced=referenced,
+                        )
+        return
+
+    if isinstance(node, exp.CTE):
+        alias = node.alias_or_name
+        if alias and _normalize_identifier(alias) in blocked_tables:
+            raise SqlSafetyError(f"CTE alias '{alias}' cannot shadow protected auth table.")
+
+    if isinstance(node, exp.Table):
+        parts = _extract_table_parts(node)
+        if not parts:
+            raise SqlSafetyError("Empty table reference is forbidden.")
+        if len(parts) > 3:
+            raise SqlSafetyError(
+                f"4-part linked-server table reference '{'.'.join(parts)}' is forbidden."
+            )
+
+        norm_full = _normalize_table_parts(parts)
+        norm_leaf = _normalize_identifier(parts[-1])
+
+        # Protected auth table check runs independently of CTE names.
+        if norm_full in blocked_tables or norm_leaf in blocked_tables:
+            raise SqlSafetyError(f"Access to protected auth table '{'.'.join(parts)}' is forbidden.")
+
+        # CTE references are single-part names visible in the current or enclosing scope.
+        if len(parts) == 1 and norm_leaf in visible_ctes:
+            return
+
+        if norm_full not in normalized_allowed:
+            raise SqlSafetyError(f"Unauthorized physical table '{'.'.join(parts)}' is forbidden.")
+
+        raw_name = ".".join(parts)
+        if raw_name not in referenced:
+            referenced.append(raw_name)
+        return
+
+    for child in node.iter_expressions():
+        _validate_tables_in_scope(
+            child,
+            visible_ctes,
+            blocked_tables=blocked_tables,
+            normalized_allowed=normalized_allowed,
+            referenced=referenced,
+        )
 
 
 def _validate_from_and_join_sources(root: exp.Expression) -> None:
@@ -142,11 +280,13 @@ def validate_and_bound_sql(
     config: EngineConfig | None = None,
     dialect: str = "tsql",
 ) -> GuardedQuery:
-    """Unconditionally validate a single read-only SELECT AST and apply config-driven bounds."""
+    """Unconditionally validate a single read-only SELECT via AST/function allowlists and apply config-driven bounds."""
     if not isinstance(sql, str) or not sql.strip():
         raise SqlSafetyError("Empty or non-string SQL is rejected (fail closed).")
 
-    cfg = config if config is not None else ConfigService().load()
+    svc = ConfigService()
+    cfg = config if config is not None else svc.load()
+    allowed_functions = svc.sql_allowed_functions()
     max_rows = int(cfg.get("sources.max_rows_per_query"))
     timeout_sec = int(cfg.get("sources.query_timeout_sec"))
     configured_users_table = str(cfg.get("auth.users_table") or "").strip()
@@ -165,63 +305,28 @@ def validate_and_bound_sql(
             f"Only SELECT queries are permitted; got '{type(stmt).__name__}'."
         )
 
-    # Reject SELECT ... INTO and any forbidden write/DDL/exec AST nodes anywhere in the tree.
-    if isinstance(stmt, exp.Select) and stmt.args.get("into") is not None:
-        raise SqlSafetyError("SELECT ... INTO is forbidden.")
-
-    for node in stmt.walk():
-        if isinstance(node, _FORBIDDEN_NODE_TYPES):
-            raise SqlSafetyError(f"Forbidden SQL operation '{type(node).__name__}' detected.")
-        if isinstance(node, exp.Select) and node.args.get("into") is not None:
-            raise SqlSafetyError("SELECT ... INTO is forbidden.")
-        if isinstance(node, (exp.Func, exp.Anonymous)):
-            fn_name = (node.name or "").strip().lower()
-            if fn_name in _FORBIDDEN_FUNCTIONS:
-                raise SqlSafetyError(f"Forbidden SQL function '{fn_name}' detected.")
-        if isinstance(node, exp.Dot):
-            raise SqlSafetyError("4-part or dotted non-table object reference is forbidden.")
-
+    _validate_ast_allowlist(stmt, allowed_functions)
     _validate_from_and_join_sources(stmt)
 
     # Build normalized allowlist and always-blocked auth users table names.
-    normalized_allowed: set[str] = set()
+    normalized_allowed_set: set[str] = set()
     for tbl in allowed_tables:
         parts = [p for p in str(tbl).split(".") if p.strip()]
         if parts:
-            normalized_allowed.add(_normalize_table_parts(parts))
+            normalized_allowed_set.add(_normalize_table_parts(parts))
 
-    blocked_tables: set[str] = {"auth.users_table"}
+    blocked_tables_set: set[str] = {"auth.users_table"}
     if configured_users_table:
-        blocked_tables.add(_normalize_identifier(configured_users_table))
+        blocked_tables_set.add(_normalize_identifier(configured_users_table))
 
-    cte_names = _collect_cte_names(stmt)
     referenced: list[str] = []
-
-    for table in stmt.find_all(exp.Table):
-        parts = _extract_table_parts(table)
-        if not parts:
-            raise SqlSafetyError("Empty table reference is forbidden.")
-        if len(parts) > 3:
-            raise SqlSafetyError(
-                f"4-part linked-server table reference '{'.'.join(parts)}' is forbidden."
-            )
-
-        norm_full = _normalize_table_parts(parts)
-        norm_leaf = _normalize_identifier(parts[-1])
-
-        # CTE references are single-part names matching a WITH alias.
-        if len(parts) == 1 and norm_leaf in cte_names:
-            continue
-
-        if norm_full in blocked_tables or norm_leaf in blocked_tables:
-            raise SqlSafetyError(f"Access to protected auth table '{'.'.join(parts)}' is forbidden.")
-
-        if norm_full not in normalized_allowed:
-            raise SqlSafetyError(f"Unauthorized physical table '{'.'.join(parts)}' is forbidden.")
-
-        raw_name = ".".join(parts)
-        if raw_name not in referenced:
-            referenced.append(raw_name)
+    _validate_tables_in_scope(
+        stmt,
+        frozenset(),
+        blocked_tables=frozenset(blocked_tables_set),
+        normalized_allowed=frozenset(normalized_allowed_set),
+        referenced=referenced,
+    )
 
     bounded_stmt = _apply_row_cap(stmt, max_rows=max_rows, dialect=dialect)
     return GuardedQuery(

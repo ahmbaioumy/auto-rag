@@ -11,7 +11,7 @@ Scope verified:
 4. Backticked group.key references across all active *.md (every markdown file except those
    marked HISTORICAL in docs/KIT_FILE_MAP.md); misspelled known groups are rejected.
 5. OWN-10 metadata on every schema key (admin_label, description, recommended, group, tier)
-   and schema setting & locked counts (224 settings, 17 locked) in PRD.md, OWNER_DECISIONS.md,
+   and schema setting & locked counts (224 settings, 18 locked) in PRD.md, OWNER_DECISIONS.md,
    and PROJECT_HQ/02_STRUCTURE.md.
 """
 

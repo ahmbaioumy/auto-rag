@@ -19,3 +19,54 @@ paths:
   staging_root:
     default: "autorag_staging"
     description: "Git-ignored folder containing staged offline Python runtime, wheels, llama-server, and GGUF weights."
+
+sql_guard:
+  allowed_functions:
+    - abs
+    - avg
+    - cast
+    - ceil
+    - ceiling
+    - coalesce
+    - concat
+    - convert
+    - count
+    - date
+    - dateadd
+    - datediff
+    - datepart
+    - datetime
+    - day
+    - extract
+    - floor
+    - greatest
+    - ifnull
+    - iif
+    - isnull
+    - julianday
+    - least
+    - left
+    - len
+    - length
+    - lower
+    - ltrim
+    - max
+    - min
+    - mod
+    - month
+    - nullif
+    - power
+    - replace
+    - right
+    - round
+    - rtrim
+    - sqrt
+    - strftime
+    - substr
+    - substring
+    - sum
+    - trim
+    - try_cast
+    - typeof
+    - upper
+    - year

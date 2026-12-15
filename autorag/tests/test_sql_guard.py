@@ -208,6 +208,110 @@ class TestSqlGuard(unittest.TestCase):
                 with self.assertRaises(SqlSafetyError):
                     validate_and_bound_sql(q, allowed_tables=ALLOWED_F1_TABLES, config=self.config)
 
+    def test_f1_reject_cte_scope_bypass_runner_and_sol_probes(self) -> None:
+        probes = [
+            "WITH x AS (SELECT 1 a) SELECT * FROM (WITH app_users AS (SELECT 1 a) SELECT * FROM app_users) s, app_users",
+            "WITH x AS (SELECT 1 a) SELECT * FROM (WITH secret_table AS (SELECT 1 a) SELECT * FROM secret_table) s, secret_table",
+            "SELECT * FROM app_users WHERE EXISTS (WITH app_users AS (SELECT 1 AS x) SELECT 1 FROM app_users)",
+            "WITH app_users AS (SELECT 1 AS x) SELECT * FROM app_users",
+        ]
+        for dialect in ("sqlite", "tsql"):
+            for q in probes:
+                with self.subTest(dialect=dialect, query=q):
+                    with self.assertRaises(SqlSafetyError):
+                        validate_and_bound_sql(
+                            q,
+                            allowed_tables=ALLOWED_F1_TABLES,
+                            config=self.config,
+                            dialect=dialect,
+                        )
+
+    def test_f1_reject_cte_scope_leaks_comments_quotes_and_homoglyphs(self) -> None:
+        bad_queries = [
+            ("sqlite", "SELECT * FROM (WITH c1 AS (SELECT 1 AS x) SELECT * FROM c1) s JOIN c1 ON 1=1"),
+            ("sqlite", "SELECT * FROM (WITH c1 AS (SELECT 1 AS x) SELECT * FROM c1) s UNION SELECT * FROM c1"),
+            ("tsql", "SELECT /* comment */ * FROM /* inner */ app_users -- tail"),
+            ("tsql", "SELECT * FROM [app_users]"),
+            ("sqlite", 'SELECT * FROM "app_users"'),
+            ("tsql", "WITH [app_users] AS (SELECT 1 AS x) SELECT * FROM [app_users]"),
+            ("sqlite", "SELECT * FROM \u0430\u0440\u0440_users"),  # Cyrillic homoglyphs
+            ("tsql", "SELECT * FROM \uff41\uff50\uff50\uff3f\uff55\uff53\uff45\uff52\uff53"),  # Fullwidth
+            ("tsql", "WITH \uff41\uff50\uff50\uff3f\uff55\uff53\uff45\uff52\uff53 AS (SELECT 1 AS x) SELECT * FROM \uff41\uff50\uff50\uff3f\uff55\uff53\uff45\uff52\uff53"),
+        ]
+        for dialect, q in bad_queries:
+            with self.subTest(dialect=dialect, query=q):
+                with self.assertRaises(SqlSafetyError):
+                    validate_and_bound_sql(
+                        q,
+                        allowed_tables=ALLOWED_F1_TABLES,
+                        config=self.config,
+                        dialect=dialect,
+                    )
+
+    def test_f1_positive_enclosing_cte_visible_in_subquery(self) -> None:
+        sql = (
+            "WITH outer_cte AS (SELECT store_id FROM F1.dim_store) "
+            "SELECT * FROM (SELECT store_id FROM outer_cte) sub"
+        )
+        res = validate_and_bound_sql(sql, allowed_tables=ALLOWED_F1_TABLES, config=self.config, dialect="tsql")
+        self.assertIn("F1.dim_store", res.referenced_tables)
+
+    def test_f2_reject_non_allowlisted_functions_and_dangerous_tsql_clauses(self) -> None:
+        bad_queries = [
+            ("tsql", "SELECT NEXT VALUE FOR dbo.seq"),
+            ("tsql", "SELECT * FROM F1.dim_store WITH (NOLOCK)"),
+            ("tsql", "SELECT * FROM F1.dim_store WITH (UPDLOCK)"),
+            ("tsql", "SELECT * FROM F1.dim_store WITH (HOLDLOCK)"),
+            ("tsql", "SELECT * FROM F1.dim_store WITH (TABLOCKX)"),
+            ("tsql", "SELECT * FROM F1.dim_store FOR XML PATH('')"),
+            ("tsql", "SELECT * FROM F1.dim_store FOR JSON AUTO"),
+            ("tsql", "SELECT * FROM F1.dim_store FOR BROWSE"),
+            ("tsql", "SELECT * FROM F1.dim_store OPTION (RECOMPILE)"),
+            ("tsql", "SELECT SUSER_SNAME()"),
+            ("tsql", "SELECT HOST_NAME()"),
+            ("tsql", "SELECT DB_NAME()"),
+            ("tsql", "SELECT CURRENT_USER"),
+            ("sqlite", "SELECT unknown_evil_fn(store_id) FROM F1.dim_store"),
+            ("tsql", "SELECT unknown_evil_fn(store_id) FROM F1.dim_store"),
+        ]
+        for dialect, q in bad_queries:
+            with self.subTest(dialect=dialect, query=q):
+                with self.assertRaises(SqlSafetyError):
+                    validate_and_bound_sql(
+                        q,
+                        allowed_tables=ALLOWED_F1_TABLES,
+                        config=self.config,
+                        dialect=dialect,
+                    )
+
+    def test_f2_allowlisted_functions_and_top_n_clamp(self) -> None:
+        sql = (
+            "SELECT COUNT(*), SUM(revenue), AVG(revenue), MIN(revenue), MAX(revenue), "
+            "COALESCE(region, 'N/A'), LOWER(region), ROUND(revenue, 2) "
+            "FROM F1.fact_sales_daily "
+            "JOIN F1.dim_store ON F1.fact_sales_daily.store_id = F1.dim_store.store_id"
+        )
+        res = validate_and_bound_sql(sql, allowed_tables=ALLOWED_F1_TABLES, config=self.config, dialect="tsql")
+        self.assertIn("F1.fact_sales_daily", res.referenced_tables)
+
+        top_ok = validate_and_bound_sql(
+            "SELECT TOP 5 store_id FROM F1.dim_store",
+            allowed_tables=ALLOWED_F1_TABLES,
+            config=self.config,
+            dialect="tsql",
+        )
+        self.assertIn("TOP 5", top_ok.sql.upper())
+
+        expected_cap = self.config.get("sources.max_rows_per_query")
+        top_clamped = validate_and_bound_sql(
+            f"SELECT TOP {expected_cap + 9999} store_id FROM F1.dim_store",
+            allowed_tables=ALLOWED_F1_TABLES,
+            config=self.config,
+            dialect="tsql",
+        )
+        self.assertIn(str(expected_cap), top_clamped.sql)
+        self.assertNotIn(str(expected_cap + 9999), top_clamped.sql)
+
 
 if __name__ == "__main__":
     unittest.main()
