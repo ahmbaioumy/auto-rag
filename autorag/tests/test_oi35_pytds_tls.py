@@ -409,6 +409,28 @@ class TestOi35HostnameMatcherFix(unittest.TestCase):
             _classify_pyca_verification_error("no matching subjectAltName for other.corp.local", stage="server"),
             "MSG-TDS-05",
         )
+        self.assertEqual(
+            _classify_pyca_verification_error(
+                "no matching subjectAltName encountered processing <Certificate(subject=<Name(CN=missing extension invalid)>)>",
+                stage="server",
+            ),
+            "MSG-TDS-05",
+        )
+
+        # End-to-end pyca layer: a cert whose subject contains "missing extension invalid"
+        # still maps a SAN name mismatch to MSG-TDS-05 (not MSG-TDS-04).
+        from cryptography import x509 as _x509
+        from autorag.engine.tds_tls import _verify_peer_cert_chain
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ca_pem, srv_pem, _ = _generate_ephemeral_ca_and_server_cert(
+                tmp_dir, "missing extension invalid", valid_hours=24
+            )
+            leaf = _x509.load_pem_x509_certificate(srv_pem.read_bytes())
+            with self.assertRaises(pytds.tds_base.Error) as ctx_subj:
+                _verify_peer_cert_chain([leaf], ca_path=ca_pem, server_hostname=_EXPECTED_HOST)
+            self.assertIn("MSG-TDS-05", str(ctx_subj.exception))
 
     def test_monkeypatch_scoped_and_restored_after_connect(self) -> None:
         import pytds.tls as _pytds_tls
@@ -805,6 +827,32 @@ class TestOi35X509VerificationV4(unittest.TestCase):
             ca_ss, srv_ss, key_ss = self._build_chain(
                 tmp_dir, leaf_sans=[x509.DNSName(_EXPECTED_HOST)], self_signed_leaf=True, prefix="ss"
             )
+            self._connect_with_server(tmp_dir, srv_ss, key_ss, ca_ss, _EXPECTED_HOST)
+
+    def test_v3_self_signed_unpinned_refused_and_pinned_accepted(self) -> None:
+        from cryptography import x509
+        from autorag.engine.tds_tls import _verify_peer_cert_chain
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ca_other, _, _ = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName(_EXPECTED_HOST)], prefix="other_ca"
+            )
+            ca_ss, srv_ss, key_ss = self._build_chain(
+                tmp_dir, leaf_sans=[x509.DNSName(_EXPECTED_HOST)], self_signed_leaf=True, prefix="ss_pin"
+            )
+
+            # Negative: server presents valid self-signed cert (SAN, SKI, self-AKI, KeyUsage, EKU)
+            # that is NOT in the configured CA file (which holds a different CA) -> refused.
+            with self.assertRaises(OpenSSL.SSL.Error):
+                self._connect_with_server(tmp_dir, srv_ss, key_ss, ca_other, _EXPECTED_HOST)
+
+            ss_leaf = x509.load_pem_x509_certificate(srv_ss.read_bytes())
+            with self.assertRaises(pytds.tds_base.Error) as ctx_unpinned:
+                _verify_peer_cert_chain([ss_leaf], ca_path=ca_other, server_hostname=_EXPECTED_HOST)
+            self.assertIn("MSG-TDS-06", str(ctx_unpinned.exception))
+
+            # Paired positive: the exact same self-signed certificate configured as the pinned anchor is accepted.
             self._connect_with_server(tmp_dir, srv_ss, key_ss, ca_ss, _EXPECTED_HOST)
 
     def test_v4_wildcard_and_apex_cases_with_positive_controls(self) -> None:

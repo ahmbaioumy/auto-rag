@@ -234,10 +234,13 @@ def _classify_pyca_verification_error(err_text: str, *, stage: str) -> str:
     hostname failures. Running chain+time verification first (stage='chain') and
     server verification second (stage='server') isolates the cause cleanly.
     """
-    if "extension" in err_text and ("missing" in err_text or "invalid" in err_text or "no subjectAltName" in err_text):
+    cause_text = err_text.split("encountered processing", 1)[0].split("<Certificate(", 1)[0]
+    if "extension" in cause_text and (
+        "missing" in cause_text or "invalid" in cause_text or "no subjectAltName" in cause_text
+    ):
         return "MSG-TDS-04"
     if stage == "chain":
-        if "validation time" in err_text:
+        if "validation time" in cause_text:
             return "MSG-TDS-07"
         return "MSG-TDS-06"
     return "MSG-TDS-05"

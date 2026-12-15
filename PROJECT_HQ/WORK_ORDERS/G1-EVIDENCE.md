@@ -328,6 +328,8 @@ KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384
 - **Scope:** Items a (`cryptography.x509.verification` + `idna`), b (`autorag/testsupport/` move + engine import guard + `pyproject.toml` exclude), d (`REUSE_MAP.md` rows); item c excluded per V8.
 - **Note on `*.com`:** `cryptography.x509.verification.PolicyBuilder` implements RFC 6125 without a Public Suffix List, so single-label `*` is rejected while `*.com` is permitted by pyca; V5 forbids hand-written wildcard/label-splitting logic in `tds_tls.py`.
 - **Known limitation (PM ruling 2026-12-15):** `*.com` wildcard acceptance by `cryptography.x509.verification` is an ACCEPTED risk (no Public Suffix List; no custom matcher code added).
+- **Pinning behaviour:** Trust anchors are loaded only from the admin-configured CA file at `autorag/engine/tds_tls.py:298` (into `Store(ca_certs)` at `autorag/engine/tds_tls.py:312`) and never from the presented certificate; a self-signed certificate is accepted only when the admin configured it as the anchor.
+- **Note on plan V3:** V3's "refused" expectation for a self-signed certificate was superseded by the PM pinning ruling (accepted only when the admin explicitly configured that certificate as the anchor; refused with `MSG-TDS-06` otherwise).
 - **Quoted Fresh Outputs (after final edit):**
 
 ```text
