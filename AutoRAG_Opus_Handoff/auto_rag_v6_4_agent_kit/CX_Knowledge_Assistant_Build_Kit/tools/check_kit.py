@@ -62,10 +62,79 @@ PACK_YAML_KEYS = frozenset({
     "files.definitions",  # docs/DOMAIN_PACK_CONTRACT.md:55 — domain pack file definitions
 })
 
-# Keys removed by an owner decision; historical docs may cite them without implying they exist.
+# Keys removed or renamed by an owner decision; historical docs may cite them without implying they exist.
 LEGACY_REMOVED_KEYS = frozenset({
     "evaluation.mapping_accuracy_min_pct",  # removed by D21; only CHANGELOG.md cites it
+    "sql.allow_model_written_sql",  # renamed during the config restructure recorded in CHANGELOG.md
 })
+
+# Single fail-closed ignore list for backticked `word.word` tokens that are NOT config keys.
+# Each entry is (kind, value, reason); kind is "suffix", "prefix" or "exact". Matching is narrow:
+# a token is ignored only if it ends with a listed file extension, starts with a listed
+# module/SQL/pack prefix, or equals a listed external field/product exactly.
+IGNORE_CONFIG_REF_RULES: tuple[tuple[str, str, str], ...] = (
+    ("suffix", ".py", "file name"),
+    ("suffix", ".md", "file name"),
+    ("suffix", ".yaml", "file name"),
+    ("suffix", ".yml", "file name"),
+    ("suffix", ".json", "file name"),
+    ("suffix", ".jsonl", "file name"),
+    ("suffix", ".csv", "file name"),
+    ("suffix", ".ps1", "file name"),
+    ("suffix", ".txt", "file name"),
+    ("suffix", ".toml", "file name"),
+    ("suffix", ".lock", "file name"),
+    ("suffix", ".sql", "file name"),
+    ("suffix", ".sqlite", "file name"),
+    ("suffix", ".db", "file name"),
+    ("suffix", ".gguf", "file name"),
+    ("suffix", ".png", "file name"),
+    ("suffix", ".html", "file name"),
+    ("suffix", ".xml", "file name"),
+    ("suffix", ".cmd", "file name"),
+    ("suffix", ".ini", "file name"),
+    ("suffix", ".cfg", "file name"),
+    ("suffix", ".log", "file name"),
+    ("prefix", "os.", "Python/OS module attribute"),
+    ("prefix", "sys.", "Python/SQL object"),
+    ("prefix", "time.", "Python module attribute"),
+    ("prefix", "re.", "Python module attribute"),
+    ("prefix", "json.", "Python module attribute"),
+    ("prefix", "pathlib.", "Python module attribute"),
+    ("prefix", "subprocess.", "Python module attribute"),
+    ("prefix", "socket.", "Python module attribute"),
+    ("prefix", "hashlib.", "Python module attribute"),
+    ("prefix", "hmac.", "Python module attribute"),
+    ("prefix", "sqlite3.", "Python module attribute"),
+    ("prefix", "logging.", "Python module attribute"),
+    ("prefix", "typing.", "Python module attribute"),
+    ("prefix", "ssl.", "Python module attribute"),
+    ("prefix", "shutil.", "Python module attribute"),
+    ("prefix", "urllib.", "Python module attribute"),
+    ("prefix", "psutil.", "Python module attribute"),
+    ("prefix", "sqlglot.", "third-party library attribute"),
+    ("prefix", "dbo.", "SQL schema object"),
+    ("exact", "t_asset_batch.batch_id", "SQL table.column"),
+    ("exact", "t_ticket_seq.seq_id", "SQL table.column"),
+    ("exact", "principal.status", "SQL table.column"),
+    ("exact", "refresh_checkpoints.last_cursor", "SQL table.column"),
+    ("exact", "dim_queue.wfm_skill_code", "SQL table.column"),
+    ("prefix", "wfm.", "domain pack name"),
+    ("prefix", "wfm_methods.", "domain pack name"),
+    ("prefix", "utilisation.", "domain pack name"),
+    ("prefix", "time_grains.", "domain pack name"),
+    ("prefix", "insurance.", "domain pack example"),
+    ("prefix", "retail.", "domain pack example"),
+    ("prefix", "banking.", "domain pack example"),
+    ("exact", "group.key", "documentation placeholder"),
+    ("exact", "llama.cpp", "product name"),
+    ("exact", "vm.max_map_count", "OS sysctl name"),
+    ("exact", "bootstrap.token", "conceptual token, not a setting"),
+    ("exact", "email.lead", "data column"),
+    ("exact", "meta.ai_context", "external research field"),
+    ("exact", "ai_context.synonyms", "external research field"),
+    ("exact", "extended_metadata.default_aggregation", "external research field"),
+)
 
 _TIME_RE = re.compile(r"^\d{2}:\d{2}(:\d{2})?$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -227,6 +296,18 @@ def _active_doc_files(kit_root: Path) -> list[Path]:
     return sorted(p for p in kit_root.rglob("*.md") if p.resolve() not in historical)
 
 
+def _is_ignored_config_ref(ref: str) -> bool:
+    """Return True when ref matches an explicit IGNORE_CONFIG_REF_RULES entry (fail-closed otherwise)."""
+    for kind, value, _reason in IGNORE_CONFIG_REF_RULES:
+        if kind == "suffix" and ref.endswith(value):
+            return True
+        if kind == "prefix" and ref.startswith(value):
+            return True
+        if kind == "exact" and ref == value:
+            return True
+    return False
+
+
 def _check_doc_group_key_references(
     kit_root: Path,
     schema_groups: set[str],
@@ -234,9 +315,9 @@ def _check_doc_group_key_references(
 ) -> tuple[int, int, int, list[str]]:
     """Validate Config Key Map tables and backticked group.key refs across all active docs.
 
-    A backticked token is treated as a config reference when its group is a schema/G1 group OR
-    its key name is a known schema/G1 key name (catching misspelled groups), or when it is a
-    documented pack-level key. Filenames and module attributes are therefore ignored.
+    Fail-closed: every backticked `word.word` token is treated as a config reference and must
+    resolve to a schema/G1/pack/legacy key, unless it matches an explicit rule in
+    IGNORE_CONFIG_REF_RULES (file names, Python module attributes, SQL objects, pack names).
     """
     contract_docs = sorted((kit_root / "docs" / "contracts").glob("*.md"))
     map_rows, errors = _check_config_key_map_tables(contract_docs, schema_groups, schema_keys)
@@ -244,7 +325,6 @@ def _check_doc_group_key_references(
     g1_groups = {k.split(".")[0] for k in G1_PENDING_KEYS_OI_01}
     all_known_groups = schema_groups | g1_groups
     all_known_keys = set(schema_keys) | set(G1_PENDING_KEYS_OI_01)
-    known_key_names = {k.split(".", 1)[1] for k in all_known_keys}
     pat = re.compile(r"`([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)`")
     checked_refs = 0
     active_docs = _active_doc_files(kit_root)
@@ -255,17 +335,15 @@ def _check_doc_group_key_references(
             continue
         for m in pat.finditer(text):
             ref = m.group(1)
-            grp, key_name = ref.split(".", 1)
-            if ref in LEGACY_REMOVED_KEYS:
-                continue
-            if grp not in all_known_groups and key_name not in known_key_names and ref not in PACK_YAML_KEYS:
+            if ref in LEGACY_REMOVED_KEYS or _is_ignored_config_ref(ref):
                 continue
             checked_refs += 1
             if ref in all_known_keys or ref in PACK_YAML_KEYS:
                 continue
+            grp = ref.split(".", 1)[0]
             if grp not in all_known_groups:
                 errors.append(
-                    f"{md.name}: unknown config group '{grp}' in reference '{ref}' (misspelled group)"
+                    f"{md.name}: unknown config group '{grp}' in reference '{ref}' (fail-closed; add a schema key or an explicit ignore rule)"
                 )
             else:
                 errors.append(

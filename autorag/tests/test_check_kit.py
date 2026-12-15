@@ -57,19 +57,34 @@ class TestCheckKit(unittest.TestCase):
         (root / "docs" / "contracts").mkdir(parents=True)
         return root
 
-    def test_doc_ref_flags_misspelled_group_with_known_key(self):
+    def test_doc_ref_fails_closed_when_group_and_key_unknown(self):
         ck = _load_check_kit()
         if ck is None:
             self.skipTest("Kit directory not present in isolated clean-copy")
         with tempfile.TemporaryDirectory() as tmp:
             root = self._make_kit(tmp)
-            (root / "docs" / "ACTIVE.md").write_text("See `ap.test_mode`.\n", encoding="utf-8")
+            (root / "docs" / "ACTIVE.md").write_text("See `ap.test_mod`.\n", encoding="utf-8")
             _rows, checked, _docs, errs = ck._check_doc_group_key_references(
                 root, {"app"}, {"app.test_mode"}
             )
             self.assertEqual(checked, 1)
             self.assertEqual(len(errs), 1)
             self.assertIn("unknown config group 'ap'", errs[0])
+
+    def test_doc_ref_ignores_filename_and_accepts_valid_key(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_kit(tmp)
+            (root / "docs" / "ACTIVE.md").write_text(
+                "Run `check_kit.py`; set `app.test_mode`.\n", encoding="utf-8"
+            )
+            _rows, checked, _docs, errs = ck._check_doc_group_key_references(
+                root, {"app"}, {"app.test_mode"}
+            )
+            self.assertEqual(checked, 1)
+            self.assertEqual(errs, [])
 
     def test_doc_ref_ignores_historical_and_legacy_removed(self):
         ck = _load_check_kit()
