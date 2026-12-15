@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import http.server
 import json
+import os
 import sqlite3
 import ssl
 import tempfile
@@ -133,9 +134,16 @@ class TestC3Group1LockedDisabledGate(unittest.TestCase):
 class TestC3Group2TruststoreWiring(unittest.TestCase):
     """Requirement 2: truststore initializes as standard user, 0 OS cert-store writes, rejects untrusted cert."""
 
-    def test_truststore_standard_user_zero_writes_and_rejects_untrusted_loopback(self) -> None:
+    def test_standard_user_not_admin(self) -> None:
         is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        if os.environ.get("GITHUB_ACTIONS") == "true" and is_admin:
+            self.skipTest(
+                "GitHub-hosted runners run as Administrator; "
+                "standard-user proof (OWN-19) is enforced on local and clean-PC runs only."
+            )
         self.assertFalse(is_admin)
+
+    def test_truststore_standard_user_zero_writes_and_rejects_untrusted_loopback(self) -> None:
         self.assertEqual(get_c3_closure_status(), "PENDING_OWNER_COMPANY_ENDPOINT")
 
         with tempfile.TemporaryDirectory() as tmp:
