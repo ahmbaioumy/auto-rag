@@ -1,0 +1,318 @@
+"""Single configuration service and user-facing string loader (OWN-10, OWN-15, OWN-19)."""
+
+from __future__ import annotations
+
+import copy
+import datetime as _dt
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Any, Literal, Optional, Union
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    create_model,
+    field_validator,
+)
+
+from autorag.tools.config_loader import load_proof_config
+
+_G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_TRUST_CERT_RE = re.compile(r"trust\s*server\s*certificate\s*=\s*(?:yes|true|1)\b", re.IGNORECASE)
+
+
+class ConfigError(ValueError):
+    """Raised when configuration loading, validation, or saving fails."""
+
+
+class EngineConfig(BaseModel):
+    """Base Pydantic model for validated engine configuration."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    def get(self, dotted_key: str) -> Any:
+        """Return a setting value by 'group.key'."""
+        parts = dotted_key.split(".", 1)
+        if len(parts) != 2:
+            raise ConfigError(f"Invalid config key format '{dotted_key}'; expected 'group.key'.")
+        group, key = parts
+        section = getattr(self, group, None)
+        if section is None or not hasattr(section, key):
+            raise ConfigError(f"Unknown config key '{dotted_key}'.")
+        return getattr(section, key)
+
+    def to_dict(self) -> dict[str, dict[str, Any]]:
+        """Serialize all configuration sections to plain dictionaries."""
+        return self.model_dump()
+
+
+def _resolve_repo_path(raw_path: str | Path) -> Path:
+    path = Path(raw_path)
+    return path if path.is_absolute() else _REPO_ROOT / path
+
+
+def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(base)
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def _build_field_spec(dotted_key: str, meta: dict[str, Any]) -> tuple[Any, Any]:
+    declared_type = meta.get("type")
+    default = meta.get("default")
+    nullable = default is None or bool(meta.get("nullable", False))
+    field_kwargs: dict[str, Any] = {"default": default}
+
+    if declared_type == "bool":
+        base_type: Any = StrictBool
+    elif declared_type == "int":
+        base_type = StrictInt
+        if "range" in meta and isinstance(meta["range"], list) and len(meta["range"]) == 2:
+            field_kwargs["ge"] = meta["range"][0]
+            field_kwargs["le"] = meta["range"][1]
+    elif declared_type == "float":
+        base_type = Union[StrictFloat, StrictInt]
+        if "range" in meta and isinstance(meta["range"], list) and len(meta["range"]) == 2:
+            field_kwargs["ge"] = meta["range"][0]
+            field_kwargs["le"] = meta["range"][1]
+    elif declared_type in ("string", "path"):
+        base_type = StrictStr
+    elif declared_type == "enum":
+        allowed = tuple(meta.get("allowed") or ())
+        if not allowed:
+            raise ConfigError(f"Schema enum '{dotted_key}' has no allowed values.")
+        base_type = Literal[allowed]  # type: ignore[valid-type]
+    elif declared_type in ("time", "date"):
+        base_type = StrictStr
+    elif declared_type == "list[string]":
+        base_type = list[StrictStr]
+    elif declared_type in (
+        "list[connection]",
+        "list[folder_scope]",
+        "list[role]",
+        "list[source_refresh]",
+        "list[web_site]",
+    ):
+        base_type = list[dict[str, Any]]
+    elif declared_type == "business_profile":
+        base_type = dict[str, Any]
+    else:
+        raise ConfigError(f"Unsupported schema type '{declared_type}' on '{dotted_key}'.")
+
+    annotation = Optional[base_type] if nullable else base_type
+    return annotation, Field(**field_kwargs)
+
+
+def _make_section_model(group: str, entries: dict[str, dict[str, Any]]) -> type[BaseModel]:
+    fields: dict[str, tuple[Any, Any]] = {}
+    validators: dict[str, Any] = {}
+
+    for key, meta in entries.items():
+        dotted = f"{group}.{key}"
+        fields[key] = _build_field_spec(dotted, meta)
+        declared_type = meta.get("type")
+        if declared_type == "time":
+
+            def _validate_time(cls: Any, v: Any, _k: str = dotted) -> Any:
+                if v is not None and not _TIME_RE.match(v):
+                    raise ValueError(f"Invalid time for '{_k}': expected HH:MM, got {v!r}.")
+                return v
+
+            validators[f"validate_{key}_time"] = field_validator(key)(_validate_time)
+        elif declared_type == "date":
+
+            def _validate_date(cls: Any, v: Any, _k: str = dotted) -> Any:
+                if v is not None:
+                    try:
+                        _dt.date.fromisoformat(v)
+                    except ValueError as exc:
+                        raise ValueError(f"Invalid ISO date for '{_k}': {v!r}.") from exc
+                return v
+
+            validators[f"validate_{key}_date"] = field_validator(key)(_validate_date)
+
+    return create_model(
+        f"ConfigSection_{group}",
+        __config__=ConfigDict(extra="forbid", frozen=True),
+        __validators__=validators,
+        **fields,
+    )
+
+
+def _check_trust_server_certificate(connections: list[dict[str, Any]]) -> None:
+    for idx, conn in enumerate(connections):
+        for k, val in conn.items():
+            if k.lower().replace("_", "") == "trustservercertificate":
+                if str(val).strip().lower() in ("yes", "true", "1"):
+                    raise ConfigError(
+                        f"Unsafe setting in 'sources.sql_connections[{idx}]': "
+                        "TrustServerCertificate=yes is prohibited."
+                    )
+            if isinstance(val, str) and _TRUST_CERT_RE.search(val):
+                raise ConfigError(
+                    f"Unsafe setting in 'sources.sql_connections[{idx}].{k}': "
+                    "TrustServerCertificate=yes is prohibited."
+                )
+
+
+class ConfigService:
+    """Loads, validates, and saves schema-backed engine configuration and UI strings."""
+
+    def __init__(
+        self,
+        schema_path: Path | str | None = None,
+        defaults_path: Path | str | None = None,
+        strings_path: Path | str | None = None,
+        user_config_path: Path | str | None = None,
+        v6_defaults_path: Path | str | None = None,
+    ) -> None:
+        g1_paths = load_proof_config(_G1_PATHS_CONFIG).get("paths", {})
+        self.schema_path = _resolve_repo_path(schema_path or g1_paths["schema_path"])
+        self.defaults_path = _resolve_repo_path(defaults_path or g1_paths["defaults_path"])
+        self.strings_path = _resolve_repo_path(strings_path or g1_paths["strings_path"])
+        self.v6_defaults_path = (
+            _resolve_repo_path(v6_defaults_path)
+            if v6_defaults_path is not None
+            else _resolve_repo_path(g1_paths["v6_defaults_path"])
+        )
+        self.user_config_path = _resolve_repo_path(user_config_path) if user_config_path else None
+
+        self._schema = self._read_yaml_dict(self.schema_path, "schema")
+        self._locked_keys: dict[str, Any] = {}
+        self.schema_keys: set[str] = set()
+        section_fields: dict[str, tuple[Any, Any]] = {}
+
+        for group, entries in self._schema.items():
+            if not isinstance(entries, dict):
+                raise ConfigError(f"Invalid schema group '{group}' in {self.schema_path}.")
+            for key, meta in entries.items():
+                dotted = f"{group}.{key}"
+                self.schema_keys.add(dotted)
+                if meta.get("locked"):
+                    self._locked_keys[dotted] = meta.get("default")
+            section_model = _make_section_model(group, entries)
+            section_fields[group] = (section_model, Field(...))
+
+        self._model_cls: type[EngineConfig] = create_model(
+            "ValidatedEngineConfig",
+            __base__=EngineConfig,
+            **section_fields,
+        )
+
+    @staticmethod
+    def _read_yaml_dict(path: Path, label: str) -> dict[str, Any]:
+        if not path.is_file():
+            raise ConfigError(f"Missing {label} file: {path}")
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ConfigError(f"Invalid {label} YAML root in {path}; expected mapping.")
+        return loaded
+
+    def _validate_and_build(self, merged: dict[str, Any]) -> EngineConfig:
+        # 1. Enforce locked keys first with clear field-naming error.
+        for dotted, locked_val in self._locked_keys.items():
+            group, key = dotted.split(".", 1)
+            actual = merged.get(group, {}).get(key)
+            if actual != locked_val:
+                raise ConfigError(
+                    f"Locked setting '{dotted}' cannot be changed from {locked_val!r} "
+                    f"(got {actual!r})."
+                )
+
+        # 2. Enforce Pydantic schema types, ranges, enums, and date/time formats.
+        try:
+            cfg = self._model_cls.model_validate(merged)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            loc = ".".join(str(part) for part in first.get("loc", ()))
+            raise ConfigError(f"Invalid setting '{loc}': {first.get('msg')}") from exc
+
+        # 3. Enforce explicit safety floors & feature gates.
+        if cfg.get("app.deployment_mode") != "single_pc":
+            raise ConfigError("Safety floor violation on 'app.deployment_mode': must be 'single_pc'.")
+        if cfg.get("network.engine_host") != "127.0.0.1":
+            raise ConfigError("Safety floor violation on 'network.engine_host': must be '127.0.0.1'.")
+        if cfg.get("sources.sql_driver") == "python-tds" and not cfg.get("sources.python_tds_enabled"):
+            raise ConfigError(
+                "Invalid setting 'sources.sql_driver': 'python-tds' requires "
+                "'sources.python_tds_enabled' to be true."
+            )
+        if cfg.get("model.source") in (
+            "company_model_api",
+            "local_first_with_company_fallback",
+        ) and not cfg.get("model.company_api_enabled"):
+            raise ConfigError(
+                "Invalid setting 'model.source': company model routes require "
+                "'model.company_api_enabled' to be true."
+            )
+        _check_trust_server_certificate(cfg.get("sources.sql_connections"))
+        return cfg
+
+    def load(self) -> EngineConfig:
+        """Load defaults + optional user overlay, ignoring inert v6-defaults.json."""
+        defaults = self._read_yaml_dict(self.defaults_path, "defaults")
+        merged = defaults
+        if self.user_config_path is not None and self.user_config_path.is_file():
+            overlay = self._read_yaml_dict(self.user_config_path, "user config")
+            merged = _deep_merge(defaults, overlay)
+        # OFF-N1-009: v6-defaults.json is strictly inert design metadata and never merged.
+        return self._validate_and_build(merged)
+
+    def save(
+        self,
+        updates: dict[str, Any],
+        target_path: Path | str | None = None,
+    ) -> EngineConfig:
+        """Validate updates against schema/safety floors and atomically persist to YAML."""
+        dest = _resolve_repo_path(target_path) if target_path is not None else self.user_config_path
+        if dest is None:
+            raise ConfigError("No target_path or user_config_path specified for save().")
+        current = self.load().to_dict()
+        candidate = _deep_merge(current, updates)
+        validated = self._validate_and_build(candidate)
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        payload = yaml.safe_dump(validated.to_dict(), sort_keys=False, allow_unicode=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".cfg_", suffix=".tmp", dir=str(dest.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(tmp_name, dest)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+        return validated
+
+    def get_message(self, key: str, **kwargs: Any) -> str:
+        """Load a user-facing string from strings.en.yaml by message ID or dotted path."""
+        strings = self._read_yaml_dict(self.strings_path, "strings")
+        messages = strings.get("messages", {})
+        if isinstance(messages, dict) and key in messages:
+            template = messages[key]
+        else:
+            node: Any = strings
+            for part in key.split("."):
+                if isinstance(node, dict) and part in node:
+                    node = node[part]
+                else:
+                    raise ConfigError(f"Unknown message key '{key}' in {self.strings_path}.")
+            template = node
+        if not isinstance(template, str):
+            raise ConfigError(f"Message key '{key}' did not resolve to a string.")
+        return template.format(**kwargs) if kwargs else template

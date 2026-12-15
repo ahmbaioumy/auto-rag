@@ -1,0 +1,18 @@
+# AutoRAG WO-G1 Configuration Paths (OWN-10: zero hardcoded operational paths in engine code)
+
+paths:
+  schema_path:
+    default: "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/config.schema.yaml"
+    description: "Canonical 224-key configuration schema YAML."
+  defaults_path:
+    default: "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/default.yaml"
+    description: "Default configuration values YAML synced with config.schema.yaml."
+  strings_path:
+    default: "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/strings.en.yaml"
+    description: "User-facing English message and UI string catalogue."
+  v6_defaults_path:
+    default: "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/v6-defaults.json"
+    description: "Inert v6 design defaults JSON (OFF-N1-009: ignored at runtime)."
+  domain_packs_folder:
+    default: "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/domain/packs"
+    description: "Folder containing domain packs."
