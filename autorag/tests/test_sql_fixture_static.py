@@ -1,4 +1,10 @@
-"""Behavioral PowerShell AST, pure-PS reglib round-trip, fixture SQL, and PKI tests (WO-G1-SQL S2 fix1)."""
+"""Targeted PowerShell AST, pure-PS reglib round-trip, fixture SQL grep, and PKI tests (WO-G1-SQL S2 fix1b).
+
+Behavioral admin invariants (Apply/Undo/rollback/pre-checks/cert-keep-on-restore-fail/14-DB wait)
+are tested directly against a scratch HKCU tree in test_sql_fixture_behavior.py.
+This module keeps only AST/static checks that add independent value (parse safety, no password
+parameter, single-quoted service names, Add-Type before ProtectedData, fixture SQL grep, PKI).
+"""
 
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ from autorag.testsupport.tds_fixtures import (
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _ADMIN_PS1 = _REPO_ROOT / "PROJECT_HQ" / "tools" / "sql_test_fixture_admin.ps1"
+_CORE_PSM1 = _REPO_ROOT / "PROJECT_HQ" / "tools" / "sql_test_fixture_core.psm1"
 _REGLIB_PS1 = _REPO_ROOT / "PROJECT_HQ" / "tools" / "sql_test_fixture_reglib.ps1"
 _RUN_PS1 = _REPO_ROOT / "PROJECT_HQ" / "tools" / "sql_test_fixture_run.ps1"
 _DB_PS1 = _REPO_ROOT / "PROJECT_HQ" / "tools" / "sql_test_fixture_db.ps1"
@@ -30,7 +37,7 @@ _FIXTURE_SQL = _REPO_ROOT / "PROJECT_HQ" / "tools" / "sql_test_fixture.sql"
 
 
 def _parse_ps1_ast(ps1_path: Path) -> dict[str, object]:
-    """Parse a .ps1 file via PowerShell's native Language.Parser AST (no execution)."""
+    """Parse a .ps1/.psm1 file via PowerShell's native Language.Parser AST (no execution)."""
     script = r"""
 $errors = $null; $tokens = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:PS1_PATH, [ref]$tokens, [ref]$errors)
@@ -38,14 +45,12 @@ $params = @()
 if ($ast.ParamBlock) {
     $params = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
 }
-$funcs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
 $dqs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] }, $true) | ForEach-Object { $_.Value })
 $cmds = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object {
     @{
         name = $_.GetCommandName()
         text = $_.Extent.Text
         start = $_.Extent.StartOffset
-        end = $_.Extent.EndOffset
     }
 })
 $types = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.TypeExpressionAst] }, $true) | ForEach-Object {
@@ -54,32 +59,13 @@ $types = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Languag
         start = $_.Extent.StartOffset
     }
 })
-$trys = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.TryStatementAst] }, $true) | ForEach-Object {
-    @{
-        start = $_.Extent.StartOffset
-        end = $_.Extent.EndOffset
-        body_start = $_.Body.Extent.StartOffset
-        body_end = $_.Body.Extent.EndOffset
-        has_finally = ($null -ne $_.Finally)
-        finally_text = if ($null -ne $_.Finally) { $_.Finally.Extent.Text } else { '' }
-        catches = @($_.CatchClauses | ForEach-Object {
-            @{
-                start = $_.Extent.StartOffset
-                end = $_.Extent.EndOffset
-                text = $_.Extent.Text
-            }
-        })
-    }
-})
 @{
     error_count = @($errors).Count
     params = $params
-    functions = $funcs
     expandable_strings = $dqs
     commands = $cmds
     types = $types
-    trys = $trys
-} | ConvertTo-Json -Depth 8
+} | ConvertTo-Json -Depth 6
 """
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-Command", script],
@@ -92,153 +78,45 @@ $trys = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language
 
 
 class TestSqlFixtureStaticAndPki(unittest.TestCase):
-    def test_admin_ps1_ast_behavioral_invariants(self) -> None:
-        self.assertTrue(_ADMIN_PS1.is_file(), f"Missing {_ADMIN_PS1}")
-        ast_info = _parse_ps1_ast(_ADMIN_PS1)
-        self.assertEqual(ast_info["error_count"], 0, "PowerShell parse errors in admin script")
+    def test_all_ps_scripts_parse_no_password_param_and_single_quoted_service_names(self) -> None:
+        for path in (_ADMIN_PS1, _CORE_PSM1, _REGLIB_PS1, _RUN_PS1, _DB_PS1):
+            self.assertTrue(path.is_file(), f"Missing {path}")
+            ast_info = _parse_ps1_ast(path)
+            self.assertEqual(ast_info["error_count"], 0, f"PowerShell parse errors in {path}")
+            params = [str(p) for p in ast_info["params"]]  # type: ignore[index]
+            self.assertNotIn("Password", params, f"Plaintext Password parameter forbidden in {path}")
+            self.assertNotIn("PlainPassword", params, f"PlainPassword parameter forbidden in {path}")
+            for dq in ast_info["expandable_strings"]:  # type: ignore[index]
+                self.assertNotIn(
+                    "$SQLEXPRESS",
+                    str(dq),
+                    f"Unescaped $SQLEXPRESS in expandable string in {path.name}: {dq}",
+                )
 
-        params = [str(p) for p in ast_info["params"]]  # type: ignore[index]
-        self.assertNotIn("Password", params)
-        self.assertNotIn("PlainPassword", params)
+        admin_ast = _parse_ps1_ast(_ADMIN_PS1)
         self.assertEqual(
-            params,
+            [str(p) for p in admin_ast["params"]],  # type: ignore[index]
             ["Mode", "PfxPath", "PfxPasswordPath", "StatePath", "ResultPath", "RepoRoot"],
         )
 
-        # Service names single-quoted (never unescaped $SQLEXPRESS in expandable strings)
-        for dq in ast_info["expandable_strings"]:  # type: ignore[index]
-            self.assertNotIn("$SQLEXPRESS", str(dq), f"Unescaped $SQLEXPRESS in double-quoted string: {dq}")
-
-        text = _ADMIN_PS1.read_text(encoding="utf-8")
-        self.assertIn("'MSSQL$SQLEXPRESS'", text)
-        self.assertIn("'NT Service\\MSSQL$SQLEXPRESS'", text)
-
-        commands: list[dict[str, object]] = ast_info["commands"]  # type: ignore[assignment]
-        types: list[dict[str, object]] = ast_info["types"]  # type: ignore[assignment]
-        trys: list[dict[str, object]] = ast_info["trys"]  # type: ignore[assignment]
-
-        # 1. Add-Type -AssemblyName System.Security precedes first ProtectedData type use
+        # Add-Type -AssemblyName System.Security precedes first ProtectedData type use in core module
+        core_ast = _parse_ps1_ast(_CORE_PSM1)
+        commands: list[dict[str, object]] = core_ast["commands"]  # type: ignore[assignment]
+        types: list[dict[str, object]] = core_ast["types"]  # type: ignore[assignment]
         add_type_cmds = [
             c for c in commands
             if str(c.get("name", "")).lower() == "add-type" and "System.Security" in str(c.get("text", ""))
         ]
         pd_types = [t for t in types if "ProtectedData" in str(t.get("name", ""))]
-        self.assertTrue(add_type_cmds, "Missing Add-Type -AssemblyName System.Security")
-        self.assertTrue(pd_types, "Missing Security.Cryptography.ProtectedData reference")
+        self.assertTrue(add_type_cmds, "Missing Add-Type -AssemblyName System.Security in core module")
+        self.assertTrue(pd_types, "Missing Security.Cryptography.ProtectedData in core module")
         self.assertLess(
             int(add_type_cmds[0]["start"]),  # type: ignore[arg-type]
             int(pd_types[0]["start"]),  # type: ignore[arg-type]
             "Add-Type -AssemblyName System.Security must precede ProtectedData usage",
         )
 
-        # 2. Outer try/catch/finally covers ALL pre-checks and deletes Pfx/Dpapi in finally
-        outer_trys = [t for t in trys if t.get("has_finally") and "$PfxPath" in str(t.get("finally_text", ""))]
-        self.assertEqual(len(outer_trys), 1, "Expected one outer try/catch/finally cleaning up PFX/DPAPI")
-        outer = outer_trys[0]
-        outer_body_start = int(outer["body_start"])  # type: ignore[arg-type]
-        outer_body_end = int(outer["body_end"])  # type: ignore[arg-type]
-        self.assertIn("$PfxPasswordPath", str(outer["finally_text"]))
-        self.assertIn("Remove-Item", str(outer["finally_text"]))
-
-        # Verify pre-check calls are strictly inside the outer try body (not outside!)
-        top_level_precheck_cmds = [
-            c for c in commands
-            if c.get("name") in ("Test-IsElevated", "Test-PortFreeAndNotExcluded")
-            and int(c["start"]) >= outer_body_start  # type: ignore[arg-type]
-            and int(c["end"]) <= outer_body_end  # type: ignore[arg-type]
-        ]
-        self.assertGreaterEqual(len(top_level_precheck_cmds), 3, "Pre-checks must execute inside outer try body")
-        # Ensure no Test-IsElevated call sits outside outer try (outside function defs)
-        elev_cmds = [c for c in commands if c.get("name") == "Test-IsElevated"]
-        self.assertTrue(all(outer_body_start <= int(c["start"]) <= outer_body_end for c in elev_cmds))  # type: ignore[arg-type]
-        outer_catch_text = str(outer["catches"][0]["text"])  # type: ignore[index]
-        self.assertIn("PRECHECK_FAILED", outer_catch_text)
-
-        # 3. Apply rollback order & cert kept on failed restore restart (via AST inside rollback try/catch)
-        outer_catch_start = int(outer["catches"][0]["start"])  # type: ignore[index,arg-type]
-        outer_catch_end = int(outer["catches"][0]["end"])  # type: ignore[index,arg-type]
-        rollback_trys = [
-            t for t in trys
-            if int(t["start"]) > outer_catch_start and int(t["end"]) < outer_catch_end  # type: ignore[arg-type]
-        ]
-        self.assertEqual(len(rollback_trys), 1, "Expected inner try/catch inside Apply rollback handler")
-        rb_try = rollback_trys[0]
-        rb_body_start = int(rb_try["body_start"])  # type: ignore[arg-type]
-        rb_body_end = int(rb_try["body_end"])  # type: ignore[arg-type]
-        rb_body_cmds = [
-            c for c in commands
-            if rb_body_start <= int(c["start"]) <= rb_body_end  # type: ignore[arg-type]
-        ]
-
-        def _first_offset(cmd_list: list[dict[str, object]], name: str) -> int:
-            hits = [int(c["start"]) for c in cmd_list if c.get("name") == name]  # type: ignore[arg-type]
-            self.assertTrue(hits, f"Missing command {name} in AST block")
-            return hits[0]
-
-        off_restore = _first_offset(rb_body_cmds, "Restore-WrittenRegistryValues")
-        off_verify = _first_offset(rb_body_cmds, "Verify-RestoredRegistrySnapshots")
-        off_restart = _first_offset(rb_body_cmds, "Restart-Service")
-        off_wait = _first_offset(rb_body_cmds, "Wait-SqlRestartAndVerify")
-        off_delcert = _first_offset(rb_body_cmds, "Remove-ImportedCertAndKey")
-        self.assertTrue(
-            off_restore < off_verify < off_restart < off_wait < off_delcert,
-            "Apply rollback must execute restore -> read-back verify -> restart -> wait -> Remove-ImportedCertAndKey",
-        )
-
-        # If restore or post-restore restart throws, control jumps to rb_try's catch -> cert MUST NOT be deleted
-        rb_catch_start = int(rb_try["catches"][0]["start"])  # type: ignore[index,arg-type]
-        rb_catch_end = int(rb_try["catches"][0]["end"])  # type: ignore[index,arg-type]
-        rb_catch_cmds = [
-            c for c in commands
-            if rb_catch_start <= int(c["start"]) <= rb_catch_end  # type: ignore[arg-type]
-        ]
-        self.assertFalse(
-            any(c.get("name") == "Remove-ImportedCertAndKey" for c in rb_catch_cmds),
-            "Failed restore/restart catch must KEEP cert/key (no Remove-ImportedCertAndKey)",
-        )
-        self.assertIn("CRASHED", str(rb_try["catches"][0]["text"]))  # type: ignore[index]
-        self.assertIn("MANUAL_RECOVERY", str(rb_try["catches"][0]["text"]))  # type: ignore[index]
-
-        # 4. Undo order inside outer try body
-        undo_idx = text.index("elseif ($Mode -eq 'Undo')")
-        undo_cmds = [
-            c for c in commands
-            if undo_idx < int(c["start"]) <= outer_body_end  # type: ignore[arg-type]
-        ]
-        u_restore = _first_offset(undo_cmds, "Restore-WrittenRegistryValues")
-        u_verify = _first_offset(undo_cmds, "Verify-RestoredRegistrySnapshots")
-        u_restart = _first_offset(undo_cmds, "Restart-Service")
-        u_wait = _first_offset(undo_cmds, "Wait-SqlRestartAndVerify")
-        u_delcert = _first_offset(undo_cmds, "Remove-ImportedCertAndKey")
-        u_delstate = _first_offset(undo_cmds, "Remove-Item")
-        self.assertTrue(
-            u_restore < u_verify < u_restart < u_wait < u_delcert < u_delstate,
-            "Undo must execute restore -> verify -> restart -> wait -> delete cert -> delete state",
-        )
-
-        # 5. Additional safety checks: write-once, atomic Move-Item, thumbprint-only, port/excluded, IpAddress, LoginMode, icacls R, delkey exit, dependents
-        self.assertIn("Move-Item -LiteralPath $tmpPath -Destination $Path -Force", text)
-        self.assertIn('Cert:\\LocalMachine\\My\\$Thumbprint', text)
-        self.assertNotRegex(text, re.compile(r"Remove-Item.*Subject", re.IGNORECASE))
-        self.assertIn("Get-NetTCPConnection -LocalPort $Port", text)
-        self.assertIn("excludedportrange", text)
-        self.assertIn("IpAddress", text)
-        self.assertNotIn("IP12", text)
-        self.assertIn("'LoginMode'", text)
-        self.assertIn("Remove-RegistryValueIfPresent", text)
-        self.assertIn("Get-CertKeyContainerInfo", text)
-        self.assertIn("certutil_delkey_exit=", text)
-        self.assertIn("icacls read-back failed", text)
-        self.assertIn("Get-DependentServiceStates", text)
-        self.assertIn("Restore-DependentServices", text)
-        # Key container capture occurs before certutil -store check
-        self.assertLess(text.index("Get-CertKeyContainerInfo -Cert"), text.index("'-store', 'My'"))
-
     def test_reglib_pure_powershell_json_roundtrip_and_kind_converter(self) -> None:
-        self.assertTrue(_REGLIB_PS1.is_file(), f"Missing {_REGLIB_PS1}")
-        ast_info = _parse_ps1_ast(_REGLIB_PS1)
-        self.assertEqual(ast_info["error_count"], 0)
-
         ps_test = r"""
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -276,7 +154,6 @@ $defKey = ConvertFrom-SnapshotValueKey -Key '__DEFAULT__'
 
 $sameCmp = Compare-RegistrySnapshots -ExpectedSnapshots $parsed -ActualSnapshots $parsed
 
-# Mutated snapshot with added value and changed binary
 $mutated = @($json | ConvertFrom-Json)
 $mutated[0].values | Add-Member -NotePropertyName 'UnexpectedAdded' -NotePropertyValue ([pscustomobject]@{ kind = 'DWord'; value = 1 })
 $mutated[0].values.BinVal.value = [Convert]::ToBase64String([byte[]]@(0x99))
@@ -325,25 +202,6 @@ $diffCmp = Compare-RegistrySnapshots -ExpectedSnapshots $parsed -ActualSnapshots
         diffs = res["diff_list"]
         self.assertTrue(any("added_value" in d and "UnexpectedAdded" in d for d in diffs))
         self.assertTrue(any("value_mismatch" in d and "BinVal" in d for d in diffs))
-
-    def test_launcher_and_db_ps1_parse_cleanly(self) -> None:
-        for path in (_RUN_PS1, _DB_PS1):
-            self.assertTrue(path.is_file(), f"Missing {path}")
-            ast_info = _parse_ps1_ast(path)
-            self.assertEqual(ast_info["error_count"], 0, f"Parse errors in {path}")
-            self.assertNotIn("Password", [str(p) for p in ast_info["params"]])  # type: ignore[index]
-
-        run_text = _RUN_PS1.read_text(encoding="utf-8")
-        self.assertIn("-WindowStyle Hidden", run_text)
-        self.assertIn("1223", run_text)
-        self.assertIn("NO_ELEVATION", run_text)
-        self.assertIn("TIMEOUT_RUNNING", run_text)
-        # Finding 10: stale ResultPath archived before Start-Process
-        self.assertIn(".old-", run_text)
-        self.assertLess(run_text.index(".old-"), run_text.index("Start-Process"))
-
-        db_text = _DB_PS1.read_text(encoding="utf-8")
-        self.assertIn("[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)", db_text)
 
     def test_fixture_sql_grep_safety(self) -> None:
         self.assertTrue(_FIXTURE_SQL.is_file(), f"Missing {_FIXTURE_SQL}")

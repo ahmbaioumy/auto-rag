@@ -47,6 +47,7 @@ jobs:
             autorag.tests.test_ci_workflow `
             autorag.tests.test_live_sql_proof `
             autorag.tests.test_sql_fixture_static `
+            autorag.tests.test_sql_fixture_behavior `
             autorag.tests.test_engine_import_guard
           if ($LASTEXITCODE -ne 0) { throw "Synthetic autorag tests failed" }
 
