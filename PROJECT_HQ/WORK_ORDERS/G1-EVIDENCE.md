@@ -23,7 +23,7 @@
 | **Step 7** | W5 | Synthetic read-only SQL connector (`F1` + `OI-13`) & least-privilege identity | `289b12c` | `3` | `unittest autorag.tests.test_sql_connector` | Covered by fresh `Ran 130 tests in 47.688s` (`OK`) |
 | **Step 8** | W6 | `OI-35` real `pytds.connect()` TDS/TLS negotiation through `EgressGuard` loopback forwarder | `2226cda` | `1b+8 ≈ 6+fix` | `unittest autorag.tests.test_oi35_pytds_tls autorag.tests.test_off_fwd_016` + `prove_oi35_pytds_tls` | [proof_oi35_pytds_tls.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_oi35_pytds_tls.json): `"driver_tds_tls_negotiation": "PASS"`, `"wrong_name_login_packets_received": 0`, `"untrusted_ca_login_packets_received": 0`, `"downgrade_login_packets_received": 0`, `"live_sql_status": "DEFERRED_TO_OWNER_SQL"`, `"sql_server_enabled": false`, `"status": "PASS"` |
 | **Step 9** | W7 | Local loopback model adapter & single-GGUF 2-port config-only swap (`CORE-MODEL-01`) | `d0cd958` | `4.84` | `unittest autorag.tests.test_model_adapter` + `prove_g1_model_swap --root autorag_staging` | [proof_g1_model_swap.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_model_swap.json): `"config_only_swap": true`, `"model_swap_status": "PASS"`, `"db_credentials_in_payload": false`, `"orphan_llama_processes": 0`, `"status": "PASS"` |
-| **Step 10** | W8 | `C3` component proof (`truststore` wired, locked gate, ephemeral-CA, pre-send ACL & audit) | `11ad0ca` | `n/a` | `unittest autorag.tests.test_c3_company_api` + `prove_g1_c3_company_api` | [proof_g1_c3_company_api.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_c3_company_api.json): `"c3_closure_status": "PENDING_OWNER_COMPANY_ENDPOINT"`, `"company_routes_locked_disabled": true`, `"ephemeral_ca_evidence_label": "injected trust, not user-store evidence"`, `"pre_send_acl_denied_requests_sent": 0`, `"status": "PASS"` |
+| **Step 10** | W8 | `C3` component proof (`truststore` wired, locked gate, ephemeral-CA, pre-send ACL & audit) | `11ad0ca` | `not recorded` | `unittest autorag.tests.test_c3_company_api` + `prove_g1_c3_company_api` | [proof_g1_c3_company_api.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_c3_company_api.json): `"c3_closure_status": "PENDING_OWNER_COMPANY_ENDPOINT"`, `"company_routes_locked_disabled": true`, `"ephemeral_ca_evidence_label": "injected trust, not user-store evidence"`, `"pre_send_acl_denied_requests_sent": 0`, `"status": "PASS"` |
 | **Step 11** | W8/W9 | End-to-end G1 vertical slice proof (`--root`/`--out` CLI) | `7ac0557` | `4` | `unittest autorag.tests.test_vertical_slice` + `prove_g1_vertical_slice --root autorag_staging` | [proof_g1_vertical_slice.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/g1_evidence/proof_g1_vertical_slice.json): `"evidence_scope": "bounded_detect_and_kill"`, `"non_allowlisted_sockets": 0`, `"secrets_in_logs": 0`, `"secrets_in_model_payload": 0`, `"status": "PASS"` |
 | **Step 12** | W9 | Hardened private CI workflow (`.github/workflows/g1-ci.yml`) & `OWN-10` literal scan | `c8b7bf4` | `8` | `unittest autorag.tests.test_ci_workflow autorag.tests.test_literal_scan` | Covered by fresh `Ran 130 tests in 47.688s` (`OK`) |
 | **Step 13** | W10 | Worker kit restamp (`restamp_kit.py`), bundle `--check`, `check_kit.py`, full unit suite & `G1-EVIDENCE.md` | `wo-g1-step-13` | `~5` | `restamp_kit.py` + `build_v64_bundle.py --check` + `check_kit.py` + `unittest discover -s autorag/tests -t .` | Fresh: `RESTAMP_OK`, `V64_CHECK_OK`, `KIT_CHECK_OK schema_keys=224 locked_keys=17`, `Ran 130 tests in 47.688s` (`OK`) |
@@ -34,6 +34,8 @@
 
 - **`R-W1` (`pytds` version lookup):** `pytds` does not expose a `__version__` attribute; `importlib.metadata.version("python-tds")` is used instead (`python_tds_version: "1.17.1"`).
 - **`R-W6` (`pyOpenSSL 26.5.1` & `tds_tls.py` bridge):** `pyOpenSSL 26.5.1` is staged offline as the `python-tds` TLS dependency (Step 1b, commit `e335bb6`). Because `pyOpenSSL` 26 removed `X509.get_extension`, `autorag/engine/tds_tls.py` bridges `pytds` `validate_host` via `cryptography` (`x509.SubjectAlternativeName`).
+- **`R-A01` (Locked schema keys = 18):** PM ruling reconciled the locked setting count in `config/config.schema.yaml` to `18` (`schema_keys=224`, `locked_keys=18`, vs `17` recorded in initial Step 2/13).
+- **Budget note:** `14 worker runs vs 12 planned` (10 planned W1–W10 + Step 1b/fix + 3 Fix Round 1 turns `wo-g1-fix1a`, `wo-g1-fix1b`, `wo-g1-fix1c`).
 
 ---
 
@@ -41,7 +43,7 @@
 
 | Item / Milestone | Status | Condition / Evidence |
 |---|---|---|
-| **`G1 BUILD COMPLETE`** | **`PENDING`** | Steps 1–13 complete; awaiting Read-Only Clean-Copy Validator (Part 1 + Part 2), Dual-Family Auditors, Challenger, Client Proxy, Area Manager, and Opus PM-last review. *(Do NOT claim complete prior to those gates.)* |
+| **`G1 BUILD COMPLETE`** | **`PENDING`** (re-audit) | Steps 1–13 and Fix Round 1 (`wo-g1-fix1a`, `wo-g1-fix1b`, `wo-g1-fix1c`, `wo-g1-fix1-restamp`) complete; awaiting re-audit and Opus PM-last review. *(Do NOT claim complete prior to those gates.)* |
 | **`G1 EXIT`** | **`HOLD`** | Blocked on owner prerequisites (`PM Ruling #1`, `V6_2_GATES_G0_G10.md:3,8`): **`OWNER-SQL-01`** (live read-only SQL Server TLS + `HAS_PERMS_BY_NAME` + query proof) and **`OWNER-CI-01`, `-02`, `-03`** (private GitHub repo, first-push OK, clean `windows-latest` CI run). |
 | **`C3` (Company Model API Trust)** | **`PENDING`** | Component wired and tested (`truststore` read-only, `model.company_api_enabled: false` locked, ephemeral-CA controls labelled `"injected trust, not user-store evidence"`); closes only on real company endpoint via **`OWNER-C3-01`** (not required for `G1 EXIT`). |
 | **Carried Risk `N-2`** | **`ACTIVE (CARRIED)`** | `evidence_scope: "bounded_detect_and_kill"` — user-mode `psutil` polling retains the documented `<250 ms` native short-burst residual risk (`OFFLINE_RUNTIME_CONTRACT.md:104`); OS/kernel firewall blocking remains `post-POC` (`OWN-19`). |
@@ -72,3 +74,50 @@ OK
 - `AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/MANIFEST.sha256` (`213c531bfdf64401f203f36395a0fd7b3a93fb5c48ef1fd5093a9408efd8931c`)
 - `AutoRAG_Opus_Handoff/AutoRAG_v6.4_Agent_Kit.zip` (`6ee5946d348f396d1eeca4bb2ddce41952c127187cb576e74acb12906a1881cb`)
 - `AutoRAG_Opus_Handoff/AutoRAG_v6.4_Agent_Kit.zip.sha256`
+
+---
+
+## 5. Fix Round 1 (2026-12-15)
+
+| Finding(s) | Commit | Status | Summary |
+|---|---|---|---|
+| **F1–F5** | `7d629fd` (`wo-g1-fix1a`) | `fixed` | Audit Round 1 Part A fixes (schema lock reconciliation `R-A01` to `locked_keys=18`, config/guard/doc hardening). |
+| **F6–F9** | `44bcd02` (`wo-g1-fix1b`) | `fixed` | Audit Round 1 Part B fixes (egress/TLS/CI/proof hardening). |
+| **F10** | `wo-g1-fix1c` | `fixed` | Rewrote `autorag/tests/test_literal_scan.py` to default-deny (user-facing strings, prompts, URLs, IPs, and operational numeric literals across positional/kwarg/assignment/default/comparison contexts); moved all flagged messages to `config/strings.en.yaml`, operational numbers to `autorag/config/g1_config.yaml`, and default JSON prompt to `autorag/config/prompts/g1_default_json_system.md`. |
+| **F11** | `wo-g1-fix1c` | `fixed` | Rewrote jargon, internal-ID, and repeating descriptions in `config/config.schema.yaml` into plain English (40 flagged before -> 0 internal IDs, 0 repeating after; types/defaults/locks unchanged) and added `_check_schema_descriptions` in `tools/check_kit.py` + unit test in `autorag/tests/test_check_kit.py`. |
+| **F12** | `wo-g1-fix1c` | `fixed` | Updated `autorag/proofs/prove_g1_model_swap.py` and `autorag/proofs/prove_g1_vertical_slice.py` to emit repo-relative POSIX paths and regenerated `PROJECT_HQ/WORK_ORDERS/g1_evidence/*.json` (0 absolute `C:\Users\...` paths remaining). |
+| **F13** | `wo-g1-fix1-restamp` | `fixed` | Re-ran restamp, bundle `--check`, `check_kit.py`, Step 1 `manifest --verify` + `G1_IMPORTS_OK`, all 4 proofs, and full 152-test suite; updated `G1-EVIDENCE.md`. |
+
+### Quoted Fresh Outputs (Fix Round 1)
+
+```text
+$ autorag_staging\python\python.exe -m autorag.tools.manifest --verify autorag/manifests/offline_manifest.json --anchor autorag/manifests/manifest_anchor.sha256 --root autorag_staging
+{"status": "PASS", "manifest_sha256": "D9A31F8ECB11D0EC625B0B1B72757AD937AE1B1B96F50229B1EE6150F000C057", "verified_assets": 40, "dpapi_anchors_verified": 0}
+
+$ autorag_staging\python\python.exe -c "import importlib.metadata, sqlalchemy, sqlglot, pydantic, pytds, truststore, structlog; print('G1_IMPORTS_OK', sqlalchemy.__version__, sqlglot.__version__, pydantic.__version__, importlib.metadata.version('python-tds'), truststore.__version__, structlog.__version__)"
+G1_IMPORTS_OK 2.1.10 30.40.0 2.14.4 1.17.1 0.10.5 26.1.0
+
+$ autorag_staging\python\python.exe -m unittest autorag.tests.test_literal_scan autorag.tests.test_check_kit autorag.tests.test_ci_workflow
+Ran 23 tests in 0.441s
+OK
+
+$ autorag_staging\python\python.exe -m unittest discover -s autorag/tests -t .
+Ran 152 tests in 86.907s
+OK
+
+$ autorag_staging\python\python.exe PROJECT_HQ/tools/restamp_kit.py
+RESTAMP_OK members=249 zip_sha256=ef2394f44f86df8724fbc86f7ff935ad4f95838dcfd13e48a6a9556ad5fb780f
+MANIFEST_sha256=8c906f46e4d6b23639924aed32331fea70795a85f8033fdf1af4e5e9430d71f8
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/build_v64_bundle.py --check
+V64_CHECK_OK members=249 local_links=99 sha256=ef2394f44f86df8724fbc86f7ff935ad4f95838dcfd13e48a6a9556ad5fb780f
+
+$ autorag_staging\python\python.exe AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py
+KIT_CHECK_OK schema_keys=224 locked_keys=18 profiles=2 map_rows=103 doc_refs=384 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
+```
+
+- **Proof JSONs regenerated (all `status: "PASS"`, repo-relative paths):**
+  - `proof_oi35_pytds_tls.json`: `"driver_tds_tls_negotiation": "PASS"`, `"python_tds_version": "1.17.1"`, `"pyopenssl_version": "26.5.1"`
+  - `proof_g1_model_swap.json`: `"staging_root": "autorag_staging"`, `"single_gguf_path": "autorag_staging/models/qwen2.5-0.5b-instruct-q4_k_m.gguf"`, `"model_swap_status": "PASS"`
+  - `proof_g1_c3_company_api.json`: `"c3_closure_status": "PENDING_OWNER_COMPANY_ENDPOINT"`, `"company_routes_locked_disabled": true`, `"status": "PASS"`
+  - `proof_g1_vertical_slice.json`: `"staging_root": "autorag_staging"`, `"non_allowlisted_sockets": 0`, `"secrets_in_logs": 0`, `"secrets_in_model_payload": 0`, `"status": "PASS"`
