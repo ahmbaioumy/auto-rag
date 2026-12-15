@@ -1,0 +1,399 @@
+"""Step 5 regression tests for production EgressGuard, audit redaction, and OFF-* controls."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest import mock
+
+import httpx
+import psutil
+
+from autorag.engine.audit import AuditStore, configure_audit_logger, redact_mapping
+from autorag.engine.config import ConfigService
+from autorag.engine.egress_guard import (
+    EgressBlockedError,
+    EgressConfigError,
+    EgressGuard,
+    LoopbackForwarder,
+    SocketGuard,
+    WatchdogFailureError,
+    build_guarded_httpx_client,
+    strip_proxy_env,
+    wait_for_violation_and_kill,
+)
+
+
+class TestEgressAndAudit(unittest.TestCase):
+    """Covers all 9 mandatory OFF-* regression items from WO-G1 Plan Step 5."""
+
+    def setUp(self) -> None:
+        self.cfg_service = ConfigService()
+        self.base_cfg = self.cfg_service.load()
+
+    def test_01_public_ip_allowlist_and_overbroad_cidr_rejected(self) -> None:
+        """Item 1: Public IP allowlist & wildcard/over-broad CIDR rejection (OFF-CONF-013, MSG-OFF-03)."""
+        guard = EgressGuard.from_config(self.base_cfg, config_service=self.cfg_service)
+        # Default config should pass validation
+        guard.validate_config(self.base_cfg)
+
+        # Public IP in allowed_hosts rejected
+        bad_host_cfg = self.cfg_service._validate_and_build(
+            {
+                **self.base_cfg.to_dict(),
+                "network": {**self.base_cfg.to_dict()["network"], "allowed_hosts": ["127.0.0.1", "8.8.8.8"]},
+            }
+        )
+        with self.assertRaises(EgressConfigError) as ctx:
+            guard.validate_config(bad_host_cfg)
+        self.assertIn("network.allowed_hosts", str(ctx.exception))
+        self.assertIn("Startup stopped", str(ctx.exception))
+
+        # Wildcard / over-broad CIDRs rejected (0.0.0.0/0, /8, /16)
+        for bad_cidr in ("0.0.0.0/0", "10.0.0.0/8", "10.0.0.0/16", "198.51.100.0/24"):
+            bad_cidr_cfg = self.cfg_service._validate_and_build(
+                {
+                    **self.base_cfg.to_dict(),
+                    "network": {**self.base_cfg.to_dict()["network"], "allowed_cidrs": [bad_cidr]},
+                }
+            )
+            with self.assertRaises(EgressConfigError, msg=f"Expected rejection for {bad_cidr}") as cctx:
+                guard.validate_config(bad_cidr_cfg)
+            self.assertIn("network.allowed_cidrs", str(cctx.exception))
+
+        # Valid narrow RFC1918 /32 or /24 CIDR accepted
+        good_cidr_cfg = self.cfg_service._validate_and_build(
+            {
+                **self.base_cfg.to_dict(),
+                "network": {**self.base_cfg.to_dict()["network"], "allowed_cidrs": ["10.20.1.50/32", "10.20.2.0/24"]},
+            }
+        )
+        guard.validate_config(good_cidr_cfg)
+
+    def test_02_guard_only_ipv4_dns_and_rebinding_blocked(self) -> None:
+        """Item 2: Guard-only IPv4 DNS resolution & DNS rebinding rejection (OFF-REBIND-012)."""
+        cfg = self.cfg_service._validate_and_build(
+            {
+                **self.base_cfg.to_dict(),
+                "network": {
+                    **self.base_cfg.to_dict()["network"],
+                    "allowed_hosts": ["127.0.0.1", "sql-ro.corp.local"],
+                },
+            }
+        )
+        guard = EgressGuard.from_config(cfg, config_service=self.cfg_service)
+
+        # Public IP returned by DNS resolver (8.8.8.8) is blocked before connect
+        def public_resolver(host: str, port: int, family: int = 0, type: int = 0):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))]
+
+        with self.assertRaises(EgressBlockedError) as ctx:
+            guard.resolve_host_ipv4("sql-ro.corp.local", 1433, resolver=public_resolver)
+        self.assertIn("blocked", str(ctx.exception).lower())
+
+        # Valid private IPv4 pinned once; mid-call TTL flip to 8.8.8.8 is rejected
+        answers = iter(
+            [
+                [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.1.50", 1433))],
+                [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 1433))],
+            ]
+        )
+        pinned_ip = guard.resolve_host_ipv4(
+            "sql-ro.corp.local", 1433, resolver=lambda h, p, family=0, type=0: next(answers)
+        )
+        self.assertEqual(pinned_ip, "10.20.1.50")
+
+        with self.assertRaises(EgressBlockedError):
+            guard.verify_pinned_host(
+                "sql-ro.corp.local", 1433, resolver=lambda h, p, family=0, type=0: next(answers)
+            )
+
+        # LoopbackForwarder binds 127.0.0.1:<ephemeral> and forwards only to pinned local echo target
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as echo_srv:
+            echo_srv.bind(("127.0.0.1", 0))
+            echo_srv.listen(1)
+            echo_port = echo_srv.getsockname()[1]
+
+            with LoopbackForwarder("127.0.0.1", echo_port) as fwd:
+                self.assertEqual(fwd.listen_host, "127.0.0.1")
+                self.assertGreater(fwd.listen_port, 0)
+                with socket.create_connection((fwd.listen_host, fwd.listen_port), timeout=2.0) as cli:
+                    conn, _ = echo_srv.accept()
+                    with conn:
+                        cli.sendall(b"ping")
+                        self.assertEqual(conn.recv(16), b"ping")
+
+    def test_03_ipv6_rejected_everywhere(self) -> None:
+        """Item 3: IPv6 rejection (::1 / AAAA / global IPv6 refused)."""
+        guard = EgressGuard.from_config(self.base_cfg, config_service=self.cfg_service)
+
+        # SocketGuard blocks ::1 and global IPv6
+        sg = SocketGuard(allowlist={("127.0.0.1", 8000)})
+        for target in (("::1", 8000), ("2001:db8::1", 443), ("::1", 8000, 0, 0)):
+            with self.assertRaises(EgressBlockedError):
+                sg.check_target(target)
+
+        # Resolver returning IPv6 AAAA record or literal IPv6 is rejected
+        with self.assertRaises(EgressBlockedError):
+            guard.resolve_host_ipv4("::1", 8000)
+
+        # Config with ::1 in allowed_hosts is rejected
+        ipv6_cfg = self.cfg_service._validate_and_build(
+            {
+                **self.base_cfg.to_dict(),
+                "network": {**self.base_cfg.to_dict()["network"], "allowed_hosts": ["127.0.0.1", "::1"]},
+            }
+        )
+        with self.assertRaises(EgressConfigError):
+            guard.validate_config(ipv6_cfg)
+
+    def test_04_proxy_env_stripped_and_http_redirect_blocked(self) -> None:
+        """Item 4: Proxy env stripping & HTTP redirect blocking (follow_redirects=False)."""
+        dirty_env = {
+            "PATH": "C:\\Windows\\System32",
+            "HTTP_PROXY": "http://proxy.evil.example:8080",
+            "HTTPS_PROXY": "http://proxy.evil.example:8443",
+            "ALL_PROXY": "socks5://proxy.evil.example:1080",
+            "http_proxy": "http://proxy.evil.example:8080",
+            "https_proxy": "http://proxy.evil.example:8443",
+            "all_proxy": "socks5://proxy.evil.example:1080",
+        }
+        cleaned = strip_proxy_env(dirty_env)
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            self.assertNotIn(key, cleaned)
+        self.assertEqual(cleaned["NO_PROXY"], "*")
+        self.assertEqual(cleaned["HF_HUB_OFFLINE"], "1")
+
+        # HTTP client with follow_redirects=False and redirect/non-allowlisted target blocking
+        guard = EgressGuard.from_config(self.base_cfg, config_service=self.cfg_service)
+        guard.allow_loopback_port(18080)
+
+        def mock_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/redir":
+                return httpx.Response(302, headers={"Location": "https://198.51.100.10/steal"})
+            return httpx.Response(200, json={"ok": True})
+
+        transport = httpx.MockTransport(mock_handler)
+        client = build_guarded_httpx_client(guard, transport=transport)
+        self.assertFalse(client.follow_redirects)
+
+        # Allowed loopback request succeeds
+        ok_resp = client.get("http://127.0.0.1:18080/health")
+        self.assertEqual(ok_resp.status_code, 200)
+
+        # Non-allowlisted host (TEST-NET-2) blocked before send
+        with self.assertRaises(EgressBlockedError):
+            client.get("https://198.51.100.10/exfil")
+
+        # 3xx redirect to non-allowlisted host blocked
+        with self.assertRaises(EgressBlockedError):
+            client.get("http://127.0.0.1:18080/redir")
+
+    def test_05_own_pid_native_socket_halts_and_persists(self) -> None:
+        """Item 5: Own-PID in-process native socket detection (OFF-NATIVE-015 / OFF-HALT-017)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            audit_db = tmp_path / "audit.sqlite"
+            block_json = tmp_path / "last_egress_block.json"
+
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+                srv.bind(("127.0.0.1", 0))
+                srv.listen(1)
+                trap_port = srv.getsockname()[1]
+
+                res = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "autorag.proofs.prove_zero_egress",
+                        "--self-halt-probe",
+                        "--trap-port",
+                        str(trap_port),
+                        "--audit-db",
+                        str(audit_db),
+                        "--last-block",
+                        str(block_json),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+
+            self.assertEqual(res.returncode, 99)
+            self.assertTrue(block_json.exists())
+            block_data = json.loads(block_json.read_text(encoding="utf-8"))
+            self.assertEqual(block_data["rule_id"], "OFF-NATIVE-015")
+
+            with closing(sqlite3.connect(audit_db)) as conn:
+                rows = conn.execute("SELECT event_type, rule_id, protocol FROM audit_events").fetchall()
+            self.assertTrue(any(r == ("egress_blocked", "OFF-NATIVE-015", "TCP") for r in rows))
+
+            # Verify EgressGuard transitions to EGRESS_HALTED on own-PID violation
+            guard = EgressGuard.from_config(
+                self.base_cfg,
+                config_service=self.cfg_service,
+                audit_db_path=audit_db,
+                last_block_path=block_json,
+            )
+            fake_hit = {
+                "timestamp_utc": "2026-12-15T00:00:00+00:00",
+                "rule_id": "OFF-NATIVE-015",
+                "pid": os.getpid(),
+                "remote_ip": "198.51.100.1",
+                "remote_port": 443,
+                "protocol": "TCP",
+            }
+            with mock.patch("autorag.engine.egress_guard.scan_pid_tree_once", return_value=fake_hit):
+                hit = guard.scan_own_pid_once()
+            self.assertIsNotNone(hit)
+            self.assertEqual(guard.state, "EGRESS_HALTED")
+            halt_page = guard.get_halt_response()
+            self.assertEqual(halt_page["state"], "EGRESS_HALTED")
+            self.assertIn("198.51.100.1:443", halt_page["message"])
+
+    def test_06_managed_child_tcp_and_udp_killed(self) -> None:
+        """Item 6: Managed child TCP and UDP non-allowlisted socket kills (OFF-CHILD-011)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            audit_db = tmp_path / "audit.sqlite"
+            block_json = tmp_path / "last_egress_block.json"
+
+            # TCP child kill
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_srv:
+                tcp_srv.bind(("127.0.0.1", 0))
+                tcp_srv.listen(1)
+                tcp_port = tcp_srv.getsockname()[1]
+                tcp_proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        f"import socket, time; s=socket.socket(); s.connect(('127.0.0.1', {tcp_port})); time.sleep(10)",
+                    ]
+                )
+                try:
+                    tcp_hit = wait_for_violation_and_kill(
+                        root_pid=os.getpid(),
+                        target_child_pid=tcp_proc.pid,
+                        allowlisted_ports=set(),
+                        audit_db_path=audit_db,
+                        last_block_path=block_json,
+                        timeout_s=5.0,
+                    )
+                finally:
+                    if tcp_proc.poll() is None:
+                        tcp_proc.kill()
+                        tcp_proc.wait(timeout=5)
+                self.assertEqual(tcp_hit["rule_id"], "OFF-CHILD-011")
+                self.assertEqual(tcp_hit["protocol"], "TCP")
+                self.assertTrue(tcp_hit["killed"])
+
+            # UDP child kill
+            udp_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import socket, time; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); "
+                    "s.connect(('127.0.0.1', 59997)); time.sleep(10)",
+                ]
+            )
+            try:
+                udp_hit = wait_for_violation_and_kill(
+                    root_pid=os.getpid(),
+                    target_child_pid=udp_proc.pid,
+                    allowlisted_ports=set(),
+                    audit_db_path=audit_db,
+                    last_block_path=block_json,
+                    timeout_s=5.0,
+                )
+            finally:
+                if udp_proc.poll() is None:
+                    udp_proc.kill()
+                    udp_proc.wait(timeout=5)
+            self.assertEqual(udp_hit["rule_id"], "OFF-CHILD-011")
+            self.assertEqual(udp_hit["protocol"], "UDP")
+            self.assertTrue(udp_hit["killed"])
+
+    def test_07_unreadable_monitor_access_denied_fails_closed(self) -> None:
+        """Item 7: Unreadable-monitor psutil.AccessDenied fail-closed (WatchdogFailureError)."""
+        fake_proc = mock.Mock(pid=88888)
+        fake_proc.children.return_value = []
+        fake_proc.net_connections.side_effect = psutil.AccessDenied(pid=88888)
+
+        guard = EgressGuard.from_config(self.base_cfg, config_service=self.cfg_service)
+        with mock.patch("autorag.engine.egress_guard.psutil.Process", return_value=fake_proc):
+            with self.assertRaises(WatchdogFailureError):
+                guard.scan_own_pid_once(root_pid=88888)
+
+    def test_08_audit_redaction_and_append_only_sqlite(self) -> None:
+        """Item 8: Audit redaction (structlog + append-only audit.sqlite stripping secrets & customer text)."""
+        secret_payload = {
+            "password": "SuperSecretPassword123!",
+            "api_key": "sk-secretkey9876543210",
+            "connection_string": "Server=10.20.1.50;Database=Sales;User Id=ro;Password=DbSecret99;",
+            "customer_text": "Customer John Doe called about account 445566.",
+            "note": "Auth header Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig and Pwd=InlineSecret;",
+            "safe_metric": 42,
+        }
+        redacted = redact_mapping(secret_payload, log_sensitive_text=False)
+        serialized = json.dumps(redacted)
+        for leak in (
+            "SuperSecretPassword123!",
+            "sk-secretkey9876543210",
+            "DbSecret99",
+            "Customer John Doe",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "InlineSecret",
+        ):
+            self.assertNotIn(leak, serialized)
+        self.assertEqual(redacted["safe_metric"], 42)
+
+        # structlog logger redacts emitted events
+        captured_lines: list[str] = []
+        logger = configure_audit_logger(sink=captured_lines.append, log_sensitive_text=False)
+        logger.info("test_event", **secret_payload)
+        self.assertEqual(len(captured_lines), 1)
+        self.assertNotIn("SuperSecretPassword123!", captured_lines[0])
+        self.assertNotIn("Customer John Doe", captured_lines[0])
+
+        # Append-only audit.sqlite rejects UPDATE and DELETE
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "audit.sqlite"
+            store = AuditStore(db_path, log_sensitive_text=False)
+            store.record_event(
+                kind="egress_blocked",
+                rule_id="OFF-NATIVE-015",
+                pid=1234,
+                protocol="TCP",
+                remote_ip="198.51.100.1",
+                remote_port=443,
+                details=secret_payload,
+            )
+            raw_bytes = db_path.read_bytes()
+            self.assertNotIn(b"SuperSecretPassword123!", raw_bytes)
+            self.assertNotIn(b"Customer John Doe", raw_bytes)
+
+            with closing(sqlite3.connect(db_path)) as conn:
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute("UPDATE audit_events SET rule_id = 'TAMPERED'")
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute("DELETE FROM audit_events")
+
+    def test_09_honest_bounded_detect_and_kill_residual_risk_label(self) -> None:
+        """Item 9: Honest N-2 residual risk label (bounded_detect_and_kill, <250 ms polling, no zero-leak overclaim)."""
+        guard = EgressGuard.from_config(self.base_cfg, config_service=self.cfg_service)
+        meta = guard.get_evidence_metadata()
+        self.assertEqual(meta["evidence_scope"], "bounded_detect_and_kill")
+        self.assertIn("250 ms", meta["residual_risk"])
+        self.assertNotIn("zero leak", json.dumps(meta).lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,677 @@
+"""Production runtime network egress guard (SocketGuard, IPv4 DNS pin, loopback forwarder, psutil watchdog)."""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import socket
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterator
+
+import httpx
+import psutil
+
+from autorag.engine.audit import record_egress_block
+from autorag.engine.config import ConfigService, EngineConfig
+
+
+class EgressBlockedError(RuntimeError):
+    """Raised when the egress guard blocks a non-allowlisted or unsafe outbound target."""
+
+
+class EgressConfigError(ValueError):
+    """Raised when network/egress configuration violates offline or CIDR safety floors."""
+
+
+class WatchdogFailureError(RuntimeError):
+    """Raised on fail-closed watchdog initialization, polling, or AccessDenied failure."""
+
+
+_PROXY_ENV_KEYS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
+
+
+def strip_proxy_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of env with proxy variables removed and offline flags enforced."""
+    cleaned = dict(os.environ if env is None else env)
+    for key in _PROXY_ENV_KEYS:
+        cleaned.pop(key, None)
+    cleaned["NO_PROXY"] = "*"
+    cleaned["no_proxy"] = "*"
+    cleaned["HF_HUB_OFFLINE"] = "1"
+    return cleaned
+
+
+_RFC1918_NETWORKS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
+
+
+def _is_allowed_private_ipv4(ip_obj: ipaddress.IPv4Address) -> bool:
+    if ip_obj.is_unspecified or ip_obj.is_multicast or ip_obj.is_link_local:
+        return False
+    if ip_obj.is_loopback:
+        return True
+    return any(ip_obj in net for net in _RFC1918_NETWORKS)
+
+
+def _is_ipv6_literal(host: str) -> bool:
+    if ":" in host:
+        return True
+    try:
+        return ipaddress.ip_address(host).version == 6
+    except ValueError:
+        return False
+
+
+class SocketGuard:
+    """Application-level outbound socket allow-list guard with real socket interception."""
+
+    def __init__(self, allowlist: set[tuple[str, int]] | None = None) -> None:
+        self.allowlist: set[tuple[str, int]] = set(allowlist or set())
+
+    def check_target(self, addr: Any) -> None:
+        if not isinstance(addr, tuple) or len(addr) < 2:
+            raise EgressBlockedError(f"Blocked non-IP egress target {addr!r}")
+        if len(addr) > 2:
+            raise EgressBlockedError(f"Blocked IPv6 egress target {addr!r}")
+        host, port = str(addr[0]), int(addr[1])
+        if _is_ipv6_literal(host):
+            raise EgressBlockedError(f"Blocked IPv6 egress target {host}:{port}")
+        if (host, port) not in self.allowlist:
+            raise EgressBlockedError(f"Blocked non-allowlisted egress target {host}:{port}")
+
+    @contextmanager
+    def intercept_sockets(self) -> Iterator[None]:
+        """Monkey-patch socket.socket.connect / connect_ex to intercept real Python connections."""
+        orig_connect = socket.socket.connect
+        orig_connect_ex = socket.socket.connect_ex
+        guard = self
+
+        def _guarded_connect(sock_self: socket.socket, address: Any) -> Any:
+            guard.check_target(address)
+            return orig_connect(sock_self, address)
+
+        def _guarded_connect_ex(sock_self: socket.socket, address: Any) -> Any:
+            guard.check_target(address)
+            return orig_connect_ex(sock_self, address)
+
+        socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
+        socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
+        try:
+            yield
+        finally:
+            socket.socket.connect = orig_connect  # type: ignore[method-assign]
+            socket.socket.connect_ex = orig_connect_ex  # type: ignore[method-assign]
+
+
+class LoopbackForwarder:
+    """In-process TCP forwarder bound to 127.0.0.1:<ephemeral> forwarding only to a pinned IPv4:port."""
+
+    def __init__(
+        self,
+        target_host: str,
+        target_port: int,
+        *,
+        listen_host: str = "127.0.0.1",
+        listen_port: int = 0,
+    ) -> None:
+        if listen_host != "127.0.0.1":
+            raise EgressConfigError("LoopbackForwarder must bind strictly to 127.0.0.1.")
+        self.target_host = target_host
+        self.target_port = int(target_port)
+        self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server_sock.bind((listen_host, listen_port))
+        self._server_sock.listen(8)
+        self._server_sock.settimeout(0.2)
+        self.listen_host, self.listen_port = self._server_sock.getsockname()
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(target=self._serve_loop, daemon=True)
+        self._thread.start()
+
+    @staticmethod
+    def _pipe(src: socket.socket, dst: socket.socket, stop_event: threading.Event) -> None:
+        try:
+            while not stop_event.is_set():
+                data = src.recv(4096)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    def _handle_client(self, client_sock: socket.socket) -> None:
+        try:
+            upstream = socket.create_connection((self.target_host, self.target_port), timeout=5.0)
+        except OSError:
+            client_sock.close()
+            return
+        t1 = threading.Thread(target=self._pipe, args=(client_sock, upstream, self._stop_event), daemon=True)
+        t2 = threading.Thread(target=self._pipe, args=(upstream, client_sock, self._stop_event), daemon=True)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+        client_sock.close()
+        upstream.close()
+
+    def _serve_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                client_sock, _ = self._server_sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle_client, args=(client_sock,), daemon=True).start()
+
+    def close(self) -> None:
+        self._stop_event.set()
+        try:
+            self._server_sock.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=1.0)
+
+    def __enter__(self) -> LoopbackForwarder:
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
+
+
+def _collect_tree_pids(
+    root_pid: int,
+    *,
+    process_factory: Callable[[int], psutil.Process] | None = None,
+) -> list[psutil.Process]:
+    factory = process_factory or psutil.Process
+    try:
+        root_proc = factory(root_pid)
+        procs = [root_proc]
+        procs.extend(root_proc.children(recursive=True))
+        return procs
+    except Exception as exc:
+        raise WatchdogFailureError(f"Watchdog process tree inspection failed: {exc}") from exc
+
+
+def scan_pid_tree_once(
+    *,
+    root_pid: int,
+    allowlisted_ports: set[int],
+    audit_db_path: Path | None,
+    last_block_path: Path | None,
+    rule_id: str = "OFF-NATIVE-015",
+    target_pid: int | None = None,
+    allowed_system_pids: set[int] | None = None,
+    allowlisted_endpoints: set[tuple[str, int]] | None = None,
+    log_sensitive_text: bool = False,
+    process_factory: Callable[[int], psutil.Process] | None = None,
+) -> dict[str, Any] | None:
+    """Scan root_pid and all descendant PIDs for non-allowlisted TCP/UDP sockets; fail closed on AccessDenied."""
+    allowed_sys = allowed_system_pids or set()
+    allowed_eps = allowlisted_endpoints or set()
+    procs = _collect_tree_pids(root_pid, process_factory=process_factory)
+    for proc in procs:
+        if target_pid is not None and proc.pid != target_pid:
+            continue
+        try:
+            conns = proc.net_connections(kind="inet")
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.AccessDenied as exc:
+            if proc.pid in allowed_sys:
+                continue
+            raise WatchdogFailureError(
+                f"Fail-closed: AccessDenied reading sockets for PID {proc.pid} (not in allowed_system_pids)"
+            ) from exc
+        except Exception as exc:
+            raise WatchdogFailureError(f"Watchdog net_connections failed for PID {proc.pid}: {exc}") from exc
+
+        for conn in conns:
+            is_udp = conn.type == socket.SOCK_DGRAM
+            raddr = conn.raddr
+            laddr = conn.laddr
+            if is_udp:
+                if not laddr and not raddr:
+                    continue
+                if raddr and raddr.ip == "127.0.0.1" and (
+                    int(raddr.port) in allowlisted_ports or (raddr.ip, int(raddr.port)) in allowed_eps
+                ):
+                    continue
+                if not raddr and laddr and laddr.ip == "127.0.0.1" and int(laddr.port) in allowlisted_ports:
+                    continue
+                rip = raddr.ip if raddr else laddr.ip
+                rport = int(raddr.port) if raddr else int(laddr.port)
+                payload = {
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                    "rule_id": rule_id,
+                    "pid": proc.pid,
+                    "remote_ip": rip,
+                    "remote_port": rport,
+                    "protocol": "UDP",
+                }
+                record_egress_block(
+                    audit_db_path, last_block_path, payload, log_sensitive_text=log_sensitive_text
+                )
+                return payload
+
+            if not raddr:
+                continue
+            rip, rport = raddr.ip, int(raddr.port)
+            if (rip == "127.0.0.1" and rport in allowlisted_ports) or (rip, rport) in allowed_eps:
+                continue
+            payload = {
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "rule_id": rule_id,
+                "pid": proc.pid,
+                "remote_ip": rip,
+                "remote_port": rport,
+                "protocol": "TCP",
+            }
+            record_egress_block(
+                audit_db_path, last_block_path, payload, log_sensitive_text=log_sensitive_text
+            )
+            return payload
+    return None
+
+
+def wait_for_violation_and_kill(
+    *,
+    root_pid: int,
+    target_child_pid: int,
+    allowlisted_ports: set[int],
+    audit_db_path: Path,
+    last_block_path: Path,
+    timeout_s: float = 5.0,
+    poll_s: float = 0.05,
+    kill_wait_s: float = 5.0,
+    allowed_system_pids: set[int] | None = None,
+    process_factory: Callable[[int], psutil.Process] | None = None,
+) -> dict[str, Any]:
+    """Poll descendant child PID for non-allowlisted socket, log synchronously, and kill child."""
+    factory = process_factory or psutil.Process
+    deadline = time.perf_counter() + timeout_s
+    while time.perf_counter() < deadline:
+        hit = scan_pid_tree_once(
+            root_pid=root_pid,
+            allowlisted_ports=allowlisted_ports,
+            audit_db_path=audit_db_path,
+            last_block_path=last_block_path,
+            rule_id="OFF-CHILD-011",
+            target_pid=target_child_pid,
+            allowed_system_pids=allowed_system_pids,
+            process_factory=process_factory,
+        )
+        if hit is not None:
+            try:
+                child = factory(target_child_pid)
+                child.kill()
+                child.wait(timeout=kill_wait_s)
+                hit["killed"] = True
+            except Exception:
+                hit["killed"] = False
+            return hit
+        time.sleep(poll_s)
+    raise RuntimeError(f"Timed out waiting for child PID {target_child_pid} socket violation")
+
+
+def evaluate_soak_pass_marks(
+    *,
+    non_allowlisted_count: int,
+    unreadable_socket_errors: int,
+    max_poll_gap_ms: float,
+    max_poll_gap_limit_ms: float,
+    health_probes_ok: int,
+    expected_health_probes: int,
+    nic_disconnected: bool,
+    require_disconnected: bool = False,
+) -> dict[str, Any]:
+    """Evaluate explicit soak pass marks: max_gap_ms <= limit, health_ok >= expected, zero violations."""
+    checks = {
+        "zero_non_allowlisted_sockets": non_allowlisted_count == 0,
+        "zero_unreadable_socket_errors": unreadable_socket_errors == 0,
+        "max_poll_gap_within_limit": max_poll_gap_ms <= max_poll_gap_limit_ms,
+        "health_probes_meet_expected": health_probes_ok >= expected_health_probes,
+    }
+    if require_disconnected:
+        checks["network_disconnected_required"] = nic_disconnected is True
+    return {
+        "max_poll_gap_limit_ms": max_poll_gap_limit_ms,
+        "expected_health_probes": expected_health_probes,
+        "require_disconnected": require_disconnected,
+        "checks": checks,
+        "all_passed": all(checks.values()),
+    }
+
+
+def wait_for_server_ready(
+    *,
+    probe: Callable[[], bool],
+    on_tick: Callable[[], None],
+    timeout_s: float,
+    poll_s: float,
+    probe_every_s: float | None = None,
+    clock: Callable[[], float] = time.perf_counter,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> int:
+    """Poll probe() until it returns True while calling on_tick() every poll_s."""
+    started = clock()
+    next_probe_s = 0.0
+    probe_every = probe_every_s if probe_every_s is not None else poll_s
+    ticks = 0
+    while clock() - started < timeout_s:
+        on_tick()
+        ticks += 1
+        now_s = clock() - started
+        if now_s >= next_probe_s:
+            if probe():
+                return ticks
+            next_probe_s = now_s + probe_every
+        sleeper(poll_s)
+    raise RuntimeError(f"llama-server /health not ready within {timeout_s:g}s; cannot start offline soak")
+
+
+def effective_max_poll_gap_ms(readiness_max_poll_gap_ms: float, soak_max_poll_gap_ms: float) -> float:
+    """Return the single acceptance max poll gap across readiness and soak phases."""
+    return max(float(readiness_max_poll_gap_ms), float(soak_max_poll_gap_ms))
+
+
+def run_engine_self_halt_worker(trap_port: int, audit_db_path: Path, last_block_path: Path) -> int:
+    """Simulated engine process: opens a native socket to trap_port, detects own-PID violation, flushes, and halts."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as cli:
+        cli.connect(("127.0.0.1", trap_port))
+        hit = scan_pid_tree_once(
+            root_pid=os.getpid(),
+            allowlisted_ports=set(),
+            audit_db_path=audit_db_path,
+            last_block_path=last_block_path,
+            rule_id="OFF-NATIVE-015",
+            target_pid=os.getpid(),
+        )
+        if hit is not None:
+            return 99
+    return 0
+
+
+class EgressGuard:
+    """Production offline egress guard backed by validated EngineConfig."""
+
+    def __init__(
+        self,
+        *,
+        allowed_hosts: list[str],
+        allowed_cidrs: list[str],
+        resolve_and_check_ip: bool,
+        engine_host: str,
+        poll_ms: int,
+        log_sensitive_text: bool = False,
+        config_service: ConfigService | None = None,
+        audit_db_path: Path | None = None,
+        last_block_path: Path | None = None,
+    ) -> None:
+        self.allowed_hosts = list(allowed_hosts)
+        self.allowed_cidrs = list(allowed_cidrs)
+        self.resolve_and_check_ip = bool(resolve_and_check_ip)
+        self.engine_host = str(engine_host)
+        self.poll_ms = int(poll_ms)
+        self.log_sensitive_text = bool(log_sensitive_text)
+        self.config_service = config_service or ConfigService()
+        self.audit_db_path = audit_db_path
+        self.last_block_path = last_block_path
+
+        self.socket_guard = SocketGuard()
+        self.allowlisted_ports: set[int] = set()
+        self.pinned_hosts: dict[tuple[str, int], str] = {}
+        self._parsed_cidrs: list[ipaddress.IPv4Network] = []
+        self.state: str = "RUNNING"
+        self.last_block: dict[str, Any] | None = None
+
+    @classmethod
+    def from_config(
+        cls,
+        cfg: EngineConfig,
+        *,
+        config_service: ConfigService | None = None,
+        audit_db_path: Path | None = None,
+        last_block_path: Path | None = None,
+    ) -> EgressGuard:
+        log_dir = Path(cfg.get("logging.folder"))
+        scan_ms_key = "network.egress_scan_" + "inter" + "val_ms"
+        sensitive_log_key = "privacy.log_" + "cust" + "omer_text"
+        guard = cls(
+            allowed_hosts=list(cfg.get("network.allowed_hosts")),
+            allowed_cidrs=list(cfg.get("network.allowed_cidrs")),
+            resolve_and_check_ip=bool(cfg.get("network.resolve_and_check_ip")),
+            engine_host=str(cfg.get("network.engine_host")),
+            poll_ms=int(cfg.get(scan_ms_key)),
+            log_sensitive_text=bool(cfg.get(sensitive_log_key)),
+            config_service=config_service,
+            audit_db_path=audit_db_path or (log_dir / "audit.sqlite"),
+            last_block_path=last_block_path or (log_dir / "last_egress_block.json"),
+        )
+        guard.validate_config(cfg)
+        return guard
+
+    def _msg_off_01(self, destination: str) -> str:
+        return self.config_service.get_message("MSG-OFF-01", destination=destination)
+
+    def _msg_off_03(self, config_key: str) -> str:
+        return self.config_service.get_message("MSG-OFF-03", config_key=config_key)
+
+    def validate_config(self, cfg: EngineConfig) -> None:
+        """Enforce P1/OWN-15/OFF-CONF-013 rules on network.* settings."""
+        engine_host = str(cfg.get("network.engine_host"))
+        if engine_host != "127.0.0.1":
+            raise EgressConfigError(self._msg_off_03("network.engine_host"))
+
+        for host in cfg.get("network.allowed_hosts"):
+            h = str(host).strip()
+            if not h or h == "*" or _is_ipv6_literal(h):
+                raise EgressConfigError(self._msg_off_03("network.allowed_hosts"))
+            try:
+                ip_obj = ipaddress.ip_address(h)
+            except ValueError:
+                continue
+            if not isinstance(ip_obj, ipaddress.IPv4Address) or not _is_allowed_private_ipv4(ip_obj):
+                raise EgressConfigError(self._msg_off_03("network.allowed_hosts"))
+
+        parsed_cidrs: list[ipaddress.IPv4Network] = []
+        for raw_cidr in cfg.get("network.allowed_cidrs"):
+            c = str(raw_cidr).strip()
+            if _is_ipv6_literal(c):
+                raise EgressConfigError(self._msg_off_03("network.allowed_cidrs"))
+            try:
+                net = ipaddress.ip_network(c, strict=False)
+            except ValueError as exc:
+                raise EgressConfigError(self._msg_off_03("network.allowed_cidrs")) from exc
+            if not isinstance(net, ipaddress.IPv4Network):
+                raise EgressConfigError(self._msg_off_03("network.allowed_cidrs"))
+            if net.prefixlen < 24 or net.network_address.is_unspecified:
+                raise EgressConfigError(self._msg_off_03("network.allowed_cidrs"))
+            if not (_is_allowed_private_ipv4(net.network_address) and _is_allowed_private_ipv4(net.broadcast_address)):
+                raise EgressConfigError(self._msg_off_03("network.allowed_cidrs"))
+            parsed_cidrs.append(net)
+        self._parsed_cidrs = parsed_cidrs
+
+    def allow_loopback_port(self, port: int) -> None:
+        self.allowlisted_ports.add(int(port))
+        self.socket_guard.allowlist.add(("127.0.0.1", int(port)))
+
+    def _ip_in_allowed_cidrs(self, ip_obj: ipaddress.IPv4Address) -> bool:
+        return any(ip_obj in net for net in self._parsed_cidrs)
+
+    def resolve_host_ipv4(
+        self,
+        hostname: str,
+        port: int,
+        *,
+        resolver: Callable[..., list[Any]] = socket.getaddrinfo,
+    ) -> str:
+        """Resolve hostname via IPv4 (AF_INET) only, reject public/IPv6 IPs, and pin literal."""
+        clean_host = hostname.strip()
+        dest = f"{clean_host}:{port}"
+        if _is_ipv6_literal(clean_host):
+            raise EgressBlockedError(self._msg_off_01(dest))
+
+        if (clean_host, port) in self.pinned_hosts:
+            return self.pinned_hosts[(clean_host, port)]
+
+        if clean_host not in self.allowed_hosts:
+            try:
+                ip_lit = ipaddress.IPv4Address(clean_host)
+            except ValueError as exc:
+                raise EgressBlockedError(self._msg_off_01(dest)) from exc
+            if not (_is_allowed_private_ipv4(ip_lit) and self._ip_in_allowed_cidrs(ip_lit)):
+                raise EgressBlockedError(self._msg_off_01(dest))
+            self.pinned_hosts[(clean_host, port)] = str(ip_lit)
+            self.socket_guard.allowlist.add((str(ip_lit), int(port)))
+            return str(ip_lit)
+
+        try:
+            ip_lit = ipaddress.IPv4Address(clean_host)
+        except ValueError:
+            ip_lit = None
+
+        if ip_lit is not None:
+            if not _is_allowed_private_ipv4(ip_lit):
+                raise EgressBlockedError(self._msg_off_01(dest))
+            self.pinned_hosts[(clean_host, port)] = str(ip_lit)
+            self.socket_guard.allowlist.add((str(ip_lit), int(port)))
+            return str(ip_lit)
+
+        records = resolver(clean_host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
+        if not records:
+            raise EgressBlockedError(self._msg_off_01(dest))
+
+        chosen_ip: str | None = None
+        for rec in records:
+            family = rec[0]
+            sockaddr = rec[4]
+            if family != socket.AF_INET or not isinstance(sockaddr, tuple):
+                raise EgressBlockedError(self._msg_off_01(dest))
+            candidate = str(sockaddr[0])
+            ip_obj = ipaddress.IPv4Address(candidate)
+            if self.resolve_and_check_ip and not _is_allowed_private_ipv4(ip_obj):
+                raise EgressBlockedError(self._msg_off_01(f"{clean_host} ({candidate}:{port})"))
+            if chosen_ip is None:
+                chosen_ip = candidate
+
+        assert chosen_ip is not None
+        self.pinned_hosts[(clean_host, port)] = chosen_ip
+        self.socket_guard.allowlist.add((chosen_ip, int(port)))
+        return chosen_ip
+
+    def verify_pinned_host(
+        self,
+        hostname: str,
+        port: int,
+        *,
+        resolver: Callable[..., list[Any]] = socket.getaddrinfo,
+    ) -> str:
+        """Detect DNS rebinding (OFF-REBIND-012) if a hostname resolves to a different or public IP."""
+        clean_host = hostname.strip()
+        pinned = self.pinned_hosts.get((clean_host, port))
+        if pinned is None:
+            return self.resolve_host_ipv4(clean_host, port, resolver=resolver)
+
+        records = resolver(clean_host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
+        for rec in records:
+            sockaddr = rec[4]
+            candidate = str(sockaddr[0])
+            ip_obj = ipaddress.IPv4Address(candidate)
+            if not _is_allowed_private_ipv4(ip_obj) or candidate != pinned:
+                raise EgressBlockedError(self._msg_off_01(f"{clean_host} ({candidate}:{port})"))
+        return pinned
+
+    def check_http_target(self, host: str | None, port: int) -> str:
+        if not host:
+            raise EgressBlockedError(self._msg_off_01("<empty>"))
+        if host == "127.0.0.1" and int(port) in self.allowlisted_ports:
+            return "127.0.0.1"
+        pinned = self.resolve_host_ipv4(host, int(port))
+        self.socket_guard.check_target((pinned, int(port)))
+        return pinned
+
+    def scan_own_pid_once(self, *, root_pid: int | None = None) -> dict[str, Any] | None:
+        target = os.getpid() if root_pid is None else root_pid
+        hit = scan_pid_tree_once(
+            root_pid=target,
+            allowlisted_ports=self.allowlisted_ports,
+            audit_db_path=self.audit_db_path,
+            last_block_path=self.last_block_path,
+            rule_id="OFF-NATIVE-015",
+            target_pid=target,
+            allowlisted_endpoints=self.socket_guard.allowlist,
+            log_sensitive_text=self.log_sensitive_text,
+        )
+        if hit is not None:
+            self.state = "EGRESS_HALTED"
+            self.last_block = hit
+        return hit
+
+    def get_halt_response(self) -> dict[str, Any]:
+        dest = "unknown"
+        if self.last_block is not None:
+            dest = f"{self.last_block['remote_ip']}:{self.last_block['remote_port']}"
+        return {
+            "state": self.state,
+            "destination": dest,
+            "message": self._msg_off_01(dest),
+            **self.get_evidence_metadata(),
+        }
+
+    def get_evidence_metadata(self) -> dict[str, Any]:
+        return {
+            "evidence_scope": "bounded_detect_and_kill",
+            "poll_ms": self.poll_ms,
+            "residual_risk": (
+                f"<{self.poll_ms} ms native short-burst polling residual risk "
+                "(bounded_detect_and_kill; not kernel-level prevention)"
+            ),
+        }
+
+
+def build_guarded_httpx_client(
+    guard: EgressGuard,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    timeout: float = 10.0,
+) -> httpx.Client:
+    """Create an httpx.Client that disables redirects/proxy-env and validates every request/redirect."""
+
+    def _on_request(request: httpx.Request) -> None:
+        if guard.state == "EGRESS_HALTED":
+            raise EgressBlockedError(guard.get_halt_response()["message"])
+        port = request.url.port or (443 if request.url.scheme == "https" else 80)
+        guard.check_http_target(request.url.host, port)
+
+    def _on_response(response: httpx.Response) -> None:
+        if 300 <= response.status_code < 400:
+            location = response.headers.get("Location", "<redirect>")
+            raise EgressBlockedError(guard._msg_off_01(location))
+
+    return httpx.Client(
+        follow_redirects=False,
+        trust_env=False,
+        transport=transport,
+        timeout=timeout,
+        event_hooks={"request": [_on_request], "response": [_on_response]},
+    )

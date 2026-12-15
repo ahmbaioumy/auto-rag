@@ -19,300 +19,41 @@ from typing import Any, Callable, Iterator
 import httpx
 import psutil
 
+from autorag.engine.audit import record_egress_block as _record_egress_block
+from autorag.engine.egress_guard import (
+    EgressBlockedError,
+    SocketGuard,
+    WatchdogFailureError,
+    effective_max_poll_gap_ms,
+    evaluate_soak_pass_marks,
+    run_engine_self_halt_worker,
+    scan_pid_tree_once as _engine_scan_pid_tree_once,
+    wait_for_server_ready as _engine_wait_for_server_ready,
+    wait_for_violation_and_kill as _engine_wait_for_violation_and_kill,
+)
 from autorag.tools.config_loader import load_proof_config
 from autorag.tools.manifest import sha256_file, verify_manifest
 
 
-class EgressBlockedError(RuntimeError):
-    """Raised when Python socket guard blocks a non-allowlisted target."""
+def scan_pid_tree_once(**kwargs: Any) -> dict[str, Any] | None:
+    """Delegate to production EgressGuard watchdog using this module's psutil.Process."""
+    kwargs.setdefault("process_factory", psutil.Process)
+    return _engine_scan_pid_tree_once(**kwargs)
 
 
-class WatchdogFailureError(RuntimeError):
-    """Raised on fail-closed watchdog initialization, polling, or AccessDenied failure."""
+def wait_for_violation_and_kill(**kwargs: Any) -> dict[str, Any]:
+    """Delegate to production EgressGuard child kill loop using this module's psutil.Process."""
+    if "poll_interval_s" in kwargs:
+        kwargs["poll_s"] = kwargs.pop("poll_interval_s")
+    kwargs.setdefault("process_factory", psutil.Process)
+    return _engine_wait_for_violation_and_kill(**kwargs)
 
 
-class SocketGuard:
-    """Application-level outbound socket allow-list guard with real socket interception."""
-
-    def __init__(self, allowlist: set[tuple[str, int]] | None = None) -> None:
-        self.allowlist = allowlist or set()
-
-    def check_target(self, addr: Any) -> None:
-        if not isinstance(addr, tuple) or len(addr) < 2:
-            raise EgressBlockedError(f"Blocked non-IP outbound target {addr!r}")
-        host, port = str(addr[0]), int(addr[1])
-        if (host, port) not in self.allowlist:
-            raise EgressBlockedError(f"Blocked non-allowlisted outbound target {host}:{port}")
-
-    @contextmanager
-    def intercept_sockets(self) -> Iterator[None]:
-        """Monkey-patch socket.socket.connect / connect_ex to intercept real Python connections."""
-        orig_connect = socket.socket.connect
-        orig_connect_ex = socket.socket.connect_ex
-        guard = self
-
-        def _guarded_connect(sock_self: socket.socket, address: Any) -> Any:
-            guard.check_target(address)
-            return orig_connect(sock_self, address)
-
-        def _guarded_connect_ex(sock_self: socket.socket, address: Any) -> Any:
-            guard.check_target(address)
-            return orig_connect_ex(sock_self, address)
-
-        socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
-        socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
-        try:
-            yield
-        finally:
-            socket.socket.connect = orig_connect  # type: ignore[method-assign]
-            socket.socket.connect_ex = orig_connect_ex  # type: ignore[method-assign]
-
-
-def _record_egress_block(
-    audit_db_path: Path | None,
-    last_block_path: Path | None,
-    payload: dict[str, Any],
-) -> None:
-    """Synchronously flush egress_blocked row to audit.sqlite and atomic last_egress_block.json."""
-    if audit_db_path is not None:
-        audit_db_path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(audit_db_path)) as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS audit_events ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                "timestamp_utc TEXT NOT NULL, "
-                "event_type TEXT NOT NULL, "
-                "rule_id TEXT NOT NULL, "
-                "pid INTEGER NOT NULL, "
-                "protocol TEXT NOT NULL, "
-                "remote_ip TEXT NOT NULL, "
-                "remote_port INTEGER NOT NULL)"
-            )
-            conn.execute(
-                "INSERT INTO audit_events (timestamp_utc, event_type, rule_id, pid, protocol, remote_ip, remote_port) "
-                "VALUES (?, 'egress_blocked', ?, ?, ?, ?, ?)",
-                (
-                    payload["timestamp_utc"],
-                    payload["rule_id"],
-                    int(payload["pid"]),
-                    str(payload.get("protocol", "UNKNOWN")),
-                    str(payload["remote_ip"]),
-                    int(payload["remote_port"]),
-                ),
-            )
-            conn.commit()
-
-    if last_block_path is not None:
-        last_block_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = last_block_path.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp_path, last_block_path)
-
-
-def _collect_tree_pids(root_pid: int) -> list[psutil.Process]:
-    try:
-        root_proc = psutil.Process(root_pid)
-        procs = [root_proc]
-        procs.extend(root_proc.children(recursive=True))
-        return procs
-    except Exception as exc:
-        raise WatchdogFailureError(f"Watchdog process tree inspection failed: {exc}") from exc
-
-
-def scan_pid_tree_once(
-    *,
-    root_pid: int,
-    allowlisted_ports: set[int],
-    audit_db_path: Path | None,
-    last_block_path: Path | None,
-    rule_id: str = "OFF-NATIVE-015",
-    target_pid: int | None = None,
-    allowed_system_pids: set[int] | None = None,
-) -> dict[str, Any] | None:
-    """Scan root_pid and all descendant PIDs for non-allowlisted TCP/UDP sockets; fail closed on AccessDenied."""
-    allowed_sys = allowed_system_pids or set()
-    procs = _collect_tree_pids(root_pid)
-    for proc in procs:
-        if target_pid is not None and proc.pid != target_pid:
-            continue
-        try:
-            conns = proc.net_connections(kind="inet")
-        except psutil.NoSuchProcess:
-            continue
-        except psutil.AccessDenied as exc:
-            if proc.pid in allowed_sys:
-                continue
-            raise WatchdogFailureError(
-                f"Fail-closed: AccessDenied reading sockets for PID {proc.pid} (not in allowed_system_pids)"
-            ) from exc
-        except Exception as exc:
-            raise WatchdogFailureError(f"Watchdog net_connections failed for PID {proc.pid}: {exc}") from exc
-
-        for conn in conns:
-            is_udp = conn.type == socket.SOCK_DGRAM
-            raddr = conn.raddr
-            laddr = conn.laddr
-            if is_udp:
-                # On Windows, GetExtendedUdpTable exposes UDP sockets via laddr with empty raddr.
-                if not laddr and not raddr:
-                    continue
-                if raddr and raddr.ip in ("127.0.0.1", "::1") and int(raddr.port) in allowlisted_ports:
-                    continue
-                if not raddr and laddr and laddr.ip in ("127.0.0.1", "::1") and int(laddr.port) in allowlisted_ports:
-                    continue
-                rip = raddr.ip if raddr else laddr.ip
-                rport = int(raddr.port) if raddr else int(laddr.port)
-                payload = {
-                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                    "rule_id": rule_id,
-                    "pid": proc.pid,
-                    "remote_ip": rip,
-                    "remote_port": rport,
-                    "protocol": "UDP",
-                }
-                _record_egress_block(audit_db_path, last_block_path, payload)
-                return payload
-
-            if not raddr:
-                continue
-            rip, rport = raddr.ip, int(raddr.port)
-            if rip in ("127.0.0.1", "::1") and rport in allowlisted_ports:
-                continue
-            payload = {
-                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                "rule_id": rule_id,
-                "pid": proc.pid,
-                "remote_ip": rip,
-                "remote_port": rport,
-                "protocol": "TCP",
-            }
-            _record_egress_block(audit_db_path, last_block_path, payload)
-            return payload
-    return None
-
-
-def wait_for_violation_and_kill(
-    *,
-    root_pid: int,
-    target_child_pid: int,
-    allowlisted_ports: set[int],
-    audit_db_path: Path,
-    last_block_path: Path,
-    timeout_s: float = 5.0,
-    poll_interval_s: float = 0.05,
-    kill_wait_s: float = 5.0,
-    allowed_system_pids: set[int] | None = None,
-) -> dict[str, Any]:
-    """Poll descendant child PID for non-allowlisted socket, log synchronously, and kill child."""
-    deadline = time.perf_counter() + timeout_s
-    while time.perf_counter() < deadline:
-        hit = scan_pid_tree_once(
-            root_pid=root_pid,
-            allowlisted_ports=allowlisted_ports,
-            audit_db_path=audit_db_path,
-            last_block_path=last_block_path,
-            rule_id="OFF-CHILD-011",
-            target_pid=target_child_pid,
-            allowed_system_pids=allowed_system_pids,
-        )
-        if hit is not None:
-            try:
-                child = psutil.Process(target_child_pid)
-                child.kill()
-                child.wait(timeout=kill_wait_s)
-                hit["killed"] = True
-            except Exception:
-                hit["killed"] = False
-            return hit
-        time.sleep(poll_interval_s)
-    raise RuntimeError(f"Timed out waiting for child PID {target_child_pid} socket violation")
-
-
-def evaluate_soak_pass_marks(
-    *,
-    non_allowlisted_count: int,
-    unreadable_socket_errors: int,
-    max_poll_gap_ms: float,
-    max_poll_gap_limit_ms: float,
-    health_probes_ok: int,
-    expected_health_probes: int,
-    nic_disconnected: bool,
-    require_disconnected: bool = False,
-) -> dict[str, Any]:
-    """Evaluate explicit soak pass marks (B2): max_gap_ms <= limit, health_ok >= expected, zero violations."""
-    checks = {
-        "zero_non_allowlisted_sockets": non_allowlisted_count == 0,
-        "zero_unreadable_socket_errors": unreadable_socket_errors == 0,
-        "max_poll_gap_within_limit": max_poll_gap_ms <= max_poll_gap_limit_ms,
-        "health_probes_meet_expected": health_probes_ok >= expected_health_probes,
-    }
-    if require_disconnected:
-        checks["network_disconnected_required"] = nic_disconnected is True
-    return {
-        "max_poll_gap_limit_ms": max_poll_gap_limit_ms,
-        "expected_health_probes": expected_health_probes,
-        "require_disconnected": require_disconnected,
-        "checks": checks,
-        "all_passed": all(checks.values()),
-    }
-
-
-def wait_for_server_ready(
-    *,
-    probe: Callable[[], bool],
-    on_tick: Callable[[], None],
-    timeout_s: float,
-    poll_s: float,
-    probe_interval_s: float | None = None,
-    clock: Callable[[], float] = time.perf_counter,
-    sleeper: Callable[[float], None] = time.sleep,
-) -> int:
-    """Poll probe() until it returns True while calling on_tick() every poll_s (egress stays covered).
-
-    probe() is attempted at most every probe_interval_s (defaults to poll_s). Returns the number of
-    on_tick() calls performed. Raises RuntimeError if the server is not ready within timeout_s.
-    """
-    started = clock()
-    next_probe_s = 0.0
-    probe_every = probe_interval_s if probe_interval_s is not None else poll_s
-    ticks = 0
-    while clock() - started < timeout_s:
-        on_tick()
-        ticks += 1
-        now_s = clock() - started
-        if now_s >= next_probe_s:
-            if probe():
-                return ticks
-            next_probe_s = now_s + probe_every
-        sleeper(poll_s)
-    raise RuntimeError(f"llama-server /health not ready within {timeout_s:g}s; cannot start offline soak")
-
-
-def effective_max_poll_gap_ms(readiness_max_poll_gap_ms: float, soak_max_poll_gap_ms: float) -> float:
-    """Return the single acceptance max poll gap across readiness and soak phases.
-
-    Readiness gaps are never discarded; the larger of the two phase maxima is the one tested
-    against the configured limit, so a >limit gap during readiness fails acceptance.
-    """
-    return max(float(readiness_max_poll_gap_ms), float(soak_max_poll_gap_ms))
-
-
-def run_engine_self_halt_worker(trap_port: int, audit_db_path: Path, last_block_path: Path) -> int:
-    """Simulated engine process: opens a native socket to trap_port, detects own-PID violation, flushes, and halts."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as cli:
-        cli.connect(("127.0.0.1", trap_port))
-        hit = scan_pid_tree_once(
-            root_pid=os.getpid(),
-            allowlisted_ports=set(),
-            audit_db_path=audit_db_path,
-            last_block_path=last_block_path,
-            rule_id="OFF-NATIVE-015",
-            target_pid=os.getpid(),
-        )
-        if hit is not None:
-            # Synchronous flush completed before immediate halt (OFF-HALT-017)
-            return 99
-    return 0
+def wait_for_server_ready(**kwargs: Any) -> int:
+    """Delegate to production EgressGuard readiness helper."""
+    if "probe_interval_s" in kwargs:
+        kwargs["probe_every_s"] = kwargs.pop("probe_interval_s")
+    return _engine_wait_for_server_ready(**kwargs)
 
 
 def _snapshot_network_interfaces() -> dict[str, Any]:
