@@ -43,6 +43,7 @@ function Format-SysMessage {
 
 $script:PassedCases = [System.Collections.Generic.List[string]]::new()
 $script:FailedCases = [System.Collections.Generic.List[string]]::new()
+$script:SkippedCases = [System.Collections.Generic.List[string]]::new()
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -526,6 +527,14 @@ function New-FakeEnv {
     }
 }
 
+function Skip-IfElevated {
+    # The core-path override is honoured only when NOT elevated. A CI runner (windows-latest) is always an
+    # elevated admin, so this case cannot be exercised there; it still runs on a standard-user dev PC.
+    if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'SKIP: process is elevated (CI runner); core-path override is only honoured when not elevated'
+    }
+}
+
 function Invoke-Case {
     param(
         [string]$Name,
@@ -540,7 +549,8 @@ function Invoke-Case {
         $script:PassedCases.Add($Name)
     }
     catch {
-        $script:FailedCases.Add("${Name}: $($_.Exception.Message)")
+        if ($_.Exception.Message -like 'SKIP:*') { $script:SkippedCases.Add("${Name}: $($_.Exception.Message)") }
+        else { $script:FailedCases.Add("${Name}: $($_.Exception.Message)") }
     }
     finally {
         Remove-ScratchHkcuTree -BasePath $basePath
@@ -1070,6 +1080,7 @@ Invoke-Case -Name 'g_run_start_error_1223_no_elevation_deletes_files' -Body {
 
 Invoke-Case -Name 'g_admin_entry_import_failure_writes_precheck_failed' -Body {
     param($basePath, $tempDir)
+    Skip-IfElevated
     $sec = New-SecretFilePair -Dir $tempDir
     $resPath = Join-Path $tempDir 'entry_result.json'
     $admin = Join-Path $PSScriptRoot 'sql_test_fixture_admin.ps1'
@@ -1095,6 +1106,7 @@ Invoke-Case -Name 'g_admin_entry_import_failure_writes_precheck_failed' -Body {
 
 Invoke-Case -Name 'g_admin_entry_core_path_outside_script_root_rejected' -Body {
     param($basePath, $tempDir)
+    Skip-IfElevated
     $sec = New-SecretFilePair -Dir $tempDir
     $resPath = Join-Path $tempDir 'entry_result.json'
     $marker = Join-Path $tempDir 'marker.txt'
@@ -1121,6 +1133,7 @@ Invoke-Case -Name 'g_admin_entry_core_path_outside_script_root_rejected' -Body {
 
 Invoke-Case -Name 'g_admin_entry_assume_elevated_ignores_core_path_override' -Body {
     param($basePath, $tempDir)
+    Skip-IfElevated
     $sec = New-SecretFilePair -Dir $tempDir
     $resPath = Join-Path $tempDir 'entry_result.json'
     $marker = Join-Path $tempDir 'marker.txt'
@@ -1151,6 +1164,8 @@ Invoke-Case -Name 'g_admin_entry_assume_elevated_ignores_core_path_override' -Bo
 
 $summary = @{
     passed_count = $script:PassedCases.Count
+    skipped_count = $script:SkippedCases.Count
+    skipped = @($script:SkippedCases)
     failed_count = $script:FailedCases.Count
     passed = @($script:PassedCases)
     failed = @($script:FailedCases)
