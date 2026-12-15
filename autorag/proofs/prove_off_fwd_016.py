@@ -4,47 +4,24 @@ from __future__ import annotations
 
 import argparse
 import inspect
-import ipaddress
 import json
 import socket
 import ssl
 import tempfile
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pymssql
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
 
+from autorag.engine.tds_tls import (
+    ForwarderConfigError,
+    _generate_ephemeral_ca_and_server_cert,
+    reject_trust_server_certificate,
+    validate_forwarder_bind,
+)
 from autorag.tools.config_loader import load_proof_config
-
-
-class ForwarderConfigError(ValueError):
-    """Raised when forwarder bind or TLS config violates OFF-FWD-016 / MSG-OFF-03."""
-
-
-def validate_forwarder_bind(bind_ip: str) -> None:
-    """Enforce strict IPv4 loopback bind (127.0.0.1 only)."""
-    try:
-        addr = ipaddress.ip_address(bind_ip)
-    except ValueError as exc:
-        raise ForwarderConfigError(f"Invalid bind IP {bind_ip!r}") from exc
-    if addr.version != 4 or str(addr) != "127.0.0.1":
-        raise ForwarderConfigError(f"OFF-FWD-016: Only IPv4 127.0.0.1 bind allowed, got {bind_ip!r}")
-
-
-def reject_trust_server_certificate(cfg: dict[str, Any]) -> None:
-    """Reject TrustServerCertificate=yes at startup with MSG-OFF-03."""
-    for k, v in cfg.items():
-        kl = str(k).lower()
-        if kl == "trustservercertificate" and str(v).strip().lower() in ("yes", "true", "1"):
-            raise ForwarderConfigError("MSG-OFF-03: TrustServerCertificate=yes is forbidden")
-        if kl == "connection_string" and "trustservercertificate=yes" in str(v).lower():
-            raise ForwarderConfigError("MSG-OFF-03: TrustServerCertificate=yes in connection_string is forbidden")
 
 
 def inspect_pymssql_capability() -> dict[str, Any]:
@@ -60,52 +37,6 @@ def inspect_pymssql_capability() -> dict[str, Any]:
         "od_04_flagged": not supported,
         "g1_fallback_candidate": "python-tds (MIT, pure-Python TDS)" if not supported else None,
     }
-
-
-def _generate_ephemeral_ca_and_server_cert(tmp_dir: Path, hostname: str, *, valid_hours: int) -> tuple[Path, Path, Path]:
-    """Generate in-memory/tempdir ephemeral CA and server cert (zero OS cert-store writes)."""
-    now = datetime.now(timezone.utc)
-    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "AutoRAG-G0-Ephemeral-CA")])
-    ca_cert = (
-        x509.CertificateBuilder()
-        .subject_name(ca_name)
-        .issuer_name(ca_name)
-        .public_key(ca_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(hours=valid_hours))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .sign(ca_key, hashes.SHA256())
-    )
-
-    srv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    srv_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])
-    srv_cert = (
-        x509.CertificateBuilder()
-        .subject_name(srv_name)
-        .issuer_name(ca_name)
-        .public_key(srv_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(hours=valid_hours))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
-        .sign(ca_key, hashes.SHA256())
-    )
-
-    ca_pem = tmp_dir / "ca.pem"
-    srv_pem = tmp_dir / "srv.pem"
-    key_pem = tmp_dir / "srv.key"
-    ca_pem.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
-    srv_pem.write_bytes(srv_cert.public_bytes(serialization.Encoding.PEM))
-    key_pem.write_bytes(
-        srv_key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-    return ca_pem, srv_pem, key_pem
 
 
 def _bridge_pair(a: socket.socket, b: socket.socket, *, join_timeout_s: float) -> None:
