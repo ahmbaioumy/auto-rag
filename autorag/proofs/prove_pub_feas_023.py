@@ -145,8 +145,9 @@ def merge_state_result(
     data["forced_vault_unavailable_refusal"] = forced_vault_refusal_ok
 
     # Never infer vault failure merely because task did not execute (B5)
+    # Require explicit within_scheduled_window is True so missing/invalid timestamps NEVER pass (B5)
     effective_vault = vault_accessible if task_executed else None
-    passed = bool(task_executed and effective_vault is True and (within_scheduled_window is not False))
+    passed = bool(task_executed and effective_vault is True and within_scheduled_window is True)
 
     data["states"][state] = {
         "task_executed": bool(task_executed),
@@ -207,6 +208,7 @@ def collect_markers(
     service = str(cfg["service_name"])
     key = str(cfg["key_name"])
     tol_s = float(cfg["window_tolerance_sec"])
+    early_s = float(cfg["window_early_jitter_sec"])
 
     backend = verify_winvault_backend()
     forced_ok = run_forced_vault_unavailable_check(service, key)
@@ -227,14 +229,15 @@ def collect_markers(
             m = json.loads(marker_file.read_text(encoding="utf-8"))
             sched_iso = m.get("scheduled_for_utc")
             exec_iso = m.get("executed_utc")
-            within_win: bool | None = None
+            within_win = False
             if sched_iso and exec_iso:
                 try:
                     t_sched = datetime.fromisoformat(sched_iso)
                     t_exec = datetime.fromisoformat(exec_iso)
-                    within_win = abs((t_exec - t_sched).total_seconds()) <= tol_s
+                    delta_s = (t_exec - t_sched).total_seconds()
+                    within_win = (-early_s <= delta_s <= tol_s)
                 except ValueError:
-                    within_win = None
+                    within_win = False
             data = merge_state_result(
                 out_path,
                 state=state,
@@ -398,10 +401,11 @@ def execute_state(state: str, out_path: Path, *, config_path: Path | None = None
         try:
             subprocess.run(["schtasks", "/Run", "/TN", task_name], capture_output=True, text=True, check=True)
             deadline = time.perf_counter() + float(cfg["signed_in_wait_sec"])
+            poll_s = float(cfg["signed_in_poll_sec"])
             while time.perf_counter() < deadline:
                 if marker_path.is_file():
                     break
-                time.sleep(0.25)
+                time.sleep(poll_s)
             # For immediate /Run, execution is before target_local, so verify marker directly
             if marker_path.is_file():
                 m = json.loads(marker_path.read_text(encoding="utf-8"))

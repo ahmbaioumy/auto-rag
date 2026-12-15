@@ -102,6 +102,61 @@ class TestPubFeas023(unittest.TestCase):
             self.assertEqual(merged["states"]["signed_out"]["fallback_action"], "catch_up_on_wake (PUB-WAKE-004)")
             self.assertEqual(merged["states"]["sleep_wake"]["status"], "PENDING_OWNER")
 
+    def test_collect_rejects_late_execution_and_missing_or_invalid_timestamps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            marker_dir = tmp_path / "markers"
+            marker_dir.mkdir()
+            out = tmp_path / "proof_pub_feas_023.json"
+            now = datetime.now(timezone.utc)
+
+            # Delayed execution (+60s > 45s tolerance) -> must FAIL_FALLBACK_REQUIRED (prevents post-wake false PASS)
+            (marker_dir / "sleep_wake.marker.json").write_text(
+                json.dumps(
+                    {
+                        "state": "sleep_wake",
+                        "task_executed": True,
+                        "vault_accessible": True,
+                        "scheduled_for_utc": now.isoformat(),
+                        "executed_utc": (now + timedelta(seconds=60)).isoformat(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Missing timestamp -> must NOT pass
+            (marker_dir / "locked_screen.marker.json").write_text(
+                json.dumps(
+                    {
+                        "state": "locked_screen",
+                        "task_executed": True,
+                        "vault_accessible": True,
+                        "scheduled_for_utc": None,
+                        "executed_utc": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Invalid timestamp string -> must NOT pass
+            (marker_dir / "signed_out.marker.json").write_text(
+                json.dumps(
+                    {
+                        "state": "signed_out",
+                        "task_executed": True,
+                        "vault_accessible": True,
+                        "scheduled_for_utc": "not-a-timestamp",
+                        "executed_utc": "also-bad",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with mock.patch("autorag.proofs.prove_pub_feas_023.keyring.get_keyring", return_value=_FakeWinVaultBackend()):
+                merged = pub_mod.collect_markers(out, marker_dir=marker_dir)
+
+            for st in ("sleep_wake", "locked_screen", "signed_out"):
+                self.assertFalse(merged["states"][st]["within_scheduled_window"])
+                self.assertEqual(merged["states"][st]["status"], "FAIL_FALLBACK_REQUIRED")
+
     def test_cleanup_fails_loudly_on_schtasks_or_vault_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             marker_dir = Path(tmp) / "markers"
