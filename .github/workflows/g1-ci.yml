@@ -47,8 +47,11 @@ jobs:
             autorag.tests.test_ci_workflow
           if ($LASTEXITCODE -ne 0) { throw "Synthetic autorag tests failed" }
 
-          python -m unittest discover -s AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tests -t AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit
-          if ($LASTEXITCODE -ne 0) { throw "Kit unit tests failed" }
+          Push-Location AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit
+          python -m unittest discover -s tests
+          $rc = $LASTEXITCODE
+          Pop-Location
+          if ($rc -ne 0) { throw "Kit unit tests failed" }
 
           python AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py
           if ($LASTEXITCODE -ne 0) { throw "check_kit.py failed" }
