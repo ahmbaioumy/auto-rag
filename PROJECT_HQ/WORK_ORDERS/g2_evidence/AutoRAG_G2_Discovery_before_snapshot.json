@@ -1,0 +1,167 @@
+{
+  "databases": [
+    "AutoRAG_G1_Test",
+    "AutoRAG_G2_Discovery",
+    "ITI",
+    "Library",
+    "master",
+    "model",
+    "msdb",
+    "MVVMLoginDb",
+    "StaffMaster_CHAIN_TEST",
+    "StaffMaster_P0_TEST",
+    "StaffMaster_P6A_TEST",
+    "StaffMaster_P6B_TEST",
+    "StaffMaster_P6P_TEST",
+    "StaffMaster_PERF_TEST",
+    "StaffMaster_TEST",
+    "StaffMaster_UI_TEST",
+    "StaffMaster_UI2_TEST",
+    "tempdb",
+    "WFM_DB",
+    "xLibrary"
+  ],
+  "db": "AutoRAG_G2_Discovery",
+  "op": "snapshot",
+  "status": "PASS",
+  "tables": [
+    {
+      "checksum": -744375321,
+      "name": "app_users",
+      "rows": 5,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 16192,
+      "name": "audit_note",
+      "rows": 60,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 256,
+      "name": "batch_line",
+      "rows": 90,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 245760,
+      "name": "batch_line_note",
+      "rows": 60,
+      "schema": "dbo"
+    },
+    {
+      "checksum": -1310898009,
+      "name": "contact",
+      "rows": 60,
+      "schema": "dbo"
+    },
+    {
+      "checksum": -323337987,
+      "name": "dim_category",
+      "rows": 8,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 961,
+      "name": "dim_date",
+      "rows": 30,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 44364844,
+      "name": "dim_hub",
+      "rows": 25,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 263437864,
+      "name": "dim_item",
+      "rows": 40,
+      "schema": "dbo"
+    },
+    {
+      "checksum": -1213404176,
+      "name": "dim_promo",
+      "rows": 40,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 1426110054,
+      "name": "dim_zone",
+      "rows": 24,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 1869043837,
+      "name": "fact_events",
+      "rows": 200,
+      "schema": "dbo"
+    },
+    {
+      "checksum": -1006602054,
+      "name": "hub_map",
+      "rows": 22,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 12,
+      "name": "import_log",
+      "rows": 12,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 4923,
+      "name": "item_link",
+      "rows": 30,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 1083064149,
+      "name": "ops_scratch",
+      "rows": 4,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 5313873,
+      "name": "ref_color",
+      "rows": 5,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 78455064,
+      "name": "ref_size",
+      "rows": 5,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 19200,
+      "name": "route_fact",
+      "rows": 60,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 1895829230,
+      "name": "seq_alpha",
+      "rows": 50,
+      "schema": "dbo"
+    },
+    {
+      "checksum": -1151335679,
+      "name": "seq_beta",
+      "rows": 50,
+      "schema": "dbo"
+    },
+    {
+      "checksum": -1454103658,
+      "name": "partner",
+      "rows": 25,
+      "schema": "ext"
+    },
+    {
+      "checksum": -1441020801,
+      "name": "partner_site",
+      "rows": 40,
+      "schema": "ext"
+    }
+  ]
+}

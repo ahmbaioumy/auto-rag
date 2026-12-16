@@ -53,6 +53,7 @@ jobs:
             autorag.tests.test_g2_discovery `
             autorag.tests.test_g2_join_evidence `
             autorag.tests.test_g2_report `
+            autorag.tests.test_g2_catalog_golden `
             autorag.tests.test_engine_import_guard `
             autorag.tests.test_native_tools `
             autorag.tests.test_tds_tls_getters

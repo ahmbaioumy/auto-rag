@@ -1,0 +1,71 @@
+{
+  "databases": [
+    "AutoRAG_G1_Test",
+    "AutoRAG_G2_Discovery",
+    "ITI",
+    "Library",
+    "master",
+    "model",
+    "msdb",
+    "MVVMLoginDb",
+    "StaffMaster_CHAIN_TEST",
+    "StaffMaster_P0_TEST",
+    "StaffMaster_P6A_TEST",
+    "StaffMaster_P6B_TEST",
+    "StaffMaster_P6P_TEST",
+    "StaffMaster_PERF_TEST",
+    "StaffMaster_TEST",
+    "StaffMaster_UI_TEST",
+    "StaffMaster_UI2_TEST",
+    "tempdb",
+    "WFM_DB",
+    "xLibrary"
+  ],
+  "db": "AutoRAG_G1_Test",
+  "op": "snapshot",
+  "status": "PASS",
+  "tables": [
+    {
+      "checksum": 1082825216,
+      "name": "al_mabi_at_yawmiyya",
+      "rows": 3,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 1245236242,
+      "name": "dim_date",
+      "rows": 7,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 1626423327,
+      "name": "dim_store",
+      "rows": 3,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 1004364095,
+      "name": "fact_sales_daily",
+      "rows": 7,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 400,
+      "name": "ro_slow_probe",
+      "rows": 400,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 0,
+      "name": "ro_write_probe",
+      "rows": 0,
+      "schema": "dbo"
+    },
+    {
+      "checksum": 1828275372,
+      "name": "??????_?????",
+      "rows": 3,
+      "schema": "dbo"
+    }
+  ]
+}

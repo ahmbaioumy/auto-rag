@@ -33,6 +33,7 @@ class TestLiveSqlProofAndIsolation(unittest.TestCase):
     def test_proof_override_loader_grep_isolation(self) -> None:
         allowed = {
             (_REPO_ROOT / "autorag" / "proofs" / "prove_g1_live_sql.py").resolve(),
+            (_REPO_ROOT / "autorag" / "proofs" / "prove_g2_discovery.py").resolve(),
             (_REPO_ROOT / "autorag" / "tests" / "test_live_sql_proof.py").resolve(),
             (_REPO_ROOT / "autorag" / "tests" / "test_config.py").resolve(),
         }
