@@ -1310,9 +1310,9 @@ refresh:
     - 1
     - 8760
     screen: Refresh > Sources
-    help: Longest age of the last verified SQL generation before it is marked stale. After this age, answers from the source are blocked until a successful refresh.
-    admin_label: Max SQL data age before stale (hours)
-    description: Maximum hours before verified database data is marked as out of date. After this age, answers from the source are blocked until a successful refresh. Lower this if your team needs fresher numbers; raise it if refreshes run less often.
+    help: How old this source's data may be. Within this age, if a refresh fails, answers still show and are marked out of date. After this age, answers from the source are blocked until a successful refresh.
+    admin_label: Max SQL data age before answers are blocked (hours)
+    description: Answers from this source are blocked once its data is older than this. Lower this if your team needs fresher numbers; raise it if refreshes run less often.
     recommended: 24
     group: refresh
     tier: Basic
@@ -1372,9 +1372,9 @@ refresh:
     - 1
     - 8760
     screen: Refresh > Sources
-    help: Longest age of the last verified document generation before it is marked stale. After this age, answers from the source are blocked until a successful refresh.
-    admin_label: Max document age before stale (hours)
-    description: Longest age of the last verified document generation before it is marked stale. After this age, answers from the source are blocked until a successful refresh.
+    help: How old this source's data may be. Within this age, if a refresh fails, answers still show and are marked out of date. After this age, answers from the source are blocked until a successful refresh.
+    admin_label: Max document data age before answers are blocked (hours)
+    description: Answers from this source are blocked once its data is older than this.
     recommended: 24
     group: refresh
     tier: Basic
