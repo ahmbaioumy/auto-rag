@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 from collections.abc import Callable, Sequence
@@ -16,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig
@@ -35,7 +36,17 @@ _IDENT_STRIP = '[]"`'
 # --------------------------------------------------------------------------------------------------
 # Snapshot models
 # --------------------------------------------------------------------------------------------------
-class BlindSpot(BaseModel):
+def _finite(value: Any) -> Any:
+    """A non-finite float cannot survive JSON, so it is stored as its text (inf, -inf, nan) before anything is hashed."""
+    return str(value) if isinstance(value, float) and not math.isfinite(value) else value
+
+
+class _SnapModel(BaseModel):
+    # forbid: a stored file may hold only fields the model knows, so the file's own bytes are what the hash covers
+    model_config = ConfigDict(extra="forbid")
+
+
+class BlindSpot(_SnapModel):
     reason_id: str
     message: str
     schema_name: str | None = None
@@ -45,7 +56,7 @@ class BlindSpot(BaseModel):
     error_type: str | None = None
 
 
-class ColumnInfo(BaseModel):
+class ColumnInfo(_SnapModel):
     name: str
     type_name: str
     nullable: bool
@@ -65,8 +76,13 @@ class ColumnInfo(BaseModel):
     max_value: Any = None
     comment: str | None = None
 
+    @field_validator("min_value", "max_value", mode="before")
+    @classmethod
+    def _bounds_finite(cls, value: Any) -> Any:
+        return _finite(value)
 
-class TableInfo(BaseModel):
+
+class TableInfo(_SnapModel):
     schema_name: str
     name: str
     columns: list[ColumnInfo] = Field(default_factory=list)
@@ -77,21 +93,26 @@ class TableInfo(BaseModel):
     comment: str | None = None
     samples: list[dict[str, Any]] = Field(default_factory=list)
 
+    @field_validator("samples", mode="before")
+    @classmethod
+    def _samples_finite(cls, value: Any) -> Any:
+        return [{k: _finite(v) for k, v in row.items()} for row in value] if isinstance(value, list) else value
 
-class ViewInfo(BaseModel):
+
+class ViewInfo(_SnapModel):
     schema_name: str
     name: str
     columns: list[str] = Field(default_factory=list)
     definition: str | None = None
 
 
-class ProcedureInfo(BaseModel):
+class ProcedureInfo(_SnapModel):
     schema_name: str
     name: str
     definition: str | None = None
 
 
-class ForeignKeyInfo(BaseModel):
+class ForeignKeyInfo(_SnapModel):
     schema_name: str
     table: str
     columns: tuple[str, ...]
@@ -106,7 +127,7 @@ SNAPSHOT_SCHEMA_VERSION = 2
 _HASH_FIELDS = {"content_sha256", "hash_source"}
 
 
-class Snapshot(BaseModel):
+class Snapshot(_SnapModel):
     schema_version: int = SNAPSHOT_SCHEMA_VERSION
     content_sha256: str | None = None
     hash_source: str | None = None  # "scan" when the scan wrote the hash, "computed" when the reader had to compute it
@@ -233,7 +254,7 @@ def sqlserver_catalog_statements(
         ),
         "indexes": (
             f"SELECT TOP {n} i.object_id AS oid, i.index_id AS iid, i.name AS nm, i.is_primary_key AS pk, "
-            "i.is_unique AS uq, i.is_unique_constraint AS uc, i.has_filter AS hf, ic.key_ordinal AS ko, c.name AS cn "
+            "i.is_unique AS uq, i.is_unique_constraint AS uc, i.has_filter AS hf, i.is_disabled AS dis, i.is_hypothetical AS hyp, ic.key_ordinal AS ko, c.name AS cn "
             "FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id "
             "JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id "
             "JOIN sys.objects o ON o.object_id = i.object_id "
@@ -318,6 +339,10 @@ class _Scanner:
 
     def is_hidden(self, schema: str, name: str) -> bool:
         return _norm_ident(name) in self.hidden_leaves or _norm_ident(f"{schema}.{name}") in self.hidden
+
+    @staticmethod
+    def mentions_names(text: str | None, names: set[str]) -> bool:
+        return bool(text) and any(re.search(_WORD_RE.format(re.escape(n)), str(text), re.IGNORECASE) for n in names if n)
 
     def mentions_hidden(self, text: str | None) -> bool:
         if not text:
@@ -441,8 +466,9 @@ class _Scanner:
             raw.indexes.setdefault(key, []).append(cols)
             if bool(parts[0]["pk"]):
                 raw.primary[key] = cols
-            elif bool(parts[0]["uc"]) or (bool(parts[0]["uq"]) and parts[0].get("hf") == 0):
-                # a filtered unique index is unique only for the rows its filter keeps, so it is no key; a row with no filter flag is unknown, so also no key
+            elif parts[0].get("dis") == 0 and parts[0].get("hyp") == 0 and (bool(parts[0]["uc"]) or (bool(parts[0]["uq"]) and parts[0].get("hf") == 0)):
+                # a filtered unique index is unique only for the rows its filter keeps; a disabled or hypothetical one enforces nothing;
+                # a row with a missing flag is unknown: none of these is a key
                 raw.unique.setdefault(key, []).append(cols)
 
     @staticmethod
@@ -794,6 +820,7 @@ class _Scanner:
             c.min_value, c.max_value = self._mask_sample(row.get(f"lo{i}")), self._mask_sample(row.get(f"hi{i}"))
 
     def _mask_sample(self, value: Any) -> Any:
+        value = _finite(value)
         if not self.mask_on or value is None:
             return value
         if isinstance(value, str):
@@ -825,7 +852,7 @@ class _Scanner:
             t.samples.append(
                 {
                     c.name: (
-                        self.policy.mask_value(r.get(c.name), whole=True)
+                        self.policy.mask_value(_finite(r.get(c.name)), whole=True)
                         if self.mask_on and (t.schema_name, t.name, c.name) in exempt
                         else self._mask_sample(r.get(c.name))
                     )
@@ -876,7 +903,11 @@ class _Scanner:
         return self.snap
 
     def _withheld_views(self, raw: _RawCatalog) -> set[tuple[str, str]]:
-        """Views whose text names a hidden table, plus every view whose text names such a view (any depth; a cycle just stops)."""
+        """Views whose text names a hidden table, plus every view whose text names such a view (any depth; a cycle just stops).
+
+        Known limit (over-hiding, never a leak): a withheld view is matched by its short name only, so a withheld view called e.g. `status`
+        also withholds an unrelated view that uses that word, or a same-named view in another schema.
+        """
         views = [o for o in raw.objects if o.kind == "view" and not self.is_hidden(o.schema, o.name)]
         withheld = {(o.schema, o.name) for o in views if self.mentions_hidden(o.definition)}
         changed = bool(withheld)
@@ -886,7 +917,7 @@ class _Scanner:
             for o in views:
                 if (o.schema, o.name) in withheld or not o.definition:
                     continue
-                if any(re.search(_WORD_RE.format(re.escape(n)), o.definition, re.IGNORECASE) for n in names):
+                if self.mentions_names(o.definition, names):
                     withheld.add((o.schema, o.name))
                     changed = True
         return withheld
@@ -894,6 +925,7 @@ class _Scanner:
     def _assemble(self, raw: _RawCatalog) -> list[TableInfo]:
         tables: list[TableInfo] = []
         withheld_views = self._withheld_views(raw)
+        withheld_names = {_norm_ident(n) for _, n in withheld_views}
         for o in raw.objects:
             if self.is_hidden(o.schema, o.name):
                 self.hidden_count += 1
@@ -937,7 +969,7 @@ class _Scanner:
                 if o.definition is None:
                     self.spot("view_definition_unreadable", schema=o.schema, table=o.name)
             else:
-                withheld = self.mentions_hidden(o.definition)
+                withheld = self.mentions_hidden(o.definition) or self.mentions_names(o.definition, withheld_names)
                 self.snap.procedures.append(
                     ProcedureInfo(schema_name=o.schema, name=o.name, definition=None if withheld else self.text(o.definition))
                 )

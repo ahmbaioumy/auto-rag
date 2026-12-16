@@ -1042,12 +1042,12 @@ class UniqueIndexKeyTests(unittest.TestCase):
         base = {"oid": 10, "pk": 0, "uc": 0, "ko": 1}
         snap = self._fake_with_unique_rows(
             [
-                {**base, "iid": 2, "nm": "ux_phone_big", "uq": 1, "hf": 0, "cn": "phone_big"},
-                {**base, "iid": 3, "nm": "ux_amount", "uq": 1, "hf": 1, "cn": "amount"},
-                {**base, "iid": 4, "nm": "ux_pair", "uq": 1, "hf": 0, "ko": 1, "cn": "order_id"},
-                {**base, "iid": 4, "nm": "ux_pair", "uq": 1, "hf": 0, "ko": 2, "cn": "cust_id"},
-                {**base, "iid": 5, "nm": "uc_cust", "uq": 1, "uc": 1, "hf": 0, "cn": "cust_id"},
-                {**base, "iid": 6, "nm": "ix_plain", "uq": 0, "hf": 0, "cn": "cust_id"},
+                {**base, "iid": 2, "nm": "ux_phone_big", "uq": 1, "hf": 0, "dis": 0, "hyp": 0, "cn": "phone_big"},
+                {**base, "iid": 3, "nm": "ux_amount", "uq": 1, "hf": 1, "dis": 0, "hyp": 0, "cn": "amount"},
+                {**base, "iid": 4, "nm": "ux_pair", "uq": 1, "hf": 0, "dis": 0, "hyp": 0, "ko": 1, "cn": "order_id"},
+                {**base, "iid": 4, "nm": "ux_pair", "uq": 1, "hf": 0, "dis": 0, "hyp": 0, "ko": 2, "cn": "cust_id"},
+                {**base, "iid": 5, "nm": "uc_cust", "uq": 1, "uc": 1, "hf": 0, "dis": 0, "hyp": 0, "cn": "cust_id"},
+                {**base, "iid": 6, "nm": "ix_plain", "uq": 0, "hf": 0, "dis": 0, "hyp": 0, "cn": "cust_id"},
             ]
         )
         orders = next(t for t in snap.tables if t.name == "orders")
@@ -1055,7 +1055,43 @@ class UniqueIndexKeyTests(unittest.TestCase):
         self.assertNotIn(("amount",), orders.unique_keys)
 
     def test_sqlserver_statement_asks_for_the_filter_flag(self) -> None:
-        self.assertIn("has_filter", discovery.sqlserver_catalog_statements(page_rows=10)["indexes"])
+        sql = discovery.sqlserver_catalog_statements(page_rows=10)["indexes"]
+        for flag in ("has_filter", "is_disabled", "is_hypothetical"):
+            self.assertIn(flag, sql)
+
+    def test_sqlserver_disabled_or_hypothetical_unique_index_is_not_a_key(self) -> None:
+        base = {"oid": 10, "pk": 0, "uc": 0, "uq": 1, "hf": 0, "ko": 1}
+        snap = self._fake_with_unique_rows(
+            [
+                {**base, "iid": 2, "nm": "ux_ok", "dis": 0, "hyp": 0, "cn": "phone_big"},
+                {**base, "iid": 3, "nm": "ux_off", "dis": 1, "hyp": 0, "cn": "amount"},
+                {**base, "iid": 4, "nm": "ux_hyp", "dis": 0, "hyp": 1, "cn": "cust_id"},
+                {**base, "iid": 5, "nm": "ux_nodis", "hyp": 0, "cn": "order_id"},
+                {**base, "iid": 6, "nm": "ux_nohyp", "dis": 0, "cn": "order_id"},
+            ]
+        )
+        orders = next(t for t in snap.tables if t.name == "orders")
+        self.assertEqual(orders.unique_keys, [("phone_big",)])
+
+    def test_sqlite_unique_index_on_a_nullable_column_with_several_nulls_is_a_key_and_a_join_parent(self) -> None:
+        from autorag.engine import join_evidence as je
+
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, ref TEXT)",
+            "CREATE UNIQUE INDEX ux_ref ON t (ref)",
+            "INSERT INTO t VALUES (1, NULL)",
+            "INSERT INTO t VALUES (2, NULL)",
+            "INSERT INTO t VALUES (3, NULL)",
+            "INSERT INTO t VALUES (4, 'a')",
+        ]
+        snap = _sqlite_scan(_mini_world(tmp.name, sql), _cfg())
+        t = snap.tables[0]
+        self.assertTrue(next(c for c in t.columns if c.name == "ref").nullable)
+        self.assertIn(("ref",), t.unique_keys)
+        joiner = je._Joiner(snap, lambda allowed: None, _SVC, _cfg(), None)  # type: ignore[arg-type,return-value]
+        self.assertIn("ref", joiner.single_keys(t))
 
     def test_sqlserver_row_without_a_filter_flag_is_not_trusted_as_a_key(self) -> None:
         snap = self._fake_with_unique_rows([{"oid": 10, "iid": 2, "nm": "ux_a", "pk": 0, "uq": 1, "uc": 0, "ko": 1, "cn": "amount"}])
@@ -1079,14 +1115,50 @@ class ViewOnViewHiddenTests(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = _cfg(auto={"excluded_tables": ["ops_scratch"]}, auth={"users_table": "app_users"}, sql_server=True)
 
-    def _world(self, defs: dict[str, str]) -> discovery.Snapshot:
+    def _world(self, defs: dict[str, str], procs: dict[str, str] | None = None) -> discovery.Snapshot:
         fake = _tsql_world()
         for i, (name, text) in enumerate(defs.items()):
             oid = 100 + i
             fake.objects.append({"oid": oid, "sch": "dbo", "nm": name, "typ": "V"})
             fake.columns[oid] = [("self_id" if name == "v_c" else "scratch_id", "int", 1)]
             fake.defs[oid] = text
+        for i, (name, text) in enumerate((procs or {}).items()):
+            oid = 200 + i
+            fake.objects.append({"oid": oid, "sch": "dbo", "nm": name, "typ": "P"})
+            fake.defs[oid] = text
         return _tsql_scan(fake, self.cfg)
+
+    def test_procedure_built_on_a_withheld_view_chain_is_withheld_like_a_view(self) -> None:
+        snap = self._world(
+            {
+                "v_mid": "CREATE VIEW dbo.v_mid AS SELECT scratch_id FROM dbo.v_base",
+                "v_base": "CREATE VIEW dbo.v_base AS SELECT scratch_id FROM dbo.ops_scratch",
+            },
+            {
+                "usp_on_view": "CREATE PROCEDURE dbo.usp_on_view AS SELECT scratch_id FROM dbo.v_mid",
+                "usp_quoted": "CREATE PROCEDURE dbo.usp_quoted AS SELECT scratch_id FROM [DBO].[V_BASE]",
+                "usp_fine": "CREATE PROCEDURE dbo.usp_fine AS SELECT order_id FROM dbo.orders",
+            },
+        )
+        for name in ("usp_on_view", "usp_quoted"):
+            proc = next(p for p in snap.procedures if p.name == name)
+            self.assertIsNone(proc.definition, name)
+        flagged = {b.table for b in snap.blind_spots if b.reason_id == "built_on_hidden_table"}
+        self.assertTrue({"usp_on_view", "usp_quoted", "v_mid", "v_base"} <= flagged, flagged)
+        self.assertNotIn("usp_fine", flagged)
+        self.assertIsNotNone(next(p for p in snap.procedures if p.name == "usp_fine").definition)
+        blob = snap.model_dump_json()
+        for word in ("scratch_id", "ops_scratch"):
+            self.assertNotIn(word, blob)
+
+    def test_mixed_case_quoted_reference_to_a_withheld_view_withholds_the_view_on_it(self) -> None:
+        snap = self._world(
+            {
+                "v_top": "CREATE VIEW dbo.v_top AS SELECT scratch_id FROM [DBO].[V_BASE]",
+                "v_base": "CREATE VIEW dbo.v_base AS SELECT scratch_id FROM dbo.ops_scratch",
+            }
+        )
+        self._assert_withheld(snap, ["v_top", "v_base"])
 
     def _assert_withheld(self, snap: discovery.Snapshot, names: list[str]) -> None:
         for name in names:
@@ -1192,6 +1264,54 @@ class SnapshotIntegrityTests(unittest.TestCase):
         doc = self._snap().model_dump(mode="json")
         doc["tables"][0]["name"] = "tampered"
         with self.assertRaises(discovery.SnapshotHashMismatchError):
+            discovery.read_snapshot(doc)
+
+    def _written(self, sql: list[str]) -> tuple[discovery.Snapshot, bytes]:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name) / "out"
+        cfg = _cfg()
+        cfg = cfg.model_copy(update={"discovery": cfg.discovery.model_copy(update={"output_dir": str(out)})})
+        snap = _sqlite_scan(_mini_world(tmp.name, sql), cfg)
+        return snap, next(out.glob("*.json")).read_bytes()
+
+    @staticmethod
+    def _third_party_hash(raw: bytes) -> str:
+        import hashlib
+
+        doc = json.loads(raw.decode("utf-8"))
+        doc.pop("content_sha256")
+        doc.pop("hash_source")
+        return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    def test_hash_recomputes_from_the_written_file_with_plain_json_and_hashlib(self) -> None:
+        sql = ["CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)", *_inserts("t", [(i, i * 3) for i in range(1, 12)])]
+        snap, raw = self._written(sql)
+        self.assertEqual(json.loads(raw)["content_sha256"], self._third_party_hash(raw))
+        self.assertEqual(snap.content_sha256, self._third_party_hash(raw))
+
+    def test_non_finite_numbers_never_reach_the_snapshot_and_the_file_hash_still_matches(self) -> None:
+        sql = [
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, f REAL)",
+            *[f"INSERT INTO t VALUES ({i}, {v})" for i, v in enumerate(["1e999", "-1e999", "2.5", "3.5", "4.5", "5.5", "6.5", "7.5", "8.5", "9.5", "1.5", "0.5"], 1)],
+        ]
+        snap, raw = self._written(sql)
+        text = raw.decode("utf-8")
+        for bad in ("Infinity", "NaN"):
+            self.assertNotIn(bad, text)
+        col = next(c for c in snap.tables[0].columns if c.name == "f")
+        self.assertEqual((col.min_value, col.max_value), ("-inf", "inf"))
+        self.assertEqual(snap.content_sha256, self._third_party_hash(raw))
+        self.assertEqual(snap.content_sha256, discovery.snapshot_content_sha256(snap))
+
+    def test_snapshot_with_an_unknown_field_is_refused_not_silently_dropped(self) -> None:
+        doc = self._snap().model_dump(mode="json")
+        doc["tables"][0]["surprise"] = 1
+        with self.assertRaises(ValueError):
+            discovery.read_snapshot(doc)
+        doc = self._snap().model_dump(mode="json")
+        doc["surprise_top"] = 1
+        with self.assertRaises(ValueError):
             discovery.read_snapshot(doc)
 
     def test_scan_output_file_carries_both_fields(self) -> None:
