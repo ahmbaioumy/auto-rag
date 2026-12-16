@@ -282,15 +282,17 @@ class FixtureEvidenceTests(unittest.TestCase):
         self.assertEqual(note.count, 30)
         self.assertAlmostEqual(orphan.inclusion, 0.85)
 
-    def test_relationship_label_questions_are_listed(self) -> None:
+    def test_relationship_label_questions_are_one_blind_spot_per_label_with_a_count(self) -> None:
         spots = [b for b in self.ev.blind_spots if b.reason_id == "relationship_label_items"]
-        listed = {b.label for b in spots}
+        labels = [b.label for b in spots]
+        self.assertEqual(len(labels), len(set(labels)), "one blind spot per label")
         for label in self.key["expected_blind_spots"]["relationship_label_items"]:
-            self.assertIn(label, listed, label)
-        self.assertNotIn(je.VERIFIED, listed)
-        self.assertEqual(len(spots), sum(1 for e in self.ev.edges if e.trust_level in listed))
+            self.assertIn(label, labels, label)
+        self.assertNotIn(je.VERIFIED, labels)
         for b in spots:
-            self.assertTrue(b.rel_id and b.message)
+            self.assertEqual(b.count, sum(1 for e in self.ev.edges if e.trust_level == b.label), b.label)
+            self.assertTrue(b.message)
+            self.assertIsNone(b.rel_id)
 
     def test_no_sensitive_unchecked_or_measure_column_is_ever_joined(self) -> None:
         sens = {(s["table"], s["column"]) for s in self.key["sensitive_set"]}

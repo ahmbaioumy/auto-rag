@@ -196,6 +196,8 @@ sensitive_floor:
     - "هاتف"
     - "جوال"
     - "بطاقة"
+  # Whole-word floor tokens: match only when they are a complete word of the column name (R18).
+  whole_name_tokens: [pin, otp, cvv]
   value_match_min_share: 0.5
   value_patterns:
     email: '[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}'
@@ -240,7 +242,7 @@ discovery_report:
   keyring_service: autorag-sql
   sections: [summary, tables, relationships, questions, blind_spots, glossary]
   label_order: [verified-proof, inferred, corroboration_needed, ambiguous, rejected]
-  question_labels: [inferred, corroboration_needed, ambiguous, rejected]
+  question_labels: [ambiguous, inferred]
   glossary_terms:
     - table
     - column
@@ -267,9 +269,9 @@ discovery_report:
     catalog_query_denied: ask_access
     table_without_primary_key: review
     unstable_sample_order: review
-    sensitive_column_hidden: review
+    sensitive_column_hidden: hidden
     not_checked: raise_limit
-    too_few_values: review
+    too_few_values: hidden
     missing_comment: review
     comments_not_supported: known_limit
     limit_reached: raise_limit
@@ -287,10 +289,12 @@ discovery_report:
     view_join_unmatched: review
   # Blind spots that are shown under "Questions for you" instead of "What I could not see".
   question_spot_reasons: [relationship_label_items]
+  # A blind spot of the first kind is dropped when the table already has one of the second kind (same message in two places).
+  merged_spot_reasons: {unstable_sample_order: table_without_primary_key}
   # Column hiding reasons that mean "could not be checked" (all other hidden reasons mean "looks private").
   unchecked_reasons: [not_checked, too_few_values, value_check_failed]
   # Relationship labels shown inside a closed fold-out (all are still listed, the count is on the fold-out title).
-  collapsed_labels: [rejected]
+  collapsed_labels: [corroboration_needed, rejected]
   css: |
     body { font-family: Segoe UI, Arial, sans-serif; margin: 0; background: #f6f7f9; color: #1d2733; line-height: 1.5; }
     main { max-width: 1100px; margin: 0 auto; padding: 24px; }

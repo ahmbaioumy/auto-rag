@@ -51,6 +51,14 @@ class FloorTests(unittest.TestCase):
         for name in ("amount", "status_code", "item_id", "category_name"):
             self.assertFalse(_FLOOR_ONLY.name_match(name), name)
 
+    def test_pin_otp_cvv_are_flagged_as_whole_tokens_only(self) -> None:
+        for name in ("pin", "user_pin", "otp_code", "cvv", "CardCvv", "loginOtp"):
+            self.assertTrue(_FLOOR_ONLY.name_match(name), name)
+        for name in ("shipping", "pinned_note", "spinning", "option", "pincode_area"):
+            self.assertFalse(_FLOOR_ONLY.name_match(name), name)
+        cfg = _SVC.load()
+        self.assertTrue({"pin", "otp", "cvv"} <= set(build_policy(cfg, _SVC).floor_whole_tokens))
+
     def test_arabic_names_with_article_prefixes_and_inside_words(self) -> None:
         for name in ("البريد", "الهاتف", "رقم_الجوال", "كلمة_المرور", "بالهاتف", "والبريد", "البريد_الالكتروني"):
             self.assertTrue(_FLOOR_ONLY.name_match(name), name)

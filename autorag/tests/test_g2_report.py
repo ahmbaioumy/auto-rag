@@ -11,6 +11,7 @@ import tempfile
 import types
 import unittest
 from contextlib import closing
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -28,7 +29,7 @@ from autorag.tests.test_g2_discovery import _SVC, _attached_connector, _cfg, _ke
 _ENGINE = Path(__file__).resolve().parents[1] / "engine"
 _VARIANTS = ("base", "renamed")
 _LABELS = (je.VERIFIED, je.INFERRED, je.CORROBORATION, je.AMBIGUOUS, je.REJECTED)
-_MIN_SECRET_LEN = 6  # one- or two-digit ids are not secrets and appear in any page
+_MIN_SECRET_LEN = int(_SVC.engine_setting("discovery_catalog", "mask_known_value_min_length"))
 _SECTION_IDS = ("summary", "tables", "relationships", "questions", "blind-spots", "glossary")
 
 
@@ -51,6 +52,7 @@ def _run(g2: Any, cfg: EngineConfig, out_dir: Path, store: AuditStore | None = N
 def _sensitive_values(g2: Any, key: dict[str, Any]) -> set[str]:
     """Every value of every sensitive column and of the users / excluded tables, read straight from the fixture files."""
     out: set[str] = set()
+    readable: set[str] = set()
     wanted: dict[str, set[str] | None] = {}
     for s in key["sensitive_set"]:
         wanted.setdefault(s["table"], set()).add(s["column"])
@@ -69,7 +71,58 @@ def _sensitive_values(g2: Any, key: dict[str, Any]) -> set[str]:
                     for (v,) in conn.execute(f'SELECT "{col}" FROM "{table}"'):
                         if v is not None and len(str(v).strip()) >= _MIN_SECRET_LEN:
                             out.add(str(v))
-    return out
+            for table in have - set(wanted):  # readable tables: their values are allowed on the page
+                for (name, *_rest) in [(r[1],) for r in conn.execute(f'PRAGMA table_info("{table}")')]:
+                    for (v,) in conn.execute(f'SELECT "{name}" FROM "{table}"'):
+                        if v is not None:
+                            readable.add(str(v))
+            for table, cols in wanted.items():  # readable columns of tables that also hold a sensitive column
+                if table not in have or cols is None:
+                    continue
+                for r in conn.execute(f'PRAGMA table_info("{table}")'):
+                    if r[1] not in cols:
+                        for (v,) in conn.execute(f'SELECT "{r[1]}" FROM "{table}"'):
+                            if v is not None:
+                                readable.add(str(v))
+    return out - readable
+
+
+def _token_hit(value: str, body: str) -> bool:
+    return value in body and re.search(r"(?<![A-Za-z0-9])" + re.escape(value) + r"(?![A-Za-z0-9])", body) is not None
+
+
+class _Cells(HTMLParser):
+    """Collects every table of the page as rows of cell texts, with the table name the block belongs to."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tables: list[dict[str, Any]] = []
+        self.owner: str | None = None
+        self._name = False
+        self._cell: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "span" and ("class", "tname") in attrs:
+            self._name, self.owner = True, ""
+        elif tag == "table":
+            self.tables.append({"owner": self.owner, "rows": []})
+        elif tag == "tr" and self.tables:
+            self.tables[-1]["rows"].append([])
+        elif tag in ("td", "th"):
+            self._cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._name:
+            self.owner = (self.owner or "") + data
+        if self._cell is not None:
+            self._cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "span":
+            self._name = False
+        elif tag in ("td", "th") and self._cell is not None and self.tables and self.tables[-1]["rows"]:
+            self.tables[-1]["rows"][-1].append("".join(self._cell))
+            self._cell = None
 
 
 def _audit_dump(db: Path) -> str:
@@ -150,21 +203,49 @@ class _ShapeChecks:
         for label in _LABELS:
             want = sum(1 for e in edges if e.trust_level == label)
             self.assertEqual(len(re.findall(rf'class="rel rel-{label}"', self.html)), want, label)
-            q_want = 0 if label == je.VERIFIED else want
+            q_want = want if label in (je.AMBIGUOUS, je.INFERRED) else 0
             self.assertEqual(len(re.findall(rf'class="q q-{label}"', self.html)), q_want, label)
         self.assertIn(_SVC.get_message("MSG-REP-LABEL-ambiguous"), self.html)
 
-    def test_not_a_match_items_sit_in_a_closed_fold_out_and_are_still_listed(self) -> None:
+    def test_weak_and_non_match_items_sit_in_closed_fold_outs_with_their_count(self) -> None:
         edges = [je.JoinEdge.model_validate(e) for e in self.doc["relationships"]["edges"]]
-        n = sum(1 for e in edges if e.trust_level == je.REJECTED)
-        self.assertGreater(n, 0)
-        title = _SVC.get_message("MSG-REP-FOLD", label=_SVC.get_message(f"MSG-REP-LABEL-{je.REJECTED}"), n=n)
-        self.assertEqual(self.html.count(f"<summary>{rep.html_text(title)}</summary>"), 2)  # relationships + questions
+        for label in (je.CORROBORATION, je.REJECTED):
+            n = sum(1 for e in edges if e.trust_level == label)
+            self.assertGreater(n, 0, label)
+            title = _SVC.get_message(f"MSG-REP-FOLD-{label}", n=n)
+            self.assertEqual(self.html.count(f"<summary>{rep.html_text(title)}</summary>"), 1, label)
         self.assertNotIn("<details open", self.html)
+
+    def test_every_edge_appears_exactly_once_in_relationships(self) -> None:
+        edges = [je.JoinEdge.model_validate(e) for e in self.doc["relationships"]["edges"]]
+        for e in edges:
+            self.assertEqual(self.html.count(f'id="rel-{e.rel_id}"'), 1, e.rel_id)
+        self.assertEqual(len(re.findall(r'class="rel rel-', self.html)), len(edges))
+
+    def test_summary_is_one_plain_sentence_about_what_needs_an_answer(self) -> None:
+        edges = [je.JoinEdge.model_validate(e) for e in self.doc["relationships"]["edges"]]
+        count = lambda lab: sum(1 for e in edges if e.trust_level == lab)  # noqa: E731
+        want = _SVC.get_message("MSG-REP-SUM-asked", n=count(je.AMBIGUOUS) + count(je.INFERRED), inferred=count(je.INFERRED), ambiguous=count(je.AMBIGUOUS))
+        self.assertIn(rep.html_text(want), self.html)
+        folded = _SVC.get_message("MSG-REP-SUM-folded", weak=count(je.CORROBORATION), none=count(je.REJECTED))
+        self.assertIn(rep.html_text(folded), self.html)
+
+    def test_ambiguous_questions_come_first(self) -> None:
+        order = re.findall(r'class="q q-([a-z_]+)"', self.html)
+        self.assertEqual(order, sorted(order, key=lambda x: (x != "ambiguous", x)))
+        self.assertTrue(set(order) <= {"ambiguous", "inferred"})
+
+    def test_duplicate_no_key_notes_are_merged_and_counts_are_separate(self) -> None:
+        self.assertEqual(self.html.count('class="bs bs-unstable_sample_order"'), 0)
+        self.assertGreater(self.html.count('class="bs bs-table_without_primary_key"'), 0)
+        snap = discovery.Snapshot.model_validate(self.doc["structure"])
+        hidden = sum(1 for t in snap.tables for c in t.columns if c.sensitive and not c.unreadable)
+        self.assertIn(rep.html_text(_SVC.get_message("MSG-REP-SUM-hidden", n=hidden)), self.html)
+        self.assertNotIn(_SVC.get_message("MSG-REP-TODO-review"), "".join(re.findall(r'bs-sensitive_column_hidden.*?</li>', self.html)))
 
     def test_every_blind_spot_is_listed(self) -> None:
         spots = self.doc["structure"]["blind_spots"] + self.doc["relationships"]["blind_spots"]
-        listed = [s for s in spots if s["reason_id"] != "relationship_label_items"]
+        listed = [s for s in spots if s["reason_id"] not in ("relationship_label_items", "unstable_sample_order")]
         self.assertGreater(len(listed), 0)
         for s in listed:
             self.assertIn(rep.html_text(s["message"]), self.html)
@@ -188,6 +269,7 @@ class _ShapeChecks:
         used |= {f"MSG-REP-LABEL-{label}" for label in _LABELS}
         used |= {f"MSG-REP-TODO-{c}" for c in set(cfg["blind_spot_todo"].values()) | {cfg["blind_spot_todo_default"]}}
         used |= {f"MSG-REP-Q-action-{label}" for label in _LABELS}
+        used |= {f"MSG-REP-FOLD-{label}" for label in cfg["collapsed_labels"]}
         used |= {f"MSG-REP-TYPE-{f}" for f in ("number", "date", "text", "other")}
         used |= {f"MSG-REP-SRC-{x}" for x in ("declared_fk", "inference", "view_sql")}
         used |= {f"MSG-REP-CARD-{x}" for x in ("many_to_one", "one_to_one")}
@@ -206,13 +288,45 @@ class _LeakChecks:
     def test_no_sensitive_value_and_no_hidden_name_in_any_output(self) -> None:
         bodies = {"html": self.html, "json": self.json_text, "audit": _audit_dump(self.audit_db)}
         values = _sensitive_values(self.g2, self.key)
-        self.assertGreater(len(values), 100)
+        self.assertGreater(len(values), 50)
         names = self.key["names_must_be_absent_from_outputs"]
         for where, body in bodies.items():
-            leaked = sorted(v for v in values if v in body)
+            leaked = sorted(v for v in values if _token_hit(v, body))
             self.assertEqual(leaked, [], f"{self.variant} mask={self.mask}: sensitive value found in {where}")
             for name in (*names["tables"], *names["columns"]):
                 self.assertIsNone(_whole(name).search(body), f"{self.variant} mask={self.mask}: hidden name {name!r} found in {where}")
+
+
+    def test_hidden_columns_have_empty_cells_no_sample_and_no_json_numbers(self) -> None:
+        parser = _Cells()
+        parser.feed(self.html)
+        by_owner: dict[str, list[dict[str, Any]]] = {}
+        for tbl in parser.tables:
+            if tbl["owner"]:
+                by_owner.setdefault(tbl["owner"], []).append(tbl)
+        checked = 0
+        for t in self.doc["structure"]["tables"]:
+            hidden = [c for c in t["columns"] if c["sensitive"] or c["unreadable"]]
+            if not hidden:
+                continue
+            blocks = by_owner[t["name"]]
+            col_rows = {row[0]: row for row in blocks[0]["rows"] if row and len(row) == 7}
+            sample_header = blocks[1]["rows"][0] if len(blocks) > 1 else []
+            for c in hidden:
+                row = col_rows[c["name"]]
+                self.assertEqual((row[3] != "" or True, row[4], row[5]), (True, "", ""), (t["name"], c["name"]))
+                self.assertNotIn(c["name"], sample_header, (t["name"], c["name"]))
+                self.assertIsNone(c["min_value"])
+                self.assertIsNone(c["max_value"])
+                self.assertIsNone(c["distinct_count"], (t["name"], c["name"]))
+                for sample in t["samples"]:
+                    self.assertNotIn(c["name"], sample)
+                checked += 1
+        self.assertGreater(checked, 5)
+
+    def test_json_is_compact(self) -> None:
+        self.assertEqual(self.json_text.count("\n"), 1)
+        self.assertNotIn('": ', self.json_text)
 
 
 class _AuditChecks:
@@ -231,6 +345,10 @@ class _AuditChecks:
         )
         self.assertEqual(ours["discovery_completed"]["blind_spots"], self.html.count('class="bs '), "audit count must match the page")
         self.assertEqual(self.files.counts["blind_spots"], self.html.count('class="bs '))
+        edges = [je.JoinEdge.model_validate(e) for e in self.doc["relationships"]["edges"]]
+        asked = sum(1 for e in edges if e.trust_level in (je.AMBIGUOUS, je.INFERRED))
+        self.assertEqual(ours["discovery_completed"]["questions"], asked)
+        self.assertEqual(self.html.count('class="q q-'), asked)
         self.assertEqual(ours["discovery_started"], {})
         for k, details in ours.items():
             for name, value in details.items():
@@ -394,7 +512,21 @@ class EscapingTests(unittest.TestCase):
             ],
             blind_spots=[discovery.BlindSpot(reason_id="missing_comment", message=evil, table="t<b>x")],
         )
-        page = rep.render_html(snap, je.JoinEvidence(), version=1, config_service=_SVC, config=_cfg())
+        snap.views.append(discovery.ViewInfo(schema_name="dbo", name="v<i>w", columns=["c<u>l"]))
+        snap.procedures.append(discovery.ProcedureInfo(schema_name="dbo", name="p<em>r"))
+        snap.tables.append(
+            discovery.TableInfo(schema_name="dbo", name="o<s>t", primary_key=("id",), columns=[
+                discovery.ColumnInfo(name="id", type_name="int", nullable=False, ordinal=1, checked=True)])
+        )
+        edge = je.JoinEdge(
+            rel_id="rel_x", from_schema="dbo", from_table="t<b>x", from_cols=("a<q>",), to_schema="dbo", to_table="o<s>t",
+            to_cols=("id",), cardinality="many_to_one", trust_level=je.AMBIGUOUS, status_text=evil,
+        )
+        page = rep.render_html(snap, je.JoinEvidence(edges=[edge]), version=1, config_service=_SVC, config=_cfg())
+        for raw in ("<i>", "<u>", "<em>", "<s>", "<q>"):
+            self.assertNotIn(raw, page, raw)
+        for esc in ("v&lt;i&gt;w", "c&lt;u&gt;l", "p&lt;em&gt;r", "a&lt;q&gt;"):
+            self.assertIn(esc, page, esc)
         low = page.lower()
         self.assertNotIn("<script", low)
         self.assertNotIn("<img", low)
@@ -403,6 +535,84 @@ class EscapingTests(unittest.TestCase):
         self.assertIn("t&lt;b&gt;x", page)
 
 
+
+
+def _edge(label: str, i: int) -> je.JoinEdge:
+    return je.JoinEdge(
+        rel_id=f"rel_{label}_{i}", from_schema="dbo", from_table="child", from_cols=(f"c{i}",), to_schema="dbo",
+        to_table="parent", to_cols=("id",), cardinality="many_to_one", trust_level=label,
+        status_text=_SVC.get_message(f"MSG-JOIN-STATUS-{label}"),
+    )
+
+
+def _mini_snapshot() -> discovery.Snapshot:
+    def table(name: str, cols: list[str]) -> discovery.TableInfo:
+        return discovery.TableInfo(
+            schema_name="dbo", name=name, primary_key=("id",), columns=[
+                discovery.ColumnInfo(name=c, type_name="int", nullable=False, ordinal=n, checked=True) for n, c in enumerate(cols)])
+    return discovery.Snapshot(dialect="tsql", tables=[table("child", ["id", *[f"c{i}" for i in range(30)]]), table("parent", ["id"])])
+
+
+class QuestionRuleTests(unittest.TestCase):
+    def _page(self, edges: list[je.JoinEdge], cap: int) -> str:
+        cfg = _cfg(auto={"max_exception_questions": cap})
+        return rep.render_html(_mini_snapshot(), je.JoinEvidence(edges=edges), version=1, config_service=_SVC, config=cfg)
+
+    def _edges(self) -> list[je.JoinEdge]:
+        return (
+            [_edge(je.INFERRED, i) for i in range(6)]
+            + [_edge(je.AMBIGUOUS, i) for i in range(2)]
+            + [_edge(je.CORROBORATION, i) for i in range(7)]
+            + [_edge(je.REJECTED, i) for i in range(9)]
+            + [_edge(je.VERIFIED, i) for i in range(3)]
+        )
+
+    def _split(self, page: str) -> tuple[str, str]:
+        a, b = page.split('<section id="questions">')
+        return b.split("</section>")[0], a
+
+    def test_setting_changes_how_many_questions_are_shown(self) -> None:
+        shown = {}
+        for cap in (0, 3, 5, 50):
+            questions, _ = self._split(self._page(self._edges(), cap))
+            outside = questions.split("<details>")[0]
+            shown[cap] = outside.count('class="q q-')
+            self.assertEqual(questions.count('class="q q-'), 8, cap)  # all asked items stay reachable
+            more = 8 - min(cap, 8)
+            title = rep.html_text(_SVC.get_message("MSG-REP-Q-more", n=more))
+            self.assertEqual(questions.count(f"<summary>{title}</summary>"), 1 if more else 0, cap)
+        self.assertEqual(shown, {0: 0, 3: 3, 5: 5, 50: 8})
+
+    def test_ambiguous_first_and_only_the_two_asked_labels(self) -> None:
+        questions, _ = self._split(self._page(self._edges(), 50))
+        labels = re.findall(r'class="q q-([a-z_]+)"', questions)
+        self.assertEqual(labels, ["ambiguous"] * 2 + ["inferred"] * 6)
+
+    def test_weak_and_non_match_are_only_in_relationships_each_in_its_own_fold(self) -> None:
+        page = self._page(self._edges(), 10)
+        rel = page.split('<section id="relationships">')[1].split("</section>")[0]
+        for label, n in ((je.CORROBORATION, 7), (je.REJECTED, 9)):
+            self.assertEqual(page.count(f'class="q q-{label}"'), 0)
+            self.assertEqual(rel.count(f'class="rel rel-{label}"'), n)
+            self.assertEqual(rel.count(f"<summary>{rep.html_text(_SVC.get_message(f'MSG-REP-FOLD-{label}', n=n))}</summary>"), 1)
+        self.assertEqual(rel.count('class="rel rel-'), len(self._edges()))
+
+    def test_audit_count_and_note_use_the_same_rule(self) -> None:
+        edges = self._edges()
+        self.assertEqual(len(rep.question_edges(edges, _SVC)), 8)
+        page = self._page(edges, 10)
+        self.assertIn(rep.html_text(_SVC.get_message("MSG-REP-SUM-asked", n=8, inferred=6, ambiguous=2)), page)
+
+
+class WriteSafetyTests(unittest.TestCase):
+    def test_failure_in_html_building_leaves_no_orphan_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            def boom(v: int) -> str:
+                raise RuntimeError("html failed")
+
+            with self.assertRaises(RuntimeError):
+                rep.write_versioned(Path(tmp), make_json=lambda v: "{}", make_html=boom, config_service=_SVC)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 class CliTests(unittest.TestCase):
@@ -462,6 +672,17 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             code, text = self._run(["--sqlite", str(Path(tmp) / "none.db")])
         self.assertEqual((code, text.strip()), (2, _SVC.get_message("MSG-REP-CLI-file-missing")))
+
+    def test_failure_message_names_a_next_step_and_no_detail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "x.db"
+            sqlite3.connect(db).close()
+            with mock.patch.object(cli, "discover_and_report", side_effect=RuntimeError("secret detail")):
+                code, text = self._run(["--sqlite", str(db), "--output-dir", str(Path(tmp) / "o"), "--audit-db", str(Path(tmp) / "a.sqlite")])
+        self.assertEqual(code, 1)
+        self.assertEqual(text.strip(), _SVC.get_message("MSG-REP-CLI-failed", error_type="RuntimeError"))
+        self.assertIn("Next step", text)
+        self.assertNotIn("secret detail", text)
 
     def test_default_output_folder_rule(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

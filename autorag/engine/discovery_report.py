@@ -20,7 +20,7 @@ from typing import Any
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig
 from autorag.engine.discovery import BlindSpot, ColumnInfo, Snapshot, TableInfo, scan
-from autorag.engine.join_evidence import VERIFIED, Evidence, JoinEdge, JoinEvidence, propose_joins
+from autorag.engine.join_evidence import AMBIGUOUS, CORROBORATION, INFERRED, REJECTED, VERIFIED, Evidence, JoinEdge, JoinEvidence, propose_joins
 from autorag.engine.sensitive import SensitivePolicy, build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
@@ -54,6 +54,22 @@ def _setting(svc: ConfigService, key: str) -> Any:
     return svc.engine_setting("discovery_report", key)
 
 
+def question_edges(edges: Sequence[JoinEdge], svc: ConfigService) -> list[JoinEdge]:
+    """The relationships that need an answer from the owner (config `question_labels`, first label first)."""
+    labels = [str(x) for x in _setting(svc, "question_labels")]
+    asked = [e for e in edges if e.trust_level in labels]
+    return sorted(asked, key=lambda e: (labels.index(e.trust_level), e.from_table, e.to_table, e.rel_id))
+
+
+def listed_spots(snap: Snapshot, ev: JoinEvidence, svc: ConfigService) -> list[BlindSpot]:
+    """Blind spots shown under "What I could not see": no per-relationship lines, no note that repeats another one."""
+    skip = {str(x) for x in _setting(svc, "question_spot_reasons")}
+    merged = {str(k): str(v) for k, v in _setting(svc, "merged_spot_reasons").items()}
+    kept: list[BlindSpot] = [s for s in (*snap.blind_spots, *ev.blind_spots) if s.reason_id not in skip]
+    have = {(s.reason_id, s.schema_name, s.table) for s in kept}
+    return [s for s in kept if not (s.reason_id in merged and (merged[s.reason_id], s.schema_name, s.table) in have)]
+
+
 # --------------------------------------------------------------------------------------------------
 # Rendering
 # --------------------------------------------------------------------------------------------------
@@ -77,10 +93,9 @@ class _Renderer:
             ),
             key=lambda e: (order.index(e.trust_level) if e.trust_level in order else len(order), e.from_table, e.to_table, e.rel_id),
         )
-        skip = set(self.r("question_spot_reasons"))
-        every: list[BlindSpot] = [*snap.blind_spots, *ev.blind_spots]
-        self.spots = [s for s in every if s.reason_id not in skip]
-        self.question_spots = len(every) - len(self.spots)
+        self.spots = listed_spots(snap, ev, svc)
+        self.asked = question_edges(self.edges, svc)
+        self.cap = int(cfg.get("auto_build.max_exception_questions"))
 
     # ---- helpers -----------------------------------------------------------------------------
     def r(self, key: str) -> Any:
@@ -125,29 +140,32 @@ class _Renderer:
     # ---- sections ----------------------------------------------------------------------------
     def summary(self) -> str:
         cols = [c for t in self.tables for c in t.columns]
-        hidden = [c for c in cols if c.sensitive or c.unreadable]
-        read = len(cols) - len(hidden)
+        unreadable = [c for c in cols if c.unreadable]
+        private = [c for c in cols if c.sensitive and not c.unreadable]
+        read = len(cols) - len([c for c in cols if c.sensitive or c.unreadable])
         with_samples = sum(1 for t in self.tables if t.samples)
-        questions = [e for e in self.edges if e.trust_level in self.r("question_labels")]
+        count = lambda label: sum(1 for e in self.edges if e.trust_level == label)  # noqa: E731
         lines = [
             self.t("MSG-REP-SUM-tables", n=len(self.tables)),
             self.t("MSG-REP-SUM-views", n=len(self.snap.views)),
             self.t("MSG-REP-SUM-procedures", n=len(self.snap.procedures)),
             self.t("MSG-REP-SUM-columns", n=len(cols)),
-            self.t("MSG-REP-SUM-hidden", n=len(hidden)),
+            self.t("MSG-REP-SUM-hidden", n=len(private)),
+            self.t("MSG-REP-SUM-unreadable", n=len(unreadable)),
             self.t("MSG-REP-SUM-relationships", n=len(self.edges)),
-        ]
-        for label in self.r("label_order"):
-            n = sum(1 for e in self.edges if e.trust_level == label)
-            lines.append(html_text(self.msg("MSG-REP-SUM-label", label=self.msg(f"MSG-REP-LABEL-{label}"), n=n)))
-        lines += [
-            self.t("MSG-REP-SUM-questions", n=len(questions)),
+            self.t("MSG-REP-SUM-proven", n=count(VERIFIED)),
             self.t("MSG-REP-SUM-blind_spots", n=len(self.spots)),
         ]
         items = "".join(_el("li", x) for x in lines)
+        if self.asked:
+            asked = self.t("MSG-REP-SUM-asked", n=len(self.asked), inferred=count(INFERRED), ambiguous=count(AMBIGUOUS))
+        else:
+            asked = self.t("MSG-REP-SUM-asked-none")
+        sentence = asked + " " + self.t("MSG-REP-SUM-folded", weak=count(CORROBORATION), none=count(REJECTED))
         tail = "".join(
             _el("p", x)
             for x in (
+                sentence,
                 self.t("MSG-REP-SUM-coverage", read=read, total=len(cols), percent=self.percent(read, len(cols))),
                 self.t("MSG-REP-SUM-samples", shown=with_samples, total=len(self.tables)),
                 self.t("MSG-REP-SUM-queries", n=self.ev.queries_used or self.snap.queries_used),
@@ -279,17 +297,17 @@ class _Renderer:
         lines = [x for x in (self.evidence_line(v) for v in e.evidence) if x]
         if lines:
             bits.append(_el("div", self.t("MSG-REP-REL-because") + _el("ul", "".join(_el("li", x) for x in lines))))
-        return _el("li", "".join(bits), f"rel rel-{e.trust_level}")
+        return _el("li", "".join(bits), f"rel rel-{e.trust_level}", id=f"rel-{e.rel_id}")
 
     def listed(self, pairs: list[tuple[str, str]]) -> str:
-        """Items as a list; labels named in `collapsed_labels` go into a closed fold-out so the page stays readable."""
-        folded = set(self.r("collapsed_labels"))
-        out = _el("ul", "".join(item for label, item in pairs if label not in folded))
+        """Items as a list; labels named in `collapsed_labels` go into their own closed fold-out with the count in the title."""
+        folded = {str(x) for x in self.r("collapsed_labels")}
+        visible = [item for label, item in pairs if label not in folded]
+        out = _el("ul", "".join(visible)) if visible else ""
         for label in self.r("label_order"):
             fold = [item for lab, item in pairs if lab == label and label in folded]
             if fold:
-                title = html_text(self.msg("MSG-REP-FOLD", label=self.msg(f"MSG-REP-LABEL-{label}"), n=len(fold)))
-                out += _el("details", _el("summary", title) + _el("ul", "".join(fold)))
+                out += _el("details", _el("summary", self.t(f"MSG-REP-FOLD-{label}", n=len(fold))) + _el("ul", "".join(fold)))
         return out
 
     def relationships_section(self) -> str:
@@ -297,19 +315,27 @@ class _Renderer:
             return _el("p", self.t("MSG-REP-REL-nothing"))
         return self.listed([(e.trust_level, self.relationship_item(e)) for e in self.edges])
 
+    def question_item(self, e: JoinEdge) -> str:
+        body = (
+            _el("div", _el("strong", self.edge_line(e)) + " " + _el("span", self.t(f"MSG-REP-LABEL-{e.trust_level}"), "tag"))
+            + _el("div", html_text(e.status_text))
+            + _el("div", self.t(f"MSG-REP-Q-action-{e.trust_level}"), "muted")
+        )
+        return _el("li", body, f"q q-{e.trust_level}")
+
     def questions_section(self) -> str:
-        asked = [e for e in self.edges if e.trust_level in self.r("question_labels")]
-        if not asked:
+        if not self.asked:
             return _el("p", self.t("MSG-REP-Q-none"))
-        items: list[tuple[str, str]] = []
-        for e in asked:
-            body = (
-                _el("div", _el("strong", self.edge_line(e)) + " " + _el("span", self.t(f"MSG-REP-LABEL-{e.trust_level}"), "tag"))
-                + _el("div", html_text(e.status_text))
-                + _el("div", self.t(f"MSG-REP-Q-action-{e.trust_level}"), "muted")
+        shown, more = self.asked[: self.cap], self.asked[self.cap :]
+        out = _el("p", self.t("MSG-REP-Q-intro"))
+        if shown:
+            out += _el("ul", "".join(self.question_item(e) for e in shown))
+        if more:
+            out += _el(
+                "details",
+                _el("summary", self.t("MSG-REP-Q-more", n=len(more))) + _el("ul", "".join(self.question_item(e) for e in more)),
             )
-            items.append((e.trust_level, _el("li", body, f"q q-{e.trust_level}")))
-        return _el("p", self.t("MSG-REP-Q-intro")) + self.listed(items)
+        return out
 
     def blind_spots_section(self) -> str:
         todo_map = self.r("blind_spot_todo")
@@ -323,8 +349,8 @@ class _Renderer:
             bits.append(_el("div", self.t(f"MSG-REP-TODO-{todo}"), "muted"))
             items.append(_el("li", "".join(bits), f"bs bs-{s.reason_id}"))
         out = _el("p", self.t("MSG-REP-BS-intro")) + _el("ul", "".join(items))
-        if self.question_spots:
-            out += _el("p", self.t("MSG-REP-BS-qnote", n=self.question_spots), "muted")
+        if self.asked:
+            out += _el("p", self.t("MSG-REP-BS-qnote", n=len(self.asked)), "muted")
         return out
 
     def glossary_section(self) -> str:
@@ -380,7 +406,7 @@ def build_document(snapshot: Snapshot, evidence: JoinEvidence, *, version: int) 
         "structure": snapshot.model_dump(mode="json"),
         "relationships": evidence.model_dump(mode="json"),
     }
-    return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
 # --------------------------------------------------------------------------------------------------
@@ -431,12 +457,13 @@ def write_versioned(
         tried = version
         json_path = base / json_tpl.format(version=version)
         html_path = base / html_tpl.format(version=version)
+        json_text, html_page = make_json(version), make_html(version)  # both are built before any file is created
         try:
-            _write_new(json_path, make_json(version))
+            _write_new(json_path, json_text)
         except FileExistsError:
             continue
         try:
-            _write_new(html_path, make_html(version))
+            _write_new(html_path, html_page)
         except FileExistsError:
             json_path.unlink()
             continue
@@ -491,15 +518,13 @@ def discover_and_report(
     ev = propose_joins(
         snap, data_connector_factory=data_connector_factory, config_service=svc, config=quiet, audit_store=audit_store
     )
-    open_questions = sum(1 for e in ev.edges if e.trust_level != VERIFIED)
-    listed_as_questions = {str(x) for x in _setting(svc, "question_spot_reasons")}
     counts = {
         "tables": len(snap.tables),
         "views": len(snap.views),
         "procedures": len(snap.procedures),
         "relationships": len(ev.edges),
-        "blind_spots": sum(1 for b in (*snap.blind_spots, *ev.blind_spots) if b.reason_id not in listed_as_questions),
-        "questions": open_questions,
+        "blind_spots": len(listed_spots(snap, ev, svc)),
+        "questions": len(question_edges(ev.edges, svc)),
         "queries": ev.queries_used,
     }
     _audit(audit_store, svc, cfg, dialect, "discovery_completed", dict(counts))

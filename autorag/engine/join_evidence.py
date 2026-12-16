@@ -825,20 +825,11 @@ class _Joiner:
                 e.status_text = self.msg(f"MSG-JOIN-STATUS-{AMBIGUOUS}")
 
     def questions(self, edges: list[JoinEdge]) -> None:
-        for e in edges:
-            if e.trust_level in _QUESTION_LABELS:
-                self.spot(
-                    "relationship_label_items",
-                    table=e.from_table,
-                    schema=e.from_schema,
-                    rel_id=e.rel_id,
-                    label=e.trust_level,
-                    from_table=e.from_table,
-                    from_cols=", ".join(e.from_cols),
-                    to_table=e.to_table,
-                    to_cols=", ".join(e.to_cols),
-                    status=e.status_text,
-                )
+        """One blind spot per label that has relationships to look at, carrying the count (not one entry per relationship)."""
+        for label in _QUESTION_LABELS:
+            n = sum(1 for e in edges if e.trust_level == label)
+            if n:
+                self.spot("relationship_label_items", count=n, label=label, status=self.msg(f"MSG-JOIN-STATUS-{label}"))
 
     def audit_done(self, edges: int, total: int, checked: int) -> None:
         if self.audit is None:

@@ -62,7 +62,9 @@ class SensitivePolicy:
         opaque_id_pattern: str,
         value_match_min_share: float,
         mask_token: str,
+        floor_whole_tokens: Sequence[str] = (),
     ) -> None:
+        self._floor_whole_tokens = tuple(dict.fromkeys(str(t).lower() for t in floor_whole_tokens if str(t).strip()))
         self._floor_name_tokens = tuple(dict.fromkeys(str(t).lower() for t in floor_name_tokens if str(t).strip()))
         admin_tokens = tuple(str(t).strip().lower() for t in admin_name_tokens if str(t).strip())
         self._name_tokens = tuple(dict.fromkeys(self._floor_name_tokens + admin_tokens))
@@ -76,6 +78,11 @@ class SensitivePolicy:
         self._opaque = re.compile(opaque_id_pattern)
         self._min_share = float(value_match_min_share)
         self._mask_token = str(mask_token)
+
+    @property
+    def floor_whole_tokens(self) -> tuple[str, ...]:
+        """Floor words that count only as a whole word of the column name (so "pin" never matches "shipping")."""
+        return self._floor_whole_tokens
 
     @property
     def floor_name_tokens(self) -> tuple[str, ...]:
@@ -97,6 +104,8 @@ class SensitivePolicy:
         """Latin tokens must start a word; non-ASCII (Arabic) tokens may sit anywhere in a word (article/prefix safe)."""
         spaced = _SEPARATOR_RE.sub(" ", _CAMEL_RE.sub(" ", str(column_name))).lower()
         words = spaced.split()
+        if any(w == tok for tok in self._floor_whole_tokens for w in words):
+            return True
         return any(
             (tok in w) if not tok.isascii() else w.startswith(tok) for tok in self._name_tokens for w in words if tok
         )
@@ -215,6 +224,7 @@ def build_policy(config: EngineConfig, config_service: ConfigService | None = No
             opaque_id_pattern=str(svc.engine_setting("sensitive_floor", "opaque_id_pattern")),
             value_match_min_share=float(svc.engine_setting("sensitive_floor", "value_match_min_share")),
             mask_token=str(svc.engine_setting("discovery_catalog", "mask_token")),
+            floor_whole_tokens=list(svc.engine_setting("sensitive_floor", "whole_name_tokens")),
         )
     except re.error as exc:
         raise ConfigError(svc.get_message("MSG-DISC-02", error_type=type(exc).__name__)) from exc
