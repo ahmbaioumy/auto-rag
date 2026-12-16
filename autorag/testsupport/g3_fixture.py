@@ -56,6 +56,8 @@ _SCHEMA = [
     " transactions INTEGER NOT NULL)",
     "CREATE TABLE daily_fulfilment (fulfil_id INTEGER PRIMARY KEY, store_id INTEGER NOT NULL REFERENCES stores (store_id),"
     " fulfil_date TEXT NOT NULL, requested INTEGER NOT NULL, fulfilled INTEGER NOT NULL)",
+    "CREATE TABLE core_metric_sales (core_id INTEGER PRIMARY KEY, core_day INTEGER NOT NULL, core_region TEXT NOT NULL,"
+    " core_amount INTEGER NOT NULL, core_status TEXT NOT NULL)",
     "CREATE VIEW v_order_summary AS SELECT o.order_id AS order_id, o.store_id AS store_id, COUNT(l.line_id) AS line_count,"
     " SUM(l.line_amount) AS lines_total FROM orders o JOIN order_lines l ON l.order_id = o.order_id GROUP BY o.order_id, o.store_id",
     "CREATE VIEW v_cost_rollup AS SELECT store_id AS store_id, SUM(cost_amount) AS total_cost FROM store_costs GROUP BY store_id",
@@ -179,6 +181,7 @@ FULFILMENT_ROWS = [
     (4, "2026-03-02", 0, 0),
     (4, "2026-03-03", 0, 0),
 ]
+CORE_METRIC_ROWS = 50_000
 TARGET_MONTHS = ["2026-01", "2026-02", "2026-03", "2026-04"]
 
 
@@ -196,6 +199,17 @@ def daily_sales_rows() -> list[tuple[int, int, str, str, int, int, int]]:
             sale_id += 1
             status = "cancelled" if sale_id % 5 == 0 else "booked"
             rows.append((sale_id, s, d, status, 100 + 10 * s + 7 * i, ((s * i) % 4) * 3, 3 + ((s + i) % 4)))
+    return rows
+
+
+def core_metric_sales_rows() -> list[tuple[int, int, str, int, str]]:
+    """Copy of the CORE-METRIC-01 harness generator rule (run_core_harness.py:54-61), CORE_METRIC_ROWS rows, i = 1-based id:
+      core_day = i % 30 + 1 ; core_region = 'east' if i % 2 == 0 else 'west' ; core_amount = 100 + i % 23 ;
+      core_status = 'cancelled' if i % 13 == 0 else 'booked'
+    """
+    rows = []
+    for i in range(1, CORE_METRIC_ROWS + 1):
+        rows.append((i, i % 30 + 1, "east" if i % 2 == 0 else "west", 100 + i % 23, "cancelled" if i % 13 == 0 else "booked"))
     return rows
 
 
@@ -234,6 +248,7 @@ def expected_row_counts() -> dict[str, int]:
         "store_month_targets": len(target_rows()),
         "daily_sales": len(daily_sales_rows()),
         "daily_fulfilment": len(FULFILMENT_ROWS),
+        "core_metric_sales": CORE_METRIC_ROWS,
     }
 
 
@@ -265,6 +280,7 @@ def build_g3_sqlite(db_path: Path | str) -> Path:
             "INSERT INTO daily_fulfilment VALUES (?,?,?,?,?)",
             [(n, s, d, r, f) for n, (s, d, r, f) in enumerate(FULFILMENT_ROWS, start=1)],
         )
+        conn.executemany("INSERT INTO core_metric_sales VALUES (?,?,?,?,?)", core_metric_sales_rows())
         conn.commit()
     return path
 
@@ -331,7 +347,8 @@ def main(argv: list[str]) -> int:
         return 2
     db = build_g3_sqlite(Path(argv[0]) / "g3_fixture.db")
     snap = scan_g3_fixture(db)
-    Path(argv[1]).write_text(snapshot_json_text(snap), encoding="utf-8")
+    with open(argv[1], "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(snapshot_json_text(snap))
     print(json.dumps({"content_sha256": snap.content_sha256, "tables": len(snap.tables), "views": len(snap.views)}))
     return 0
 

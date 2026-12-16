@@ -13,3 +13,6 @@ autorag/manifests/*.json text eol=lf
 autorag/manifests/LICENCES/** text eol=lf
 autorag/config/** text eol=lf
 PROJECT_HQ/WORK_ORDERS/g0_evidence/*.json text eol=lf
+
+# G3 fixture files: LF everywhere so raw-byte hashes are the same on Windows CI.
+autorag/tests/fixtures/g3/** text eol=lf

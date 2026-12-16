@@ -2,12 +2,14 @@
 
 Designed cases only. **No expected answer, answer key or oracle is stated here**; those come in S1o from a different author.
 Builder: `autorag/testsupport/g3_fixture.py` (deterministic, literals only). Pack: `neutral_pack/`. Snapshot: `fixture_snapshot.json`
-(`content_sha256` = `135b138a9168b5d380d931d756f76a00a3ca6a68b2edebb142dd2e14432fde89`; checked by `test_g3_fixture.py`).
+(`content_sha256` = `eecd09c31665d33a8a49b80c1f5b68e6c7bf378f3fbc8adc0aef89bc0844613d`; checked by `test_g3_fixture.py`).
 
 Hidden by settings (`auto_build.excluded_tables` = `store_costs`, `auth.users_table` = `account_users`): both tables exist in the DB but must not
 appear in the snapshot. Views `v_cost_rollup` (on `store_costs`) and `v_cost_rollup_top` (on the view `v_cost_rollup`) are withheld: only their names
-appear (rule R11). Hidden-id order: `orders.cost_ref -> store_costs` is the first reference, `accounts.owner_ref -> account_users` the second; alphabetical
-order is the reverse (case B8 for S2). Known G2 effect: `store_segments.valid_to` is hidden in the snapshot (`too_few_values`, 3 of 8 rows filled).
+appear (rule R11). Hidden-id order (case B8 for S2): the snapshot drops every foreign key to a hidden table, so the references live in `neutral_pack/dated_definitions.yaml`.
+Import-order rule: hidden ids are assigned in order of first reference while reading items in file order, pack files in manifest order, then
+`dated_definitions.yaml`. In that file item `ihid_a` (subject `hid_001`) names `store_costs` first and item `ihid_b` (subject `hid_002`) names
+`account_users` second; alphabetical order of the two names is the reverse of that file order (checked by the test). Known G2 effect: `store_segments.valid_to` is hidden in the snapshot (`too_few_values`, 2 of 8 rows filled, fill rate 0.25).
 
 ## Tables (row counts are checked by the test)
 
@@ -20,10 +22,11 @@ order is the reverse (case B8 for S2). Known G2 effect: `store_segments.valid_to
 | `orders` | 12 | Header with `shipping_fee`, `buyer_code` B01..B06 repeated across orders and stores, `cost_ref` to hidden `store_costs`; boundary rows on 01-31/02-01, 02-28/03-01, 03-31/04-01 |
 | `order_lines` | 21 | Detail grain under `orders` (fan-out when joined to header measures) |
 | `accounts` | 6 | `owner_ref` to hidden `account_users` |
-| `account_balances` | 22 | Balance snapshots by `snapshot_date`; account 2 February rows stored out of date order; account 4 has no January row |
+| `account_balances` | 22 | Balance snapshots by `snapshot_date` (mid-month and month-end dates only, no first-of-month dates); account 2 February rows stored out of date order; account 4 has no January row |
 | `store_month_targets` | 16 | Targets per store (1..4) and month 2026-01..04 |
 | `daily_sales` | 24 | Rows below |
 | `daily_fulfilment` | 12 | Rows below |
+| `core_metric_sales` | 50000 | Copy of the CORE-METRIC-01 harness generator rule (see `core_metric_sales_rows()` in `g3_fixture.py`), used for `CORE-METRIC-02-G3-09` |
 | `store_costs` (hidden) | 6 | |
 | `account_users` (hidden) | 3 | |
 
@@ -45,12 +48,16 @@ Other tables are the literal lists in `g3_fixture.py` (`STORES`, `STORE_SEGMENTS
 
 ## Data cases
 
-Item rows named `iNNN*` are in `neutral_pack/dated_definitions.yaml` (a fixture file; the pack format has no effective-date field). Asks are in its `asks:` block.
+Item rows named `iNNN*` are in `neutral_pack/dated_definitions.yaml`. That file is a fixture file, not a pack file (the pack format has no effective-date, scope,
+authority or source field). Its items use source kind `fixture` with locator `fixture:dated_definitions.yaml#<item_id>`; items whose source is a real pack file use
+kind `pack`. Asks are in its `asks:` block.
+`field_map.yaml` maps every pack field to `table.column` and lists the declared dimensions and tables; every name used in a formula of the three pack/fixture
+files is declared there (checked by the test).
 The KPI ids are in `neutral_pack/definitions.yaml`; CASE / DISTINCT forms are in `neutral_pack/extra_formulas.yaml`.
 
 | ID | Realised by |
 |---|---|
-| `KNW-CONF-001` | subject `conf_001`: items `i001a`, `i001b` (same rank, scope `{}`, overlapping dates, different formula) |
+| `KNW-CONF-001` | subject `s1`: items `i001a`, `i001b` (same rank, scope `{}`, overlapping dates, different formula) |
 | `KNW-CONF-002` | subject `conf_002`: `i002a` verified_admin, `i002b` installed_pack |
 | `KNW-CONF-003` | subject `conf_003`: `i003a` scope `{}`, `i003b` scope `{region: north}`; `stores.region` has `north` |
 | `KNW-CONF-004` | subject `conf_004`: `i004a` verified_admin `{}`, `i004b` installed_pack `{region: north}` |
@@ -66,7 +73,7 @@ The KPI ids are in `neutral_pack/definitions.yaml`; CASE / DISTINCT forms are in
 | `KNW-CONF-014` | subject `conf_014`: `i014a` `{region: south}`, `i014b` `{region: north}` expired; ask `{region: east}` (`stores.region` has `east`) |
 | `KNW-CONF-015` | subject `conf_015`: `i015a` `{region: north}` expired at as_of |
 | `KNW-ADM-001` | subject `adm_001`: `iadm_a` owner admin; `rebuild_items.iadm_sys` system item, overlapping, different content |
-| `KNW-PROV-001` | item `iprov_a` pointing to pack file `definitions.yaml`, KPI `NET_SALES` (source file SHA-256 and formula text available) |
+| `KNW-PROV-001` | item `iprov_a`, subject `NET_SALES` (its formula is `NET_SALES = ...`), source kind `pack`, file `definitions.yaml`, locator `kpis/NET_SALES` |
 | `KNW-DIV-001` | integer columns `daily_fulfilment.requested` / `fulfilled`; KPI `FULFIL_RATE` (variants SUM_OVER_SUM, SUM_OVER_PEAK), rows (1,1,..,3,1) and others |
 | `KNW-DIV-002` | `daily_fulfilment` rows with `requested = 0` (fulfil_id 10, 11, 12), and store 4 whose total requested is 0 |
 | `KNW-DIV-003` | KPI `FULFIL_RATE` and extra formula `EX_NULLIF_RATIO` (compile only, no SQL run) |
@@ -74,11 +81,17 @@ The KPI ids are in `neutral_pack/definitions.yaml`; CASE / DISTINCT forms are in
 | `CORE-METRIC-02-G3-02` | `store_month_targets` is stored per store and month; `TARGET_TOTAL`; a daily request is finer than the stored grain |
 | `CORE-METRIC-02-G3-03` | `orders` header (`shipping_fee`) joined to `order_lines`; KPIs `SHIPPING_TOTAL`, `LINES_TOTAL`; view `v_order_summary` |
 | `CORE-METRIC-02-G3-04` | subject `cm02_04`: items `icm04_old` / `icm04_new` change on 2026-03-01; `daily_sales.returns_amount` rows around that date; `NET_SALES` |
-| `CORE-METRIC-02-G3-05` | boundary rows on 01-31/02-01, 02-28/03-01, 03-31/04-01 in `daily_sales`, `orders`, `account_balances`; `orders.placed_at` carries end-of-day times (23:59:59 and 00:00:00) |
+| `CORE-METRIC-02-G3-05` | boundary rows on 01-31/02-01, 02-28/03-01, 03-31/04-01 in `daily_sales` and `orders` (`account_balances` has month-end dates 01-31, 02-28, 03-31 only); `orders.placed_at` carries end-of-day times (23:59:59 and 00:00:00) |
 | `CORE-METRIC-02-G3-06` | `account_balances` with `balance` (semi_additive:last); account 2 February rows out of date order; account 4 has no January row; `TOTAL_BALANCE` |
 | `CORE-METRIC-02-G3-07` | `daily_fulfilment` with a row-ratio mismatch and `requested = 0` groups; `FULFIL_RATE` (two variants), `AVG_ROW_FULFIL` |
 | `CORE-METRIC-02-G3-08` | subject `cm02_08`: `icm08_a`, `icm08_b` overlapping from 2026-05-01 |
-| `CORE-METRIC-02-G3-09` | fixed-sum KPIs `SALES_SUM`, `SALES_TOTAL` over `daily_sales` (the independent value is stated in S1o) |
+| `CORE-METRIC-02-G3-09` | table `core_metric_sales` (50000 rows from the harness generator rule), field `core_amount`, KPI `CORE_AMOUNT_SUM`, filtered-sum item `icm09_a` (subject `cm02_09`) and extra formula `EX_CM01_FILTERED_SUM`; fixed-sum KPIs `SALES_SUM`, `SALES_TOTAL` also exist over `daily_sales`. The independent value is stated in S1o |
+
+## Design cases outside the SC vectors
+
+| ID | Realised by |
+|---|---|
+| B8 | items `ihid_a` (names `store_costs`) then `ihid_b` (names `account_users`) in `dated_definitions.yaml`; subjects `hid_001`, `hid_002` |
 
 ## Cases that need no fixture data
 

@@ -1,11 +1,12 @@
 # Formula forms the pack format cannot hold today: pack_validator's token check refuses CASE, quotes and DISTINCT.
-# They are kept here as separate test inputs for the formula checker (S2). This file is NOT read by validate_pack.
-# Each entry: id, formula text, and the shape it exercises. No expected outcome is stated here.
+# They are kept here as separate test inputs for the formula checker (S2). Names used are declared in ../field_map.yaml. This file is NOT read by validate_pack.
+# Each entry: id, formula text, and the shape of the formula text.
 formulas:
   - {id: EX_CASE_TEXT_COMPARE, formula: "SUM(CASE WHEN status = 'booked' THEN sales_amount ELSE 0 END)", shape: "comparison (=) inside CASE on a declared dimension (daily_sales.status)"}
   - {id: EX_CASE_NUMERIC_COMPARE, formula: "SUM(CASE WHEN returns_amount > 0 THEN 1 ELSE 0 END)", shape: "comparison (>) inside CASE on a measure column"}
   - {id: EX_CASE_NESTED, formula: "SUM(CASE WHEN status = 'booked' THEN CASE WHEN returns_amount > 0 THEN sales_amount - returns_amount ELSE sales_amount END ELSE 0 END)", shape: "nested CASE"}
-  - {id: EX_COUNT_DISTINCT, formula: "COUNT(DISTINCT buyer_code)", shape: "COUNT(DISTINCT ...) over orders.buyer_code"}
+  - {id: EX_COUNT_DISTINCT, formula: "COUNT(DISTINCT buyer_code)", shape: "COUNT(DISTINCT ...) on orders.buyer_code"}
   - {id: EX_NULLIF_RATIO, formula: "CAST(SUM(fulfilled) AS DOUBLE) / NULLIF(CAST(SUM(requested) AS DOUBLE), 0)", shape: "CAST + NULLIF division form"}
-  - {id: EX_NESTED_AGG, formula: "SUM(AVG(sales_amount))", shape: "nested aggregate (must be refused)"}
-  - {id: EX_RAW_SQL, formula: "(SELECT MAX(sales_amount) FROM daily_sales)", shape: "raw sub-select (must be refused)"}
+  - {id: EX_NESTED_AGG, formula: "SUM(AVG(sales_amount))", shape: "aggregate inside an aggregate"}
+  - {id: EX_RAW_SQL, formula: "(SELECT MAX(sales_amount) FROM daily_sales)", shape: "sub-select inside parentheses"}
+  - {id: EX_CM01_FILTERED_SUM, formula: "SUM(CASE WHEN core_region = 'east' AND core_status = 'booked' AND core_day = 29 THEN core_amount ELSE 0 END)", shape: "filtered sum over core_metric_sales with three equality tests"}

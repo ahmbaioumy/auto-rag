@@ -1,0 +1,39 @@
+# Field and dimension map for the neutral fixture (WO-G3-KNOW S1a fix1). Fixture file, not read by validate_pack.
+# Every name used in a formula of definitions.yaml, extra_formulas.yaml or dated_definitions.yaml is declared here:
+# a pack field (measure), a declared dimension, a KPI id of definitions.yaml, or a table name.
+fields:
+  sales_amount: {table: daily_sales, column: sales_amount}
+  returns_amount: {table: daily_sales, column: returns_amount}
+  transactions: {table: daily_sales, column: transactions}
+  shipping_fee: {table: orders, column: shipping_fee}
+  line_amount: {table: order_lines, column: line_amount}
+  quantity: {table: order_lines, column: qty}
+  unit_price: {table: products, column: unit_price}
+  buyers: {table: orders, column: buyer_code, aggregate: distinct_count}
+  balance: {table: account_balances, column: balance}
+  target_amount: {table: store_month_targets, column: target_amount}
+  requested: {table: daily_fulfilment, column: requested}
+  fulfilled: {table: daily_fulfilment, column: fulfilled}
+  core_amount: {table: core_metric_sales, column: core_amount}
+dimensions:
+  status: {table: daily_sales, column: status}
+  region: {table: stores, column: region}
+  channel: {table: stores, column: channel}
+  segment: {table: store_segments, column: segment}
+  buyer_code: {table: orders, column: buyer_code}
+  core_day: {table: core_metric_sales, column: core_day}
+  core_region: {table: core_metric_sales, column: core_region}
+  core_status: {table: core_metric_sales, column: core_status}
+tables:
+  - stores
+  - store_segments
+  - products
+  - calendar
+  - orders
+  - order_lines
+  - accounts
+  - account_balances
+  - store_month_targets
+  - daily_sales
+  - daily_fulfilment
+  - core_metric_sales

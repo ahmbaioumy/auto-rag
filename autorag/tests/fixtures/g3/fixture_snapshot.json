@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "content_sha256": "135b138a9168b5d380d931d756f76a00a3ca6a68b2edebb142dd2e14432fde89",
+  "content_sha256": "eecd09c31665d33a8a49b80c1f5b68e6c7bf378f3fbc8adc0aef89bc0844613d",
   "hash_source": "scan",
   "dialect": "sqlite",
   "tables": [
@@ -344,6 +344,141 @@
           "cal_date": "2026-01-05",
           "month_key": "2026-01",
           "is_month_start": 0
+        }
+      ]
+    },
+    {
+      "schema_name": "main",
+      "name": "core_metric_sales",
+      "columns": [
+        {
+          "name": "core_id",
+          "type_name": "INTEGER",
+          "nullable": false,
+          "ordinal": 1,
+          "sensitive": false,
+          "sensitive_reason": null,
+          "unreadable": false,
+          "checked": true,
+          "key_few_values": false,
+          "not_comparable": false,
+          "fill_rate": 1.0,
+          "distinct_count": 50000,
+          "min_value": 1,
+          "max_value": 50000,
+          "comment": null
+        },
+        {
+          "name": "core_day",
+          "type_name": "INTEGER",
+          "nullable": false,
+          "ordinal": 2,
+          "sensitive": false,
+          "sensitive_reason": null,
+          "unreadable": false,
+          "checked": true,
+          "key_few_values": false,
+          "not_comparable": false,
+          "fill_rate": 1.0,
+          "distinct_count": 30,
+          "min_value": 1,
+          "max_value": 30,
+          "comment": null
+        },
+        {
+          "name": "core_region",
+          "type_name": "TEXT",
+          "nullable": false,
+          "ordinal": 3,
+          "sensitive": false,
+          "sensitive_reason": null,
+          "unreadable": false,
+          "checked": true,
+          "key_few_values": false,
+          "not_comparable": false,
+          "fill_rate": 1.0,
+          "distinct_count": 2,
+          "min_value": null,
+          "max_value": null,
+          "comment": null
+        },
+        {
+          "name": "core_amount",
+          "type_name": "INTEGER",
+          "nullable": false,
+          "ordinal": 4,
+          "sensitive": false,
+          "sensitive_reason": null,
+          "unreadable": false,
+          "checked": true,
+          "key_few_values": false,
+          "not_comparable": false,
+          "fill_rate": 1.0,
+          "distinct_count": 23,
+          "min_value": 100,
+          "max_value": 122,
+          "comment": null
+        },
+        {
+          "name": "core_status",
+          "type_name": "TEXT",
+          "nullable": false,
+          "ordinal": 5,
+          "sensitive": false,
+          "sensitive_reason": null,
+          "unreadable": false,
+          "checked": true,
+          "key_few_values": false,
+          "not_comparable": false,
+          "fill_rate": 1.0,
+          "distinct_count": 2,
+          "min_value": null,
+          "max_value": null,
+          "comment": null
+        }
+      ],
+      "primary_key": [
+        "core_id"
+      ],
+      "unique_keys": [],
+      "indexes": [],
+      "row_count": 50000,
+      "comment": null,
+      "samples": [
+        {
+          "core_id": 1,
+          "core_day": 2,
+          "core_region": "west",
+          "core_amount": 101,
+          "core_status": "booked"
+        },
+        {
+          "core_id": 2,
+          "core_day": 3,
+          "core_region": "east",
+          "core_amount": 102,
+          "core_status": "booked"
+        },
+        {
+          "core_id": 3,
+          "core_day": 4,
+          "core_region": "west",
+          "core_amount": 103,
+          "core_status": "booked"
+        },
+        {
+          "core_id": 4,
+          "core_day": 5,
+          "core_region": "east",
+          "core_amount": 104,
+          "core_status": "booked"
+        },
+        {
+          "core_id": 5,
+          "core_day": 6,
+          "core_region": "west",
+          "core_amount": 105,
+          "core_status": "booked"
         }
       ]
     },
@@ -1680,5 +1815,5 @@
       "error_type": null
     }
   ],
-  "queries_used": 119
+  "queries_used": 128
 }

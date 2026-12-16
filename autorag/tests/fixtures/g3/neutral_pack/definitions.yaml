@@ -16,6 +16,7 @@ standard_fields:
   target_amount: {unit: currency, grain: month, meaning: "Target for one store and one whole month (store_month_targets.target_amount)", additivity: additive}
   requested: {unit: count, grain: day, meaning: "Items requested per store and day (daily_fulfilment.requested)", additivity: additive}
   fulfilled: {unit: count, grain: day, meaning: "Items fulfilled per store and day (daily_fulfilment.fulfilled)", additivity: additive}
+  core_amount: {unit: currency, grain: row, meaning: "Amount on one row of the generated table (core_metric_sales.core_amount)", additivity: additive}
 time_grains: {}   # core calendar units only (day, month)
 entities:
   Store: {primitive: dimension}
@@ -23,6 +24,8 @@ entities:
   Day: {primitive: time_grain}
   Order: {primitive: fact, grain: [Order]}
   OrderLine: {primitive: fact, grain: [Order, Product]}
+  Month: {primitive: time_grain}
+  Account: {primitive: dimension}
   StoreDay: {primitive: fact, grain: [Store, Day]}
   StoreMonthTarget: {primitive: fact, grain: [Store, Month]}
   AccountSnapshot: {primitive: fact, grain: [Account, Day]}
@@ -32,7 +35,8 @@ relationships:
   - {from: OrderLine, to: Product, kind: many_to_one}
   - {from: StoreDay, to: Store, kind: many_to_one}
   - {from: StoreMonthTarget, to: Store, kind: many_to_one}
-  - {from: AccountSnapshot, to: Store, kind: many_to_one}
+  - {from: Account, to: Store, kind: many_to_one}
+  - {from: AccountSnapshot, to: Account, kind: many_to_one}
 validation_rules:
   - {id: R01, rule: "sales_amount >= 0", severity: error}
   - {id: R02, rule: "fulfilled <= requested", severity: warning}
@@ -45,6 +49,8 @@ kpis:
   - {id: RETURN_GAP, name: Absolute gap between sales and returns, category: Sales, unit: currency, direction: lower_better, formula: "SUM(ABS(sales_amount - returns_amount))", additivity: non_additive}
   # top-level name = expression: a named derived measure
   - {id: NET_SALES, name: Net sales, category: Sales, unit: currency, direction: higher_better, formula: "NET_SALES = sales_amount - returns_amount", additivity: additive}
+  # fixed SUM over the generated table (CORE-METRIC-02-G3-09 shape)
+  - {id: CORE_AMOUNT_SUM, name: Generated amount sum, category: Sales, unit: currency, direction: none, formula: "SUM(core_amount)", additivity: additive}
   # header-level measure (fan-out case)
   - {id: SHIPPING_TOTAL, name: Shipping total, category: Orders, unit: currency, direction: none, formula: "SUM(shipping_fee)", additivity: additive}
   - {id: LINES_TOTAL, name: Order lines total, category: Orders, unit: currency, direction: none, formula: "SUM(line_amount)", additivity: additive}
