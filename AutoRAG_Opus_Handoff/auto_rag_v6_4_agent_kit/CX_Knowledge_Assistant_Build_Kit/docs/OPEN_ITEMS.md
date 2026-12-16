@@ -84,7 +84,7 @@ See `V6_REQUIREMENTS_TRACEABILITY.md` for binding owner Q26a/Q26b and Q09/Q13/Q1
 | V6-02 | User identity/permissions for any multi-assistant or enterprise shared mode | Approved identity provider and ACL source; per-row/document/column tests before any LAN exposure |
 | V6-03 | Live “latest” SQL/cache behavior across multiple sources | Source watermark and ACL epoch capabilities; Q26b harness currently demonstrates only synthetic SQLite protocol, not product connector |
 | V6-04 | Local model and embedding candidates/resources | Named hardware, pinned model/license, local-only cold/warm evaluations in English and Arabic-mixed source data |
-| V6-05 | Pack/global/company source-authority model and business-owner no-code approval | Owner-approved authority precedence, version/conflict UI and rollback semantics |
+| V6-05 | Pack/global/company source-authority model and business-owner no-code approval | Owner-approved authority precedence, version/conflict UI and rollback semantics. Conflict part decided by owner 2026-12-16 ('Block and ask admin'): refuse + list for admin; authority order default = SEMANTIC_CONTRACT resolution order, admin-editable (WO-G3-KNOW). |
 | V6-06 | Formula engine typed AST implementation and migration | Formal units/grains/timezones/additivity/null/zero/cycle contract plus independent vectors; current formula library is inert |
 | V6-07 | Full CC/WFM plugin code and manifest integrity | Missing plugin entry files must be supplied or an ADR must approve a replacement; no plugin code is in this archive |
 | V6-08 | Optional website import with offline default | Admin one-shot network gate, URL/domain restrictions, source snapshot, no silent outbound calls |

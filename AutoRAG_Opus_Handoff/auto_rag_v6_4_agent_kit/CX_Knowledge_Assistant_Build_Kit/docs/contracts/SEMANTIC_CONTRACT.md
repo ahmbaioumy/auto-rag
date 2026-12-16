@@ -145,6 +145,8 @@ Every `PredicateNode` (used in `where_predicate` and `QueryPlanIR.filters`) is a
 
 **Deterministic Metric Resolution & Mixed-Source Router:**
 1. Exact `metric_id` / verified company definition (`verified-admin`) → 2. Installed verified pack definition (`active_variant`) → 3. Authoritative document definition → 4. Evidence-backed synonym (`D15`) → 5. Ambiguity: if `>= 2` distinct candidate metrics match with different definitions, pick the highest-precedence candidate by R9 (query-history frequency → verified proof → shortest path), label the answer, show both values if sensitivity exceeds `answer.assumption_sensitivity_tolerance` (or ask one clarifying question when `answer.ask_when_ambiguous: true`).
+**Knowledge-layer facts (G3, owner decision 2026-12-16 'Block and ask admin'):** when two or more traceable facts for the same subject remain after the date, scope, authority and scope-specificity filters and their content differs, the answer is refused, both facts are listed with source, scope, effective dates and authority, and the clash is shown to the admin to fix. This supersedes 'pick the highest-precedence candidate, label the answer, show both values' for knowledge-layer facts only. Metric-NAME ambiguity routing (answer.ask_when_ambiguous, assumption_sensitivity_tolerance) is unchanged and belongs to the G4 router. Full rule order and vectors: WO-G3-KNOW plan v4 A4/C4/C5 (added to this contract in WO-G3-KNOW S0).
+
 2. `structured_metric` compiles deterministically to `QueryPlanIR` (`0` LLM SQL calls when `answer.generated_sql_fallback: false`, `D19`); `document_prose` routes to hybrid search (`sqlite3` FTS5 + `lancedb 0.42.1` when G6-enabled, `D-REUSE-03`); `mixed` executes both and binds numbers exclusively from `structured_metric`.
 
 ---
