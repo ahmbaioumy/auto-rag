@@ -19,7 +19,7 @@
     "answer_cache": "bypass_latest_unless_source_watermark_and_acl_epoch_revalidated",
     "cache_key_fields": ["principal_id", "acl_epoch", "source_version_or_watermark", "knowledge_version", "model_contract"],
     "refresh_default_mode": "scheduled",
-    "refresh_per_source": {"applies_to": ["sql", "documents"], "schedule": "cron_like_or_daily_time", "max_age": "per_source_hours", "retries": 3, "retry_delay_min": 15, "stale_behavior": "fail_closed", "fallback": "refresh.daily_time", "watermark_advances_only_on_success": true, "last_verified_generation": "shown_as_stale"},
+    "refresh_per_source": {"applies_to": ["sql", "documents"], "schedule": "cron_like_or_daily_time", "max_age": "per_source_hours", "retries": 3, "retry_delay_min": 15, "stale_behavior": "fail_closed", "fallback": "refresh.daily_time", "watermark_advances_only_on_success": true, "last_verified_generation": "shown_as_stale_until_max_age_then_blocked"},
     "refresh": ["source_watermark_or_consistent_snapshot", "detect_insert_update_delete_schema_acl", "stage_delta_and_tombstones", "validate", "atomic_publish", "idempotent_replay", "rollback_on_failure"],
     "offline_or_partial_latest": "fail_closed",
     "change_tracking": "optional_only_if_source_owner_enabled",

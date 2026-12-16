@@ -151,11 +151,12 @@ Before advancing to any P4 rollout stage (`docs/OWNER_DECISIONS.md` P4), the own
 
 | Msg ID | Condition | Plain User-Facing Message |
 |---|---|---|
-| `MSG-PUB-01` | Stale-source refusal (`fail_closed`) | `"I cannot answer 'latest' because the <source> data has not refreshed since <timestamp> (past the <max_age> limit). Run Refresh or ask an administrator to check the connection."` |
+| `MSG-PUB-01` | "Latest" refused (`fail_closed`): data past `max_age`, or within `max_age` after a failed last run | `"I cannot answer 'latest' because the <source> data could not be confirmed as current (last verified <timestamp>). Run Refresh or ask an administrator to check the connection."` |
 | `MSG-PUB-02` | Refresh failed / partial run | `"The <source> refresh did not finish (<reason>). Your previous verified knowledge from <timestamp> is still active and unchanged."` |
 | `MSG-PUB-03` | Refresh cancelled | `"The <source> refresh was cancelled. No partial changes were published."` |
 | `MSG-PUB-04` | Data age shown on the main screen / catch-up pending | `"Data updated <age> ago. If this computer was off or asleep, the app catches up as soon as it is on and you are signed in."` |
 | `MSG-PUB-05` | Scheduled refresh could not be registered | `"Automatic refresh could not be set up on this computer (<reason>). The app will refresh while you are signed in and catch up after sleep. Ask IT for an always-on computer if you need refreshes while nobody is signed in."` |
+| `MSG-PUB-06` | Source past `max_age`: all answers blocked (`fail_closed`, `OD-05`) | `"I cannot answer from <source> right now because its data is older than the <max_age> limit (last verified <timestamp>). Answers come back after the next successful refresh. Ask an administrator to check the connection."` |
 
 ---
 
@@ -173,6 +174,8 @@ Minimum required: 5 positive, 5 negative, 3 adversarial. All fixtures defined in
 | `PUB-CONC-016` | positive | B3, M5 | `F1.fact_sales_daily`, `F2.doc_corpus_helpdesk` — Example (domain: Retail Sales) | `sales_db` (`run_A`) and `helpdesk_docs` (`run_B`) refresh concurrently from `v002`. | `run_A` commits `v003`; `run_B` rebases under global commit mutex onto `v003 -> v004`; **both** updates preserved — Source: hand |
 | `PUB-PART-006` | negative | B3, M5 | `F2.doc_corpus_helpdesk` — Example (domain: IT Helpdesk Tickets) | Connector truncates doc fetch (`complete_snapshot=false`, `2` of `5` docs). | Staging aborted; `v002` (`5` docs) stays active; `0` pruned; watermark unchanged; `MSG-PUB-02` shown — Source: hand |
 | `PUB-STALE-007` | negative | M5, P3 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | `sales_db` last succeeded `30h` ago (`refresh.sql_max_age_hours=24`); user asks `"latest revenue today"`. | Refused (`fail_closed`) with `MSG-PUB-01` — Source: hand |
+| `PUB-STALE-024` | negative | M5, P3 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | `sales_db` last succeeded `30h` ago (`refresh.sql_max_age_hours=24`); user asks a historical question `"revenue last month"`. | Blocked (`fail_closed`, `OD-05`) with `MSG-PUB-06`; no answer from the old generation — Source: hand |
+| `PUB-STALE-025` | positive | M5, P3 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | `sales_db` last succeeded `10h` ago (`refresh.sql_max_age_hours=24`) but the last run failed; user asks a historical question `"revenue last month"`. | Answered from the last verified generation with the stale badge and `last_verified_at`; `MSG-PUB-02` shown — Source: hand |
 | `PUB-CANC-008` | negative | M5 | `F2.doc_corpus_helpdesk` — Example (domain: IT Helpdesk Tickets) | Admin cancels active `staging/run_04` during embedding batch. | Run marked `cancelled`; `staging/run_04` deleted; `v003` & watermark unchanged; `MSG-PUB-03` shown — Source: hand |
 | `PUB-MIG-009` | negative | B3 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Simulated `Alembic` migration error on `meta.sqlite` upgrade. | Pre-migration backup copy restored atomically; previous schema & `v003` remain operational — Source: hand |
 | `PUB-P4-010` | negative | M11, P4 | `F2.fact_tickets` — Example (domain: IT Helpdesk Tickets) | Attempt to activate P4 Stage 2 with empty pilot user list and unapproved exit criteria (`OD-02`). | Rejected at startup/admin gate: named pilot users and owner exit criteria required — Source: hand |

@@ -1349,9 +1349,9 @@ refresh:
     default: fail_closed
     locked: true
     screen: Refresh > Sources
-    help: When freshness cannot be shown, keep the last verified generation labelled stale and refuse questions that need the latest data. The source watermark advances only after a complete validated publish.
+    help: Within the maximum age, the last verified data is labelled stale; past the maximum age, all answers from that source are blocked until a successful refresh; questions that need the latest data are always refused. The source watermark advances only after a complete validated publish.
     admin_label: Stale SQL safety policy
-    description: Keeps the last verified data labelled as out of date when a refresh fails and blocks questions that require live numbers. This safety policy cannot be changed so outdated data is never mistaken for current numbers.
+    description: When a refresh fails, the last verified data is labelled as out of date until the maximum age is reached; after that, all answers from that source are blocked until a refresh succeeds. Questions that require the latest numbers are always refused. This safety policy cannot be changed so outdated data is never mistaken for current numbers.
     recommended: fail_closed
     group: refresh
     tier: Basic
