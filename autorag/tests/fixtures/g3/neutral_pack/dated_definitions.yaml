@@ -1,0 +1,77 @@
+# Candidate knowledge items for the neutral pack (WO-G3-KNOW S1a). The pack format has no effective-date, scope, authority or
+# source field, so these items live in this separate fixture file; it is NOT read by validate_pack.
+# Dates are ISO; intervals are half-open [effective_from, effective_to), effective_to null = open.
+# Authority names: verified_admin, installed_pack, authoritative_document, data_evidence, model_draft.
+# `traceable: false` means source and provenance are missing. `asks` lists what each vector asks; no expected answer is stated.
+pack_ref: {pack_id: neutral_g3, pack_version: 0.1.0}
+asks:
+  conf_001: {scope: {}, as_of: "2026-06-01"}
+  conf_002: {scope: {}, as_of: "2026-06-01"}
+  conf_003: {scope: {region: north}, as_of: "2026-06-01"}
+  conf_004: {scope: {region: north}, as_of: "2026-06-01"}
+  conf_005: {scope: {region: north, channel: web}, as_of: "2026-06-01"}
+  conf_006: {scope: {}, as_of: "2026-03-01"}
+  conf_007: {scope: {}, as_of: "2026-02-28"}
+  s9: {scope: {}, as_of: "2026-06-01"}
+  conf_009: {scope: {}, as_of: "2026-06-01"}
+  conf_010: {scope: {}, as_of: "2026-06-01"}
+  conf_011: {scope: {}, as_of: "2026-06-01"}
+  conf_012: {scope: {}, as_of: "2026-06-01"}
+  conf_013: {scope: {}, as_of: "2026-01-01"}
+  conf_014: {scope: {region: east}, as_of: "2026-06-01"}
+  conf_015: {scope: {region: north}, as_of: "2026-06-01"}
+  adm_001: {scope: {}, as_of: "2026-06-01"}
+  cm02_04: {scope: {}, as_of: ["2026-02-28", "2026-03-01"]}
+  cm02_08: {scope: {}, as_of: "2026-06-01"}
+items:
+  # KNW-CONF-001: same rank, same scope, overlapping, different content
+  - {item_id: i001a, subject: conf_001, scope: {}, effective_from: "2026-01-01", effective_to: "2026-12-31", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i001a}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-001]}
+  - {item_id: i001b, subject: conf_001, scope: {}, effective_from: "2026-01-01", effective_to: "2026-12-31", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i001b}, formula: "SUM(sales_amount - returns_amount)", vectors: [KNW-CONF-001]}
+  # KNW-CONF-002: verified_admin over installed_pack (also used by KNW-AUTH-001 swap)
+  - {item_id: i002a, subject: conf_002, scope: {}, effective_from: "2026-01-01", effective_to: "2026-12-31", authority: verified_admin, owner: admin, traceable: true, source: {kind: admin_edit, edit_id: edit-002, locator: edits/edit-002}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-002, KNW-AUTH-001]}
+  - {item_id: i002b, subject: conf_002, scope: {}, effective_from: "2026-01-01", effective_to: "2026-12-31", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i002b}, formula: "SUM(sales_amount - returns_amount)", vectors: [KNW-CONF-002, KNW-AUTH-001]}
+  # KNW-CONF-003: specific scope over broad scope at the same rank
+  - {item_id: i003a, subject: conf_003, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i003a}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-003]}
+  - {item_id: i003b, subject: conf_003, scope: {region: north}, effective_from: "2026-01-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i003b}, formula: "SUM(sales_amount - returns_amount)", vectors: [KNW-CONF-003]}
+  # KNW-CONF-004: higher rank broad scope vs lower rank specific scope
+  - {item_id: i004a, subject: conf_004, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: verified_admin, owner: admin, traceable: true, source: {kind: admin_edit, edit_id: edit-004, locator: edits/edit-004}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-004]}
+  - {item_id: i004b, subject: conf_004, scope: {region: north}, effective_from: "2026-01-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i004b}, formula: "SUM(sales_amount - returns_amount)", vectors: [KNW-CONF-004]}
+  # KNW-CONF-005: incomparable scopes, same rank, different content
+  - {item_id: i005a, subject: conf_005, scope: {region: north}, effective_from: "2026-01-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i005a}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-005]}
+  - {item_id: i005b, subject: conf_005, scope: {channel: web}, effective_from: "2026-01-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i005b}, formula: "SUM(sales_amount - returns_amount)", vectors: [KNW-CONF-005]}
+  # KNW-CONF-006 / 007: interval ends
+  - {item_id: i006a, subject: conf_006, scope: {}, effective_from: "2026-01-01", effective_to: "2026-03-01", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i006a}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-006]}
+  - {item_id: i007a, subject: conf_007, scope: {}, effective_from: "2026-03-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i007a}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-007]}
+  # KNW-CONF-008: subject s9 has NO item (deliberately absent from this list)
+  # KNW-CONF-009: untraceable at the top rank, traceable below
+  - {item_id: i009a, subject: conf_009, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: verified_admin, owner: admin, traceable: false, source: null, formula: "SUM(sales_amount)", vectors: [KNW-CONF-009]}
+  - {item_id: i009b, subject: conf_009, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i009b}, formula: "SUM(sales_amount - returns_amount)", vectors: [KNW-CONF-009]}
+  # KNW-CONF-010: untraceable below a traceable item
+  - {item_id: i010a, subject: conf_010, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: data_evidence, owner: system, traceable: false, source: null, formula: "SUM(sales_amount)", vectors: [KNW-CONF-010]}
+  - {item_id: i010b, subject: conf_010, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i010b}, formula: "SUM(sales_amount - returns_amount)", vectors: [KNW-CONF-010]}
+  # KNW-CONF-011: only a model draft
+  - {item_id: i011a, subject: conf_011, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: model_draft, owner: system, traceable: true, source: {kind: model_draft, draft_id: draft-011, locator: drafts/draft-011}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-011]}
+  # KNW-CONF-012: same rank, scope, overlap and content, different sources
+  - {item_id: i012a, subject: conf_012, scope: {}, effective_from: "2026-01-01", effective_to: "2026-12-31", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i012a}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-012]}
+  - {item_id: i012b, subject: conf_012, scope: {}, effective_from: "2026-01-01", effective_to: "2026-12-31", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: definitions.yaml, locator: kpis/SALES_SUM}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-012]}
+  # KNW-CONF-013: two bad intervals (empty, and end before start); both must be rejected at build
+  - {item_id: i013a, subject: conf_013, scope: {}, effective_from: "2026-01-01", effective_to: "2026-01-01", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i013a}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-013]}
+  - {item_id: i013b, subject: conf_013, scope: {}, effective_from: "2026-01-01", effective_to: "2025-12-01", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i013b}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-013]}
+  # KNW-CONF-014: only other scopes exist (one valid at as_of, one outside as_of)
+  - {item_id: i014a, subject: conf_014, scope: {region: south}, effective_from: "2026-01-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i014a}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-014]}
+  - {item_id: i014b, subject: conf_014, scope: {region: north}, effective_from: "2026-01-01", effective_to: "2026-03-01", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i014b}, formula: "SUM(sales_amount - returns_amount)", vectors: [KNW-CONF-014]}
+  # KNW-CONF-015: the only item for the asked scope is expired
+  - {item_id: i015a, subject: conf_015, scope: {region: north}, effective_from: "2026-01-01", effective_to: "2026-03-01", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/i015a}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-015]}
+  # KNW-ADM-001: the admin item of the first build (the contradicting system item is in rebuild_items)
+  - {item_id: iadm_a, subject: adm_001, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: verified_admin, owner: admin, traceable: true, source: {kind: admin_edit, edit_id: edit-adm, locator: edits/edit-adm}, formula: "SUM(sales_amount)", vectors: [KNW-ADM-001]}
+  # KNW-PROV-001: a current item whose source is a pack file
+  - {item_id: iprov_a, subject: prov_001, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: definitions.yaml, locator: kpis/NET_SALES}, formula: "NET_SALES = sales_amount - returns_amount", vectors: [KNW-PROV-001]}
+  # CORE-METRIC-02-G3-04: one subject, definition changes on 2026-03-01 (half-open: the old one excludes the date)
+  - {item_id: icm04_old, subject: cm02_04, scope: {}, effective_from: "2026-01-01", effective_to: "2026-03-01", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/icm04_old}, formula: "SUM(sales_amount)", vectors: [CORE-METRIC-02-G3-04]}
+  - {item_id: icm04_new, subject: cm02_04, scope: {}, effective_from: "2026-03-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/icm04_new}, formula: "SUM(sales_amount - returns_amount)", vectors: [CORE-METRIC-02-G3-04]}
+  # CORE-METRIC-02-G3-08: authority/date conflict, both sides listed
+  - {item_id: icm08_a, subject: cm02_08, scope: {}, effective_from: "2026-01-01", effective_to: "2026-12-31", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/icm08_a}, formula: "SUM(sales_amount)", vectors: [CORE-METRIC-02-G3-08]}
+  - {item_id: icm08_b, subject: cm02_08, scope: {}, effective_from: "2026-05-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: items/icm08_b}, formula: "SUM(returns_amount)", vectors: [CORE-METRIC-02-G3-08]}
+rebuild_items:
+  # KNW-ADM-001: what a later rebuild produces for the same subject, scope and overlapping dates, with different content
+  - {item_id: iadm_sys, subject: adm_001, scope: {}, effective_from: "2026-03-01", effective_to: "2026-12-31", authority: installed_pack, owner: system, traceable: true, source: {kind: pack, file: dated_definitions.yaml, locator: rebuild_items/iadm_sys}, formula: "SUM(sales_amount - returns_amount)", vectors: [KNW-ADM-001]}

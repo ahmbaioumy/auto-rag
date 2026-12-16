@@ -1,0 +1,83 @@
+# Neutral pack definitions. Measures map to columns of the synthetic G3 fixture database (see ../FIXTURE_SPEC.md).
+pack:
+  id: neutral_g3
+  name: Neutral synthetic pack (G3 fixture)
+  version: "0.1"
+standard_fields:
+  sales_amount: {unit: currency, grain: day, meaning: "Sales value per store and day (daily_sales.sales_amount)", additivity: additive}
+  returns_amount: {unit: currency, grain: day, meaning: "Returned value per store and day (daily_sales.returns_amount)", additivity: additive}
+  transactions: {unit: count, grain: day, meaning: "Number of sales transactions per store and day (daily_sales.transactions)", additivity: additive}
+  shipping_fee: {unit: currency, grain: order, meaning: "Shipping fee charged once on the order header (orders.shipping_fee)", additivity: additive}
+  line_amount: {unit: currency, grain: order_line, meaning: "Value of one order line (order_lines.line_amount)", additivity: additive}
+  quantity: {unit: count, grain: order_line, meaning: "Units on one order line (order_lines.qty)", additivity: additive}
+  unit_price: {unit: currency, grain: product, meaning: "Price of one unit of a product (products.unit_price)", additivity: non_additive}
+  buyers: {unit: count, grain: order, meaning: "Distinct buyer codes (distinct count of orders.buyer_code); never a sum of smaller distinct counts", additivity: non_additive}
+  balance: {unit: currency, grain: account_snapshot, meaning: "Account balance on a snapshot date (account_balances.balance); last value in the period, never summed over time", additivity: "semi_additive:last"}
+  target_amount: {unit: currency, grain: month, meaning: "Target for one store and one whole month (store_month_targets.target_amount)", additivity: additive}
+  requested: {unit: count, grain: day, meaning: "Items requested per store and day (daily_fulfilment.requested)", additivity: additive}
+  fulfilled: {unit: count, grain: day, meaning: "Items fulfilled per store and day (daily_fulfilment.fulfilled)", additivity: additive}
+time_grains: {}   # core calendar units only (day, month)
+entities:
+  Store: {primitive: dimension}
+  Product: {primitive: dimension}
+  Day: {primitive: time_grain}
+  Order: {primitive: fact, grain: [Order]}
+  OrderLine: {primitive: fact, grain: [Order, Product]}
+  StoreDay: {primitive: fact, grain: [Store, Day]}
+  StoreMonthTarget: {primitive: fact, grain: [Store, Month]}
+  AccountSnapshot: {primitive: fact, grain: [Account, Day]}
+relationships:
+  - {from: Order, to: Store, kind: many_to_one}
+  - {from: OrderLine, to: Order, kind: many_to_one, note: "one order has many lines; the order-level shipping_fee repeats on every joined line"}
+  - {from: OrderLine, to: Product, kind: many_to_one}
+  - {from: StoreDay, to: Store, kind: many_to_one}
+  - {from: StoreMonthTarget, to: Store, kind: many_to_one}
+  - {from: AccountSnapshot, to: Store, kind: many_to_one}
+validation_rules:
+  - {id: R01, rule: "sales_amount >= 0", severity: error}
+  - {id: R02, rule: "fulfilled <= requested", severity: warning}
+kpis:
+  # bare measure id as the whole formula
+  - {id: SALES_TOTAL, name: Sales total, category: Sales, unit: currency, direction: higher_better, formula: "sales_amount", additivity: additive}
+  # fixed SUM (CORE-METRIC-02-G3-09 shape)
+  - {id: SALES_SUM, name: Sales sum, category: Sales, unit: currency, direction: higher_better, formula: "SUM(sales_amount)", additivity: additive}
+  # ABS inside an aggregate
+  - {id: RETURN_GAP, name: Absolute gap between sales and returns, category: Sales, unit: currency, direction: lower_better, formula: "SUM(ABS(sales_amount - returns_amount))", additivity: non_additive}
+  # top-level name = expression: a named derived measure
+  - {id: NET_SALES, name: Net sales, category: Sales, unit: currency, direction: higher_better, formula: "NET_SALES = sales_amount - returns_amount", additivity: additive}
+  # header-level measure (fan-out case)
+  - {id: SHIPPING_TOTAL, name: Shipping total, category: Orders, unit: currency, direction: none, formula: "SUM(shipping_fee)", additivity: additive}
+  - {id: LINES_TOTAL, name: Order lines total, category: Orders, unit: currency, direction: none, formula: "SUM(line_amount)", additivity: additive}
+  # distinct count, declared as a non-additive measure
+  - {id: BUYER_COUNT, name: Buyer count, category: Orders, unit: count, direction: higher_better, formula: "buyers", additivity: non_additive}
+  # semi-additive balance
+  - {id: TOTAL_BALANCE, name: Total balance, category: Accounts, unit: currency, direction: higher_better, formula: "SUM(balance)", additivity: "semi_additive:last"}
+  # month-grain measure
+  - {id: TARGET_TOTAL, name: Target total, category: Sales, unit: currency, direction: none, formula: "SUM(target_amount)", additivity: additive}
+  # ratio of two sums, with two variants of one KPI
+  - id: FULFIL_RATE
+    name: Fulfilment rate
+    category: Service
+    unit: percent
+    direction: higher_better
+    additivity: non_additive
+    active_variant: SUM_OVER_SUM
+    formula_variants:
+      SUM_OVER_SUM:
+        formula: SUM(fulfilled) / SUM(requested)
+        meaning: Total fulfilled over total requested.
+      SUM_OVER_PEAK:
+        formula: SUM(fulfilled) / MAX(requested)
+        meaning: Total fulfilled over the largest single request count.
+  # average of per-row ratios (kept as its own metric, never rewritten to sum over sum), with a comparison in the where filter
+  - {id: AVG_ROW_FULFIL, name: Average of per-row fulfilment ratios, category: Service, unit: percent, direction: higher_better, formula: "AVG(fulfilled / requested)", additivity: non_additive, where: "requested > 0"}
+glossary:
+  - {term: sales total, kpi: SALES_TOTAL, synonyms_en: [total sales]}
+  - {term: net sales, kpi: NET_SALES, synonyms_en: [sales after returns]}
+  - {term: fulfilment rate, kpi: FULFIL_RATE, synonyms_en: [fill rate]}
+calendar:
+  time_zone: UTC
+  week_starts_on: Monday
+  weekend_days: [Saturday, Sunday]
+diagnosis: {checks: []}
+answer_rules: {percent_decimals: 1}
