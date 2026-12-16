@@ -843,6 +843,7 @@ class _Joiner:
                 e.corroboration_flags.append("role_playing")
             if "declared_fk" in e.sources and self.group_of(e) in self.route_stopped:
                 e.corroboration_flags.append("route_search_stopped")
+                e.accepted = False  # R24: declared label kept, but never auto-accepted while a competing route may be missed
             gid = competing.get(key)
             if gid is not None:
                 e.evidence.append(Evidence(kind="competing_path", detail=e.trust_level))

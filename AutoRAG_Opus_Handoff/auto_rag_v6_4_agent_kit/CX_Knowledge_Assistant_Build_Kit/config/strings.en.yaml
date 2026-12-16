@@ -280,6 +280,7 @@ messages:
   MSG-REP-Q-action-ambiguous: "What to do: choose which route is the right one for your questions."
   MSG-REP-Q-action-rejected: "What to do: nothing, unless you know this link is real."
   MSG-REP-Q-action-verified-proof: "What to do: nothing."
+  MSG-REP-Q-action-route_search_stopped: "What to do: this link is declared by the database, but the search for a second route stopped at the limit in Settings. Raise the limit, scan again, then confirm."
   MSG-REP-BS-intro: "Everything below is something the scan could not see or could not prove."
   MSG-REP-BS-where: "Where: {where}"
   MSG-REP-BS-qnote: "{n} relationships need your answer; they are listed under Questions for you."

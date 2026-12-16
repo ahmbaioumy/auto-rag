@@ -986,6 +986,30 @@ class RouteSearchTests(unittest.TestCase):
         for e in declared:
             self.assertIn("route_search_stopped", e.corroboration_flags)
 
+    def test_r24_links_with_a_stopped_search_are_not_accepted_and_are_asked_about(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            world = self._world(tmp, hide_second_link=False)
+            cfg = _with_auto(_cfg(), max_route_search_steps=1)
+            _, ev = _propose(world, cfg)
+            html, _js = _report_files(world, cfg, Path(tmp) / "out")
+        flagged = [e for e in ev.edges if "route_search_stopped" in e.corroboration_flags]
+        self.assertTrue(flagged)
+        for e in flagged:
+            self.assertFalse(e.accepted)
+        asked = {e.rel_id for e in rep.question_edges(ev.edges, _SVC)}
+        self.assertTrue({e.rel_id for e in flagged} <= asked)
+        self.assertIn(_SVC.get_message("MSG-REP-Q-action-route_search_stopped"), html)
+
+    def test_r24_cap_on_questions_keeps_the_rest_in_the_fold(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            world = self._world(tmp, hide_second_link=False)
+            cfg = _with_auto(_cfg(), max_route_search_steps=1, max_exception_questions=1)
+            _, ev = _propose(world, cfg)
+            html, _js = _report_files(world, cfg, Path(tmp) / "out")
+        flagged = [e for e in ev.edges if "route_search_stopped" in e.corroboration_flags]
+        self.assertGreaterEqual(len(flagged), 2)
+        self.assertIn(_SVC.get_message("MSG-REP-Q-more", n=len(rep.question_edges(ev.edges, _SVC)) - 1), html)
+
     def test_enough_steps_flag_the_conflict_and_raise_no_warning(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             world = self._world(tmp, hide_second_link=False)

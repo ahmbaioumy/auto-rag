@@ -54,11 +54,16 @@ def _setting(svc: ConfigService, key: str) -> Any:
     return svc.engine_setting("discovery_report", key)
 
 
+def _unfinished_route_search(e: JoinEdge) -> bool:
+    """R24: a link whose two-route search stopped early is not auto-accepted and is asked about, whatever its label."""
+    return "route_search_stopped" in e.corroboration_flags and not e.accepted
+
+
 def question_edges(edges: Sequence[JoinEdge], svc: ConfigService) -> list[JoinEdge]:
     """The relationships that need an answer from the owner (config `question_labels`, first label first)."""
     labels = [str(x) for x in _setting(svc, "question_labels")]
-    asked = [e for e in edges if e.trust_level in labels]
-    return sorted(asked, key=lambda e: (labels.index(e.trust_level), e.from_table, e.to_table, e.rel_id))
+    asked = [e for e in edges if e.trust_level in labels or _unfinished_route_search(e)]
+    return sorted(asked, key=lambda e: (labels.index(e.trust_level) if e.trust_level in labels else len(labels), e.from_table, e.to_table, e.rel_id))
 
 
 def listed_spots(snap: Snapshot, ev: JoinEvidence, svc: ConfigService) -> list[BlindSpot]:
@@ -321,7 +326,7 @@ class _Renderer:
         body = (
             _el("div", _el("strong", self.edge_line(e)) + " " + _el("span", self.t(f"MSG-REP-LABEL-{e.trust_level}"), "tag"))
             + _el("div", html_text(e.status_text))
-            + _el("div", self.t(f"MSG-REP-Q-action-{e.trust_level}"), "muted")
+            + _el("div", self.t("MSG-REP-Q-action-route_search_stopped" if _unfinished_route_search(e) and e.trust_level not in {str(x) for x in self.r("question_labels")} else f"MSG-REP-Q-action-{e.trust_level}"), "muted")
         )
         return _el("li", body, f"q q-{e.trust_level}")
 
