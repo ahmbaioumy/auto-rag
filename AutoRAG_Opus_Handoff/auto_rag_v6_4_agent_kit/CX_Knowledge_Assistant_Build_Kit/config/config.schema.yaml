@@ -1259,9 +1259,9 @@ knowledge:
     type: path
     default: knowledge_store
     screen: Knowledge > Versions
-    help: Folder for saved knowledge versions. Needs no administrator rights. A relative name is placed under the app folder; a full path is also allowed.
+    help: Folder for saved knowledge versions. Needs no administrator rights. A relative name is placed under the app data folder (the exact base is set by the engine); a full path is also allowed.
     admin_label: Knowledge store folder
-    description: Folder where the app keeps each saved version of its business knowledge. It must be a folder your own Windows account can write to; a relative name is placed under the app folder.
+    description: Folder where the app keeps each saved version of its business knowledge. It must be a folder your own Windows account can write to; a relative name is placed under the app data folder (the exact base is set by the engine).
     recommended: knowledge_store
     group: knowledge
     tier: Advanced
@@ -1349,8 +1349,18 @@ knowledge:
     - NULLIF
     - COALESCE
     - CAST
+    allowed:
+    - SUM
+    - COUNT
+    - AVG
+    - MIN
+    - MAX
+    - ABS
+    - NULLIF
+    - COALESCE
+    - CAST
     screen: Knowledge > Formulas
-    help: Function names a formula may use (upper case). Plain arithmetic, CASE and comparisons inside conditions are always allowed. Unlisted functions are refused.
+    help: Function names a formula may use (upper case). You can remove names from this list but not add others. Plain arithmetic, CASE and comparisons inside conditions are always allowed. Unlisted functions are refused.
     admin_label: Functions allowed in formulas
     description: Functions a business formula may use. Anything not listed is refused with a message, so a formula can never run free-form SQL.
     recommended:

@@ -254,6 +254,14 @@ class TestCheckKit(unittest.TestCase):
         }
         self.assertEqual(ck._check_schema_descriptions(good), [])
 
+    def test_list_value_must_stay_inside_allowed_superset(self):
+        ck = _load_check_kit()
+        if ck is None:
+            self.skipTest("Kit directory not present in isolated clean-copy")
+        spec = {"type": "list[string]", "allowed": ["SUM", "AVG"]}
+        self.assertEqual(ck._validate_value("k.f", ["SUM"], spec), [])
+        self.assertTrue(ck._validate_value("k.f", ["SUM", "EXEC"], spec))
+
 
 if __name__ == "__main__":
     unittest.main()

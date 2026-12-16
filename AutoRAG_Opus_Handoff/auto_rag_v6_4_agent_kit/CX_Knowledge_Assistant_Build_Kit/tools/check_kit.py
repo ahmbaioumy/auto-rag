@@ -229,8 +229,10 @@ def _validate_value(full_key: str, val: Any, spec: dict[str, Any], *, is_profile
     errs.extend(_validate_declared_type(full_key, val, spec))
     if is_profile and spec.get("locked") is True and val != spec.get("default"):
         errs.append(f"{full_key}: profile overrides locked setting ({val!r} != {spec.get('default')!r})")
-    if "allowed" in spec and val not in spec["allowed"]:
-        errs.append(f"{full_key}: value {val!r} not in allowed {spec['allowed']!r}")
+    if "allowed" in spec:
+        items = val if isinstance(val, list) else [val]
+        if any(i not in spec["allowed"] for i in items):
+            errs.append(f"{full_key}: value {val!r} not in allowed {spec['allowed']!r}")
     if "range" in spec and val is not None and isinstance(val, (int, float)) and not isinstance(val, bool):
         lo, hi = spec["range"]
         if val < lo or val > hi:
