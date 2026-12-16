@@ -324,3 +324,33 @@ class TestProofConfigCache(unittest.TestCase):
             config_loader.load_proof_config(path)
             config_loader.load_proof_config(Path(tmp) / "." / "cfg.yaml")
             self.assertEqual(len(config_loader._CACHE), 1)  # noqa: SLF001
+
+    def test_runtime_path_sees_an_edit_of_g1_config_on_disk_even_in_the_same_second(self) -> None:
+        """Top-PM condition on the R12 cache: ConfigService (the runtime path) re-reads g1_config.yaml after an edit."""
+        import os
+        import shutil
+        from unittest import mock
+
+        from autorag.engine import config as engine_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "g1_config.yaml"
+            shutil.copyfile(engine_config._G1_PATHS_CONFIG, copy)  # noqa: SLF001
+            with mock.patch.object(engine_config, "_G1_PATHS_CONFIG", copy):
+                svc = ConfigService()
+                svc.load()
+                before = svc.engine_setting("discovery_catalog", "catalog_page_rows")
+                self.assertEqual(before, 1000)
+                text = copy.read_text(encoding="utf-8")
+                self.assertIn("catalog_page_rows: 1000", text)
+                copy.write_text(text.replace("catalog_page_rows: 1000", "catalog_page_rows: 250"), encoding="utf-8")
+                self.assertEqual(ConfigService().engine_setting("discovery_catalog", "catalog_page_rows"), 250)
+                # same-second edit: the modification time is put back to the previous value, only the size differs
+                stamp = copy.stat().st_mtime_ns
+                text = copy.read_text(encoding="utf-8")
+                copy.write_text(text.replace("catalog_page_rows: 250", "catalog_page_rows: 12345"), encoding="utf-8")
+                os.utime(copy, ns=(stamp, stamp))
+                self.assertEqual(copy.stat().st_mtime_ns, stamp)
+                self.assertEqual(svc.engine_setting("discovery_catalog", "catalog_page_rows"), 12345)
+                self.assertEqual(ConfigService().load().get("auto_build.max_candidate_pairs"), 2000)
+

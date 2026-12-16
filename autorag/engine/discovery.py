@@ -51,6 +51,7 @@ class ColumnInfo(BaseModel):
     sensitive: bool = False
     sensitive_reason: str | None = None
     unreadable: bool = False
+    checked: bool = False  # True once the column went through the value check (S2-m1)
     fill_rate: float | None = None
     distinct_count: int | None = None
     min_value: Any = None
@@ -549,13 +550,13 @@ class _Scanner:
             filled = int(aggregate[f"c{i}"])
             c.fill_rate = (filled / total) if total else 0.0
             if 0 < filled < min_rows:
-                c.sensitive, c.sensitive_reason = True, "too_few_values"
+                c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
             elif by_name[c.name]:
-                c.sensitive, c.sensitive_reason = True, "name"
+                c.sensitive, c.sensitive_reason, c.checked = True, "name", True
             elif filled:
                 candidates.append((i, c))
             else:
-                c.distinct_count = int(aggregate[f"d{i}"])
+                c.distinct_count, c.checked = int(aggregate[f"d{i}"]), True
         if candidates:
             self._value_checks(conn, t, ref, candidates, aggregate, value_rows, values)
 
@@ -607,10 +608,12 @@ class _Scanner:
                     self.spot("value_check_failed", schema=t.schema_name, table=t.name, error_type=type(exc).__name__)
                     continue
                 if len(sample) < min_rows:
-                    c.sensitive, c.sensitive_reason = True, "too_few_values"
+                    c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
+                    values[(t.schema_name, t.name, c.name)] = sample  # memory only: remask_known_values masks it in text (S2-m2)
                     continue
             values[(t.schema_name, t.name, c.name)] = sample
             verdict = self.policy.classify_column(c.name, sample)
+            c.checked = True
             if verdict.sensitive:
                 c.sensitive, c.sensitive_reason = True, str(verdict.reason)
             else:
@@ -619,6 +622,13 @@ class _Scanner:
     def _follow_up(self, conn: ReadOnlySqlConnector, ref: str, c: ColumnInfo, value_rows: int, test: str) -> list[Any]:
         rows = self._run(conn, self._top(value_rows, f"FROM {ref} {test}", self._q(c.name)))
         return [r[c.name] for r in rows if r.get(c.name) is not None]
+
+    def hide_unchecked(self, tables: list[TableInfo]) -> None:
+        """A column that never went through the value check is hidden, never shown as clean (S2-m1)."""
+        for t in tables:
+            for c in t.columns:
+                if not c.checked and not c.sensitive and not c.unreadable:
+                    c.sensitive, c.sensitive_reason = True, "not_checked"
 
     def finish_sensitivity(
         self, tables: list[TableInfo], raw: _RawCatalog, values: dict[tuple[str, str, str], list[Any]]
@@ -774,6 +784,7 @@ class _Scanner:
                 stopped = True
         if stopped:
             self.spot("limit_reached")
+        self.hide_unchecked(tables)
         self._flags(tables, raw)
         self.snap.tables, self.snap.queries_used = tables, self.budget.used
         self.snap.blind_spots = self.spots
@@ -854,9 +865,11 @@ class _Scanner:
             for t in tables:
                 self.profile_table(conn, t, raw, values)
         except _BudgetExhausted:
+            self.hide_unchecked(tables)
             self.finish_sensitivity(tables, raw, values)
             self.remask_known_values(tables, values)
             raise
+        self.hide_unchecked(tables)
         exempt = self.finish_sensitivity(tables, raw, values)
         self.remask_known_values(tables, values)
         live = [t for t in tables if any(not c.sensitive and not c.unreadable for c in t.columns)]
@@ -881,6 +894,8 @@ class _Scanner:
                     self.spot("column_not_readable", schema=t.schema_name, table=t.name, column=c.name)
                 elif c.sensitive and c.sensitive_reason == "value_check_failed":
                     continue
+                elif c.sensitive and c.sensitive_reason == "not_checked":
+                    self.spot("not_checked", schema=t.schema_name, table=t.name, column=c.name)
                 elif c.sensitive and c.sensitive_reason == "too_few_values":
                     self.spot("too_few_values", schema=t.schema_name, table=t.name, column=c.name)
                 elif c.sensitive:

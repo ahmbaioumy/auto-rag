@@ -869,6 +869,78 @@ class SparseColumnTests(unittest.TestCase):
             self.assertNotIn("late400@example.invalid", snap.model_dump_json(), budget)
         self.assertGreater(seen_events, 3)
 
+    def test_short_sample_values_are_masked_in_comments_and_definitions(self) -> None:
+        """S2-m2: a column that becomes too_few_values after its follow-up keeps its short sample in memory so the
+        known-value masker hides it in table text (the pattern masker alone does not know opaque codes)."""
+        for mask in (True, False):
+            fake = _sparse_world()
+
+            def shrink(sql: str, fake: FakeTsql = fake) -> bool:
+                # the column looks filled (10 values) in the profile, but the follow-up read finds only 3 (data changed in between)
+                if "TOP 200 [sparse_code]" in sql:
+                    for r in fake.data["events"]:
+                        if r["event_id"] >= 303:
+                            r["sparse_code"] = None
+                return False
+
+            fake.fail_when = shrink
+            fake.ext_rows.append({"oid": 70, "cid": 0, "txt": "Event log. Test code C700301 was seen once."})
+            fake.ext_rows.append({"oid": 70, "cid": 3, "txt": "Legacy value C700302 kept for audit."})
+            fake.objects.append({"oid": 71, "sch": "dbo", "nm": "v_events", "typ": "V"})
+            fake.columns[71] = [("event_id", "int", 1)]
+            fake.defs[71] = "CREATE VIEW dbo.v_events AS SELECT event_id FROM dbo.events WHERE sparse_code = 'C700300'"
+            snap = _tsql_scan(fake, self._cfg(mask))
+            self.assertEqual(_col_map(snap)[("events", "sparse_code")].sensitive_reason, "too_few_values", mask)
+            blob = snap.model_dump_json()
+            for leak in ("C700300", "C700301", "C700302"):
+                self.assertNotIn(leak, blob, (mask, leak))
+
+
+class NotCheckedTests(unittest.TestCase):
+    """S2-m1: after a budget stop, columns that were never value-checked are hidden (`not_checked`), never shown as clean."""
+
+    def _cfg(self, budget: int) -> EngineConfig:
+        cfg = _cfg(auto={"excluded_tables": ["ops_scratch"]}, auth={"users_table": "app_users"}, sql_server=True)
+        return cfg.model_copy(update={"auto_build": cfg.auto_build.model_copy(update={"max_discovery_queries": budget})})
+
+    def test_every_column_is_checked_or_hidden_after_any_budget_stop(self) -> None:
+        seen_not_checked = 0
+        for budget in range(1, 60):
+            snap = _tsql_scan(_sparse_world(), self._cfg(budget))
+            spots = {(b.table, b.column) for b in snap.blind_spots if b.reason_id == "not_checked"}
+            reasons = {b.reason_id for b in snap.blind_spots}
+            hidden_now = 0
+            for t in snap.tables:
+                for c in t.columns:
+                    self.assertTrue(c.checked or c.sensitive or c.unreadable, (budget, t.name, c.name))
+                    if c.sensitive_reason == "not_checked":
+                        hidden_now += 1
+                        self.assertTrue(c.sensitive and not c.checked, (budget, t.name, c.name))
+                        self.assertIn((t.name, c.name), spots, (budget, t.name, c.name))
+                        self.assertIsNone(c.distinct_count)
+                        self.assertIsNone(c.min_value)
+                        self.assertTrue(all(c.name not in row for row in t.samples), (budget, t.name, c.name))
+            self.assertEqual(len(spots), hidden_now, budget)
+            if hidden_now:
+                seen_not_checked += 1
+                self.assertIn("limit_reached", reasons, budget)
+        self.assertGreater(seen_not_checked, 3)
+
+    def test_a_full_scan_has_no_unchecked_column(self) -> None:
+        snap = _tsql_scan(_sparse_world(), self._cfg(5000))
+        self.assertNotIn("not_checked", {b.reason_id for b in snap.blind_spots})
+        for t in snap.tables:
+            for c in t.columns:
+                self.assertTrue(c.checked or c.unreadable, (t.name, c.name, c.sensitive_reason))
+
+    def test_a_profile_that_fails_leaves_its_columns_hidden_as_not_checked(self) -> None:
+        fake = _tsql_world()
+        fake.fail_when = lambda s: "COUNT(*) AS n" in s and "[dbo].[cust]" in s
+        snap = _tsql_scan(fake, _cfg(auto={"excluded_tables": ["ops_scratch"]}, auth={"users_table": "app_users"}, sql_server=True))
+        cust = next(t for t in snap.tables if t.name == "cust")
+        for c in cust.columns:
+            self.assertTrue(c.checked or c.sensitive or c.unreadable, c.name)
+
 
 class MaskKeyTests(unittest.TestCase):
     def test_mask_key_names_a_privacy_bool_default_true_and_scanner_follows_it(self) -> None:

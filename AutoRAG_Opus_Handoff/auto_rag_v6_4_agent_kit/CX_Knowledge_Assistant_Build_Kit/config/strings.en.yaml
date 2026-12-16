@@ -168,6 +168,7 @@ messages:
   MSG-DISC-BS-column_not_readable: "This column cannot be read with this login, so it is left out of the scan."
   MSG-DISC-BS-table_without_primary_key: "This table has no primary key, so its rows cannot be told apart reliably. No sample rows are shown, because the rows would change between scans."
   MSG-DISC-BS-sensitive_column_hidden: "This column looks sensitive (for example a password, contact detail or customer reference). It is listed but its values are never shown."
+  MSG-DISC-BS-not_checked: "This column was not checked for sensitive content (the scan stopped early, or the table could not be profiled), so it is hidden to be safe."
   MSG-DISC-BS-too_few_values: "This column has too few filled values to check whether it is sensitive, so it is hidden to be safe."
   MSG-DISC-BS-missing_comment: "This table or column has no description in the database, so its meaning has to be learned from its name and values."
   MSG-DISC-BS-comments_not_supported: "This kind of database has no table or column descriptions, so none could be read."
