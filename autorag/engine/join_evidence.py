@@ -1,0 +1,838 @@
+"""Join evidence for a discovered structure (WO-G2-DISC S3): candidate relationships, checks, labels, questions.
+
+No LLM and no automatic acceptance. Candidates follow the fixed rules in the S1 answer key (R6, R9):
+declared foreign keys (also composite, disabled or untrusted), plus undeclared pairs of equal type whose parent side is a
+declared key or a data-unique non-measure column. Joins found in the text of readable views are evidence only.
+Every check is a bounded SELECT pushed down through the phase-2 connector (the SQL guard sees each statement) and counted
+under `auto_build.max_discovery_queries`. Output carries numbers and names only, never a data value.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import re
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import sqlglot
+from pydantic import BaseModel, Field
+from sqlglot import exp
+
+from autorag.engine.audit import AuditStore
+from autorag.engine.config import ConfigError, ConfigService, EngineConfig
+from autorag.engine.discovery import BlindSpot, ColumnInfo, ForeignKeyInfo, Snapshot, TableInfo
+from autorag.engine.egress_guard import EgressBlockedError
+from autorag.engine.sql_connector import ReadOnlySqlConnector
+
+VERIFIED = "verified-proof"
+INFERRED = "inferred"
+CORROBORATION = "corroboration_needed"
+REJECTED = "rejected"
+AMBIGUOUS = "ambiguous"
+_LABEL_ORDER = (REJECTED, CORROBORATION, INFERRED, VERIFIED)
+_QUESTION_LABELS = (INFERRED, CORROBORATION, AMBIGUOUS, REJECTED)
+
+_IDENT_STRIP = '[]"`'
+_NOT_NULL = " ".join(("IS", "NOT", "NULL"))
+
+
+# --------------------------------------------------------------------------------------------------
+# Output models
+# --------------------------------------------------------------------------------------------------
+class Evidence(BaseModel):
+    kind: str
+    ok: bool | None = None
+    value: float | None = None
+    count: int | None = None
+    total: int | None = None
+    detail: str | None = None
+
+
+class JoinEdge(BaseModel):
+    rel_id: str
+    from_schema: str
+    from_table: str
+    from_cols: tuple[str, ...]
+    to_schema: str
+    to_table: str
+    to_cols: tuple[str, ...]
+    alias: str | None = None
+    cardinality: str
+    bridge_allocation_rule: str | None = None
+    trust_level: str
+    accepted: bool = False
+    status_text: str
+    sources: list[str] = Field(default_factory=list)
+    role_playing: bool = False
+    competing_group: str | None = None
+    corroboration_flags: list[str] = Field(default_factory=list)
+    inclusion: float | None = None
+    orphan_rows: int | None = None
+    checked_rows: int | None = None
+    key_domain: int | None = None
+    child_distinct: int | None = None
+    overlap: int | None = None
+    chance_p: float | None = None
+    evidence: list[Evidence] = Field(default_factory=list)
+
+
+class JoinBlindSpot(BlindSpot):
+    rel_id: str | None = None
+    label: str | None = None
+
+
+class JoinEvidence(BaseModel):
+    edges: list[JoinEdge] = Field(default_factory=list)
+    blind_spots: list[JoinBlindSpot] = Field(default_factory=list)
+    queries_used: int = 0
+    candidates_total: int = 0
+    candidates_checked: int = 0
+
+
+# --------------------------------------------------------------------------------------------------
+# Statistics (stdlib only)
+# --------------------------------------------------------------------------------------------------
+def _p_exact(overlap: int, key_domain: int, drawn: int, population: int) -> float:
+    high = min(drawn, key_domain)
+    total = math.comb(population, drawn)
+    hits = sum(math.comb(key_domain, x) * math.comb(population - key_domain, drawn - x) for x in range(overlap, high + 1))
+    return hits / total
+
+
+def _log_choose(top: int, pick: int) -> float:
+    return math.lgamma(top + 1) - math.lgamma(pick + 1) - math.lgamma(top - pick + 1)
+
+
+def _p_log(overlap: int, key_domain: int, drawn: int, population: int) -> float:
+    """Same right tail in log space (large populations): first term by lgamma, the rest by the exact term ratio."""
+    high = min(drawn, key_domain)
+    misses = population - key_domain
+    take = drawn - overlap
+    if take > misses:
+        return 0.0
+    # first term C(K,o) * C(N-K,n-o) / C(N,n), with the big factorials written as falling products so that a population
+    # near 10^9 keeps full precision (lgamma of such a number would not)
+    log_term = (
+        _log_choose(key_domain, overlap)
+        + math.lgamma(drawn + 1)
+        - math.lgamma(take + 1)
+        + math.fsum(math.log(misses - j) for j in range(take))
+        - math.fsum(math.log(population - j) for j in range(drawn))
+    )
+    term = math.exp(log_term)
+    total = term
+    for x in range(overlap, high):
+        ratio = ((key_domain - x) * (drawn - x)) / ((x + 1) * (misses - drawn + x + 1))
+        term *= ratio
+        total += term
+        if ratio < 1 and term <= total * sys.float_info.epsilon:
+            break
+    return min(float(1), total)
+
+
+def hypergeometric_right_tail(overlap: int, key_domain: int, drawn: int, population: int, *, exact_max_population: int) -> float:
+    """P(X >= overlap) for X ~ Hypergeometric(population, key_domain, drawn) (SEMANTIC_CONTRACT section 4:174-177).
+
+    Child distinct count above the parent key domain (drawn > key_domain) gives p = 1 (ruling R9).
+    """
+    if drawn > key_domain or overlap <= 0:
+        return float(1)
+    if overlap > min(drawn, key_domain):
+        return 0.0
+    if population <= exact_max_population:
+        return _p_exact(overlap, key_domain, drawn, population)
+    return _p_log(overlap, key_domain, drawn, population)
+
+
+# --------------------------------------------------------------------------------------------------
+# SQL builders (plain SELECTs; the guard sees every one)
+# --------------------------------------------------------------------------------------------------
+def _quote(dialect: str, name: str) -> str:
+    if dialect == "tsql":
+        return "[" + str(name).replace("]", "]]") + "]"
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _table_ref(dialect: str, schema: str, name: str) -> str:
+    if dialect == "sqlite" and schema == "main":
+        return _quote(dialect, name)
+    return f"{_quote(dialect, schema)}.{_quote(dialect, name)}"
+
+
+def _allowed_name(dialect: str, schema: str, name: str) -> str:
+    return name if dialect == "sqlite" and schema == "main" else f"{schema}.{name}"
+
+
+def profile_sql(dialect: str, ref: str, columns: Sequence[tuple[str, bool]]) -> str:
+    """One aggregate per table: row count, then non-NULL count and distinct count per column (+ min/max for number keys)."""
+    parts = []
+    for i, (name, with_range) in enumerate(columns):
+        q = _quote(dialect, name)
+        parts.append(f", COUNT({q}) AS c{i}, COUNT(DISTINCT {q}) AS d{i}")
+        if with_range:
+            parts.append(f", MIN({q}) AS lo{i}, MAX({q}) AS hi{i}")
+    return f"SELECT COUNT(*) AS n{''.join(parts)} FROM {ref}"
+
+
+def _col(name: str, alias: str) -> exp.Expression:
+    return exp.column(name, table=alias, quoted=True)
+
+
+def _table_node(dialect: str, table: tuple[str, str], alias: str) -> exp.Expression:
+    schema, name = table
+    return exp.table_(name, db=None if dialect == "sqlite" and schema == "main" else schema, quoted=True, alias=alias)
+
+
+def orphan_batch_sql(
+    dialect: str, child: tuple[str, str], items: Sequence[tuple[Sequence[str], tuple[str, str], Sequence[str]]]
+) -> str:
+    """One scan of a child table that answers several pairs at once (anti-join per pair, flagged per row in a derived table).
+
+    Each item is (child columns, parent (schema, table), parent columns). Output columns per item i: `o{i}` child rows with a
+    value but no parent row; `od{i}` their distinct count (single column) or `t{i}` rows with every column filled (composite).
+    """
+    one, zero = exp.Literal.number(1), exp.Literal.number(0)
+    inner: list[exp.Expression] = []
+    outer: list[exp.Expression] = []
+    for i, (child_cols, parent, parent_cols) in enumerate(items):
+        present = [exp.Not(this=exp.Is(this=_col(c, "c"), expression=exp.Null())) for c in child_cols]
+        match = [exp.EQ(this=_col(pc, "p"), expression=_col(cc, "c")) for cc, pc in zip(child_cols, parent_cols)]
+        probe = exp.select(one).from_(_table_node(dialect, parent, "p")).where(exp.and_(*match))
+        missing = exp.and_(*present, exp.Not(this=exp.Exists(this=probe)))
+        # per child row: 1 when the row has a value but no parent row. SQL Server refuses an aggregate over a subquery, so
+        # the probes are computed in a derived table and summed outside it.
+        inner.append(exp.If(this=missing, true=one, false=zero).as_(f"f{i}"))
+        outer.append(exp.Sum(this=exp.column(f"f{i}")).as_(f"o{i}"))
+        if len(child_cols) == 1:
+            inner.append(exp.If(this=missing, true=_col(child_cols[0], "c"), false=exp.Null()).as_(f"v{i}"))
+            outer.append(exp.Count(this=exp.Distinct(expressions=[exp.column(f"v{i}")])).as_(f"od{i}"))
+        else:
+            inner.append(exp.If(this=exp.and_(*present), true=one, false=zero).as_(f"w{i}"))
+            outer.append(exp.Sum(this=exp.column(f"w{i}")).as_(f"t{i}"))
+    derived = exp.select(*inner).from_(_table_node(dialect, child, "c")).subquery("x")
+    return exp.select(*outer).from_(derived).sql(dialect=dialect)
+
+
+def distinct_values_sql(dialect: str, ref: str, column: str) -> str:
+    q = _quote(dialect, column)
+    return f"SELECT DISTINCT {q} AS v FROM {ref} WHERE {q} {_NOT_NULL}"
+
+
+# --------------------------------------------------------------------------------------------------
+# Internal structures
+# --------------------------------------------------------------------------------------------------
+class _BudgetExhausted(Exception):
+    """Raised internally when the discovery query budget is used up."""
+
+
+def _norm(name: str) -> str:
+    return str(name).strip().strip(_IDENT_STRIP).lower()
+
+
+@dataclass(frozen=True)
+class _Col:
+    schema: str
+    table: str
+    name: str
+
+
+@dataclass
+class _Stat:
+    nonnull: int = 0
+    distinct: int = 0
+    low: Any = None
+    high: Any = None
+
+
+@dataclass
+class _Pair:
+    child_schema: str
+    child_table: str
+    child_cols: tuple[str, ...]
+    parent_schema: str
+    parent_table: str
+    parent_cols: tuple[str, ...]
+    declared: list[ForeignKeyInfo] = field(default_factory=list)
+    view_names: set[str] = field(default_factory=set)
+    parent_declared_key: bool = False
+
+    @property
+    def key(self) -> tuple:
+        return (self.child_schema, self.child_table, self.child_cols, self.parent_schema, self.parent_table, self.parent_cols)
+
+    @property
+    def rank(self) -> int:
+        return 0 if self.declared else (1 if self.view_names else 2)
+
+
+class _Joiner:
+    def __init__(
+        self,
+        snap: Snapshot,
+        factory: Callable[[Sequence[str]], ReadOnlySqlConnector],
+        svc: ConfigService,
+        cfg: EngineConfig,
+        audit: AuditStore | None,
+    ) -> None:
+        self.snap, self.factory, self.svc, self.cfg, self.audit = snap, factory, svc, cfg, audit
+        self.dialect = "sqlite" if snap.dialect == "sqlite" else "tsql"
+        self._settings: dict[str, Any] = {}
+        self.limit = int(cfg.get("auto_build.max_discovery_queries"))
+        self.used = int(snap.queries_used)
+        self.cap = int(cfg.get("auto_build.max_candidate_pairs"))
+        self.min_share = float(cfg.get("auto_build.inclusion_min_share"))
+        self.min_domain = int(cfg.get("auto_build.min_key_domain_size"))
+        self.alpha = float(cfg.get("auto_build.chance_overlap_alpha"))
+        self.reject_max = float(cfg.get("auto_build.reject_inclusion_max"))
+        self.row_cap = int(cfg.get("sources.max_rows_per_query"))
+        self.spots: list[JoinBlindSpot] = []
+        self._templates: dict[str, str] = {}
+        self.tables: dict[tuple[str, str], TableInfo] = {(t.schema_name, t.name): t for t in snap.tables}
+        self.stats: dict[tuple[str, str, str], _Stat] = {}
+        self.values: dict[tuple[str, str, str], set[str]] = {}
+        self.conn: ReadOnlySqlConnector | None = None
+        self.partial: set[tuple[str, str, str]] = set()
+
+    # ---- small helpers ---------------------------------------------------------------------------
+    def j(self, key: str) -> Any:
+        if key not in self._settings:
+            self._settings[key] = self.svc.engine_setting("join_evidence", key)
+        return self._settings[key]
+
+    def msg(self, mid: str, **fmt: Any) -> str:
+        """Message text from strings.en.yaml; the template is read once per id, then filled in here."""
+        if mid not in self._templates:
+            self._templates[mid] = self.svc.get_message(mid)
+        return self._templates[mid].format(**fmt) if fmt else self._templates[mid]
+
+    def spot(self, reason: str, *, table: str | None = None, schema: str | None = None, count: int | None = None,
+             error_type: str | None = None, rel_id: str | None = None, label: str | None = None, **fmt: Any) -> None:
+        text = self.msg(f"MSG-JOIN-BS-{reason}", count=count if count is not None else 0, error_type=error_type or "", **fmt)
+        self.spots.append(
+            JoinBlindSpot(reason_id=reason, message=text, schema_name=schema, table=table, count=count, error_type=error_type, rel_id=rel_id, label=label)
+        )
+
+    def take(self) -> None:
+        if self.used >= self.limit:
+            raise _BudgetExhausted
+        self.used += 1
+
+    def family(self, type_name: str) -> str | None:
+        base = re.sub(r"\(.*", "", str(type_name)).strip().lower()
+        fam = self.j("type_families")
+        for kind in ("integer", "text"):
+            if base in [str(x).lower() for x in fam[kind]]:
+                return kind
+        return None
+
+    def usable(self, col: ColumnInfo) -> bool:
+        return col.checked and not col.sensitive and not col.unreadable
+
+    def run(self, sql: str) -> list[dict[str, Any]]:
+        assert self.conn is not None
+        self.take()
+        return self.conn.execute_query(sql)
+
+    def ref(self, schema: str, table: str) -> str:
+        return _table_ref(self.dialect, schema, table)
+
+    # ---- columns, declared keys ------------------------------------------------------------------
+    def col_info(self, schema: str, table: str, name: str) -> ColumnInfo | None:
+        t = self.tables.get((schema, table))
+        if t is None:
+            return None
+        return next((c for c in t.columns if c.name == name), None)
+
+    def declared_fks(self) -> tuple[list[ForeignKeyInfo], int]:
+        usable, hidden = [], 0
+        for fk in self.snap.foreign_keys:
+            cols = [self.col_info(fk.schema_name, fk.table, c) for c in fk.columns]
+            refs = [self.col_info(fk.ref_schema, fk.ref_table, c) for c in fk.ref_columns]
+            if any(c is None for c in cols + refs):
+                continue
+            if all(self.usable(c) for c in cols + refs if c is not None):
+                usable.append(fk)
+            else:
+                hidden += 1
+        return usable, hidden
+
+    # ---- statistics ------------------------------------------------------------------------------
+    def profile_tables(self, wanted: dict[tuple[str, str], list[str]]) -> None:
+        for (schema, table), cols in wanted.items():
+            ordered = sorted(set(cols))
+            spec = []
+            for name in ordered:
+                info = self.col_info(schema, table, name)
+                spec.append((name, info is not None and self.family(info.type_name) == "integer"))
+            try:
+                row = self.run(profile_sql(self.dialect, self.ref(schema, table), spec))[0]
+            except (_BudgetExhausted, EgressBlockedError):
+                raise
+            except Exception as exc:
+                self.spot("join_check_failed", table=table, schema=schema, error_type=type(exc).__name__)
+                continue
+            for i, (name, with_range) in enumerate(spec):
+                st = _Stat(int(row[f"c{i}"]), int(row[f"d{i}"]))
+                if with_range:
+                    st.low, st.high = row.get(f"lo{i}"), row.get(f"hi{i}")
+                self.stats[(schema, table, name)] = st
+
+    # ---- candidates ------------------------------------------------------------------------------
+    def single_keys(self, t: TableInfo) -> set[str]:
+        keys = {c for c in (t.primary_key[0],) if len(t.primary_key) == 1} if t.primary_key else set()
+        keys.update(k[0] for k in t.unique_keys if len(k) == 1)
+        return keys
+
+    def build_candidates(self, fks: list[ForeignKeyInfo]) -> dict[tuple, _Pair]:
+        pairs: dict[tuple, _Pair] = {}
+        for fk in fks:
+            key = (fk.schema_name, fk.table, tuple(fk.columns), fk.ref_schema, fk.ref_table, tuple(fk.ref_columns))
+            pair = pairs.setdefault(key, _Pair(*key))
+            pair.declared.append(fk)
+        children: list[tuple[str, str, str, str]] = []
+        parents: list[tuple[str, str, str, bool]] = []
+        for (schema, table), t in self.tables.items():
+            declared_keys = self.single_keys(t)
+            for c in t.columns:
+                fam = self.family(c.type_name)
+                st = self.stats.get((schema, table, c.name))
+                if fam is None or st is None or not self.usable(c):
+                    continue
+                if st.nonnull > 0:
+                    children.append((schema, table, c.name, fam))
+                    if c.name in declared_keys or st.nonnull == st.distinct:
+                        parents.append((schema, table, c.name, c.name in declared_keys))
+        families = {(s, t, c): f for s, t, c, f in children}
+        for cs, ct, cc, cf in children:
+            for ps, pt, pc, pk in parents:
+                if (cs, ct) == (ps, pt) or families[(ps, pt, pc)] != cf:
+                    continue
+                key = (cs, ct, (cc,), ps, pt, (pc,))
+                pair = pairs.setdefault(key, _Pair(*key))
+                pair.parent_declared_key = pk
+        for pair in pairs.values():
+            parent = self.tables.get((pair.parent_schema, pair.parent_table))
+            if parent is not None and len(pair.parent_cols) == 1 and pair.parent_cols[0] in self.single_keys(parent):
+                pair.parent_declared_key = True
+            elif pair.declared and parent is not None:
+                pair.parent_declared_key = pair.parent_cols in ([tuple(parent.primary_key)] + [tuple(k) for k in parent.unique_keys])
+        return pairs
+
+    # ---- view text -------------------------------------------------------------------------------
+    def resolve_table(self, node: exp.Table, view_schema: str) -> tuple[str, str] | None:
+        name, db = _norm(node.name), _norm(node.args["db"].name) if node.args.get("db") else ""
+        found = [k for k in self.tables if _norm(k[1]) == name and (not db or _norm(k[0]) == db)]
+        if len(found) > 1:
+            found = [k for k in found if k[0] == view_schema]
+        return found[0] if len(found) == 1 else None
+
+    def column_name(self, key: tuple[str, str], column: str) -> str | None:
+        t = self.tables.get(key)
+        return next((c.name for c in t.columns if _norm(c.name) == _norm(column)), None) if t else None
+
+    @staticmethod
+    def conjuncts(node: exp.Expression | None) -> list[exp.Expression]:
+        if node is None:
+            return []
+        if isinstance(node, exp.Paren):
+            return _Joiner.conjuncts(node.this)
+        if isinstance(node, exp.And):
+            return _Joiner.conjuncts(node.left) + _Joiner.conjuncts(node.right)
+        return [node]
+
+    def view_joins(self, schema: str, definition: str) -> list[tuple[tuple, tuple]] | None:
+        try:
+            tree = sqlglot.parse_one(definition, read=self.dialect)
+        except Exception:
+            return None
+        found: list[tuple[tuple, tuple]] = []
+        for select in tree.find_all(exp.Select):
+            scope: dict[str, tuple[str, str]] = {}
+            for node in select.find_all(exp.Table):
+                if node.find_ancestor(exp.Select) is select:
+                    key = self.resolve_table(node, schema)
+                    if key is not None:
+                        scope[_norm(node.alias_or_name)] = key
+            for join in select.args.get("joins") or []:
+                grouped: dict[tuple[tuple[str, str], tuple[str, str]], list[tuple[str, str]]] = {}
+                for eq in self.conjuncts(join.args.get("on")):
+                    if not isinstance(eq, exp.EQ) or not isinstance(eq.left, exp.Column) or not isinstance(eq.right, exp.Column):
+                        continue
+                    sides = [self.resolve_column(scope, side) for side in (eq.left, eq.right)]
+                    if None in sides or sides[0][0] == sides[1][0]:
+                        continue
+                    pair = sorted(sides, key=lambda s: s[0])
+                    grouped.setdefault((pair[0][0], pair[1][0]), []).append((pair[0][1], pair[1][1]))
+                for (left, right), cols in grouped.items():
+                    found.append(((left[0], left[1], tuple(c[0] for c in cols)), (right[0], right[1], tuple(c[1] for c in cols))))
+        return found
+
+    def resolve_column(self, scope: dict[str, tuple[str, str]], node: exp.Column) -> tuple[tuple[str, str], str] | None:
+        if node.table:
+            key = scope.get(_norm(node.table))
+            name = self.column_name(key, node.name) if key else None
+            return (key, name) if key and name else None
+        hits = [(key, name) for key in set(scope.values()) if (name := self.column_name(key, node.name))]
+        return hits[0] if len(hits) == 1 else None
+
+    def mark_views(self, pairs: dict[tuple, _Pair]) -> None:
+        unmatched, unreadable = 0, 0
+        for v in self.snap.views:
+            if not v.definition:
+                continue
+            joins = self.view_joins(v.schema_name, v.definition)
+            if joins is None:
+                unreadable += 1
+                continue
+            for left, right in joins:
+                hit = False
+                for a, b in ((left, right), (right, left)):
+                    pair = pairs.get((a[0], a[1], a[2], b[0], b[1], b[2]))
+                    if pair is not None:
+                        pair.view_names.add(v.name)
+                        hit = True
+                unmatched += 0 if hit else 1
+        if unreadable:
+            self.spot("view_sql_unreadable", count=unreadable)
+        if unmatched:
+            self.spot("view_join_unmatched", count=unmatched)
+
+    # ---- competing routes (declared FKs only) and role-playing -------------------------------------
+    def competing(self, fks: list[ForeignKeyInfo]) -> dict[tuple, str]:
+        leaving: dict[tuple[str, str], list[ForeignKeyInfo]] = {}
+        groups: dict[tuple[str, str, tuple[str, ...]], list[ForeignKeyInfo]] = {}
+        for fk in fks:
+            leaving.setdefault((fk.schema_name, fk.table), []).append(fk)
+            groups.setdefault((fk.schema_name, fk.table, tuple(fk.columns)), []).append(fk)
+        flagged: dict[tuple, str] = {}
+        for gkey, hops in groups.items():
+            reached: dict[tuple[str, str], list[int]] = {}
+            steps = [self.cap]
+
+            def walk(table: tuple[str, str], seen: frozenset, first: int) -> None:
+                reached.setdefault(table, []).append(first)
+                for nxt in leaving.get(table, []):
+                    dest = (nxt.ref_schema, nxt.ref_table)
+                    steps[0] -= 1
+                    if dest not in seen and steps[0] > 0:
+                        walk(dest, seen | {dest}, first)
+
+            for i, hop in enumerate(hops):
+                start = (hop.ref_schema, hop.ref_table)
+                walk(start, frozenset({(gkey[0], gkey[1]), start}), i)
+            for dest, firsts in sorted(reached.items()):
+                if len(firsts) > 1:
+                    gid = hashlib.sha256(repr((gkey, dest)).encode()).hexdigest()[: int(self.j("id_length"))]
+                    for i in set(firsts):
+                        hop = hops[i]
+                        flagged.setdefault((hop.schema_name, hop.table, tuple(hop.columns), hop.ref_schema, hop.ref_table, tuple(hop.ref_columns)), gid)
+        return flagged
+
+    # ---- checks and labels -------------------------------------------------------------------------
+    def distinct_values(self, schema: str, table: str, column: str) -> tuple[set[str], bool]:
+        key = (schema, table, column)
+        if key not in self.values:
+            rows = self.run(distinct_values_sql(self.dialect, self.ref(schema, table), column))
+            self.values[key] = {str(r["v"]) for r in rows}
+            if len(rows) >= self.row_cap:
+                self.partial.add(key)
+        return self.values[key], key in self.partial
+
+    def population(self, p: _Pair, child: _Stat, parent: _Stat, family: str) -> tuple[int, bool]:
+        """N for the chance-overlap test (SEMANTIC_CONTRACT section 4:176 with rulings R5, X2). Returns (N, partial)."""
+        if family == "integer":
+            if parent.low is None or parent.high is None:
+                return parent.distinct, False
+            return max(int(parent.high) - int(parent.low) + 1, parent.distinct), False
+        a, pa = self.distinct_values(p.child_schema, p.child_table, p.child_cols[0])
+        b, pb = self.distinct_values(p.parent_schema, p.parent_table, p.parent_cols[0])
+        seen = a | b
+        alphabet = len({ch for v in seen for ch in v})
+        longest = max((len(v) for v in seen), default=0)
+        ceiling = int(self.j("text_domain_base")) ** int(self.j("text_domain_exponent"))
+        size = min(alphabet**longest, ceiling) if longest <= int(self.j("text_length_bound")) else ceiling
+        return max(size, parent.distinct), pa or pb
+
+    def measure(self, child: tuple[str, str], pairs: list[_Pair]) -> dict[int, tuple[int, int | None, int | None]]:
+        """Anti-join counts for pairs of one child table in one statement: {pair index: (orphan rows, orphan distinct, filled rows)}."""
+        items = [(q.child_cols, (q.parent_schema, q.parent_table), q.parent_cols) for q in pairs]
+        row = self.run(orphan_batch_sql(self.dialect, child, items))[0]
+        out: dict[int, tuple[int, int | None, int | None]] = {}
+        for i, q in enumerate(pairs):
+            single = len(q.child_cols) == 1
+            out[i] = (
+                int(row[f"o{i}"] or 0),
+                int(row[f"od{i}"] or 0) if single else None,
+                None if single else int(row[f"t{i}"] or 0),
+            )
+        return out
+
+    def check(self, p: _Pair, measured: tuple[int, int | None, int | None]) -> JoinEdge | None:
+        multi = len(p.child_cols) > 1
+        c_stat = self.stats.get((p.child_schema, p.child_table, p.child_cols[0]))
+        k_stat = self.stats.get((p.parent_schema, p.parent_table, p.parent_cols[0]))
+        if c_stat is None or k_stat is None:
+            return None
+        orphans, orphan_distinct, filled = measured
+        total = int(filled or 0) if multi else c_stat.nonnull
+        if total == 0:
+            return None
+        inclusion = (total - orphans) / total
+        domain = None if multi else k_stat.distinct
+        child_distinct = None if multi else c_stat.distinct
+        overlap = None if multi else c_stat.distinct - int(orphan_distinct or 0)
+        c_fam = None if multi else self.family(self.col_info(p.child_schema, p.child_table, p.child_cols[0]).type_name)  # type: ignore[union-attr]
+        k_fam = None if multi else self.family(self.col_info(p.parent_schema, p.parent_table, p.parent_cols[0]).type_name)  # type: ignore[union-attr]
+        chance_p: float | None = None
+        partial = False
+        if not multi and c_fam is not None and c_fam == k_fam and inclusion > self.reject_max and domain:
+            if c_stat.distinct > domain:
+                chance_p = float(1)
+            else:
+                size, partial = self.population(p, c_stat, k_stat, c_fam)
+                chance_p = hypergeometric_right_tail(
+                    overlap or 0, domain, c_stat.distinct, size, exact_max_population=int(self.j("exact_p_max_population"))
+                )
+        return self.build_edge(p, total, orphans, inclusion, domain, child_distinct, overlap, chance_p, partial, c_stat)
+
+    def build_edge(
+        self,
+        p: _Pair,
+        total: int,
+        orphans: int,
+        inclusion: float,
+        domain: int | None,
+        child_distinct: int | None,
+        overlap: int | None,
+        chance_p: float | None,
+        partial: bool,
+        c_stat: _Stat,
+    ) -> JoinEdge:
+        sources: list[str] = []
+        flags: list[str] = []
+        evidence: list[Evidence] = []
+        enough_domain = domain is not None and domain >= self.min_domain
+        chance_ok = chance_p is not None and chance_p <= self.alpha
+        checks_pass = inclusion >= self.min_share and enough_domain and chance_ok
+        if p.declared:
+            sources.append("declared_fk")
+            disabled = any(f.disabled for f in p.declared)
+            untrusted = any(f.not_trusted for f in p.declared)
+            state = "disabled" if disabled else ("not_trusted" if untrusted else "enabled_trusted")
+            evidence.append(Evidence(kind="declared_fk", ok=state == "enabled_trusted", detail=state))
+            flags.append("declared_fk")
+            if disabled:
+                flags.append("disabled")
+            if untrusted:
+                flags.append("not_trusted")
+            label = INFERRED if (orphans or disabled or untrusted) else VERIFIED
+        else:
+            limits = [INFERRED]
+            if not enough_domain:
+                limits.append(CORROBORATION)
+            if not chance_ok:
+                limits.append(CORROBORATION)
+            label = REJECTED if inclusion <= self.reject_max else min(limits, key=_LABEL_ORDER.index)
+            sources.append("inference")
+        if p.view_names:
+            sources.append("view_sql")
+            flags.append("view_sql")
+            evidence.append(Evidence(kind="view_sql", count=len(p.view_names), ok=checks_pass))
+            if not p.declared and checks_pass:
+                label = VERIFIED
+        evidence.append(Evidence(kind="inclusion", value=inclusion, count=total - orphans, total=total, ok=inclusion >= self.min_share))
+        if orphans:
+            flags.append("orphans")
+            evidence.append(Evidence(kind="orphan_share", value=orphans / total, count=orphans, total=total))
+        if domain is not None:
+            evidence.append(Evidence(kind="key_domain", count=domain, ok=enough_domain))
+            if not enough_domain:
+                flags.append("small_key_domain")
+        if chance_p is not None:
+            evidence.append(Evidence(kind="chance_overlap", value=chance_p, count=overlap, total=child_distinct, ok=chance_ok))
+            if not chance_ok:
+                flags.append("chance_overlap")
+            if partial:
+                flags.append("partial_alphabet")
+        if domain is not None and child_distinct is not None and child_distinct > domain:
+            flags.append("child_larger_than_parent")
+        unique_child = len(p.child_cols) == 1 and c_stat.nonnull > 0 and c_stat.nonnull == c_stat.distinct
+        rel = "rel_" + hashlib.sha256(repr(p.key).encode()).hexdigest()[: int(self.j("id_length"))]
+        return JoinEdge(
+            rel_id=rel,
+            from_schema=p.child_schema,
+            from_table=p.child_table,
+            from_cols=p.child_cols,
+            to_schema=p.parent_schema,
+            to_table=p.parent_table,
+            to_cols=p.parent_cols,
+            cardinality="one_to_one" if unique_child else "many_to_one",
+            trust_level=label,
+            accepted=label == VERIFIED,
+            status_text=self.msg(f"MSG-JOIN-STATUS-{label}"),
+            sources=sources,
+            corroboration_flags=flags,
+            inclusion=inclusion,
+            orphan_rows=orphans,
+            checked_rows=total,
+            key_domain=domain,
+            child_distinct=child_distinct,
+            overlap=overlap,
+            chance_p=chance_p,
+            evidence=evidence,
+        )
+
+    # ---- run ---------------------------------------------------------------------------------------
+    def run_all(self) -> JoinEvidence:
+        fks, hidden = self.declared_fks()
+        if hidden:
+            self.spot("join_column_hidden", count=hidden)
+        wanted: dict[tuple[str, str], list[str]] = {}
+        for (schema, table), t in self.tables.items():
+            for c in t.columns:
+                if self.usable(c) and self.family(c.type_name) is not None:
+                    wanted.setdefault((schema, table), []).append(c.name)
+        for fk in fks:
+            for schema, table, cols in ((fk.schema_name, fk.table, fk.columns), (fk.ref_schema, fk.ref_table, fk.ref_columns)):
+                wanted.setdefault((schema, table), []).extend(cols)
+        edges: list[JoinEdge] = []
+        chosen: list[_Pair] = []
+        total = checked = 0
+        if wanted:
+            self.conn = self.factory([_allowed_name(self.dialect, s, t) for s, t in wanted])
+            if not self.conn.test_connection().ok:
+                raise ConfigError(self.svc.get_message("MSG-DISC-05"))
+            try:
+                self.profile_tables(wanted)
+                pairs = self.build_candidates(fks)
+                self.mark_views(pairs)
+                ordered = sorted(pairs.values(), key=lambda q: (q.rank, 0 if q.parent_declared_key else 1, q.key))
+                total = len(ordered)
+                chosen = ordered[: self.cap]
+                if total > len(chosen):
+                    self.spot("limit_reached", count=total - len(chosen))
+                found: dict[int, JoinEdge | None] = {}
+                try:
+                    for _first, child, members in self.chunks(chosen):
+                        measured = self.measure_chunk(child, members, chosen)
+                        for i in members:
+                            if measured.get(i) is not None:
+                                try:
+                                    found[i] = self.check(chosen[i], measured[i])  # type: ignore[arg-type]
+                                except (_BudgetExhausted, EgressBlockedError):
+                                    raise
+                                except Exception as exc:
+                                    self.spot("join_check_failed", table=chosen[i].child_table, schema=chosen[i].child_schema, error_type=type(exc).__name__)
+                            checked += 1
+                finally:
+                    edges = [found[i] for i in sorted(found) if found[i] is not None]  # type: ignore[misc]
+            except _BudgetExhausted:
+                self.spot("limit_reached", count=len(chosen) - checked)
+            competing = self.competing(fks)
+            self.finish_edges(edges, competing)
+        self.questions(edges)
+        self.audit_done(len(edges), total, checked)
+        return JoinEvidence(edges=edges, blind_spots=self.spots, queries_used=self.used, candidates_total=total, candidates_checked=checked)
+
+    def chunks(self, chosen: list[_Pair]) -> list[tuple[int, tuple[str, str], list[int]]]:
+        """Group the chosen pairs by child table and cut each group into statements of the configured size, best-ranked first."""
+        groups: dict[tuple[str, str], list[int]] = {}
+        for i, pair in enumerate(chosen):
+            groups.setdefault((pair.child_schema, pair.child_table), []).append(i)
+        size = int(self.j("pairs_per_statement"))
+        out = [(idx[k], child, idx[k : k + size]) for child, idx in groups.items() for k in range(0, len(idx), size)]
+        return sorted(out, key=lambda c: c[0])
+
+    def measure_chunk(
+        self, child: tuple[str, str], members: list[int], chosen: list[_Pair]
+    ) -> dict[int, tuple[int, int | None, int | None] | None]:
+        """One statement for the chunk; if it fails, each pair is tried alone so only the failing pair is left out."""
+        pairs = [chosen[i] for i in members]
+        first_error = ""
+        try:
+            got = self.measure(child, pairs)
+            return {i: got[k] for k, i in enumerate(members)}
+        except (_BudgetExhausted, EgressBlockedError):
+            raise
+        except Exception as exc:
+            first_error = type(exc).__name__
+        out: dict[int, tuple[int, int | None, int | None] | None] = {}
+        for k, i in enumerate(members):
+            error = first_error
+            out[i] = None
+            if len(members) > 1:
+                try:
+                    out[i] = self.measure(child, [pairs[k]])[0]
+                    continue
+                except (_BudgetExhausted, EgressBlockedError):
+                    raise
+                except Exception as exc:
+                    error = type(exc).__name__
+            self.spot("join_check_failed", table=pairs[k].child_table, schema=pairs[k].child_schema, error_type=error)
+        return out
+
+    def finish_edges(self, edges: list[JoinEdge], competing: dict[tuple, str]) -> None:
+        by_tables: dict[tuple, set[tuple[str, ...]]] = {}
+        for e in edges:
+            if "declared_fk" in e.sources:
+                by_tables.setdefault((e.from_schema, e.from_table, e.to_schema, e.to_table), set()).add(e.from_cols)
+        for e in edges:
+            key = (e.from_schema, e.from_table, e.from_cols, e.to_schema, e.to_table, e.to_cols)
+            if "declared_fk" in e.sources and len(by_tables[(e.from_schema, e.from_table, e.to_schema, e.to_table)]) > 1:
+                e.role_playing = True
+                e.alias = "_".join(e.from_cols)
+                e.corroboration_flags.append("role_playing")
+            gid = competing.get(key)
+            if gid is not None:
+                e.evidence.append(Evidence(kind="competing_path", detail=e.trust_level))
+                e.corroboration_flags.append("competing_path")
+                e.competing_group = gid
+                e.trust_level, e.accepted = AMBIGUOUS, False
+                e.status_text = self.msg(f"MSG-JOIN-STATUS-{AMBIGUOUS}")
+
+    def questions(self, edges: list[JoinEdge]) -> None:
+        for e in edges:
+            if e.trust_level in _QUESTION_LABELS:
+                self.spot(
+                    "relationship_label_items",
+                    table=e.from_table,
+                    schema=e.from_schema,
+                    rel_id=e.rel_id,
+                    label=e.trust_level,
+                    from_table=e.from_table,
+                    from_cols=", ".join(e.from_cols),
+                    to_table=e.to_table,
+                    to_cols=", ".join(e.to_cols),
+                    status=e.status_text,
+                )
+
+    def audit_done(self, edges: int, total: int, checked: int) -> None:
+        if self.audit is None:
+            return
+        self.audit.record_event(
+            kind="join_evidence_done",
+            rule_id=str(self.j("audit_rule_id")),
+            pid=os.getpid(),
+            protocol="SQLITE" if self.dialect == "sqlite" else "TDS",
+            remote_ip=str(self.cfg.get("network.engine_host")),
+            remote_port=int(self.svc.engine_setting("audit", "sentinel_no_port")),
+            details={"edges": edges, "candidates": total, "checked": checked, "queries": self.used},
+        )
+
+
+def propose_joins(
+    snapshot: Snapshot,
+    *,
+    data_connector_factory: Callable[[Sequence[str]], ReadOnlySqlConnector],
+    config_service: ConfigService | None = None,
+    config: EngineConfig | None = None,
+    audit_store: AuditStore | None = None,
+) -> JoinEvidence:
+    """Check candidate relationships of a structure snapshot and label each one. Never accepts anything by itself."""
+    svc = config_service or ConfigService()
+    cfg = config or svc.load()
+    return _Joiner(snapshot, data_connector_factory, svc, cfg, audit_store).run_all()

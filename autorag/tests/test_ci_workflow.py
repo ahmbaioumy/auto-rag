@@ -36,6 +36,7 @@ _REQUIRED_SYNTHETIC_TESTS = (
     "test_g2_fixture_static",
     "test_g2_sensitive",
     "test_g2_discovery",
+    "test_g2_join_evidence",
     "test_engine_import_guard",
     "test_native_tools",
     "test_tds_tls_getters",

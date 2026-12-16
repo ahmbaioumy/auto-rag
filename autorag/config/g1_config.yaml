@@ -208,3 +208,20 @@ sensitive_floor:
     digit_run: '(?<!\d)\d{9,15}(?!\d)'
   card_pattern: '(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'
   opaque_id_pattern: '(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_\-]{4,64}'
+
+join_evidence:
+  # Engine-internal (not admin-editable): constants of the relationship checks (WO-G2-DISC S3).
+  audit_rule_id: CORE-DISC-01
+  id_length: 10
+  # Pairs of one child table answered by one statement (one table scan per statement).
+  pairs_per_statement: 20
+  # Exact integer arithmetic for the chance-overlap p-value up to this population size; log-space series above it.
+  exact_p_max_population: 5000
+  # SEMANTIC_CONTRACT.md:176 fixed mathematical bounds of the estimator (not operational settings):
+  text_length_bound: 16
+  text_domain_base: 10
+  text_domain_exponent: 9
+  # Key types only (R6): number and text keys. Float, real, decimal, numeric and money columns are measures and match no family.
+  type_families:
+    integer: [int, integer, bigint, smallint, tinyint]
+    text: [char, nchar, varchar, nvarchar, text, ntext]
