@@ -103,11 +103,20 @@ class SensitivePolicy:
 
     def mask_known(self, text: str, known: Iterable[str]) -> str:
         """Replace every whole-word occurrence of a known sensitive value inside free text."""
-        values = sorted({k for k in known if k}, key=len, reverse=True)
+        values = sorted({normalize_digits(k) for k in known if k}, key=len, reverse=True)
         if not values:
             return text
         pattern = "(?<![A-Za-z0-9])(?:" + "|".join(re.escape(v) for v in values) + ")(?![A-Za-z0-9])"
-        return re.sub(pattern, self._mask_token, text, flags=re.IGNORECASE)
+        original = str(text)
+        norm = normalize_digits(original)
+        out: list[str] = []
+        cursor = 0
+        for m in re.finditer(pattern, norm, flags=re.IGNORECASE):
+            out.append(original[cursor : m.start()])
+            out.append(self._mask_token)
+            cursor = m.end()
+        out.append(original[cursor:])
+        return "".join(out)
 
     def value_class(self, value: Any) -> str | None:
         """Class id when the WHOLE value looks like a secret/contact value, else None."""

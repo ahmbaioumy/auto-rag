@@ -103,6 +103,15 @@ class MaskerTests(unittest.TestCase):
         self.assertNotIn("secret", str(token))
         self.assertIsNone(_FLOOR_ONLY.mask_value(None, whole=True))
 
+    def test_mask_known_sees_arabic_indic_digits_and_keeps_other_text(self) -> None:
+        code = "C000" + "123"
+        arabic = "C000" + "".join(chr(0x0660 + int(d)) for d in "123")
+        out = _FLOOR_ONLY.mask_known(f"see {arabic} and {code} but not C0009999", [code])
+        self.assertNotIn(arabic, out)
+        self.assertNotIn(code, out)
+        self.assertIn("C0009999", out)
+        self.assertEqual(out.count("[hidden]"), 2)
+
     def test_substrings_masked_in_free_text(self) -> None:
         text = f"call {_ARABIC_PHONE} or mail jo.doe@example.invalid card {_CARD} hash {hashlib.sha1(b'x').hexdigest()}"
         out = _FLOOR_ONLY.mask_text(text)

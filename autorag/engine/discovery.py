@@ -576,7 +576,11 @@ class _Scanner:
         rows: list[dict[str, Any]] = []
         try:
             rows = self._run(conn, self._top(value_rows, f"FROM {ref} WHERE {where}", cols))
-        except (_BudgetExhausted, EgressBlockedError):
+        except _BudgetExhausted:
+            for _, c in candidates:
+                c.sensitive, c.sensitive_reason = True, "value_check_failed"
+            raise
+        except EgressBlockedError:
             raise
         except Exception as exc:
             failed = type(exc).__name__
@@ -585,14 +589,36 @@ class _Scanner:
                 c.sensitive, c.sensitive_reason = True, "value_check_failed"
             self.spot("value_check_failed", schema=t.schema_name, table=t.name, error_type=failed)
             return
-        for i, c in candidates:
+        min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
+        for pos, (i, c) in enumerate(candidates):
             sample = [r[c.name] for r in rows if r.get(c.name) is not None]
+            filled = int(aggregate[f"c{i}"])
+            if len(sample) < min(filled, value_rows):
+                try:
+                    sample = self._follow_up(conn, ref, c, value_rows, tests[pos])
+                except _BudgetExhausted:
+                    for _, rest in candidates[pos:]:
+                        rest.sensitive, rest.sensitive_reason = True, "value_check_failed"
+                    raise
+                except EgressBlockedError:
+                    raise
+                except Exception as exc:
+                    c.sensitive, c.sensitive_reason = True, "value_check_failed"
+                    self.spot("value_check_failed", schema=t.schema_name, table=t.name, error_type=type(exc).__name__)
+                    continue
+                if len(sample) < min_rows:
+                    c.sensitive, c.sensitive_reason = True, "too_few_values"
+                    continue
             values[(t.schema_name, t.name, c.name)] = sample
             verdict = self.policy.classify_column(c.name, sample)
             if verdict.sensitive:
                 c.sensitive, c.sensitive_reason = True, str(verdict.reason)
             else:
                 c.distinct_count = int(aggregate[f"d{i}"])
+
+    def _follow_up(self, conn: ReadOnlySqlConnector, ref: str, c: ColumnInfo, value_rows: int, test: str) -> list[Any]:
+        rows = self._run(conn, self._top(value_rows, f"FROM {ref} {test}", self._q(c.name)))
+        return [r[c.name] for r in rows if r.get(c.name) is not None]
 
     def finish_sensitivity(
         self, tables: list[TableInfo], raw: _RawCatalog, values: dict[tuple[str, str, str], list[Any]]
@@ -824,8 +850,13 @@ class _Scanner:
         self, tables: list[TableInfo], raw: _RawCatalog, values: dict[tuple[str, str, str], list[Any]]
     ) -> set[tuple[str, str, str]]:
         conn = self._connect(tables)
-        for t in tables:
-            self.profile_table(conn, t, raw, values)
+        try:
+            for t in tables:
+                self.profile_table(conn, t, raw, values)
+        except _BudgetExhausted:
+            self.finish_sensitivity(tables, raw, values)
+            self.remask_known_values(tables, values)
+            raise
         exempt = self.finish_sensitivity(tables, raw, values)
         self.remask_known_values(tables, values)
         live = [t for t in tables if any(not c.sensitive and not c.unreadable for c in t.columns)]

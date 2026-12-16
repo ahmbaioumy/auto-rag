@@ -794,6 +794,107 @@ class SqlServerFixRoundTests(unittest.TestCase):
         self.assertNotIn(_SECRET_EMAIL, self._blob(snap))
 
 
+def _sparse_world() -> FakeTsql:
+    fake = _tsql_world()
+    fake.objects.append({"oid": 70, "sch": "dbo", "nm": "events", "typ": "U"})
+    fake.columns[70] = [
+        ("event_id", "int", 1),
+        ("status", "nvarchar", 2),
+        ("sparse_code", "nvarchar", 3),
+        ("sparse_mail", "nvarchar", 4),
+    ]
+    fake.data["events"] = [
+        {
+            "event_id": i,
+            "status": "open" if i % 2 else "closed",
+            "sparse_code": f"C{700000 + i}" if 300 <= i < 310 else None,
+            "sparse_mail": f"late{i}@example.invalid" if 400 <= i < 410 else None,
+        }
+        for i in range(1, 451)
+    ]
+    fake.idx_rows.append({"oid": 70, "iid": 1, "nm": "pk_events", "pk": 1, "uq": 1, "uc": 0, "ko": 1, "cn": "event_id"})
+    return fake
+
+
+class SparseColumnTests(unittest.TestCase):
+    def _cfg(self, mask: bool) -> EngineConfig:
+        cfg = _cfg(auto={"excluded_tables": ["ops_scratch"]}, auth={"users_table": "app_users"}, sql_server=True)
+        return cfg.model_copy(update={"privacy": cfg.privacy.model_copy(update={"mask_customer_data": mask})})
+
+    def test_columns_filled_only_after_the_batch_window_are_hidden_never_sampled(self) -> None:
+        for mask in (True, False):
+            fake = _sparse_world()
+            snap = _tsql_scan(fake, self._cfg(mask))
+            cols = _col_map(snap)
+            for name in ("sparse_code", "sparse_mail"):
+                self.assertTrue(cols[("events", name)].sensitive, (mask, name))
+                self.assertIsNone(cols[("events", name)].distinct_count, (mask, name))
+            self.assertFalse(cols[("events", "status")].sensitive)
+            blob = snap.model_dump_json()
+            for leak in ("C700300", "late400@example.invalid"):
+                self.assertNotIn(leak, blob, (mask, leak))
+            events = next(t for t in snap.tables if t.name == "events")
+            for row in events.samples:
+                self.assertNotIn("sparse_code", row)
+                self.assertNotIn("sparse_mail", row)
+
+    def test_follow_up_is_one_budgeted_query_per_short_column(self) -> None:
+        fake = _sparse_world()
+        _tsql_scan(fake, self._cfg(True))
+        follow = [s for s in fake.statements if "[dbo].[events]" in s and " IS NULL" in s and "[status]" not in s]
+        self.assertEqual(len(follow), 2, follow)
+
+    def test_column_still_too_short_after_the_follow_up_is_too_few_values(self) -> None:
+        fake = _sparse_world()
+        for r in fake.data["events"]:
+            if r["event_id"] >= 303:
+                r["sparse_code"] = None
+        snap = _tsql_scan(fake, self._cfg(True))
+        self.assertEqual(_col_map(snap)[("events", "sparse_code")].sensitive_reason, "too_few_values")
+
+    def test_budget_exhausted_before_the_follow_up_hides_the_column(self) -> None:
+        seen_events = 0
+        for budget in range(1, 80):
+            cfg = self._cfg(True)
+            cfg = cfg.model_copy(update={"auto_build": cfg.auto_build.model_copy(update={"max_discovery_queries": budget})})
+            fake = _sparse_world()
+            snap = _tsql_scan(fake, cfg)
+            if not any("[dbo].[events]" in s and "COUNT(*) AS n" in s for s in fake.statements):
+                continue
+            seen_events += 1
+            cols = _col_map(snap)
+            for name in ("sparse_code", "sparse_mail"):
+                self.assertTrue(cols[("events", name)].sensitive, (budget, name))
+            self.assertNotIn("C700300", snap.model_dump_json(), budget)
+            self.assertNotIn("late400@example.invalid", snap.model_dump_json(), budget)
+        self.assertGreater(seen_events, 3)
+
+
+class MaskKeyTests(unittest.TestCase):
+    def test_mask_key_names_a_privacy_bool_default_true_and_scanner_follows_it(self) -> None:
+        key = str(_SVC.engine_setting("discovery_catalog", "mask_config_key"))
+        self.assertTrue(key.startswith("privacy."), key)
+        kit = Path(__file__).resolve().parents[2] / "AutoRAG_Opus_Handoff" / "auto_rag_v6_4_agent_kit" / "CX_Knowledge_Assistant_Build_Kit"
+        schema = yaml.safe_load((kit / "config" / "config.schema.yaml").read_text(encoding="utf-8"))
+        entry = schema["privacy"][key.split(".", 1)[1]]
+        self.assertEqual(entry["type"], "bool")
+        self.assertIs(entry["default"], True)
+        base = [str(t) for t in _SVC.engine_setting("discovery_catalog", "sqlserver_tables")]
+        for value in (True, False):
+            cfg = _cfg(sql_server=True)
+            cfg = cfg.model_copy(update={"privacy": cfg.privacy.model_copy(update={key.split(".", 1)[1]: value})})
+            guard = EgressGuard.from_config(cfg, config_service=_SVC)
+
+            def make(allowed: Any, cfg: EngineConfig = cfg, guard: EgressGuard = guard) -> ReadOnlySqlConnector:
+                return ReadOnlySqlConnector(
+                    dialect="tsql", allowed_tables=list(allowed), config=cfg, egress_guard=guard,
+                    config_service=_SVC, executor=_tsql_world(),
+                )
+
+            scanner = discovery._Scanner(make(base), make, _SVC, cfg, None, None)
+            self.assertIs(scanner.mask_on, value)
+
+
 class MessageWordingTests(unittest.TestCase):
     def test_wording_matches_what_the_scan_really_does(self) -> None:
         hidden = _SVC.get_message("MSG-DISC-BS-sensitive_column_hidden")
