@@ -49,6 +49,18 @@ Per `OWNER_DECISIONS.md` `OWN-10`, zero operational values may be hard-coded; ev
 | `sources.max_rows_per_query` | Existing (`config/config.schema.yaml`, aligned `OI-01`) | Max rows per SQL query | Safety cap on rows returned by one read-only SQL query (`50000`). | `int` | `50000` | `50000` | `[100, 1000000]` | Sources > Databases |
 | `sources.max_parallel_queries` | Existing (`config/config.schema.yaml`, aligned `OI-01`) | Max concurrent SQL queries | Maximum simultaneous read-only queries sent to a source (`2`). | `int` | `2` | `2` | `[1, 16]` | Sources > Databases > Advanced |
 | `sources.index_db_free_text` | New key (schema change at G1 work order) | Search database note & comment fields | Per-source switch to index free-text note/comment columns (OFF by default; turning it on shows a privacy warning and requires ACL scope plus retention/deletion rules first; ON for synthetic dev tests). | `bool` | `false` | `false` | `[false, true]` (per-source; requires privacy warning, ACL scope & retention/deletion rules) | Sources > Databases |
+| `knowledge.store_folder` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | Knowledge store folder | Folder for saved knowledge versions; user-writable, no administrator rights. | `path` | `knowledge_store` | `knowledge_store` | any user-writable folder | Knowledge > Versions |
+| `knowledge.authority_order` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | Which source wins a clash | Most trusted source first; each of five names once; the drafted source last. | `list[string]` | `verified_admin, installed_pack, authoritative_document, data_evidence, model_draft` | `same` | validated order (section 10.2) | Knowledge > Authority |
+| `knowledge.conflict_policy` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | When two facts disagree | Locked: refuse and list both for the admin. | `enum` | `block` | `block` | locked | Knowledge > Authority |
+| `knowledge.effective_date_interval` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | How start and end dates count | Locked: start included, end excluded. | `enum` | `half_open` | `half_open` | locked | Knowledge > Authority |
+| `knowledge.provenance_hash` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | Fingerprint method for sources | Locked: SHA-256 fingerprints of every fact and input file. | `enum` | `sha256` | `sha256` | locked | Knowledge > Authority |
+| `knowledge.formula_dialect` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | SQL flavour for formulas | Flavour used to read formulas; recorded with each formula fingerprint. | `enum` | `tsql` | `tsql` | tsql or sqlite | Knowledge > Formulas |
+| `knowledge.formula_allowed_functions` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | Functions allowed in formulas | Anything not listed is refused. | `list[string]` | `SUM, COUNT, AVG, MIN, MAX, ABS, NULLIF, COALESCE, CAST` | `same` | function names | Knowledge > Formulas |
+| `knowledge.report_file_name` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | Knowledge report file name | Readable page listing every saved fact. | `string` | `knowledge_report.html` | `knowledge_report.html` | file name | Knowledge > Versions |
+| `knowledge.commit_lock_wait_sec` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | Wait for another save (seconds) | How long a save waits for a save in progress. | `int` | `30` | `30` | [1, 600] | Knowledge > Versions |
+| `knowledge.rename_retry_count` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | Folder rename retries | Retries when Windows briefly blocks a folder rename. | `int` | `5` | `5` | [1, 20] | Knowledge > Versions |
+| `knowledge.rename_retry_wait_ms` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | Folder rename retry wait (ms) | Pause between rename retries. | `int` | `200` | `200` | [50, 5000] | Knowledge > Versions |
+| `knowledge.process_time_tolerance_sec` | New (WO-G3-KNOW S0, `config/config.schema.yaml`) | Process clock tolerance (seconds) | Clock difference allowed when deciding a lock or reader marker is still live. | `int` | `5` | `5` | [1, 60] | Knowledge > Versions |
 
 ---
 
@@ -145,9 +157,10 @@ Every `PredicateNode` (used in `where_predicate` and `QueryPlanIR.filters`) is a
 
 **Deterministic Metric Resolution & Mixed-Source Router:**
 1. Exact `metric_id` / verified company definition (`verified-admin`) → 2. Installed verified pack definition (`active_variant`) → 3. Authoritative document definition → 4. Evidence-backed synonym (`D15`) → 5. Ambiguity: if `>= 2` distinct candidate metrics match with different definitions, pick the highest-precedence candidate by R9 (query-history frequency → verified proof → shortest path), label the answer, show both values if sensitivity exceeds `answer.assumption_sensitivity_tolerance` (or ask one clarifying question when `answer.ask_when_ambiguous: true`).
-**Knowledge-layer facts (G3, owner decision 2026-12-16 'Block and ask admin'):** when two or more traceable facts for the same subject remain after the date, scope, authority and scope-specificity filters and their content differs, the answer is refused, both facts are listed with source, scope, effective dates and authority, and the clash is shown to the admin to fix. This supersedes 'pick the highest-precedence candidate, label the answer, show both values' for knowledge-layer facts only. Metric-NAME ambiguity routing (answer.ask_when_ambiguous, assumption_sensitivity_tolerance) is unchanged and belongs to the G4 router. Full rule order and vectors: WO-G3-KNOW plan v4 A4/C4/C5 (added to this contract in WO-G3-KNOW S0).
 
 2. `structured_metric` compiles deterministically to `QueryPlanIR` (`0` LLM SQL calls when `answer.generated_sql_fallback: false`, `D19`); `document_prose` routes to hybrid search (`sqlite3` FTS5 + `lancedb 0.42.1` when G6-enabled, `D-REUSE-03`); `mixed` executes both and binds numbers exclusively from `structured_metric`.
+
+**Knowledge-layer facts (G3, owner decision 2026-12-16 'Block and ask admin'):** when two or more traceable facts for the same subject remain after the date, scope, authority and scope-specificity filters and their content differs, the answer is refused, both facts are listed with source, scope, effective dates and authority, and the clash is shown to the admin to fix. This supersedes 'pick the highest-precedence candidate, label the answer, show both values' for knowledge-layer facts only. Metric-NAME ambiguity routing (answer.ask_when_ambiguous, assumption_sensitivity_tolerance) is unchanged and belongs to the G4 router. Full rule order and vectors: WO-G3-KNOW plan v4 A4/C4/C5 (added to this contract in WO-G3-KNOW S0).
 
 ---
 
@@ -284,3 +297,139 @@ Minimum required: 5 positive, 5 negative, 3 adversarial. All fixtures defined in
 | `SEM-LANG-024` | negative | M7, OWN-16 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | User submits a non-English question (`"ما هو إجمالي المبيعات؟"`). | Refused before SQL/model execution with `MSG-SEM-05` (`0` SQL queries run) — Source: hand |
 | `SEM-CANCEL-025` | negative | M7, OWN-12 | `F2.fact_tickets` — Example (domain: IT Helpdesk Tickets) | Slow model generation displays streaming progress & job queue position; user clicks Cancel (or `model.request_timeout_sec=60` expires). | Generation aborts cleanly, frees worker slot, and shows `MSG-SEM-06` — Source: hand |
 | `SEM-DBA-026` | positive | M1 | `F1.fact_sales_daily` — Example (domain: Retail Sales) | Execute read-only SQL with `sources.query_timeout_sec=30`, `sources.max_rows_per_query=50000`, `sources.max_parallel_queries=2`. | Concurrent queries capped at `2`; row count capped at `50000`; >30s query cancelled cleanly — Source: hand |
+
+---
+
+## 10. Knowledge item, resolution order, formulas and store vectors (G3, WO-G3-KNOW S0) — Normative
+
+This section defines what the G3 knowledge layer stores and how it answers. It is the contract the G3 code and the held-out test cases are written against. It adds no runtime behaviour to the G0-G2 code. Where it overlaps the "Deterministic Metric Resolution" text in section 2.3, this section wins for knowledge-layer facts (the owner decision is quoted in the paragraph after the resolution list in section 2.3). Metric-name ambiguity routing stays with the G4 router.
+
+### 10.1 Knowledge item fields
+
+Every fact, definition, metric, measure or relationship that the knowledge layer holds is one item with these fields:
+
+| Field | Meaning |
+|---|---|
+| `item_id`, `kind`, `subject` | Unique id; what kind of item it is; the thing it defines (the subject is the item name for a named derived measure, section 10.4). |
+| `scope` | Dimension filter the item applies to, as canonical sorted JSON. `{}` means all. An item covers an asked scope when its key/value set is a subset of the asked scope. |
+| `effective_from`, `effective_to` | Half-open interval: `effective_from` included, `effective_to` excluded, `effective_to` null = open. `effective_to` must be later than `effective_from`; otherwise the item is rejected at build with a message and never stored as usable. |
+| `grain` | Grain keys plus time grain, for facts, measures and metrics. |
+| `additivity` | Per section 2.2: `non_additive` over `semi_additive` (average, first or last) over `additive`. |
+| `authority` | One of the five names in section 10.2. |
+| `owner` | `system` or `admin`. A build never changes an `admin` item. |
+| `trust_level` | Mapped per section 10.5. |
+| `source` | Source id plus locator: snapshot file and table/column, or pack id, version and file, or admin edit id. Locators for hidden or sensitive objects use an opaque id `hidden-<n>`, numbered in order of first reference during import (the order of the visible items that reference them), never in snapshot order and never from a hash of the name. The name-to-id mapping is not stored in the version folder or in the report. A view definition that names a hidden object is never copied. |
+| `provenance` | SHA-256 of the canonical item content plus the SHA-256 of each input it came from (snapshot file, pack file, formula hash). A snapshot without a content hash gets `hash_source: computed` from the importer. |
+| `version` | Generation number of the saved knowledge version that holds the item. |
+| `traceable` | `true` only when `source` and `provenance` are complete. An item that is not traceable is stored, shown in the report as "cannot be traced", and is never returned as current. |
+| `admin_conflict` | `true` on a system item that clashes with an admin item (rule step 0). Never a candidate. |
+
+"Current" means: active generation, `as_of` inside the interval, scope covered, traceable, and no conflict. Every answer carries the item, its source, scope, dates, grain, authority, generation and provenance.
+
+### 10.2 Authority names and order (`knowledge.authority_order`)
+
+| Authority name | Maps to the section 2.3 list item |
+|---|---|
+| `verified_admin` | 1. Exact `metric_id` / verified company definition (`verified-admin`) |
+| `installed_pack` | 2. Installed verified pack definition |
+| `authoritative_document` | 3. Authoritative document definition |
+| `data_evidence` | 4. Evidence-backed synonym (`D15`) and G2 discovery evidence |
+| `model_draft` | New lowest rank: model-drafted knowledge (`KNOWLEDGE_LAYER_SPEC.md` lists it); evidence only, never current on its own |
+
+Default order, most trusted first: `verified_admin`, `installed_pack`, `authoritative_document`, `data_evidence`, `model_draft`. The admin can change it in `knowledge.authority_order`. Validator (a bad value is rejected on save with a message): every one of the five names appears exactly once; `model_draft` is last and never above `verified_admin` or `installed_pack`. Unknown, missing or repeated names are rejected.
+
+### 10.3 Resolution order for `resolve(subject, scope, as_of)`
+
+Only items of the active generation are candidates. The order is fixed:
+
+- **Step 0 (build time, admin rule):** when a build produces a system item for the same subject and scope with an overlapping interval as an `owner = admin` item and a different content hash, the admin item is kept, the system item is stored with `admin_conflict = true` and is never a candidate. The report lists it.
+- **Step 1 (build time):** an item whose `effective_to` is not later than `effective_from` is rejected with a message and never stored as usable.
+- **Step 2, date filter, computed over scope-covering items only:** candidates are items whose scope is a subset of the asked scope and whose half-open interval contains `as_of`. If none, the result is `expired_or_not_yet_effective` when a scope-covering item exists outside `as_of`; otherwise `unknown` (this includes the case where the scope filter leaves no item at all).
+- **Step 3, scope filter:** drop every item whose scope is not a subset of the asked scope (`{}` covers all). Applied together with step 2 so the expired check never counts items from other scopes.
+- **Step 4, authority:** the top rank is the highest rank (by `knowledge.authority_order`) among the remaining candidates, traceable or not.
+- **Step 5, traceability:** if any untraceable candidate has a rank equal to or higher than the best traceable candidate, refuse with `untraceable`; there is no fall-through to a lower rank. Untraceable items ranked below the best traceable one are ignored and listed.
+- **Step 6, draft:** if the top rank is `model_draft`, refuse with `needs_confirmation`.
+- **Step 7, scope specificity within the top rank:** keep the most specific covering scopes (a strict superset scope beats a subset scope). Two covering scopes where neither contains the other give `conflict`. Scope never outranks authority: a higher rank with a broad scope beats a lower rank with a specific scope.
+- **Step 8, content:** remaining items with different content hashes give `conflict`, listing both sources, both date ranges and both authorities. The same content hash gives one answer and lists all sources.
+
+Refusal messages are `MSG-KNW-01` (unknown), `MSG-KNW-02` (expired or not yet effective), `MSG-KNW-03` (untraceable), `MSG-KNW-04` (needs confirmation), `MSG-KNW-05` (conflict). `MSG-KNW-06` is used when a rollback is refused or the store version is unknown. The text is in `config/strings.en.yaml`. The policy `knowledge.conflict_policy = block` is locked; there is no "pick the newest".
+
+### 10.4 Formula AST and allow-list (`V6-06`, G3 part)
+
+A formula is parsed by the pinned `sqlglot` parser using `knowledge.formula_dialect` and walked against an allow-list. Anything else is refused with a message. The existing token check in `pack_validator.py` stays as the first gate; the AST check runs after it.
+
+- Allowed nodes: column references to declared measures (including a bare single measure id as the whole formula), numeric literals, `+ - * /`, parentheses, unary minus, `SUM`, `COUNT`, `COUNT(DISTINCT ...)`, `AVG`, `MIN`, `MAX`, `ABS`, `NULLIF`, `COALESCE`, `CAST` to a numeric type only, `CASE` on declared dimensions, and the comparisons `=`, `<>`, `<`, `<=`, `>`, `>=` only inside `CASE` or `WHERE` predicates. The function list is `knowledge.formula_allowed_functions`.
+- A top-level `name = expr` is a named derived measure: the name becomes the item subject and the AST is `expr`.
+- An average of per-row ratios (for example `AVG(ABS(a - b) / c)`) is imported as a separate metric with additivity `non_additive` and the flag `row_ratio_average`. The report calls it "average of per-row ratios". It is never rewritten to sum over sum and never combined across grains.
+- Nested aggregates and raw SQL are refused.
+- Hash input (formula hash = SHA-256): custom canonical JSON of the allowed AST (node type, sorted children where order does not matter, normalised literals). Identifiers keep their written case. A numeric literal keeps its written type (`1` and `1.0` differ). The dialect is part of the hash input, so a dialect change gives a new hash. Provenance stores the dialect and the `sqlglot` version. Whitespace, parenthesis-only and nested-`CASE` layout differences give the same hash; any operand change gives a new hash.
+
+### 10.5 Guards, division and vocabulary
+
+- **Guards (D6):** a request names group-by dimensions. Refused: SUM of a `non_additive` measure across any dimension; SUM of a `semi_additive` measure across its time dimension (the declared first, last or average is used); a ratio computed as an average of row ratios; any join that multiplies rows of the measure's home fact (one-to-many fan-out from the relationship cardinality) unless pre-aggregated to the fact grain. Only relationships with `accepted = true` are usable. For allowed cases the guard returns a plan built with the `sqlglot` builder API (pre-aggregation to the fact grain, last-per-period, sum over sum), not string concatenation.
+- **Division:** follows sections 2.2 item 3 and 4 exactly: `CAST(agg(num) AS DOUBLE) / NULLIF(CAST(agg(den) AS DOUBLE), 0)` (the `sqlglot` dialect form, for example FLOAT on `tsql`). Integer division never truncates; a zero denominator gives `NULL` shown as "no data", never `0` or an error.
+- **Trust levels map one way:** `verified-proof` to `verified`, `inferred` to `inferred`, `corroboration_needed` to `low`, `ambiguous` to `conflicting`, `rejected` is not imported as usable.
+- **Direction enum:** stored values are `higher_better`, `lower_better`, `target_band`, `none`. The word `neutral` used elsewhere in this contract means the same as `none`.
+
+### 10.6 Knowledge store rules covered by vectors
+
+The store layout and commit order are in `PUBLICATION_CONTRACT.md` section 1 (G3 commit order) and section 2 (recovery). The vectors below fix the expected results. The G3/G5 split is in `TRACEABILITY.md`.
+
+### 10.7 Acceptance Test Vectors (`KNW-*`)
+
+All fixtures are the neutral synthetic fixture and answer key built in WO-G3-KNOW S1; expected values are authored by hand, independently of the product code. Dates are ISO dates; intervals are half-open. "Rank" is the position in the default `knowledge.authority_order`.
+
+| ID | Category | Gap IDs | Fixture & Domain | Scenario & Input | Expected Value & Source |
+|---|---|---|---|---|---|
+| `KNW-CONF-001` | adversarial | V6-05 | Neutral pack, subject `s1` | Two traceable items, same authority, same scope `{}`, intervals `[2026-01-01, 2026-12-31)` overlap, different content hash. `resolve(s1, {}, 2026-06-01)`. | Refused `conflict` with `MSG-KNW-05`, both sources, dates and authorities listed — Source: hand (rule step 8) |
+| `KNW-CONF-002` | positive | V6-05 | Neutral pack | Same as 001 but the first item is `verified_admin`, the second `installed_pack`. | The `verified_admin` item is returned, with the lower-ranked item not used — Source: hand (step 4) |
+| `KNW-CONF-003` | positive | V6-05 | Neutral pack | Same authority; item A scope `{}`, item B scope `{region: north}`; ask scope `{region: north}`. | Item B returned (specific beats broad at the same rank) — Source: hand (step 7) |
+| `KNW-CONF-004` | positive | V6-05 | Neutral pack | Item A `verified_admin` scope `{}`; item B `installed_pack` scope `{region: north}`; ask `{region: north}`. | Item A returned (higher rank with broad scope beats lower rank with specific scope) — Source: hand (step 7) |
+| `KNW-CONF-005` | adversarial | V6-05 | Neutral pack | Same authority; item A scope `{region: north}`, item B scope `{channel: web}`; ask `{region: north, channel: web}`; different content. | Refused `conflict` (incomparable scopes) — Source: hand (step 7) |
+| `KNW-CONF-006` | negative | V6-05 | Neutral pack | One item `[2026-01-01, 2026-03-01)`; ask `as_of = 2026-03-01`. | `expired_or_not_yet_effective`, `MSG-KNW-02`; the end date is excluded — Source: hand (step 3) |
+| `KNW-CONF-007` | negative | V6-05 | Neutral pack | One item `[2026-03-01, null)`; ask `as_of = 2026-02-28`. | `expired_or_not_yet_effective`, `MSG-KNW-02` — Source: hand (step 3) |
+| `KNW-CONF-008` | negative | V6-05 | Neutral pack | Subject `s9` has no item at all. | `unknown`, `MSG-KNW-01` — Source: hand (steps 2-3) |
+| `KNW-CONF-009` | adversarial | V6-05 | Neutral pack | Top-rank item has no source or provenance (`traceable = false`); a traceable item exists at a lower rank. | Refused `untraceable`, `MSG-KNW-03`; no fall-through to the lower rank — Source: hand (step 5) |
+| `KNW-CONF-010` | positive | V6-05 | Neutral pack | Untraceable item at rank 4; traceable item at rank 2. | Rank 2 item returned; the untraceable item is listed as ignored — Source: hand (step 5) |
+| `KNW-CONF-011` | negative | V6-05 | Neutral pack | Only a `model_draft` item matches. | Refused `needs_confirmation`, `MSG-KNW-04` — Source: hand (step 6) |
+| `KNW-CONF-012` | positive | V6-05 | Neutral pack | Two traceable items, same rank, same scope, overlapping dates, same content hash, different sources. | One answer, both sources listed — Source: hand (step 8) |
+| `KNW-CONF-013` | negative | V6-05 | Neutral pack | An item with `effective_to = 2026-01-01` and `effective_from = 2026-01-01` (empty interval), and another with `effective_to` earlier than `effective_from`. | Both rejected at build with a message, never stored as usable (bad interval) — Source: hand (step 1) |
+| `KNW-CONF-014` | positive | V6-05 | Neutral pack | An item exists only for scope `{region: south}`, and a different item exists for `{region: north}` outside `as_of`; ask `{region: east}`. | `unknown`, not `expired_or_not_yet_effective`: the expired check uses scope-covering items only — Source: hand (steps 2-3) |
+| `KNW-CONF-015` | negative | V6-05 | Neutral pack | An item for scope `{region: north}` expired at `as_of`; no other item; ask `{region: north}`. | `expired_or_not_yet_effective`, `MSG-KNW-02` — Source: hand (step 3) |
+| `KNW-ADM-001` | adversarial | V6-05 | Neutral pack | An `owner = admin` item exists; a rebuild produces a system item for the same subject, scope and overlapping dates with different content. | Admin item kept and returned; the system item is stored with `admin_conflict = true`, is never a candidate, and is listed in the report — Source: hand (step 0) |
+| `KNW-AUTH-001` | negative | V6-05 | Config validation | `knowledge.authority_order` set to (a) a list missing `data_evidence`, (b) a list with `verified_admin` twice, (c) `model_draft` first, (d) `model_draft` above `installed_pack`, (e) an unknown name. | Each is rejected on save with a message and the previous order stays; a valid reorder of the middle three is accepted and changes the winner in `KNW-CONF-002` accordingly — Source: hand (validator, section 10.2) |
+| `KNW-ATOM-001` | adversarial | V6-05, OI-19 | Store, test hook | One injected kill after each of the six commit steps (lock, write files into staging, manifest last, rename staging to the version folder, one meta transaction, release lock), then the startup sweep. A reader reads concurrently during every run. | After every kill the previous version is active and its manifest verifies; the reader only ever sees one complete version, never a mix; 6 kills for 6 steps — Source: hand (`PUBLICATION_CONTRACT.md` section 1) |
+| `KNW-RB-001` | positive | V6-05 | Store | Versions v001 and v002 built; `resolve` answers recorded on v002; one rollback call. | Active version is v001 after one call and one transaction; its answers are byte-equal to the answers recorded when v001 was active — Source: hand |
+| `KNW-ROLLFWD-001` | adversarial | V6-05 | Store | v001 and v002 built; rollback to v001; build again. | The new version is v003 (a recorded number is never reused); v002 stays intact and is still a valid roll-forward target until cleanup — Source: hand |
+| `KNW-GC-001` | adversarial | V6-05 | Store | `knowledge.versions_to_keep` smaller than the number of versions; one older version is pinned by a live reader. | Cleanup keeps the active version, the rollback target and the pinned version; it deletes only older unpinned versions — Source: hand |
+| `KNW-GC-002` | adversarial | V6-05 | Store | A reader pins v002; rollback to v001; cleanup runs. | v002 is kept until the pin is released; the pinned reader still gets v002 answers; the next reader gets v001 — Source: hand |
+| `KNW-PIN-002` | adversarial | OI-19 | Store | A reader pin and a commit lock whose process id is not running. | Both are stale; the pin row is removed and the lock taken over, both recorded — Source: hand (`PUBLICATION_CONTRACT.md` section 2) |
+| `KNW-PIN-003` | adversarial | OI-19 | Store | Process id alive but its create time differs from the stored value by more than `knowledge.process_time_tolerance_sec` (process id reused). | Stale, for both a reader pin and the lock — Source: hand |
+| `KNW-PIN-004` | adversarial | OI-19 | Store | Stored boot time differs from the current boot time by more than `knowledge.process_time_tolerance_sec`. | Stale, for both a reader pin and the lock — Source: hand |
+| `KNW-PIN-005` | adversarial | OI-19 | Store | Boot time read twice with an offset inside `knowledge.process_time_tolerance_sec`; process id alive and create time equal. | NOT stale: the lock and the pin are left alone — Source: hand |
+| `KNW-LOCK-002` | adversarial | OI-19 | Store | Two starters find the same stale lock at once. | Exactly one holds the lock afterwards (rename to a unique stale name, re-check, then exclusive create); the loser waits up to `knowledge.commit_lock_wait_sec` — Source: hand |
+| `KNW-ORPH-001` | adversarial | OI-19 | Store | A version folder exists on disk that has no row in the version table (a crash left it). | Deleted at startup and the deletion is recorded with its number and file count; its number may be reallocated only if above every recorded number — Source: hand (`PUBLICATION_CONTRACT.md` section 2) |
+| `KNW-WM-001` | positive | OI-19 | Store | Version v001 holds a per-source watermark; v002 is built without that source refreshing. | v002 carries the v001 watermark forward unchanged — Source: hand |
+| `KNW-VER-001` | negative | OI-19 | Store | Store `schema_version` is 1 and is stamped at creation; a copy is edited to a newer or unknown version. | The current version opens; the newer or unknown one is refused with `MSG-KNW-06` and nothing changes. Migration machinery is G5 — Source: hand |
+| `KNW-PROV-001` | positive | V6-06 | Neutral pack | Resolve any current item and follow its provenance. | The trace reaches the snapshot or pack file and its SHA-256, and the formula hash for formula items; changing one input byte changes the provenance hash — Source: hand |
+| `KNW-DIV-001` | positive | V6-06 | Neutral fixture, integer columns | Ratio of integer `1` over integer `3`. | `0.3333...` not `0` — Source: hand |
+| `KNW-DIV-002` | negative | V6-06 | Neutral fixture | Ratio whose denominator is `0`. | `NULL` shown as "no data", never `0` and never an error — Source: hand |
+| `KNW-DIV-003` | adversarial | V6-06 | Compiled text, dialect `tsql` | Compile a ratio metric. | The text has `CAST(... AS FLOAT)` on both operands and `NULLIF(..., 0)` on the denominator (string/AST check, no SQL Server run) — Source: hand |
+
+### 10.8 `CORE-METRIC-02` (G3 part) case list
+
+`CORE-METRIC-02` is defined here and by the vectors above only. The older benchmark protocol file is a historical record and is not a source. Held-out means the cases are not visible to the person writing the product code before the tests are written against them. Expected values are authored independently: by hand, with the arithmetic written out, by a different model from the implementer, and committed before any resolver or guard code. Each case lists its arithmetic and the resolution step it exercises.
+
+| ID | Case | Expected result |
+|---|---|---|
+| `CORE-METRIC-02-G3-01` | Distinct count over a repeated key | Recomputed from base keys; never a sum of sub-grain distinct counts |
+| `CORE-METRIC-02-G3-02` | Request finer than the stored grain | Refused with `MSG-SEM-04`; no SQL run |
+| `CORE-METRIC-02-G3-03` | Join that fans out a fact | Refused, or correct after pre-aggregation to the fact grain |
+| `CORE-METRIC-02-G3-04` | Definition that changes on a date | Answer as of before the change differs from after the change, each equal to the answer key |
+| `CORE-METRIC-02-G3-05` | Date interval at a month boundary | Half-open: the end date belongs to the next period |
+| `CORE-METRIC-02-G3-06` | Semi-additive balance over time | Last value per period, never a sum over time (as `SEM-ADD-001`) |
+| `CORE-METRIC-02-G3-07` | Ratio | Sum over sum with the division form of section 10.5 (as `SEM-RAT-002`) |
+| `CORE-METRIC-02-G3-08` | Authority or date conflict | Refused with the conflict message; both sides listed |
+| `CORE-METRIC-02-G3-09` | Fixed-sum metric through the registry | Same number as `CORE-METRIC-01`'s independently stated expected value (harness not run) |
+
+Cases that stay for G4: plan EXPLAIN parity and the natural-language route.

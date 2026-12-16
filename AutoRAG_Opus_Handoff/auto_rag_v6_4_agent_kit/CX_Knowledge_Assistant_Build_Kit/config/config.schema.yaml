@@ -1249,10 +1249,182 @@ knowledge:
     - day
     - week
     screen: Knowledge > Advanced
-    help: 'Optional speed aid: pre-built summaries made at each refresh. A summary is never the source of an answer''s number; numbers always come from a live read-only query (knowledge layer K4, no data copy).'
+    help: 'Optional speed aid: pre-built summaries made at each refresh. Not used before the question-answering phase (G4); the value is kept for later. A summary is never the source of an answer''s number; numbers always come from a live read-only query (knowledge layer K4, no data copy).'
     admin_label: Pre-built summary time grains
-    description: 'Optional speed aid: pre-built summaries made at each refresh. A summary is never the source of an answer''s number; numbers always come from a live read-only query (knowledge layer K4, no data copy).'
+    description: 'Optional speed aid: pre-built summaries made at each refresh. Not used before the question-answering phase (G4); the value is kept for later. A summary is never the source of an answer''s number; numbers always come from a live read-only query (knowledge layer K4, no data copy).'
     recommended: *id012
+    group: knowledge
+    tier: Advanced
+  store_folder:
+    type: path
+    default: knowledge_store
+    screen: Knowledge > Versions
+    help: Folder for saved knowledge versions. Needs no administrator rights. A relative name is placed under the app folder; a full path is also allowed.
+    admin_label: Knowledge store folder
+    description: Folder where the app keeps each saved version of its business knowledge. It must be a folder your own Windows account can write to; a relative name is placed under the app folder.
+    recommended: knowledge_store
+    group: knowledge
+    tier: Advanced
+  authority_order:
+    type: list[string]
+    default:
+    - verified_admin
+    - installed_pack
+    - authoritative_document
+    - data_evidence
+    - model_draft
+    screen: Knowledge > Authority
+    help: Most trusted first - verified_admin, installed_pack, authoritative_document, data_evidence, model_draft. Each name exactly once; model_draft stays last. Changing the order changes which fact wins when two sources disagree.
+    admin_label: Which source wins a clash
+    description: Order of trust when two sources define the same fact, most trusted first. Each of the five names must appear exactly once, and the AI-drafted source must stay last, so it never outranks an admin-verified or installed-pack fact.
+    recommended:
+    - verified_admin
+    - installed_pack
+    - authoritative_document
+    - data_evidence
+    - model_draft
+    group: knowledge
+    tier: Advanced
+  conflict_policy:
+    type: enum
+    allowed:
+    - block
+    default: block
+    locked: true
+    screen: Knowledge > Authority
+    help: Safety rule, always on. The question is refused and both facts are listed for the admin.
+    admin_label: When two facts disagree
+    description: Always refuse to answer when two equally trusted facts disagree, and show both to the admin to fix. The app never guesses or picks the newest.
+    recommended: block
+    group: knowledge
+    tier: Advanced
+  effective_date_interval:
+    type: enum
+    allowed:
+    - half_open
+    default: half_open
+    locked: true
+    screen: Knowledge > Authority
+    help: Safety rule, always on. Start date included, end date excluded.
+    admin_label: How start and end dates count
+    description: A fact is valid from its start date up to, but not including, its end date. Locked so a date boundary never counts a fact twice.
+    recommended: half_open
+    group: knowledge
+    tier: Advanced
+  provenance_hash:
+    type: enum
+    allowed:
+    - sha256
+    default: sha256
+    locked: true
+    screen: Knowledge > Authority
+    help: Safety rule, always on. Uses SHA-256 fingerprints.
+    admin_label: Fingerprint method for sources
+    description: Method used to fingerprint each fact and the files it came from, so any answer can be traced and any change is detected. Locked.
+    recommended: sha256
+    group: knowledge
+    tier: Advanced
+  formula_dialect:
+    type: enum
+    allowed:
+    - tsql
+    - sqlite
+    default: tsql
+    screen: Knowledge > Formulas
+    help: tsql = SQL Server (default for company data). sqlite = built-in synthetic test data. The choice is recorded with each formula fingerprint.
+    admin_label: SQL flavour for formulas
+    description: The SQL flavour used to read business formulas before they are checked. Use the SQL Server setting for company data; the SQLite setting is for the built-in test data.
+    recommended: tsql
+    group: knowledge
+    tier: Advanced
+  formula_allowed_functions:
+    type: list[string]
+    default:
+    - SUM
+    - COUNT
+    - AVG
+    - MIN
+    - MAX
+    - ABS
+    - NULLIF
+    - COALESCE
+    - CAST
+    screen: Knowledge > Formulas
+    help: Function names a formula may use (upper case). Plain arithmetic, CASE and comparisons inside conditions are always allowed. Unlisted functions are refused.
+    admin_label: Functions allowed in formulas
+    description: Functions a business formula may use. Anything not listed is refused with a message, so a formula can never run free-form SQL.
+    recommended:
+    - SUM
+    - COUNT
+    - AVG
+    - MIN
+    - MAX
+    - ABS
+    - NULLIF
+    - COALESCE
+    - CAST
+    group: knowledge
+    tier: Advanced
+  report_file_name:
+    type: string
+    default: knowledge_report.html
+    screen: Knowledge > Versions
+    help: File name of the readable page that lists every saved fact in plain words - where it came from, who decided it, and for which dates and scope.
+    admin_label: Knowledge report file name
+    description: File name of the readable page that lists every saved fact in plain words - where it came from, who decided it, and for which dates and scope.
+    recommended: knowledge_report.html
+    group: knowledge
+    tier: Basic
+  commit_lock_wait_sec:
+    type: int
+    default: 30
+    range:
+    - 1
+    - 600
+    screen: Knowledge > Versions
+    help: How long a save waits for another save in progress to finish before giving up and leaving the current version untouched.
+    admin_label: Wait for another save (seconds)
+    description: How long a save waits for another save in progress to finish before giving up and leaving the current version untouched.
+    recommended: 30
+    group: knowledge
+    tier: Advanced
+  rename_retry_count:
+    type: int
+    default: 5
+    range:
+    - 1
+    - 20
+    screen: Knowledge > Versions
+    help: How many times to retry when Windows briefly blocks renaming a finished version folder (for example, a virus scanner holding it).
+    admin_label: Folder rename retries
+    description: How many times to retry when Windows briefly blocks renaming a finished version folder (for example, a virus scanner holding it).
+    recommended: 5
+    group: knowledge
+    tier: Advanced
+  rename_retry_wait_ms:
+    type: int
+    default: 200
+    range:
+    - 50
+    - 5000
+    screen: Knowledge > Versions
+    help: Pause between folder rename retries, in milliseconds.
+    admin_label: Folder rename retry wait (ms)
+    description: Pause between folder rename retries, in milliseconds.
+    recommended: 200
+    group: knowledge
+    tier: Advanced
+  process_time_tolerance_sec:
+    type: int
+    default: 5
+    range:
+    - 1
+    - 60
+    screen: Knowledge > Versions
+    help: Allowed clock difference when deciding whether a left-over lock or reader marker belongs to a program that is still running. A larger value treats more markers as live.
+    admin_label: Process clock tolerance (seconds)
+    description: Allowed clock difference when deciding whether a left-over lock or reader marker belongs to a program that is still running. A larger value treats more markers as live.
+    recommended: 5
     group: knowledge
     tier: Advanced
 refresh:

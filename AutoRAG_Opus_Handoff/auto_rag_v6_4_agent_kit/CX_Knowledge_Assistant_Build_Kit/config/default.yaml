@@ -134,6 +134,32 @@ knowledge:
   summary_grains:
   - day
   - week
+  store_folder: knowledge_store
+  authority_order:
+  - verified_admin
+  - installed_pack
+  - authoritative_document
+  - data_evidence
+  - model_draft
+  conflict_policy: block
+  effective_date_interval: half_open
+  provenance_hash: sha256
+  formula_dialect: tsql
+  formula_allowed_functions:
+  - SUM
+  - COUNT
+  - AVG
+  - MIN
+  - MAX
+  - ABS
+  - NULLIF
+  - COALESCE
+  - CAST
+  report_file_name: knowledge_report.html
+  commit_lock_wait_sec: 30
+  rename_retry_count: 5
+  rename_retry_wait_ms: 200
+  process_time_tolerance_sec: 5
 refresh:
   semantic_drift_threshold: 0.2
   mode: scheduled
