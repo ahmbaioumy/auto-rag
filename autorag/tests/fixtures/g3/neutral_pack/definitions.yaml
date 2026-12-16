@@ -50,7 +50,7 @@ kpis:
   - {id: RETURN_GAP, name: Absolute gap between sales and returns, category: Sales, unit: currency, direction: lower_better, formula: "SUM(ABS(sales_amount - returns_amount))", additivity: non_additive}
   # top-level name = expression: a named derived measure
   - {id: NET_SALES, name: Net sales, category: Sales, unit: currency, direction: higher_better, formula: "NET_SALES = sales_amount - returns_amount", additivity: additive}
-  # fixed SUM over the generated table (CORE-METRIC-02-G3-09 shape)
+  # fixed SUM on the generated table (CORE-METRIC-02-G3-09 shape)
   - {id: CORE_AMOUNT_SUM, name: Generated amount sum, category: Sales, unit: currency, direction: none, formula: "SUM(core_amount)", additivity: additive}
   # header-level measure (fan-out case)
   - {id: SHIPPING_TOTAL, name: Shipping total, category: Orders, unit: currency, direction: none, formula: "SUM(shipping_fee)", additivity: additive}
@@ -76,7 +76,7 @@ kpis:
       SUM_OVER_PEAK:
         formula: SUM(fulfilled) / MAX(requested)
         meaning: Total fulfilled over the largest single request count.
-  # average of per-row ratios (kept as its own metric, never rewritten to sum over sum), with a comparison in the where filter
+  # average of per-row ratios (kept as its own metric, never rewritten to a ratio of sums), with a comparison in the where filter
   - {id: AVG_ROW_FULFIL, name: Average of per-row fulfilment ratios, category: Service, unit: percent, direction: higher_better, formula: "AVG(fulfilled / requested)", additivity: non_additive, where: "requested > 0"}
 glossary:
   - {term: sales total, kpi: SALES_TOTAL, synonyms_en: [total sales]}

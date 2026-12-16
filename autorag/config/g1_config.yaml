@@ -239,6 +239,21 @@ join_evidence:
     integer: [int, integer, bigint, smallint, tinyint]
     text: [char, nchar, varchar, nvarchar, text, ntext]
 
+knowledge_import:
+  # Engine-internal (not admin-editable): constants of the knowledge import (WO-G3-KNOW S2).
+  # Pack items and snapshot items carry no dates; this start date is used for them (dates are never read from snapshot columns).
+  default_effective_from: "1900-01-01"
+  hidden_id_prefix: "hidden-"
+  # D10: how an authority name maps to a trust level when an item does not state one.
+  authority_trust:
+    verified_admin: verified
+    installed_pack: verified
+    authoritative_document: verified
+    data_evidence: inferred
+    model_draft: low
+  pack_authority: installed_pack
+  snapshot_authority: data_evidence
+
 discovery_report:
   # Engine-internal (not admin-editable): file naming, page structure and style of the owner report (WO-G2-DISC S4).
   audit_rule_id: CORE-DISC-01

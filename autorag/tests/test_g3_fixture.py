@@ -306,7 +306,7 @@ class G3DatedItemsTest(unittest.TestCase):
                 self.assertTrue((_PACK / src["file"]).is_file())
 
     def test_comments_state_no_outcome_words(self) -> None:
-        for name in ("dated_definitions.yaml", "extra_formulas.yaml"):
+        for name in ("dated_definitions.yaml", "extra_formulas.yaml", "definitions.yaml"):
             for line in (_PACK / name).read_text(encoding="utf-8").splitlines():
                 if line.lstrip().startswith("#"):
                     self.assertNotRegex(line, r"(?i)\b(must be refused|must|wins|beats|over)\b", line)

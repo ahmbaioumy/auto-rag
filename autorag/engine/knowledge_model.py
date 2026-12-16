@@ -1,0 +1,227 @@
+"""Typed knowledge item (SC 10.1), authority names (10.2), trust map (D10), canonical JSON and provenance hashes (10.5)."""
+
+from __future__ import annotations
+
+import datetime as _dt
+import hashlib
+import json
+from typing import Any, Literal, Sequence
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from autorag.engine.config import get_message
+
+AUTHORITY_NAMES: tuple[str, ...] = ("verified_admin", "installed_pack", "authoritative_document", "data_evidence", "model_draft")
+TRUST_LEVELS: tuple[str, ...] = ("verified", "inferred", "low", "conflicting", "not_usable")
+OWNERS: tuple[str, ...] = ("system", "admin")
+DIRECTIONS: tuple[str, ...] = ("higher_better", "lower_better", "target_band", "none")
+_SEMI_FORMS: tuple[str, ...] = ("avg", "first", "last")
+_ADDITIVE_PLAIN: tuple[str, ...] = ("additive", "non_additive")
+_SEMI_PREFIX = "semi_additive:"
+_NON_PREFIX = "non_additive:"
+_NEUTRAL = "neutral"
+_NONE = "none"
+_TRUST_MAP: dict[str, str] = {
+    "verified-proof": "verified",
+    "inferred": "inferred",
+    "corroboration_needed": "low",
+    "ambiguous": "conflicting",
+    "rejected": "not_usable",
+}
+_FALLBACK_TRUST = "not_usable"
+_REASON_RANGE = "not_later_than_effective_from"
+_REASON_TRACE = "traceable_needs_source_and_provenance"
+_REASON_ADDITIVITY = "bad_additivity"
+_REASON_DIRECTION = "bad_direction"
+_ENCODING = "utf-8"
+_KIND_FALLBACK = "x"
+
+
+class ItemSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    kind: str
+    locator: str
+    file: str | None = None
+    pack_id: str | None = None
+    pack_version: str | None = None
+    edit_id: str | None = None
+    draft_id: str | None = None
+    hidden_refs: list[str] = Field(default_factory=list)
+
+
+class InputHash(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    name: str
+    sha256: str
+    hash_source: str | None = None
+
+
+class Provenance(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    item_sha256: str
+    inputs: list[InputHash] = Field(default_factory=list)
+    hash_source: str | None = None
+    formula_hash: str | None = None
+    dialect: str | None = None
+    sqlglot_version: str | None = None
+
+
+class Grain(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    keys: list[str] = Field(default_factory=list)
+    time_grain: str | None = None
+
+
+class KnowledgeItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    item_id: str
+    kind: str
+    subject: str
+    scope: dict[str, str] = Field(default_factory=dict)
+    effective_from: _dt.date
+    effective_to: _dt.date | None = None
+    grain: Grain = Field(default_factory=Grain)
+    additivity: str | None = None
+    authority: Literal[AUTHORITY_NAMES]  # type: ignore[valid-type]
+    owner: Literal[OWNERS]  # type: ignore[valid-type]
+    trust_level: Literal[TRUST_LEVELS]  # type: ignore[valid-type]
+    source: ItemSource | None = None
+    provenance: Provenance | None = None
+    version: int = 1
+    traceable: bool = True
+    admin_conflict: bool = False
+    usable: bool = True
+    unusable_reason: str | None = None
+    content: dict[str, Any] = Field(default_factory=dict)
+    content_sha256: str = ""
+
+    @field_validator("additivity")
+    @classmethod
+    def _additivity_form(cls, value: str | None) -> str | None:
+        if value is None or value in _ADDITIVE_PLAIN:
+            return value
+        if value.startswith(_NON_PREFIX) and len(value) > len(_NON_PREFIX):
+            return value
+        if value.startswith(_SEMI_PREFIX) and value[len(_SEMI_PREFIX):] in _SEMI_FORMS:
+            return value
+        raise ValueError(get_message("MSG-CFG-03", config_key="additivity", detail=_REASON_ADDITIVITY))
+
+    @model_validator(mode="after")
+    def _checks(self) -> "KnowledgeItem":
+        if self.effective_to is not None and self.effective_to <= self.effective_from:
+            raise ValueError(get_message("MSG-CFG-03", config_key="effective_to", detail=_REASON_RANGE))
+        if self.traceable and (self.source is None or self.provenance is None):
+            raise ValueError(get_message("MSG-CFG-03", config_key="traceable", detail=_REASON_TRACE))
+        return self
+
+    @property
+    def eligible(self) -> bool:
+        return self.traceable and not self.admin_conflict and self.usable and self.trust_level != _FALLBACK_TRUST
+
+    def covers_date(self, day: _dt.date) -> bool:
+        return self.effective_from <= day and (self.effective_to is None or day < self.effective_to)
+
+
+def map_trust(label: str) -> str:
+    """D10: one-way map from the join-evidence label to the stored trust level; unknown labels are not usable."""
+    return _TRUST_MAP.get(label, _FALLBACK_TRUST)
+
+
+def normalize_direction(value: str) -> str:
+    if value == _NEUTRAL:
+        return _NONE
+    if value not in DIRECTIONS:
+        raise ValueError(get_message("MSG-CFG-03", config_key="direction", detail=_REASON_DIRECTION))
+    return value
+
+
+def canonical_json(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def sha256_hex(data: str | bytes) -> str:
+    raw = data.encode(_ENCODING) if isinstance(data, str) else data
+    return hashlib.sha256(raw).hexdigest()
+
+
+def item_sha256(doc: dict[str, Any]) -> str:
+    return sha256_hex(canonical_json(doc))
+
+
+def build_provenance(
+    content: dict[str, Any],
+    inputs: Sequence[tuple[str, bytes | str, str | None]],
+    formula_hash: str | None = None,
+    dialect: str | None = None,
+    sqlglot_version: str | None = None,
+) -> Provenance:
+    """Item hash over the content, every input hash and the formula facts; a str input is an already computed SHA-256."""
+    hashes = [
+        InputHash(name=name, sha256=sha256_hex(data) if isinstance(data, bytes) else data, hash_source=source)
+        for name, data, source in inputs
+    ]
+    sources = sorted({h.hash_source for h in hashes if h.hash_source})
+    body = {
+        "content": content,
+        "inputs": [h.model_dump(mode="json") for h in hashes],
+        "formula_hash": formula_hash,
+        "dialect": dialect,
+        "sqlglot_version": sqlglot_version,
+    }
+    return Provenance(
+        item_sha256=item_sha256(body),
+        inputs=hashes,
+        hash_source=sources[0] if len(sources) == 1 else None,
+        formula_hash=formula_hash,
+        dialect=dialect,
+        sqlglot_version=sqlglot_version,
+    )
+
+
+def build_item(
+    *,
+    item_id: str,
+    kind: str,
+    subject: str,
+    scope: dict[str, str],
+    effective_from: _dt.date,
+    effective_to: _dt.date | None,
+    grain: Grain,
+    additivity: str | None,
+    authority: str,
+    owner: str,
+    trust_level: str,
+    source: ItemSource | None,
+    inputs: Sequence[tuple[str, bytes | str, str | None]],
+    content: dict[str, Any],
+    version: int = 1,
+    formula_hash: str | None = None,
+    dialect: str | None = None,
+    sqlglot_version: str | None = None,
+    usable: bool = True,
+    unusable_reason: str | None = None,
+    traceable: bool = True,
+) -> KnowledgeItem:
+    """Build one item; the content hash ignores id, source and dates; no source means stored with traceable=false."""
+    shared = {
+        "kind": kind, "subject": subject, "scope": scope, "grain": grain.model_dump(mode="json"), "additivity": additivity,
+        "authority": authority, "owner": owner, "trust_level": trust_level, "content": content,
+    }
+    content_hash = item_sha256(shared)
+    keep = traceable and source is not None
+    provenance = None
+    if keep:
+        identity = {
+            "item_id": item_id,
+            "source": source.model_dump(mode="json") if source else None,
+            "effective_from": effective_from.isoformat(),
+            "effective_to": effective_to.isoformat() if effective_to else None,
+            "content_sha256": content_hash,
+        }
+        provenance = build_provenance(identity, inputs, formula_hash, dialect, sqlglot_version)
+    return KnowledgeItem(
+        item_id=item_id, kind=kind or _KIND_FALLBACK, subject=subject, scope=scope, effective_from=effective_from,
+        effective_to=effective_to, grain=grain, additivity=additivity, authority=authority, owner=owner,  # type: ignore[arg-type]
+        trust_level=trust_level, source=source, provenance=provenance, version=version, traceable=keep,  # type: ignore[arg-type]
+        usable=usable, unusable_reason=unusable_reason, content=content, content_sha256=content_hash,
+    )

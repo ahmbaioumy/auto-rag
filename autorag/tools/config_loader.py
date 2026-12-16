@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -11,14 +12,14 @@ import yaml
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "g0_proofs.yaml"
 
 
-_CACHE: dict[Path, tuple[tuple[int, int], dict[str, dict[str, Any]]]] = {}
+_CACHE: dict[Path, tuple[tuple[int, int, str], dict[str, dict[str, Any]]]] = {}
 
 
 def load_proof_config(config_path: Path | None = None) -> dict[str, dict[str, Any]]:
     """Load g0_proofs.yaml and flatten each section's {key: {default, description}} into {key: value}."""
     path = (config_path if config_path is not None else DEFAULT_CONFIG_PATH).resolve()
     info = path.stat()
-    stamp = (info.st_mtime_ns, info.st_size)
+    stamp = (info.st_mtime_ns, info.st_size, hashlib.sha256(path.read_bytes()).hexdigest())
     cached = _CACHE.get(path)
     if cached is not None and cached[0] == stamp:
         return copy.deepcopy(cached[1])

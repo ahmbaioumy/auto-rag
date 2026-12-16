@@ -9,7 +9,7 @@ appear in the snapshot. Views `v_cost_rollup` (on `store_costs`) and `v_cost_rol
 appear (rule R11). Hidden-id order (case B8 for S2): the snapshot drops every foreign key to a hidden table, so the references live in `neutral_pack/dated_definitions.yaml`.
 Import-order rule: hidden ids are assigned in order of first reference while reading items in file order, pack files in manifest order, then
 `dated_definitions.yaml`. In that file item `ihid_a` (subject `hid_001`) names `store_costs` first and item `ihid_b` (subject `hid_002`) names
-`account_users` second; alphabetical order of the two names is the reverse of that file order (checked by the test); a reference is the `hidden_ref` field and any hidden column named in the formula; the import stores each hidden object only as `hidden-<n>`. Known G2 effect: `store_segments.valid_to` is hidden in the snapshot (`too_few_values`, 2 of 8 rows filled, fill rate 0.25).
+`account_users` second; alphabetical order of the two names is the reverse of that file order (checked by the test); a reference is the `hidden_ref` field and any hidden column named in the formula (a hidden column counts as its table: one hidden id per hidden table); the import stores each hidden object only as `hidden-<n>`. Known G2 effect: `store_segments.valid_to` is hidden in the snapshot (`too_few_values`, 2 of 8 rows filled, fill rate 0.25).
 
 ## Tables (row counts are checked by the test)
 
@@ -26,7 +26,7 @@ Import-order rule: hidden ids are assigned in order of first reference while rea
 | `store_month_targets` | 16 | Targets per store (1..4) and month 2026-01..04 |
 | `daily_sales` | 24 | Rows below |
 | `daily_fulfilment` | 12 | Rows below |
-| `core_metric_sales` | 50000 | Copy of the CORE-METRIC-01 harness generator rule (see `core_metric_sales_rows()` in `g3_fixture.py`), used for `CORE-METRIC-02-G3-09` |
+| `core_metric_sales` | 50000 | Copy of the CORE-METRIC-01 harness generator rule (see `core_metric_sales_rows()` in `g3_fixture.py`), used for `CORE-METRIC-02-G3-09`; `core_day` is a day number (1..30), not a date |
 | `store_costs` (hidden) | 6 | |
 | `account_users` (hidden) | 3 | |
 
@@ -81,7 +81,7 @@ The KPI ids are in `neutral_pack/definitions.yaml`; CASE / DISTINCT forms are in
 | `CORE-METRIC-02-G3-02` | `store_month_targets` is stored per store and month; `TARGET_TOTAL`; a daily request is finer than the stored grain |
 | `CORE-METRIC-02-G3-03` | `orders` header (`shipping_fee`) joined to `order_lines`; KPIs `SHIPPING_TOTAL`, `LINES_TOTAL`; view `v_order_summary` |
 | `CORE-METRIC-02-G3-04` | subject `cm02_04`: items `icm04_old` / `icm04_new` change on 2026-03-01; `daily_sales.returns_amount` rows around that date; `NET_SALES` |
-| `CORE-METRIC-02-G3-05` | boundary rows on 01-31/02-01, 02-28/03-01, 03-31/04-01 in `daily_sales` and `orders` (`account_balances` has month-end dates 01-31, 02-28, 03-31 only); `orders.placed_at` carries end-of-day times (23:59:59 and 00:00:00) |
+| `CORE-METRIC-02-G3-05` | boundary rows on 01-31/02-01, 02-28/03-01, 03-31/04-01 in `daily_sales` and `orders` (`account_balances` has month-end dates 01-31, 02-28, 03-31 only); `orders.placed_at` carries end-of-day times (23:59:59 and 00:00:00), all in UTC |
 | `CORE-METRIC-02-G3-06` | `account_balances` with `balance` (semi_additive:last); account 2 February rows out of date order; account 4 has no January row; `TOTAL_BALANCE` |
 | `CORE-METRIC-02-G3-07` | `daily_fulfilment` with a row-ratio mismatch and `requested = 0` groups; `FULFIL_RATE` (two variants), `AVG_ROW_FULFIL` |
 | `CORE-METRIC-02-G3-08` | subject `cm02_08`: `icm08_a`, `icm08_b` overlapping from 2026-05-01 |

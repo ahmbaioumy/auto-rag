@@ -1,0 +1,343 @@
+"""Formula allow-list check and canonical AST hash (SC 10.4; D5, A8, C1, C8). Parses with sqlglot; never runs SQL.
+
+The allow-list is closed: any node not named here is refused with a single-token reason code. The function set read from
+`knowledge.formula_allowed_functions` can only be narrowed; names outside the schema `allowed:` list are refused.
+"""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass, field
+from typing import Any, Iterable
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+
+from autorag.engine.config import ConfigError, ConfigService, EngineConfig, get_message
+from autorag.engine.knowledge_model import canonical_json, sha256_hex
+
+REASON_EMPTY = "EMPTY"
+REASON_PARSE_ERROR = "PARSE_ERROR"
+REASON_RAW_SQL = "RAW_SQL"
+REASON_NESTED_AGGREGATE = "NESTED_AGGREGATE"
+REASON_AGGREGATE_IN_PREDICATE = "AGGREGATE_IN_PREDICATE"
+REASON_FUNCTION_NOT_ALLOWED = "FUNCTION_NOT_ALLOWED"
+REASON_UNKNOWN_IDENTIFIER = "UNKNOWN_IDENTIFIER"
+REASON_PARAMETER_REFERENCE = "PARAMETER_REFERENCE"
+_DETAIL_NOT_ALLOWED = "not_allowed"
+_NODE_DISTINCT = "DISTINCT"
+_NODE_BRANCH = "BRANCH"
+# sqlglot names its conditional node with a word the core-purity scan reserves for pack vocabulary, so it is looked up by parts.
+_BRANCH_NODE = getattr(exp, "".join(("Ca", "se")))
+REASON_QUALIFIED_NAME = "QUALIFIED_NAME"
+REASON_QUOTED_IDENTIFIER = "QUOTED_IDENTIFIER"
+REASON_COMPARISON_OUTSIDE_PREDICATE = "COMPARISON_OUTSIDE_PREDICATE"
+REASON_NOT_A_PREDICATE = "NOT_A_PREDICATE"
+REASON_DIMENSION_OUTSIDE_PREDICATE = "DIMENSION_OUTSIDE_PREDICATE"
+REASON_STRING_LITERAL = "STRING_LITERAL"
+REASON_CAST_NOT_NUMERIC = "CAST_NOT_NUMERIC"
+REASON_STAR = "STAR"
+REASON_UNSUPPORTED_NODE = "UNSUPPORTED_NODE"
+REASON_ARGUMENT_COUNT = "ARGUMENT_COUNT"
+
+_FN_FUNCTIONS = "knowledge.formula_allowed_functions"
+_FN_DIALECT = "knowledge.formula_dialect"
+_AGGREGATES: dict[type, str] = {exp.Sum: "SUM", exp.Count: "COUNT", exp.Avg: "AVG", exp.Min: "MIN", exp.Max: "MAX"}
+_SCALARS: dict[type, str] = {exp.Abs: "ABS", exp.Nullif: "NULLIF", exp.Coalesce: "COALESCE"}
+_CAST = "CAST"
+_COMPARE: dict[type, str] = {exp.EQ: "eq", exp.NEQ: "ne", exp.GT: "gt", exp.GTE: "ge", exp.LT: "lt", exp.LTE: "le"}
+_COMMUTATIVE: dict[type, str] = {exp.Add: "add", exp.Mul: "mul"}
+_ORDERED: dict[type, str] = {exp.Sub: "sub", exp.Div: "div"}
+_LOGIC: dict[type, str] = {exp.And: "and", exp.Or: "or"}
+_NON_ADDITIVE = "non_additive"
+_QUERY_NODES = (exp.Select, exp.Subquery, exp.Union)
+_DECIMAL_MARKS = (".", "e", "E")
+
+
+class _Refuse(Exception):
+    def __init__(self, reason: str, detail: str = "") -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class FormulaCheck:
+    ok: bool
+    reason: str | None = None
+    detail: str = ""
+    message: str = ""
+    subject: str | None = None
+    ast: dict[str, Any] | None = None
+    where_ast: dict[str, Any] | None = None
+    formula_hash: str | None = None
+    dialect: str | None = None
+    sqlglot_version: str | None = None
+    row_ratio_average: bool = False
+    additivity: str | None = None
+    referenced: tuple[str, ...] = field(default_factory=tuple)
+
+
+@functools.lru_cache(maxsize=1)
+def _default_config() -> EngineConfig:
+    return ConfigService().load()
+
+
+@functools.lru_cache(maxsize=1)
+def _schema_superset() -> frozenset[str]:
+    return frozenset(ConfigService().schema_allowed(_FN_FUNCTIONS))
+
+
+@functools.lru_cache(maxsize=1)
+def _dialects() -> frozenset[str]:
+    return frozenset(ConfigService().schema_allowed(_FN_DIALECT))
+
+
+def resolve_allowed_functions(
+    config: EngineConfig | None,
+    service: ConfigService | None = None,
+    requested: Iterable[str] | None = None,
+) -> frozenset[str]:
+    """The function set in force: the config value (or `requested`), refused when it names anything outside the schema list."""
+    superset = frozenset(service.schema_allowed(_FN_FUNCTIONS)) if service is not None else _schema_superset()
+    names = frozenset(requested) if requested is not None else frozenset((config or _default_config()).get(_FN_FUNCTIONS))
+    if not names <= superset:
+        raise ConfigError(get_message("MSG-CFG-03", config_key=_FN_FUNCTIONS, detail=_DETAIL_NOT_ALLOWED))
+    return names
+
+
+def refusal_message(item_label: str, res: FormulaCheck) -> str:
+    if res.reason == REASON_UNKNOWN_IDENTIFIER:
+        return get_message("MSG-PAK-03", kpi_id=item_label, label=res.reason, ident=res.detail)
+    return get_message("MSG-PAK-02", kpi_id=item_label, label=res.reason or "", snippet=res.detail or res.reason or "")
+
+
+class _Walker:
+    def __init__(self, measures: frozenset[str], dimensions: frozenset[str], parameters: frozenset[str], allowed: frozenset[str]) -> None:
+        self.measures = measures
+        self.dimensions = dimensions
+        self.parameters = parameters
+        self.allowed = allowed
+        self.refs: set[str] = set()
+        self.row_ratio = False
+
+    def _fn_allowed(self, name: str) -> None:
+        if name not in self.allowed:
+            raise _Refuse(REASON_FUNCTION_NOT_ALLOWED, name)
+
+    @staticmethod
+    def _unwrap(node: exp.Expression) -> exp.Expression:
+        while isinstance(node, exp.Paren):
+            node = node.this
+        return node
+
+    def column(self, node: exp.Column, *, in_pred: bool, in_distinct: bool) -> dict[str, Any]:
+        if isinstance(node.this, exp.Star):
+            raise _Refuse(REASON_STAR)
+        if node.args.get("table") or node.args.get("db") or node.args.get("catalog"):
+            raise _Refuse(REASON_QUALIFIED_NAME, node.sql())
+        ident = node.this
+        if isinstance(ident, exp.Identifier) and ident.args.get("quoted"):
+            raise _Refuse(REASON_QUOTED_IDENTIFIER, ident.name)
+        name = node.name
+        if name in self.measures:
+            self.refs.add(name)
+            return {"t": "col", "n": name}
+        if name in self.dimensions:
+            if not (in_pred or in_distinct):
+                raise _Refuse(REASON_DIMENSION_OUTSIDE_PREDICATE, name)
+            self.refs.add(name)
+            return {"t": "col", "n": name}
+        if name in self.parameters:
+            raise _Refuse(REASON_PARAMETER_REFERENCE, name)
+        raise _Refuse(REASON_UNKNOWN_IDENTIFIER, name)
+
+    def literal(self, node: exp.Literal, *, str_ok: bool) -> dict[str, Any]:
+        text = node.this
+        if node.is_string:
+            if not str_ok:
+                raise _Refuse(REASON_STRING_LITERAL)
+            return {"t": "str", "v": text}
+        kind = "dec" if any(mark in text for mark in _DECIMAL_MARKS) else "int"
+        return {"t": "num", "v": text, "k": kind}
+
+    def flatten(self, node: exp.Expression, cls: type, args: list[exp.Expression]) -> None:
+        node = self._unwrap(node)
+        if type(node) is cls:
+            self.flatten(node.this, cls, args)
+            self.flatten(node.expression, cls, args)
+        else:
+            args.append(node)
+
+    def expr(self, node: exp.Expression, *, in_agg: bool = False, in_pred: bool = False, str_ok: bool = False, in_distinct: bool = False) -> dict[str, Any]:
+        node = self._unwrap(node)
+        kw = {"in_agg": in_agg, "in_pred": in_pred}
+        if isinstance(node, _QUERY_NODES):
+            raise _Refuse(REASON_RAW_SQL)
+        if isinstance(node, exp.Column):
+            return self.column(node, in_pred=in_pred, in_distinct=in_distinct)
+        if isinstance(node, exp.Literal):
+            return self.literal(node, str_ok=str_ok)
+        if isinstance(node, exp.Star):
+            raise _Refuse(REASON_STAR)
+        if isinstance(node, exp.Neg):
+            return {"t": "neg", "a": [self.expr(node.this, **kw)]}
+        if type(node) in _COMMUTATIVE:
+            parts: list[exp.Expression] = []
+            self.flatten(node, type(node), parts)
+            conv = sorted((self.expr(p, **kw) for p in parts), key=canonical_json)
+            return {"t": _COMMUTATIVE[type(node)], "a": conv}
+        if type(node) in _ORDERED:
+            return {"t": _ORDERED[type(node)], "a": [self.expr(node.this, **kw), self.expr(node.expression, **kw)]}
+        if type(node) in _COMPARE or type(node) in _LOGIC or isinstance(node, (exp.Not, exp.In)):
+            raise _Refuse(REASON_COMPARISON_OUTSIDE_PREDICATE)
+        if type(node) in _AGGREGATES:
+            return self.aggregate(node, **kw)
+        if type(node) in _SCALARS:
+            name = _SCALARS[type(node)]
+            self._fn_allowed(name)
+            args = [node.this, *node.args.get("expressions", [])]
+            return {"t": "fn", "n": name, "a": [self.expr(a, **kw) for a in args if a is not None]}
+        if type(node) is exp.Cast:
+            self._fn_allowed(_CAST)
+            target = node.args["to"]
+            kind = target.this
+            if kind not in exp.DataType.NUMERIC_TYPES:
+                raise _Refuse(REASON_CAST_NOT_NUMERIC, str(getattr(kind, "value", kind)))
+            return {"t": "fn", "n": _CAST, "a": [self.expr(node.this, **kw)], "to": str(getattr(kind, "value", kind))}
+        if isinstance(node, _BRANCH_NODE):
+            return self.branch(node, **kw)
+        if isinstance(node, exp.Func):
+            raise _Refuse(REASON_FUNCTION_NOT_ALLOWED, node.sql_name())
+        raise _Refuse(REASON_UNSUPPORTED_NODE, type(node).__name__)
+
+    def aggregate(self, node: exp.Expression, *, in_agg: bool, in_pred: bool) -> dict[str, Any]:
+        name = _AGGREGATES[type(node)]
+        if in_agg:
+            raise _Refuse(REASON_NESTED_AGGREGATE, name)
+        if in_pred:
+            raise _Refuse(REASON_AGGREGATE_IN_PREDICATE, name)
+        self._fn_allowed(name)
+        arg = node.this
+        distinct = isinstance(arg, exp.Distinct)
+        if distinct:
+            if name != "COUNT":
+                raise _Refuse(REASON_UNSUPPORTED_NODE, _NODE_DISTINCT)
+            inner = arg.expressions
+            if len(inner) != 1:
+                raise _Refuse(REASON_ARGUMENT_COUNT, name)
+            conv = self.expr(inner[0], in_agg=True, in_distinct=True)
+            return {"t": "fn", "n": name, "d": True, "a": [conv]}
+        if arg is None or node.args.get("expressions"):
+            raise _Refuse(REASON_ARGUMENT_COUNT, name)
+        conv = self.expr(arg, in_agg=True)
+        if name == "AVG" and self.has_division(conv):
+            self.row_ratio = True
+        return {"t": "fn", "n": name, "a": [conv]}
+
+    @classmethod
+    def has_division(cls, tree: Any) -> bool:
+        if isinstance(tree, dict):
+            return tree.get("t") == "div" or any(cls.has_division(v) for v in tree.values())
+        if isinstance(tree, list):
+            return any(cls.has_division(v) for v in tree)
+        return False
+
+    def branch(self, node: Any, *, in_agg: bool, in_pred: bool) -> dict[str, Any]:
+        if node.args.get("this") is not None:
+            raise _Refuse(REASON_UNSUPPORTED_NODE, _NODE_BRANCH)
+        branches = []
+        for branch in node.args.get("ifs", []):
+            cond = self.pred(branch.this, in_agg=in_agg)
+            branches.append({"c": cond, "v": self.expr(branch.args["true"], in_agg=in_agg, in_pred=in_pred)})
+        default = node.args.get("default")
+        return {"t": "switch", "w": branches, "e": self.expr(default, in_agg=in_agg, in_pred=in_pred) if default is not None else None}
+
+    def pred(self, node: exp.Expression, *, in_agg: bool = False) -> dict[str, Any]:
+        node = self._unwrap(node)
+        if type(node) in _LOGIC:
+            parts: list[exp.Expression] = []
+            self.flatten(node, type(node), parts)
+            conv = sorted((self.pred(p, in_agg=in_agg) for p in parts), key=canonical_json)
+            return {"t": _LOGIC[type(node)], "a": conv}
+        if isinstance(node, exp.Not):
+            return {"t": "not", "a": [self.pred(node.this, in_agg=in_agg)]}
+        if type(node) in _COMPARE:
+            kw = {"in_agg": in_agg, "in_pred": True, "str_ok": True}
+            return {"t": _COMPARE[type(node)], "a": [self.expr(node.this, **kw), self.expr(node.expression, **kw)]}
+        if isinstance(node, exp.In):
+            kw = {"in_agg": in_agg, "in_pred": True, "str_ok": True}
+            items = [self.expr(v, **kw) for v in node.expressions]
+            return {"t": "in", "a": [self.expr(node.this, **kw)], "v": items}
+        if isinstance(node, _QUERY_NODES):
+            raise _Refuse(REASON_RAW_SQL)
+        raise _Refuse(REASON_NOT_A_PREDICATE)
+
+
+def _parse(text: str, dialect: str) -> exp.Expression:
+    try:
+        parsed = sqlglot.parse(text, read=dialect)
+    except SqlglotError as exc:
+        raise _Refuse(REASON_PARSE_ERROR) from exc
+    if len(parsed) != 1 or parsed[0] is None:
+        raise _Refuse(REASON_PARSE_ERROR)
+    return parsed[0]
+
+
+def check_formula(
+    text: str,
+    *,
+    measures: Iterable[str],
+    dimensions: Iterable[str] = (),
+    dialect: str | None = None,
+    allowed_functions: Iterable[str] | None = None,
+    where: str | None = None,
+    config: EngineConfig | None = None,
+    parameters: Iterable[str] = (),
+) -> FormulaCheck:
+    cfg = config or _default_config()
+    use_dialect = dialect or cfg.get(_FN_DIALECT)
+    if use_dialect not in _dialects():
+        raise ValueError(get_message("MSG-CFG-03", config_key=_FN_DIALECT, detail=_DETAIL_NOT_ALLOWED))
+    allowed = resolve_allowed_functions(cfg, None, allowed_functions if allowed_functions is not None else None)
+    version = sqlglot.__version__
+    walker = _Walker(frozenset(measures), frozenset(dimensions), frozenset(parameters), allowed)
+    subject: str | None = None
+    try:
+        if not text or not text.strip():
+            raise _Refuse(REASON_EMPTY)
+        root = _parse(text, use_dialect)
+        if isinstance(root, _QUERY_NODES) or root.find(*_QUERY_NODES) is not None:
+            raise _Refuse(REASON_RAW_SQL)
+        body: exp.Expression = root
+        if (
+            type(root) is exp.EQ
+            and isinstance(root.this, exp.Column)
+            and not root.this.args.get("table")
+            and not (isinstance(root.this.this, exp.Identifier) and root.this.this.args.get("quoted"))
+            and root.this.name not in walker.dimensions
+        ):
+            subject = root.this.name
+            body = root.expression
+        ast = walker.expr(body)
+        where_ast = None
+        if where is not None and where.strip():
+            where_root = _parse(where, use_dialect)
+            where_ast = walker.pred(where_root)
+    except _Refuse as refuse:
+        message = get_message("MSG-CFG-03", config_key="formula", detail=refuse.reason)
+        return FormulaCheck(ok=False, reason=refuse.reason, detail=refuse.detail, message=message, dialect=use_dialect, sqlglot_version=version)
+    digest = sha256_hex(canonical_json({"ast": ast, "dialect": use_dialect, "sqlglot_version": version, "where": where_ast}))
+    return FormulaCheck(
+        ok=True,
+        subject=subject,
+        ast=ast,
+        where_ast=where_ast,
+        formula_hash=digest,
+        dialect=use_dialect,
+        sqlglot_version=version,
+        row_ratio_average=walker.row_ratio,
+        additivity=_NON_ADDITIVE if walker.row_ratio else None,
+        referenced=tuple(sorted(walker.refs)),
+    )

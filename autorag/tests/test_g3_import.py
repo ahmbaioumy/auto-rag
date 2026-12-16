@@ -1,0 +1,395 @@
+"""WO-G3-KNOW S2 item 3: knowledge import (D8): snapshot, packs, item files; hidden ids (B8/M1); provenance; admin conflict (C5)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import yaml
+
+from autorag.engine import discovery
+from autorag.engine import formula_ast as fa
+from autorag.engine import knowledge_import as ki
+from autorag.engine import knowledge_model as km
+from autorag.engine.config import ConfigService
+from autorag.engine.join_evidence import JoinEdge, JoinEvidence
+from autorag.testsupport import g3_fixture, g3_netguard
+from autorag.tests import test_core_purity
+
+_G3_DIR = Path(__file__).resolve().parent / "fixtures" / "g3"
+_PACK = _G3_DIR / "neutral_pack"
+_DATED = _PACK / "dated_definitions.yaml"
+_SNAPSHOT = _G3_DIR / "fixture_snapshot.json"
+_WFM = test_core_purity.PACKS_DIR / "contact_center_wfm"
+_HIDDEN_NAMES = ("store_costs", "account_users", "cost_amount", "login_name", "valid_to")
+_GUARD: object | None = None
+
+
+def setUpModule() -> None:
+    global _GUARD
+    _GUARD = g3_netguard.sockets_blocked()
+    _GUARD.__enter__()  # type: ignore[attr-defined]
+
+
+def tearDownModule() -> None:
+    _GUARD.__exit__(None, None, None)  # type: ignore[attr-defined]
+
+
+def _dims() -> frozenset[str]:
+    fm = yaml.safe_load((_G3_DIR / "field_map.yaml").read_text(encoding="utf-8"))
+    return frozenset(fm["dimensions"])
+
+
+def _snap() -> discovery.Snapshot:
+    return discovery.read_snapshot(_SNAPSHOT.read_text(encoding="utf-8"))
+
+
+def _run(**over: object) -> ki.ImportResult:
+    svc = ConfigService()
+    kw: dict[str, object] = dict(
+        config=g3_fixture.g3_scan_config(svc), config_service=svc, snapshot=_snap(), snapshot_label="fixture_snapshot.json",
+        pack_dirs=[_PACK], item_files=[_DATED], dimensions=_dims(),
+    )
+    kw.update(over)
+    return ki.import_knowledge(**kw)  # type: ignore[arg-type]
+
+
+def _edge(rel_id: str, a: str, b: str, trust: str, accepted: bool) -> JoinEdge:
+    return JoinEdge(
+        rel_id=rel_id, from_schema="main", from_table=a, from_cols=(f"{b}_id",), to_schema="main", to_table=b,
+        to_cols=(f"{b}_id",), cardinality="many_to_one", trust_level=trust, accepted=accepted, status_text="x", sources=["declared_fk"],
+    )
+
+
+def _all_text(res: ki.ImportResult) -> str:
+    return json.dumps([i.model_dump(mode="json") for i in res.items]) + " ".join(r.message for r in res.rejected)
+
+
+class TestPackFirst(unittest.TestCase):
+    def test_validate_pack_runs_before_any_item_is_built(self) -> None:
+        with mock.patch.object(ki, "validate_pack", wraps=ki.validate_pack) as spy:
+            res = _run(item_files=[], snapshot=None)
+        spy.assert_called_once()
+        self.assertEqual(Path(spy.call_args.args[0]).resolve(), _PACK.resolve())
+        self.assertTrue(res.items)
+
+    def test_invalid_pack_gives_no_items_and_a_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "pack"
+            shutil.copytree(_PACK, bad)
+            (bad / "definitions.yaml").write_text("pack: [unclosed", encoding="utf-8")
+            res = _run(pack_dirs=[bad], item_files=[], snapshot=None)
+        self.assertEqual(res.items, [])
+        self.assertEqual([r.code for r in res.rejected], [ki.CODE_PACK_INVALID])
+        self.assertTrue(res.rejected[0].message)
+
+
+class TestNeutralPackItems(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.res = _run(item_files=[], snapshot=None)
+        cls.by = {i.subject: i for i in cls.res.items if i.kind == "metric"}
+
+    def test_every_kpi_and_standard_field_becomes_an_item(self) -> None:
+        defs = yaml.safe_load((_PACK / "definitions.yaml").read_text(encoding="utf-8"))
+        subjects = {i.subject for i in self.res.items}
+        self.assertTrue(set(defs["standard_fields"]) <= subjects)
+        self.assertTrue({k["id"] for k in defs["kpis"]} <= subjects)
+        self.assertEqual(self.res.rejected, [])
+
+    def test_pack_items_are_system_installed_pack_verified_and_traceable(self) -> None:
+        item = self.by["SALES_SUM"]
+        self.assertEqual((item.authority, item.owner, item.trust_level), ("installed_pack", "system", "verified"))
+        self.assertTrue(item.traceable and item.eligible)
+        self.assertEqual(item.additivity, "additive")
+        self.assertEqual(item.source.kind, "pack")
+        self.assertEqual(item.source.pack_id, "neutral_g3")
+
+    def test_dates_come_from_the_setting_not_from_the_pack(self) -> None:
+        want = dt.date.fromisoformat(ki.default_effective_from())
+        self.assertEqual(self.by["SALES_SUM"].effective_from, want)
+        self.assertIsNone(self.by["SALES_SUM"].effective_to)
+
+    def test_provenance_has_pack_file_hashes_and_the_formula_hash(self) -> None:
+        item = self.by["SALES_SUM"]
+        prov = item.provenance
+        names = {i.name: i.sha256 for i in prov.inputs}
+        self.assertEqual(names["definitions.yaml"], km.sha256_hex((_PACK / "definitions.yaml").read_bytes()))
+        self.assertEqual(names["manifest.yaml"], km.sha256_hex((_PACK / "manifest.yaml").read_bytes()))
+        check = fa.check_formula("SUM(sales_amount)", measures=frozenset({"sales_amount"}), dimensions=frozenset(), config=g3_fixture.g3_scan_config())
+        self.assertEqual(prov.formula_hash, check.formula_hash)
+        self.assertEqual((prov.dialect, prov.sqlglot_version), (check.dialect, check.sqlglot_version))
+
+    def test_row_ratio_average_is_its_own_non_additive_flagged_metric(self) -> None:
+        item = self.by["AVG_ROW_FULFIL"]
+        self.assertEqual(item.additivity, "non_additive")
+        self.assertTrue(item.content["row_ratio_average"])
+        self.assertFalse(self.by["FULFIL_RATE"].content.get("row_ratio_average", False))
+
+    def test_active_variant_formula_is_the_one_stored(self) -> None:
+        item = self.by["FULFIL_RATE"]
+        self.assertEqual(item.content["variant"], "SUM_OVER_SUM")
+
+    def test_derived_measure_subject_is_the_name(self) -> None:
+        self.assertEqual(self.by["NET_SALES"].subject, "NET_SALES")
+
+    def test_one_changed_byte_in_a_pack_file_changes_the_item_hash_only_in_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "pack"
+            shutil.copytree(_PACK, copy)
+            with (copy / "definitions.yaml").open("a", encoding="utf-8", newline="") as fh:
+                fh.write("#")
+            other = _run(pack_dirs=[copy], item_files=[], snapshot=None)
+        mine = {i.subject: i for i in other.items if i.kind == "metric"}["SALES_SUM"]
+        base = self.by["SALES_SUM"]
+        self.assertEqual(mine.content_sha256, base.content_sha256)
+        self.assertNotEqual(mine.provenance.item_sha256, base.provenance.item_sha256)
+
+    def test_unknown_identifier_in_a_formula_is_rejected_not_stored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "pack"
+            shutil.copytree(_PACK, copy)
+            defs = yaml.safe_load((copy / "definitions.yaml").read_text(encoding="utf-8"))
+            defs["kpis"][1]["formula"] = "SUM(sales_amount) + SUM(nope_nope)"
+            (copy / "definitions.yaml").write_text(yaml.safe_dump(defs), encoding="utf-8")
+            res = _run(pack_dirs=[copy], item_files=[], snapshot=None)
+        self.assertTrue(res.rejected or not any(i.subject == "SALES_SUM" for i in res.items))
+
+
+class TestWfmPackSameCodePath(unittest.TestCase):
+    def test_wfm_pack_imports_through_the_same_function_and_rejections_have_codes(self) -> None:
+        res = _run(pack_dirs=[_WFM], item_files=[], snapshot=None, dimensions=frozenset())
+        self.assertTrue(res.items)
+        for r in res.rejected:
+            self.assertIn(r.code, {ki.CODE_FORMULA_REJECTED, ki.CODE_PACK_INVALID})
+            self.assertTrue(r.message)
+        for i in res.items:
+            self.assertEqual(i.source.pack_id, "contact_center_wfm") if i.source and i.source.kind == "pack" else None
+
+
+class TestSnapshotItems(unittest.TestCase):
+    def test_grain_candidates_come_from_primary_and_unique_keys(self) -> None:
+        res = _run(pack_dirs=[], item_files=[])
+        snap = _snap()
+        grains = {(i.subject, tuple(i.content["keys"])) for i in res.items if i.kind == "grain_candidate"}
+        want = set()
+        for t in snap.tables:
+            if t.primary_key:
+                want.add((f"{t.schema_name}.{t.name}", tuple(t.primary_key)))
+            for uk in t.unique_keys:
+                want.add((f"{t.schema_name}.{t.name}", tuple(uk)))
+        self.assertTrue(want)
+        self.assertEqual(grains, want)
+        one = next(i for i in res.items if i.kind == "grain_candidate")
+        self.assertEqual((one.authority, one.owner), ("data_evidence", "system"))
+        self.assertEqual(one.trust_level, "inferred")
+
+    def test_snapshot_provenance_carries_the_snapshot_hash_and_its_hash_source(self) -> None:
+        res = _run(pack_dirs=[], item_files=[])
+        snap = _snap()
+        inp = next(i for i in res.items if i.kind == "grain_candidate").provenance.inputs[0]
+        self.assertEqual((inp.name, inp.sha256), ("fixture_snapshot.json", snap.content_sha256))
+        self.assertEqual(inp.hash_source, snap.hash_source)
+
+    def test_computed_hash_source_is_carried_through(self) -> None:
+        doc = json.loads(_SNAPSHOT.read_text(encoding="utf-8"))
+        doc.pop("content_sha256")
+        doc.pop("hash_source", None)
+        snap = discovery.read_snapshot(doc)
+        self.assertEqual(snap.hash_source, "computed")
+        res = _run(snapshot=snap, pack_dirs=[], item_files=[])
+        inp = next(i for i in res.items if i.kind == "grain_candidate").provenance.inputs[0]
+        self.assertEqual(inp.hash_source, "computed")
+
+    def test_dates_are_never_read_from_snapshot_columns(self) -> None:
+        base = _run(pack_dirs=[], item_files=[])
+        doc = json.loads(_SNAPSHOT.read_text(encoding="utf-8"))
+        for t in doc["tables"]:
+            for c in t["columns"]:
+                c["min_value"] = "2031-01-01"
+                c["max_value"] = "2032-02-02"
+        doc.pop("content_sha256")
+        other = _run(snapshot=discovery.read_snapshot(doc), pack_dirs=[], item_files=[])
+        self.assertEqual([(i.effective_from, i.effective_to) for i in base.items], [(i.effective_from, i.effective_to) for i in other.items])
+        want = dt.date.fromisoformat(ki.default_effective_from())
+        self.assertTrue(all(i.effective_from == want for i in base.items))
+
+    def test_join_edges_become_relationship_items_keeping_trust_and_acceptance(self) -> None:
+        ev = JoinEvidence(
+            edges=[
+                _edge("r1", "orders", "stores", "verified-proof", True),
+                _edge("r2", "accounts", "stores", "inferred", False),
+                _edge("r3", "order_lines", "products", "rejected", False),
+                _edge("r4", "daily_sales", "stores", "ambiguous", False),
+                _edge("r5", "orders", "accounts", "corroboration_needed", True),
+            ]
+        )
+        res = _run(pack_dirs=[], item_files=[], relationships=ev)
+        rel = {i.content["rel_id"]: i for i in res.items if i.kind == "relationship"}
+        self.assertEqual(set(rel), {"r1", "r2", "r3", "r4", "r5"})
+        self.assertEqual((rel["r1"].trust_level, rel["r1"].usable, rel["r1"].eligible), ("verified", True, True))
+        self.assertEqual((rel["r2"].trust_level, rel["r2"].usable, rel["r2"].unusable_reason), ("inferred", False, "not_accepted"))
+        self.assertFalse(rel["r2"].eligible)
+        self.assertEqual((rel["r3"].trust_level, rel["r3"].usable, rel["r3"].eligible), ("not_usable", False, False))
+        self.assertEqual((rel["r4"].trust_level, rel["r4"].usable), ("conflicting", False))
+        self.assertEqual((rel["r5"].trust_level, rel["r5"].usable), ("low", True))
+        self.assertEqual(rel["r1"].content["cardinality"], "many_to_one")
+
+
+class TestItemFile(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.res = _run(snapshot=None, item_sections=("items", "rebuild_items"))
+        cls.by = {i.item_id: i for i in cls.res.items}
+        cls.rej = {r.item_id: r for r in cls.res.rejected}
+
+    def test_bad_ranges_are_rejected_with_a_message_and_not_stored(self) -> None:
+        for iid in ("i013a", "i013b"):
+            self.assertNotIn(iid, self.by)
+            self.assertEqual(self.rej[iid].code, ki.CODE_BAD_RANGE)
+            self.assertIn("effective_to", self.rej[iid].message)
+
+    def test_untraceable_items_are_stored_with_traceable_false(self) -> None:
+        for iid in ("i009a", "i010a"):
+            item = self.by[iid]
+            self.assertFalse(item.traceable)
+            self.assertIsNone(item.source)
+            self.assertIsNone(item.provenance)
+            self.assertFalse(item.eligible)
+
+    def test_declared_authority_owner_and_trust_follow_the_d10_map(self) -> None:
+        self.assertEqual((self.by["i002a"].authority, self.by["i002a"].owner, self.by["i002a"].trust_level), ("verified_admin", "admin", "verified"))
+        self.assertEqual(self.by["i011a"].trust_level, "low")
+        self.assertEqual(self.by["i010b"].trust_level, "verified")
+
+    def test_dates_scope_and_source_of_an_item_come_from_the_file(self) -> None:
+        item = self.by["i014b"]
+        self.assertEqual(item.scope, {"region": "north"})
+        self.assertEqual((item.effective_from, item.effective_to), (dt.date(2026, 1, 1), dt.date(2026, 3, 1)))
+        self.assertEqual(item.source.locator, "fixture:dated_definitions.yaml#i014b")
+
+    def test_item_file_provenance_has_the_file_hash_and_the_formula_hash(self) -> None:
+        prov = self.by["i001a"].provenance
+        self.assertEqual({i.name: i.sha256 for i in prov.inputs}["dated_definitions.yaml"], km.sha256_hex(_DATED.read_bytes()))
+        self.assertTrue(prov.formula_hash)
+
+    def test_derived_measure_item_uses_its_name_as_subject(self) -> None:
+        self.assertEqual(self.by["iprov_a"].subject, "NET_SALES")
+
+    def test_every_other_item_of_the_file_is_imported(self) -> None:
+        dated = yaml.safe_load(_DATED.read_text(encoding="utf-8"))
+        ids = {i["item_id"] for i in dated["items"] + dated["rebuild_items"]} - {"i013a", "i013b"}
+        self.assertEqual(ids, {k for k, v in self.by.items() if not (v.source and v.source.kind == "pack" and v.source.pack_id == "neutral_g3" and k.startswith("neutral_g3:"))})
+
+    def test_a_formula_the_checker_refuses_is_rejected_with_its_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "items.yaml"
+            doc = {"items": [dict(yaml.safe_load(_DATED.read_text(encoding="utf-8"))["items"][0], item_id="bad1", formula="SUM(AVG(sales_amount))")]}
+            path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+            res = _run(snapshot=None, item_files=[path])
+        self.assertEqual([(r.item_id, r.code) for r in res.rejected], [("bad1", ki.CODE_FORMULA_REJECTED)])
+        self.assertIn(fa.REASON_NESTED_AGGREGATE, res.rejected[0].message)
+        self.assertNotIn("bad1", {i.item_id for i in res.items})
+
+
+class TestHiddenIds(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.res = _run()
+        cls.by = {i.item_id: i for i in cls.res.items}
+
+    def test_hidden_ids_follow_file_order_not_alphabetical_order(self) -> None:
+        self.assertEqual(self.by["ihid_a"].source.hidden_refs, ["hidden-1"])
+        self.assertEqual(self.by["ihid_b"].source.hidden_refs, ["hidden-2"])
+
+    def test_hidden_items_are_stored_unusable_without_a_formula(self) -> None:
+        for iid in ("ihid_a", "ihid_b"):
+            item = self.by[iid]
+            self.assertFalse(item.usable)
+            self.assertEqual(item.unusable_reason, "hidden_reference")
+            self.assertNotIn("formula_hash", item.content)
+            self.assertFalse(item.eligible)
+
+    def test_no_hidden_name_appears_anywhere_in_items_provenance_or_messages(self) -> None:
+        text = _all_text(self.res)
+        for name in _HIDDEN_NAMES:
+            self.assertNotIn(name, text)
+        for r in self.res.rejected:
+            for name in _HIDDEN_NAMES:
+                self.assertNotIn(name, r.message)
+
+    def test_a_hidden_column_counts_as_its_table_one_id_per_hidden_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "items.yaml"
+            base = yaml.safe_load(_DATED.read_text(encoding="utf-8"))["items"][0]
+            rows = [
+                dict(base, item_id="m_a", formula="SUM(x)", hidden_ref="store_costs"),
+                dict(base, item_id="m_b", formula="SUM(valid_to)"),
+                dict(base, item_id="m_c", formula="SUM(y)", hidden_ref="store_costs"),
+                dict(base, item_id="m_d", formula="MAX(valid_to)"),
+            ]
+            path.write_text(yaml.safe_dump({"items": rows}), encoding="utf-8")
+            res = _run(item_files=[path], pack_dirs=[_PACK])
+        got = {i.item_id: i.source.hidden_refs for i in res.items if i.item_id.startswith("m_")}
+        self.assertEqual(got, {"m_a": ["hidden-1"], "m_b": ["hidden-2"], "m_c": ["hidden-1"], "m_d": ["hidden-2"]})
+        text = _all_text(res)
+        self.assertNotIn("valid_to", text)
+        self.assertNotIn("store_costs", text)
+
+    def test_snapshot_references_come_before_pack_and_file_references(self) -> None:
+        self.assertEqual(self.res.hidden_count, 2)
+
+
+class TestAdminConflict(unittest.TestCase):
+    @staticmethod
+    def _item(item_id: str, authority: str, owner: str, start: str, end: str | None, formula_hash: str) -> km.KnowledgeItem:
+        return km.build_item(
+            item_id=item_id, kind="metric", subject="s", scope={}, effective_from=dt.date.fromisoformat(start),
+            effective_to=dt.date.fromisoformat(end) if end else None, grain=km.Grain(), additivity=None, authority=authority,
+            owner=owner, trust_level="verified", source=km.ItemSource(kind="fixture", locator=f"fixture:{item_id}"),
+            inputs=[("f", b"1", None)], content={"formula_hash": formula_hash},
+        )
+
+    def test_system_item_overlapping_a_different_admin_item_is_marked(self) -> None:
+        adm = self._item("a", "verified_admin", "admin", "2026-01-01", None, "h1")
+        sysi = self._item("s", "installed_pack", "system", "2026-03-01", "2026-12-31", "h2")
+        out = {i.item_id: i for i in ki.mark_admin_conflicts([adm, sysi])}
+        self.assertTrue(out["s"].admin_conflict)
+        self.assertFalse(out["a"].admin_conflict)
+        self.assertFalse(out["s"].eligible)
+
+    def test_same_content_or_disjoint_dates_or_other_scope_are_not_marked(self) -> None:
+        adm = self._item("a", "verified_admin", "admin", "2026-01-01", "2026-03-01", "h1")
+        same = self._item("s1", "installed_pack", "system", "2026-01-01", None, "h1")
+        disjoint = self._item("s2", "installed_pack", "system", "2026-03-01", None, "h2")
+        scoped = self._item("s3", "installed_pack", "system", "2026-01-01", None, "h2").model_copy(update={"scope": {"region": "north"}})
+        out = {i.item_id: i for i in ki.mark_admin_conflicts([adm, same, disjoint, scoped])}
+        self.assertEqual({k: v.admin_conflict for k, v in out.items()}, {"a": False, "s1": False, "s2": False, "s3": False})
+
+    def test_fixture_rebuild_item_is_marked_and_admin_item_is_not(self) -> None:
+        res = _run(snapshot=None, item_sections=("items", "rebuild_items"))
+        by = {i.item_id: i for i in res.items}
+        self.assertTrue(by["iadm_sys"].admin_conflict)
+        self.assertFalse(by["iadm_a"].admin_conflict)
+        self.assertFalse(by["i001a"].admin_conflict)
+
+    def test_without_the_rebuild_section_nothing_is_marked(self) -> None:
+        res = _run(snapshot=None)
+        self.assertFalse(any(i.admin_conflict for i in res.items))
+
+
+class TestGuardAndPurity(unittest.TestCase):
+    def test_socket_guard_is_active(self) -> None:
+        import socket
+
+        with self.assertRaises(g3_netguard.NetworkBlockedError):
+            socket.getaddrinfo("localhost", 80)
+
+
+if __name__ == "__main__":
+    unittest.main()

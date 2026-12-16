@@ -354,3 +354,108 @@ class TestProofConfigCache(unittest.TestCase):
                 self.assertEqual(svc.engine_setting("discovery_catalog", "catalog_page_rows"), 12345)
                 self.assertEqual(ConfigService().load().get("auto_build.max_candidate_pairs"), 2000)
 
+
+
+class TestKnowledgeAuthorityOrderAndAllowed(unittest.TestCase):
+    """WO-G3-KNOW S2 item 4 (C7, KNW-AUTH-001) and item 5 (`allowed:` for list[string] keys)."""
+
+    _KEY = "authority_order"
+
+    def setUp(self) -> None:
+        self.service = ConfigService()
+
+    def _save(self, order: list[str], target: Path) -> EngineConfig:
+        return self.service.save({"knowledge": {self._KEY: order}}, target_path=target)
+
+    def _rejected(self, order: list[str]) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            with self.assertRaises(ConfigError) as ctx:
+                self._save(order, target)
+            self.assertFalse(target.exists())
+            self.assertIn("knowledge.authority_order", str(ctx.exception))
+            return str(ctx.exception)
+
+    def test_a_missing_data_evidence_is_rejected(self) -> None:
+        self._rejected(["verified_admin", "installed_pack", "authoritative_document", "model_draft"])
+
+    def test_b_verified_admin_twice_is_rejected(self) -> None:
+        self._rejected(["verified_admin", "installed_pack", "verified_admin", "data_evidence", "model_draft"])
+
+    def test_c_model_draft_first_is_rejected(self) -> None:
+        self._rejected(["model_draft", "verified_admin", "installed_pack", "authoritative_document", "data_evidence"])
+
+    def test_d_model_draft_above_installed_pack_is_rejected(self) -> None:
+        self._rejected(["verified_admin", "model_draft", "installed_pack", "authoritative_document", "data_evidence"])
+
+    def test_e_unknown_name_is_rejected(self) -> None:
+        self._rejected(["verified_admin", "installed_pack", "authoritative_document", "data_evidence", "wizard"])
+
+    def test_valid_swap_of_verified_admin_and_installed_pack_is_accepted(self) -> None:
+        swapped = ["installed_pack", "verified_admin", "authoritative_document", "data_evidence", "model_draft"]
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            saved = self._save(swapped, target)
+            self.assertEqual(saved.get("knowledge.authority_order"), swapped)
+            self.assertEqual(yaml.safe_load(target.read_text(encoding="utf-8"))["knowledge"][self._KEY], swapped)
+
+    def test_a_rejection_leaves_the_previous_order_in_place(self) -> None:
+        swapped = ["installed_pack", "verified_admin", "authoritative_document", "data_evidence", "model_draft"]
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            self._save(swapped, target)
+            before = target.read_text(encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                self._save(["model_draft", "installed_pack", "verified_admin", "authoritative_document", "data_evidence"], target)
+            self.assertEqual(target.read_text(encoding="utf-8"), before)
+            svc = ConfigService(user_config_path=target)
+            self.assertEqual(svc.load().get("knowledge.authority_order"), swapped)
+
+    def test_list_of_strings_outside_the_allowed_list_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            with self.assertRaises(ConfigError) as ctx:
+                self.service.save({"knowledge": {"formula_allowed_functions": ["SUM", "LOWER"]}}, target_path=target)
+            self.assertIn("formula_allowed_functions", str(ctx.exception))
+            self.assertFalse(target.exists())
+
+    def test_narrowing_the_allowed_list_is_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = self.service.save({"knowledge": {"formula_allowed_functions": ["SUM", "AVG"]}}, target_path=Path(tmp) / "cfg.yaml")
+            self.assertEqual(saved.get("knowledge.formula_allowed_functions"), ["SUM", "AVG"])
+
+    def test_schema_allowed_list_is_readable(self) -> None:
+        allowed = self.service.schema_allowed("knowledge.formula_allowed_functions")
+        self.assertEqual(set(allowed), {"SUM", "COUNT", "AVG", "MIN", "MAX", "ABS", "NULLIF", "COALESCE", "CAST"})
+
+
+class TestProofConfigCacheContentHash(unittest.TestCase):
+    def test_same_size_same_mtime_but_different_content_is_reparsed(self) -> None:
+        import os
+
+        from autorag.tools import config_loader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cfg.yaml"
+            path.write_text("sec:\n  k: 1\n", encoding="utf-8")
+            stamp = path.stat().st_mtime_ns
+            size = path.stat().st_size
+            config_loader._CACHE.clear()  # noqa: SLF001
+            self.assertEqual(config_loader.load_proof_config(path)["sec"]["k"], 1)
+            path.write_text("sec:\n  k: 2\n", encoding="utf-8")
+            os.utime(path, ns=(stamp, stamp))
+            self.assertEqual(path.stat().st_size, size)
+            self.assertEqual(config_loader.load_proof_config(path)["sec"]["k"], 2)
+
+    def test_cache_stamp_holds_a_sha256_of_the_file(self) -> None:
+        import hashlib
+
+        from autorag.tools import config_loader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cfg.yaml"
+            path.write_text("sec:\n  k: 1\n", encoding="utf-8")
+            config_loader._CACHE.clear()  # noqa: SLF001
+            config_loader.load_proof_config(path)
+            stamp = config_loader._CACHE[path.resolve()][0]  # noqa: SLF001
+            self.assertIn(hashlib.sha256(path.read_bytes()).hexdigest(), stamp)

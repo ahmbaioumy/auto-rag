@@ -30,6 +30,9 @@ from pydantic import (
 from autorag.tools.config_loader import load_proof_config
 
 _G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
+_DETAIL_NOT_ALLOWED = "not_allowed"
+_DETAIL_NOT_EACH_ONCE = "not_each_name_once"
+_DETAIL_DRAFT_NOT_LAST = "draft_not_last"
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _TRUST_CERT_RE = re.compile(r"trust\s*server\s*certificate\s*=\s*(?:yes|true|1)\b", re.IGNORECASE)
@@ -193,6 +196,16 @@ def _make_section_model(group: str, entries: dict[str, dict[str, Any]]) -> type[
                 return v
 
             validators[f"validate_{key}_date"] = field_validator(key)(_validate_date)
+        elif declared_type == "list[string]" and meta.get("allowed"):
+
+            def _validate_allowed(cls: Any, v: Any, _k: str = dotted, _ok: tuple[str, ...] = tuple(meta["allowed"])) -> Any:
+                if v is not None:
+                    for name in v:
+                        if name not in _ok:
+                            raise ValueError(get_message("MSG-CFG-03", config_key=_k, detail=_DETAIL_NOT_ALLOWED))
+                return v
+
+            validators[f"validate_{key}_allowed"] = field_validator(key)(_validate_allowed)
 
     return create_model(
         f"ConfigSection_{group}",
@@ -357,6 +370,24 @@ class ConfigService:
             raise ConfigError(self.get_message("MSG-CFG-17"))
         return frozenset(str(fn).strip().lower() for fn in raw if str(fn).strip())
 
+    def schema_allowed(self, dotted_key: str) -> tuple[str, ...]:
+        """Return the schema `allowed:` list of a key (empty when the key declares none)."""
+        group, key = dotted_key.split(".", 1)
+        spec = self._schema.get(group, {}).get(key)
+        if not isinstance(spec, dict):
+            raise ConfigError(self.get_message("MSG-CFG-16", dotted_key=dotted_key))
+        return tuple(spec.get("allowed") or ())
+
+    def _check_authority_order(self, order: Any) -> None:
+        """C7: every authority name exactly once; the draft authority (last name of the schema default) stays last."""
+        dotted = "knowledge.authority_order"
+        names = tuple(self.safety_floor(dotted))
+        got = list(order or [])
+        if sorted(got) != sorted(names):
+            raise ConfigError(self.get_message("MSG-CFG-03", config_key=dotted, detail=_DETAIL_NOT_EACH_ONCE))
+        if got[-1] != names[-1]:
+            raise ConfigError(self.get_message("MSG-CFG-03", config_key=dotted, detail=_DETAIL_DRAFT_NOT_LAST))
+
     def engine_setting(self, section: str, key: str) -> Any:
         """Return an operational engine setting from autorag/config/g1_config.yaml."""
         g1_cfg = load_proof_config(_G1_PATHS_CONFIG)
@@ -462,6 +493,8 @@ class ConfigService:
             raise ConfigError(
                 self.get_message("MSG-CFG-03", config_key=loc, detail=str(first.get("msg")))
             ) from exc
+
+        self._check_authority_order(cfg.get("knowledge.authority_order"))
 
         # 3. Enforce explicit safety floors (read from locked schema defaults) & feature gates.
         locked_mode = self.safety_floor("app.deployment_mode")
