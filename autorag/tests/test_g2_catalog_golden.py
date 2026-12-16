@@ -16,7 +16,21 @@ from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.sensitive import build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
-from autorag.proofs.prove_g2_discovery import GOLDEN_PATH, filter_golden, load_key, topic_of
+from autorag.proofs.prove_g2_discovery import (
+    GOLDEN_PATH,
+    comment_sensitive_parts,
+    evaluate_coverage,
+    evaluate_no_mutation,
+    evaluate_pairs,
+    evaluate_samples,
+    filter_golden,
+    leak_scan,
+    load_key,
+    sensitive_values,
+    topic_of,
+)
+from autorag.testsupport.g2_fixture_driver import compare_g2_all_snapshots
+from autorag.tests.fixtures.g2_discovery import sqlserver_rows_payload
 from autorag.tests.test_g2_discovery import FakeTsql, _cfg
 
 _SVC = ConfigService()
@@ -132,6 +146,125 @@ class GoldenCatalogTests(unittest.TestCase):
         small = _parse(self.golden, page_rows=7)
         self.assertEqual([(o.schema, o.name, o.row_count) for o in small.objects], [(o.schema, o.name, o.row_count) for o in self.raw.objects])
         self.assertEqual(len(small.fks), len(self.raw.fks))
+
+
+_EVIDENCE_DOC = "PROJECT_HQ/WORK_ORDERS/g2_evidence/g2_live_discovery_snapshot.json"
+
+
+def _live_doc() -> dict[str, Any]:
+    import copy
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent.parent
+    return copy.deepcopy(json.loads((root / _EVIDENCE_DOC).read_text(encoding="utf-8")))
+
+
+def _store(name: str, checksum: int = 7, readable: bool = True, reason: Any = None) -> dict[str, Any]:
+    tables = [{"schema": "dbo", "name": "t", "object_id": 1, "rows": 3, "checksum": checksum, "readable": True, "reason": None}] if readable else []
+    return {"name": name, "state": "ONLINE", "readable": readable, "reason": reason, "tables": tables}
+
+
+def _all_snap(*stores: dict[str, Any]) -> dict[str, Any]:
+    return {"databases": [s["name"] for s in stores] + ["tempdb"], "stores": list(stores)}
+
+
+_OK_WRITES = {"connector_write_refused": True, "server_write_refused": True}
+
+
+class ProofHelperMutationTests(unittest.TestCase):
+    """S5 fix1: the proof helpers fail when the engine output is wrong (checked in memory, nothing written)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.key = load_key("base")
+        cls.cfg = _cfg(auto={"excluded_tables": cls.key["excluded_tables"]}, auth={"users_table": cls.key["users_table"]})
+        cls.mask = build_policy(cls.cfg, _SVC).mask_text
+
+    def test_baseline_passes(self) -> None:
+        doc = _live_doc()
+        self.assertTrue(evaluate_coverage(doc, self.key, "sqlserver", self.mask)["passed"])
+        self.assertTrue(evaluate_pairs(doc, self.key, "sqlserver")["passed"])
+
+    def test_missing_table_fails_coverage(self) -> None:
+        doc = _live_doc()
+        del doc["structure"]["tables"][0]
+        self.assertFalse(evaluate_coverage(doc, self.key, "sqlserver", self.mask)["passed"])
+
+    def test_non_designed_edge_verified_fails_pairs(self) -> None:
+        doc = _live_doc()
+        self.assertEqual(evaluate_pairs(doc, self.key, "sqlserver")["other_verified_proof"], 0)
+        for e in doc["relationships"]["edges"]:
+            old = (e["trust_level"], e["accepted"])
+            e["trust_level"], e["accepted"] = "verified-proof", True
+            res = evaluate_pairs(doc, self.key, "sqlserver")
+            if res["other_verified_proof"] == 1:  # a non-designed edge, not one of the designed pairs
+                self.assertFalse(res["passed"])
+                return
+            e["trust_level"], e["accepted"] = old
+        self.fail("no non-designed edge found")
+
+    def test_raw_comment_is_not_accepted_when_masking_changes_it(self) -> None:
+        doc = _live_doc()
+        raw_text = next(c["text"] for c in self.key["comments_sqlserver"] if c["table"] == "dim_item")
+        self.assertNotEqual(self.mask(raw_text), raw_text)
+        for t in doc["structure"]["tables"]:
+            if t["name"] == "dim_item":
+                t["comment"] = raw_text
+        res = evaluate_coverage(doc, self.key, "sqlserver", self.mask)
+        self.assertFalse(res["passed"])
+        self.assertIn("dim_item", res["missing"].get("comments", []))
+
+    def test_comment_sensitive_part_is_leak_scanned(self) -> None:
+        parts = comment_sensitive_parts(self.key, self.mask)
+        self.assertTrue(any("@" in p for p in parts), parts)
+        values, _skipped = sensitive_values(self.key, sqlserver_rows_payload(), 8)
+        res = leak_scan({"report_html": "Item catalogue. Owner contact: " + next(iter(parts))}, values | parts, self.key)
+        self.assertGreaterEqual(res["total"], 1)
+
+    def test_leak_scan_finds_a_planted_value(self) -> None:
+        values, _skipped = sensitive_values(self.key, sqlserver_rows_payload(), 8)
+        self.assertGreaterEqual(leak_scan({"x": "text " + sorted(values)[0] + " text"}, values, self.key)["total"], 1)
+
+    def test_samples_hide_every_key_sensitive_column(self) -> None:
+        doc = _live_doc()
+        for t in doc["structure"]["tables"]:
+            if t["name"] == "contact":
+                for c in t["columns"]:
+                    c["sensitive"] = False  # engine flag lost
+                t["samples"] = [{"contact_id": 1, "email": "x"}]
+        self.assertEqual(evaluate_samples(doc, self.cfg, _SVC)["hidden_columns_in_samples"], 0)
+        with_key = evaluate_samples(doc, self.cfg, _SVC, self.key)
+        self.assertGreaterEqual(with_key["hidden_columns_in_samples"], 1)
+        self.assertFalse(with_key["passed"])
+
+
+class AllDatabaseSnapshotTests(unittest.TestCase):
+    def test_identical_snapshots_pass(self) -> None:
+        a = _all_snap(_store("A"), _store("B"), _store("C", readable=False, reason="state OFFLINE"))
+        self.assertTrue(compare_g2_all_snapshots(a, a)["unchanged"])
+        self.assertTrue(evaluate_no_mutation(a, a, _OK_WRITES, required=("A",))["passed"])
+
+    def test_changed_checksum_in_a_non_fixture_database_fails(self) -> None:
+        before = _all_snap(_store("A"), _store("B"))
+        after = _all_snap(_store("A"), _store("B", checksum=8))
+        res = evaluate_no_mutation(before, after, _OK_WRITES, required=("A",))
+        self.assertFalse(res["passed"])
+        self.assertEqual(res["all_databases_comparison"]["diffs"][0]["database"], "B")
+
+    def test_database_list_difference_fails(self) -> None:
+        before = _all_snap(_store("A"))
+        after = _all_snap(_store("A"), _store("N"))
+        self.assertFalse(evaluate_no_mutation(before, after, _OK_WRITES)["passed"])
+
+    def test_unreadable_store_is_listed_and_required_one_must_be_readable(self) -> None:
+        snap = _all_snap(_store("A"), _store("B", readable=False, reason="denied"))
+        res = evaluate_no_mutation(snap, snap, _OK_WRITES, required=("A",))
+        self.assertEqual(res["all_databases_comparison"]["unreadable"], [{"database": "B", "scope": "database", "reason": "denied"}])
+        self.assertFalse(evaluate_no_mutation(snap, snap, _OK_WRITES, required=("B",))["passed"])
+
+    def test_refused_writes_are_required(self) -> None:
+        snap = _all_snap(_store("A"))
+        self.assertFalse(evaluate_no_mutation(snap, snap, {"connector_write_refused": False, "server_write_refused": True})["passed"])
 
 
 if __name__ == "__main__":

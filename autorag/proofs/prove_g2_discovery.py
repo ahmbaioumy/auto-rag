@@ -42,7 +42,7 @@ from autorag.proofs.prove_g1_live_sql import (
     _read_audit_events,
     _resolve_path,
 )
-from autorag.testsupport.g2_fixture_driver import compare_g2_snapshots, run_g2_snapshot
+from autorag.testsupport.g2_fixture_driver import compare_g2_all_snapshots, run_g2_snapshot_all
 from autorag.tests.fixtures.g2_discovery import G2_DB_NAME, G2Sqlite, build_g2_sqlite, sqlserver_rows_payload
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -59,6 +59,13 @@ _VERIFIED, _INFERRED, _CORROBORATION, _AMBIGUOUS, _REJECTED = (
     "corroboration_needed",
     "ambiguous",
     "rejected",
+)
+_EXTERNAL_COMPARISON = (
+    "The proof reads the answer key; the engine never does. Grep tests (cited at the commit that added them): "
+    "autorag/tests/test_g2_discovery.py:994 test_engine_never_reads_the_answer_key; "
+    "autorag/tests/test_g2_fixture_static.py:792 test_engine_never_reads_answer_key; "
+    "autorag/tests/test_g2_report.py:699 test_modules_never_read_the_answer_key_or_fixtures; "
+    "autorag/tests/test_g2_join_evidence.py:997 test_module_never_reads_the_answer_key_or_fixtures."
 )
 _ARABIC_INDIC = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 _PERSIAN = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
@@ -131,7 +138,11 @@ def evaluate_coverage(doc: dict[str, Any], key: dict[str, Any], kind: str, mask:
         covered[topic] = covered.get(topic, 0) + 1
 
     sens = {(_l(s["table"]), _l(s["column"])) for s in key["sensitive_set"]}
-    shown = (lambda text: {text.strip(), mask(text).strip()}) if mask else (lambda text: {text.strip()})
+    def shown(text: str) -> set[str]:
+        """Accepted comment forms: the masked form only when masking changes the text, else the raw text."""
+        masked = mask(text).strip() if mask else text.strip()
+        return {masked}
+
     hidden_present = [t["name"] for t in st["tables"] if _l(t["name"]) in hidden]
     commented = {(_l(c["table"]), _l(c["column"] or "")) for c in key["comments_sqlserver"]} if kind == "sqlserver" else set()
     for kt in key["tables"]:
@@ -303,14 +314,19 @@ def evaluate_pairs(doc: dict[str, Any], key: dict[str, Any], kind: str) -> dict[
     }
 
 
-def evaluate_samples(doc: dict[str, Any], cfg: EngineConfig, svc: ConfigService) -> dict[str, Any]:
-    """D9(e): at most `sample_rows_shown` rows, no hidden column in a sample row, and every shown value already masked."""
+def evaluate_samples(doc: dict[str, Any], cfg: EngineConfig, svc: ConfigService, key: dict[str, Any] | None = None) -> dict[str, Any]:
+    """D9(e): at most `sample_rows_shown` rows, no hidden column in a sample row, and every shown value already masked.
+
+    With the answer key, every column on the key's sensitive list also counts as hidden (not only the engine's own flags).
+    """
     limit = int(cfg.get("auto_build.sample_rows_shown"))
     mask_on = bool(cfg.get("privacy.mask_customer_data"))
     policy = build_policy(cfg, svc)
     over, hidden_in_sample, unmasked, rows_total = [], 0, 0, 0
+    key_sens = {(_l(s["table"]), _l(s["column"])) for s in key["sensitive_set"]} if key else set()
     for t in doc["structure"]["tables"]:
         hidden = {_l(c["name"]) for c in t["columns"] if c["sensitive"] or c["unreadable"]}
+        hidden |= {col for (tbl, col) in key_sens if tbl == _l(t["name"])}
         if len(t["samples"]) > limit:
             over.append(t["name"])
         for row in t["samples"]:
@@ -351,6 +367,34 @@ def sensitive_values(key: dict[str, Any], payload: list[dict[str, Any]], min_len
     forms -= readable
     kept = {s for s in forms if len(s.strip()) >= min_len}
     return kept, len(forms) - len(kept)
+
+
+def comment_sensitive_parts(key: dict[str, Any], mask: Any, min_len: int = 1) -> set[str]:
+    """Words of the key's table/column comments that masking changes (e.g. an e-mail address): they must never be shown."""
+    parts: set[str] = set()
+    for c in key["comments_sqlserver"]:
+        text = str(c["text"])
+        if mask(text).strip() == text.strip():
+            continue
+        for word in text.split():
+            w = word.strip(".,;:()[]\"'")
+            if len(w) >= min_len and mask(w) != w:
+                parts.add(w)
+    return parts
+
+
+def evaluate_no_mutation(before: dict[str, Any], after: dict[str, Any], writes: dict[str, Any], required: tuple[str, ...] = ()) -> dict[str, Any]:
+    """D9(f): every store on the instance (except tempdb) has the same row counts and checksums before and after, the store list
+    is the same, the required stores were readable, and both write attempts were refused."""
+    cmp = compare_g2_all_snapshots(before, after)
+    readable = {s["name"]: s["readable"] for s in before["stores"]}
+    required_ok = all(readable.get(n) is True for n in required)
+    return {
+        "all_databases_comparison": cmp,
+        "required_stores_readable": required_ok,
+        "write_attempts": writes,
+        "passed": cmp["unchanged"] and required_ok and bool(writes["connector_write_refused"]) and bool(writes["server_write_refused"]),
+    }
 
 
 def _token_hit(value: str, body: str) -> bool:
@@ -531,10 +575,11 @@ def run_proof(out_path: Path = _DEFAULT_OUT_PATH, *, config_service: ConfigServi
     handler = logging.StreamHandler(log_buf)
     root = logging.getLogger()
     root.addHandler(handler)
+    old_root_level = root.level
+    root.setLevel(logging.DEBUG)  # capture debug logs too, so the "logs" leak scan sees everything the engine logs
     try:
-        before = {db: run_g2_snapshot(db) for db in (G2_DB_NAME, _G1_DB_NAME)}
-        for db, snap in before.items():
-            _write_json(evidence_dir / f"{db}_before_snapshot.json", snap)
+        before = run_g2_snapshot_all()
+        _write_json(evidence_dir / "all_databases_before_snapshot.json", before)
         with tempfile.TemporaryDirectory() as tmp_s:
             tmp = Path(tmp_s)
             audit_db = tmp / "g2_proof_audit.sqlite"
@@ -584,16 +629,15 @@ def run_proof(out_path: Path = _DEFAULT_OUT_PATH, *, config_service: ConfigServi
                 sqlite_ren_doc, _rf, sqlite_ren_budget = _run_sqlite("renamed", tmp, base_cfg, svc, store)
 
                 writes = _write_attempts(connector, host, port, hostname, ca_path, username, password, svc, guard, key)
-            after = {db: run_g2_snapshot(db) for db in (G2_DB_NAME, _G1_DB_NAME)}
-            for db, snap in after.items():
-                _write_json(evidence_dir / f"{db}_after_snapshot.json", snap)
+            after = run_g2_snapshot_all()
+            _write_json(evidence_dir / "all_databases_after_snapshot.json", after)
 
             # ---- D9 checks ------------------------------------------------------------------------
             key_ren = load_key("renamed")
             mask = build_policy(g2_cfg, svc).mask_text
             cov = evaluate_coverage(base_doc, key, "sqlserver", mask)
             cov_sqlite = evaluate_coverage(sqlite_base_doc, key, "sqlite")
-            d9a = {**cov, "sqlite_variant": cov_sqlite, "external_comparison": "proof reads the key, engine never does", "passed": cov["passed"] and cov_sqlite["passed"]}
+            d9a = {**cov, "sqlite_variant": cov_sqlite, "external_comparison": _EXTERNAL_COMPARISON, "passed": cov["passed"] and cov_sqlite["passed"]}
             labels_base = pair_labels(sqlite_base_doc, key, "sqlite")
             labels_ren = pair_labels(sqlite_ren_doc, key_ren, "sqlite")
             ren_eval = evaluate_pairs(sqlite_ren_doc, key_ren, "sqlite")
@@ -608,13 +652,17 @@ def run_proof(out_path: Path = _DEFAULT_OUT_PATH, *, config_service: ConfigServi
                 "passed": labels_base == labels_ren and ren_eval["passed"] and cov_ren["passed"],
             }
             d9d = evaluate_pairs(base_doc, key, "sqlserver")
-            d9e = evaluate_samples(base_doc, g2_cfg, svc)
+            d9e = evaluate_samples(base_doc, g2_cfg, svc, key)
             min_len = int(svc.engine_setting("discovery_catalog", "mask_known_value_min_length"))
             values, skipped_short = sensitive_values(key, sqlserver_rows_payload(), min_len)
+            comment_parts = comment_sensitive_parts(key, mask)
+            values = values | comment_parts
             audit_dump = json.dumps(_audit_rows(audit_db), ensure_ascii=False)
             bodies = {
                 "report_html": Path(base_files.html_path).read_text(encoding="utf-8"),
                 "report_json": Path(base_files.json_path).read_text(encoding="utf-8"),
+                "g1_report_html": Path(g1_files.html_path).read_text(encoding="utf-8"),
+                "g1_report_json": Path(g1_files.json_path).read_text(encoding="utf-8"),
                 "audit_db": audit_dump,
                 "logs": log_buf.getvalue(),
                 "stdout": buf_out.getvalue(),
@@ -630,6 +678,7 @@ def run_proof(out_path: Path = _DEFAULT_OUT_PATH, *, config_service: ConfigServi
             )
             d9c = {
                 "fixture_sensitive_values_scanned": len(values),
+                "comment_sensitive_parts_scanned": len(comment_parts),
                 "values_skipped_below_min_length": skipped_short,
                 "sensitive_value_and_hidden_name_hits": leak,
                 "golden_rows_hits": golden_leak["total"],
@@ -637,13 +686,7 @@ def run_proof(out_path: Path = _DEFAULT_OUT_PATH, *, config_service: ConfigServi
                 "leak_count": leak["total"] + golden_leak["total"] + secret_leaks,
                 "passed": leak["total"] == 0 and golden_leak["total"] == 0 and secret_leaks == 0,
             }
-            diffs = {db: compare_g2_snapshots(before[db], after[db]) for db in before}
-            d9f = {
-                "snapshot_comparison": diffs,
-                "write_attempts": writes,
-                "passed": all(d["tables_unchanged"] and not d["new_databases"] and not d["removed_databases"] for d in diffs.values())
-                and writes["connector_write_refused"] and writes["server_write_refused"],
-            }
+            d9f = evaluate_no_mutation(before, after, writes, required=(G2_DB_NAME, _G1_DB_NAME))
             listener = _collect_listener_evidence(host, port)
             non_allow = _count_non_allowlisted_sockets(audit_db)
             d9g = {"non_allowlisted_sockets": non_allow, "listener": listener, "audit_events": len(_read_audit_events(audit_db)),
@@ -679,7 +722,8 @@ def run_proof(out_path: Path = _DEFAULT_OUT_PATH, *, config_service: ConfigServi
             }
             sections = ("d9a_coverage", "d9b_renamed_unseen", "d9c_sensitive_values", "d9d_pair_labels", "d9e_samples", "d9f_no_mutation", "d9g_offline", "g1_database_scan")
             payload["status"] = "PASS" if all(payload[s]["passed"] for s in sections) and golden_leak["total"] == 0 else "FAIL"
-            GOLDEN_PATH.write_text(golden_text, encoding="utf-8")
+            if payload["status"] == "PASS":
+                GOLDEN_PATH.write_text(golden_text, encoding="utf-8")
             shutil.copyfile(base_files.html_path, evidence_dir / "g2_live_discovery_report.html")
             shutil.copyfile(base_files.json_path, evidence_dir / "g2_live_discovery_snapshot.json")
             shutil.copyfile(g1_files.html_path, evidence_dir / "g1_db_discovery_report.html")
@@ -688,6 +732,7 @@ def run_proof(out_path: Path = _DEFAULT_OUT_PATH, *, config_service: ConfigServi
             return payload
     finally:
         root.removeHandler(handler)
+        root.setLevel(old_root_level)
 
 
 def _label_counts(doc: dict[str, Any]) -> dict[str, int]:
@@ -708,13 +753,13 @@ def _write_attempts(connector: Any, host: str, port: int, hostname: str, ca_path
     probe = "dbo.dim_zone"
     conn = connector(G2_DB_NAME, [probe])
     conn.test_connection()
-    connector_class, connector_number = None, None
+    connector_class, connector_number, other_error = None, None, None
     try:
         conn.execute_query(f"INSERT INTO {probe} (zone_id, zone_name) VALUES (999999, 'x')")
-    except SqlSafetyError as exc:
+    except SqlSafetyError as exc:  # only the guard's own refusal counts
         connector_class, connector_number = type(exc).__name__, getattr(exc, "number", None)
-    except Exception as exc:  # any refusal counts; the class is recorded
-        connector_class, connector_number = type(exc).__name__, getattr(exc, "number", None)
+    except Exception as exc:  # any other error is a failure of the check, recorded by class only
+        other_error = type(exc).__name__
     server_errors: dict[str, dict[str, Any]] = {}
     with LoopbackForwarder(host, port, config_service=svc, egress_guard=guard) as fwd:
         guard.allow_loopback_port(fwd.listen_port)
@@ -753,6 +798,7 @@ def _write_attempts(connector: Any, host: str, port: int, hostname: str, ca_path
         "connector_write_refused": connector_class is not None,
         "connector_error_class": connector_class,
         "connector_error_number": connector_number,
+        "connector_other_error_class": other_error,
         "server_write_refused": server_errors["insert"]["refused"] and server_errors["update"]["refused"],
         "server_errors": server_errors,
         "probe_table_rows_after": rows_after,

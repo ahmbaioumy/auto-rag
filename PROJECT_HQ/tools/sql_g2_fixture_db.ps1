@@ -9,6 +9,9 @@
     teardown - drops ONLY the fixture store. The existing read-only login and every other store stay untouched.
     snapshot - read-only: per-table row count + content checksum of the store named in payload.db, plus the list of
                stores on the instance. The name comes from the payload, never from a literal in this script.
+    snapshot_all - read-only: the same for EVERY store in sys.databases except the temporary store (database_id 2; user tables only). A store or a
+               table that cannot be read is listed with the reason, never skipped silently. Output is pure ASCII
+               (non-ASCII names are written as \uXXXX escapes), so names such as Arabic table names survive any console.
 
     Payload fields: op (required), server (optional, default lpc:.\SQLEXPRESS), rows (setup), db (snapshot).
     Runs as the caller's normal Windows login (Integrated Security). It never changes server settings, never creates
@@ -32,7 +35,7 @@ $req = $rawInput | ConvertFrom-Json
 $rawInput = $null
 
 $op = [string]$req.op
-if ($op -notin @('setup', 'teardown', 'snapshot')) {
+if ($op -notin @('setup', 'teardown', 'snapshot', 'snapshot_all')) {
     throw "Unsupported op: $op"
 }
 
@@ -130,6 +133,58 @@ try {
         }
         $out = [ordered]@{ status = 'PASS'; op = 'snapshot'; db = $db; databases = @($names); tables = @($tables) }
         Write-Output ($out | ConvertTo-Json -Depth 6 -Compress)
+        exit 0
+    }
+
+    if ($op -eq 'snapshot_all') {
+        $dbRows = Get-Rows $conn "SELECT name, state_desc, database_id FROM sys.databases ORDER BY name"
+        $allNames = @($dbRows | ForEach-Object { [string]$_[0] })
+        $stores = New-Object System.Collections.ArrayList
+        foreach ($d in $dbRows) {
+            $dn = [string]$d[0]
+            $state = [string]$d[1]
+            if ([int]$d[2] -eq 2) { continue }  # the temporary store is rebuilt at every start
+            $entry = [ordered]@{ name = $dn; state = $state; readable = $true; reason = $null; tables = @() }
+            if ($state -ne 'ONLINE') {
+                $entry.readable = $false
+                $entry.reason = "state $state"
+                [void]$stores.Add($entry)
+                continue
+            }
+            $q = '[' + $dn.Replace(']', ']]') + ']'
+            $tabs = New-Object System.Collections.ArrayList
+            try {
+                $tabList = Get-Rows $conn "SELECT s.name, t.name, t.object_id FROM $q.sys.tables AS t INNER JOIN $q.sys.schemas AS s ON s.schema_id = t.schema_id WHERE t.is_ms_shipped = 0 ORDER BY s.name, t.name"
+                foreach ($tr in $tabList) {
+                    $sn = ([string]$tr[0]).Replace(']', ']]')
+                    $tn = ([string]$tr[1]).Replace(']', ']]')
+                    $t = [ordered]@{ schema = [string]$tr[0]; name = [string]$tr[1]; object_id = [int64]$tr[2]; rows = $null; checksum = $null; readable = $true; reason = $null }
+                    try {
+                        $res = Get-Rows $conn "SELECT COUNT_BIG(*), CHECKSUM_AGG(BINARY_CHECKSUM(*)) FROM $q.[$sn].[$tn]"
+                        $cs = $res[0][1]
+                        if ($cs -is [System.DBNull]) { $cs = 0 }
+                        $t.rows = [int64]$res[0][0]
+                        $t.checksum = [int64]$cs
+                    }
+                    catch {
+                        $t.readable = $false
+                        $t.reason = ([string]$_.Exception.Message)
+                        if ($t.reason.Length -gt 160) { $t.reason = $t.reason.Substring(0, 160) }
+                    }
+                    [void]$tabs.Add($t)
+                }
+            }
+            catch {
+                $entry.readable = $false
+                $entry.reason = ([string]$_.Exception.Message)
+                if ($entry.reason.Length -gt 160) { $entry.reason = $entry.reason.Substring(0, 160) }
+            }
+            $entry.tables = @($tabs)
+            [void]$stores.Add($entry)
+        }
+        $json = ([ordered]@{ status = 'PASS'; op = 'snapshot_all'; databases = @($allNames); stores = @($stores) } | ConvertTo-Json -Depth 8 -Compress)
+        $eval = [System.Text.RegularExpressions.MatchEvaluator]{ param($m) ('\u{0:x4}' -f [int][char]$m.Value) }
+        Write-Output ([regex]::Replace($json, '[^\u0000-\u007F]', $eval))
         exit 0
     }
 

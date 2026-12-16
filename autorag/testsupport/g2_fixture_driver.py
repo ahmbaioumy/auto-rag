@@ -26,6 +26,7 @@ def _run_ps1(payload: dict[str, Any]) -> dict[str, Any]:
         input=json.dumps(payload, ensure_ascii=True),
         env=powershell_env(),
         text=True,
+        encoding="utf-8",
         capture_output=True,
         check=True,
     )
@@ -45,6 +46,56 @@ def run_g2_teardown() -> dict[str, Any]:
 def run_g2_snapshot(db_name: str) -> dict[str, Any]:
     """Read-only snapshot (row count + checksum per table, list of stores) of one store."""
     return _run_ps1({"op": "snapshot", "db": db_name})
+
+
+def run_g2_snapshot_all() -> dict[str, Any]:
+    """Read-only snapshot of EVERY store on the instance except tempdb (user tables: row count + checksum).
+
+    A store or table that cannot be read is listed with its reason. Names come back as ASCII-escaped JSON, so
+    non-ASCII names (Arabic) are decoded exactly.
+    """
+    return _run_ps1({"op": "snapshot_all"})
+
+
+def compare_g2_all_snapshots(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Compare two all-store snapshots: store list, readability and reason, and every table (keyed by object id)."""
+    bs = {s["name"]: s for s in before["stores"]}
+    as_ = {s["name"]: s for s in after["stores"]}
+    diffs: list[dict[str, Any]] = []
+    for name in sorted(set(bs) | set(as_)):
+        b, a = bs.get(name), as_.get(name)
+        if b is None or a is None:
+            diffs.append({"database": name, "change": "store_added_or_removed"})
+            continue
+        if (b["readable"], b["state"], b["reason"]) != (a["readable"], a["state"], a["reason"]):
+            diffs.append({"database": name, "change": "readability_changed", "before": [b["readable"], b["reason"]], "after": [a["readable"], a["reason"]]})
+        bt = {(t["schema"], t["name"], t["object_id"]): (t["rows"], t["checksum"], t["readable"]) for t in b["tables"]}
+        at = {(t["schema"], t["name"], t["object_id"]): (t["rows"], t["checksum"], t["readable"]) for t in a["tables"]}
+        for key in sorted(set(bt) | set(at), key=str):
+            if bt.get(key) != at.get(key):
+                diffs.append({"database": name, "table": f"{key[0]}.{key[1]}", "before": bt.get(key), "after": at.get(key)})
+    bdb, adb = set(before["databases"]), set(after["databases"])
+    return {
+        "unchanged": not diffs and bdb == adb,
+        "diffs": diffs,
+        "new_databases": sorted(adb - bdb),
+        "removed_databases": sorted(bdb - adb),
+        "databases_snapshotted": len(bs),
+        "tables_snapshotted": sum(len(s["tables"]) for s in before["stores"]),
+        "unreadable": unreadable_report(before),
+    }
+
+
+def unreadable_report(snap: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every store or table that could not be read, with the reason (never skipped silently)."""
+    out: list[dict[str, Any]] = []
+    for s in snap["stores"]:
+        if not s["readable"]:
+            out.append({"database": s["name"], "scope": "database", "reason": s["reason"]})
+        for t in s["tables"]:
+            if not t["readable"]:
+                out.append({"database": s["name"], "scope": f"{t['schema']}.{t['name']}", "reason": t["reason"]})
+    return out
 
 
 def compare_g2_snapshots(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
