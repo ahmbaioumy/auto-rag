@@ -971,9 +971,13 @@ class SqliteCatalogReader:
         pk = sorted((c for c in self.list_columns(table, schema) if c.pk_position > 0), key=lambda c: c.pk_position)
         keys = [CatalogKey("primary", None, tuple(c.name for c in pk))] if pk else []
         for idx in self._pragma("index_list", schema, table):
-            if bool(idx["unique"]) and str(idx["origin"]) == "u":
-                cols = tuple(str(r["name"]) for r in self._pragma("index_info", schema, str(idx["name"])))
-                keys.append(CatalogKey("unique", str(idx["name"]), cols))
+            # origin "u" = UNIQUE constraint, "c" = CREATE UNIQUE INDEX. A partial index only proves uniqueness for some rows,
+            # and an index on an expression has no plain column name, so neither counts as a key.
+            if not bool(idx["unique"]) or str(idx["origin"]) not in ("u", "c") or bool(idx.get("partial")):
+                continue
+            names = [r["name"] for r in self._pragma("index_info", schema, str(idx["name"]))]
+            if names and all(n is not None for n in names):
+                keys.append(CatalogKey("unique", str(idx["name"]), tuple(str(n) for n in names)))
         return keys
 
     def list_foreign_keys(self, table: str, schema: str = "main") -> list[CatalogForeignKey]:

@@ -774,6 +774,47 @@ class MinMaxMaskingTests(unittest.TestCase):
         self.assertIn(str(_PHONE_LIKE + 300), js)
 
 
+class S1bCarryFixTests(unittest.TestCase):
+    """S1b: view-on-view of a hidden table in the report, and the snapshot version + hash in the JSON."""
+
+    def _files(self, tmp: str) -> tuple[str, str, dict[str, Any]]:
+        sql = [
+            "CREATE TABLE zz_hidden_tbl (zz_hid_id INTEGER PRIMARY KEY, zz_hid_col TEXT)",
+            "CREATE TABLE ok_t (ok_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE VIEW v_level1 AS SELECT zz_hid_id FROM zz_hidden_tbl",
+            "CREATE VIEW v_level2 AS SELECT zz_hid_id FROM v_level1",
+            "CREATE VIEW v_level3 AS SELECT zz_hid_id FROM v_level2",
+            "CREATE VIEW v_fine AS SELECT ok_id FROM ok_t",
+            *_inserts("ok_t", [(i, f"l{i}") for i in range(1, 15)]),
+        ]
+        cfg = _cfg(auto={"excluded_tables": ["zz_hidden_tbl"]})
+        html, js = _report_files(_mini_world(tmp, sql), cfg, Path(tmp) / "out")
+        return html, js, json.loads(js)
+
+    def test_report_and_json_name_no_hidden_table_or_column_through_a_view_chain(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            html, js, _ = self._files(tmp)
+        for name in ("zz_hidden_tbl", "zz_hid_id", "zz_hid_col"):
+            self.assertIsNone(_whole(name).search(html), name)
+            self.assertIsNone(_whole(name).search(js), name)
+        for view in ("v_level1", "v_level2", "v_level3", "v_fine"):
+            self.assertIn(view, js)
+
+    def test_json_structure_carries_version_and_a_hash_that_verifies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, _, doc = self._files(tmp)
+        struct = doc["structure"]
+        self.assertEqual(struct["schema_version"], 2)
+        self.assertEqual(discovery.read_snapshot(struct).content_sha256, struct["content_sha256"])
+
+    def test_same_world_gives_the_same_hash_twice(self) -> None:
+        hashes = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as tmp:
+                hashes.append(self._files(tmp)[2]["structure"]["content_sha256"])
+        self.assertEqual(hashes[0], hashes[1])
+
+
 class PrivacyFloorTests(unittest.TestCase):
     """M2: name words and whole-number floats/decimals."""
 

@@ -7,6 +7,8 @@ error text or a hidden table name (A7, B3). Join labelling is a later step (S3);
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 from collections.abc import Callable, Sequence
@@ -100,7 +102,14 @@ class ForeignKeyInfo(BaseModel):
     not_trusted: bool = False
 
 
+SNAPSHOT_SCHEMA_VERSION = 2
+_HASH_FIELDS = {"content_sha256", "hash_source"}
+
+
 class Snapshot(BaseModel):
+    schema_version: int = SNAPSHOT_SCHEMA_VERSION
+    content_sha256: str | None = None
+    hash_source: str | None = None  # "scan" when the scan wrote the hash, "computed" when the reader had to compute it
     dialect: str
     tables: list[TableInfo] = Field(default_factory=list)
     views: list[ViewInfo] = Field(default_factory=list)
@@ -108,6 +117,37 @@ class Snapshot(BaseModel):
     foreign_keys: list[ForeignKeyInfo] = Field(default_factory=list)
     blind_spots: list[BlindSpot] = Field(default_factory=list)
     queries_used: int = 0
+
+
+class SnapshotHashMismatchError(ValueError):
+    """The stored content hash of a snapshot does not match its content (stored hash, computed hash)."""
+
+
+def snapshot_content_sha256(snap: Snapshot) -> str:
+    """SHA-256 of the canonical snapshot JSON (sorted keys, compact separators, UTF-8) without the hash fields."""
+    doc = snap.model_dump(mode="json", exclude=_HASH_FIELDS)
+    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def read_snapshot(source: Snapshot | dict[str, Any] | str | bytes) -> Snapshot:
+    """Read a stored snapshot. No `schema_version` = version 1 (hash computed here); a stored hash that does not match is refused."""
+    if isinstance(source, Snapshot):
+        doc: dict[str, Any] = source.model_dump(mode="json")
+    elif isinstance(source, dict):
+        doc = dict(source)
+    else:
+        doc = json.loads(source)
+    old = "schema_version" not in doc
+    if old:
+        doc["schema_version"] = 1
+    stored = doc.get("content_sha256")
+    snap = Snapshot.model_validate(doc)
+    computed = snapshot_content_sha256(snap)
+    if stored and stored != computed:
+        raise SnapshotHashMismatchError(stored, computed)
+    if not stored:
+        snap.content_sha256, snap.hash_source = computed, "computed"
+    return snap
 
 
 # --------------------------------------------------------------------------------------------------
@@ -193,7 +233,7 @@ def sqlserver_catalog_statements(
         ),
         "indexes": (
             f"SELECT TOP {n} i.object_id AS oid, i.index_id AS iid, i.name AS nm, i.is_primary_key AS pk, "
-            "i.is_unique AS uq, i.is_unique_constraint AS uc, ic.key_ordinal AS ko, c.name AS cn "
+            "i.is_unique AS uq, i.is_unique_constraint AS uc, i.has_filter AS hf, ic.key_ordinal AS ko, c.name AS cn "
             "FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id "
             "JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id "
             "JOIN sys.objects o ON o.object_id = i.object_id "
@@ -401,7 +441,8 @@ class _Scanner:
             raw.indexes.setdefault(key, []).append(cols)
             if bool(parts[0]["pk"]):
                 raw.primary[key] = cols
-            elif bool(parts[0]["uq"]) and bool(parts[0]["uc"]):
+            elif bool(parts[0]["uc"]) or (bool(parts[0]["uq"]) and parts[0].get("hf") == 0):
+                # a filtered unique index is unique only for the rows its filter keeps, so it is no key; a row with no filter flag is unknown, so also no key
                 raw.unique.setdefault(key, []).append(cols)
 
     @staticmethod
@@ -829,12 +870,30 @@ class _Scanner:
             f for f in raw.fks if not self.is_hidden(f.schema_name, f.table) and not self.is_hidden(f.ref_schema, f.ref_table)
         ]
         del exempt, values
+        self.snap.content_sha256, self.snap.hash_source = snapshot_content_sha256(self.snap), "scan"
         self._audit_done()
         self._write()
         return self.snap
 
+    def _withheld_views(self, raw: _RawCatalog) -> set[tuple[str, str]]:
+        """Views whose text names a hidden table, plus every view whose text names such a view (any depth; a cycle just stops)."""
+        views = [o for o in raw.objects if o.kind == "view" and not self.is_hidden(o.schema, o.name)]
+        withheld = {(o.schema, o.name) for o in views if self.mentions_hidden(o.definition)}
+        changed = bool(withheld)
+        while changed:
+            changed = False
+            names = {_norm_ident(n) for _, n in withheld}
+            for o in views:
+                if (o.schema, o.name) in withheld or not o.definition:
+                    continue
+                if any(re.search(_WORD_RE.format(re.escape(n)), o.definition, re.IGNORECASE) for n in names):
+                    withheld.add((o.schema, o.name))
+                    changed = True
+        return withheld
+
     def _assemble(self, raw: _RawCatalog) -> list[TableInfo]:
         tables: list[TableInfo] = []
+        withheld_views = self._withheld_views(raw)
         for o in raw.objects:
             if self.is_hidden(o.schema, o.name):
                 self.hidden_count += 1
@@ -857,14 +916,14 @@ class _Scanner:
                             for c in cols
                         ],
                         primary_key=raw.primary.get(key, ()),
-                        unique_keys=list(raw.unique.get(key, [])),
+                        unique_keys=list(dict.fromkeys(tuple(k) for k in raw.unique.get(key, []))),
                         indexes=list(raw.indexes.get(key, [])),
                         row_count=o.row_count,
                         comment=self.text(o.comment),
                     )
                 )
             elif o.kind == "view":
-                withheld = self.mentions_hidden(o.definition)
+                withheld = (o.schema, o.name) in withheld_views
                 self.snap.views.append(
                     ViewInfo(
                         schema_name=o.schema,

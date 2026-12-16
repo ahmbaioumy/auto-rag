@@ -990,6 +990,223 @@ class MessageWordingTests(unittest.TestCase):
                 self.assertIn(f'"{str(mid)[len("MSG-DISC-BS-"):]}"', engine, mid)
 
 
+class UniqueIndexKeyTests(unittest.TestCase):
+    """S1b m3: a unique index is a key like a unique constraint; a filtered / partial / expression one is not."""
+
+    def _scan(self, extra: list[str]) -> discovery.Snapshot:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, code TEXT NOT NULL, region TEXT, pair_a INTEGER, pair_b INTEGER, cons TEXT UNIQUE)",
+            *extra,
+        ]
+        return _sqlite_scan(_mini_world(tmp.name, sql), _cfg())
+
+    def test_sqlite_unique_index_counts_as_a_key_and_partial_or_expression_ones_do_not(self) -> None:
+        snap = self._scan(
+            [
+                "CREATE UNIQUE INDEX ux_code ON t (code)",
+                "CREATE UNIQUE INDEX ux_pair ON t (pair_a, pair_b)",
+                "CREATE UNIQUE INDEX ux_region_partial ON t (region) WHERE region IS NOT NULL",
+                "CREATE UNIQUE INDEX ux_expr ON t (lower(region))",
+                "CREATE INDEX ix_plain ON t (pair_a)",
+            ]
+        )
+        t = snap.tables[0]
+        self.assertEqual(sorted(t.unique_keys), sorted([("cons",), ("code",), ("pair_a", "pair_b")]))
+        self.assertEqual(len(t.unique_keys), len(set(t.unique_keys)))
+
+    def test_sqlite_catalog_reader_flags_partial_and_expression_indexes(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "k.db"
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, code TEXT, region TEXT)")
+        conn.execute("CREATE UNIQUE INDEX ux_code ON t (code)")
+        conn.execute("CREATE UNIQUE INDEX ux_part ON t (region) WHERE region IS NOT NULL")
+        conn.execute("CREATE UNIQUE INDEX ux_expr ON t (lower(region))")
+        conn.commit()
+        conn.close()
+        ro = ReadOnlySqlConnector.for_sqlite(path, allowed_tables=[], config_service=_SVC)
+        self.assertTrue(ro.test_connection().ok)
+        keys = SqliteCatalogReader(ro).list_keys("t")
+        self.assertEqual([(k.kind, k.columns) for k in keys if k.kind == "unique"], [("unique", ("code",))])
+
+    def _fake_with_unique_rows(self, rows: list[dict[str, Any]]) -> discovery.Snapshot:
+        cfg = _cfg(auto={"excluded_tables": ["ops_scratch"]}, auth={"users_table": "app_users"}, sql_server=True)
+        fake = _tsql_world()
+        fake.idx_rows += rows
+        return _tsql_scan(fake, cfg)
+
+    def test_sqlserver_unique_index_counts_and_a_filtered_one_does_not(self) -> None:
+        base = {"oid": 10, "pk": 0, "uc": 0, "ko": 1}
+        snap = self._fake_with_unique_rows(
+            [
+                {**base, "iid": 2, "nm": "ux_phone_big", "uq": 1, "hf": 0, "cn": "phone_big"},
+                {**base, "iid": 3, "nm": "ux_amount", "uq": 1, "hf": 1, "cn": "amount"},
+                {**base, "iid": 4, "nm": "ux_pair", "uq": 1, "hf": 0, "ko": 1, "cn": "order_id"},
+                {**base, "iid": 4, "nm": "ux_pair", "uq": 1, "hf": 0, "ko": 2, "cn": "cust_id"},
+                {**base, "iid": 5, "nm": "uc_cust", "uq": 1, "uc": 1, "hf": 0, "cn": "cust_id"},
+                {**base, "iid": 6, "nm": "ix_plain", "uq": 0, "hf": 0, "cn": "cust_id"},
+            ]
+        )
+        orders = next(t for t in snap.tables if t.name == "orders")
+        self.assertEqual(sorted(orders.unique_keys), sorted([("phone_big",), ("order_id", "cust_id"), ("cust_id",)]))
+        self.assertNotIn(("amount",), orders.unique_keys)
+
+    def test_sqlserver_statement_asks_for_the_filter_flag(self) -> None:
+        self.assertIn("has_filter", discovery.sqlserver_catalog_statements(page_rows=10)["indexes"])
+
+    def test_sqlserver_row_without_a_filter_flag_is_not_trusted_as_a_key(self) -> None:
+        snap = self._fake_with_unique_rows([{"oid": 10, "iid": 2, "nm": "ux_a", "pk": 0, "uq": 1, "uc": 0, "ko": 1, "cn": "amount"}])
+        orders = next(t for t in snap.tables if t.name == "orders")
+        self.assertEqual(orders.unique_keys, [])
+
+    def test_a_unique_index_column_is_a_parent_key_for_join_evidence(self) -> None:
+        from autorag.engine import join_evidence as je
+
+        snap = self._scan(["CREATE UNIQUE INDEX ux_code ON t (code)", "CREATE UNIQUE INDEX ux_pair ON t (pair_a, pair_b)"])
+        joiner = je._Joiner(snap, lambda allowed: None, _SVC, _cfg(), None)  # type: ignore[arg-type,return-value]
+        keys = joiner.single_keys(snap.tables[0])
+        self.assertIn("code", keys)
+        self.assertNotIn("pair_a", keys)
+        self.assertNotIn("region", keys)
+
+
+class ViewOnViewHiddenTests(unittest.TestCase):
+    """S1b m5: a view built on a withheld view is withheld too (any depth, cycles safe)."""
+
+    def setUp(self) -> None:
+        self.cfg = _cfg(auto={"excluded_tables": ["ops_scratch"]}, auth={"users_table": "app_users"}, sql_server=True)
+
+    def _world(self, defs: dict[str, str]) -> discovery.Snapshot:
+        fake = _tsql_world()
+        for i, (name, text) in enumerate(defs.items()):
+            oid = 100 + i
+            fake.objects.append({"oid": oid, "sch": "dbo", "nm": name, "typ": "V"})
+            fake.columns[oid] = [("self_id" if name == "v_c" else "scratch_id", "int", 1)]
+            fake.defs[oid] = text
+        return _tsql_scan(fake, self.cfg)
+
+    def _assert_withheld(self, snap: discovery.Snapshot, names: list[str]) -> None:
+        for name in names:
+            view = next(v for v in snap.views if v.name == name)
+            self.assertEqual(view.columns, [], name)
+            self.assertIsNone(view.definition, name)
+        flagged = {b.table for b in snap.blind_spots if b.reason_id == "built_on_hidden_table"}
+        self.assertTrue(set(names) <= flagged, (names, flagged))
+        blob = snap.model_dump_json()
+        self.assertNotIn("scratch_id", blob)
+        self.assertNotIn("ops_scratch", blob)
+
+    def test_view_on_view_on_hidden_table_is_withheld_even_when_listed_first(self) -> None:
+        snap = self._world(
+            {
+                "v_top": "CREATE VIEW dbo.v_top AS SELECT scratch_id FROM dbo.v_mid",
+                "v_mid": "CREATE VIEW dbo.v_mid AS SELECT scratch_id FROM [dbo].[v_base]",
+                "v_base": "CREATE VIEW dbo.v_base AS SELECT scratch_id FROM dbo.ops_scratch",
+            }
+        )
+        self._assert_withheld(snap, ["v_top", "v_mid", "v_base"])
+
+    def test_cycle_of_views_terminates_and_unrelated_views_stay_visible(self) -> None:
+        snap = self._world(
+            {
+                "v_a": "CREATE VIEW dbo.v_a AS SELECT scratch_id FROM dbo.v_b",
+                "v_b": "CREATE VIEW dbo.v_b AS SELECT scratch_id FROM dbo.v_a UNION SELECT scratch_id FROM dbo.ops_scratch",
+                "v_c": "CREATE VIEW dbo.v_c AS SELECT self_id FROM dbo.v_c",
+            }
+        )
+        self._assert_withheld(snap, ["v_a", "v_b"])
+        v_c = next(v for v in snap.views if v.name == "v_c")
+        self.assertIsNotNone(v_c.definition)
+        readable = next(v for v in snap.views if v.name == "v_readable")
+        self.assertEqual(readable.columns, ["order_id"])
+
+    def test_sqlite_view_on_view_on_hidden_table(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE ops_scratch (scratch_id INTEGER PRIMARY KEY, note TEXT)",
+            "CREATE TABLE ok_t (ok_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE VIEW v_one AS SELECT scratch_id FROM ops_scratch",
+            "CREATE VIEW v_two AS SELECT scratch_id FROM v_one",
+            "CREATE VIEW v_ok AS SELECT ok_id FROM ok_t",
+        ]
+        cfg = _cfg(auto={"excluded_tables": ["ops_scratch"]})
+        snap = _sqlite_scan(_mini_world(tmp.name, sql), cfg)
+        self._assert_withheld(snap, ["v_one", "v_two"])
+        self.assertEqual(next(v for v in snap.views if v.name == "v_ok").columns, ["ok_id"])
+
+
+class SnapshotIntegrityTests(unittest.TestCase):
+    """S1b: schema_version + content_sha256; old snapshots read as version 1."""
+
+    def _snap(self) -> discovery.Snapshot:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = ["CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)", *_inserts("t", [(i, i * 3) for i in range(1, 12)])]
+        return _sqlite_scan(_mini_world(tmp.name, sql), _cfg())
+
+    def test_scan_writes_version_two_and_a_hash_that_matches_the_canonical_text(self) -> None:
+        snap = self._snap()
+        self.assertEqual(snap.schema_version, 2)
+        self.assertRegex(snap.content_sha256 or "", r"^[0-9a-f]{64}$")
+        self.assertEqual(snap.content_sha256, discovery.snapshot_content_sha256(snap))
+        doc = snap.model_dump(mode="json")
+        doc.pop("content_sha256")
+        doc.pop("hash_source", None)
+        import hashlib
+
+        canon = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.assertEqual(snap.content_sha256, hashlib.sha256(canon).hexdigest())
+
+    def test_hash_is_stable_across_two_writes_and_two_scans(self) -> None:
+        snap = self._snap()
+        first = snap.model_dump_json(indent=2)
+        again = discovery.read_snapshot(first)
+        self.assertEqual(again.content_sha256, snap.content_sha256)
+        self.assertEqual(again.model_dump_json(indent=2), first)
+        self.assertEqual(self._snap().content_sha256, snap.content_sha256)
+
+    def test_hash_changes_when_content_changes(self) -> None:
+        snap = self._snap()
+        other = snap.model_copy(deep=True)
+        other.tables[0].name = "renamed"
+        self.assertNotEqual(discovery.snapshot_content_sha256(other), snap.content_sha256)
+
+    def test_snapshot_without_the_new_fields_reads_as_version_one_with_a_computed_hash(self) -> None:
+        snap = self._snap()
+        old = snap.model_dump(mode="json")
+        for k in ("schema_version", "content_sha256", "hash_source"):
+            old.pop(k, None)
+        for raw in (old, json.dumps(old)):
+            got = discovery.read_snapshot(raw)
+            self.assertEqual(got.schema_version, 1)
+            self.assertEqual(got.hash_source, "computed")
+            self.assertRegex(got.content_sha256 or "", r"^[0-9a-f]{64}$")
+            self.assertEqual(got.content_sha256, discovery.snapshot_content_sha256(got))
+            self.assertEqual(got.tables[0].name, "t")
+
+    def test_stored_hash_that_does_not_match_is_refused(self) -> None:
+        doc = self._snap().model_dump(mode="json")
+        doc["tables"][0]["name"] = "tampered"
+        with self.assertRaises(discovery.SnapshotHashMismatchError):
+            discovery.read_snapshot(doc)
+
+    def test_scan_output_file_carries_both_fields(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name) / "out"
+        cfg = _cfg()
+        cfg = cfg.model_copy(update={"discovery": cfg.discovery.model_copy(update={"output_dir": str(out)})})
+        sql = ["CREATE TABLE t (id INTEGER PRIMARY KEY)"]
+        snap = _sqlite_scan(_mini_world(tmp.name, sql), cfg)
+        written = json.loads(next(out.glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(written["schema_version"], 2)
+        self.assertEqual(written["content_sha256"], snap.content_sha256)
+
+
 class EngineBoundaryTests(unittest.TestCase):
     def test_engine_never_reads_the_answer_key(self) -> None:
         engine_dir = Path(__file__).resolve().parents[1] / "engine"
