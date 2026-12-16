@@ -1,0 +1,18 @@
+Output: `C:\Users\lenovo\Desktop\Auto_RAG\PROJECT_HQ\WORK_ORDERS\run-G3-map\G3-REQ-MAP.md`. It's the only file I wrote or changed.
+
+1. **Kit rules:** the file covers all 10 sections, with each kit file marked ALLOWED, RESTRICTED or HISTORICAL. The G3 requirement rows come from the gates doc, the contracts, TRACEABILITY and the skill file.
+2. **Missing fields:** no kit file defines `effective_from/to`, scope, an authority rank or a provenance hash for a knowledge fact. Only dimension `effective_date_columns`, fact `version_column` and per-file manifest SHA-256 exist.
+3. **Missing conflict rule:** no kit rule, message ID or test vector covers two facts with the same subject and scope but overlapping dates or different authority. OPEN_ITEMS V6-05 is still open.
+4. **Atomic publish:** PUBLICATION_CONTRACT §1–§3 define staging, the `meta.sqlite` single commit, manifest SHA-256, rollback and MSG-PUB-01..06. ACCESS_CONTRACT:110 covers OD-05 (all access refused past max_age).
+5. **Existing proof:** CORE-METRIC-01 is `run_core_harness.py:82-86`, one fixed aggregate on in-memory SQLite. CORE-METRIC-02 is only specified in `V6_1_PHASE_BENCHMARK_PROTOCOLS.md:17-19`. Neither has any hit in `autorag/`.
+6. **Repo code:** `pack_validator.validate_pack`, `config.ConfigService`, `AuditStore`'s hash chain, the discovery `Snapshot` and `JoinEdge` models, and the join trust labels are reusable. There is no versioned store, publish or rollback code. The discovery snapshot has no `schema_version` or content hash.
+7. **Settings:** the knowledge, refresh, planner and backup keys are listed with their lines in `config.schema.yaml`. The contract's cited line numbers (131, 143-158, etc.) don't match the file, which has them at 1159, 1278-1458 and so on.
+8. **Reuse:** REUSE_MAP rows for pydantic, sqlglot, pyyaml, packaging, hashlib and sqlite3 can be used with no new dependency. dbt-semantic-interfaces, Ossie and Alembic are named in the kit but not installed. `pyyaml` and `packaging` are imported by the engine but missing from `pyproject.toml`.
+9. **Carried G2 items:** 8 are marked yes or no with a reason: R15, `g1_config.yaml` internals, m1, m3, m5 and m6 are yes; the other items I judged are no. S5 audit N1/N4 and S8 audit minors 2-4 are marked "unknown" because I didn't read their text.
+10. **Contradictions:** the file lists 14, including these four:
+    - G3 requires atomic build/rollback, but TRACEABILITY assigns that evidence to G5.
+    - KNOWLEDGE_LAYER_SPEC is ALLOWED but calls itself historical.
+    - The kit file counts disagree between KIT_FILE_MAP (54/42/152) and 06_KIT_USAGE (48/50/150).
+    - The definition source order differs between KNOWLEDGE_LAYER_SPEC and SEMANTIC_CONTRACT.
+
+I did not fully read ACCESS_CONTRACT §4, CHECKS.md, FIXTURES.md, PRD.md or strings.en.yaml. The file marks these gaps.
