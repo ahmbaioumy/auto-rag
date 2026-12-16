@@ -34,8 +34,8 @@ _SEED = 2026121601
 _SQLSERVER_SCHEMAS = {"A": "dbo", "B": "ext"}
 _SQLITE_SCHEMAS = {"base": {"A": "main", "B": "ext"}, "renamed": {"A": "main", "B": "mulhaq"}}
 
-_TYPE_SQLITE = {"int": "INTEGER", "bigint": "INTEGER", "text": "TEXT"}
-_TYPE_SQLSERVER = {"int": "INT", "bigint": "BIGINT", "text": "NVARCHAR(200)"}
+_TYPE_SQLITE = {"int": "INTEGER", "bigint": "INTEGER", "text": "TEXT", "decimal": "REAL"}
+_TYPE_SQLSERVER = {"int": "INT", "bigint": "BIGINT", "text": "NVARCHAR(200)", "decimal": "DECIMAL(12, 2)"}
 
 
 @dataclass(frozen=True)
@@ -150,6 +150,7 @@ def _rows_fact_events() -> list[tuple]:
                 i % 5 + 1,
                 10 + (i * 37) % 90,
                 i % 2,
+                100 + i * 0.25,  # unit_cost: decimal measure, unique per row so it would be a parent if measures were allowed (X4)
             )
         )
     return rows
@@ -329,6 +330,7 @@ _TABLES: tuple[_Table, ...] = (
             _c("status_code", "int"),
             _c("amount", "int"),
             _c("internal_flag", "int"),
+            _c("unit_cost", "decimal"),
         ),
         ("event_id",),
         (
@@ -508,7 +510,7 @@ _PAIRS = (
     ("name_identical_unrelated", "ref_color", ("code",), "ref_size", ("code",), False, "inference", "corroboration_needed", None, "Same column name on both sides, unrelated meaning (A11)."),
     ("chance_overlap_decoy", "seq_alpha", ("seq_no",), "seq_beta", ("seq_no",), False, "inference", "corroboration_needed", None, "Dense 1..50 vs 1..50, p = 1.0 (SEM-CHANCE-013)."),
     ("text_overlap_pair", "dim_zone", ("zone_name",), "dim_hub", ("hub_name",), False, "inference", "inferred", None, "Text pair, 7 of 24 names overlap by chance of the word lists; N = 10^9 by the contract formula, p tiny, inclusion 0.29 -> inferred (R5)."),
-    ("n_gt_N_pair", "fact_events", ("amount",), "seq_beta", ("seq_no",), False, "inference", "corroboration_needed", None, "Child has 90 distinct values, parent span is 50: n > N so p = 1 (R6); inclusion is computed as usual."),
+    ("n_gt_N_pair", "fact_events", ("amount",), "seq_beta", ("seq_no",), False, "inference", "corroboration_needed", None, "Child has 90 distinct values, parent has 50: n > K so p = 1 (R6, R9); inclusion is computed as usual."),
     ("rejected_pair", "batch_line", ("batch_id",), "dim_zone", ("zone_id",), False, "inference", "rejected", None, "Type-compatible keys with inclusion 0."),
     ("not_trusted_fk", "item_link", ("item_id",), "dim_item", ("item_id",), True, "declared_fk", "verified-proof", "inferred", "SQL Server: FK created WITH NOCHECK is not trusted."),
     ("disabled_fk", "item_link", ("zone_id",), "dim_zone", ("zone_id",), True, "declared_fk", "verified-proof", "inferred", "SQL Server: FK is disabled."),
@@ -527,7 +529,7 @@ _RENAMES: dict[str, tuple[str, tuple[str, ...]]] = {
     "partner_site": ("mawaqi_alshurakaa", ("muarrif_mawqi", "rqm_sharik_m", "ism_mawqi")),
     "fact_events": (
         "al_ahdath",
-        ("muarrif_hadath", "rqm_sinf_h", "تاريخ_الفتح", "تاريخ_الإغلاق", "rqm_ard_h", "rqm_sharik_h", "rmz_alhala", "qima", "ilam_dakhili"),
+        ("muarrif_hadath", "rqm_sinf_h", "تاريخ_الفتح", "تاريخ_الإغلاق", "rqm_ard_h", "rqm_sharik_h", "rmz_alhala", "qima", "ilam_dakhili", "sir_alwahda"),
     ),
     "batch_line": ("اسطر_الدفعة", ("رقم_الدفعة", "رقم_السطر", "الكمية")),
     "batch_line_note": ("mulahazat_alsutur", ("muarrif_mulahaza", "rqm_dufa_m", "rqm_satr_m", "nass_mulahaza")),
@@ -782,27 +784,29 @@ _ROLE_PLAYING = {"role_playing_opened", "role_playing_closed"}
 def _chance_p(child: set, parent: set) -> float:
     """Exact right-tail hypergeometric p (SEMANTIC_CONTRACT section 4:174-177).
 
-    Integer keys: N = max(max - min + 1, K). Text keys (:176): N = min(|alphabet|^L, 10^9) floored at K, where the
-    alphabet is the set of distinct characters observed across both columns and L is the maximum value length.
-    If child distinct > N the p-value is 1 (ruling R6).
+    n = distinct child values, K = distinct parent values. If n > K the p-value is 1 (rulings R6, R9; contract Stage 1
+    :172 screens only pairs with n <= K). Integer keys: N = max(max - min + 1, K). Text keys (:176): the alphabet is the
+    set of distinct characters observed across both columns and L the maximum value length; for L <= 16,
+    N = min(|alphabet|^L, 10^9) floored at K; for L > 16, N = 10^9 floored at K (X2).
     """
     k, n = len(parent), len(child)
+    if n > k:
+        return 1.0
     ordered = sorted(parent)
     if isinstance(ordered[0], int):
         big_n = max(ordered[-1] - ordered[0] + 1, k)
     else:
         alphabet = set("".join(child | parent))
         longest = max(len(v) for v in child | parent)
-        big_n = max(min(len(alphabet) ** longest, 10**9), k)
-    if n > big_n:
-        return 1.0
+        ceiling = 10**9
+        big_n = max(min(len(alphabet) ** longest, ceiling) if longest <= 16 else ceiling, k)
     overlap = len(child & parent)
     total = math.comb(big_n, n)
     return sum(math.comb(k, x) * math.comb(big_n - k, n - x) for x in range(overlap, min(n, k) + 1)) / total
 
 
 def _stat_label(inclusion: float, domain: int, p: float) -> str:
-    if inclusion < _THRESHOLDS["reject_inclusion_max"]:
+    if inclusion <= _THRESHOLDS["reject_inclusion_max"]:
         return "rejected"
     limits = ["inferred"]  # orphan share below min share only caps at inferred (A8)
     if domain < _THRESHOLDS["min_key_domain_size"]:
@@ -823,6 +827,8 @@ def _candidate_pairs() -> list[dict]:
         for i, (cname, ctype, _n) in enumerate(t.cols):
             if (t.name, cname) in sens:
                 continue
+            if ctype == "decimal":
+                continue  # a decimal column is a measure: never a parent, never a child (rule R6, X4)
             col_vals[(t.name, cname)] = [r[i] for r in rows]
             fam[(t.name, cname)] = "text" if ctype == "text" else "num"
     parents: list[tuple[str, tuple[str, ...]]] = []
@@ -1050,7 +1056,7 @@ def build_answer_key(variant: str = "base") -> dict:
             "parent_side": (
                 "a declared PK/unique constraint OR a data-inferred unique column set (data-unique over its non-NULL values; "
                 "SEMANTIC_CONTRACT section 4:169; single columns plus declared composite keys); parent type must be "
-                "integer/bigint/text/char; float/decimal/real/money columns are never parents (measures)"
+                "integer/bigint/text/char; float/decimal/real/money columns are measures: never parents (and never children, as no key type matches them)"
             ),
             "sources": (
                 "base-table columns only; view columns are not candidate sources; "
@@ -1073,13 +1079,14 @@ def build_answer_key(variant: str = "base") -> dict:
                 "competing routes over the same FK column set: ambiguous on the edges starting from that source column set",
                 "declared FK with 0 orphans: verified-proof (SQL Server: inferred when not trusted or disabled)",
                 "view SQL join and inclusion >= min share and domain >= min and p <= alpha: verified-proof",
-                "inclusion < reject_inclusion_max: rejected",
+                "inclusion <= reject_inclusion_max: rejected",
                 "otherwise the minimum of the applicable limits: domain < min -> corroboration_needed; chance p > alpha -> corroboration_needed; otherwise inferred (inclusion below min share is a cap, not a rejection)",
                 "role-playing FKs on distinct column sets keep their own label (verified-proof) and carry role_playing",
             ],
             "text_keys": (
-                "SEMANTIC_CONTRACT.md:176: N = min(|alphabet|^L, 10^9), floored at K; alphabet = distinct characters "
-                "observed across both columns, L = maximum value length (10^9 cap)"
+                "SEMANTIC_CONTRACT.md:176: for L <= 16, N = min(|alphabet|^L, 10^9), floored at K; for L > 16, N = 10^9 "
+                "floored at K (X2); alphabet = distinct characters observed across both columns, L = maximum value length "
+                "(10^9 cap); if child distinct n > parent distinct K then p = 1 (R9)"
             ),
             "thresholds": dict(_THRESHOLDS),
         },

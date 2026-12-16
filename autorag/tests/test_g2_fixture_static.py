@@ -193,6 +193,8 @@ class _StructureTests:
             "declared FKs only",
             "alphabet",
             "10^9",
+            "L > 16",
+            "never parents",
         ):
             self.assertIn(needle, txt, needle)
         cfg = self.key["config_for_tests"]
@@ -207,8 +209,8 @@ class _StructureTests:
     # ---- hand-computed checks of the designed pairs (arithmetic written here, no generator helpers) -----------
     @staticmethod
     def _hyper_p(n: int, k: int, big_n: int, overlap: int) -> float:
-        """P(X >= overlap) for X ~ Hypergeometric(N=big_n, K=k, n); written out term by term."""
-        if n > big_n:
+        """P(X >= overlap) for X ~ Hypergeometric(N=big_n, K=k, n); written out term by term. n > K gives p = 1 (R9)."""
+        if n > k:
             return 1.0
         return sum(math.comb(k, x) * math.comb(big_n - k, n - x) for x in range(overlap, min(n, k) + 1)) / math.comb(big_n, n)
 
@@ -309,7 +311,7 @@ class _StructureTests:
         # inclusion 0.29 >= 0.05, domain 25 >= 20, p <= alpha, inclusion < 0.99 -> inferred (capped)
         self.assertEqual(p["expected_label"], "inferred")
 
-    def test_hand_n_greater_than_N_pair(self) -> None:
+    def test_hand_n_greater_than_K_pair(self) -> None:
         p = self._pair("n_gt_N_pair")
         with closing(self._conn()) as conn:
             kids, parent = self._sets(conn, p)
@@ -317,11 +319,98 @@ class _StructureTests:
         b = {r[0] for r in parent}
         big_n = self._int_span(parent)
         self.assertEqual((len(a), len(b), big_n), (90, 50, 50))
-        self.assertGreater(len(a), big_n)  # n > N: p = 1 by ruling R6, inclusion computed as usual
+        self.assertGreater(len(a), len(b))  # n > K: p = 1 by rulings R6 and R9, inclusion computed as usual
         self.assertEqual(self._hyper_p(len(a), len(b), big_n, len(a & b)), 1.0)
         inclusion = sum(1 for r in kids if (r[0],) in parent) / len(kids)
         self.assertTrue(0.05 <= inclusion < 0.99, inclusion)
         self.assertEqual(p["expected_label"], "corroboration_needed")
+
+    def test_rule_n_greater_than_K_gives_corroboration_needed_for_undesigned_pairs(self) -> None:
+        """R9 (X1): the written rule and the code agree. Undesigned pairs whose child has more distinct values than the parent."""
+        names = g2._Names(self.variant)  # noqa: SLF001
+        cases = (
+            ("dim_hub", "hub_name", "dim_zone", "zone_name"),  # n = 25 > K = 24
+            ("fact_events", "event_id", "audit_note", "event_id"),  # n = 200 > K = 60 (reverse of the view pair)
+            ("dim_hub", "hub_id", "hub_map", "hub_id"),  # n = 25 > K = 22 (reverse of the second hop)
+        )
+        by_key = {c["key"]: c for c in g2._candidate_pairs()}  # noqa: SLF001
+        with closing(self._conn()) as conn:
+            for ct, cc, pt, pc in cases:
+                child = {r[0] for r in self._side(conn, {"schema": g2._table(ct).schema, "table": names.table(ct), "columns": [names.col(ct, cc)]})} - {None}  # noqa: SLF001
+                parent = {r[0] for r in self._side(conn, {"schema": g2._table(pt).schema, "table": names.table(pt), "columns": [names.col(pt, pc)]})}  # noqa: SLF001
+                self.assertGreater(len(child), len(parent), (ct, cc))
+                cand = by_key[(ct, (cc,), pt, (pc,))]
+                self.assertIsNone(cand["id"])
+                self.assertEqual(cand["label"], "corroboration_needed", (ct, cc, pt, pc))
+
+    # ---- X3: hand-computed p for the designed pairs whose label depends on p or on the domain -------------
+    def test_hand_undeclared_real_join_p(self) -> None:
+        p = self._pair("undeclared_real_join")
+        with closing(self._conn()) as conn:
+            kids, parent = self._sets(conn, p)
+        a = {r[0] for r in kids}
+        b = {r[0] for r in parent}
+        self.assertEqual((len(a), len(b), len(a & b)), (25, 25, 25))
+        self.assertEqual((min(b), max(b)), (6000, 6000 + 17 * 24))  # partner ids step by 17
+        big_n = max(max(b) - min(b) + 1, len(b))
+        self.assertEqual(big_n, 409)
+        # all 25 drawn values are inside the 25-value key set: p = C(25,25) * C(384,0) / C(409,25) = 1 / C(409,25)
+        pval = self._hyper_p(len(a), len(b), big_n, len(a & b))
+        self.assertEqual(pval, 1 / math.comb(409, 25))
+        self.assertLessEqual(pval, 0.001)
+        self.assertGreaterEqual(len(b), 20)
+        self.assertEqual(p["inclusion"], 1.0)
+        self.assertEqual(p["expected_label"], "inferred")  # inclusion 1.0, domain 25 >= 20, p <= alpha, no declared FK
+
+    def test_hand_chance_overlap_decoy_p(self) -> None:
+        p = self._pair("chance_overlap_decoy")
+        with closing(self._conn()) as conn:
+            kids, parent = self._sets(conn, p)
+        a = {r[0] for r in kids}
+        b = {r[0] for r in parent}
+        self.assertEqual((a, b), (set(range(1, 51)), set(range(1, 51))))
+        big_n = max(max(b) - min(b) + 1, len(b))
+        self.assertEqual(big_n, 50)
+        # N = K = n = 50: the draw is the whole population, so overlap 50 has probability C(50,50) * C(0,0) / C(50,50) = 1
+        self.assertEqual(self._hyper_p(len(a), len(b), big_n, len(a & b)), 1.0)
+        self.assertGreater(1.0, 0.001)
+        self.assertGreaterEqual(len(b), 20)  # the domain is large enough, so only p keeps it at corroboration_needed
+        self.assertEqual(p["expected_label"], "corroboration_needed")
+
+    def test_hand_name_identical_unrelated_p(self) -> None:
+        p = self._pair("name_identical_unrelated")
+        with closing(self._conn()) as conn:
+            kids, parent = self._sets(conn, p)
+        a = {r[0] for r in kids}
+        b = {r[0] for r in parent}
+        self.assertEqual((a, b), (set(range(1, 6)), set(range(1, 6))))
+        big_n = max(max(b) - min(b) + 1, len(b))
+        self.assertEqual(big_n, 5)
+        self.assertEqual(self._hyper_p(len(a), len(b), big_n, len(a & b)), 1.0)  # N = K = n = 5
+        self.assertLess(len(b), 20)  # K = 5 < 20 as well: two independent reasons for corroboration_needed
+        self.assertEqual(p["expected_label"], "corroboration_needed")
+
+    # ---- X4: the decimal measure column -------------------------------------------------------------
+    def test_decimal_measure_column_exists_and_is_never_a_candidate(self) -> None:
+        t = next(t for t in self.key["tables"] if t["schema"] == "A" and any(c["type"] == "decimal" for c in t["columns"]))
+        col = next(c for c in t["columns"] if c["type"] == "decimal")
+        self.assertEqual(t["role"], "regular")
+        self.assertFalse(col["sensitive"])
+        with closing(self._conn()) as conn:
+            sname = self._sch()[t["schema"]]
+            info = {r[1]: r[2] for r in conn.execute(f"PRAGMA {_q(sname)}.table_info({_q(t['name'])})")}
+            values = [r[0] for r in conn.execute(f"SELECT {_q(col['name'])} FROM {self._tbl(t['schema'], t['name'])}")]
+        self.assertEqual(info[col["name"]], "REAL")
+        self.assertEqual(len(values), len(set(values)))  # unique: it WOULD be a parent if measures were allowed
+        self.assertTrue(all(isinstance(v, float) for v in values))
+        self.assertEqual(sum(1 for p in self.key["pairs"] if col["name"] in p["from"]["columns"] + p["to"]["columns"]), 0)
+        names = g2._Names(self.variant)  # noqa: SLF001
+        base_table, base_col = next((tb.name, c[0]) for tb in g2._TABLES for c in tb.cols if c[1] == "decimal")  # noqa: SLF001
+        self.assertEqual((names.table(base_table), names.col(base_table, base_col)), (t["name"], col["name"]))
+        for c in g2._candidate_pairs():  # noqa: SLF001
+            ct, ccols, pt, pcols = c["key"]
+            self.assertFalse(ct == base_table and base_col in ccols, c["key"])
+            self.assertFalse(pt == base_table and base_col in pcols, c["key"])
 
     def test_competing_paths_found_in_fk_graph(self) -> None:
         """Two valid FK routes over the same column set between the same two tables = ambiguous (kit contract)."""

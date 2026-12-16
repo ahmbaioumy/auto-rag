@@ -37,3 +37,6 @@
 - R10 (D4): tables without a primary key get no sample rows (the safer behaviour is kept, not the plan's "order by first columns"); only the message wording is corrected to say no samples are shown and why.
 - R11 (B3): a view (or procedure) whose text names a hidden (users/excluded) table is listed by name only; its columns and text are withheld and the blind spot `built_on_hidden_table` is recorded (the hidden table is never named).
 - R12 (config_loader.py): the g1/g0 config cache is accepted as an approved scope addition; its key is (resolved path, mtime_ns, size).
+
+## PM rulings (S1 closure r3)
+- R9 (X1): p = 1 when child distinct n > parent distinct K (SEMANTIC_CONTRACT.md:172, Stage 1 screens only pairs with n <= K). Rule text, generator code and tests all follow K (not N). Effect in the fixture: three undesigned generated pairs changed from `inferred` to `corroboration_needed` (hub_name -> zone_name, the reverse of the view pair, the reverse of hub_map -> dim_hub); no designed label changed.

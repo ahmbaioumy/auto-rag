@@ -353,6 +353,14 @@
           "sensitive": false,
           "sensitive_class": null,
           "denied_for_ro_sqlserver": true
+        },
+        {
+          "name": "unit_cost",
+          "type": "decimal",
+          "nullable": false,
+          "sensitive": false,
+          "sensitive_class": null,
+          "denied_for_ro_sqlserver": false
         }
       ]
     },
@@ -1746,7 +1754,7 @@
       "inclusion": 0.455,
       "key_domain": 50,
       "orphan_rows": 109,
-      "note": "Child has 90 distinct values, parent span is 50: n > N so p = 1 (R6); inclusion is computed as usual."
+      "note": "Child has 90 distinct values, parent has 50: n > K so p = 1 (R6, R9); inclusion is computed as usual."
     },
     {
       "id": "rejected_pair",
@@ -1824,7 +1832,7 @@
     }
   ],
   "candidate_rules": {
-    "parent_side": "a declared PK/unique constraint OR a data-inferred unique column set (data-unique over its non-NULL values; SEMANTIC_CONTRACT section 4:169; single columns plus declared composite keys); parent type must be integer/bigint/text/char; float/decimal/real/money columns are never parents (measures)",
+    "parent_side": "a declared PK/unique constraint OR a data-inferred unique column set (data-unique over its non-NULL values; SEMANTIC_CONTRACT section 4:169; single columns plus declared composite keys); parent type must be integer/bigint/text/char; float/decimal/real/money columns are measures: never parents (and never children, as no key type matches them)",
     "sources": "base-table columns only; view columns are not candidate sources; view SQL joins are evidence only (they can lift a statistically passing pair to verified-proof)",
     "excluded_from_candidates": "users table, excluded tables, sensitive columns",
     "pair_generation": [
@@ -1845,11 +1853,11 @@
       "competing routes over the same FK column set: ambiguous on the edges starting from that source column set",
       "declared FK with 0 orphans: verified-proof (SQL Server: inferred when not trusted or disabled)",
       "view SQL join and inclusion >= min share and domain >= min and p <= alpha: verified-proof",
-      "inclusion < reject_inclusion_max: rejected",
+      "inclusion <= reject_inclusion_max: rejected",
       "otherwise the minimum of the applicable limits: domain < min -> corroboration_needed; chance p > alpha -> corroboration_needed; otherwise inferred (inclusion below min share is a cap, not a rejection)",
       "role-playing FKs on distinct column sets keep their own label (verified-proof) and carry role_playing"
     ],
-    "text_keys": "SEMANTIC_CONTRACT.md:176: N = min(|alphabet|^L, 10^9), floored at K; alphabet = distinct characters observed across both columns, L = maximum value length (10^9 cap)",
+    "text_keys": "SEMANTIC_CONTRACT.md:176: for L <= 16, N = min(|alphabet|^L, 10^9), floored at K; for L > 16, N = 10^9 floored at K (X2); alphabet = distinct characters observed across both columns, L = maximum value length (10^9 cap); if child distinct n > parent distinct K then p = 1 (R9)",
     "thresholds": {
       "min_key_domain_size": 20,
       "inclusion_min_share": 0.99,

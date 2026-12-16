@@ -68,6 +68,7 @@ CREATE TABLE [dbo].[fact_events] (
     [status_code] INT NOT NULL,
     [amount] INT NOT NULL,
     [internal_flag] INT NOT NULL,
+    [unit_cost] DECIMAL(12, 2) NOT NULL,
     CONSTRAINT [pk_fact_events] PRIMARY KEY ([event_id])
 );
 
