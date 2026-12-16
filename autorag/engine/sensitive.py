@@ -94,10 +94,20 @@ class SensitivePolicy:
         return tuple(self._value_patterns) + ("card",)
 
     def name_match(self, column_name: str) -> bool:
-        """True when a name token starts a word of the (camel/snake split, lowercased) column name."""
+        """Latin tokens must start a word; non-ASCII (Arabic) tokens may sit anywhere in a word (article/prefix safe)."""
         spaced = _SEPARATOR_RE.sub(" ", _CAMEL_RE.sub(" ", str(column_name))).lower()
         words = spaced.split()
-        return any(w.startswith(tok) for tok in self._name_tokens for w in words if tok)
+        return any(
+            (tok in w) if not tok.isascii() else w.startswith(tok) for tok in self._name_tokens for w in words if tok
+        )
+
+    def mask_known(self, text: str, known: Iterable[str]) -> str:
+        """Replace every whole-word occurrence of a known sensitive value inside free text."""
+        values = sorted({k for k in known if k}, key=len, reverse=True)
+        if not values:
+            return text
+        pattern = "(?<![A-Za-z0-9])(?:" + "|".join(re.escape(v) for v in values) + ")(?![A-Za-z0-9])"
+        return re.sub(pattern, self._mask_token, text, flags=re.IGNORECASE)
 
     def value_class(self, value: Any) -> str | None:
         """Class id when the WHOLE value looks like a secret/contact value, else None."""

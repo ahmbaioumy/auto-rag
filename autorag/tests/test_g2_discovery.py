@@ -8,16 +8,18 @@ import logging
 import re
 import sqlite3
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from typing import Any
 
+import yaml
 from sqlalchemy import create_engine, event
 from sqlalchemy.pool import NullPool
 
 from autorag.engine import discovery
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.config import ConfigError, ConfigService, EngineConfig
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.sql_connector import (
     ConnectorSecurityError,
@@ -103,6 +105,21 @@ def _sqlite_scan(
 
 def _col_map(snap: discovery.Snapshot) -> dict[tuple[str, str], Any]:
     return {(t.name, c.name): c for t in snap.tables for c in t.columns}
+
+
+def _mini_world(tmp: str, main_sql: list[str], ext_sql: list[str] | None = None) -> Any:
+    main, ext = Path(tmp) / "m.db", Path(tmp) / "e.db"
+    for path, stmts in ((main, main_sql), (ext, ext_sql or [])):
+        conn = sqlite3.connect(path)
+        for stmt in stmts:
+            conn.execute(stmt)
+        conn.commit()
+        conn.close()
+    return types.SimpleNamespace(main_path=main, ext_path=ext, ext_alias="ext")
+
+
+def _inserts(table: str, rows: list[tuple[Any, ...]]) -> list[str]:
+    return [f"INSERT INTO {table} VALUES ({', '.join(repr(v) for v in row)})" for row in rows]
 
 
 class SqliteScanTests(unittest.TestCase):
@@ -213,6 +230,86 @@ class SqliteScanTests(unittest.TestCase):
                 with self.assertRaises(SqlSafetyError):
                     conn.execute_query(f"SELECT * FROM {bad}")
 
+    def test_sample_rows_follow_the_admin_key_and_no_internal_key_remains(self) -> None:
+        key = _key("base")
+        counts = []
+        for n in (2, 4):
+            with tempfile.TemporaryDirectory() as tmp:
+                g2 = build_g2_sqlite(Path(tmp) / "g2.db")
+                snap = _sqlite_scan(g2, _key_cfg(key, sample_rows_shown=n))
+            counts.append(len(next(t for t in snap.tables if t.name == "fact_events").samples))
+        self.assertEqual(counts, [2, 4])
+        path = Path(__file__).resolve().parents[1] / "config" / "g1_config.yaml"
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.assertNotIn("sample_rows", raw["discovery_catalog"])
+
+    def test_profiling_runs_over_a_capped_subquery_and_flags_capped_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            world = _mini_world(
+                tmp,
+                ["CREATE TABLE big (id INTEGER PRIMARY KEY, v INTEGER)", "CREATE TABLE small (id INTEGER PRIMARY KEY, v INTEGER)"]
+                + _inserts("big", [(i, i) for i in range(1, 31)])
+                + _inserts("small", [(i, i) for i in range(1, 6)]),
+            )
+            snap = _sqlite_scan(world, _cfg(auto={"profile_sample_rows": 10}))
+            capped = {b.table for b in snap.blind_spots if b.reason_id == "profiling_capped"}
+            self.assertEqual(capped, {"big"})
+            big = next(t for t in snap.tables if t.name == "big")
+            self.assertEqual(next(c for c in big.columns if c.name == "v").distinct_count, 10)
+            snap_default = _sqlite_scan(world, _cfg())
+            self.assertNotIn("profiling_capped", {b.reason_id for b in snap_default.blind_spots})
+
+    def test_same_table_name_in_two_schemas_keeps_separate_keys(self) -> None:
+        main_codes = [(i, f"AB{1000 + i}") for i in range(1, 9)]
+        ext_codes = [(f"ZY{9000 + i}", f"north{'x' * i}") for i in range(1, 9)]
+        with tempfile.TemporaryDirectory() as tmp:
+            world = _mini_world(
+                tmp,
+                ["CREATE TABLE dup (id INTEGER PRIMARY KEY, code TEXT)"] + _inserts("dup", main_codes),
+                ["CREATE TABLE dup (code TEXT PRIMARY KEY, label TEXT)"] + _inserts("dup", ext_codes),
+            )
+            snap = _sqlite_scan(world, _cfg())
+        by = {(t.schema_name, t.name, c.name): c for t in snap.tables for c in t.columns}
+        self.assertTrue(by[("main", "dup", "code")].sensitive)
+        self.assertFalse(by[("ext", "dup", "code")].sensitive)
+
+    def test_tables_with_only_hidden_columns_leave_the_data_connection(self) -> None:
+        seen: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            world = _mini_world(
+                tmp,
+                ["CREATE TABLE sec_only (email TEXT, password TEXT)", "CREATE TABLE ok_t (id INTEGER PRIMARY KEY, n INTEGER)"]
+                + _inserts("sec_only", [(f"a{i}@example.invalid", f"pw{i}") for i in range(1, 9)])
+                + _inserts("ok_t", [(i, i * 10) for i in range(1, 9)]),
+            )
+            cfg = _cfg()
+
+            def factory(allowed: Any) -> ReadOnlySqlConnector:
+                seen.append(list(allowed))
+                return _attached_connector(world, list(allowed), cfg)
+
+            discovery.scan(_attached_connector(world, [], cfg), data_connector_factory=factory, config_service=_SVC, config=cfg)
+        self.assertIn("sec_only", seen[0])
+        self.assertNotIn("sec_only", seen[-1])
+        self.assertIn("ok_t", seen[-1])
+
+    def test_catalog_connector_with_a_user_table_allowlist_is_refused(self) -> None:
+        key = _key("base")
+        with tempfile.TemporaryDirectory() as tmp:
+            g2 = build_g2_sqlite(Path(tmp) / "g2.db")
+            cfg = _key_cfg(key)
+            with self.assertRaises(ConfigError):
+                discovery.scan(
+                    _attached_connector(g2, ["fact_events"], cfg),
+                    data_connector_factory=lambda allowed: _attached_connector(g2, list(allowed), cfg),
+                    config_service=_SVC,
+                    config=cfg,
+                )
+            phase_one = _attached_connector(g2, [], cfg)
+            self.assertTrue(phase_one.test_connection().ok)
+            with self.assertRaises(SqlSafetyError):
+                phase_one.execute_query("SELECT * FROM fact_events")
+
     def test_snapshot_written_when_output_dir_set(self) -> None:
         key = _key("base")
         with tempfile.TemporaryDirectory() as tmp:
@@ -252,8 +349,22 @@ class SqliteCatalogReaderTests(unittest.TestCase):
                 self.reader._pragma(name, "main", "child")  # noqa: SLF001
 
     def test_write_fails_through_reader_path(self) -> None:
-        with self.assertRaises(Exception):
+        with self.assertRaisesRegex(Exception, r"(?i)read.?only"):
             self.reader._run('CREATE TABLE "zz" (x INTEGER)', "write")  # noqa: SLF001
+
+    def test_master_table_and_schema_pragma_come_from_a_fixed_allowlist(self) -> None:
+        for setting, bad in (("sqlite_master_table", "sqlite_master; DROP TABLE child"), ("sqlite_schema_pragma", "writable_schema")):
+
+            class _BadSvc(ConfigService):
+                def engine_setting(self, section: str, name: str) -> Any:
+                    if name == setting:
+                        return bad
+                    return super().engine_setting(section, name)
+
+            conn = ReadOnlySqlConnector.for_sqlite(self.path, allowed_tables=[], config_service=_BadSvc())
+            self.assertTrue(conn.test_connection().ok)
+            with self.assertRaises(ConnectorSecurityError):
+                SqliteCatalogReader(conn)
 
     def test_reader_audits_counts_only(self) -> None:
         store = AuditStore(Path(self.tmp.name) / "audit.db")
@@ -293,6 +404,7 @@ class FakeTsql:
         self.idx_rows: list[dict[str, Any]] = []
         self.ext_rows: list[dict[str, Any]] = []
         self.cnt_rows: list[dict[str, Any]] = []
+        self.fail_when: Any = None
 
     def _probe(self) -> _ProbeResult:
         return _ProbeResult(ok=True, read_only_enforced=True, principal_checked=True)
@@ -308,6 +420,8 @@ class FakeTsql:
 
     def _execute(self, sql: str, params: Any, timeout: float, *, max_rows: int | None = None) -> list[dict[str, Any]]:
         self.statements.append(sql)
+        if self.fail_when is not None and self.fail_when(sql):
+            raise RuntimeError(f"driver failure with value {_SECRET_EMAIL}")
         low = sql.lower()
         if "sys.foreign_keys" in low:
             return self._page(self.fk_rows, sql, "oid")
@@ -340,6 +454,9 @@ class FakeTsql:
             if col in self.denied:
                 raise RuntimeError(f"The SELECT permission was denied on the column '{col}' value {_SECRET_EMAIL}")
         rows = self.data[table]
+        cap = re.search(r"FROM \(SELECT TOP (\d+) ", sql)
+        if cap:
+            rows = rows[: int(cap.group(1))]
         if "COUNT(*) AS n" in sql:
             out: dict[str, Any] = {"n": len(rows)}
             for col, i in re.findall(r"COUNT\(\[(\w+)\]\) AS c(\d+)", sql):
@@ -359,8 +476,9 @@ class FakeTsql:
         top = int(re.search(r"TOP (\d+)", sql).group(1))  # type: ignore[union-attr]
         sel = re.search(r"SELECT TOP \d+ (.*?) FROM", sql).group(1)  # type: ignore[union-attr]
         names = re.findall(r"\[(\w+)\]", sel)
-        if "IS NULL" in sql:
-            return [{names[0]: r[names[0]]} for r in rows if r[names[0]] is not None][:top]
+        if " IS NULL" in sql:
+            wcols = re.findall(r"NOT \[(\w+)\] IS NULL", sql)
+            return [{n: r[n] for n in names} for r in rows if any(r[w] is not None for w in wcols)][:top]
         return [{n: r[n] for n in names} for r in rows][:top]
 
 
@@ -376,16 +494,23 @@ def _tsql_world() -> FakeTsql:
     ]
     cols = {
         10: [("order_id", "int", 1), ("cust_id", "int", 2), ("amount", "decimal", 3), ("phone_big", "bigint", 4)],
-        20: [("cust_id", "int", 1), ("email", "nvarchar", 2), ("note", "nvarchar", 3), ("secretcol", "int", 4)],
+        20: [
+            ("cust_id", "int", 1),
+            ("email", "nvarchar", 2),
+            ("note", "nvarchar", 3),
+            ("secretcol", "int", 4),
+            ("ref_code", "nvarchar", 5),
+            ("rare", "nvarchar", 6),
+        ],
         30: [("user_id", "int", 1), ("password_hash", "nvarchar", 2)],
         31: [("scratch_id", "int", 1)],
         40: [("order_id", "int", 1)],
         41: [("x", "int", 1)],
     }
     defs = {
-        40: f"CREATE VIEW dbo.v_readable AS SELECT order_id FROM dbo.orders WHERE note = '{_SECRET_EMAIL}'",
+        40: f"CREATE VIEW dbo.v_readable AS SELECT order_id FROM dbo.orders WHERE note = '{_SECRET_EMAIL}' AND ref = 'C000105'",
         41: None,
-        50: f"CREATE PROCEDURE dbo.usp_count AS SELECT COUNT(*) FROM dbo.orders -- id {_SECRET_ID}",
+        50: f"CREATE PROCEDURE dbo.usp_count AS SELECT COUNT(*) FROM dbo.orders -- id {_SECRET_ID} ref C000107",
     }
     data = {
         "orders": [
@@ -393,7 +518,15 @@ def _tsql_world() -> FakeTsql:
             for i in range(1, 21)
         ],
         "cust": [
-            {"cust_id": i, "email": f"p{i}@example.invalid", "note": f"n{i}", "secretcol": i} for i in range(1, 11)
+            {
+                "cust_id": i,
+                "email": f"p{i}@example.invalid",
+                "note": f"n{i}",
+                "secretcol": i,
+                "ref_code": f"C0001{i:02d}",
+                "rare": f"r{i}x" if i <= 3 else None,
+            }
+            for i in range(1, 11)
         ],
         "app_users": [{"user_id": 1, "password_hash": "x"}],
         "ops_scratch": [{"scratch_id": 1}],
@@ -410,16 +543,25 @@ def _tsql_world() -> FakeTsql:
     fake.ext_rows = [
         {"oid": 10, "cid": 0, "txt": f"Order header. Contact {_SECRET_EMAIL}"},
         {"oid": 10, "cid": 3, "txt": "Amount in units."},
+        {"oid": 20, "cid": 2, "txt": "Contact address, test account see C000103"},
     ]
     fake.cnt_rows = [{"oid": 10, "cnt": 20}, {"oid": 20, "cnt": 10}]
     return fake
 
 
-def _tsql_scan(fake: FakeTsql, cfg: EngineConfig, store: AuditStore | None = None, **kw: Any) -> discovery.Snapshot:
+def _tsql_scan(
+    fake: FakeTsql,
+    cfg: EngineConfig,
+    store: AuditStore | None = None,
+    seen: list[list[str]] | None = None,
+    **kw: Any,
+) -> discovery.Snapshot:
     guard = EgressGuard.from_config(cfg, config_service=_SVC)
     tables = [str(t) for t in _SVC.engine_setting("discovery_catalog", "sqlserver_tables")]
 
     def make(allowed: Any) -> ReadOnlySqlConnector:
+        if seen is not None:
+            seen.append(list(allowed))
         return ReadOnlySqlConnector(
             dialect="tsql",
             allowed_tables=list(allowed),
@@ -529,6 +671,150 @@ class SqlServerCatalogTests(unittest.TestCase):
                 self.assertNotIn(secret, stream.getvalue(), secret)
             self.assertNotIn("permission was denied", blob)
             self.assertNotIn("permission was denied", audit_blob)
+
+
+class SqlServerFixRoundTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.cfg = _cfg(auto={"excluded_tables": ["ops_scratch"]}, auth={"users_table": "app_users"}, sql_server=True)
+
+    def _blob(self, snap: discovery.Snapshot) -> str:
+        return snap.model_dump_json()
+
+    def test_profile_aggregate_is_capped_and_capped_tables_are_flagged(self) -> None:
+        fake = _tsql_world()
+        cfg = _cfg(auto={"excluded_tables": ["ops_scratch"], "profile_sample_rows": 10}, auth={"users_table": "app_users"}, sql_server=True)
+        snap = _tsql_scan(fake, cfg)
+        aggregates = [s for s in fake.statements if "COUNT(*) AS n" in s]
+        self.assertTrue(aggregates and all("SELECT TOP 10 " in s for s in aggregates), aggregates[:1])
+        capped = {b.table for b in snap.blind_spots if b.reason_id == "profiling_capped"}
+        self.assertIn("orders", capped)
+        snap_default = _tsql_scan(_tsql_world(), self.cfg)
+        self.assertNotIn("profiling_capped", {b.reason_id for b in snap_default.blind_spots})
+
+    def test_known_values_of_hidden_columns_are_masked_in_comments_and_definitions(self) -> None:
+        snap = _tsql_scan(_tsql_world(), self.cfg)
+        blob = self._blob(snap)
+        for code in ("C000103", "C000105", "C000107"):
+            self.assertNotIn(code, blob, code)
+        email_comment = next(c.comment for t in snap.tables if t.name == "cust" for c in t.columns if c.name == "email")
+        self.assertIn("[hidden]", email_comment)
+
+    def test_sensitive_columns_get_no_value_sample_and_no_distinct_count(self) -> None:
+        fake = _tsql_world()
+        snap = _tsql_scan(fake, self.cfg)
+        cols = _col_map(snap)
+        value_checks = [s for s in fake.statements if " IS NULL" in s]
+        for hidden in ("email", "secretcol", "rare", "phone_big"):
+            self.assertFalse(any(f"[{hidden}]" in s for s in value_checks), hidden)
+        for key in (("cust", "email"), ("cust", "rare"), ("cust", "ref_code"), ("orders", "phone_big")):
+            self.assertTrue(cols[key].sensitive, key)
+            self.assertIsNone(cols[key].distinct_count, key)
+        self.assertEqual(cols[("cust", "rare")].sensitive_reason, "too_few_values")
+
+    def test_one_value_check_query_per_table(self) -> None:
+        fake = _tsql_world()
+        _tsql_scan(fake, self.cfg)
+        for table in ("orders", "cust"):
+            checks = [s for s in fake.statements if " IS NULL" in s and f"[dbo].[{table}]" in s]
+            self.assertEqual(len(checks), 1, (table, checks))
+
+    def test_phase_two_allowlist_drops_tables_with_only_hidden_columns(self) -> None:
+        fake = _tsql_world()
+        fake.objects.append({"oid": 60, "sch": "dbo", "nm": "tokens", "typ": "U"})
+        fake.columns[60] = [("api_token", "nvarchar", 1), ("password_hash", "nvarchar", 2)]
+        fake.data["tokens"] = [{"api_token": f"t{i}", "password_hash": f"h{i}"} for i in range(8)]
+        seen: list[list[str]] = []
+        _tsql_scan(fake, self.cfg, seen=seen)
+        self.assertTrue(any("dbo.tokens" in a for a in seen[1:-1]))
+        self.assertNotIn("dbo.tokens", seen[-1])
+        self.assertIn("dbo.orders", seen[-1])
+
+    def test_view_over_a_hidden_table_is_listed_by_name_only(self) -> None:
+        fake = _tsql_world()
+        fake.objects.append({"oid": 42, "sch": "dbo", "nm": "v_hidden", "typ": "V"})
+        fake.columns[42] = [("scratch_id", "int", 1)]
+        fake.defs[42] = "CREATE VIEW dbo.v_hidden AS SELECT scratch_id FROM dbo.ops_scratch"
+        snap = _tsql_scan(fake, self.cfg)
+        view = next(v for v in snap.views if v.name == "v_hidden")
+        self.assertEqual(view.columns, [])
+        self.assertIsNone(view.definition)
+        self.assertIn("built_on_hidden_table", {b.reason_id for b in snap.blind_spots})
+        blob = self._blob(snap)
+        self.assertNotIn("scratch_id", blob)
+        self.assertNotIn("ops_scratch", blob)
+
+    def test_catalog_connection_with_extra_tables_is_refused(self) -> None:
+        guard = EgressGuard.from_config(self.cfg, config_service=_SVC)
+        base = [str(t) for t in _SVC.engine_setting("discovery_catalog", "sqlserver_tables")]
+        fake = _tsql_world()
+
+        def make(allowed: Any) -> ReadOnlySqlConnector:
+            return ReadOnlySqlConnector(
+                dialect="tsql", allowed_tables=list(allowed), config=self.cfg, egress_guard=guard,
+                config_service=_SVC, executor=fake,
+            )
+
+        with self.assertRaises(ConfigError):
+            discovery.scan(make(base + ["dbo.orders"]), data_connector_factory=make, config_service=_SVC, config=self.cfg)
+        phase_one = make(base)
+        self.assertTrue(phase_one.test_connection().ok)
+        with self.assertRaises(SqlSafetyError):
+            phase_one.execute_query("SELECT * FROM dbo.orders")
+
+    def test_objects_query_failure_raises_a_plain_error_without_driver_text(self) -> None:
+        fake = _tsql_world()
+        fake.fail_when = lambda s: "FROM sys.objects AS o JOIN sys.schemas" in s
+        with self.assertRaises(ConfigError) as cm:
+            _tsql_scan(fake, self.cfg)
+        self.assertNotIn(_SECRET_EMAIL, str(cm.exception))
+        self.assertNotIn("driver failure", str(cm.exception))
+        self.assertIn("RuntimeError", str(cm.exception))
+
+    def test_value_check_failure_is_recorded_and_the_scan_continues(self) -> None:
+        fake = _tsql_world()
+        fake.fail_when = lambda s: " IS NULL" in s
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AuditStore(Path(tmp) / "audit.db")
+            snap = _tsql_scan(fake, self.cfg, store)
+            audit_blob = (Path(tmp) / "audit.db").read_bytes().decode("latin-1")
+        spots = [b for b in snap.blind_spots if b.reason_id == "value_check_failed"]
+        self.assertTrue(spots and all(b.error_type == "RuntimeError" for b in spots))
+        for blob in (self._blob(snap), audit_blob):
+            self.assertNotIn(_SECRET_EMAIL, blob)
+            self.assertNotIn("driver failure", blob)
+        self.assertTrue(_col_map(snap)[("orders", "amount")].sensitive)
+
+    def test_sample_failure_is_recorded_and_the_scan_continues(self) -> None:
+        fake = _tsql_world()
+        fake.fail_when = lambda s: "ORDER BY [order_id]" in s
+        snap = _tsql_scan(fake, self.cfg)
+        spots = [b for b in snap.blind_spots if b.reason_id == "sample_failed"]
+        self.assertEqual([(b.table, b.error_type) for b in spots], [("orders", "RuntimeError")])
+        self.assertEqual(next(t for t in snap.tables if t.name == "orders").samples, [])
+        self.assertNotIn(_SECRET_EMAIL, self._blob(snap))
+
+
+class MessageWordingTests(unittest.TestCase):
+    def test_wording_matches_what_the_scan_really_does(self) -> None:
+        hidden = _SVC.get_message("MSG-DISC-BS-sensitive_column_hidden")
+        self.assertNotIn("never read", hidden)
+        self.assertIn("never shown", hidden)
+        for rid in ("unstable_sample_order", "table_without_primary_key"):
+            self.assertNotIn("may differ", _SVC.get_message(f"MSG-DISC-BS-{rid}"), rid)
+        self.assertIn("no sample rows are shown", _SVC.get_message("MSG-DISC-BS-unstable_sample_order"))
+        names = _SVC.get_message("MSG-DISC-BS-person_names_limit")
+        self.assertNotIn("mark the column as sensitive", names)
+        self.assertIn("extra sensitive column name words", names)
+
+    def test_every_discovery_message_is_used_by_the_engine(self) -> None:
+        kit = Path(__file__).resolve().parents[2] / "AutoRAG_Opus_Handoff" / "auto_rag_v6_4_agent_kit" / "CX_Knowledge_Assistant_Build_Kit"
+        strings = yaml.safe_load((kit / "config" / "strings.en.yaml").read_text(encoding="utf-8"))
+        engine = "".join(p.read_text(encoding="utf-8") for p in (Path(__file__).resolve().parents[1] / "engine").rglob("*.py"))
+        for mid in strings:
+            if str(mid).startswith("MSG-DISC-") and not str(mid).startswith("MSG-DISC-BS-"):
+                self.assertIn(f'"{mid}"', engine, mid)
+            elif str(mid).startswith("MSG-DISC-BS-"):
+                self.assertIn(f'"{str(mid)[len("MSG-DISC-BS-"):]}"', engine, mid)
 
 
 class EngineBoundaryTests(unittest.TestCase):

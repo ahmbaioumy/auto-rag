@@ -32,3 +32,8 @@
 - R7 (N5): ambiguous goes only on the edges that start from the shared source column set (route_fact.hub_id -> dim_hub and route_fact.hub_id -> hub_map); hub_map -> dim_hub keeps its own label (verified-proof when declared with 0 orphans).
 - R8 (N3): defaults auto_build.max_candidate_pairs = 2000 and auto_build.max_discovery_queries = 5000, both in config_for_tests; the designed-pair checks assume no cut.
 - N6/N7/N8: absent-name checks match whole identifiers only; the live INSERT includes every NOT NULL column and the test asserts errors 229 (insert/update) and 230 (denied column); renamed-variant mobile_num is detected by value.
+
+## PM rulings (S2 audit r1)
+- R10 (D4): tables without a primary key get no sample rows (the safer behaviour is kept, not the plan's "order by first columns"); only the message wording is corrected to say no samples are shown and why.
+- R11 (B3): a view (or procedure) whose text names a hidden (users/excluded) table is listed by name only; its columns and text are withheld and the blind spot `built_on_hidden_table` is recorded (the hidden table is never named).
+- R12 (config_loader.py): the g1/g0 config cache is accepted as an approved scope addition; its key is (resolved path, mtime_ns, size).

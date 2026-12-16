@@ -40,6 +40,7 @@ class BlindSpot(BaseModel):
     table: str | None = None
     column: str | None = None
     count: int | None = None
+    error_type: str | None = None
 
 
 class ColumnInfo(BaseModel):
@@ -239,6 +240,7 @@ class _Scanner:
         page = int(catalog_page_rows) if catalog_page_rows is not None else int(self.cat("catalog_page_rows"))
         self.page_rows = min(page, row_cap)
         self.mask_on = bool(config.get(str(self.cat("mask_config_key"))))
+        self._check_catalog_allowlist(catalog)
         self.hidden = {_norm_ident(t) for t in (config.get("auto_build.excluded_tables") or []) if str(t).strip()}
         users = str(config.get("auth.users_table") or "").strip()
         if users:
@@ -247,6 +249,12 @@ class _Scanner:
         self.hidden_count = 0
 
     # ---- helpers -----------------------------------------------------------------------------
+    def _check_catalog_allowlist(self, catalog: ReadOnlySqlConnector) -> None:
+        got = {_norm_ident(t) for t in catalog.allowed_tables}
+        want = {_norm_ident(t) for t in self.cat("sqlserver_tables")} if self.dialect == "tsql" else set()
+        if got != want:
+            raise ConfigError(self.svc.get_message("MSG-DISC-07"))
+
     def cat(self, key: str) -> Any:
         if key not in self._settings:
             self._settings[key] = self.svc.engine_setting("discovery_catalog", key)
@@ -257,7 +265,10 @@ class _Scanner:
         if memo not in self._messages:
             self._messages[memo] = self.svc.get_message(f"MSG-DISC-BS-{reason}", **fmt)
         msg = self._messages[memo]
-        self.spots.append(BlindSpot(reason_id=reason, message=msg, schema_name=schema, table=table, column=column, count=count))
+        error_type = fmt.get("error_type")
+        self.spots.append(
+            BlindSpot(reason_id=reason, message=msg, schema_name=schema, table=table, column=column, count=count, error_type=error_type)
+        )
 
     def is_hidden(self, schema: str, name: str) -> bool:
         return _norm_ident(name) in self.hidden_leaves or _norm_ident(f"{schema}.{name}") in self.hidden
@@ -322,7 +333,17 @@ class _Scanner:
             str(self.cat("object_type_procedure")): "procedure",
         }
         by_oid: dict[int, _Obj] = {}
-        for r in self._paged(conn, "objects", raw):
+        failed: str | None = None
+        object_rows: list[dict[str, Any]] = []
+        try:
+            object_rows = self._paged(conn, "objects", raw)
+        except (_BudgetExhausted, EgressBlockedError):
+            raise
+        except Exception as exc:
+            failed = type(exc).__name__
+        if failed is not None:
+            raise ConfigError(self.svc.get_message("MSG-DISC-08", error_type=failed))
+        for r in object_rows:
             o = _Obj(str(r["sch"]), str(r["nm"]), kinds.get(str(r["typ"]).strip(), "table"), int(r["oid"]))
             raw.objects.append(o)
             by_oid[o.oid or 0] = o
@@ -472,23 +493,29 @@ class _Scanner:
             return f"SELECT TOP {n} {cols} {body}"
         return f"SELECT {cols} {body} LIMIT {n}"
 
+    def _capped(self, ref: str, cols: str) -> str:
+        return f"({self._top(int(self.cfg.get('auto_build.profile_sample_rows')), f'FROM {ref}', cols)}) AS s"
+
     def profile_table(
         self,
         conn: ReadOnlySqlConnector,
         t: TableInfo,
         raw: _RawCatalog,
-        values: dict[tuple[str, str], list[Any]],
+        values: dict[tuple[str, str, str], list[Any]],
     ) -> None:
         ref = self._ref(t.schema_name, t.name)
-        cols = t.columns
-        readable = list(cols)
+        cap = int(self.cfg.get("auto_build.profile_sample_rows"))
+        by_name = {c.name: self.policy.name_match(c.name) for c in t.columns}
+        readable = list(t.columns)
         aggregate: dict[str, Any] | None = None
         while readable:
             parts = "".join(
-                f", COUNT({self._q(c.name)}) AS c{i}, COUNT(DISTINCT {self._q(c.name)}) AS d{i}" for i, c in enumerate(readable)
+                f", COUNT({self._q(c.name)}) AS c{i}" + ("" if by_name[c.name] else f", COUNT(DISTINCT {self._q(c.name)}) AS d{i}")
+                for i, c in enumerate(readable)
             )
+            source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
             try:
-                aggregate = self._run(conn, f"SELECT COUNT(*) AS n{parts} FROM {ref}")[0]
+                aggregate = self._run(conn, f"SELECT COUNT(*) AS n{parts} FROM {source}")[0]
                 break
             except (_BudgetExhausted, EgressBlockedError):
                 raise
@@ -496,7 +523,7 @@ class _Scanner:
                 bad = []
                 for c in readable:
                     try:
-                        self._run(conn, f"SELECT COUNT({self._q(c.name)}) AS c FROM {ref}")
+                        self._run(conn, f"SELECT COUNT({self._q(c.name)}) AS c FROM {self._capped(ref, self._q(c.name))}")
                     except (_BudgetExhausted, EgressBlockedError):
                         raise
                     except Exception:
@@ -504,63 +531,133 @@ class _Scanner:
                 if not bad:
                     self.spot("profile_failed", schema=t.schema_name, table=t.name)
                     return
-                for c in cols:
+                for c in t.columns:
                     if c.name in bad:
                         c.unreadable = True
                 readable = [c for c in readable if c.name not in bad]
         if aggregate is None:
             return
         total = int(aggregate["n"])
-        t.row_count = total if t.row_count is None else t.row_count
+        if total >= cap and (t.row_count is None or t.row_count > cap):
+            self.spot("profiling_capped", schema=t.schema_name, table=t.name)
+        elif t.row_count is None:
+            t.row_count = total
         min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
         value_rows = int(self.cat("value_check_rows"))
+        candidates: list[tuple[int, ColumnInfo]] = []
         for i, c in enumerate(readable):
             filled = int(aggregate[f"c{i}"])
             c.fill_rate = (filled / total) if total else 0.0
-            c.distinct_count = int(aggregate[f"d{i}"])
-            sample: list[Any] = []
-            if filled:
-                q = self._q(c.name)
-                rows = self._run(conn, self._top(value_rows, f"FROM {ref} WHERE {q} IS NOT NULL", q))
-                sample = [r[c.name] if c.name in r else next(iter(r.values())) for r in rows]
-            values[(t.name, c.name)] = sample
-            verdict = self.policy.classify_column(c.name, sample)
             if 0 < filled < min_rows:
                 c.sensitive, c.sensitive_reason = True, "too_few_values"
-            elif verdict.sensitive:
-                c.sensitive, c.sensitive_reason = True, str(verdict.reason)
+            elif by_name[c.name]:
+                c.sensitive, c.sensitive_reason = True, "name"
+            elif filled:
+                candidates.append((i, c))
+            else:
+                c.distinct_count = int(aggregate[f"d{i}"])
+        if candidates:
+            self._value_checks(conn, t, ref, candidates, aggregate, value_rows, values)
 
-    def finish_sensitivity(self, tables: list[TableInfo], raw: _RawCatalog, values: dict[tuple[str, str], list[Any]]) -> set[tuple[str, str]]:
+    def _value_checks(
+        self,
+        conn: ReadOnlySqlConnector,
+        t: TableInfo,
+        ref: str,
+        candidates: list[tuple[int, ColumnInfo]],
+        aggregate: dict[str, Any],
+        value_rows: int,
+        values: dict[tuple[str, str, str], list[Any]],
+    ) -> None:
+        cols = ", ".join(self._q(c.name) for _, c in candidates)
+        tests = [f"WHERE {self._q(c.name)} IS NOT NULL" for _, c in candidates]
+        where = " OR ".join(t_.split(" ", 1)[1] for t_ in tests)
+        failed: str | None = None
+        rows: list[dict[str, Any]] = []
+        try:
+            rows = self._run(conn, self._top(value_rows, f"FROM {ref} WHERE {where}", cols))
+        except (_BudgetExhausted, EgressBlockedError):
+            raise
+        except Exception as exc:
+            failed = type(exc).__name__
+        if failed is not None:
+            for _, c in candidates:
+                c.sensitive, c.sensitive_reason = True, "value_check_failed"
+            self.spot("value_check_failed", schema=t.schema_name, table=t.name, error_type=failed)
+            return
+        for i, c in candidates:
+            sample = [r[c.name] for r in rows if r.get(c.name) is not None]
+            values[(t.schema_name, t.name, c.name)] = sample
+            verdict = self.policy.classify_column(c.name, sample)
+            if verdict.sensitive:
+                c.sensitive, c.sensitive_reason = True, str(verdict.reason)
+            else:
+                c.distinct_count = int(aggregate[f"d{i}"])
+
+    def finish_sensitivity(
+        self, tables: list[TableInfo], raw: _RawCatalog, values: dict[tuple[str, str, str], list[Any]]
+    ) -> set[tuple[str, str, str]]:
         """Opaque-id rule (B1a): evaluated after the sensitivity pass; keys and join candidates are exempt."""
-        exempt_cols: set[tuple[str, str]] = set()
-        key_cols: set[tuple[str, str]] = set()
+        exempt_cols: set[tuple[str, str, str]] = set()
+        key_cols: set[tuple[str, str, str]] = set()
         for t in tables:
             k = (t.schema_name, t.name)
             for group in [raw.primary.get(k, ())] + list(raw.unique.get(k, [])):
-                key_cols.update((t.name, c) for c in group)
+                key_cols.update((t.schema_name, t.name, c) for c in group)
         for fk in raw.fks:
-            key_cols.update((fk.table, c) for c in fk.columns)
-            key_cols.update((fk.ref_table, c) for c in fk.ref_columns)
+            key_cols.update((fk.schema_name, fk.table, c) for c in fk.columns)
+            key_cols.update((fk.ref_schema, fk.ref_table, c) for c in fk.ref_columns)
         distinct_share = float(self.cfg.get("auto_build.opaque_id_min_distinct_share"))
         inclusion = float(self.cfg.get("auto_build.inclusion_min_share"))
         sets = {k: {str(v) for v in vs} for k, vs in values.items()}
         for t in tables:
             for c in t.columns:
+                key = (t.schema_name, t.name, c.name)
                 if c.sensitive or c.unreadable:
                     continue
-                vals = values.get((t.name, c.name), [])
+                vals = values.get(key, [])
                 if not self.policy.is_opaque_id_column(vals, distinct_share):
                     continue
-                mine = sets[(t.name, c.name)]
+                mine = sets[key]
                 overlaps = any(
-                    other != (t.name, c.name) and other[0] != t.name and mine and len(mine & theirs) / len(mine) >= inclusion
+                    other[:2] != key[:2] and mine and len(mine & theirs) / len(mine) >= inclusion
                     for other, theirs in sets.items()
                 )
-                if (t.name, c.name) in key_cols or overlaps:
-                    exempt_cols.add((t.name, c.name))
+                if key in key_cols or overlaps:
+                    exempt_cols.add(key)
                 else:
                     c.sensitive, c.sensitive_reason = True, "opaque_id"
+        for t in tables:
+            for c in t.columns:
+                if c.sensitive:
+                    c.distinct_count = None
         return exempt_cols
+
+    def remask_known_values(self, tables: list[TableInfo], values: dict[tuple[str, str, str], list[Any]]) -> None:
+        """Mask sampled values of hidden columns inside comments and view/procedure text before storage (B1a, A7)."""
+        floor = int(self.cat("mask_known_value_min_length"))
+        known = {
+            str(v).strip()
+            for t in tables
+            for c in t.columns
+            if c.sensitive
+            for v in values.get((t.schema_name, t.name, c.name), [])
+            if len(str(v).strip()) >= floor
+        }
+        if not known:
+            return
+
+        def fix(text: str | None) -> str | None:
+            return None if text is None else self.policy.mask_known(text, known)
+
+        for t in tables:
+            t.comment = fix(t.comment)
+            for c in t.columns:
+                c.comment = fix(c.comment)
+        for v in self.snap.views:
+            v.definition = fix(v.definition)
+        for p in self.snap.procedures:
+            p.definition = fix(p.definition)
 
     def min_max(self, conn: ReadOnlySqlConnector, t: TableInfo) -> None:
         ref = self._ref(t.schema_name, t.name)
@@ -589,7 +686,7 @@ class _Scanner:
             return self.policy.mask_text(value)
         return self.policy.mask_value(value, whole=True) if self.policy.value_class(value) else value
 
-    def samples(self, conn: ReadOnlySqlConnector, t: TableInfo, raw: _RawCatalog, exempt: set[tuple[str, str]]) -> None:
+    def samples(self, conn: ReadOnlySqlConnector, t: TableInfo, raw: _RawCatalog, exempt: set[tuple[str, str, str]]) -> None:
         shown = [c for c in t.columns if not c.sensitive and not c.unreadable]
         if not shown:
             return
@@ -599,13 +696,23 @@ class _Scanner:
         ref = self._ref(t.schema_name, t.name)
         order = ", ".join(self._q(c) for c in t.primary_key)
         cols = ", ".join(self._q(c.name) for c in shown)
-        rows = self._run(conn, self._top(int(self.cat("sample_rows")), f"FROM {ref} ORDER BY {order}", cols))
+        failed: str | None = None
+        rows: list[dict[str, Any]] = []
+        try:
+            rows = self._run(conn, self._top(int(self.cfg.get("auto_build.sample_rows_shown")), f"FROM {ref} ORDER BY {order}", cols))
+        except (_BudgetExhausted, EgressBlockedError):
+            raise
+        except Exception as exc:
+            failed = type(exc).__name__
+        if failed is not None:
+            self.spot("sample_failed", schema=t.schema_name, table=t.name, error_type=failed)
+            return
         for r in rows:
             t.samples.append(
                 {
                     c.name: (
                         self.policy.mask_value(r.get(c.name), whole=True)
-                        if self.mask_on and (t.name, c.name) in exempt
+                        if self.mask_on and (t.schema_name, t.name, c.name) in exempt
                         else self._mask_sample(r.get(c.name))
                     )
                     for c in shown
@@ -632,8 +739,8 @@ class _Scanner:
         if not raw.comments_supported:
             self.spot("comments_not_supported")
         tables = self._assemble(raw)
-        values: dict[tuple[str, str], list[Any]] = {}
-        exempt: set[tuple[str, str]] = set()
+        values: dict[tuple[str, str, str], list[Any]] = {}
+        exempt: set[tuple[str, str, str]] = set()
         if not stopped and tables:
             try:
                 exempt = self._phase2(tables, raw, values)
@@ -688,10 +795,12 @@ class _Scanner:
                     ViewInfo(
                         schema_name=o.schema,
                         name=o.name,
-                        columns=[c.name for c in cols],
+                        columns=[] if withheld else [c.name for c in cols],
                         definition=None if withheld else self.text(o.definition),
                     )
                 )
+                if withheld:
+                    self.spot("built_on_hidden_table", schema=o.schema, table=o.name)
                 if o.definition is None:
                     self.spot("view_definition_unreadable", schema=o.schema, table=o.name)
             else:
@@ -699,20 +808,34 @@ class _Scanner:
                 self.snap.procedures.append(
                     ProcedureInfo(schema_name=o.schema, name=o.name, definition=None if withheld else self.text(o.definition))
                 )
+                if withheld:
+                    self.spot("built_on_hidden_table", schema=o.schema, table=o.name)
                 if o.definition is None:
                     self.spot("procedure_definition_unreadable", schema=o.schema, table=o.name)
         return tables
 
-    def _phase2(self, tables: list[TableInfo], raw: _RawCatalog, values: dict[tuple[str, str], list[Any]]) -> set[tuple[str, str]]:
+    def _connect(self, tables: list[TableInfo]) -> ReadOnlySqlConnector:
         conn = self.factory([self._allowed_name(t.schema_name, t.name) for t in tables])
         if not conn.test_connection().ok:
             raise ConfigError(self.svc.get_message("MSG-DISC-05"))
+        return conn
+
+    def _phase2(
+        self, tables: list[TableInfo], raw: _RawCatalog, values: dict[tuple[str, str, str], list[Any]]
+    ) -> set[tuple[str, str, str]]:
+        conn = self._connect(tables)
         for t in tables:
             self.profile_table(conn, t, raw, values)
         exempt = self.finish_sensitivity(tables, raw, values)
-        for t in tables:
+        self.remask_known_values(tables, values)
+        live = [t for t in tables if any(not c.sensitive and not c.unreadable for c in t.columns)]
+        if not live:
+            return exempt
+        if len(live) != len(tables):
+            conn = self._connect(live)
+        for t in live:
             self.min_max(conn, t)
-        for t in tables:
+        for t in live:
             self.samples(conn, t, raw, exempt)
         return exempt
 
@@ -725,6 +848,8 @@ class _Scanner:
             for c in t.columns:
                 if c.unreadable:
                     self.spot("column_not_readable", schema=t.schema_name, table=t.name, column=c.name)
+                elif c.sensitive and c.sensitive_reason == "value_check_failed":
+                    continue
                 elif c.sensitive and c.sensitive_reason == "too_few_values":
                     self.spot("too_few_values", schema=t.schema_name, table=t.name, column=c.name)
                 elif c.sensitive:

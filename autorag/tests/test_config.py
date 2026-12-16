@@ -297,3 +297,30 @@ class TestS1ConfigValidationAndProofUnlock(unittest.TestCase):
             )
             with self.assertRaises(ConfigError):
                 ConfigService(proof_override_path=bad3).load()
+
+
+class TestProofConfigCache(unittest.TestCase):
+    def test_same_mtime_but_different_size_is_reparsed(self) -> None:
+        import os
+
+        from autorag.tools.config_loader import load_proof_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cfg.yaml"
+            path.write_text("sec:\n  k: 1\n", encoding="utf-8")
+            stamp = path.stat().st_mtime_ns
+            self.assertEqual(load_proof_config(path)["sec"]["k"], 1)
+            path.write_text("sec:\n  k: 22222\n", encoding="utf-8")
+            os.utime(path, ns=(stamp, stamp))
+            self.assertEqual(load_proof_config(path)["sec"]["k"], 22222)
+
+    def test_relative_and_absolute_paths_share_one_cache_key(self) -> None:
+        from autorag.tools import config_loader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cfg.yaml"
+            path.write_text("sec:\n  k: 1\n", encoding="utf-8")
+            config_loader._CACHE.clear()  # noqa: SLF001
+            config_loader.load_proof_config(path)
+            config_loader.load_proof_config(Path(tmp) / "." / "cfg.yaml")
+            self.assertEqual(len(config_loader._CACHE), 1)  # noqa: SLF001

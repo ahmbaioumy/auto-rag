@@ -162,7 +162,7 @@ discovery_catalog:
     date: [date, datetime, datetime2, smalldatetime, datetimeoffset, time, timestamp]
     text: [char, varchar, nchar, nvarchar, text, ntext, string, clob]
   audit_rule_id: CORE-DISC-01
-  sample_rows: 5
+  mask_known_value_min_length: 4
   mask_config_key: privacy.mask_customer_data
   snapshot_filename: structure_snapshot.json
 

@@ -479,6 +479,10 @@ class ReadOnlySqlConnector:
     def dialect(self) -> str:
         return self._dialect
 
+    @property
+    def allowed_tables(self) -> tuple[str, ...]:
+        return self._allowed_tables
+
     def _audit(
         self,
         *,
@@ -881,6 +885,10 @@ def _sqlite_ident(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
 
 
+_SQLITE_SCHEMA_PRAGMAS = frozenset({"database_list"})
+_SQLITE_MASTER_TABLES = frozenset({"sqlite_master", "sqlite_schema"})
+
+
 class SqliteCatalogReader:
     """Narrow read-only SQLite catalog adapter (WO-G2-DISC B4a).
 
@@ -901,6 +909,9 @@ class SqliteCatalogReader:
         )
         self._schema_pragma = str(svc.engine_setting("discovery_catalog", "sqlite_schema_pragma"))
         self._master = str(svc.engine_setting("discovery_catalog", "sqlite_master_table"))
+        for value, fixed in ((self._schema_pragma, _SQLITE_SCHEMA_PRAGMAS), (self._master, _SQLITE_MASTER_TABLES)):
+            if value not in fixed:
+                raise ConnectorSecurityError(svc.get_message("MSG-DISC-04", pragma=value))
         self._timeout = float(connector._config.get("sources.query_timeout_sec"))  # noqa: SLF001
         self.queries_run = 0
         self._before_query = before_query

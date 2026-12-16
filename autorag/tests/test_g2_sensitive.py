@@ -51,6 +51,12 @@ class FloorTests(unittest.TestCase):
         for name in ("amount", "status_code", "item_id", "category_name"):
             self.assertFalse(_FLOOR_ONLY.name_match(name), name)
 
+    def test_arabic_names_with_article_prefixes_and_inside_words(self) -> None:
+        for name in ("البريد", "الهاتف", "رقم_الجوال", "كلمة_المرور", "بالهاتف", "والبريد", "البريد_الالكتروني"):
+            self.assertTrue(_FLOOR_ONLY.name_match(name), name)
+        for name in ("الاسم", "المدينة", "رقم_الطلب", "التاريخ"):
+            self.assertFalse(_FLOOR_ONLY.name_match(name), name)
+
     def test_value_detection_classes(self) -> None:
         sha = hashlib.sha256(b"x").hexdigest()
         bcrypt = "$2b$12$" + "a" * 53
