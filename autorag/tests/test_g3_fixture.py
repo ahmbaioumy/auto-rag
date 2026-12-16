@@ -309,7 +309,53 @@ class G3DatedItemsTest(unittest.TestCase):
         for name in ("dated_definitions.yaml", "extra_formulas.yaml"):
             for line in (_PACK / name).read_text(encoding="utf-8").splitlines():
                 if line.lstrip().startswith("#"):
-                    self.assertNotRegex(line, r"\b(must be refused|wins|beats)\b", line)
+                    self.assertNotRegex(line, r"(?i)\b(must be refused|must|wins|beats|over)\b", line)
+
+
+class G3FixRound2Test(unittest.TestCase):
+    def test_time_columns_exist_for_every_fact_table(self) -> None:
+        import yaml
+
+        fm = yaml.safe_load((_G3_DIR / "field_map.yaml").read_text(encoding="utf-8"))
+        tc = fm["time_columns"]
+        self.assertEqual(
+            set(tc),
+            {"orders", "order_lines", "account_balances", "store_month_targets", "daily_sales", "daily_fulfilment", "core_metric_sales"},
+        )
+        self.assertEqual(tc["orders"]["column"], "placed_at")
+        self.assertEqual(tc["account_balances"]["column"], "snapshot_date")
+        with tempfile.TemporaryDirectory() as d:
+            p = g3.build_g3_sqlite(Path(d) / "a.sqlite")
+            with closing(sqlite3.connect(str(p))) as con:
+                for name, m in tc.items():
+                    cols = {r[1] for r in con.execute(f"PRAGMA table_info({m['table']})")}
+                    self.assertIn(m["column"], cols, name)
+
+    def test_hidden_ref_formulas_name_real_columns_of_the_hidden_table(self) -> None:
+        import yaml
+
+        dated = yaml.safe_load((_PACK / "dated_definitions.yaml").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as d:
+            p = g3.build_g3_sqlite(Path(d) / "a.sqlite")
+            with closing(sqlite3.connect(str(p))) as con:
+                for it in dated["items"]:
+                    if "hidden_ref" not in it:
+                        continue
+                    cols = {r[1] for r in con.execute(f"PRAGMA table_info({it['hidden_ref']})")}
+                    used = {n for n in _formula_names(it["formula"]) if n not in _KEYWORDS}
+                    self.assertTrue(used, it["item_id"])
+                    self.assertTrue(used <= cols, (it["item_id"], used - cols))
+
+    def test_spec_defines_a_hidden_reference(self) -> None:
+        text = " ".join(_SPEC.read_text(encoding="utf-8").split())
+        self.assertIn("a reference is the `hidden_ref` field and any hidden column named in the formula", text)
+        self.assertIn("the import stores each hidden object only as `hidden-<n>`", text)
+
+    def test_generated_table_has_a_declared_entity(self) -> None:
+        import yaml
+
+        defs = yaml.safe_load((_PACK / "definitions.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(defs["entities"]["CoreMetricRow"]["primitive"], "fact")
 
 
 class G3LineEndingTest(unittest.TestCase):

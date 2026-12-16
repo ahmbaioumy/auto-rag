@@ -24,6 +24,14 @@ dimensions:
   core_day: {table: core_metric_sales, column: core_day}
   core_region: {table: core_metric_sales, column: core_region}
   core_status: {table: core_metric_sales, column: core_status}
+time_columns:
+  orders: {table: orders, column: placed_at}
+  order_lines: {table: orders, column: placed_at, via: "order_lines.order_id = orders.order_id"}
+  account_balances: {table: account_balances, column: snapshot_date}
+  store_month_targets: {table: store_month_targets, column: month_key}
+  daily_sales: {table: daily_sales, column: sale_date}
+  daily_fulfilment: {table: daily_fulfilment, column: fulfil_date}
+  core_metric_sales: {table: core_metric_sales, column: core_day}
 tables:
   - stores
   - store_segments

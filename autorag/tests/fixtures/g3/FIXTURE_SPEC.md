@@ -9,7 +9,7 @@ appear in the snapshot. Views `v_cost_rollup` (on `store_costs`) and `v_cost_rol
 appear (rule R11). Hidden-id order (case B8 for S2): the snapshot drops every foreign key to a hidden table, so the references live in `neutral_pack/dated_definitions.yaml`.
 Import-order rule: hidden ids are assigned in order of first reference while reading items in file order, pack files in manifest order, then
 `dated_definitions.yaml`. In that file item `ihid_a` (subject `hid_001`) names `store_costs` first and item `ihid_b` (subject `hid_002`) names
-`account_users` second; alphabetical order of the two names is the reverse of that file order (checked by the test). Known G2 effect: `store_segments.valid_to` is hidden in the snapshot (`too_few_values`, 2 of 8 rows filled, fill rate 0.25).
+`account_users` second; alphabetical order of the two names is the reverse of that file order (checked by the test); a reference is the `hidden_ref` field and any hidden column named in the formula; the import stores each hidden object only as `hidden-<n>`. Known G2 effect: `store_segments.valid_to` is hidden in the snapshot (`too_few_values`, 2 of 8 rows filled, fill rate 0.25).
 
 ## Tables (row counts are checked by the test)
 

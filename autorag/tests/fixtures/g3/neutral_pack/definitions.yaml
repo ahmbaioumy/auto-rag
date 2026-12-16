@@ -26,6 +26,7 @@ entities:
   OrderLine: {primitive: fact, grain: [Order, Product]}
   Month: {primitive: time_grain}
   Account: {primitive: dimension}
+  CoreMetricRow: {primitive: fact, grain: [CoreMetricRow]}
   StoreDay: {primitive: fact, grain: [Store, Day]}
   StoreMonthTarget: {primitive: fact, grain: [Store, Month]}
   AccountSnapshot: {primitive: fact, grain: [Account, Day]}
