@@ -108,30 +108,42 @@ def _log_choose(top: int, pick: int) -> float:
 
 
 def _p_log(overlap: int, key_domain: int, drawn: int, population: int) -> float:
-    """Same right tail in log space (large populations): first term by lgamma, the rest by the exact term ratio."""
+    """Same right tail in log space (large populations).
+
+    The smallest overlap chance can give is `drawn - misses` (every miss slot is used up first): at or below it the answer is
+    1. The sum starts there (or at `overlap` when that is larger) and adds the terms in log space, so a first term that would
+    underflow as a plain float does not zero the whole tail.
+    """
     high = min(drawn, key_domain)
     misses = population - key_domain
-    take = drawn - overlap
-    if take > misses:
+    forced = drawn - misses
+    if overlap <= forced:
+        return float(1)
+    first = max(overlap, forced)
+    if first > high:
         return 0.0
-    # first term C(K,o) * C(N-K,n-o) / C(N,n), with the big factorials written as falling products so that a population
-    # near 10^9 keeps full precision (lgamma of such a number would not)
+    take = drawn - first
+    # log of the first term C(K,first) * C(N-K,take) / C(N,n), with the big factorials written as falling products so that a
+    # population near 10^9 keeps full precision (lgamma of such a number would not)
     log_term = (
-        _log_choose(key_domain, overlap)
+        _log_choose(key_domain, first)
         + math.lgamma(drawn + 1)
         - math.lgamma(take + 1)
         + math.fsum(math.log(misses - j) for j in range(take))
         - math.fsum(math.log(population - j) for j in range(drawn))
     )
-    term = math.exp(log_term)
-    total = term
-    for x in range(overlap, high):
+    peak, scaled = log_term, float(1)  # total = exp(peak) * scaled
+    for x in range(first, high):
         ratio = ((key_domain - x) * (drawn - x)) / ((x + 1) * (misses - drawn + x + 1))
-        term *= ratio
-        total += term
-        if ratio < 1 and term <= total * sys.float_info.epsilon:
+        log_term += math.log(ratio)
+        if log_term > peak:
+            scaled = scaled * math.exp(peak - log_term) + 1
+            peak = log_term
+        else:
+            scaled += math.exp(log_term - peak)
+        if ratio < 1 and log_term <= peak + math.log(scaled) + math.log(sys.float_info.epsilon):
             break
-    return min(float(1), total)
+    return min(float(1), math.exp(peak) * scaled)
 
 
 def hypergeometric_right_tail(overlap: int, key_domain: int, drawn: int, population: int, *, exact_max_population: int) -> float:
@@ -332,6 +344,18 @@ class _Joiner:
     def usable(self, col: ColumnInfo) -> bool:
         return col.checked and not col.sensitive and not col.unreadable
 
+    def counted_key(self, col: ColumnInfo) -> bool:
+        """R13: a declared integer key hidden only for having too few values may be COUNTED for its declared link.
+
+        It is never used for MIN/MAX, N or p, never fetched as values, and never part of an undeclared candidate.
+        """
+        return (
+            col.key_few_values
+            and col.sensitive_reason == "too_few_values"
+            and not col.unreadable
+            and self.family(col.type_name) == "integer"
+        )
+
     def run(self, sql: str) -> list[dict[str, Any]]:
         assert self.conn is not None
         self.take()
@@ -354,7 +378,7 @@ class _Joiner:
             refs = [self.col_info(fk.ref_schema, fk.ref_table, c) for c in fk.ref_columns]
             if any(c is None for c in cols + refs):
                 continue
-            if all(self.usable(c) for c in cols + refs if c is not None):
+            if all(self.usable(c) or self.counted_key(c) for c in cols + refs if c is not None):
                 usable.append(fk)
             else:
                 hidden += 1
@@ -367,7 +391,7 @@ class _Joiner:
             spec = []
             for name in ordered:
                 info = self.col_info(schema, table, name)
-                spec.append((name, info is not None and self.family(info.type_name) == "integer"))
+                spec.append((name, info is not None and self.family(info.type_name) == "integer" and not info.sensitive))
             try:
                 row = self.run(profile_sql(self.dialect, self.ref(schema, table), spec))[0]
             except (_BudgetExhausted, EgressBlockedError):
@@ -525,7 +549,7 @@ class _Joiner:
                 start = (hop.ref_schema, hop.ref_table)
                 walk(start, frozenset({(gkey[0], gkey[1]), start}), i)
             for dest, firsts in sorted(reached.items()):
-                if len(firsts) > 1:
+                if len(set(firsts)) > 1:
                     gid = hashlib.sha256(repr((gkey, dest)).encode()).hexdigest()[: int(self.j("id_length"))]
                     for i in set(firsts):
                         hop = hops[i]
@@ -589,7 +613,11 @@ class _Joiner:
         k_fam = None if multi else self.family(self.col_info(p.parent_schema, p.parent_table, p.parent_cols[0]).type_name)  # type: ignore[union-attr]
         chance_p: float | None = None
         partial = False
-        if not multi and c_fam is not None and c_fam == k_fam and inclusion > self.reject_max and domain:
+        counted_only = any(
+            self.counted_key(self.col_info(s_, t_, c_))  # type: ignore[arg-type]
+            for s_, t_, c_ in ((p.child_schema, p.child_table, p.child_cols[0]), (p.parent_schema, p.parent_table, p.parent_cols[0]))
+        )
+        if not multi and not counted_only and c_fam is not None and c_fam == k_fam and inclusion > self.reject_max and domain:
             if c_stat.distinct > domain:
                 chance_p = float(1)
             else:
@@ -642,7 +670,7 @@ class _Joiner:
             sources.append("view_sql")
             flags.append("view_sql")
             evidence.append(Evidence(kind="view_sql", count=len(p.view_names), ok=checks_pass))
-            if not p.declared and checks_pass:
+            if not p.declared and checks_pass and orphans == 0:
                 label = VERIFIED
         evidence.append(Evidence(kind="inclusion", value=inclusion, count=total - orphans, total=total, ok=inclusion >= self.min_share))
         if orphans:
@@ -731,7 +759,9 @@ class _Joiner:
                 finally:
                     edges = [found[i] for i in sorted(found) if found[i] is not None]  # type: ignore[misc]
             except _BudgetExhausted:
-                self.spot("limit_reached", count=len(chosen) - checked)
+                # during profiling nothing is chosen yet: what was not checked are the declared links (and the undeclared candidates
+                # that were never built)
+                self.spot("limit_reached", count=max(len(chosen) - checked, 0) if chosen else len(fks))
             competing = self.competing(fks)
             self.finish_edges(edges, competing)
         self.questions(edges)

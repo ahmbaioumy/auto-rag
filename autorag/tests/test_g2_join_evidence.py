@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import random
 import tempfile
@@ -143,6 +144,30 @@ class HypergeometricTests(unittest.TestCase):
             checked += 1
             self.assertAlmostEqual(approx / exact, 1.0, places=6, msg=(population, k, n, overlap))
         self.assertGreater(checked, 40)
+
+    def test_log_space_path_agrees_with_integer_arithmetic_on_the_audit_cases(self) -> None:
+        # audit r1 MAJOR-2: overlap below what chance forces (p = 1) and a first term that underflows
+        for case in ((3000, 6000, 5000, 6000), (10, 90, 50, 100), (1000, 5000, 5000, 10000), (3000, 6000, 5000, 8000)):
+            exact = je._p_exact(*case)  # noqa: SLF001
+            self.assertAlmostEqual(je._p_log(*case) / exact, 1.0, places=6, msg=case)  # noqa: SLF001
+        self.assertEqual(je.hypergeometric_right_tail(3000, 6000, 5000, 6000, exact_max_population=5000), 1.0)
+        self.assertEqual(je.hypergeometric_right_tail(3000, 6000, 5000, 6000, exact_max_population=10**6), 1.0)
+
+    def test_oracle_dense_domains_where_the_overlap_is_forced_or_far_below_the_mean(self) -> None:
+        rng = random.Random(20261217)
+        for _ in range(80):
+            population = rng.randint(200, 3000)
+            k = rng.randint(population // 2, population - 1)
+            n = rng.randint(k // 2, k)
+            low = max(0, n - (population - k))  # chance forces at least this overlap
+            overlap = rng.choice([low, max(1, low - 3), rng.randint(1, n), max(1, (n * k) // population - rng.randint(0, 30))])
+            exact = je._p_exact(overlap, k, n, population)  # noqa: SLF001
+            got = je._p_log(overlap, k, n, population)  # noqa: SLF001
+            self.assertAlmostEqual(got, exact, delta=max(1e-9 * exact, 1e-300), msg=(population, k, n, overlap))
+
+    def test_dense_unrelated_ranges_in_a_large_population_are_pure_chance(self) -> None:
+        # parent 1..6000, child 3001..8000: N = 8000 (the range), overlap 3000 is forced by pigeonhole -> p = 1
+        self.assertEqual(je.hypergeometric_right_tail(3000, 6000, 5000, 8000, exact_max_population=5000), 1.0)
 
     def test_large_population_uses_log_space_and_matches_integer_arithmetic(self) -> None:
         # K=40, n=30, overlap 30, N=10^9: C(40,30) / C(N,30), computed with integers here
@@ -352,7 +377,7 @@ class VectorTests(unittest.TestCase):
                 [(100 + i, 1 + i % 3, 20261201 + i % 10, None if i % 3 == 0 else 20261201 + (i + 2) % 10, ["Tier one", "Tier two"][i % 2]) for i in range(12)],
             ),
         ]
-        _, ev = self._run(sql, _with_min_rows(_cfg(), 3))
+        _, ev = self._run(sql)  # DEFAULT settings (ruling R13): the 3-row declared key is counted, never read
         edges = _by_key(ev)
         priority = edges[("fact_tickets", ("priority_id",), "dim_priority", ("priority_id",))]
         self.assertEqual(priority.trust_level, je.VERIFIED)
@@ -790,6 +815,177 @@ class PropertyTests(unittest.TestCase):
                 if e.chance_p is not None:
                     self.assertTrue(0.0 <= e.chance_p <= 1.0)
         self.assertGreater(edges_seen, 12)
+
+
+# --------------------------------------------------------------------------------------------------
+# Audit r1 fixes (MAJOR-1, MAJOR-2, R13 key columns with few values, minors)
+# --------------------------------------------------------------------------------------------------
+class AuditRound1Tests(unittest.TestCase):
+    def _run(self, sql: list[str], cfg: EngineConfig | None = None, store: AuditStore | None = None) -> tuple[discovery.Snapshot, je.JoinEvidence]:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        return _propose(_mini_world(tmp.name, sql), cfg or _cfg(), store=store)
+
+    def test_downstream_role_playing_dimension_does_not_make_the_fact_fk_ambiguous(self) -> None:
+        # MAJOR-1: dim_product reaches dim_date twice (made / sold); fact_sales has ONE declared FK, to dim_product
+        sql = [
+            "CREATE TABLE dim_date (date_id INTEGER PRIMARY KEY, day_text TEXT NOT NULL)",
+            "CREATE TABLE dim_product (product_id INTEGER PRIMARY KEY, made_date_id INTEGER NOT NULL, sold_date_id INTEGER NOT NULL,"
+            " FOREIGN KEY (made_date_id) REFERENCES dim_date (date_id), FOREIGN KEY (sold_date_id) REFERENCES dim_date (date_id))",
+            "CREATE TABLE fact_sales (sale_id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, FOREIGN KEY (product_id) REFERENCES dim_product (product_id))",
+            *_inserts("dim_date", [(1000 + 7 * d, f"day {d}") for d in range(30)]),
+            *_inserts("dim_product", [(500 + 3 * p, 1000 + 7 * (p % 30), 1000 + 7 * ((p + 4) % 30)) for p in range(25)]),
+            *_inserts("fact_sales", [(i + 1, 500 + 3 * (i % 25)) for i in range(60)]),
+        ]
+        _, ev = self._run(sql)
+        edges = _by_key(ev)
+        sale = edges[("fact_sales", ("product_id",), "dim_product", ("product_id",))]
+        self.assertEqual(sale.trust_level, je.VERIFIED)
+        self.assertIsNone(sale.competing_group)
+        for col in ("made_date_id", "sold_date_id"):  # the role-playing pair itself is still verified-proof with the flag (R1)
+            e = edges[("dim_product", (col,), "dim_date", ("date_id",))]
+            self.assertEqual(e.trust_level, je.VERIFIED)
+            self.assertTrue(e.role_playing)
+
+    def test_dense_unrelated_integer_ranges_over_the_exact_limit_are_corroboration_needed(self) -> None:
+        # MAJOR-2 end to end: parent 1..6000, child 3001..8000 (inclusion 0.6, K = 6000, N = 8000 > exact_p_max_population)
+        sql = [
+            "CREATE TABLE dim_big (big_id INTEGER PRIMARY KEY, big_text TEXT NOT NULL)",
+            "CREATE TABLE fact_other (other_id INTEGER PRIMARY KEY, ref_value INTEGER NOT NULL)",
+            "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 6000) INSERT INTO dim_big SELECT n, 'big' FROM s",
+            "WITH RECURSIVE s(n) AS (SELECT 3001 UNION ALL SELECT n + 1 FROM s WHERE n < 8000) INSERT INTO fact_other SELECT n + 100000, n FROM s",
+        ]
+        _, ev = self._run(sql)
+        e = _by_key(ev)[("fact_other", ("ref_value",), "dim_big", ("big_id",))]
+        self.assertEqual(e.trust_level, je.CORROBORATION)
+        self.assertEqual(e.chance_p, 1.0)
+        self.assertAlmostEqual(e.inclusion, 0.6, places=6)
+
+    # ---- R13: a declared key with too few values is counted, never read -------------------------------------------
+    def _tiny_key_world(self, label: str = "priority_id", base: int = 6173) -> list[str]:
+        return [
+            f"CREATE TABLE dim_priority ({label} INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+            f"CREATE TABLE fact_tickets (ticket_id INTEGER PRIMARY KEY, {label} INTEGER NOT NULL, FOREIGN KEY ({label}) REFERENCES dim_priority ({label}))",
+            *_inserts("dim_priority", [(base, "low"), (base + 1, "mid"), (base + 2, "high")]),
+            *_inserts("fact_tickets", [(100 + i, base + i % 3) for i in range(12)]),
+        ]
+
+    def test_r13_masked_key_of_a_three_row_table_gives_its_declared_link_with_counts_only(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            store = AuditStore(Path(tmp) / "audit.db")
+            snap, ev = self._run(self._tiny_key_world(), store=store)
+            blob = (Path(tmp) / "audit.db").read_bytes().decode("latin-1")
+        col = next(c for t in snap.tables if t.name == "dim_priority" for c in t.columns if c.name == "priority_id")
+        self.assertTrue(col.sensitive)  # stays hidden in the snapshot
+        self.assertEqual(col.sensitive_reason, "too_few_values")
+        self.assertTrue(col.key_few_values)
+        e = _by_key(ev)[("fact_tickets", ("priority_id",), "dim_priority", ("priority_id",))]
+        self.assertEqual(e.trust_level, je.VERIFIED)
+        self.assertEqual((e.key_domain, e.orphan_rows, e.checked_rows), (3, 0, 12))
+        self.assertIsNone(e.chance_p)  # no N, no p: that needs a value range
+        # 0 values of the hidden key anywhere: its table in the snapshot, the join evidence, the blind spots, the audit file
+        # (the visible child column keeps the min/max S2 always showed for visible columns)
+        parent_table = next(t for t in snap.tables if t.name == "dim_priority")
+        everything = parent_table.model_dump_json() + ev.model_dump_json() + json.dumps([b.model_dump() for b in ev.blind_spots]) + blob
+        self.assertNotRegex(everything, r"\b617[345]\b")
+        self.assertTrue(all(c.min_value is None and c.max_value is None for c in parent_table.columns if c.name == "priority_id"))
+
+    def test_r13_no_value_range_or_value_fetch_is_ever_asked_for_a_key_few_column(self) -> None:
+        asked: list[str] = []
+
+        def wrap(conn: ReadOnlySqlConnector) -> ReadOnlySqlConnector:
+            real = conn.execute_query
+
+            def spy(sql: str, params: Any = None) -> Any:
+                asked.append(sql)
+                return real(sql, params)
+
+            conn.execute_query = spy  # type: ignore[method-assign]
+            return conn
+
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        snap = _sqlite_scan(_mini_world(tmp.name, self._tiny_key_world()), _cfg())
+        asked.clear()
+        _propose(_mini_world(tempfile.mkdtemp(dir=tmp.name), self._tiny_key_world()), _cfg(), snap=snap, wrap=wrap)
+        self.assertTrue(asked)
+        for sql in asked:
+            if "DIM_PRIORITY" in sql.upper() and "EXISTS" not in sql.upper():  # statements that scan the 3-row key table itself
+                self.assertNotIn("MIN(", sql.upper(), sql)
+                self.assertNotIn("MAX(", sql.upper(), sql)
+                self.assertFalse(sql.upper().startswith("SELECT DISTINCT"), sql)
+
+    def test_r13_phone_like_column_name_keeps_the_key_fully_hidden(self) -> None:
+        snap, ev = self._run(self._tiny_key_world("phone_number"))
+        col = next(c for t in snap.tables if t.name == "dim_priority" for c in t.columns if c.name == "phone_number")
+        self.assertTrue(col.sensitive)
+        self.assertFalse(col.key_few_values)  # the name pattern wins
+        self.assertEqual([e for e in ev.edges if "phone_number" in e.from_cols + e.to_cols], [])
+        self.assertIn("join_column_hidden", {b.reason_id for b in ev.blind_spots})
+        self.assertNotRegex(next(t for t in snap.tables if t.name == "dim_priority").model_dump_json() + ev.model_dump_json(), r"\b617[345]\b")
+
+    def test_r13_phone_like_values_in_a_declared_integer_key_leak_no_value_min_max_or_p(self) -> None:
+        # the 3-row key holds phone-like numbers; the child side is hidden by the value pattern, so no edge may appear with a
+        # range or a p, and no number may appear in any output
+        snap, ev = self._run(self._tiny_key_world("line_no", base=5551230001))
+        text = snap.model_dump_json() + ev.model_dump_json()
+        self.assertNotIn("555123", text)
+        self.assertTrue(all(e.chance_p is None for e in ev.edges if "line_no" in e.from_cols + e.to_cols))
+        self.assertTrue(all(x.kind != "chance_overlap" for e in ev.edges if "line_no" in e.from_cols + e.to_cols for x in e.evidence))
+
+    def test_r13_a_text_key_with_few_values_stays_hidden(self) -> None:
+        sql = [
+            "CREATE TABLE dim_tag (tag_id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE)",
+            "CREATE TABLE fact_t (t_id INTEGER PRIMARY KEY, code TEXT NOT NULL, FOREIGN KEY (code) REFERENCES dim_tag (code))",
+            *_inserts("dim_tag", [(1, "aa"), (2, "bb"), (3, "cc")]),
+            *_inserts("fact_t", [(i + 1, ["aa", "bb", "cc"][i % 3]) for i in range(12)]),
+        ]
+        snap, ev = self._run(sql)
+        code = next(c for t in snap.tables if t.name == "dim_tag" for c in t.columns if c.name == "code")
+        self.assertTrue(code.sensitive)
+        self.assertEqual([e for e in ev.edges if "code" in e.from_cols + e.to_cols], [])
+
+    # ---- minors ---------------------------------------------------------------------------------------------
+    def test_m1_view_join_with_orphans_is_not_lifted_to_verified_proof(self) -> None:
+        sql = [
+            "CREATE TABLE dim_a (a_id INTEGER PRIMARY KEY, a_text TEXT NOT NULL)",
+            "CREATE TABLE fact_b (b_id INTEGER PRIMARY KEY, a_ref INTEGER NOT NULL)",
+            *_inserts("dim_a", [(2000 + 11 * i, f"a {i}") for i in range(40)]),
+            *_inserts("fact_b", [(i + 1, 2000 + 11 * (i % 30) if i < 98 else 99999) for i in range(100)]),  # 2 % orphans, 31 distinct <= K = 40
+            "CREATE VIEW v_join AS SELECT b.b_id FROM fact_b AS b JOIN dim_a AS a ON b.a_ref = a.a_id",
+        ]
+        _, ev = self._run(sql, _with_auto(_cfg(), inclusion_min_share=0.9))
+        e = _by_key(ev)[("fact_b", ("a_ref",), "dim_a", ("a_id",))]
+        self.assertGreater(e.orphan_rows, 0)
+        self.assertNotEqual(e.trust_level, je.VERIFIED)
+        self.assertFalse(e.accepted)
+
+    def test_m2_r14_a_view_join_with_a_small_key_domain_is_not_lifted(self) -> None:
+        # R14: plan A8 "checks pass" wins: the domain-size and chance checks also apply to a view-SQL lift
+        sql = [
+            "CREATE TABLE dim_s (s_id INTEGER PRIMARY KEY, s_text TEXT NOT NULL)",
+            "CREATE TABLE fact_s (f_id INTEGER PRIMARY KEY, s_ref INTEGER NOT NULL)",
+            *_inserts("dim_s", [(700 + 13 * i, f"s {i}") for i in range(8)]),
+            *_inserts("fact_s", [(i + 1, 700 + 13 * (i % 8)) for i in range(40)]),
+            "CREATE VIEW v_s AS SELECT f.f_id FROM fact_s AS f JOIN dim_s AS s ON f.s_ref = s.s_id",
+        ]
+        _, ev = self._run(sql)
+        e = _by_key(ev)[("fact_s", ("s_ref",), "dim_s", ("s_id",))]
+        self.assertIn("view_sql", e.sources)
+        self.assertEqual(e.trust_level, je.CORROBORATION)
+        self.assertEqual(e.key_domain, 8)
+
+    def test_m3_budget_spent_while_profiling_reports_what_was_not_checked(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        g2 = build_g2_sqlite(Path(tmp.name) / "g2.db", "base")
+        snap = _sqlite_scan(g2, _key_cfg(_key("base")))
+        cfg = _with_auto(_key_cfg(_key("base")), max_discovery_queries=snap.queries_used)
+        _, ev = _propose(g2, cfg, snap=snap)
+        spots = [b for b in ev.blind_spots if b.reason_id == "limit_reached"]
+        self.assertEqual(len(spots), 1)
+        self.assertEqual(spots[0].count, len(snap.foreign_keys))
+        self.assertGreater(spots[0].count, 0)
 
 
 # --------------------------------------------------------------------------------------------------

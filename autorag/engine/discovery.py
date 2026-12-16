@@ -52,6 +52,9 @@ class ColumnInfo(BaseModel):
     sensitive_reason: str | None = None
     unreadable: bool = False
     checked: bool = False  # True once the column went through the value check (S2-m1)
+    # R13: hidden only because it has too few values, no name pattern matches, and it sits in a declared PK/unique/FK constraint.
+    # The column stays hidden; the join step may COUNT it (never read a value) for the declared link.
+    key_few_values: bool = False
     fill_rate: float | None = None
     distinct_count: int | None = None
     min_value: Any = None
@@ -507,6 +510,7 @@ class _Scanner:
         ref = self._ref(t.schema_name, t.name)
         cap = int(self.cfg.get("auto_build.profile_sample_rows"))
         by_name = {c.name: self.policy.name_match(c.name) for c in t.columns}
+        declared = self._declared_key_columns(t, raw)
         readable = list(t.columns)
         aggregate: dict[str, Any] | None = None
         while readable:
@@ -551,6 +555,7 @@ class _Scanner:
             c.fill_rate = (filled / total) if total else 0.0
             if 0 < filled < min_rows:
                 c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
+                c.key_few_values = (not by_name[c.name]) and c.name in declared
             elif by_name[c.name]:
                 c.sensitive, c.sensitive_reason, c.checked = True, "name", True
             elif filled:
@@ -558,12 +563,13 @@ class _Scanner:
             else:
                 c.distinct_count, c.checked = int(aggregate[f"d{i}"]), True
         if candidates:
-            self._value_checks(conn, t, ref, candidates, aggregate, value_rows, values)
+            self._value_checks(conn, t, raw, ref, candidates, aggregate, value_rows, values)
 
     def _value_checks(
         self,
         conn: ReadOnlySqlConnector,
         t: TableInfo,
+        raw: _RawCatalog,
         ref: str,
         candidates: list[tuple[int, ColumnInfo]],
         aggregate: dict[str, Any],
@@ -609,6 +615,7 @@ class _Scanner:
                     continue
                 if len(sample) < min_rows:
                     c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
+                    c.key_few_values = c.name in self._declared_key_columns(t, raw)  # candidates are never name-matched
                     values[(t.schema_name, t.name, c.name)] = sample  # memory only: remask_known_values masks it in text (S2-m2)
                     continue
             values[(t.schema_name, t.name, c.name)] = sample
@@ -618,6 +625,19 @@ class _Scanner:
                 c.sensitive, c.sensitive_reason = True, str(verdict.reason)
             else:
                 c.distinct_count = int(aggregate[f"d{i}"])
+
+    @staticmethod
+    def _declared_key_columns(t: TableInfo, raw: _RawCatalog) -> set[str]:
+        """Columns of this table named by a declared primary key, unique key or foreign key (either side)."""
+        found: set[str] = set(t.primary_key)
+        for key in t.unique_keys:
+            found.update(key)
+        for fk in raw.fks:
+            if (fk.schema_name, fk.table) == (t.schema_name, t.name):
+                found.update(fk.columns)
+            if (fk.ref_schema, fk.ref_table) == (t.schema_name, t.name):
+                found.update(fk.ref_columns)
+        return found
 
     def _follow_up(self, conn: ReadOnlySqlConnector, ref: str, c: ColumnInfo, value_rows: int, test: str) -> list[Any]:
         rows = self._run(conn, self._top(value_rows, f"FROM {ref} {test}", self._q(c.name)))

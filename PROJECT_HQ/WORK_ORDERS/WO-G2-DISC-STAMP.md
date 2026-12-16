@@ -40,3 +40,8 @@
 
 ## PM rulings (S1 closure r3)
 - R9 (X1): p = 1 when child distinct n > parent distinct K (SEMANTIC_CONTRACT.md:172, Stage 1 screens only pairs with n <= K). Rule text, generator code and tests all follow K (not N). Effect in the fixture: three undesigned generated pairs changed from `inferred` to `corroboration_needed` (hub_name -> zone_name, the reverse of the view pair, the reverse of hub_map -> dim_hub); no designed label changed.
+
+## PM rulings (S3 audit r1)
+- R13 (MAJOR-3): declared foreign keys come from catalog metadata, so they are always listed. A column hidden ONLY for `too_few_values` that sits in a declared PK/unique/FK constraint and is of integer type may be used in counts-only declared-FK checks (COUNT, COUNT DISTINCT, orphan counts). It is never used for MIN/MAX, N/p, distinct-value fetches or undeclared candidates. The name-pattern check is re-run first: a name match keeps the column fully hidden. The column stays hidden in the snapshot, with the flag `key_few_values`. SEM-JOIN-003 passes under default settings.
+- R14 (m2): plan A8 "checks pass" wins: the domain-size and chance checks also apply to a view-SQL lift to verified-proof (contract :178 is read through A8). A lift also requires 0 orphans (m1).
+- R15 (m4): known limit of the R12 config cache: an edit that keeps the file size and the timestamp unchanged can be missed. Accepted; no change.
