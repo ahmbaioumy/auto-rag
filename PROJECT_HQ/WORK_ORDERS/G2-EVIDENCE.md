@@ -94,7 +94,9 @@ The result challenge found four gaps; each was first confirmed by a read-only ru
 Re-run result: PASS, same counts as section 4 (labels, 1501 values scanned, 0 leaks, 19 databases and 169 tables unchanged). A first re-run FAILED check (b) (SQLite TEXT columns were wrongly treated as non-comparable); fixed by making the type list per database kind, then re-run to PASS.
 
 ## 11. Quota and review
-- Filled at G2 exit stamp.
-- Worker model quota used: filled at G2 exit stamp.
-- Auditors (2 seats, or the recorded emergency same-family fallback), rounds (max 3): filled at G2 exit stamp.
-- Judge ruling: filled at G2 exit stamp.
+- Exit (2026-12-16): G2 CLOSED, approved by Opus PM; push approved by the owner via the top PM. Full stamp: `WO-G2-DISC-STAMP.md`, section "G2 EXIT STAMP".
+- Head ad9fd96; CI run 49752751433 status=completed conclusion=success headSha=ad9fd9696d6c637038cf505e996ca579b5bd0ac0.
+- Reviews: S1-S8 audits PASS; result challenge EXIT OK with conditions met (R23, R24).
+- Seats: claude-alt Opus as emergency same-family auditor and challenger; every other family limited or blocked per quota.mjs.
+- Note: the live proof was last run on 753adb2. R24 (ad9fd96) only lowers acceptance of route-stopped links, which never fired in the evidence (S8 audit).
+- OWNER-SQL-02 stays locked; carried list in the stamp.

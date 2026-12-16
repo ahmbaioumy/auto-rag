@@ -41,3 +41,4 @@ Source note: the kit has no built-in manual file yet. The only glossary today is
 - Columns of a kind the database cannot compare or sort (xml, text, image, geography and similar) are counted only: no distinct count and no smallest/largest value are shown for them.
 - The scan only sees what the database login can see. Tables, columns, views or procedures the login may not read are listed as blind spots; ask whoever looks after the database to give access, then scan again.
 - A "suggested" link is a guess from matching values; only you can confirm it.
+- Links whose route search stopped early (step limit reached) are not auto-accepted; they are listed under Questions for you.

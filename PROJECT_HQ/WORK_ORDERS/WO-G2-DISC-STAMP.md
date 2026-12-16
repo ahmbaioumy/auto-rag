@@ -61,6 +61,7 @@
 - R22: owner-DB names/table names + counts/checksums in g2_evidence all-DB snapshots are acceptable (owner: all local DBs dummy; private repo; no values).
 - R23: fix M1 (JSON min/max leak), M2 (privacy floor gaps: tel/telephone/msisdn/contact_no tokens, float/Decimal numerics, 8-digit mobiles), M3 (non-comparable types kill table profile), M4 (route-cap silent + hidden-column FK conflicts) in one hardening step S8 before the exit stamp - each first confirmed by lower-model RR, then fixed with a regression test. Rationale: privacy and silent-promotion are gate criteria; cheap; avoids carrying a known product leak. Challenger minors m1-m6, m8 carried; m7 fixed in S8 docs.
 - S8 outcome (worker note): M1-M4 confirmed by RR1-RR4 and fixed (see G2-S8 worker report). 8-digit mobile numbers: no value pattern was added, because it would also hide ordinary 8-digit ids; such columns are caught by name only (tel, telephone, msisdn, mobile, contact_no ...). Recorded limit.
+- R24: links flagged route_search_stopped keep their declared label but must NOT be auto-accepted (accepted=False + listed in Questions under the R17 cap rules) — gate: ambiguity never silently promoted. Small add-on to S8 by same worker before audit.
 
 ## Carried after G2 (open)
 - Settings page (G7).
@@ -81,3 +82,21 @@
 - S5 audit N1: a non-required database or table that is unreadable both before and after still passes the D9(f) check (it is only listed).
 - S5 audit N4: views, procedures and other definitions in non-fixture databases are not checksummed.
 - S8 limit: 8-digit mobile numbers have no value pattern (they look like ordinary ids); only the name words catch them.
+- S8 audit minor 2: the route-stop warning is missing when every link in the group has a hidden column.
+- S8 audit minor 3: hierarchyid and sql_variant are needlessly marked not comparable; xml-based user types are not caught.
+- S8 audit minor 4: negative whole numbers and mob/mob_no are not caught.
+
+## G2 EXIT STAMP (2026-12-16)
+- **Decision: G2 CLOSED.** Approved by Opus PM ("Approved — Opus PM: G2 exit stamp; all steps accepted (S1–S8 audits PASS, result challenge EXIT OK + R23/R24 fixed), CI run 49752751433 green on ad9fd96."). Push approved by the owner via the top PM ("Once CI is green, push one more commit: the exit-stamp commit only, no force.").
+- **Gate criteria (plan §6), all Met:**
+  - D9 (a)–(g) PASS with quoted output: Met. Evidence: G2-EVIDENCE.md §4 (live proof, timestamp 2026-12-16T06:57:21Z), §6 (snapshots), §10b (S8 re-run PASS).
+  - G2-EVIDENCE.md complete: Met. §1–§11.
+  - Owner-readable report HTML in evidence: Met. G2-EVIDENCE.md §9.
+  - No new dependency; kit check green: Met. §10b (556 tests OK, KIT_CHECK_OK per S7/S8 worker runs).
+  - CI green on the pushed head: Met. run 49752751433 status=completed conclusion=success headSha=ad9fd9696d6c637038cf505e996ca579b5bd0ac0 url=https://github.com/ahmbaioumy/auto-rag/actions/runs/49752751433
+  - Carried items listed: Met. See "Carried after G2 (open)" above.
+- **Head:** ad9fd96. The live proof was last run on 753adb2; R24 (ad9fd96) only lowers acceptance of route-stopped links, which never fired in the evidence (S8 audit).
+- **Reviews:** S1 audit PASS (r3), S2 PASS (r3), S3 PASS (r2), S4 PASS (r2), S5 PASS (r2), S7 PASS (r1), S8 PASS (r1). Result challenge: EXIT OK with conditions; conditions met (R23 fixed M1–M4 in S8, R24 added before the S8 audit).
+- **Seats used:** claude-alt Opus as emergency same-family auditor and challenger; every other family was limited or blocked per quota.mjs.
+- **Carried list:** see "Carried after G2 (open)" above (includes S8 audit minors 2–4).
+- **OWNER-SQL-02 stays locked.**
