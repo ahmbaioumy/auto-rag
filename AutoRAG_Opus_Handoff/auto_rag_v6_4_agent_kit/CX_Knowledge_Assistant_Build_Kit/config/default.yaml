@@ -111,6 +111,7 @@ auto_build:
   sensitive_name_patterns: []
   sensitive_value_patterns: []
   max_candidate_pairs: 2000
+  max_route_search_steps: 10000
   max_discovery_queries: 5000
   reject_inclusion_max: 0.05
   opaque_id_min_distinct_share: 0.9

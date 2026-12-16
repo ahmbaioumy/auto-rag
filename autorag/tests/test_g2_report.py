@@ -10,7 +10,9 @@ import sqlite3
 import tempfile
 import types
 import unittest
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from decimal import Decimal
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -21,10 +23,13 @@ import yaml
 from autorag.engine import discovery, discovery_cli as cli, discovery_report as rep
 from autorag.engine import join_evidence as je
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigError, EngineConfig
+from autorag.engine.config import ConfigError, ConfigService, EngineConfig
+from autorag.engine.discovery import ColumnInfo, ForeignKeyInfo
+from autorag.engine.sensitive import build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.tests.fixtures.g2_discovery import build_g2_sqlite
-from autorag.tests.test_g2_discovery import _SVC, _attached_connector, _cfg, _key, _key_cfg, _mini_world, _inserts
+from autorag.tests.test_g2_discovery import _SVC, _attached_connector, _cfg, _key, _key_cfg, _mini_world, _inserts, _sqlite_scan
+from autorag.tests.test_g2_join_evidence import _propose, _with_auto
 
 _ENGINE = Path(__file__).resolve().parents[1] / "engine"
 _VARIANTS = ("base", "renamed")
@@ -708,6 +713,299 @@ class EngineBoundaryTests(unittest.TestCase):
             text = (_ENGINE / name).read_text(encoding="utf-8")
             for mod in re.findall(r"^(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)", text, flags=re.MULTILINE):
                 self.assertIn(mod, allowed, f"{name}: {mod}")
+
+
+# ---- WO-G2-DISC S8 hardening: JSON min/max masking (M1), privacy floor gaps (M2), non-comparable types (M3), route search (M4) ----
+_POLICY = build_policy(_SVC.load(), _SVC)
+_SCHEMA = (
+    Path(__file__).resolve().parents[2]
+    / "AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/config.schema.yaml"
+)
+_PHONE_LIKE = 201001234567  # 12 digits: matches the built-in digit_run pattern
+_NEEDLE = "20100123"
+
+
+def _report_files(world: Any, cfg: EngineConfig, out: Path) -> tuple[str, str]:
+    files = rep.discover_and_report(
+        _attached_connector(world, [], cfg),
+        data_connector_factory=lambda allowed: _attached_connector(world, list(allowed), cfg),
+        output_dir=out,
+        config_service=_SVC,
+        config=cfg,
+    )
+    return files.html_path.read_text(encoding="utf-8"), files.json_path.read_text(encoding="utf-8")
+
+
+def _late_phone_world(tmp: str, col_type: str = "BIGINT", as_float: bool = False) -> Any:
+    """Rows 1-250 hold small numbers, rows 251-300 hold 12-digit phone-like numbers: the 200-row privacy sample never sees them."""
+    rows = [(i, (float(i) if as_float else i) if i <= 250 else (float if as_float else int)(_PHONE_LIKE + i)) for i in range(1, 301)]
+    sql = [f"CREATE TABLE t (id INTEGER PRIMARY KEY, ref {col_type})"]
+    sql += [f"INSERT INTO t VALUES ({i}, {v!r})" for i, v in rows]
+    return _mini_world(tmp, sql)
+
+
+class MinMaxMaskingTests(unittest.TestCase):
+    """M1: min/max come from the whole table, the privacy check only from a sample: both outputs share one masked value."""
+
+    def test_late_phone_number_is_masked_in_json_and_html(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            html, js = _report_files(_late_phone_world(tmp), _cfg(), Path(tmp) / "out")
+        self.assertEqual(js.count(_NEEDLE), 0)
+        self.assertEqual(html.count(_NEEDLE), 0)
+        self.assertIn(_SVC.engine_setting("discovery_catalog", "mask_token"), js)
+
+    def test_float_phone_number_is_masked_in_json_and_html(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            html, js = _report_files(_late_phone_world(tmp, "REAL", as_float=True), _cfg(), Path(tmp) / "out")
+        self.assertEqual(js.count(_NEEDLE), 0)
+        self.assertEqual(html.count(_NEEDLE), 0)
+
+    def test_snapshot_holds_the_masked_value_at_the_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _cfg()
+            snap = _sqlite_scan(_late_phone_world(tmp), cfg)
+        ref = next(c for t in snap.tables for c in t.columns if c.name == "ref")
+        self.assertEqual(ref.min_value, 1)
+        self.assertEqual(ref.max_value, _SVC.engine_setting("discovery_catalog", "mask_token"))
+
+    def test_masking_off_keeps_the_plain_number(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _, js = _report_files(_late_phone_world(tmp), _no_mask(_cfg()), Path(tmp) / "out")
+        self.assertIn(str(_PHONE_LIKE + 300), js)
+
+
+class PrivacyFloorTests(unittest.TestCase):
+    """M2: name words and whole-number floats/decimals."""
+
+    def test_new_name_words_are_hidden(self) -> None:
+        for name in ("Telephone", "tel", "TEL_NO", "TelNo", "msisdn", "MSISDN_1", "contact_no", "ContactNo", "Contact_Number",
+                     "cellphone", "contactnumber", "customer_tel"):
+            self.assertTrue(_POLICY.name_match(name), name)
+
+    def test_words_that_only_contain_tel_stay_visible(self) -> None:
+        for name in ("hotel", "hotel_name", "title", "Title", "telescope", "contact_name", "contact_date", "subtitle", "motel_id"):
+            self.assertFalse(_POLICY.name_match(name), name)
+
+    def test_words_come_from_config_not_from_code(self) -> None:
+        svc = ConfigService()
+        self.assertTrue({"tel", "contact_no"} <= set(svc.engine_setting("sensitive_floor", "whole_name_tokens")))
+        self.assertTrue({"telephone", "msisdn"} <= set(svc.engine_setting("sensitive_floor", "name_tokens")))
+
+    def test_whole_number_floats_and_decimals_are_checked_as_digits(self) -> None:
+        self.assertEqual(_POLICY.value_class(201001234567.0), "digit_run")
+        self.assertEqual(_POLICY.value_class(Decimal("201001234567")), "digit_run")
+        self.assertEqual(_POLICY.value_class(Decimal("201001234567.00")), "digit_run")
+        self.assertEqual(_POLICY.value_class(201001234567), "digit_run")
+
+    def test_ordinary_numbers_are_not_hidden(self) -> None:
+        for value in (5.5, 12345.0, Decimal("12.50"), 87654321, 87654321.0, float("nan"), float("inf"), Decimal("NaN"), True):
+            self.assertIsNone(_POLICY.value_class(value), repr(value))
+
+    def test_eight_digit_numbers_are_a_recorded_limit(self) -> None:
+        # An 8-digit mobile number looks like any 8-digit id, so no value pattern can tell them apart without hiding ordinary ids:
+        # such columns are caught by their name only (tel, mobile, msisdn ...).
+        self.assertIsNone(_POLICY.value_class("55123456"))
+        self.assertIsNone(_POLICY.value_class(55123456.0))
+
+    def test_a_column_of_float_phone_numbers_is_hidden(self) -> None:
+        verdict = _POLICY.classify_column("ref", [float(_PHONE_LIKE + i) for i in range(10)])
+        self.assertTrue(verdict.sensitive)
+        self.assertEqual(verdict.reason, "digit_run")
+
+    def test_scan_hides_a_telephone_column_by_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sql = ["CREATE TABLE people (id INTEGER PRIMARY KEY, telephone TEXT, tel INTEGER, hotel TEXT)"]
+            sql += [f"INSERT INTO people VALUES ({i}, 'x{i}', {i}, 'h{i}')" for i in range(1, 9)]
+            snap = _sqlite_scan(_mini_world(tmp, sql), _cfg())
+        by = {c.name: c for c in snap.tables[0].columns}
+        self.assertTrue(by["telephone"].sensitive)
+        self.assertTrue(by["tel"].sensitive)
+        self.assertFalse(by["hotel"].sensitive)
+
+
+def _sqlserver_like(conn: ReadOnlySqlConnector) -> ReadOnlySqlConnector:
+    """Make a SQLite connector behave like SQL Server for one type: COUNT(DISTINCT) on an xml column is an error."""
+    original = conn.execute_query
+
+    def execute(sql: str, *args: Any, **kw: Any) -> Any:
+        if 'COUNT(DISTINCT "payload")' in sql:
+            raise RuntimeError("Operand data type xml is invalid for count operator.")
+        return original(sql, *args, **kw)
+
+    conn.execute_query = execute  # type: ignore[method-assign]
+    return conn
+
+
+@contextmanager
+def _as_if_sql_server() -> Iterator[None]:
+    """The scan runs on SQLite here; for this test xml is listed as non-comparable for SQLite too (the lists are per database kind)."""
+    original = ConfigService.engine_setting
+
+    def engine_setting(self: ConfigService, section: str, key: str) -> Any:
+        value = original(self, section, key)
+        if (section, key) == ("discovery_catalog", "non_comparable_types"):
+            return {**value, "sqlite": ["xml"]}
+        return value
+
+    with mock.patch.object(ConfigService, "engine_setting", engine_setting):
+        yield
+
+
+class NonComparableTypeTests(unittest.TestCase):
+    """M3: an xml/text/image column no longer stops the profile of the whole table."""
+
+    def _scan(self) -> discovery.Snapshot:
+        with tempfile.TemporaryDirectory() as tmp, _as_if_sql_server():
+            sql = ["CREATE TABLE docs (id INTEGER PRIMARY KEY, payload XML, qty INTEGER)"]
+            sql += [f"INSERT INTO docs VALUES ({i}, 'doc {chr(96 + i)}', {i % 3})" for i in range(1, 9)]
+            world = _mini_world(tmp, sql)
+            cfg = _cfg()
+            return discovery.scan(
+                _attached_connector(world, [], cfg),
+                data_connector_factory=lambda allowed: _sqlserver_like(_attached_connector(world, list(allowed), cfg)),
+                config_service=_SVC,
+                config=cfg,
+            )
+
+    def test_the_rest_of_the_table_still_profiles(self) -> None:
+        snap = self._scan()
+        by = {c.name: c for c in snap.tables[0].columns}
+        self.assertNotIn("profile_failed", {b.reason_id for b in snap.blind_spots})
+        self.assertNotIn("not_checked", {b.reason_id for b in snap.blind_spots})
+        self.assertEqual(by["qty"].distinct_count, 3)
+        self.assertEqual(by["id"].distinct_count, 8)
+        self.assertEqual(by["id"].fill_rate, 1.0)
+
+    def test_the_special_column_is_marked_counted_only(self) -> None:
+        snap = self._scan()
+        payload = next(c for c in snap.tables[0].columns if c.name == "payload")
+        self.assertTrue(payload.not_comparable)
+        self.assertIsNone(payload.distinct_count)
+        self.assertIsNone(payload.min_value)
+        self.assertEqual(payload.fill_rate, 1.0)
+        self.assertFalse(next(c for c in snap.tables[0].columns if c.name == "qty").not_comparable)
+
+    def test_types_come_from_config(self) -> None:
+        listed = _SVC.engine_setting("discovery_catalog", "non_comparable_types")
+        self.assertTrue({"xml", "text", "ntext", "image", "geography", "geometry"} <= {str(t).lower() for t in listed["tsql"]})
+
+    def test_sqlite_text_columns_are_ordinary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sql = ["CREATE TABLE names (id INTEGER PRIMARY KEY, label TEXT)"]
+            sql += [f"INSERT INTO names VALUES ({i}, 'label {chr(96 + i)}')" for i in range(1, 9)]
+            snap = _sqlite_scan(_mini_world(tmp, sql), _cfg())
+        label = next(c for c in snap.tables[0].columns if c.name == "label")
+        self.assertFalse(label.not_comparable)
+        self.assertEqual(label.distinct_count, 8)
+
+    def test_join_step_never_uses_such_a_column(self) -> None:
+        joiner = object.__new__(je._Joiner)
+        col = ColumnInfo(name="body", type_name="ntext", nullable=True, ordinal=1, checked=True, not_comparable=True)
+        self.assertFalse(joiner.usable(col))
+        self.assertTrue(joiner.usable(col.model_copy(update={"not_comparable": False})))
+
+    def test_report_says_counts_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, _as_if_sql_server():
+            sql = ["CREATE TABLE docs (id INTEGER PRIMARY KEY, payload XML)"]
+            sql += [f"INSERT INTO docs VALUES ({i}, 'doc {chr(96 + i)}')" for i in range(1, 9)]
+            world = _mini_world(tmp, sql)
+            cfg = _cfg()
+            files = rep.discover_and_report(
+                _attached_connector(world, [], cfg),
+                data_connector_factory=lambda allowed: _sqlserver_like(_attached_connector(world, list(allowed), cfg)),
+                output_dir=Path(tmp) / "out",
+                config_service=_SVC,
+                config=cfg,
+            )
+            html = files.html_path.read_text(encoding="utf-8")
+        self.assertIn(_SVC.get_message("MSG-REP-NOTCOMP"), html)
+
+
+def _fk(table: str, col: str, ref: str, ref_col: str = "id") -> ForeignKeyInfo:
+    return ForeignKeyInfo(schema_name="dbo", table=table, columns=(col,), ref_schema="dbo", ref_table=ref, ref_columns=(ref_col,))
+
+
+def _rr4_links() -> list[ForeignKeyInfo]:
+    links = [_fk("fact", "h", "hubmap"), _fk("fact", "h", "dim")]
+    links += [_fk("hubmap", f"c{i}", f"x{i}") for i in range(1, 11)]
+    return links + [_fk("hubmap", "d", "dim")]
+
+
+def _bare_joiner(route_cap: int) -> je._Joiner:
+    joiner = object.__new__(je._Joiner)
+    joiner._settings = {"id_length": 10}
+    joiner.route_cap = route_cap
+    joiner.route_stopped = set()
+    return joiner
+
+
+class RouteSearchTests(unittest.TestCase):
+    """M4: a stopped route search is a blind spot, and a link with a hidden column still counts for conflicts."""
+
+    def test_enough_steps_find_the_two_routes(self) -> None:
+        joiner = _bare_joiner(2000)
+        self.assertEqual(len(joiner.competing(_rr4_links())), 2)
+        self.assertEqual(joiner.route_stopped, set())
+
+    def test_too_few_steps_are_recorded(self) -> None:
+        joiner = _bare_joiner(5)
+        self.assertEqual(joiner.competing(_rr4_links()), {})
+        self.assertEqual(joiner.route_stopped, {("dbo", "fact", ("h",))})
+
+    def test_the_step_limit_is_its_own_setting_with_metadata(self) -> None:
+        self.assertEqual(_SVC.load().get("auto_build.max_route_search_steps"), 10000)
+        entry = yaml.safe_load(_SCHEMA.read_text(encoding="utf-8"))["auto_build"]["max_route_search_steps"]
+        for key in ("default", "recommended", "help", "description", "admin_label", "range"):
+            self.assertIn(key, entry)
+        self.assertEqual(entry["default"], entry["recommended"])
+        self.assertNotEqual(entry, yaml.safe_load(_SCHEMA.read_text(encoding="utf-8"))["auto_build"]["max_candidate_pairs"])
+
+    @staticmethod
+    def _world(tmp: str, hide_second_link: bool) -> Any:
+        d_col = "mobile_d" if hide_second_link else "d"
+        sql = [
+            "CREATE TABLE dim (id INTEGER PRIMARY KEY, label TEXT)",
+            f"CREATE TABLE hubmap (id INTEGER PRIMARY KEY, {d_col} INTEGER REFERENCES dim(id))",
+            "CREATE TABLE fact (id INTEGER PRIMARY KEY, h INTEGER, FOREIGN KEY (h) REFERENCES hubmap(id), FOREIGN KEY (h) REFERENCES dim(id))",
+        ]
+        sql += [f"INSERT INTO dim VALUES ({i}, 'lbl{i}')" for i in range(1, 9)]
+        sql += [f"INSERT INTO hubmap VALUES ({i}, {i})" for i in range(1, 9)]
+        sql += [f"INSERT INTO fact VALUES ({i}, {i})" for i in range(1, 9)]
+        return _mini_world(tmp, sql)
+
+    def test_a_stopped_search_is_listed_and_flagged_on_the_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            world = self._world(tmp, hide_second_link=False)
+            cfg = _with_auto(_cfg(), max_route_search_steps=1)
+            _, ev = _propose(world, cfg)
+        spots = [b for b in ev.blind_spots if b.reason_id == "route_search_stopped"]
+        self.assertEqual(len(spots), 1)
+        self.assertGreaterEqual(spots[0].count or 0, 2)
+        declared = [e for e in ev.edges if "declared_fk" in e.sources and e.from_table == "fact"]
+        self.assertTrue(declared)
+        for e in declared:
+            self.assertIn("route_search_stopped", e.corroboration_flags)
+
+    def test_enough_steps_flag_the_conflict_and_raise_no_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            world = self._world(tmp, hide_second_link=False)
+            _, ev = _propose(world, _cfg())
+        self.assertNotIn("route_search_stopped", {b.reason_id for b in ev.blind_spots})
+        fact = [e for e in ev.edges if e.from_table == "fact" and "declared_fk" in e.sources]
+        self.assertEqual({e.trust_level for e in fact}, {je.AMBIGUOUS})
+        self.assertEqual(len({e.competing_group for e in fact}), 1)
+
+    def test_a_link_with_a_hidden_column_still_takes_part_in_conflict_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            world = self._world(tmp, hide_second_link=True)
+            snap, ev = _propose(world, _cfg())
+        hub = next(t for t in snap.tables if t.name == "hubmap")
+        self.assertTrue(next(c for c in hub.columns if c.name == "mobile_d").sensitive)
+        fact = [e for e in ev.edges if e.from_table == "fact" and "declared_fk" in e.sources]
+        self.assertTrue(fact)
+        self.assertEqual({e.trust_level for e in fact}, {je.AMBIGUOUS})
+        self.assertNotIn("mobile_d", repr(ev.model_dump()))  # names and counts only, nothing of the hidden link is shown
+
 
 
 if __name__ == "__main__":

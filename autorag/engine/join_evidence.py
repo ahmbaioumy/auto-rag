@@ -296,6 +296,8 @@ class _Joiner:
         self.limit = int(cfg.get("auto_build.max_discovery_queries"))
         self.used = int(snap.queries_used)
         self.cap = int(cfg.get("auto_build.max_candidate_pairs"))
+        self.route_cap = int(cfg.get("auto_build.max_route_search_steps"))
+        self.route_stopped: set[tuple[str, str, tuple[str, ...]]] = set()
         self.min_share = float(cfg.get("auto_build.inclusion_min_share"))
         self.min_domain = int(cfg.get("auto_build.min_key_domain_size"))
         self.alpha = float(cfg.get("auto_build.chance_overlap_alpha"))
@@ -342,7 +344,7 @@ class _Joiner:
         return None
 
     def usable(self, col: ColumnInfo) -> bool:
-        return col.checked and not col.sensitive and not col.unreadable
+        return col.checked and not col.sensitive and not col.unreadable and not col.not_comparable
 
     def counted_key(self, col: ColumnInfo) -> bool:
         """R13: a declared integer key hidden only for having too few values may be COUNTED for its declared link.
@@ -526,7 +528,20 @@ class _Joiner:
             self.spot("view_join_unmatched", count=unmatched)
 
     # ---- competing routes (declared FKs only) and role-playing -------------------------------------
+    def structural_fks(self) -> list[ForeignKeyInfo]:
+        """Every declared link whose columns exist in the snapshot, hidden or not: the two-route search reads names only (S8-M4b)."""
+        return [
+            fk
+            for fk in self.snap.foreign_keys
+            if all(
+                self.col_info(s_, t_, c_) is not None
+                for s_, t_, cols in ((fk.schema_name, fk.table, fk.columns), (fk.ref_schema, fk.ref_table, fk.ref_columns))
+                for c_ in cols
+            )
+        ]
+
     def competing(self, fks: list[ForeignKeyInfo]) -> dict[tuple, str]:
+        self.route_stopped = set()  # groups whose search ran out of steps (S8-M4a): their result may be incomplete
         leaving: dict[tuple[str, str], list[ForeignKeyInfo]] = {}
         groups: dict[tuple[str, str, tuple[str, ...]], list[ForeignKeyInfo]] = {}
         for fk in fks:
@@ -535,15 +550,18 @@ class _Joiner:
         flagged: dict[tuple, str] = {}
         for gkey, hops in groups.items():
             reached: dict[tuple[str, str], list[int]] = {}
-            steps = [self.cap]
+            steps = [self.route_cap]
 
             def walk(table: tuple[str, str], seen: frozenset, first: int) -> None:
                 reached.setdefault(table, []).append(first)
                 for nxt in leaving.get(table, []):
                     dest = (nxt.ref_schema, nxt.ref_table)
                     steps[0] -= 1
-                    if dest not in seen and steps[0] > 0:
-                        walk(dest, seen | {dest}, first)
+                    if dest not in seen:
+                        if steps[0] > 0:
+                            walk(dest, seen | {dest}, first)
+                        else:
+                            self.route_stopped.add(gkey)
 
             for i, hop in enumerate(hops):
                 start = (hop.ref_schema, hop.ref_table)
@@ -762,7 +780,10 @@ class _Joiner:
                 # during profiling nothing is chosen yet: what was not checked are the declared links (and the undeclared candidates
                 # that were never built)
                 self.spot("limit_reached", count=max(len(chosen) - checked, 0) if chosen else len(fks))
-            competing = self.competing(fks)
+            competing = self.competing(self.structural_fks())
+            affected = sum(1 for e in edges if "declared_fk" in e.sources and self.group_of(e) in self.route_stopped)
+            if affected:
+                self.spot("route_search_stopped", count=affected)
             self.finish_edges(edges, competing)
         self.questions(edges)
         self.audit_done(len(edges), total, checked)
@@ -805,6 +826,10 @@ class _Joiner:
             self.spot("join_check_failed", table=pairs[k].child_table, schema=pairs[k].child_schema, error_type=error)
         return out
 
+    @staticmethod
+    def group_of(e: JoinEdge) -> tuple[str, str, tuple[str, ...]]:
+        return (e.from_schema, e.from_table, tuple(e.from_cols))
+
     def finish_edges(self, edges: list[JoinEdge], competing: dict[tuple, str]) -> None:
         by_tables: dict[tuple, set[tuple[str, ...]]] = {}
         for e in edges:
@@ -816,6 +841,8 @@ class _Joiner:
                 e.role_playing = True
                 e.alias = "_".join(e.from_cols)
                 e.corroboration_flags.append("role_playing")
+            if "declared_fk" in e.sources and self.group_of(e) in self.route_stopped:
+                e.corroboration_flags.append("route_search_stopped")
             gid = competing.get(key)
             if gid is not None:
                 e.evidence.append(Evidence(kind="competing_path", detail=e.trust_level))

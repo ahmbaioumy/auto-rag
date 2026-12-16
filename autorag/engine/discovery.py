@@ -55,6 +55,8 @@ class ColumnInfo(BaseModel):
     # R13: hidden only because it has too few values, no name pattern matches, and it sits in a declared PK/unique/FK constraint.
     # The column stays hidden; the join step may COUNT it (never read a value) for the declared link.
     key_few_values: bool = False
+    # S8-M3: a type the database cannot compare or sort (xml, text, image, geography...): counted, never DISTINCT/MIN/MAX/joined.
+    not_comparable: bool = False
     fill_rate: float | None = None
     distinct_count: int | None = None
     min_value: Any = None
@@ -512,10 +514,13 @@ class _Scanner:
         by_name = {c.name: self.policy.name_match(c.name) for c in t.columns}
         declared = self._declared_key_columns(t, raw)
         readable = list(t.columns)
+        for c in readable:
+            c.not_comparable = not self._comparable(c.type_name)
         aggregate: dict[str, Any] | None = None
         while readable:
             parts = "".join(
-                f", COUNT({self._q(c.name)}) AS c{i}" + ("" if by_name[c.name] else f", COUNT(DISTINCT {self._q(c.name)}) AS d{i}")
+                f", COUNT({self._q(c.name)}) AS c{i}"
+                + ("" if by_name[c.name] or c.not_comparable else f", COUNT(DISTINCT {self._q(c.name)}) AS d{i}")
                 for i, c in enumerate(readable)
             )
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
@@ -561,7 +566,7 @@ class _Scanner:
             elif filled:
                 candidates.append((i, c))
             else:
-                c.distinct_count, c.checked = int(aggregate[f"d{i}"]), True
+                c.distinct_count, c.checked = self._distinct(aggregate, i), True
         if candidates:
             self._value_checks(conn, t, raw, ref, candidates, aggregate, value_rows, values)
 
@@ -624,7 +629,17 @@ class _Scanner:
             if verdict.sensitive:
                 c.sensitive, c.sensitive_reason = True, str(verdict.reason)
             else:
-                c.distinct_count = int(aggregate[f"d{i}"])
+                c.distinct_count = self._distinct(aggregate, i)
+
+    @staticmethod
+    def _distinct(aggregate: dict[str, Any], i: int) -> int | None:
+        """Distinct count of column i; None when it was not asked for (a type the database cannot compare)."""
+        value = aggregate.get(f"d{i}")
+        return None if value is None else int(value)
+
+    def _comparable(self, type_name: str) -> bool:
+        base = re.sub(r"\(.*", "", str(type_name)).strip().lower()
+        return base not in {str(x).lower() for x in self.cat("non_comparable_types").get(self.dialect, [])}
 
     @staticmethod
     def _declared_key_columns(t: TableInfo, raw: _RawCatalog) -> set[str]:
@@ -720,7 +735,7 @@ class _Scanner:
         eligible = [
             (i, c)
             for i, c in enumerate(t.columns)
-            if not c.sensitive and not c.unreadable and self._family(c.type_name) in ("number", "date")
+            if not c.sensitive and not c.unreadable and not c.not_comparable and self._family(c.type_name) in ("number", "date")
         ]
         if not eligible:
             return
@@ -733,7 +748,9 @@ class _Scanner:
             self.spot("profile_failed", schema=t.schema_name, table=t.name)
             return
         for i, c in eligible:
-            c.min_value, c.max_value = row.get(f"lo{i}"), row.get(f"hi{i}")
+            # S8-M1: the privacy check only saw a sample, so the lowest/highest value of the whole table is checked again here,
+            # once at the source. The snapshot (JSON) and the HTML report both read this masked value.
+            c.min_value, c.max_value = self._mask_sample(row.get(f"lo{i}")), self._mask_sample(row.get(f"hi{i}"))
 
     def _mask_sample(self, value: Any) -> Any:
         if not self.mask_on or value is None:

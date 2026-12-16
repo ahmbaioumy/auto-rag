@@ -688,7 +688,7 @@ The build starts from a ready kit. These files are the reference the build team 
 | `docs/THREAT_MODEL.md` | 22 threats, POC and production controls, test-only exceptions |
 | `docs/ADR-001-tech-stack.md`, `ADR-002-auto-rag-stack.md`, `ADR-003-reuse-and-licences.md` | Technology choices; ADR-003 wins where they differ (SQLite FTS5 + LanceDB, pyodbc default) |
 | `docs/backlog.md` | v3.2 tickets (on hold; re-planned after the v5 spike) |
-| `config/config.schema.yaml`, `config/default.yaml` | 233 settings (19 locked); production-safe defaults; schema header documents the custom types |
+| `config/config.schema.yaml`, `config/default.yaml` | 234 settings (19 locked); production-safe defaults; schema header documents the custom types |
 | `config/profiles/poc_test.yaml`, `config/profiles/spike.yaml` | The only places test exceptions live; both turn on TEST MODE |
 | `domain/packs/contact_center_wfm/` | First domain pack: manifest, definitions v2.0 (180 KPIs, 234 standard fields with additivity, 26 entities, forecasting and capacity-planning methods, driver chains, benchmarks, 36 validation rules, diagnosis rules, 166 glossary terms, calendar), plugin specification |
 | `domain/packs/contract_test_minimal/` and `poc/retail_minimal/` | Retail test pack and data proving the core runs an unfamiliar domain end to end (not a product) |

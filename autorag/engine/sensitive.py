@@ -11,6 +11,7 @@ import itertools
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig
@@ -37,6 +38,20 @@ def luhn_valid(digits: str) -> bool:
     double_flags = itertools.cycle((False, True))
     total = sum(_LUHN_DOUBLED[int(ch)] if dbl else int(ch) for ch, dbl in zip(reversed(digits), double_flags))
     return bool(digits) and total % len(_ASCII_DIGITS) == 0
+
+
+def _plain_number_text(value: Any) -> str:
+    """Text of a value for pattern checks. A float/Decimal that holds a whole number becomes its digit string (no ".0", no exponent)."""
+    if isinstance(value, bool):
+        return str(value)
+    try:
+        if isinstance(value, float) and value.is_integer():
+            return str(int(value))
+        if isinstance(value, Decimal) and value == value.to_integral_value():
+            return str(int(value))
+    except (ValueError, ArithmeticError):  # NaN / infinity: keep the plain text
+        pass
+    return str(value)
 
 
 @dataclass(frozen=True)
@@ -104,8 +119,10 @@ class SensitivePolicy:
         """Latin tokens must start a word; non-ASCII (Arabic) tokens may sit anywhere in a word (article/prefix safe)."""
         spaced = _SEPARATOR_RE.sub(" ", _CAMEL_RE.sub(" ", str(column_name))).lower()
         words = spaced.split()
-        if any(w == tok for tok in self._floor_whole_tokens for w in words):
-            return True
+        for tok in self._floor_whole_tokens:
+            parts = _SEPARATOR_RE.sub(" ", tok).split()  # "contact_no" is a phrase: its words must follow each other
+            if parts and any(words[i : i + len(parts)] == parts for i in range(len(words) - len(parts) + 1)):
+                return True
         return any(
             (tok in w) if not tok.isascii() else w.startswith(tok) for tok in self._name_tokens for w in words if tok
         )
@@ -131,7 +148,7 @@ class SensitivePolicy:
         """Class id when the WHOLE value looks like a secret/contact value, else None."""
         if value is None:
             return None
-        text = normalize_digits(str(value)).strip()
+        text = normalize_digits(_plain_number_text(value)).strip()
         if not text:
             return None
         for cid, pat in self._value_patterns.items():

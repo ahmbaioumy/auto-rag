@@ -1015,6 +1015,19 @@ auto_build:
     recommended: 2000
     group: auto_build
     tier: Advanced
+  max_route_search_steps:
+    type: int
+    default: 10000
+    range:
+    - 100
+    - 100000000
+    screen: Knowledge > Build > Advanced
+    help: Upper limit on steps when looking for two different routes between the same tables. When reached, the report says some conflicts may be missed.
+    admin_label: Most steps for the two-route search
+    description: Upper limit on steps the scan takes when it looks for two different routes of declared links between the same two tables. If the limit is reached the search stops early and the report lists a warning, because some two-route conflicts may then be missed.
+    recommended: 10000
+    group: auto_build
+    tier: Advanced
   max_discovery_queries:
     type: int
     default: 5000

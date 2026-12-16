@@ -197,6 +197,8 @@ class _Renderer:
         holds = self.t(f"MSG-REP-TYPE-{self.family(c.type_name)}")
         if why:
             holds += " " + _el("span", self.t(f"MSG-REP-HIDDEN-{why}"), "hidden")
+        if c.not_comparable and why is None:
+            holds += " " + _el("span", self.t("MSG-REP-NOTCOMP"), "hidden")
         open_col = why is None
         filled = "" if c.fill_rate is None or why == "unreadable" else f"{self.percent(c.fill_rate, 1)}%"
         distinct = "" if not open_col or c.distinct_count is None else str(c.distinct_count)

@@ -161,6 +161,11 @@ discovery_catalog:
     number: [int, integer, bigint, smallint, tinyint, decimal, numeric, float, real, money, smallmoney, double]
     date: [date, datetime, datetime2, smalldatetime, datetimeoffset, time, timestamp]
     text: [char, varchar, nchar, nvarchar, text, ntext, string, clob]
+  # Types a database cannot COUNT(DISTINCT), MIN, MAX or join on: such a column gets row counts only (S8-M3).
+  # Per database kind: SQLite compares every type (its TEXT is an ordinary string), so its list is empty.
+  non_comparable_types:
+    tsql: [xml, text, ntext, image, geography, geometry, hierarchyid, sql_variant]
+    sqlite: []
   audit_rule_id: CORE-DISC-01
   mask_known_value_min_length: 4
   mask_config_key: privacy.mask_customer_data
@@ -181,6 +186,10 @@ sensitive_floor:
     - card
     - email
     - phone
+    - telephone
+    - telno
+    - cellphone
+    - msisdn
     - mobile
     - kalma
     - kalima
@@ -197,7 +206,9 @@ sensitive_floor:
     - "جوال"
     - "بطاقة"
   # Whole-word floor tokens: match only when they are a complete word of the column name (R18).
-  whole_name_tokens: [pin, otp, cvv]
+  # A token with an underscore is a phrase: its words must follow each other (contact_no matches Contact_No and ContactNo).
+  # "tel" is whole-word only, so words such as hotel, title and telescope stay visible.
+  whole_name_tokens: [pin, otp, cvv, tel, contact_no, contactno, contact_number, contactnumber, contact_num, contactnum]
   value_match_min_share: 0.5
   value_patterns:
     email: '[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}'
@@ -285,6 +296,7 @@ discovery_report:
     person_names_limit: add_setting
     join_check_failed: rerun
     join_column_hidden: known_limit
+    route_search_stopped: raise_limit
     view_sql_unreadable: review
     view_join_unmatched: review
   # Blind spots that are shown under "Questions for you" instead of "What I could not see".

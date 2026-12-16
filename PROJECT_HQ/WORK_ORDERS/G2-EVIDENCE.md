@@ -1,7 +1,7 @@
 # G2-EVIDENCE: live proof of the structure scan (WO-G2-DISC S5)
 
-Base commit: `acab979` (S5). This file and the files below were refreshed by the commit `wo-g2-disc-step-5-fix1` ("this commit"), per ruling R21 and the S5 audit round 1.
-Authority: `WO-G2-DISC-STAMP.md` (R1-R19, R21) and PM line "Approved - Opus PM: WO-G2-DISC S5 live proof run, read-only to sources; writes only to evidence files." Tier-F.
+Base commit: `acab979` (S5). This file and the files below were refreshed by the commit `wo-g2-disc-step-8` ("this commit"): the live proof was re-run after the S8 hardening (ruling R23). Earlier refresh: `wo-g2-disc-step-5-fix1` (R21, S5 audit round 1).
+Authority: `WO-G2-DISC-STAMP.md` (R1-R19, R21-R23) and PM line "Approved - Opus PM: WO-G2-DISC S5 live proof run, read-only to sources; writes only to evidence files." Tier-F.
 Scope: `live_sqlexpress_loopback_g2_discovery` (SQL Server Express on this computer, 127.0.0.1:14330, dummy data only).
 
 ## 1. Environment
@@ -34,7 +34,7 @@ The run did: before snapshot (every database on the instance except tempdb) -> s
 - `autorag/tests/fixtures/g2_sqlserver_catalog_golden.json` (catalog rows, object metadata only; used by the CI test `test_g2_catalog_golden`)
 
 ## 4. D9 checks (a)-(g)
-Quoted from `proof_g2_discovery.json` (timestamp_utc 2026-12-16T05:25:00Z). Overall status **PASS**.
+Quoted from `proof_g2_discovery.json` (timestamp_utc 2026-12-16T06:57:21Z). Overall status **PASS**.
 
 | Check | What | Result | Quoted output |
 |---|---|---|---|
@@ -54,10 +54,10 @@ Notes:
 ## 5. Budget
 | Scan | Queries | Wall time (s) |
 |---|---|---|
-| AutoRAG_G2_Discovery (live) | 181 | 113.9 |
-| AutoRAG_G1_Test (live) | 30 | 39.9 |
-| SQLite base | 286 | 44.9 |
-| SQLite renamed | 286 | 36.3 |
+| AutoRAG_G2_Discovery (live) | 181 | 96.2 |
+| AutoRAG_G1_Test (live) | 30 | 27.2 |
+| SQLite base | 286 | 42.8 |
+| SQLite renamed | 286 | 43.4 |
 
 Report sizes (live G2): 21 tables, 3 views, 1 procedure, 961 relationship candidates, 33 blind spots, 7 questions.
 
@@ -70,7 +70,7 @@ Report sizes (live G2): 21 tables, 3 views, 1 procedure, 961 relationship candid
 - Known limit (m11): `CHECKSUM_AGG(BINARY_CHECKSUM(*))` skips text, ntext, image and xml columns and can collide, so a change confined to those columns, or a rare collision, would not show. Accepted on dummy data.
 
 ## 7. Golden catalog rows
-`g2_sqlserver_catalog_golden.json`: objects 25, columns 70, definitions 4, indexes 21, foreign_keys 12, comments 7, row_counts 21. Users, excluded and sensitive-column rows removed; comment text masked. Test `autorag.tests.test_g2_catalog_golden` (6 tests) feeds them through the catalog parser and compares with the key. Written red first (golden file absent: FileNotFoundError), then green after the live capture. No code change in `discovery.py` was needed.
+`g2_sqlserver_catalog_golden.json`: objects 25, columns 70, definitions 4, indexes 21, foreign_keys 12, comments 7, row_counts 21. Users, excluded and sensitive-column rows removed; comment text masked. Test `autorag.tests.test_g2_catalog_golden` (18 tests) feeds them through the catalog parser and compares with the key. Written red first (golden file absent: FileNotFoundError), then green after the live capture. No code change in `discovery.py` was needed.
 
 ## 8. Teardown and undo (NOT run)
 To remove the dummy store and its database user without elevation, the owner (or a worker on request) runs, as the normal Windows login:
@@ -85,7 +85,16 @@ The plain-language owner report is `PROJECT_HQ/WORK_ORDERS/g2_evidence/g2_live_d
 ## 10. Fix round 1 (this commit)
 Findings M1, m1-m9 and m11 of the S5 audit round 1 were fixed in `wo-g2-disc-step-5-fix1` (base `acab979`); see the worker report for file and line. The golden catalog file is unchanged by the re-run (it is written only when the proof passes).
 
-## 11. Quota and review (placeholder for the PM)
-- Worker model quota used: PM to fill.
-- Auditors (2 seats, or the recorded emergency same-family fallback), rounds (max 3): PM to fill.
-- Judge ruling: PM to fill.
+## 10b. Hardening step S8 (this commit, ruling R23)
+The result challenge found four gaps; each was first confirmed by a read-only run and then fixed with a regression test (`autorag/tests/test_g2_report.py`, classes MinMaxMaskingTests, PrivacyFloorTests, NonComparableTypeTests, RouteSearchTests: 24 tests):
+- M1: the lowest and highest value of a column is checked once at the source, so the JSON and the HTML show the same masked value.
+- M2: name words telephone, tel (whole word only), telno, cellphone, msisdn, contact_no (and number forms) join the locked floor; whole-number floats and decimals are checked as digit strings. Limit: no value pattern for 8-digit mobile numbers (they look like ordinary ids); such columns are caught by name only.
+- M3: columns of a kind SQL Server cannot compare (xml, text, ntext, image, geography, geometry, hierarchyid, sql_variant) are counted only, so the rest of the table still profiles and declared links stay usable. SQLite is not affected.
+- M4: the two-route search has its own setting `auto_build.max_route_search_steps` (default 10000). When it stops early the report lists a warning and the affected links carry the flag `route_search_stopped`. Declared links with a hidden column still take part in conflict detection (names only).
+Re-run result: PASS, same counts as section 4 (labels, 1501 values scanned, 0 leaks, 19 databases and 169 tables unchanged). A first re-run FAILED check (b) (SQLite TEXT columns were wrongly treated as non-comparable); fixed by making the type list per database kind, then re-run to PASS.
+
+## 11. Quota and review
+- Filled at G2 exit stamp.
+- Worker model quota used: filled at G2 exit stamp.
+- Auditors (2 seats, or the recorded emergency same-family fallback), rounds (max 3): filled at G2 exit stamp.
+- Judge ruling: filled at G2 exit stamp.

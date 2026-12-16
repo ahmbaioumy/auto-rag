@@ -54,6 +54,14 @@
 - m5: both texts are built before either file is written. m6: hidden-column notes say there is nothing to confirm; the duplicate no-primary-key note is merged; "cannot read" columns are counted apart from "private" ones. m7: the CLI failure message names a next step. m9: the escaping test covers views, procedures, relationship lines, status text and blind-spot locations.
 - m8 (carried): plain table names and per-table confidence (PRD:210) go to the review screen (A12). R19 (carried): candidate noise from integer measure columns paired with IDs goes to the post-G2 list.
 
+## PM rulings (S5-S8)
+- R16 (note): R13 lets the S3 connector reach an all-hidden key table for counts only; record in stamp with S5 commit.
+- R20: hidden fixture table names (app_users, ops_scratch) in proof evidence snapshots/teardown text are acceptable - synthetic fixture names, counts/checksums only, private repo evidence, not product output; product HTML/JSON verified clean.
+- R21: fix, don't narrow - snapshot every sys.databases DB except tempdb (owner said all local DBs are dummy, read OK via owner SSPI login). Minors m1-m9,m11 fixed in same round; m10 (cite acab979) handled in exit stamp.
+- R22: owner-DB names/table names + counts/checksums in g2_evidence all-DB snapshots are acceptable (owner: all local DBs dummy; private repo; no values).
+- R23: fix M1 (JSON min/max leak), M2 (privacy floor gaps: tel/telephone/msisdn/contact_no tokens, float/Decimal numerics, 8-digit mobiles), M3 (non-comparable types kill table profile), M4 (route-cap silent + hidden-column FK conflicts) in one hardening step S8 before the exit stamp - each first confirmed by lower-model RR, then fixed with a regression test. Rationale: privacy and silent-promotion are gate criteria; cheap; avoids carrying a known product leak. Challenger minors m1-m6, m8 carried; m7 fixed in S8 docs.
+- S8 outcome (worker note): M1-M4 confirmed by RR1-RR4 and fixed (see G2-S8 worker report). 8-digit mobile numbers: no value pattern was added, because it would also hide ordinary 8-digit ids; such columns are caught by name only (tel, telephone, msisdn, mobile, contact_no ...). Recorded limit.
+
 ## Carried after G2 (open)
 - Settings page (G7).
 - Product unlock of SQL Server loopback.
@@ -63,3 +71,13 @@
 - R15: config-cache same-size/same-mtime limit.
 - OWNER-SQL-02 (company-network TLS).
 - `g1_config.yaml` engine internals: promote to settings or mark as internal before G7.
+- Challenger m1: GUID / numeric / date key types are not checked for unlisted relationships; make the type families an admin setting (OWN-10).
+- Challenger m2: a declared foreign key whose child column is all NULL, or whose column is missing from the scan, disappears from Relationships without a blind spot (R13 says declared links are always listed).
+- Challenger m3: unique indexes that are not unique constraints are not treated as keys.
+- Challenger m4: functions, synonyms and other object types beyond tables, views and procedures are not listed.
+- Challenger m5: a view built on a view of a hidden table is not withheld, so the hidden table's column names can show (no values).
+- Challenger m6: engine constants `value_check_rows`, `value_match_min_share` and the key types become admin settings.
+- Challenger m8: the command-line tool accepts any SQLite path, including one on a network share, with no socket guard.
+- S5 audit N1: a non-required database or table that is unreadable both before and after still passes the D9(f) check (it is only listed).
+- S5 audit N4: views, procedures and other definitions in non-fixture databases are not checksummed.
+- S8 limit: 8-digit mobile numbers have no value pattern (they look like ordinary ids); only the name words catch them.

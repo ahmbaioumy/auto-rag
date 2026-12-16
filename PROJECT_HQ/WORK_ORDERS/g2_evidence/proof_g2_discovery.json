@@ -3,20 +3,20 @@
     "g1_live": {
       "engine_counted_queries": 30,
       "queries": 30,
-      "wall_seconds": 39.862
+      "wall_seconds": 27.164
     },
     "g2_live": {
       "engine_counted_queries": 181,
       "queries": 181,
-      "wall_seconds": 113.854
+      "wall_seconds": 96.154
     },
     "sqlite_base": {
       "queries": 286,
-      "wall_seconds": 44.901
+      "wall_seconds": 42.758
     },
     "sqlite_renamed": {
       "queries": 286,
-      "wall_seconds": 36.303
+      "wall_seconds": 43.361
     }
   },
   "d9a_coverage": {
@@ -366,5 +366,5 @@
     }
   },
   "status": "PASS",
-  "timestamp_utc": "2026-12-16T05:25:00.373945+00:00"
+  "timestamp_utc": "2026-12-16T06:57:21.887837+00:00"
 }
