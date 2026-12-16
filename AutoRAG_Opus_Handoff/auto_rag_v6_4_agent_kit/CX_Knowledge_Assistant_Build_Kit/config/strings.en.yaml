@@ -207,7 +207,7 @@ messages:
   MSG-REP-SUM-views: "Views found: {n}"
   MSG-REP-SUM-procedures: "Stored procedures found: {n}"
   MSG-REP-SUM-columns: "Columns found: {n}"
-  MSG-REP-SUM-hidden: "Columns hidden because they look private: {n}"
+  MSG-REP-SUM-hidden: "Columns hidden (they look private, or could not be checked, so they are hidden to be safe): {n}"
   MSG-REP-SUM-unreadable: "Columns this login cannot read: {n}"
   MSG-REP-SUM-proven: "Proven relationships: {n}"
   MSG-REP-SUM-relationships: "Possible relationships between tables: {n}"

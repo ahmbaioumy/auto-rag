@@ -314,7 +314,7 @@ class _LeakChecks:
             sample_header = blocks[1]["rows"][0] if len(blocks) > 1 else []
             for c in hidden:
                 row = col_rows[c["name"]]
-                self.assertEqual((row[3] != "" or True, row[4], row[5]), (True, "", ""), (t["name"], c["name"]))
+                self.assertEqual((row[4], row[5]), ("", ""), (t["name"], c["name"]))
                 self.assertNotIn(c["name"], sample_header, (t["name"], c["name"]))
                 self.assertIsNone(c["min_value"])
                 self.assertIsNone(c["max_value"])

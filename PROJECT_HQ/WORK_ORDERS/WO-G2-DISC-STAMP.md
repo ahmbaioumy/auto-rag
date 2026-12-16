@@ -53,3 +53,13 @@
 - m3: JSON is written compact. In the S3 code the per-relationship `relationship_label_items` blind spots are replaced by ONE blind spot per label with a count (allowed for this item only).
 - m5: both texts are built before either file is written. m6: hidden-column notes say there is nothing to confirm; the duplicate no-primary-key note is merged; "cannot read" columns are counted apart from "private" ones. m7: the CLI failure message names a next step. m9: the escaping test covers views, procedures, relationship lines, status text and blind-spot locations.
 - m8 (carried): plain table names and per-table confidence (PRD:210) go to the review screen (A12). R19 (carried): candidate noise from integer measure columns paired with IDs goes to the post-G2 list.
+
+## Carried after G2 (open)
+- Settings page (G7).
+- Product unlock of SQL Server loopback.
+- MinHash/fuzzy scoring + calibration.
+- Interactive review/accept UI, incl. plain table names + per-table confidence (PRD:210, m8).
+- R19: candidate noise reduction (integer measure columns paired with IDs).
+- R15: config-cache same-size/same-mtime limit.
+- OWNER-SQL-02 (company-network TLS).
+- `g1_config.yaml` engine internals: promote to settings or mark as internal before G7.

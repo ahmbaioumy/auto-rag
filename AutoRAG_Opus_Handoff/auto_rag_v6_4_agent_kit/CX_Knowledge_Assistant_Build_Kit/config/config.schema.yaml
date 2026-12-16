@@ -700,9 +700,9 @@ auto_build:
     - 0
     - 50
     screen: Knowledge > Build
-    help: Most questions the build puts in the admin's optional list, ranked by impact. Chat never waits for them.
+    help: Most questions the build puts in the admin's optional list. Relationships with "two possible routes" are listed first, then "suggested" ones. Chat never waits for them.
     admin_label: Max exception questions per build
-    description: Most questions the build puts in the admin's optional list, ranked by impact. Chat never waits for them.
+    description: Most questions the build puts in the admin's optional list. Relationships with "two possible routes" are listed first, then "suggested" ones. Chat never waits for them.
     recommended: 10
     group: auto_build
     tier: Basic
@@ -955,9 +955,9 @@ auto_build:
     - 1
     - 20
     screen: Knowledge > Build
-    help: Example rows shown with each exception question.
-    admin_label: Sample rows shown per exception
-    description: Example rows shown with each exception question.
+    help: How many example rows are shown for each table in the structure scan report.
+    admin_label: Sample rows shown per table
+    description: How many example rows are shown for each table in the structure scan report.
     recommended: 5
     group: auto_build
     tier: Advanced
