@@ -225,3 +225,89 @@ join_evidence:
   type_families:
     integer: [int, integer, bigint, smallint, tinyint]
     text: [char, nchar, varchar, nvarchar, text, ntext]
+
+discovery_report:
+  # Engine-internal (not admin-editable): file naming, page structure and style of the owner report (WO-G2-DISC S4).
+  audit_rule_id: CORE-DISC-01
+  snapshot_filename_template: "discovery_snapshot_v{version}.json"
+  report_filename_template: "discovery_report_v{version}.html"
+  first_version: 1
+  # Default results folder rule (used only when discovery.output_dir is empty): <value of this environment variable>/<subfolder>.
+  # If the variable is not set, the user's home folder is used. Documented in the manual draft.
+  default_base_env: LOCALAPPDATA
+  default_subfolder: [AutoRAG, discovery]
+  default_audit_file: [AutoRAG, discovery_audit.sqlite]
+  keyring_service: autorag-sql
+  sections: [summary, tables, relationships, questions, blind_spots, glossary]
+  label_order: [verified-proof, inferred, corroboration_needed, ambiguous, rejected]
+  question_labels: [inferred, corroboration_needed, ambiguous, rejected]
+  glossary_terms:
+    - table
+    - column
+    - key
+    - view
+    - procedure
+    - relationship
+    - sample
+    - masked
+    - blind_spot
+    - proven
+    - suggested
+    - needs_evidence
+    - two_routes
+    - not_match
+    - person_names
+  # Which plain "what to do" line belongs to each kind of blind spot (see MSG-REP-TODO-*).
+  blind_spot_todo_default: review
+  blind_spot_todo:
+    standing_visibility_limit: known_limit
+    view_definition_unreadable: ask_access
+    procedure_definition_unreadable: ask_access
+    column_not_readable: ask_access
+    catalog_query_denied: ask_access
+    table_without_primary_key: review
+    unstable_sample_order: review
+    sensitive_column_hidden: review
+    not_checked: raise_limit
+    too_few_values: review
+    missing_comment: review
+    comments_not_supported: known_limit
+    limit_reached: raise_limit
+    scan_possibly_incomplete: raise_limit
+    excluded_by_setting: known_limit
+    profile_failed: rerun
+    profiling_capped: raise_limit
+    built_on_hidden_table: known_limit
+    value_check_failed: rerun
+    sample_failed: rerun
+    person_names_limit: add_setting
+    join_check_failed: rerun
+    join_column_hidden: known_limit
+    view_sql_unreadable: review
+    view_join_unmatched: review
+  # Blind spots that are shown under "Questions for you" instead of "What I could not see".
+  question_spot_reasons: [relationship_label_items]
+  # Column hiding reasons that mean "could not be checked" (all other hidden reasons mean "looks private").
+  unchecked_reasons: [not_checked, too_few_values, value_check_failed]
+  # Relationship labels shown inside a closed fold-out (all are still listed, the count is on the fold-out title).
+  collapsed_labels: [rejected]
+  css: |
+    body { font-family: Segoe UI, Arial, sans-serif; margin: 0; background: #f6f7f9; color: #1d2733; line-height: 1.5; }
+    main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+    h1 { font-size: 1.7rem; margin: 0 0 8px; }
+    h2 { font-size: 1.3rem; margin: 32px 0 8px; border-bottom: 2px solid #c9d3df; padding-bottom: 4px; }
+    h3 { font-size: 1.05rem; margin: 20px 0 4px; }
+    nav a { margin-right: 14px; color: #1f5fa8; }
+    table { border-collapse: collapse; width: 100%; background: #fff; margin: 6px 0 12px; }
+    th, td { border: 1px solid #d5dce5; padding: 4px 8px; text-align: left; vertical-align: top; }
+    th { background: #eaeff5; }
+    .muted { color: #5a6877; }
+    .box { background: #fff; border: 1px solid #d5dce5; border-radius: 6px; padding: 10px 14px; margin: 8px 0; }
+    .tag { display: inline-block; border-radius: 10px; padding: 0 8px; font-size: 0.85rem; background: #e6ebf2; }
+    .rel-verified-proof .tag { background: #d6f0dc; }
+    .rel-inferred .tag, .q-inferred .tag { background: #fff0c2; }
+    .rel-corroboration_needed .tag, .q-corroboration_needed .tag { background: #ffe0c2; }
+    .rel-ambiguous .tag, .q-ambiguous .tag { background: #f9d3d3; }
+    .rel-rejected .tag, .q-rejected .tag { background: #e3e3e3; }
+    .hidden { color: #8a4b00; font-style: italic; }
+    ul { margin: 4px 0 4px 20px; padding: 0; }
