@@ -1310,9 +1310,9 @@ refresh:
     - 1
     - 8760
     screen: Refresh > Sources
-    help: Longest age of the last verified SQL generation before it is marked stale.
+    help: Longest age of the last verified SQL generation before it is marked stale. After this age, answers from the source are blocked until a successful refresh.
     admin_label: Max SQL data age before stale (hours)
-    description: Maximum hours before verified database data is marked as out of date. Lower this if your team needs fresher numbers; raise it if refreshes run less often.
+    description: Maximum hours before verified database data is marked as out of date. After this age, answers from the source are blocked until a successful refresh. Lower this if your team needs fresher numbers; raise it if refreshes run less often.
     recommended: 24
     group: refresh
     tier: Basic
@@ -1372,9 +1372,9 @@ refresh:
     - 1
     - 8760
     screen: Refresh > Sources
-    help: Longest age of the last verified document generation before it is marked stale.
+    help: Longest age of the last verified document generation before it is marked stale. After this age, answers from the source are blocked until a successful refresh.
     admin_label: Max document age before stale (hours)
-    description: Longest age of the last verified document generation before it is marked stale.
+    description: Longest age of the last verified document generation before it is marked stale. After this age, answers from the source are blocked until a successful refresh.
     recommended: 24
     group: refresh
     tier: Basic
@@ -1411,9 +1411,9 @@ refresh:
     default: fail_closed
     locked: true
     screen: Refresh > Sources
-    help: 'Same rule as SQL sources: keep the last verified generation labelled stale; never present it as latest.'
+    help: 'Same rule as SQL sources. Within the maximum age, the last verified data is labelled stale; past the maximum age, all answers from that source are blocked until a successful refresh; questions that need the latest data are always refused.'
     admin_label: Stale document safety policy
-    description: Keeps the last verified document index labelled as out of date when a refresh fails instead of presenting old files as current. Leave on the default for safe reporting.
+    description: When a refresh fails, the last verified document index is labelled as out of date until the maximum age is reached; after that, all answers from that source are blocked until a refresh succeeds. Questions that require the latest information are always refused. Leave on the default for safe reporting.
     recommended: fail_closed
     group: refresh
     tier: Basic
