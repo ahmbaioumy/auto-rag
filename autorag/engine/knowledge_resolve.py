@@ -209,15 +209,8 @@ def _scopes_compatible(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
 
 
 def _overlap_day(a: km.KnowledgeItem, b: km.KnowledgeItem, day: _dt.date) -> _dt.date | None:
-    """A date on which both items are in effect: the report date when it is inside the overlap, otherwise the day the later one starts
-    (or the last day before the earlier one ends); None when the two date ranges never overlap."""
-    start = max((d for d in (a.effective_from, b.effective_from) if d is not None), default=None)
-    end = min((d for d in (a.effective_to, b.effective_to) if d is not None), default=None)
-    if start is not None and end is not None and start >= end:
-        return None
-    if a.covers_date(day) and b.covers_date(day):
-        return day
-    return start if start is not None else end - _dt.timedelta(days=1)  # type: ignore[operator]
+    """Return the report date only when both items are in effect on that date."""
+    return day if a.covers_date(day) and b.covers_date(day) else None
 
 
 def _merged_scope_conflicts(same_subject: Sequence[km.KnowledgeItem], day: _dt.date, settings: ResolveSettings) -> set[str]:

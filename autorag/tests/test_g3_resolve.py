@@ -353,11 +353,15 @@ class TestIncomparableScopes(unittest.TestCase):
         b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
         self.assertEqual(self._statuses(a, b), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
 
-    def test_the_overlap_date_is_used_when_the_report_date_is_outside_it(self) -> None:
+    def test_a_past_overlap_does_not_change_report_date_status(self) -> None:
         a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), dt.date(2026, 4, 1), "f1", item_id="a")
         b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 3, 1), dt.date(2026, 9, 1), "f2", item_id="b")
-        self.assertEqual(kr.item_statuses([a, b], dt.date(2026, 8, 1), self.SETTINGS), [kr.ITEM_EXPIRED, kr.ITEM_CONFLICT])
-        self.assertEqual(self._statuses(a, b), [kr.ITEM_EXPIRED, kr.ITEM_CONFLICT])
+        self.assertEqual(kr.item_statuses([a, b], dt.date(2026, 8, 1), self.SETTINGS), [kr.ITEM_EXPIRED, kr.ITEM_CURRENT])
+
+    def test_a_future_overlap_does_not_change_report_date_status(self) -> None:
+        a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
+        b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 9, 1), None, "f2", item_id="b")
+        self.assertEqual(kr.item_statuses([a, b], dt.date(2026, 6, 1), self.SETTINGS), [kr.ITEM_CURRENT, kr.ITEM_NOT_YET])
 
     def test_intervals_that_never_overlap_are_not_a_conflict(self) -> None:
         a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), dt.date(2026, 6, 1), "f1", item_id="a")
