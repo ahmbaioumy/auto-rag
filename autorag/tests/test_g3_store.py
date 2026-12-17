@@ -1307,6 +1307,34 @@ class TestMessagesAndHelpF6F12(StoreCase):
         self.assertEqual(schema["process_time_tolerance_sec"]["help"], schema["process_time_tolerance_sec"]["description"])
 
 
+class TestStoreSettingsInvalidSaveConfigFirst(unittest.TestCase):
+    _BAD = (
+        ("knowledge", "commit_lock_wait_sec", 0),
+        ("knowledge", "commit_lock_wait_sec", 601),
+        ("knowledge", "rename_retry_count", 0),
+        ("knowledge", "rename_retry_count", 21),
+        ("knowledge", "rename_retry_wait_ms", 49),
+        ("knowledge", "rename_retry_wait_ms", 5001),
+        ("knowledge", "process_time_tolerance_sec", 0),
+        ("knowledge", "process_time_tolerance_sec", 61),
+        ("knowledge", "rename_retry_count", "many"),
+        ("knowledge", "process_time_tolerance_sec", True),
+    )
+
+    def test_out_of_range_and_wrong_type_saves_of_the_store_settings_are_refused_naming_the_field(self) -> None:
+        from autorag.engine.config import ConfigError
+
+        service = ConfigService()
+        for section, key, value in self._BAD:
+            with self.subTest(key=key, value=value):
+                with tempfile.TemporaryDirectory() as tmp:
+                    target = Path(tmp) / "cfg.yaml"
+                    with self.assertRaises(ConfigError) as ctx:
+                        service.save({section: {key: value}}, target_path=target)
+                    self.assertIn(key, str(ctx.exception))
+                    self.assertFalse(target.exists())
+
+
 class TestLayoutConstantsBlock(unittest.TestCase):
     _MARK = "internal layout constants (PUBLICATION_CONTRACT §1–2 format; not admin settings, OWN-10 n/a)"
     _NAMES = ('"staging"', '"manifest.json"', '"meta.sqlite"', '"meta.commit.lock"', '"items.json"', '".stale-"', '".tmp"', '"v{:03d}"')
