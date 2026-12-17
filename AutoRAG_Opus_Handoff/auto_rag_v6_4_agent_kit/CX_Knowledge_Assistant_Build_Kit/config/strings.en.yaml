@@ -384,6 +384,6 @@ messages:
   MSG-KNW-43: "The knowledge update took longer than the time allowed, so it was stopped. Your current version is unchanged."
   MSG-KNW-44: "The saved knowledge could not be updated because the files are in use by another program. Your current version is unchanged. Try again later."
   MSG-KNW-45: "that version is not in the list of saved versions"
-  MSG-KNW-46: "No saved version of the knowledge passes its integrity check, so the app cannot start with it. Nothing was changed or deleted. Ask your admin to restore a backup."
-  MSG-KNW-47: "Another update took over the knowledge store while this update was running, so this update was stopped and nothing was saved. Try again."
+  MSG-KNW-46: "No saved version of the knowledge passes its integrity check, so the app cannot start with it. Ask your admin to restore a backup."
+  MSG-KNW-47: "Another update gained the knowledge store while this update was running, so this update was stopped and nothing was saved. Try again."
   MSG-KNW-48: "A file name in this update is not allowed (it is empty, uses a path outside the version folder, or is reserved), so the update was not started."

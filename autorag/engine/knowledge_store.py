@@ -18,6 +18,11 @@ from typing import Any, Callable, Iterator
 
 import psutil
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 from autorag.engine import knowledge_model as km
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService, _resolve_repo_path, get_engine_setting, get_message
@@ -31,8 +36,8 @@ LOCK_FILE_NAME = "meta.commit.lock"
 META_FILE_NAME = "meta.sqlite"
 _GEN_DIR_RE = re.compile(r"^v(\d+)$")
 _GEN_DIR_FORMAT = "v{:03d}"
-_STALE_SUFFIX = ".stale-"
-_TMP_SUFFIX = ".tmp"
+_TMP_DIR_NAME = ".tmp"
+_LOCK_BYTE_OFFSET = 1 << 24
 
 _MSG_NONE_USABLE = "MSG-KNW-46"
 _MSG_LOCK_LOST = "MSG-KNW-47"
@@ -56,6 +61,12 @@ _COMMITTED = "committed"
 _DELETED = "deleted"
 _SQL_OK = "ok"
 _SQL_UNSUPPORTED = "unsupported"
+_ALIVE = "alive"
+_DEAD = "dead"
+_UNKNOWN = "unknown"
+_ORPHAN_TABLE_SQL = (
+    "CREATE TABLE IF NOT EXISTS orphan_intents(gen_id INTEGER PRIMARY KEY, file_count INTEGER NOT NULL, recorded_at TEXT NOT NULL)"
+)
 
 
 class StoreRefusedError(Exception):
@@ -102,8 +113,12 @@ def resolve_store_root(settings: StoreSettings) -> Path:
     return _resolve_repo_path(settings.store_folder)
 
 
+class ProcessUnreadable(Exception):
+    """The operating system would not say whether a process is alive."""
+
+
 class ProcessProbe:
-    """Reads process facts; replaceable in tests."""
+    """Reads process facts; replaceable in tests. None = confirmed gone; ProcessUnreadable = cannot inspect."""
 
     def boot_time(self) -> float:
         return float(psutil.boot_time())
@@ -111,8 +126,10 @@ class ProcessProbe:
     def create_time(self, pid: int) -> float | None:
         try:
             return float(psutil.Process(pid).create_time())
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
             return None
+        except psutil.AccessDenied as exc:
+            raise ProcessUnreadable(pid) from exc
 
 
 @dataclass(frozen=True)
@@ -143,6 +160,12 @@ class RecoveryReport:
     pins_cleared: int = 0
     refused: list[int] = field(default_factory=list)
     fell_back_to: int | None = None
+
+
+@dataclass
+class _HeldLock:
+    record: dict[str, Any]
+    fd: int | None
 
 
 class Reader:
@@ -248,7 +271,7 @@ class KnowledgeStore:
             self.txn_hook()
 
     @contextmanager
-    def _txn(self, lock: dict[str, Any] | None) -> Iterator[sqlite3.Connection]:
+    def _txn(self, lock: _HeldLock | None) -> Iterator[sqlite3.Connection]:
         """One meta transaction; the commit lock is re-checked inside it, and the audit chain shares it."""
         with closing(self._conn()) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -284,6 +307,7 @@ class KnowledgeStore:
                 found = str(row[0]) if row is not None else ""
                 if found != str(SCHEMA_VERSION):
                     raise StoreRefusedError(_MSG_STORE_VERSION, store_version=found)
+                conn.execute(_ORPHAN_TABLE_SQL)
                 return
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("CREATE TABLE IF NOT EXISTS store_info(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -309,6 +333,7 @@ class KnowledgeStore:
                 "CREATE TABLE IF NOT EXISTS refresh_checkpoints(run_id TEXT NOT NULL, step TEXT NOT NULL, "
                 "saved_at TEXT NOT NULL, PRIMARY KEY(run_id, step))"
             )
+            conn.execute(_ORPHAN_TABLE_SQL)
             conn.execute("INSERT INTO store_info(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.execute("COMMIT")
@@ -333,7 +358,7 @@ class KnowledgeStore:
     def staging_dirs(self) -> list[Path]:
         if not self.staging_root.is_dir():
             return []
-        return sorted(p for p in self.staging_root.iterdir() if p.is_dir())
+        return sorted(p for p in self.staging_root.iterdir() if p.is_dir() and p.name != _TMP_DIR_NAME)
 
     def _disk_generation_numbers(self) -> list[int]:
         found: list[int] = []
@@ -360,20 +385,26 @@ class KnowledgeStore:
             "owner": uuid.uuid4().hex,
         }
 
-    def _is_stale(self, record: dict[str, Any]) -> bool:
+    def _liveness(self, record: dict[str, Any]) -> str:
         tolerance = self.settings.process_time_tolerance_sec
         try:
             pid = int(record["pid"])
             recorded_create = float(record["create_time"])
             recorded_boot = float(record["boot_time"])
         except (KeyError, TypeError, ValueError):
-            return True
-        created = self.probe.create_time(pid)
-        if created is None:
-            return True
-        if abs(created - recorded_create) > tolerance:
-            return True
-        return abs(self.probe.boot_time() - recorded_boot) > tolerance
+            return _DEAD
+        if abs(self.probe.boot_time() - recorded_boot) > tolerance:
+            return _DEAD
+        try:
+            created = self.probe.create_time(pid)
+        except ProcessUnreadable:
+            return _UNKNOWN
+        if created is None or abs(created - recorded_create) > tolerance:
+            return _DEAD
+        return _ALIVE
+
+    def _is_stale(self, record: dict[str, Any]) -> bool:
+        return self._liveness(record) == _DEAD
 
     @staticmethod
     def _read_record(path: Path) -> dict[str, Any] | None:
@@ -383,134 +414,127 @@ class KnowledgeStore:
             return None
         return doc if isinstance(doc, dict) else None
 
-    # ---- commit lock (C3) --------------------------------------------------------
+    # ---- commit lock (C3, realised by an OS file lock: PM ruling R-S3-1) ---------
 
-    def _try_create_lock(self, record: dict[str, Any]) -> bool:
+    @staticmethod
+    def _os_lock(fd: int) -> None:
+        os.lseek(fd, _LOCK_BYTE_OFFSET, os.SEEK_SET)
         try:
-            fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except (FileExistsError, PermissionError):
-            return False
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(record))
-            handle.flush()
-            os.fsync(handle.fileno())
-        return True
+            if os.name == "nt":
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.lseek(fd, 0, os.SEEK_SET)
 
-    def _lock_is_stale(self) -> bool | None:
-        """True stale, False live, None when the lock file is gone."""
-        if not self.lock_path.exists():
-            return None
-        record = self._read_record(self.lock_path)
-        if record is None:
-            try:
-                age = time.time() - self.lock_path.stat().st_mtime
-            except OSError:
-                return None
-            return age > self.settings.process_time_tolerance_sec
-        return self._is_stale(record)
-
-    def _try_takeover(self) -> bool:
-        """Atomic takeover of a stale lock; True when the caller should try to create the lock now."""
-        stale = self._lock_is_stale()
-        if stale is None:
-            return True
-        if not stale:
-            return False
-        parked = self.lock_path.with_name(f"{LOCK_FILE_NAME}{_STALE_SUFFIX}{uuid.uuid4().hex}")
+    @staticmethod
+    def _os_unlock(fd: int) -> None:
         try:
-            self._replace(self.lock_path, parked)
-        except FileNotFoundError:
-            return True
-        except PermissionError:
-            return False
-        if not parked.exists():
-            return True
-        record = self._read_record(parked)
-        still_stale = True if record is None else self._is_stale(record)
-        if record is None:
-            try:
-                still_stale = time.time() - parked.stat().st_mtime > self.settings.process_time_tolerance_sec
-            except OSError:
-                still_stale = True
-        if not still_stale:
-            if not self._restore_parked(parked):
-                self._audit(
-                    "knowledge_lock_restore_failed",
-                    "KNW-LOCK-03",
-                    previous_pid=int(record["pid"]) if record is not None and "pid" in record else -1,
-                )
-            return False
-        parked.unlink(missing_ok=True)
-        self._takeovers += 1
-        self._audit(
-            "knowledge_lock_takeover",
-            "KNW-LOCK-02",
-            previous_pid=int(record["pid"]) if record is not None and "pid" in record else -1,
-        )
-        return True
-
-    def _restore_parked(self, parked: Path) -> bool:
-        """Put a wrongly parked live lock back only if its path is still free; never overwrite a newer lock."""
-        try:
-            try:
-                os.link(parked, self.lock_path)
-            except FileExistsError:
-                parked.unlink(missing_ok=True)
-                return False
-            except FileNotFoundError:
-                return True
-            except OSError:
-                data = parked.read_bytes()
-                fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                with os.fdopen(fd, "wb") as handle:
-                    handle.write(data)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-        except FileNotFoundError:
-            return True
+            os.lseek(fd, _LOCK_BYTE_OFFSET, os.SEEK_SET)
+            if os.name == "nt":
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
         except OSError:
-            parked.unlink(missing_ok=True)
-            return False
-        parked.unlink(missing_ok=True)
-        return True
+            pass
 
-    def _acquire_lock(self) -> dict[str, Any]:
-        record = self._own_record()
+    @staticmethod
+    def _read_fd_record(fd: int) -> dict[str, Any] | None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        raw = os.read(fd, 1 << 16)
+        if not raw.strip():
+            return None
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return {}
+        return doc if isinstance(doc, dict) else {}
+
+    def lock_holder(self) -> dict[str, Any] | None:
+        """The record written by the current holder (for reports); the OS lock, not this file, decides who holds."""
+        return self._read_record(self.lock_path)
+
+    def _try_lock(self) -> _HeldLock | None:
+        try:
+            fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
+        except PermissionError:
+            return None
+        try:
+            self._os_lock(fd)
+        except OSError:
+            os.close(fd)
+            return None
+        try:
+            previous = self._read_fd_record(fd)
+            record = self._own_record()
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, json.dumps(record).encode("utf-8"))
+            os.fsync(fd)
+        except BaseException:
+            self._os_unlock(fd)
+            os.close(fd)
+            raise
+        if previous is not None and self._is_stale(previous):
+            self._takeovers += 1
+            self._audit(
+                "knowledge_lock_takeover",
+                "KNW-LOCK-02",
+                previous_pid=int(previous["pid"]) if "pid" in previous else -1,
+            )
+        return _HeldLock(record, fd)
+
+    def _acquire_lock(self) -> _HeldLock:
         deadline = time.monotonic() + self.settings.commit_lock_wait_sec
         while True:
-            if self._try_create_lock(record):
-                return record
-            if self._try_takeover():
-                continue
+            held = self._try_lock()
+            if held is not None:
+                return held
             if time.monotonic() >= deadline:
                 raise StoreRefusedError(_MSG_LOCK_BUSY)
             time.sleep(self._poll_seconds())
 
-    def _release_lock(self, record: dict[str, Any]) -> None:
-        current = self._read_record(self.lock_path)
-        if current is not None and current.get("owner") == record["owner"]:
-            self.lock_path.unlink(missing_ok=True)
-        for parked in self.root.glob(f"{LOCK_FILE_NAME}{_STALE_SUFFIX}*"):
-            parked_record = self._read_record(parked)
-            if parked_record is not None and parked_record.get("owner") == record["owner"]:
-                parked.unlink(missing_ok=True)
+    def _close_lock(self, held: _HeldLock, *, clear_record: bool) -> None:
+        fd, held.fd = held.fd, None
+        if fd is None:
+            return
+        if clear_record:
+            try:
+                os.ftruncate(fd, 0)
+            except OSError:
+                pass
+        self._os_unlock(fd)
+        os.close(fd)
 
-    def _lock_still_mine(self, record: dict[str, Any]) -> bool:
-        current = self._read_record(self.lock_path)
-        return current is not None and current.get("owner") == record["owner"]
+    def _release_lock(self, held: _HeldLock) -> None:
+        self._close_lock(held, clear_record=True)
+
+    def _drop_lock_unreleased(self, held: _HeldLock) -> None:
+        self._close_lock(held, clear_record=False)
+
+    def _lock_still_mine(self, held: _HeldLock) -> bool:
+        if not isinstance(held, _HeldLock) or held.fd is None:
+            return False
+        try:
+            mine = os.fstat(held.fd)
+            there = os.stat(self.lock_path)
+        except OSError:
+            return False
+        return (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino)
 
     @contextmanager
-    def commit_lock(self) -> Iterator[dict[str, Any]]:
-        record = self._acquire_lock()
+    def commit_lock(self) -> Iterator[_HeldLock]:
+        held = self._acquire_lock()
         try:
-            yield record
+            yield held
         except SimulatedKill:
+            self._drop_lock_unreleased(held)
             raise
         except BaseException:
-            self._release_lock(record)
+            self._release_lock(held)
             raise
         else:
-            self._release_lock(record)
+            self._release_lock(held)
 
     # ---- file helpers ------------------------------------------------------------
 
@@ -526,7 +550,9 @@ class KnowledgeStore:
 
     def _write_file(self, path: Path, data: bytes) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + _TMP_SUFFIX)
+        tmp_dir = self.staging_root / _TMP_DIR_NAME
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp = tmp_dir / uuid.uuid4().hex
         with tmp.open("wb") as handle:
             handle.write(data)
             handle.flush()
@@ -562,13 +588,16 @@ class KnowledgeStore:
 
     def verify_generation(self, gen_id: int) -> VerifyResult:
         folder = self.gen_dir(gen_id)
+        with closing(self._conn()) as conn:
+            row = conn.execute("SELECT manifest_sha256 FROM generations WHERE gen_id = ?", (gen_id,)).fetchone()
+        return self._verify_folder(folder, str(row[0]) if row is not None else None)
+
+    def _verify_folder(self, folder: Path, expected_manifest_sha: str | None) -> VerifyResult:
         problems: list[str] = []
         manifest_path = folder / MANIFEST_NAME
         if not folder.is_dir() or not manifest_path.is_file():
             return VerifyResult(False, [MANIFEST_NAME])
-        with closing(self._conn()) as conn:
-            row = conn.execute("SELECT manifest_sha256 FROM generations WHERE gen_id = ?", (gen_id,)).fetchone()
-        if row is None or _sha256_file(manifest_path) != str(row[0]):
+        if expected_manifest_sha is None or _sha256_file(manifest_path) != expected_manifest_sha:
             problems.append(MANIFEST_NAME)
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -642,6 +671,8 @@ class KnowledgeStore:
                 fsync_root = self._fsync_dir(self.root)
                 self._kill_point(_STEP_RENAMED)
                 manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+                if not self._verify_folder(final, manifest_sha).ok:
+                    raise StoreRefusedError(_MSG_INTEGRITY, generation=gen_id)
                 self._commit_meta(
                     gen_id,
                     manifest_sha,
@@ -669,6 +700,10 @@ class KnowledgeStore:
         return result
 
     def _drop_empty_staging_root(self) -> None:
+        try:
+            (self.staging_root / _TMP_DIR_NAME).rmdir()
+        except OSError:
+            pass
         try:
             self.staging_root.rmdir()
         except OSError:
@@ -698,7 +733,7 @@ class KnowledgeStore:
         gen_id: int,
         manifest_sha: str,
         watermarks: dict[str, str],
-        lock: dict[str, Any],
+        lock: _HeldLock,
         audit_details: dict[str, Any] | None = None,
     ) -> None:
         with self._txn(lock) as conn:
@@ -721,7 +756,7 @@ class KnowledgeStore:
             conn.execute("INSERT OR REPLACE INTO active_generation(id, gen_id) VALUES (1, ?)", (gen_id,))
             self._audit_in(conn, "knowledge_publish", "KNW-PUBLISH-01", **(audit_details or {"gen_id": gen_id}))
 
-    def _set_active(self, lock: dict[str, Any], gen_id: int, kind: str, rule_id: str, **details: Any) -> None:
+    def _set_active(self, lock: _HeldLock, gen_id: int, kind: str, rule_id: str, **details: Any) -> None:
         with self._txn(lock) as conn:
             conn.execute("INSERT OR REPLACE INTO active_generation(id, gen_id) VALUES (1, ?)", (gen_id,))
             self._audit_in(conn, kind, rule_id, **details)
@@ -782,7 +817,7 @@ class KnowledgeStore:
             rows = conn.execute("SELECT session_id, gen_id, pid, create_time, boot_time FROM reader_pins").fetchall()
             for session, gen_id, pid, created, boot in rows:
                 record = {"pid": pid, "create_time": created, "boot_time": boot}
-                if self._is_stale(record):
+                if self._liveness(record) == _DEAD:
                     conn.execute("DELETE FROM reader_pins WHERE session_id = ?", (session,))
                     cleared += 1
                     self._audit("knowledge_pin_cleared", "KNW-PIN-01", gen_id=int(gen_id), previous_pid=int(pid))
@@ -895,30 +930,48 @@ class KnowledgeStore:
         takeovers_before = self._takeovers
         with self.commit_lock() as lock:
             report.lock_takeovers = self._takeovers - takeovers_before
-            for leftover in self.root.glob(f"{LOCK_FILE_NAME}{_STALE_SUFFIX}*"):
-                leftover.unlink(missing_ok=True)
             for folder in self.staging_dirs():
                 count = _count_files(folder)
                 self._remove_tree(folder)
                 report.staging_deleted += 1
                 self._audit("knowledge_staging_deleted", "KNW-STAGING-01", file_count=count)
+            shutil.rmtree(self.staging_root / _TMP_DIR_NAME, ignore_errors=True)
             self._drop_empty_staging_root()
             self._retry_marked_folders()
-            with closing(self._conn()) as conn:
-                recorded = {int(r[0]) for r in conn.execute("SELECT gen_id FROM generations").fetchall()}
-            for number in self._disk_generation_numbers():
-                if number in recorded:
-                    continue
-                folder = self.gen_dir(number)
-                count = _count_files(folder)
-                self._remove_tree(folder)
-                report.orphans_deleted.append(number)
-                self._audit("knowledge_orphan_deleted", "KNW-ORPH-01", gen_id=number, file_count=count)
+            self._finish_orphans(report, lock)
             report.pins_cleared = self._clear_stale_pins()
             self._verify_active(report, lock)
         return report
 
-    def _verify_active(self, report: RecoveryReport, lock: dict[str, Any]) -> None:
+    def _finish_orphans(self, report: RecoveryReport, lock: _HeldLock) -> None:
+        with closing(self._conn()) as conn:
+            recorded = {int(r[0]) for r in conn.execute("SELECT gen_id FROM generations").fetchall()}
+            intents = {int(r[0]) for r in conn.execute("SELECT gen_id FROM orphan_intents").fetchall()}
+        for number in sorted(intents):
+            if number not in recorded and self.gen_dir(number).exists():
+                self._remove_tree(self.gen_dir(number))
+                report.orphans_deleted.append(number)
+            self._drop_intent(number)
+        for number in self._disk_generation_numbers():
+            if number in recorded or number in intents:
+                continue
+            folder = self.gen_dir(number)
+            count = _count_files(folder)
+            with self._txn(lock) as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO orphan_intents(gen_id, file_count, recorded_at) VALUES (?, ?, ?)",
+                    (number, count, _now_iso()),
+                )
+                self._audit_in(conn, "knowledge_orphan_deleted", "KNW-ORPH-01", gen_id=number, file_count=count)
+            self._remove_tree(folder)
+            report.orphans_deleted.append(number)
+            self._drop_intent(number)
+
+    def _drop_intent(self, number: int) -> None:
+        with closing(self._conn()) as conn:
+            conn.execute("DELETE FROM orphan_intents WHERE gen_id = ?", (number,))
+
+    def _verify_active(self, report: RecoveryReport, lock: _HeldLock) -> None:
         current = self.active_generation()
         if current is None:
             return

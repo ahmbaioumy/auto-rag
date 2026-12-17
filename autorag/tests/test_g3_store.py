@@ -241,7 +241,7 @@ class TestSettingsAndLayout(StoreCase):
             store.publish_items(_batch("two"))
         self.assertEqual(ctx.exception.message_id, "MSG-KNW-44")
         self.assertEqual(self.store.active_generation(), 1)
-        self.assertFalse(self.store.lock_path.exists())
+        self.assertIsNone(self.store.lock_holder())
         self.assertFalse(self.store.gen_dir(2).exists())
         self.assertEqual(self.store.staging_dirs(), [])
 
@@ -299,7 +299,7 @@ class TestKillPointsKNWATOM001(StoreCase):
         self.store.publish_items(_batch("one"))
         self._kill_at(1)
         self.assertFalse((self.root / ks.STAGING_DIR_NAME).exists())
-        self.assertTrue(self.store.lock_path.exists())
+        self.assertIsNotNone(self.store.lock_holder())
         self.write_stale_lock(_dead_marker())
         fresh = self.new_store()
         report = fresh.recover()
@@ -354,7 +354,7 @@ class TestKillPointsKNWATOM001(StoreCase):
 
     def test_kill_6_after_release_no_lock_remains(self) -> None:
         fresh = self._run(6)
-        self.assertFalse(fresh.lock_path.exists())
+        self.assertIsNone(fresh.lock_holder())
         self.assertEqual(self.report.lock_takeovers, 0)
         self.assertEqual(fresh.active_generation(), 2)
         self.assertTrue(fresh.verify_generation(2).ok)
@@ -535,13 +535,12 @@ class TestStaleMarkers(StoreCase):
         self.assertEqual(self._both(record, probe), (False, False))
 
     def test_a_live_lock_makes_the_second_starter_wait_then_refuse_with_the_message(self) -> None:
-        probe = FakeProbe(1000.0, {4242: 5000.0})
-        store = self.new_store(probe=probe)
-        store.lock_path.write_text(json.dumps({"pid": 4242, "create_time": 5000.0, "boot_time": 1000.0}), encoding="utf-8")
+        store = self.new_store()
         started = time.monotonic()
-        with self.assertRaises(ks.StoreRefusedError) as ctx:
-            with store.commit_lock():
-                self.fail("must not hold a live lock")
+        with self.store.commit_lock():
+            with self.assertRaises(ks.StoreRefusedError) as ctx:
+                with store.commit_lock():
+                    self.fail("must not hold a live lock")
         self.assertEqual(ctx.exception.message_id, "MSG-KNW-39")
         self.assertEqual(str(ctx.exception), get_message("MSG-KNW-39"))
         self.assertGreaterEqual(time.monotonic() - started, self.settings.commit_lock_wait_sec)
@@ -589,7 +588,7 @@ class TestStaleMarkers(StoreCase):
         self.assertEqual(rec["pid"], os.getpid())
         self.assertAlmostEqual(rec["create_time"], psutil.Process().create_time(), delta=1)
         self.assertAlmostEqual(rec["boot_time"], psutil.boot_time(), delta=1)
-        self.assertFalse(self.store.lock_path.exists())
+        self.assertIsNone(self.store.lock_holder())
 
     def test_takeover_leaves_a_unique_stale_file_name_that_is_removed(self) -> None:
         self.write_stale_lock(_dead_marker())
@@ -845,7 +844,7 @@ class TestBuildTimeout(StoreCase):
             store.publish_items(_batch("two"), build_started_at=0.0)
         self.assertEqual(ctx.exception.message_id, "MSG-KNW-43")
         self.assertEqual(self.store.active_generation(), 1)
-        self.assertFalse(self.store.lock_path.exists())
+        self.assertIsNone(self.store.lock_holder())
         self.assertEqual(self.store.staging_dirs(), [])
         self.assertFalse(self.store.gen_dir(2).exists())
         self.assertIn("knowledge_build_timeout", self.kinds())
@@ -899,59 +898,6 @@ class _FlakyFirstProbe(ks.ProcessProbe):
 
 
 class TestLockTakeoverRaceF1(StoreCase):
-    def _taker(self, during_park: Callable[[], None]) -> ks.KnowledgeStore:
-        def parking_replace(src: object, dst: object) -> None:
-            os.replace(src, dst)  # type: ignore[arg-type]
-            if Path(str(dst)).name.startswith(ks.LOCK_FILE_NAME + ".stale-"):
-                during_park()
-
-        return self.new_store(probe=_FlakyFirstProbe(), replace_fn=parking_replace)
-
-    def test_rr7_a_live_lock_whose_path_is_taken_while_it_is_parked_never_gives_two_holders(self) -> None:
-        _publish_multi(self.store, "one")
-        other = self.new_store()
-        other_record = other._own_record()
-        outcome: dict[str, bool] = {}
-
-        def during_park() -> None:
-            outcome["C_created"] = other._try_create_lock(other_record)
-
-        taker = self._taker(during_park)
-
-        def hook(step: int) -> None:
-            if step == 4:
-                outcome["B_takeover"] = taker._try_takeover()
-
-        self.store.kill_hook = hook
-        with self.assertRaises(ks.StoreRefusedError) as ctx:
-            _publish_multi(self.store, "two")
-        self.assertEqual(outcome, {"C_created": True, "B_takeover": False})
-        self.assertEqual(ctx.exception.message_id, "MSG-KNW-47")
-        self.assertEqual(self.store.active_generation(), 1)
-        self.assertEqual(self.store.generation_ids(), [1])
-        self.assertFalse(self.store.gen_dir(2).exists())
-        self.assertTrue(other._lock_still_mine(other_record))
-        self.assertIn("knowledge_lock_restore_failed", self.kinds())
-        self.assertTrue(self.store.verify_audit_chain())
-
-    def test_a_live_lock_parked_by_a_wrong_stale_verdict_is_put_back_and_still_held(self) -> None:
-        held = self.store._acquire_lock()
-        taker = self._taker(lambda: None)
-        self.assertFalse(taker._try_takeover())
-        self.assertTrue(self.store._lock_still_mine(held))
-        self.assertEqual(list(self.root.glob(ks.LOCK_FILE_NAME + ".stale-*")), [])
-        self.assertNotIn("knowledge_lock_restore_failed", self.kinds())
-        self.store._release_lock(held)
-
-    def test_a_lock_released_while_it_is_parked_is_not_put_back(self) -> None:
-        held = self.store._acquire_lock()
-        taker = self._taker(lambda: self.store._release_lock(held))
-        taker._try_takeover()
-        self.assertFalse(self.store.lock_path.exists())
-        self.assertEqual(list(self.root.glob(ks.LOCK_FILE_NAME + ".stale-*")), [])
-        with self.new_store().commit_lock():
-            pass
-
     def test_a_failed_publish_never_deletes_a_version_folder_it_did_not_create(self) -> None:
         _publish_multi(self.store, "one")
         foreign = self.store.gen_dir(2)
@@ -976,7 +922,7 @@ class TestLockTakeoverRaceF1(StoreCase):
 
     def test_commit_meta_checks_the_lock_inside_its_own_transaction(self) -> None:
         _publish_multi(self.store, "one")
-        stranger = self.store._own_record()
+        stranger = ks._HeldLock(self.store._own_record(), None)
         with self.assertRaises(ks.StoreRefusedError) as ctx:
             self.store._commit_meta(2, _HASH_A, {}, stranger)
         self.assertEqual(ctx.exception.message_id, "MSG-KNW-47")
@@ -1170,7 +1116,7 @@ class TestAuditSameTransactionF3(StoreCase):
         self.assertNotIn("knowledge_gc_deleted", self.kinds(store))
         self.assertTrue(store.gen_dir(1).is_dir())
 
-    def test_an_orphan_delete_event_exists_only_if_the_orphan_was_really_deleted(self) -> None:
+    def test_an_orphan_delete_is_recorded_once_with_its_intent_and_finished_by_the_next_recovery(self) -> None:
         _publish_multi(self.store, "one")
         orphan = self.root / "v009"
         orphan.mkdir()
@@ -1186,12 +1132,13 @@ class TestAuditSameTransactionF3(StoreCase):
         store._remove_tree = killed  # type: ignore[method-assign]
         with self.assertRaises(ks.SimulatedKill):
             store.recover()
-        self.assertNotIn("knowledge_orphan_deleted", self.kinds(store))
-        self.write_stale_lock(_dead_marker())
+        self.assertEqual(self.kinds(store).count("knowledge_orphan_deleted"), 1)
+        self.assertTrue(orphan.is_dir())
         fresh = self.new_store()
         fresh.recover()
         events = [e for e in fresh.audit_events() if e["kind"] == "knowledge_orphan_deleted"]
         self.assertEqual(len(events), 1)
+        self.assertFalse(orphan.exists())
         self.assertTrue(fresh.verify_audit_chain())
 
     def test_append_inside_a_caller_connection_commits_and_rolls_back_with_the_caller(self) -> None:
@@ -1252,13 +1199,15 @@ class TestPayloadNamesAndTreeF7(StoreCase):
 
 
 class TestProbeAndRetryF8F9(StoreCase):
-    def test_access_denied_and_zombie_process_lookups_count_as_stale(self) -> None:
+    def test_access_denied_is_cannot_inspect_and_zombie_is_confirmed_dead(self) -> None:
         record = {"pid": 4242, "create_time": 1.0, "boot_time": ks.ProcessProbe().boot_time()}
-        for error in (psutil.AccessDenied(pid=4242), psutil.ZombieProcess(pid=4242)):
-            with self.subTest(error=type(error).__name__):
-                with mock.patch.object(psutil, "Process", side_effect=error):
-                    self.assertIsNone(ks.ProcessProbe().create_time(4242))
-                    self.assertTrue(self.new_store()._is_stale(record))
+        with mock.patch.object(psutil, "Process", side_effect=psutil.AccessDenied(pid=4242)):
+            with self.assertRaises(ks.ProcessUnreadable):
+                ks.ProcessProbe().create_time(4242)
+            self.assertFalse(self.new_store()._is_stale(record))
+        with mock.patch.object(psutil, "Process", side_effect=psutil.ZombieProcess(pid=4242)):
+            self.assertIsNone(ks.ProcessProbe().create_time(4242))
+            self.assertTrue(self.new_store()._is_stale(record))
 
     def _rename_blocked(self, blocked_times: int) -> tuple[ks.KnowledgeStore, dict[str, int]]:
         real = os.replace
@@ -1335,9 +1284,289 @@ class TestStoreSettingsInvalidSaveConfigFirst(unittest.TestCase):
                     self.assertFalse(target.exists())
 
 
+_HOLDER_CODE = (
+    "import sys, time\nfrom pathlib import Path\nfrom autorag.engine import knowledge_store as ks\n"
+    "from autorag.testsupport import g3_netguard\n"
+    "root, release = sys.argv[1:3]\n"
+    "s = ks.StoreSettings(store_folder=root, commit_lock_wait_sec=1, rename_retry_count=3, rename_retry_wait_ms=50,"
+    " process_time_tolerance_sec=5, versions_to_keep=3, max_build_hours=6)\n"
+    "with g3_netguard.sockets_blocked():\n"
+    "    store = ks.KnowledgeStore(s)\n"
+    "    with store.commit_lock():\n"
+    "        print('HELD', flush=True)\n"
+    "        t = time.time()\n"
+    "        while not Path(release).exists() and time.time() - t < 120:\n            time.sleep(0.05)\n"
+)
+
+
+class TestKernelLockR1(StoreCase):
+    """R-S3-1: the OS file lock is the only authority for who holds the commit lock."""
+
+    def _spawn_holder(self) -> subprocess.Popen:
+        release = self.base / "release"
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _HOLDER_CODE, str(self.root), str(release)],
+            stdout=subprocess.PIPE, text=True, cwd=str(_REPO),
+        )
+        self.addCleanup(proc.stdout.close)  # type: ignore[union-attr]
+        self.addCleanup(self._stop, proc, release)
+        self.assertEqual(proc.stdout.readline().strip(), "HELD")  # type: ignore[union-attr]
+        return proc
+
+    @staticmethod
+    def _stop(proc: subprocess.Popen, release: Path) -> None:
+        release.write_text("done")
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+    def test_a_live_holder_whose_record_looks_dead_is_never_taken_over(self) -> None:
+        self._spawn_holder()
+        blind = self.new_store(probe=FakeProbe(psutil.boot_time(), {}))
+        with self.assertRaises(ks.StoreRefusedError) as ctx:
+            with blind.commit_lock():
+                self.fail("two holders")
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-39")
+        self.assertNotIn("knowledge_lock_takeover", self.kinds())
+
+    def test_a_holder_killed_while_holding_never_blocks_the_next_starter(self) -> None:
+        proc = self._spawn_holder()
+        proc.kill()
+        proc.wait()
+        started = time.monotonic()
+        with self.store.commit_lock():
+            pass
+        self.assertLess(time.monotonic() - started, self.settings.commit_lock_wait_sec)
+        self.assertIn("knowledge_lock_takeover", self.kinds())
+        self.assertIsNone(self.store.lock_holder())
+
+    def test_release_while_another_starter_waits_leaves_no_lock_and_no_parked_file(self) -> None:
+        waiter = self.new_store(probe=_FlakyFirstProbe())
+        with self.store.commit_lock():
+            self.assertIsNone(waiter._try_lock())
+        self.assertIsNone(self.store.lock_holder())
+        self.assertEqual(list(self.root.glob(ks.LOCK_FILE_NAME + ".*")), [])
+        with self.new_store().commit_lock():
+            pass
+
+    def test_many_threads_never_hold_the_lock_together(self) -> None:
+        guard = threading.Lock()
+        state = {"now": 0, "max": 0, "entries": 0}
+        errors: list[str] = []
+        settings = replace(self.settings, commit_lock_wait_sec=60, rename_retry_wait_ms=20)
+
+        def work() -> None:
+            store = ks.KnowledgeStore(settings)
+            for _ in range(5):
+                try:
+                    with store.commit_lock():
+                        with guard:
+                            state["now"] += 1
+                            state["entries"] += 1
+                            state["max"] = max(state["max"], state["now"])
+                        time.sleep(0.01)
+                        with guard:
+                            state["now"] -= 1
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(repr(exc))
+
+        threads = [threading.Thread(target=work) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual((state["max"], state["entries"]), (1, 20))
+
+    def test_the_holder_record_is_visible_while_held_and_gone_after_release(self) -> None:
+        with self.store.commit_lock():
+            rec = self.store.lock_holder()
+            assert rec is not None
+            self.assertEqual(rec["pid"], os.getpid())
+        self.assertIsNone(self.store.lock_holder())
+
+
+class TestPinLivenessR2(StoreCase):
+    class _Unreadable(ks.ProcessProbe):
+        def create_time(self, pid: int) -> float | None:
+            raise ks.ProcessUnreadable(pid)
+
+    def test_the_probe_tells_dead_from_cannot_inspect(self) -> None:
+        with mock.patch.object(psutil, "Process", side_effect=psutil.AccessDenied(pid=4242)):
+            with self.assertRaises(ks.ProcessUnreadable):
+                ks.ProcessProbe().create_time(4242)
+        for error in (psutil.NoSuchProcess(pid=4242), psutil.ZombieProcess(pid=4242)):
+            with mock.patch.object(psutil, "Process", side_effect=error):
+                self.assertIsNone(ks.ProcessProbe().create_time(4242))
+
+    def test_cannot_inspect_is_not_stale(self) -> None:
+        store = self.new_store(probe=self._Unreadable())
+        record = {"pid": 4242, "create_time": 1.0, "boot_time": ks.ProcessProbe().boot_time()}
+        self.assertFalse(store._is_stale(record))
+        self.assertEqual(store._liveness(record), "unknown")
+
+    def test_a_pin_of_a_process_that_cannot_be_inspected_survives_gc_and_recover(self) -> None:
+        for n in range(1, 5):
+            _publish_multi(self.store, f"g{n}")
+        own = self.store._own_record()
+        with closing(self.meta()) as conn:
+            conn.execute(
+                "INSERT INTO reader_pins(gen_id, session_id, pid, create_time, boot_time, pinned_at) VALUES (1, 'blind', ?, ?, ?, 't')",
+                (own["pid"], own["create_time"], own["boot_time"]),
+            )
+            conn.commit()
+        store = self.new_store(settings=replace(self.settings, versions_to_keep=2), probe=self._Unreadable())
+        self.assertEqual(store.gc(), [2])
+        self.assertTrue(store.gen_dir(1).is_dir())
+        self.assertEqual(store.recover().pins_cleared, 0)
+        with closing(self.meta()) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reader_pins WHERE session_id='blind'").fetchone()[0], 1)
+        self.assertNotIn("knowledge_pin_cleared", self.kinds(store))
+
+
+class TestOrphanIntentR3(StoreCase):
+    def _orphan(self) -> Path:
+        _publish_multi(self.store, "one")
+        orphan = self.root / "v009"
+        orphan.mkdir()
+        (orphan / "a.bin").write_bytes(b"1")
+        (orphan / "b.bin").write_bytes(b"2")
+        return orphan
+
+    def _events(self, store: ks.KnowledgeStore) -> list[dict]:
+        return [e for e in store.audit_events() if e["kind"] == "knowledge_orphan_deleted"]
+
+    def _intents(self) -> int:
+        with closing(self.meta()) as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM orphan_intents").fetchone()[0])
+
+    def test_a_kill_before_the_delete_leaves_the_event_and_the_next_recovery_finishes_it(self) -> None:
+        orphan = self._orphan()
+        store = self.new_store()
+
+        def killed(path: Path) -> None:
+            raise ks.SimulatedKill(0)
+
+        store._remove_tree = killed  # type: ignore[method-assign]
+        with self.assertRaises(ks.SimulatedKill):
+            store.recover()
+        self.assertTrue(orphan.is_dir())
+        self.assertEqual(len(self._events(store)), 1)
+        self.assertEqual(self._intents(), 1)
+        fresh = self.new_store()
+        report = fresh.recover()
+        self.assertEqual(report.orphans_deleted, [9])
+        self.assertFalse(orphan.exists())
+        self.assertEqual(len(self._events(fresh)), 1)
+        self.assertEqual(self._intents(), 0)
+        self.assertTrue(fresh.verify_audit_chain())
+
+    def test_a_kill_right_after_the_delete_still_leaves_exactly_one_event(self) -> None:
+        orphan = self._orphan()
+        store = self.new_store()
+        real = store._remove_tree
+
+        def killed_after(path: Path) -> None:
+            real(path)
+            raise ks.SimulatedKill(0)
+
+        store._remove_tree = killed_after  # type: ignore[method-assign]
+        with self.assertRaises(ks.SimulatedKill):
+            store.recover()
+        self.assertFalse(orphan.exists())
+        self.assertEqual(len(self._events(store)), 1)
+        fresh = self.new_store()
+        report = fresh.recover()
+        self.assertEqual(report.orphans_deleted, [])
+        self.assertEqual(len(self._events(fresh)), 1)
+        self.assertEqual(self._intents(), 0)
+        self.assertEqual(_publish_multi(fresh, "two").gen_id, 2)
+        self.assertTrue(fresh.verify_audit_chain())
+
+
+class TestTempNamesR4(StoreCase):
+    def test_a_payload_named_like_the_manifest_temp_file_publishes_and_verifies(self) -> None:
+        self.store.publish({"manifest.json.tmp": b"x", ks.ITEMS_FILE_NAME: _batch("one")})
+        self.assertTrue(self.store.verify_generation(1).ok)
+        with self.store.reader() as rd:
+            self.assertEqual(rd.read_file("manifest.json.tmp"), b"x")
+
+    def test_a_payload_and_the_same_name_plus_tmp_both_survive_in_either_order(self) -> None:
+        self.store.publish({"part.tmp": b"A", "part": b"B"})
+        self.store.publish({"part": b"B", "part.tmp": b"A"})
+        for gen_id in (1, 2):
+            self.assertTrue(self.store.verify_generation(gen_id).ok)
+            with self.store.reader_for(gen_id) as rd:
+                self.assertEqual((rd.read_file("part"), rd.read_file("part.tmp")), (b"B", b"A"))
+
+    def test_temp_writes_live_outside_the_generation_and_are_cleaned_by_recovery(self) -> None:
+        _publish_multi(self.store, "one")
+
+        def hook(step: int) -> None:
+            if step == 2:
+                temp = self.store.staging_root / ".tmp"
+                temp.mkdir(parents=True, exist_ok=True)
+                (temp / "left.bin").write_bytes(b"x")
+                raise ks.SimulatedKill(2)
+
+        self.store.kill_hook = hook
+        with self.assertRaises(ks.SimulatedKill):
+            _publish_multi(self.store, "two")
+        self.store.kill_hook = None
+        self.assertEqual(len(self.store.staging_dirs()), 1)
+        report = self.new_store().recover()
+        self.assertEqual(report.staging_deleted, 1)
+        self.assertFalse(self.store.staging_root.exists())
+
+
+class TestVerifyBeforeActivationAndMessages(StoreCase):
+    def test_publish_verifies_the_renamed_folder_before_the_meta_commit(self) -> None:
+        _publish_multi(self.store, "one")
+
+        def corrupting(src: object, dst: object) -> None:
+            os.replace(src, dst)  # type: ignore[arg-type]
+            if Path(str(dst)).name == "v002":
+                (Path(str(dst)) / "a.bin").write_bytes(b"corrupt")
+
+        store = self.new_store(replace_fn=corrupting)
+        with self.assertRaises(ks.StoreRefusedError) as ctx:
+            _publish_multi(store, "two")
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-40")
+        self.assertEqual(store.generation_ids(), [1])
+        self.assertEqual(store.active_generation(), 1)
+        self.assertFalse(store.gen_dir(2).exists())
+
+    def test_the_none_usable_message_does_not_promise_that_nothing_was_deleted(self) -> None:
+        text = get_message("MSG-KNW-46").lower()
+        self.assertNotIn("nothing was changed", text)
+        self.assertNotIn("deleted", text)
+
+    def test_invalid_saves_of_versions_to_keep_and_max_build_hours_are_refused(self) -> None:
+        from autorag.engine.config import ConfigError
+
+        service = ConfigService()
+        for section, key, value in (
+            ("knowledge", "versions_to_keep", 1),
+            ("knowledge", "versions_to_keep", 61),
+            ("knowledge", "versions_to_keep", "ten"),
+            ("auto_build", "max_build_hours", 0),
+            ("auto_build", "max_build_hours", 73),
+            ("auto_build", "max_build_hours", True),
+        ):
+            with self.subTest(key=key, value=value):
+                with tempfile.TemporaryDirectory() as tmp:
+                    target = Path(tmp) / "cfg.yaml"
+                    with self.assertRaises(ConfigError) as ctx:
+                        service.save({section: {key: value}}, target_path=target)
+                    self.assertIn(key, str(ctx.exception))
+                    self.assertFalse(target.exists())
+
+
 class TestLayoutConstantsBlock(unittest.TestCase):
     _MARK = "internal layout constants (PUBLICATION_CONTRACT §1–2 format; not admin settings, OWN-10 n/a)"
-    _NAMES = ('"staging"', '"manifest.json"', '"meta.sqlite"', '"meta.commit.lock"', '"items.json"', '".stale-"', '".tmp"', '"v{:03d}"')
+    _NAMES = ('"staging"', '"manifest.json"', '"meta.sqlite"', '"meta.commit.lock"', '"items.json"', '".tmp"', '"v{:03d}"')
 
     def test_the_on_disk_names_appear_only_in_one_marked_block(self) -> None:
         lines = (_ENGINE / "knowledge_store.py").read_text(encoding="utf-8").splitlines()
