@@ -228,7 +228,9 @@ class KnowledgeStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self._local_ip = str(ConfigService().safety_floor("network.engine_host"))
         self._no_port = int(get_engine_setting("audit", "sentinel_no_port"))
-        self.audit_store = AuditStore(self.meta_path)
+        self.audit_store = AuditStore(
+            self.meta_path, busy_timeout_sec=self.settings.commit_lock_wait_sec
+        )
         self._init_meta()
 
     # ---- paths and small helpers -------------------------------------------------
@@ -244,15 +246,20 @@ class KnowledgeStore:
             self.kill_hook(step)
 
     def _audit(self, kind: str, rule_id: str, **details: Any) -> None:
-        self.audit_store.record_event(
-            kind=kind,
-            rule_id=rule_id,
-            pid=os.getpid(),
-            protocol="SQLITE",
-            remote_ip=self._local_ip,
-            remote_port=self._no_port,
-            details=details,
-        )
+        try:
+            self.audit_store.record_event(
+                kind=kind,
+                rule_id=rule_id,
+                pid=os.getpid(),
+                protocol="SQLITE",
+                remote_ip=self._local_ip,
+                remote_port=self._no_port,
+                details=details,
+            )
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                raise StoreRefusedError(_MSG_LOCK_BUSY) from exc
+            raise
 
     def _audit_in(self, conn: sqlite3.Connection, kind: str, rule_id: str, **details: Any) -> None:
         self.audit_store.append_event(
@@ -274,20 +281,31 @@ class KnowledgeStore:
     def _txn(self, lock: _HeldLock | None) -> Iterator[sqlite3.Connection]:
         """One meta transaction; the commit lock is re-checked inside it, and the audit chain shares it."""
         with closing(self._conn()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 if lock is not None and not self._lock_still_mine(lock):
                     raise StoreRefusedError(_MSG_LOCK_LOST)
                 yield conn
                 self._txn_point()
                 conn.execute("COMMIT")
+            except sqlite3.OperationalError as exc:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                    raise StoreRefusedError(_MSG_LOCK_BUSY) from exc
+                raise
             except BaseException:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
 
     def audit_events(self) -> list[dict[str, Any]]:
-        with closing(sqlite3.connect(self.audit_store.db_path)) as conn:
+        with closing(
+            sqlite3.connect(
+                self.audit_store.db_path,
+                timeout=self.settings.commit_lock_wait_sec,
+            )
+        ) as conn:
             rows = conn.execute("SELECT * FROM audit_events ORDER BY id ASC").fetchall()
         return [{"kind": str(row[2]), "rule_id": str(row[3]), "details": json.loads(row[8])} for row in rows]
 
@@ -784,8 +802,8 @@ class KnowledgeStore:
         session = uuid.uuid4().hex
         own = self._own_record()
         with closing(self._conn()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 if wanted is None:
                     row = conn.execute("SELECT gen_id FROM active_generation WHERE id = 1").fetchone()
                     if row is None:
@@ -803,25 +821,42 @@ class KnowledgeStore:
                     (gen_id, session, own["pid"], own["create_time"], own["boot_time"], _now_iso()),
                 )
                 conn.execute("COMMIT")
+            except sqlite3.OperationalError as exc:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                    raise StoreRefusedError(_MSG_LOCK_BUSY) from exc
+                raise
             except BaseException:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
         return session, gen_id
 
     def _unpin(self, session: str) -> None:
-        with closing(self._conn()) as conn:
-            conn.execute("DELETE FROM reader_pins WHERE session_id = ?", (session,))
+        try:
+            with closing(self._conn()) as conn:
+                conn.execute("DELETE FROM reader_pins WHERE session_id = ?", (session,))
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                raise StoreRefusedError(_MSG_LOCK_BUSY) from exc
+            raise
 
     def _clear_stale_pins(self) -> int:
         cleared = 0
-        with closing(self._conn()) as conn:
-            rows = conn.execute("SELECT session_id, gen_id, pid, create_time, boot_time FROM reader_pins").fetchall()
-            for session, gen_id, pid, created, boot in rows:
-                record = {"pid": pid, "create_time": created, "boot_time": boot}
-                if self._liveness(record) == _DEAD:
-                    conn.execute("DELETE FROM reader_pins WHERE session_id = ?", (session,))
-                    cleared += 1
-                    self._audit("knowledge_pin_cleared", "KNW-PIN-01", gen_id=int(gen_id), previous_pid=int(pid))
+        try:
+            with closing(self._conn()) as conn:
+                rows = conn.execute("SELECT session_id, gen_id, pid, create_time, boot_time FROM reader_pins").fetchall()
+                for session, gen_id, pid, created, boot in rows:
+                    record = {"pid": pid, "create_time": created, "boot_time": boot}
+                    if self._liveness(record) == _DEAD:
+                        conn.execute("DELETE FROM reader_pins WHERE session_id = ?", (session,))
+                        cleared += 1
+                        self._audit("knowledge_pin_cleared", "KNW-PIN-01", gen_id=int(gen_id), previous_pid=int(pid))
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                raise StoreRefusedError(_MSG_LOCK_BUSY) from exc
+            raise
         return cleared
 
     def _pinned_generations(self) -> set[int]:

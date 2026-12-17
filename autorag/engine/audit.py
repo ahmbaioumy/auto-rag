@@ -218,10 +218,22 @@ def _compute_event_hash(
 class AuditStore:
     """SQLite audit log (append-only by triggers + hash chain) with synchronous durability and automatic redaction."""
 
-    def __init__(self, db_path: Path, *, log_sensitive_text: bool = False) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        log_sensitive_text: bool = False,
+        busy_timeout_sec: float | None = None,
+    ) -> None:
         self.db_path = Path(db_path)
         self.log_sensitive_text = log_sensitive_text
+        self.busy_timeout_sec = busy_timeout_sec
         self.ensure_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        if self.busy_timeout_sec is None:
+            return sqlite3.connect(self.db_path)
+        return sqlite3.connect(self.db_path, timeout=self.busy_timeout_sec)
 
     def _create_chained_table_and_triggers(self, conn: sqlite3.Connection) -> None:
         conn.execute(
@@ -255,7 +267,7 @@ class AuditStore:
 
     def ensure_schema(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute("PRAGMA synchronous=FULL")
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -369,7 +381,7 @@ class AuditStore:
         timestamp_utc: str | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
-        with closing(sqlite3.connect(self.db_path)) as conn:
+        with closing(self._connect()) as conn:
             conn.execute("PRAGMA synchronous=FULL")
             conn.execute("BEGIN IMMEDIATE")
             self.append_event(
@@ -442,7 +454,7 @@ class AuditStore:
 
     def verify_chain(self) -> bool:
         """Verify the SHA-256 hash chain across all rows in audit_events."""
-        with closing(sqlite3.connect(self.db_path)) as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute(
                 f"SELECT timestamp_utc, {_COL_KIND}, rule_id, pid, protocol, remote_ip, "
                 "remote_port, details_json, prev_event_hash, event_hash "

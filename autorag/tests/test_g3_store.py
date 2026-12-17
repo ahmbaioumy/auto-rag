@@ -977,33 +977,24 @@ class TestGcRaceF2F10(StoreCase):
 
     def test_readers_racing_a_gc_get_whole_generations_or_a_refusal_never_a_partial_one(self) -> None:
         store = self._five()
-        stop = threading.Event()
-        errors: list[str] = []
-        reads = {"ok": 0}
+        seen: list[tuple[int, str, str]] = []
+        real = store._remove_tree
 
-        def racer() -> None:
-            local = self.new_store()
-            while not stop.is_set():
-                for gen_id in (1, 2, 3):
-                    try:
-                        with local.reader_for(gen_id) as rd:
-                            markers, hashes_ok = _generation_view(rd.read_file)
-                            reads["ok"] += 1
-                            if markers != {f"g{gen_id}"} or not hashes_ok:
-                                errors.append(f"partial {gen_id} {markers} {hashes_ok}")
-                    except ks.StoreRefusedError:
-                        pass
-                    except Exception as exc:  # noqa: BLE001
-                        errors.append(repr(exc))
+        def spy(path: Path) -> None:
+            gen_id = int(path.name[1:])
+            try:
+                with store.reader_for(gen_id) as rd:
+                    markers, hashes_ok = _generation_view(rd.read_file)
+                    outcome = "whole" if markers == {f"g{gen_id}"} and hashes_ok else "partial"
+            except ks.StoreRefusedError as exc:
+                outcome = exc.message_id
+            seen.append((gen_id, self._state(gen_id), outcome))
+            real(path)
 
-        thread = threading.Thread(target=racer)
-        thread.start()
-        try:
-            store.gc()
-        finally:
-            stop.set()
-            thread.join()
-        self.assertEqual(errors, [])
+        store._remove_tree = spy  # type: ignore[method-assign]
+        store.gc()
+        self.assertEqual(seen, [(1, "deleted", "MSG-KNW-06"), (2, "deleted", "MSG-KNW-06"), (3, "deleted", "MSG-KNW-06")])
+
 
     def test_a_failed_folder_delete_is_audited_the_row_is_already_marked_and_the_next_gc_retries(self) -> None:
         store = self._five()
@@ -1043,6 +1034,42 @@ class TestGcRaceF2F10(StoreCase):
         self.assertFalse(fresh.gen_dir(2).exists())
         self.assertNotIn(2, report.orphans_deleted)
         self.assertIn("knowledge_gc_retried", self.kinds(fresh))
+
+
+class TestSqliteBusyRefusal(StoreCase):
+    def test_pin_gc_and_publish_refuse_sqlite_contention_until_configured_timeout(self) -> None:
+        store = self.new_store(
+            replace(self.settings, commit_lock_wait_sec=1, versions_to_keep=2)
+        )
+        for marker in ("seed1", "seed2", "seed3", "seed4", "seed5"):
+            _publish_multi(store, marker)
+        for action in ("pin", "gc", "publish"):
+            holder = sqlite3.connect(store.meta_path, timeout=0.1, isolation_level=None)
+            try:
+                holder.execute("BEGIN IMMEDIATE")
+                started = time.monotonic()
+                with self.assertRaises(ks.StoreRefusedError) as ctx:
+                    if action == "pin":
+                        store._pin(None)
+                    elif action == "gc":
+                        store.gc()
+                    else:
+                        _publish_multi(store, "contended")
+                elapsed = time.monotonic() - started
+                self.assertEqual(ctx.exception.message_id, "MSG-KNW-39")
+                self.assertEqual(str(ctx.exception), get_message("MSG-KNW-39"))
+                self.assertGreaterEqual(elapsed, store.settings.commit_lock_wait_sec)
+                self.assertLess(elapsed, 5)
+            finally:
+                holder.execute("ROLLBACK")
+                holder.close()
+            if action == "pin":
+                session, _ = store._pin(None)
+                store._unpin(session)
+            elif action == "gc":
+                store.gc()
+            else:
+                _publish_multi(store, "after-contention")
 
 
 class TestAuditSameTransactionF3(StoreCase):
