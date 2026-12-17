@@ -85,7 +85,7 @@ The KPI ids are in `neutral_pack/definitions.yaml`; CASE / DISTINCT forms are in
 | `CORE-METRIC-02-G3-06` | `account_balances` with `balance` (semi_additive:last); account 2 February rows out of date order; account 4 has no January row; `TOTAL_BALANCE` |
 | `CORE-METRIC-02-G3-07` | `daily_fulfilment` with a row-ratio mismatch and `requested = 0` groups; `FULFIL_RATE` (two variants), `AVG_ROW_FULFIL` |
 | `CORE-METRIC-02-G3-08` | subject `cm02_08`: `icm08_a`, `icm08_b` overlapping from 2026-05-01 |
-| `CORE-METRIC-02-G3-09` | table `core_metric_sales` (50000 rows from the harness generator rule), field `core_amount`, KPI `CORE_AMOUNT_SUM`, filtered-sum item `icm09_a` (subject `cm02_09`) and extra formula `EX_CM01_FILTERED_SUM`; fixed-sum KPIs `SALES_SUM`, `SALES_TOTAL` also exist over `daily_sales`. The independent value is stated in S1o |
+| `CORE-METRIC-02-G3-09` | table `core_metric_sales` (50000 rows from the harness generator rule), field `core_amount`, KPI `CORE_AMOUNT_SUM`, filtered-sum item `icm09_a` (subject `cm02_09`) and extra formula `EX_CM01_FILTERED_SUM`; fixed-sum KPIs `SALES_SUM`, `SALES_TOTAL` also exist over `daily_sales`. See `answer_key.yaml#CORE-METRIC-02-G3-09` |
 
 ## Design cases outside the SC vectors
 
