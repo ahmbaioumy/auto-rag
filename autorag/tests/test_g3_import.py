@@ -17,6 +17,7 @@ from autorag.engine import discovery
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_import as ki
 from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_resolve as kr
 from autorag.engine.config import ConfigService, get_message
 from autorag.engine.join_evidence import JoinEdge, JoinEvidence
 from autorag.testsupport import g3_fixture, g3_netguard
@@ -557,16 +558,68 @@ class TestAdminConflict(unittest.TestCase):
             res = _run(snapshot=None, item_files=[path])
         return {i.item_id: i for i in res.items}["neutral_g3:SALES_SUM"].admin_conflict
 
-    def test_same_formula_is_not_a_clash_even_with_other_spacing_or_extra_pack_fields(self) -> None:
-        self.assertFalse(self._pack_clash("SUM(sales_amount)"))
-        self.assertFalse(self._pack_clash("SUM( sales_amount )"))
-        self.assertFalse(self._pack_clash("sum(sales_amount)"))
+    def test_same_formula_with_different_definition_fields_is_a_clash(self) -> None:
+        self.assertTrue(self._pack_clash("SUM(sales_amount)"))
+        self.assertTrue(self._pack_clash("SUM( sales_amount )"))
+        self.assertTrue(self._pack_clash("sum(sales_amount)"))
+
+    def test_equal_formula_items_with_equal_definition_fields_are_not_a_clash(self) -> None:
+        common = dict(
+            kind="metric", subject="s", scope={}, effective_from=dt.date(2026, 1, 1), effective_to=None,
+            grain=km.Grain(keys=["store"]), additivity="additive", trust_level="verified",
+            source=km.ItemSource(kind="fixture", locator="x"), inputs=[],
+            content={"formula_hash": "f", "unit": "currency", "direction": "higher_better", "variant": "v1", "layout": "line"},
+        )
+        admin = km.build_item(item_id="a", authority="verified_admin", owner="admin", **common)
+        system = km.build_item(item_id="s", authority="installed_pack", owner="system", **common)
+        self.assertFalse({i.item_id: i.admin_conflict for i in ki.mark_admin_conflicts([admin, system])}["s"])
+
+    def test_each_changed_definition_field_is_a_clash(self) -> None:
+        base_content = {"formula_hash": "f", "unit": "currency", "direction": "higher_better", "variant": "v1", "layout": "line"}
+        base = dict(
+            kind="metric", subject="s", scope={}, effective_from=dt.date(2026, 1, 1), effective_to=None,
+            grain=km.Grain(keys=["store"]), additivity="additive", trust_level="verified",
+            source=km.ItemSource(kind="fixture", locator="x"), inputs=[], content=base_content,
+        )
+        for key, value in (("unit", "count"), ("direction", "lower_better"), ("variant", "v2"), ("layout", "bar")):
+            with self.subTest(field=key):
+                admin = km.build_item(item_id="a", authority="verified_admin", owner="admin", **base)
+                system = km.build_item(item_id="s", authority="installed_pack", owner="system", **base)
+                changed = dict(base_content, **{key: value})
+                admin = admin.model_copy(update={"content": changed})
+                self.assertTrue({i.item_id: i.admin_conflict for i in ki.mark_admin_conflicts([admin, system])}["s"])
+        admin = km.build_item(item_id="a", authority="verified_admin", owner="admin", **base)
+        system = km.build_item(item_id="s", authority="installed_pack", owner="system", **base)
+        self.assertTrue({i.item_id: i.admin_conflict for i in ki.mark_admin_conflicts([admin.model_copy(update={"grain": km.Grain(keys=["month"])}), system])}["s"])
+        self.assertTrue({i.item_id: i.admin_conflict for i in ki.mark_admin_conflicts([admin.model_copy(update={"additivity": "non_additive"}), system])}["s"])
+        self.assertTrue({i.item_id: i.admin_conflict for i in ki.mark_admin_conflicts([admin.model_copy(update={"kind": "measure"}), system])}["s"])
 
     def test_a_different_formula_is_a_clash(self) -> None:
         self.assertTrue(self._pack_clash("SUM(returns_amount)"))
 
-    def test_unit_and_direction_are_ignored_by_the_clash_check(self) -> None:
-        self.assertFalse(self._pack_clash("SUM(sales_amount)", unit="count", direction="lower_is_better"))
+    def test_direction_mismatch_is_a_clash(self) -> None:
+        self.assertTrue(self._pack_clash("SUM(sales_amount)", unit="count", direction="lower_is_better"))
+
+    def test_p1_definition_mismatch_flags_pack_and_blocks_it_after_admin_expiry(self) -> None:
+        start = dt.date(2026, 1, 1)
+        admin = km.build_item(
+            item_id="adm", kind="metric", subject="s", scope={}, effective_from=start,
+            effective_to=dt.date(2026, 7, 1), grain=km.Grain(), additivity=None,
+            authority="verified_admin", owner="admin", trust_level="verified",
+            source=km.ItemSource(kind="fixture", locator="admin"), inputs=[],
+            content={"formula_hash": "f", "direction": "lower_better"},
+        )
+        system = km.build_item(
+            item_id="sys", kind="metric", subject="s", scope={}, effective_from=start,
+            effective_to=None, grain=km.Grain(), additivity=None, authority="installed_pack",
+            owner="system", trust_level="verified", source=km.ItemSource(kind="fixture", locator="pack"),
+            inputs=[], content={"formula_hash": "f", "direction": "higher_better"},
+        )
+        marked = ki.mark_admin_conflicts([admin, system])
+        self.assertEqual({i.item_id: i.admin_conflict for i in marked}, {"adm": False, "sys": True})
+        out = kr.resolve("s", {}, dt.date(2026, 8, 1), NS(read_items=lambda: marked), kr.ResolveSettings(km.AUTHORITY_NAMES))
+        self.assertNotIn("sys", out.winner_ids)
+        self.assertNotEqual((out.status, out.winner_ids), (kr.STATUS_RESOLVED, ("sys",)))
 
     def test_a_pack_item_clashing_with_an_admin_item_is_marked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -593,22 +646,34 @@ class TestMeasureAgainstAdminFormula(unittest.TestCase):
         self.assertFalse(by["adm_meas"].admin_conflict)
         return by["neutral_g3:sales_amount"].admin_conflict
 
-    def test_an_admin_formula_that_is_just_the_measure_is_not_a_clash(self) -> None:
-        self.assertFalse(self._flagged("sales_amount"))
-        self.assertFalse(self._flagged("( sales_amount )"))
+    def test_an_admin_formula_that_is_just_the_measure_still_checks_other_fields(self) -> None:
+        self.assertTrue(self._flagged("sales_amount"))
+        self.assertTrue(self._flagged("( sales_amount )"))
 
-    def test_an_admin_formula_over_other_columns_is_not_comparable_with_a_plain_measure(self) -> None:
-        self.assertFalse(self._flagged("SUM(sales_amount - returns_amount)"))
+    def test_a_measure_and_its_formula_representation_match_when_other_fields_match(self) -> None:
+        common = dict(subject="s", scope={}, effective_from=dt.date(2026, 1, 1), effective_to=None, grain=km.Grain())
+        measure = km.KnowledgeItem(
+            item_id="sys", kind="measure", authority="installed_pack", owner="system", additivity="additive",
+            content={"unit": "count"}, traceable=False, **common,
+        )
+        formula = km.KnowledgeItem(
+            item_id="adm", kind="metric", authority="verified_admin", owner="admin", additivity="additive",
+            content={"formula_hash": "f", "measure_ref": "s", "unit": "count", "row_ratio_average": False}, traceable=False, **common,
+        )
+        self.assertFalse({i.item_id: i.admin_conflict for i in ki.mark_admin_conflicts([measure, formula])}["sys"])
+
+    def test_an_admin_formula_over_other_columns_conflicts_with_a_plain_measure(self) -> None:
+        self.assertTrue(self._flagged("SUM(sales_amount - returns_amount)"))
 
     def test_an_admin_formula_that_names_a_different_measure_is_a_clash(self) -> None:
         self.assertTrue(self._flagged("returns_amount"))
 
     def _flags(self, system_additivity: str | None, admin_additivity: str | None) -> dict[str, bool]:
-        common = dict(kind="measure", subject="s", source=km.ItemSource(kind="fixture", locator="x"), provenance=km.Provenance(item_sha256="a" * 64))
-        system = km.KnowledgeItem(item_id="system", authority="installed_pack", owner="system", additivity=system_additivity, content={"unit": "count"}, **common)  # type: ignore[arg-type]
+        common = dict(subject="s", source=km.ItemSource(kind="fixture", locator="x"), provenance=km.Provenance(item_sha256="a" * 64))
+        system = km.KnowledgeItem(item_id="system", kind="measure", authority="installed_pack", owner="system", additivity=system_additivity, content={"unit": "count"}, **common)  # type: ignore[arg-type]
         admin = km.KnowledgeItem(
-            item_id="admin", authority="verified_admin", owner="admin", additivity=admin_additivity,  # type: ignore[arg-type]
-            content={"formula_hash": "f", "measure_ref": "s"}, **common,
+            item_id="admin", kind="metric", authority="verified_admin", owner="admin", additivity=admin_additivity,  # type: ignore[arg-type]
+            content={"formula_hash": "f", "measure_ref": "s", "unit": "count"}, **common,
         )
         return {i.item_id: i.admin_conflict for i in ki.mark_admin_conflicts([system, admin])}
 

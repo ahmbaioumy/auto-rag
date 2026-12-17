@@ -16,7 +16,7 @@ from typing import Callable, Sequence
 
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
-from autorag.engine.config import ConfigService, get_message
+from autorag.engine.config import ConfigError, ConfigService, get_message
 from autorag.engine.discovery_report import _el, html_text
 
 __all__ = ["render_report", "write_report", "html_text", "_el"]
@@ -166,6 +166,13 @@ def write_report(
     name = file_name if file_name is not None else str(svc.load().get("knowledge.report_file_name"))
     if not name or Path(name).name != name or "\\" in name or "/" in name:
         raise ValueError(get_message("MSG-KRP-FILENAME", name=name))
+    if file_name is not None:
+        values = svc.load().to_dict()
+        values["knowledge"]["report_file_name"] = name
+        try:
+            svc._validate_and_build(values)
+        except ConfigError:
+            raise ValueError(get_message("MSG-KRP-FILENAME", name=name)) from None
     target = Path(folder) / name
     tmp = target.with_name(target.name + ".part")
     tmp.write_text(render_report(items, as_of=as_of, config_service=svc), encoding="utf-8", newline="\n")

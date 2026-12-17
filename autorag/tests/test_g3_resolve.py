@@ -383,6 +383,26 @@ class TestIncomparableScopes(unittest.TestCase):
         b = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
         self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_OUTRANKED])
 
+    def test_an_untraceable_item_blocks_a_traceable_item_at_merged_scope(self) -> None:
+        a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
+        u = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 1, 1), None, "f2", item_id="u", traceable=False)
+        self.assertEqual(self._statuses(a, u), [kr.ITEM_BLOCKED, kr.ITEM_UNTRACEABLE])
+
+    def test_a_merged_scope_needs_confirmation_and_blocks_its_draft_items(self) -> None:
+        a = _plain("model_draft", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
+        b = _plain("model_draft", {"channel": "w"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_BLOCKED, kr.ITEM_BLOCKED])
+
+    def test_a_lower_rank_item_is_blocked_when_the_higher_rank_items_conflict(self) -> None:
+        h1 = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "f1", item_id="h1")
+        h2 = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "f2", item_id="h2")
+        low = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="low")
+        self.assertEqual(self._statuses(h1, h2, low), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT, kr.ITEM_BLOCKED])
+
+    def test_an_unusable_item_has_the_not_usable_status(self) -> None:
+        item = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="bad", usable=False)
+        self.assertEqual(self._statuses(item), [kr.ITEM_NOT_USABLE])
+
 
 class TestDefinitionHash(unittest.TestCase):
     """MAJOR 4 (r2, PM ruling R-S4-2 amended): same-rank 'same content' means an equal definition hash (what the item says)."""
@@ -538,7 +558,7 @@ class TestProperties(unittest.TestCase):
                     if rank[other.authority] == best:
                         dominated = set(other.scope.items()) < set(winners[0].scope.items())
                         same = km.canonical_json(other.content) == km.canonical_json(winners[0].content)
-                        self.assertTrue(dominated or (same and other.scope == winners[0].scope) or rank[winners[0].authority] != best, other.item_id)
+                        self.assertTrue(dominated or (same and other.scope == winners[0].scope), other.item_id)
                     self.assertGreaterEqual(rank[other.authority], best)
             elif out.reason == "conflict":
                 seen["refused"] += 1

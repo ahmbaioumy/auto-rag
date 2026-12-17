@@ -445,20 +445,31 @@ def _overlap(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
 
 
 def _same_definition(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
-    """A plain measure and a formula compare like with like: the same definition unless the formula is just another measure. Formula items are the same definition when formula hash matches and the additivity matches when both state one (unit, direction, variant, layout ignored)."""
+    """Compare full definitions, allowing only a matching measure/formula representation pair."""
     ha, hb = a.content.get("formula_hash"), b.content.get("formula_hash")
     if (ha is None) != (hb is None):
         measure, formula = (a, b) if ha is None else (b, a)
-        if measure.kind == _KIND_MEASURE:
-            ref = formula.content.get("measure_ref")
-            return (ref is None or ref == measure.subject) and _additivity_agrees(a, b)
-    if ha is not None and hb is not None:
-        return ha == hb and _additivity_agrees(a, b)
-    return a.content == b.content
+        if measure.kind != _KIND_MEASURE or formula.kind != _KIND_METRIC or formula.content.get("measure_ref") != measure.subject:
+            return False
+        if measure.grain != formula.grain or not _additivity_agrees(measure, formula):
+            return False
+        measure_content = dict(measure.content)
+        formula_content = dict(formula.content)
+        formula_content.pop("formula_hash", None)
+        formula_content.pop("measure_ref", None)
+        if formula_content.get("row_ratio_average") is False:
+            formula_content.pop("row_ratio_average")
+        if formula_content.get("where") is None:
+            formula_content.pop("where", None)
+        return measure_content == formula_content
+    return km.definition_sha256(a) == km.definition_sha256(b)
 
 
 def _additivity_agrees(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
-    return a.additivity is None or b.additivity is None or a.additivity == b.additivity
+    if a.additivity is None or b.additivity is None:
+        unspecified = a if a.additivity is None else b
+        return unspecified.kind == _KIND_MEASURE
+    return a.additivity == b.additivity
 
 
 class AdminIdClash(ValueError):

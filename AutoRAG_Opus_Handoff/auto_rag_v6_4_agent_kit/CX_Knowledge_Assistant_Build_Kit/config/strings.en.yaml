@@ -388,6 +388,7 @@ messages:
   MSG-KNW-47: "Another update gained the knowledge store while this update was running, so this update was stopped and nothing was saved. Try again."
   MSG-KNW-48: "A file name in this update is not allowed (it is empty, uses a path outside the version folder, or is reserved), so the update was not started."
   MSG-KNW-49: "This update was not saved because one of its items uses the id {item_id} of an item an admin wrote, and an update never replaces an admin item. Your current version is unchanged. Ask your admin."
+  MSG-KNW-50: "This update was not saved because more than one item uses the id {item_id}. Every saved item needs a unique id."
   MSG-KNW-02-RANGE: "from {start} until (not including) {end}"
   MSG-KNW-02-OPEN: "from {start} onward"
   MSG-KNW-02-UNTIL: "up to (not including) {end}"

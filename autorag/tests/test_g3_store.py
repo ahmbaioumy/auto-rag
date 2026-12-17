@@ -155,6 +155,14 @@ class StoreCase(unittest.TestCase):
 
 
 class TestSettingsAndLayout(StoreCase):
+    def test_publish_refuses_duplicate_item_ids_before_creating_a_generation(self) -> None:
+        duplicate = _item("same", "two", item_id="duplicate")
+        with self.assertRaises(ks.StoreRefusedError) as ctx:
+            self.store.publish_items([_item("same", "one", item_id="duplicate"), duplicate])
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-50")
+        self.assertEqual(self.store.generation_ids(), [])
+        self.assertIsNone(self.store.active_generation())
+
     def test_settings_come_from_the_config_schema_not_from_code(self) -> None:
         cfg = ConfigService().load()
         got = ks.StoreSettings.from_config()
@@ -1017,6 +1025,23 @@ class TestGcRaceF2F10(StoreCase):
 
 
 class TestSqliteBusyRefusal(StoreCase):
+    def test_busy_publish_releases_the_os_lock_for_immediate_reacquisition(self) -> None:
+        store = self.new_store(replace(self.settings, commit_lock_wait_sec=0.1))
+        _publish_multi(store, "seed")
+        holder = sqlite3.connect(store.meta_path, timeout=0.1, isolation_level=None)
+        try:
+            holder.execute("BEGIN IMMEDIATE")
+            with self.assertRaises(ks.StoreRefusedError) as ctx:
+                _publish_multi(store, "contended")
+            self.assertEqual(ctx.exception.message_id, "MSG-KNW-39")
+        finally:
+            holder.execute("ROLLBACK")
+            holder.close()
+        with store.commit_lock():
+            pass
+        result = _publish_multi(store, "after-busy")
+        self.assertEqual(store.active_generation(), result.gen_id)
+
     def test_pin_gc_and_publish_refuse_sqlite_contention_until_configured_timeout(self) -> None:
         store = self.new_store(
             replace(self.settings, commit_lock_wait_sec=1, versions_to_keep=2)
@@ -1723,8 +1748,8 @@ class TestGuardsAndScans(unittest.TestCase):
             self.assertNotIn(banned, source)
 
     def test_every_new_message_id_exists_in_the_strings_file(self) -> None:
-        for n in (6, 7, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48):
-            self.assertTrue(get_message(f"MSG-KNW-{n:02d}", **{"reason": "r", "store_version": "v", "generation": "1"}))
+        for n in (6, 7, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50):
+            self.assertTrue(get_message(f"MSG-KNW-{n:02d}", **{"reason": "r", "store_version": "v", "generation": "1", "item_id": "item"}))
 
 
 if __name__ == "__main__":

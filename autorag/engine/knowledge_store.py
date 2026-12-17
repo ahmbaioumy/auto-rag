@@ -47,6 +47,7 @@ _MSG_BACK_REFUSED = "MSG-KNW-06"
 _MSG_STORE_VERSION = "MSG-KNW-07"
 _MSG_LOCK_BUSY = "MSG-KNW-39"
 _MSG_ADMIN_ID = "MSG-KNW-49"
+_MSG_DUPLICATE_ITEM_ID = "MSG-KNW-50"
 _MSG_INTEGRITY = "MSG-KNW-40"
 _MSG_NO_EARLIER = "MSG-KNW-41"
 _MSG_NONE_VERIFIES = "MSG-KNW-42"
@@ -77,6 +78,12 @@ class StoreRefusedError(Exception):
     def __init__(self, message_id: str, **fields: Any) -> None:
         self.message_id = message_id
         super().__init__(get_message(message_id, **fields))
+
+
+class _DuplicateItemId(ValueError):
+    def __init__(self, item_id: str) -> None:
+        self.item_id = item_id
+        super().__init__(item_id)
 
 
 class SimulatedKill(BaseException):
@@ -670,12 +677,20 @@ class KnowledgeStore:
         from autorag.engine import knowledge_import as ki  # late import: keeps the store free of the import module's load cost
 
         def carry(previous: list[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
-            return ki.mark_admin_conflicts(ki.carry_admin_items(previous, items))
+            carried = ki.carry_admin_items(previous, items)
+            seen: set[str] = set()
+            for item in carried:
+                if item.item_id in seen:
+                    raise _DuplicateItemId(item.item_id)
+                seen.add(item.item_id)
+            return ki.mark_admin_conflicts(carried)
 
         try:
             return self.publish({ITEMS_FILE_NAME: items}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry)
         except ki.AdminIdClash as clash:
             raise StoreRefusedError(_MSG_ADMIN_ID, item_id=clash.item_id) from None
+        except _DuplicateItemId as duplicate:
+            raise StoreRefusedError(_MSG_DUPLICATE_ITEM_ID, item_id=duplicate.item_id) from None
 
     def _active_items(self) -> list[km.KnowledgeItem]:
         if self.active_generation() is None:

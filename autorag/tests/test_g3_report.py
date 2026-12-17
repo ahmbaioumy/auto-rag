@@ -290,6 +290,12 @@ class TestFileName(unittest.TestCase):
                 self.assertEqual(str(ctx.exception), get_message("MSG-KRP-FILENAME", name=bad))
                 self.assertIn("Knowledge report file name", str(ctx.exception))
 
+    def test_a_file_name_override_must_match_the_setting_pattern(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as ctx:
+                kp.write_report([_item("w1")], Path(tmp), file_name="owner_page.txt")
+        self.assertEqual(str(ctx.exception), get_message("MSG-KRP-FILENAME", name="owner_page.txt"))
+
 
 class TestPurity(unittest.TestCase):
     def test_module_has_no_network_import_and_no_hard_coded_word(self) -> None:

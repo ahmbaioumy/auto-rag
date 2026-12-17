@@ -180,7 +180,7 @@ class _Fixed:
 
 
 def _item_status(
-    item: km.KnowledgeItem, same_subject: Sequence[km.KnowledgeItem], day: _dt.date, settings: ResolveSettings, merged: frozenset[str],
+    item: km.KnowledgeItem, same_subject: Sequence[km.KnowledgeItem], day: _dt.date, settings: ResolveSettings, merged: dict[str, str],
 ) -> str:
     if item.admin_conflict:
         return ITEM_ADMIN_CONFLICT
@@ -191,7 +191,7 @@ def _item_status(
     if not item.traceable:
         return ITEM_UNTRACEABLE
     if item.item_id in merged:
-        return ITEM_CONFLICT
+        return merged[item.item_id]
     out = resolve(item.subject, item.scope, day, _Fixed(same_subject), settings)
     if item.item_id in out.winner_ids:
         return ITEM_CURRENT
@@ -199,7 +199,9 @@ def _item_status(
         return ITEM_CONFLICT
     if out.reason == REASON_NEEDS_CONFIRMATION and item.authority == _DRAFT:
         return ITEM_DRAFT
-    if out.reason == REASON_UNTRACEABLE:
+    if out.reason in (REASON_UNTRACEABLE, REASON_NEEDS_CONFIRMATION):
+        return ITEM_BLOCKED
+    if out.reason == REASON_CONFLICT:
         return ITEM_BLOCKED
     return ITEM_OUTRANKED
 
@@ -213,11 +215,10 @@ def _overlap_day(a: km.KnowledgeItem, b: km.KnowledgeItem, day: _dt.date) -> _dt
     return day if a.covers_date(day) and b.covers_date(day) else None
 
 
-def _merged_scope_conflicts(same_subject: Sequence[km.KnowledgeItem], day: _dt.date, settings: ResolveSettings) -> set[str]:
-    """Items whose scopes can apply together (no key with two values) and whose dates overlap are also resolved at the merged scope
-    on an overlap date; when that is a conflict naming both items, both are in the returned set."""
-    live = [i for i in same_subject if not i.admin_conflict and i.usable and i.trust_level != _NOT_USABLE_TRUST and i.traceable]
-    found: set[str] = set()
+def _merged_scope_statuses(same_subject: Sequence[km.KnowledgeItem], day: _dt.date, settings: ResolveSettings) -> dict[str, str]:
+    """Set report-date statuses for compatible pairs whose merged scope refuses or conflicts."""
+    live = [i for i in same_subject if not i.admin_conflict and i.usable and i.trust_level != _NOT_USABLE_TRUST]
+    found: dict[str, str] = {}
     for n, a in enumerate(live):
         for b in live[n + 1:]:
             if a.scope == b.scope or not _scopes_compatible(a, b):
@@ -226,18 +227,23 @@ def _merged_scope_conflicts(same_subject: Sequence[km.KnowledgeItem], day: _dt.d
             if when is None:
                 continue
             out = resolve(a.subject, {**a.scope, **b.scope}, when, _Fixed(same_subject), settings)
-            if out.reason == REASON_CONFLICT and {a.item_id, b.item_id} <= {s.item_id for s in out.sides}:
-                found.update((a.item_id, b.item_id))
+            sides = {s.item_id for s in out.sides}
+            if out.reason == REASON_CONFLICT and {a.item_id, b.item_id} <= sides:
+                found.update({a.item_id: ITEM_CONFLICT, b.item_id: ITEM_CONFLICT})
+            elif out.reason in (REASON_UNTRACEABLE, REASON_NEEDS_CONFIRMATION):
+                for item in (a, b):
+                    if item.traceable:
+                        found[item.item_id] = ITEM_BLOCKED
     return found
 
 
 def item_statuses(items: Sequence[km.KnowledgeItem], as_of: _dt.date, settings: ResolveSettings) -> list[str]:
     """One status per item, in the same order, decided by the same `resolve()` rules: `current` only for an item resolve() would pick,
-    and never for an item that conflicts with another at a scope both can apply to."""
+    and `blocked` when a report-date merged-scope refusal prevents a usable answer."""
     by_subject: dict[str, list[km.KnowledgeItem]] = {}
     for item in items:
         by_subject.setdefault(item.subject, []).append(item)
-    merged = {subject: frozenset(_merged_scope_conflicts(group, as_of, settings)) for subject, group in by_subject.items()}
+    merged = {subject: _merged_scope_statuses(group, as_of, settings) for subject, group in by_subject.items()}
     return [_item_status(i, by_subject[i.subject], as_of, settings, merged[i.subject]) for i in items]
 
 
