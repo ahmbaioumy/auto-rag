@@ -288,61 +288,92 @@ def _is_json(text: str) -> bool:
     return True
 
 
-def _definition_value(value: Any) -> str:
+_MSG_HIDDEN = "MSG-KRP-HIDDEN-FIELD"
+_Redact = Callable[[Any], Any]
+
+
+def _redact_raw(value: Any, names: frozenset[str], word: str) -> Any:
+    """Redact the RAW value (text, list items, mapping keys and values) before anything encodes it; a mapping whose keys collapse
+    to the same placeholder becomes a list of pairs so no value is dropped."""
+    if isinstance(value, str):
+        return redact_hidden(value, names, word)
+    if isinstance(value, list):
+        return [_redact_raw(v, names, word) for v in value]
+    if isinstance(value, dict):
+        pairs = [(redact_hidden(str(k), names, word), _redact_raw(v, names, word)) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))]
+        keys = [k for k, _ in pairs]
+        return dict(pairs) if len(set(keys)) == len(keys) else [[k, v] for k, v in pairs]
+    return value
+
+
+def _redactor(hidden_names: Collection[str] | None, placeholder: str | None) -> _Redact:
+    names = frozenset(str(n) for n in hidden_names if n) if hidden_names else frozenset()
+    if not names:
+        return lambda value: value
+    word = placeholder if placeholder is not None else _word(_MSG_HIDDEN)
+    return lambda value: _redact_raw(value, names, word)
+
+
+def _definition_value(value: Any, red: _Redact) -> str:
     """One value on one line, never ambiguous: None is the strings word, text is plain unless it could be mistaken for another
-    kind of value (JSON, the none word, a line break or backslash), in which case it is quoted; everything else is canonical JSON."""
+    kind of value (JSON, the none word, a line break or backslash), in which case it is quoted; everything else is canonical JSON.
+    The quoting is decided on the raw value; what is shown is the REDACTED value, so encoding can never hide a name from the redaction."""
     none_word = _word(_MSG_DEF_NONE)
     if value is None:
         return none_word
     if isinstance(value, str):
         risky = value == none_word or value.startswith("(") or "\n" in value or "\r" in value or "\\" in value
-        return canonical_json(value) if risky or _is_json(value) else value
-    return canonical_json(value)
+        shown = red(value)
+        return canonical_json(shown) if risky or _is_json(value) else shown
+    return canonical_json(red(value))
 
 
-def _definition_line(label: str, value: Any) -> str:
-    return f"{label}: {_definition_value(value)}"
+def _definition_line(label: str, value: Any, red: _Redact) -> str:
+    return f"{label}: {_definition_value(value, red)}"
 
 
 def _other_label(key: str) -> str:
     return _word(_MSG_DEF_OTHER, key=key if _PLAIN_KEY.fullmatch(key) else canonical_json(key))
 
 
-def _content_lines(content: dict[str, Any]) -> list[str]:
+def _content_lines(content: dict[str, Any], red: _Redact) -> list[str]:
     ordered = [key for key in _CONTENT_LABELLED if key in content] + sorted(key for key in content if key not in _CONTENT_LABEL_IDS)
     return [
-        _definition_line(_word(_CONTENT_LABEL_IDS[key]) if key in _CONTENT_LABEL_IDS else _other_label(key), content[key])
+        _definition_line(_word(_CONTENT_LABEL_IDS[key]) if key in _CONTENT_LABEL_IDS else _other_label(red(key)), content[key], red)
         for key in ordered
     ]
 
 
-def render_definition(item: "KnowledgeItem") -> str:
-    """The one canonical, UNREDACTED text of what an item says, one `label: value` line per piece, driven by `DEFINITION_FIELDS`
-    (every hashed field, and every key of `content` except the derived display keys, exactly as `definition_sha256` sees them).
-    Equal text exactly when equal `definition_sha256`, with no condition. Callers redact, then escape."""
+def render_definition(item: "KnowledgeItem", hidden_names: Collection[str] | None = None, placeholder: str | None = None) -> str:
+    """The one canonical text of what an item says, one `label: value` line per piece, driven by `DEFINITION_FIELDS` (every hashed
+    field, and every key of `content` except the derived display keys, exactly as `definition_sha256` sees them).
+    With no `hidden_names` it is the UNREDACTED identity text: equal exactly when equal `definition_sha256`, with no condition.
+    With `hidden_names` (an empty collection means none) it is the owner text: every raw value is redacted BEFORE it is quoted or
+    encoded, so no neighbouring character can protect a hidden name. Callers escape for their output format afterwards."""
+    red = _redactor(hidden_names, placeholder)
     shown = item.model_dump(mode="json", include=set(DEFINITION_FIELDS))
     shown["content"] = {key: value for key, value in shown["content"].items() if key not in DERIVED_DISPLAY_CONTENT_KEYS}
     lines: list[str] = []
     for field in DEFINITION_FIELDS:
         value = shown[field]
         if field == "content":
-            lines.extend(_content_lines(value))
+            lines.extend(_content_lines(value, red))
         elif field == "grain":
             keys = value["keys"]
-            lines.append(_definition_line(_word(_MSG_DEF_GRAIN_KEYS), keys if keys else None))
-            lines.append(_definition_line(_word(_MSG_DEF_GRAIN_TIME), value["time_grain"]))
+            lines.append(_definition_line(_word(_MSG_DEF_GRAIN_KEYS), keys if keys else None, red))
+            lines.append(_definition_line(_word(_MSG_DEF_GRAIN_TIME), value["time_grain"], red))
         elif field in _FIELD_LABEL_IDS:
-            lines.append(_definition_line(_word(_FIELD_LABEL_IDS[field]), value))
+            lines.append(_definition_line(_word(_FIELD_LABEL_IDS[field]), value, red))
         else:
-            lines.append(_definition_line(_other_label(field), value))
+            lines.append(_definition_line(_other_label(red(field)), value, red))
     return _LINE_BREAK.join(lines)
 
 
-def render_reading_line(item: "KnowledgeItem") -> str:
+def render_reading_line(item: "KnowledgeItem", hidden_names: Collection[str] | None = None, placeholder: str | None = None) -> str:
     """The readable formula, for reading only: a separate labelled line OUTSIDE the canonical text (it is derived, never hashed);
-    empty when the item has none. UNREDACTED: callers redact, then escape."""
+    empty when the item has none. Redacted like `render_definition` when `hidden_names` is given (raw value first, then encoded)."""
     value = item.content.get("formula_text")
-    return "" if value is None else _definition_line(_word(_MSG_DEF_READING), value)
+    return "" if value is None else _definition_line(_word(_MSG_DEF_READING), value, _redactor(hidden_names, placeholder))
 
 
 def build_provenance(

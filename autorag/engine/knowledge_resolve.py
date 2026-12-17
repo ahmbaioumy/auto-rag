@@ -8,7 +8,7 @@ order comes from `knowledge.authority_order`.
 from __future__ import annotations
 
 import datetime as _dt
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Collection, Protocol, Sequence
 
 from autorag.engine import knowledge_model as km
@@ -37,6 +37,9 @@ _VALIDITY_OPEN = "MSG-KNW-02-OPEN"
 _VALIDITY_UNTIL = "MSG-KNW-02-UNTIL"
 _DRAFT = "model_draft"
 _NOT_USABLE_TRUST = "not_usable"
+MSG_CONFLICT_DEFINITION = "MSG-KNW-05-DEF"
+_DEFINITION_SEPARATOR = " "
+_SOURCE_SEPARATOR = ", "
 _DEFINITION_JOIN = "\n  "  # raw line breaks only separate lines (values with one are quoted), so this keeps the text reversible
 
 
@@ -64,8 +67,9 @@ class Side:
     effective_from: _dt.date | None
     effective_to: _dt.date | None
     authority: str
-    definition: str = ""
-    definition_id: str = ""
+    definition: str
+    definition_id: str
+    item: km.KnowledgeItem = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -92,7 +96,7 @@ class Resolution:
 
 def _side(item: km.KnowledgeItem) -> Side:
     return Side(
-        item.item_id, item.source, item.effective_from, item.effective_to, item.authority, km.render_definition(item), km.definition_id(item),
+        item.item_id, item.source, item.effective_from, item.effective_to, item.authority, km.render_definition(item), km.definition_id(item), item,
     )
 
 
@@ -267,6 +271,22 @@ def _side_label(side: Side) -> str:
     return side.source.locator if side.source is not None else side.item_id
 
 
+def _definitions_words(sides: Sequence[Side], hidden_names: Collection[str]) -> str:
+    """One sentence per DISTINCT definition among ALL clashing sides (identical definitions are grouped, listing every source), each
+    with its short ID. The definition text is redacted on its raw values before it is encoded (`km.render_definition`)."""
+    groups: dict[str, list[Side]] = {}
+    for side in sides:
+        groups.setdefault(side.definition, []).append(side)
+    return _DEFINITION_SEPARATOR.join(
+        get_message(
+            MSG_CONFLICT_DEFINITION, sources=_SOURCE_SEPARATOR.join(_side_label(s) for s in group),
+            definition=km.render_definition(group[0].item, hidden_names).replace("\n", _DEFINITION_JOIN),
+            definition_id=group[0].definition_id,
+        )
+        for group in groups.values()
+    )
+
+
 @km.owner_boundary(km.KnowledgeRefusedError, _MSG_COULD_NOT_ANSWER)
 def render_message(out: Resolution, *, hidden_names: Collection[str]) -> str:
     """The plain-words message for a refusal; an answered question has none (empty text). Every hidden name in it (subject, source
@@ -276,12 +296,7 @@ def render_message(out: Resolution, *, hidden_names: Collection[str]) -> str:
     if out.message_id == MSG_EXPIRED:
         text = get_message(MSG_EXPIRED, subject=out.subject, date=out.as_of.isoformat(), validity=_validity_words(out))
     elif out.message_id == MSG_CONFLICT:
-        a, b = out.sides[0], out.sides[1]
-        text = get_message(
-            MSG_CONFLICT, subject=out.subject, source_a=_side_label(a), source_b=_side_label(b),
-            definition_a=a.definition.replace("\n", _DEFINITION_JOIN), definition_b=b.definition.replace("\n", _DEFINITION_JOIN),
-            id_a=a.definition_id, id_b=b.definition_id,
-        )
+        text = get_message(MSG_CONFLICT, subject=out.subject, definitions=_definitions_words(out.sides, hidden_names))
     else:
         text = get_message(out.message_id, subject=out.subject)
     return km.redact_hidden(text, hidden_names)

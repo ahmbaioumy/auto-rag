@@ -271,10 +271,12 @@ class TestHiddenNameDifferencesCollapseOnlyInTheWords(unittest.TestCase):
 
 
 class TestStringsForTheDefinitionWords(unittest.TestCase):
-    def test_the_conflict_message_has_room_for_both_definitions(self) -> None:
-        template = get_message("MSG-KNW-05", subject="s", source_a="A", source_b="B", definition_a="DA", definition_b="DB", id_a="11111111", id_b="22222222")
-        for token in ("DA", "DB", "11111111", "22222222"):
-            self.assertIn(token, template)
+    def test_the_conflict_message_has_room_for_every_definition_with_its_sources_and_id(self) -> None:
+        head = get_message("MSG-KNW-05", subject="s", definitions="LIST-OF-DEFINITIONS")
+        self.assertIn("LIST-OF-DEFINITIONS", head)
+        one = get_message("MSG-KNW-05-DEF", sources="SRC-A, SRC-B", definition="THE-DEFINITION", definition_id="11111111")
+        for token in ("SRC-A, SRC-B", "THE-DEFINITION", "11111111"):
+            self.assertIn(token, one)
 
 
 class TestCanonicalTextIsAFunctionOfTheHashedFieldsOnly(unittest.TestCase):
@@ -330,6 +332,7 @@ class TestClashMessageKeepsDistinctDefinitionsDistinct(unittest.TestCase):
         a = _item("a", content={"meaning": f"Amount; {unit_label}: AED", "unit": "GBP"})
         b = _item("b", content={"meaning": "Amount", "unit": f"AED; {unit_label}: GBP"})
         self.assertNotEqual(km.render_definition(a), km.render_definition(b))
+        self.assertNotEqual(_in_message(a), _in_message(b), "the transformed descriptions in the message must differ too")
         out = self._clash(a, b)
         self.assertEqual(out.message_id, "MSG-KNW-05")
         text = kr.render_message(out, hidden_names=())
@@ -352,6 +355,7 @@ class TestClashMessageKeepsDistinctDefinitionsDistinct(unittest.TestCase):
             self.assertIn(_in_message(first), text)
             self.assertIn(_in_message(second), text)
             self.assertNotEqual(km.render_definition(first), km.render_definition(second))
+            self.assertNotEqual(_in_message(first), _in_message(second), "the transformed descriptions in the message must differ too")
             checked += 1
         self.assertGreater(checked, 100, f"seed {SEED} must give many distinct clashing pairs")
 
@@ -392,6 +396,136 @@ class TestWordCacheFollowsTheFileContent(unittest.TestCase):
                 state["word"] = "New label"
                 second = km._word("MSG-KRP-DEF-kind")
         self.assertEqual((first, second), ("Old label", "New label"))
+
+
+_HIDDEN = frozenset({"store_costs", "account_users"})
+_AROUND = ("\n", "\r", "\t", '"', "\\", "'", "é", "\x01", "\x7f", "\u2028", "\u200b", "!", ".", ",", "(", ")", "/", ":", ";", " ", "<", "&")
+
+
+def _hidden_item(item_id: str, prefix: str, name: str, suffix: str) -> km.KnowledgeItem:
+    nested = {"note": [f"{prefix}{name}{suffix}", {f"{prefix}{name}{suffix}": 1}]}
+    return _item(
+        item_id, subject="sales", source=km.ItemSource(kind="pack", locator=f"packs/{item_id}"),
+        content={
+            "meaning": f"Value from{prefix}{name}{suffix}tail", "nested": nested, f"k{prefix}{name}": f"{suffix}{name}",
+            "formula_hash": "a" * 64, "formula_text": f"SUM({prefix}{name}{suffix})",
+        },
+    )
+
+
+class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
+    def test_a_line_break_before_a_hidden_name_does_not_hide_it_from_the_redaction(self) -> None:
+        item = _item("a", content={"meaning": "Value from\nstore_costs"})
+        shown = km.render_definition(item, _HIDDEN)
+        self.assertNotIn("store_costs", shown.lower())
+        self.assertIn(get_message("MSG-KRP-HIDDEN-FIELD"), shown)
+        self.assertIn("store_costs", km.render_definition(item), "the identity text stays unredacted")
+
+    def test_the_identity_text_ignores_the_redaction_arguments_default(self) -> None:
+        item = _item("a", content={"meaning": "Value from\nstore_costs"})
+        self.assertEqual(km.render_definition(item), km.render_definition(item, None))
+        self.assertEqual(km.render_definition(item), km.render_definition(item, ()))
+
+    def test_no_hidden_name_survives_any_neighbour_in_report_clash_message_and_reading_line(self) -> None:
+        items = []
+        for n, around in enumerate(_AROUND):
+            for m, name in enumerate(sorted(_HIDDEN)):
+                items.append(_hidden_item(f"h{n}_{m}", around, name, _AROUND[(n + 3) % len(_AROUND)]))
+        page = _render(items, hidden_names=_HIDDEN).lower()
+        for name in _HIDDEN:
+            self.assertNotIn(name, page)
+        self.assertIn(get_message("MSG-KRP-HIDDEN-FIELD").lower(), page)
+        for item in items:
+            reading = km.render_reading_line(item, _HIDDEN)
+            for name in _HIDDEN:
+                self.assertNotIn(name, reading.lower(), repr(item.content["formula_text"]))
+        for first, second in zip(items[0::2], items[1::2]):
+            out = kr.resolve("sales", {}, _DAY, NS(read_items=lambda: [first, second]), kr.ResolveSettings(km.AUTHORITY_NAMES))
+            self.assertEqual(out.message_id, "MSG-KNW-05")
+            text = kr.render_message(out, hidden_names=_HIDDEN).lower()
+            for name in _HIDDEN:
+                self.assertNotIn(name, text, repr(first.content["meaning"]))
+            self.assertIn(km.definition_id(first), text)
+            self.assertIn(km.definition_id(second), text)
+
+    def test_hidden_names_inside_nested_values_and_keys_are_redacted_and_no_value_is_lost(self) -> None:
+        item = _item("a", content={"nested": {"store_costs": 1, "account_users": 2, "plain": 3}})
+        shown = km.render_definition(item, _HIDDEN)
+        for name in _HIDDEN:
+            self.assertNotIn(name, shown)
+        for value in ("1", "2", "3"):
+            self.assertIn(value, shown)
+
+    def test_two_meanings_that_differ_only_in_a_hidden_name_give_the_same_owner_text_and_two_ids(self) -> None:
+        a = _item("a", content={"meaning": "Value from\nstore_costs"})
+        b = _item("b", content={"meaning": "Value from\naccount_users"})
+        self.assertNotEqual(km.render_definition(a), km.render_definition(b))
+        self.assertEqual(km.render_definition(a, _HIDDEN), km.render_definition(b, _HIDDEN))
+        self.assertNotEqual(km.definition_id(a), km.definition_id(b))
+        visible = _item("c", content={"meaning": "Value from\nsomething else"})
+        self.assertNotEqual(km.render_definition(a, _HIDDEN), km.render_definition(visible, _HIDDEN))
+
+
+class TestClashDescribesEveryDistinctDefinition(unittest.TestCase):
+    @staticmethod
+    def _unit_item(ident: str, unit: str) -> km.KnowledgeItem:
+        return _item(ident, content={"unit": unit}, source=km.ItemSource(kind="pack", locator="packs/" + ident))
+
+    @staticmethod
+    def _clash(items: list[km.KnowledgeItem]) -> kr.Resolution:
+        return kr.resolve("s", {}, _DAY, NS(read_items=lambda: list(items)), kr.ResolveSettings(km.AUTHORITY_NAMES))
+
+    def _message(self, items: list[km.KnowledgeItem]) -> str:
+        out = self._clash(items)
+        self.assertEqual((out.reason, out.message_id), (kr.REASON_CONFLICT, "MSG-KNW-05"))
+        return kr.render_message(out, hidden_names=())
+
+    def test_two_agreeing_sides_and_one_disagreeing_side_show_the_disagreeing_definition_and_its_id(self) -> None:
+        a, b = self._unit_item("a", "AED"), self._unit_item("b", "AED")
+        gbp, eur = self._unit_item("c", "GBP"), self._unit_item("c", "EUR")
+        gbp_message, eur_message = self._message([a, b, gbp]), self._message([a, b, eur])
+        self.assertNotEqual(gbp_message, eur_message)
+        self.assertIn("GBP", gbp_message)
+        self.assertIn("EUR", eur_message)
+        self.assertIn(km.definition_id(gbp), gbp_message)
+        self.assertIn(km.definition_id(eur), eur_message)
+        self.assertIn(km.definition_id(a), gbp_message)
+
+    def test_identical_definitions_are_described_once_with_all_their_sources(self) -> None:
+        a, b, c = self._unit_item("a", "AED"), self._unit_item("b", "AED"), self._unit_item("c", "GBP")
+        text = self._message([a, b, c])
+        self.assertEqual(text.count(f"definition ID {km.definition_id(a)}"), 1)
+        self.assertEqual(text.count(f"definition ID {km.definition_id(c)}"), 1)
+        for locator in ("packs/a", "packs/b", "packs/c"):
+            self.assertIn(locator, text)
+
+    def test_n_sided_clashes_list_every_distinct_definition_and_follow_every_change(self) -> None:
+        rng = random.Random(SEED)
+        fixed = {"subject": "s", "scope": {}, "authority": "installed_pack", "owner": "system", "effective_from": None, "effective_to": None}
+        defs = [_random_item(rng, n).model_copy(update=fixed) for n in range(60)]
+        checked = 0
+        for trial in range(90):
+            pool = rng.sample(defs, rng.randint(2, 3))
+            sides = [
+                pool[rng.randrange(len(pool))].model_copy(
+                    update={"item_id": f"n{trial}_{i}", "source": km.ItemSource(kind="pack", locator=f"packs/n{trial}_{i}")}
+                )
+                for i in range(rng.randint(2, 5))
+            ]
+            distinct = {km.definition_sha256(s) for s in sides}
+            if len(distinct) < 2:
+                continue
+            text = self._message(sides)
+            for side in sides:
+                self.assertIn(f"definition ID {km.definition_id(side)}", text)
+            self.assertEqual(text.count("definition ID "), len(distinct))
+            changed = range(len(sides)) if trial < 30 else [rng.randrange(len(sides))]
+            for i in changed:
+                bump = sides[i].model_copy(update={"content": {**sides[i].content, "unit": f"CHANGED-{trial}-{i}"}})
+                other = sides[:i] + [bump] + sides[i + 1:]
+                self.assertNotEqual(self._message(other), text, f"trial {trial}, side {i}")
+            checked += 1
+        self.assertGreater(checked, 40, f"seed {SEED} must give many multi-sided clashes")
 
 
 if __name__ == "__main__":

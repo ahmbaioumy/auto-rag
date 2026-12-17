@@ -104,12 +104,14 @@ class _Page:
         return self.text(f"MSG-KRP-ADD-{form}")
 
     def what_cell(self, item: km.KnowledgeItem) -> str:
-        """The whole definition (`km.render_definition`), then the readable formula line (if any), redacted, then escaped line by
-        line, then the short definition ID."""
-        reading = km.render_reading_line(item)
-        text = km.render_definition(item) + ("\n" + reading if reading else "")
-        shown = km.redact_hidden(text, self.hidden_names, self.text("MSG-KRP-HIDDEN-FIELD"))
-        lines = shown.split("\n") + [km.definition_id_words(item)]
+        """The whole definition (`km.render_definition`), then the readable formula line (if any), each REDACTED on its raw values
+        before it is encoded (`hidden_names`), then escaped line by line, then the short definition ID (never redacted)."""
+        word = self.text("MSG-KRP-HIDDEN-FIELD")
+        lines = km.render_definition(item, self.hidden_names, word).split("\n")
+        reading = km.render_reading_line(item, self.hidden_names, word)
+        if reading:
+            lines.append(reading)
+        lines.append(km.definition_id_words(item))
         return "<br>".join(html_text(line) for line in lines)
 
     def status_words(self, item: km.KnowledgeItem, status: str) -> str:
