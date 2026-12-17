@@ -860,7 +860,10 @@ class KnowledgeStore:
             try:
                 self._unpin(session)
             except StoreRefusedError:
-                pass
+                try:
+                    self._audit("knowledge_pin_release_refused", "KNW-PIN-02", unpin_refused=1)
+                except StoreRefusedError:
+                    pass
             raise
         self._unpin(session)
 

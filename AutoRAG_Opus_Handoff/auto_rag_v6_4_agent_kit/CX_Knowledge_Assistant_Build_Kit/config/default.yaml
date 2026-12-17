@@ -1,6 +1,6 @@
 # =============================================================================
 # CX Knowledge Assistant - default configuration values
-# Generated in sync with config/config.schema.yaml (224 settings, 17 locked).
+# Generated in sync with config/config.schema.yaml (248 settings, 22 locked).
 # =============================================================================
 
 app:
@@ -156,6 +156,17 @@ knowledge:
   - COALESCE
   - CAST
   report_file_name: knowledge_report.html
+  report_sections:
+  - summary
+  - attention
+  - items
+  report_attention_statuses:
+  - admin_conflict
+  - not_usable
+  - untraceable
+  - conflict
+  - needs_confirmation
+  - blocked
   commit_lock_wait_sec: 30
   rename_retry_count: 5
   rename_retry_wait_ms: 200

@@ -1383,8 +1383,64 @@ knowledge:
     admin_label: Knowledge report file name
     description: File name of the readable page that lists every saved fact in plain words - where it came from, who decided it, and for which dates and scope.
     recommended: knowledge_report.html
+    pattern: '[A-Za-z0-9][A-Za-z0-9._ -]*\.html'
+    pattern_message: MSG-KRP-FILENAME
     group: knowledge
     tier: Basic
+  report_sections:
+    type: list[string]
+    default:
+    - summary
+    - attention
+    - items
+    allowed:
+    - summary
+    - attention
+    - items
+    allowed_message: MSG-KRP-BADSECTION
+    screen: Knowledge > Versions
+    help: Which parts the readable knowledge page shows, in this order - summary, attention (facts that need a look) and items (every saved fact). Remove a name to hide that part.
+    admin_label: Parts of the knowledge report
+    description: Which parts the readable knowledge page shows, and in what order. The summary counts the facts, attention lists the ones that need an admin to look at them, and items lists every saved fact in plain words.
+    recommended:
+    - summary
+    - attention
+    - items
+    group: knowledge
+    tier: Advanced
+  report_attention_statuses:
+    type: list[string]
+    default:
+    - admin_conflict
+    - not_usable
+    - untraceable
+    - conflict
+    - needs_confirmation
+    - blocked
+    allowed:
+    - admin_conflict
+    - not_usable
+    - expired
+    - not_yet_effective
+    - untraceable
+    - conflict
+    - needs_confirmation
+    - blocked
+    - outranked
+    allowed_message: MSG-KRP-BADSTATUS
+    screen: Knowledge > Versions
+    help: Which kinds of unused facts the knowledge page lists under "Needs attention". Facts whose dates ended (expired), have not started (not_yet_effective) or are simply outranked are normal history, so they are left out by default.
+    admin_label: Which unused facts need attention
+    description: Choose which kinds of facts that are not being used are listed under "Needs attention" on the knowledge page. By default those that need an admin to act - a clash with an admin fact, a clash between equal sources, a missing source, an unconfirmed draft - are listed; expired or outranked facts are normal history and are not.
+    recommended:
+    - admin_conflict
+    - not_usable
+    - untraceable
+    - conflict
+    - needs_confirmation
+    - blocked
+    group: knowledge
+    tier: Advanced
   commit_lock_wait_sec:
     type: int
     default: 30

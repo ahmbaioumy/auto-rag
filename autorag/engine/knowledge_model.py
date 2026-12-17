@@ -33,6 +33,17 @@ _ENCODING = "utf-8"
 _KIND_FALLBACK = "x"
 
 
+def additivity_parts(value: str | None) -> tuple[str | None, str | None]:
+    """Split a stored additivity into (form, detail): form is additive, non_additive or semi_additive; detail is the reason or time rule, if any."""
+    if value is None:
+        return None, None
+    if value.startswith(_NON_PREFIX):
+        return _ADDITIVE_PLAIN[1], value[len(_NON_PREFIX):]
+    if value.startswith(_SEMI_PREFIX):
+        return _SEMI_PREFIX.rstrip(":"), value[len(_SEMI_PREFIX):]
+    return value, None
+
+
 class ItemSource(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     kind: str

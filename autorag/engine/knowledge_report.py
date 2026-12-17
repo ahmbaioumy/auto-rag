@@ -1,37 +1,46 @@
 """WO-G3-KNOW S4 (D9): owner-readable static HTML report of the saved knowledge items.
 
-Uses the G2 safe-HTML helpers (`html_text`, `_el`) and the G2 page style; every word comes from strings.en.yaml and every
-structural choice from the `knowledge_report` section of g1_config.yaml. Hidden objects only ever appear as the opaque ids the
-importer already put in the items, so no real hidden name can reach the page.
+Uses the G2 safe-HTML helpers (`html_text`, `_el`) and the G2 page style; every word comes from strings.en.yaml. Which sections
+show and which statuses count as "needs attention" are the admin settings `knowledge.report_sections` and
+`knowledge.report_attention_statuses`. Each item's status is decided by `knowledge_resolve.item_statuses`, i.e. by the same rules
+as `resolve()`. Hidden objects only ever appear as the opaque ids the importer already put in the items, so no real hidden name
+can reach the page.
 """
 
 from __future__ import annotations
 
+import datetime as _dt
 import os
 from pathlib import Path
 from typing import Callable, Sequence
 
 from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_resolve as kr
 from autorag.engine.config import ConfigService, get_message
 from autorag.engine.discovery_report import _el, html_text
 
 __all__ = ["render_report", "write_report", "html_text", "_el"]
 
-_SECTION = "knowledge_report"
+# Report format constants (not admin settings, OWN-10 n/a): each is a lookup key into strings.en.yaml or the name of a section
+# builder below; test_g3_report proves that every key has its words and that the section names match the schema's allowed list.
+_SOURCE_KINDS = ("pack", "snapshot", "relationship", "fixture", "admin_edit", "model_draft")
+_OTHER_SOURCE_KIND = "other"
+_SECTION_NAMES = ("summary", "attention", "items")
+_COLUMNS = ("subject", "source", "scope", "dates", "grain", "additivity", "authority", "status")
+_SEMI = "semi_additive"
+_NON = "non_additive"
 
 
 class _Page:
-    def __init__(self, items: Sequence[km.KnowledgeItem], svc: ConfigService) -> None:
+    def __init__(self, items: Sequence[km.KnowledgeItem], svc: ConfigService, as_of: _dt.date) -> None:
         self.svc = svc
+        cfg = svc.load()
+        self.sections = list(dict.fromkeys(str(s) for s in cfg.get("knowledge.report_sections")))
+        self.attention_statuses = {str(s) for s in cfg.get("knowledge.report_attention_statuses")}
         self.items = list(items)
+        self.statuses = kr.item_statuses(self.items, as_of, kr.ResolveSettings.from_config(svc))
+        self.rows = list(zip(self.items, self.statuses))
         self._words: dict[tuple[str, tuple[tuple[str, str], ...]], str] = {}
-        self._settings: dict[str, object] = {}
-        self.kinds = [str(k) for k in self.r("source_kinds")]
-
-    def r(self, key: str) -> object:
-        if key not in self._settings:
-            self._settings[key] = self.svc.engine_setting(_SECTION, key)
-        return self._settings[key]
 
     def t(self, message_id: str, **fields: object) -> str:
         return html_text(self.text(message_id, **fields))
@@ -43,24 +52,13 @@ class _Page:
         return self._words[key]
 
     # ---- one item, in plain words -------------------------------------------------------
-    def status_key(self, item: km.KnowledgeItem) -> str:
-        flags = {
-            "admin_conflict": item.admin_conflict,
-            "untraceable": not item.traceable,
-            "not_usable": (not item.usable) or item.trust_level == str(self.r("not_usable_trust")),
-        }
-        for key in self.r("status_order"):
-            if flags[str(key)]:
-                return str(key)
-        return str(self.r("status_current"))
-
     def source_words(self, item: km.KnowledgeItem) -> str:
         if item.source is None:
             return self.text("MSG-KRP-SRC-none")
         kind = item.source.kind
-        if kind in self.kinds:
+        if kind in _SOURCE_KINDS:
             return self.text(f"MSG-KRP-SRC-{kind}", locator=item.source.locator)
-        return self.text(f"MSG-KRP-SRC-{self.r('other_source_kind')}", kind=kind, locator=item.source.locator)
+        return self.text(f"MSG-KRP-SRC-{_OTHER_SOURCE_KIND}", kind=kind, locator=item.source.locator)
 
     def scope_words(self, item: km.KnowledgeItem) -> str:
         if not item.scope:
@@ -85,41 +83,48 @@ class _Page:
             bits.append(self.text("MSG-KRP-GRAIN-time", time_grain=item.grain.time_grain))
         return "; ".join(bits) if bits else self.text("MSG-KRP-GRAIN-none")
 
-    def status_words(self, item: km.KnowledgeItem) -> str:
-        words = self.text(f"MSG-KRP-STATUS-{self.status_key(item)}")
+    def additivity_words(self, item: km.KnowledgeItem) -> str:
+        form, detail = km.additivity_parts(item.additivity)
+        if form is None:
+            return self.text("MSG-KRP-ADD-none")
+        if form == _SEMI and detail:
+            return self.text("MSG-KRP-ADD-semi_additive", how=self.text(f"MSG-KRP-ADD-semi-{detail}"))
+        if form == _NON and detail:
+            return self.text("MSG-KRP-ADD-non_additive_why", why=detail)
+        return self.text(f"MSG-KRP-ADD-{form}")
+
+    def status_words(self, item: km.KnowledgeItem, status: str) -> str:
+        words = self.text(f"MSG-KRP-STATUS-{status}")
         if item.content.get("row_ratio_average"):
             words += " (" + self.text("MSG-KRP-ROWRATIO") + ")"
         return words
 
-    def row(self, item: km.KnowledgeItem) -> str:
+    def row(self, item: km.KnowledgeItem, status: str) -> str:
         cells = (
             item.subject, self.source_words(item), self.scope_words(item), self.date_words(item), self.grain_words(item),
-            self.text(f"MSG-KRP-AUTH-{item.authority}"), self.status_words(item),
+            self.additivity_words(item), self.text(f"MSG-KRP-AUTH-{item.authority}"), self.status_words(item, status),
         )
-        return _el("tr", "".join(_el("td", html_text(c)) for c in cells), f"item item-{self.status_key(item)}")
+        return _el("tr", "".join(_el("td", html_text(c)) for c in cells), f"item item-{status}")
 
-    def table(self, items: Sequence[km.KnowledgeItem]) -> str:
-        cols = ("subject", "source", "scope", "dates", "grain", "authority", "status")
-        head = _el("tr", "".join(_el("th", self.t(f"MSG-KRP-COL-{c}")) for c in cols))
-        return _el("table", head + "".join(self.row(i) for i in items))
+    def table(self, rows: Sequence[tuple[km.KnowledgeItem, str]]) -> str:
+        head = _el("tr", "".join(_el("th", self.t(f"MSG-KRP-COL-{c}")) for c in _COLUMNS))
+        return _el("table", head + "".join(self.row(i, s) for i, s in rows))
 
     # ---- sections -----------------------------------------------------------------------
-    def attention_items(self) -> list[km.KnowledgeItem]:
-        current = str(self.r("status_current"))
-        return [i for i in self.items if self.status_key(i) != current]
+    def attention_rows(self) -> list[tuple[km.KnowledgeItem, str]]:
+        return [(i, s) for i, s in self.rows if s in self.attention_statuses]
 
     def summary(self) -> str:
-        attention = self.attention_items()
-        usable = len(self.items) - len(attention)
+        current = sum(1 for s in self.statuses if s == kr.ITEM_CURRENT)
         lines = (
             self.t("MSG-KRP-SUM-items", n=len(self.items)),
-            self.t("MSG-KRP-SUM-usable", n=usable),
-            self.t("MSG-KRP-SUM-attention", n=len(attention)),
+            self.t("MSG-KRP-SUM-usable", n=current),
+            self.t("MSG-KRP-SUM-attention", n=len(self.attention_rows())),
         )
         return _el("ul", "".join(_el("li", line) for line in lines))
 
     def attention(self) -> str:
-        listed = self.attention_items()
+        listed = self.attention_rows()
         if not listed:
             return _el("p", self.t("MSG-KRP-ATT-none"))
         return _el("p", self.t("MSG-KRP-ATT-intro")) + self.table(listed)
@@ -127,11 +132,11 @@ class _Page:
     def all_items(self) -> str:
         if not self.items:
             return _el("p", self.t("MSG-KRP-ITEMS-none"))
-        return self.table(self.items)
+        return self.table(self.rows)
 
     def page(self) -> str:
         builders: dict[str, Callable[[], str]] = {"summary": self.summary, "attention": self.attention, "items": self.all_items}
-        order = [str(s) for s in self.r("sections")]
+        order = self.sections
         nav = _el(
             "nav", self.t("MSG-KRP-NAV") + ": " + " ".join(_el("a", self.t(f"MSG-KRP-SEC-{s}"), href=f"#{s}") for s in order)
         )
@@ -143,12 +148,19 @@ class _Page:
         return "<!DOCTYPE html>\n" + _el("html", head + body, lang="en") + "\n"
 
 
-def render_report(items: Sequence[km.KnowledgeItem], *, config_service: ConfigService | None = None) -> str:
-    return _Page(items, config_service or ConfigService()).page()
+def render_report(
+    items: Sequence[km.KnowledgeItem], *, as_of: _dt.date | None = None, config_service: ConfigService | None = None
+) -> str:
+    return _Page(items, config_service or ConfigService(), as_of or _dt.date.today()).page()
 
 
 def write_report(
-    items: Sequence[km.KnowledgeItem], folder: Path | str, *, file_name: str | None = None, config_service: ConfigService | None = None
+    items: Sequence[km.KnowledgeItem],
+    folder: Path | str,
+    *,
+    file_name: str | None = None,
+    as_of: _dt.date | None = None,
+    config_service: ConfigService | None = None,
 ) -> Path:
     svc = config_service or ConfigService()
     name = file_name if file_name is not None else str(svc.load().get("knowledge.report_file_name"))
@@ -156,6 +168,6 @@ def write_report(
         raise ValueError(get_message("MSG-KRP-FILENAME", name=name))
     target = Path(folder) / name
     tmp = target.with_name(target.name + ".part")
-    tmp.write_text(render_report(items, config_service=svc), encoding="utf-8", newline="\n")
+    tmp.write_text(render_report(items, as_of=as_of, config_service=svc), encoding="utf-8", newline="\n")
     os.replace(tmp, target)
     return target

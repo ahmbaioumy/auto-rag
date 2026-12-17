@@ -195,14 +195,24 @@ def _make_section_model(group: str, entries: dict[str, dict[str, Any]]) -> type[
             validators[f"validate_{key}_date"] = field_validator(key)(_validate_date)
         elif declared_type == "list[string]" and meta.get("allowed"):
 
-            def _validate_allowed(cls: Any, v: Any, _k: str = dotted, _ok: tuple[str, ...] = tuple(meta["allowed"])) -> Any:
+            def _validate_allowed(
+                cls: Any, v: Any, _ok: tuple[str, ...] = tuple(meta["allowed"]), _msg: str = str(meta.get("allowed_message") or "MSG-KNW-11")
+            ) -> Any:
                 if v is not None:
                     for name in v:
                         if name not in _ok:
-                            raise ValueError(get_message("MSG-KNW-11"))
+                            raise ValueError(get_message(_msg))
                 return v
 
             validators[f"validate_{key}_allowed"] = field_validator(key)(_validate_allowed)
+        elif declared_type == "string" and meta.get("pattern"):
+
+            def _validate_pattern(cls: Any, v: Any, _rx: re.Pattern[str] = re.compile(str(meta["pattern"])), _msg: str = str(meta["pattern_message"])) -> Any:
+                if v is not None and not _rx.fullmatch(v):
+                    raise ValueError(get_message(_msg, name=v))
+                return v
+
+            validators[f"validate_{key}_pattern"] = field_validator(key)(_validate_pattern)
 
     return create_model(
         f"ConfigSection_{group}",

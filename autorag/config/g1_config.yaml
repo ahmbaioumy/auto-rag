@@ -327,12 +327,3 @@ discovery_report:
     .rel-rejected .tag, .q-rejected .tag { background: #e3e3e3; }
     .hidden { color: #8a4b00; font-style: italic; }
     ul { margin: 4px 0 4px 20px; padding: 0; }
-
-knowledge_report:
-  # Engine-internal (not admin-editable): page structure of the owner knowledge report (WO-G3-KNOW S4). The file name is the admin setting knowledge.report_file_name.
-  sections: [summary, attention, items]
-  source_kinds: [pack, snapshot, relationship, fixture, admin_edit, model_draft]
-  other_source_kind: other
-  status_current: current
-  status_order: [admin_conflict, untraceable, not_usable]
-  not_usable_trust: not_usable

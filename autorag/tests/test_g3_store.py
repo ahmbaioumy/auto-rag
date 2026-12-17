@@ -1096,6 +1096,20 @@ class TestSqliteBusyRefusal(StoreCase):
         with closing(self.meta()) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM reader_pins").fetchone()[0], 2)
 
+    def test_a_refused_unpin_on_an_errored_reader_is_written_to_the_audit_log_without_text(self) -> None:
+        store = self.new_store()
+        store.publish_items(_batch("one"))
+        before = len([e for e in store.audit_events() if e["rule_id"] == "KNW-PIN-02"])
+        with mock.patch.object(store, "_unpin", side_effect=ks.StoreRefusedError("MSG-KNW-39")):
+            with self.assertRaises(RuntimeError) as ctx:
+                with store.reader():
+                    raise RuntimeError("original")
+        self.assertEqual(str(ctx.exception), "original")
+        events = [e for e in store.audit_events() if e["rule_id"] == "KNW-PIN-02"]
+        self.assertEqual(len(events), before + 1)
+        self.assertEqual(events[-1]["kind"], "knowledge_pin_release_refused")
+        self.assertEqual(events[-1]["details"], {"unpin_refused": 1})
+
     def test_a_refused_unpin_after_a_clean_body_is_still_reported(self) -> None:
         store = self.new_store()
         store.publish_items(_batch("one"))

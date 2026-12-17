@@ -603,6 +603,22 @@ class TestMeasureAgainstAdminFormula(unittest.TestCase):
     def test_an_admin_formula_that_names_a_different_measure_is_a_clash(self) -> None:
         self.assertTrue(self._flagged("returns_amount"))
 
+    def _flags(self, system_additivity: str | None, admin_additivity: str | None) -> dict[str, bool]:
+        common = dict(kind="measure", subject="s", source=km.ItemSource(kind="fixture", locator="x"), provenance=km.Provenance(item_sha256="a" * 64))
+        system = km.KnowledgeItem(item_id="system", authority="installed_pack", owner="system", additivity=system_additivity, content={"unit": "count"}, **common)  # type: ignore[arg-type]
+        admin = km.KnowledgeItem(
+            item_id="admin", authority="verified_admin", owner="admin", additivity=admin_additivity,  # type: ignore[arg-type]
+            content={"formula_hash": "f", "measure_ref": "s"}, **common,
+        )
+        return {i.item_id: i.admin_conflict for i in ki.mark_admin_conflicts([system, admin])}
+
+    def test_a_measure_and_a_formula_that_state_different_additivity_are_a_clash(self) -> None:
+        self.assertEqual(self._flags("additive", "non_additive"), {"system": True, "admin": False})
+
+    def test_a_measure_and_a_formula_with_the_same_or_unstated_additivity_are_not_a_clash(self) -> None:
+        self.assertEqual(self._flags("additive", "additive"), {"system": False, "admin": False})
+        self.assertEqual(self._flags(None, "non_additive"), {"system": False, "admin": False})
+
 
 class TestGuardAndPurity(unittest.TestCase):
     def test_socket_guard_is_active(self) -> None:

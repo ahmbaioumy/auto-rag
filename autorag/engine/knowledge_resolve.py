@@ -95,7 +95,9 @@ def _covers_scope(item: km.KnowledgeItem, scope: dict[str, str]) -> bool:
 
 
 def _definition(item: km.KnowledgeItem) -> str:
-    return km.canonical_json({"content": item.content, "additivity": item.additivity})
+    return km.canonical_json(
+        {"kind": item.kind, "grain": item.grain.model_dump(mode="json"), "additivity": item.additivity, "content": item.content}
+    )
 
 
 def _scope_key(item: km.KnowledgeItem) -> tuple[tuple[str, str], ...]:
@@ -157,6 +159,59 @@ def resolve(subject: str, scope: dict[str, str], as_of: _dt.date, store_reader: 
         status=STATUS_RESOLVED, subject=subject, as_of=as_of, winner_ids=winners, ignored_ids=ignored,
         admin_conflict_ids=admin_ids, same_content=len(winners) > 1,
     )
+
+
+ITEM_CURRENT = "current"
+ITEM_ADMIN_CONFLICT = "admin_conflict"
+ITEM_NOT_USABLE = "not_usable"
+ITEM_EXPIRED = "expired"
+ITEM_NOT_YET = "not_yet_effective"
+ITEM_UNTRACEABLE = "untraceable"
+ITEM_CONFLICT = "conflict"
+ITEM_DRAFT = "needs_confirmation"
+ITEM_BLOCKED = "blocked"
+ITEM_OUTRANKED = "outranked"
+ITEM_STATUSES: tuple[str, ...] = (
+    ITEM_CURRENT, ITEM_ADMIN_CONFLICT, ITEM_NOT_USABLE, ITEM_EXPIRED, ITEM_NOT_YET, ITEM_UNTRACEABLE, ITEM_CONFLICT, ITEM_DRAFT,
+    ITEM_BLOCKED, ITEM_OUTRANKED,
+)
+
+
+class _Fixed:
+    def __init__(self, items: Sequence[km.KnowledgeItem]) -> None:
+        self._items = list(items)
+
+    def read_items(self) -> list[km.KnowledgeItem]:
+        return list(self._items)
+
+
+def _item_status(item: km.KnowledgeItem, same_subject: Sequence[km.KnowledgeItem], day: _dt.date, settings: ResolveSettings) -> str:
+    if item.admin_conflict:
+        return ITEM_ADMIN_CONFLICT
+    if not item.usable or item.trust_level == _NOT_USABLE_TRUST:
+        return ITEM_NOT_USABLE
+    if not item.covers_date(day):
+        return ITEM_NOT_YET if _not_yet(item, day) else ITEM_EXPIRED
+    if not item.traceable:
+        return ITEM_UNTRACEABLE
+    out = resolve(item.subject, item.scope, day, _Fixed(same_subject), settings)
+    if item.item_id in out.winner_ids:
+        return ITEM_CURRENT
+    if out.reason == REASON_CONFLICT and item.item_id in {s.item_id for s in out.sides}:
+        return ITEM_CONFLICT
+    if out.reason == REASON_NEEDS_CONFIRMATION and item.authority == _DRAFT:
+        return ITEM_DRAFT
+    if out.reason == REASON_UNTRACEABLE:
+        return ITEM_BLOCKED
+    return ITEM_OUTRANKED
+
+
+def item_statuses(items: Sequence[km.KnowledgeItem], as_of: _dt.date, settings: ResolveSettings) -> list[str]:
+    """One status per item, in the same order, decided by the same `resolve()` rules: `current` only for an item resolve() would pick."""
+    by_subject: dict[str, list[km.KnowledgeItem]] = {}
+    for item in items:
+        by_subject.setdefault(item.subject, []).append(item)
+    return [_item_status(i, by_subject[i.subject], as_of, settings) for i in items]
 
 
 def _validity_words(out: Resolution) -> str:

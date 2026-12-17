@@ -451,10 +451,20 @@ def _same_definition(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
         measure, formula = (a, b) if ha is None else (b, a)
         if measure.kind == _KIND_MEASURE:
             ref = formula.content.get("measure_ref")
-            return ref is None or ref == measure.subject
+            return (ref is None or ref == measure.subject) and _additivity_agrees(a, b)
     if ha is not None and hb is not None:
-        return ha == hb and (a.additivity is None or b.additivity is None or a.additivity == b.additivity)
+        return ha == hb and _additivity_agrees(a, b)
     return a.content == b.content
+
+
+def _additivity_agrees(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
+    return a.additivity is None or b.additivity is None or a.additivity == b.additivity
+
+
+def carry_admin_items(previous: Sequence[km.KnowledgeItem], rebuilt: Sequence[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
+    """C5: a rebuild never drops an admin item; one missing from the rebuilt list is carried over unchanged from the previous generation."""
+    present = {i.item_id for i in rebuilt}
+    return list(rebuilt) + [i for i in previous if i.owner == _OWNER_ADMIN and i.item_id not in present]
 
 
 def mark_admin_conflicts(items: Sequence[km.KnowledgeItem]) -> list[km.KnowledgeItem]:

@@ -19,7 +19,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import knowledge_store as ks
 from autorag.engine.config import ConfigService, get_message
-from autorag.testsupport import g3_netguard
+from autorag.testsupport import g3_netguard, g3_oracle
 from autorag.tests import test_core_purity, test_g3_import as imp, test_g3_store as st
 
 _G3_DIR = Path(__file__).resolve().parent / "fixtures" / "g3"
@@ -84,13 +84,14 @@ class _Items:
 
 
 def _plain(authority: str, scope: dict[str, str], start: dt.date | None, end: dt.date | None, formula: str, *, traceable: bool = True,
-           item_id: str = "x", owner: str = "system", admin_conflict: bool = False, subject: str = "subj") -> km.KnowledgeItem:
+           item_id: str = "x", owner: str = "system", admin_conflict: bool = False, subject: str = "subj", **more: Any) -> km.KnowledgeItem:
+    kind = more.pop("kind", "metric")
     source = km.ItemSource(kind="fixture", locator=f"fixture:{item_id}", file="f.yaml") if traceable else None
     prov = km.Provenance(item_sha256="a" * 64) if traceable else None
     return km.KnowledgeItem(
-        item_id=item_id, kind="metric", subject=subject, scope=scope, effective_from=start, effective_to=end, authority=authority,  # type: ignore[arg-type]
+        item_id=item_id, kind=kind, subject=subject, scope=scope, effective_from=start, effective_to=end, authority=authority,  # type: ignore[arg-type]
         owner=owner, source=source, provenance=prov, traceable=traceable, content={"formula_hash": formula}, content_sha256="c" * 64,  # type: ignore[arg-type]
-        admin_conflict=admin_conflict,
+        admin_conflict=admin_conflict, **more,
     )
 
 
@@ -159,6 +160,9 @@ class TestAnswerKeyVectors(unittest.TestCase):
         self.assertEqual(expect["status"], "rejected_at_build")
         rejected = {r.item_id: r for r in self.imported.rejected if r.code == imp.ki.CODE_BAD_RANGE}
         self.assertEqual(set(rejected), {r["item_id"] for r in expect["rejected_items"]})
+        for item_id, row in rejected.items():
+            self.assertEqual(row.code, imp.ki.CODE_BAD_RANGE, item_id)
+            self.assertEqual(row.message, get_message("MSG-KNW-08", subject="conf_013"), item_id)
         out = self._resolve("conf_013")
         self.assertEqual((out.status, out.message_id), ("unknown", "MSG-KNW-01"))
 
@@ -217,6 +221,27 @@ class TestAdminItemSurvivesRebuild(unittest.TestCase):
         self.assertEqual((old.winner_ids, old.admin_conflict_ids), (("iadm_a",), ()))
         self.assertEqual((new.winner_ids, new.admin_conflict_ids), (("iadm_a",), ("iadm_sys",)))
 
+    def test_a_rebuild_that_omits_the_admin_item_still_keeps_it(self) -> None:
+        res = _fixture_items()
+        admin_item = next(i for i in res.items if i.item_id == "iadm_a")
+        first_build = [i for i in res.items if i.item_id != "iadm_sys"]
+        rebuild_without_admin = [i for i in res.items if i.item_id != "iadm_a"]
+        self.assertNotIn("iadm_a", {i.item_id for i in rebuild_without_admin})
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ks.KnowledgeStore(st._settings(Path(tmp)))
+            first = store.publish_items(first_build)
+            with store.reader_for(first.gen_id) as reader:
+                previous = reader.read_items()
+            merged = imp.ki.mark_admin_conflicts(imp.ki.carry_admin_items(previous, rebuild_without_admin))
+            second = store.publish_items(merged)
+            ask = _asks()["adm_001"]
+            with store.reader_for(second.gen_id) as reader:
+                kept = {i.item_id: i for i in reader.read_items()}
+                out = kr.resolve("adm_001", ask["scope"], _date(ask["as_of"]), reader, kr.ResolveSettings.from_config(ConfigService()))
+        self.assertIn("iadm_a", kept)
+        self.assertEqual(kept["iadm_a"].content_sha256, admin_item.content_sha256)
+        self.assertEqual((out.winner_ids, out.admin_conflict_ids), (("iadm_a",), ("iadm_sys",)))
+
     def test_a_flagged_item_is_never_a_winner_even_when_it_is_the_only_one(self) -> None:
         only = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="solo", admin_conflict=True)
         out = kr.resolve("subj", {}, dt.date(2026, 6, 1), _Items([only]), kr.ResolveSettings(km.AUTHORITY_NAMES))
@@ -225,22 +250,99 @@ class TestAdminItemSurvivesRebuild(unittest.TestCase):
         self.assertEqual(out.admin_conflict_ids, ("solo",))
 
 
-class TestProperties(unittest.TestCase):
-    """Seeded loops over synthetic interval sets (stdlib only; hypothesis is not installed)."""
+class TestDefinitionConflict(unittest.TestCase):
+    """M1: the conflict check compares the whole stored definition (kind, grain, additivity, content), not a subset."""
 
-    SCOPES = ({}, {"region": "n"}, {"region": "s"}, {"channel": "w"}, {"region": "n", "channel": "w"})
+    def _out(self, a: km.KnowledgeItem, b: km.KnowledgeItem) -> kr.Resolution:
+        return kr.resolve("subj", {}, dt.date(2026, 2, 1), _Items([a, b]), kr.ResolveSettings(km.AUTHORITY_NAMES))
+
+    def _pair(self, **second: Any) -> tuple[km.KnowledgeItem, km.KnowledgeItem]:
+        first = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="a", grain=km.Grain(keys=["store"]), additivity="additive")
+        other = dict(grain=km.Grain(keys=["store"]), additivity="additive")
+        other.update(second)
+        return first, _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="b", **other)
+
+    def test_identical_definitions_are_the_same_content(self) -> None:
+        out = self._out(*self._pair())
+        self.assertEqual((out.status, out.winner_ids, out.same_content), ("resolved", ("a", "b"), True))
+
+    def test_two_items_that_differ_only_in_grain_are_a_refused_conflict(self) -> None:
+        out = self._out(*self._pair(grain=km.Grain(keys=["month"])))
+        self.assertEqual((out.status, out.reason, out.message_id, out.winner_ids), ("refused", "conflict", "MSG-KNW-05", ()))
+        self.assertEqual({s.item_id for s in out.sides}, {"a", "b"})
+
+    def test_two_items_that_differ_only_in_time_grain_are_a_refused_conflict(self) -> None:
+        out = self._out(*self._pair(grain=km.Grain(keys=["store"], time_grain="month")))
+        self.assertEqual((out.status, out.reason), ("refused", "conflict"))
+
+    def test_two_items_that_differ_only_in_additivity_are_a_refused_conflict(self) -> None:
+        out = self._out(*self._pair(additivity="non_additive"))
+        self.assertEqual((out.status, out.reason), ("refused", "conflict"))
+
+    def test_two_items_that_differ_only_in_kind_are_a_refused_conflict(self) -> None:
+        out = self._out(*self._pair(kind="measure"))
+        self.assertEqual((out.status, out.reason), ("refused", "conflict"))
+
+
+_ORACLE_SCOPES = ({}, {"region": "n"}, {"region": "s"}, {"channel": "w"}, {"region": "n", "channel": "w"})
+
+
+class TestProperties(unittest.TestCase):
+    """Seeded loops over synthetic interval sets (stdlib only; hypothesis is not installed). Seed: `_PROPERTY_SEED`."""
+
+    SCOPES = _ORACLE_SCOPES
 
     def _random_items(self, rng: random.Random) -> list[km.KnowledgeItem]:
         base = dt.date(2026, 1, 1)
         items = []
-        for n in range(rng.randint(0, 6)):
+        for n in range(rng.randint(0, 8)):
             start = None if rng.random() < 0.1 else base + dt.timedelta(days=rng.randint(0, 8))
             end = None if rng.random() < 0.3 else (start or base) + dt.timedelta(days=rng.randint(15, 40))
             items.append(_plain(
-                rng.choice(km.AUTHORITY_NAMES[1:3]), dict(rng.choice(self.SCOPES[:2])), start, end, rng.choice(("f1", "f2")),
+                rng.choice(km.AUTHORITY_NAMES[1:4]), dict(rng.choice(self.SCOPES[:3])), start, end, rng.choice(("f1", "f2")),
                 traceable=rng.random() < 0.85, item_id=f"p{n}", admin_conflict=rng.random() < 0.05,
             ))
         return items
+
+    def _random_specs(self, rng: random.Random) -> list[dict[str, Any]]:
+        base = dt.date(2026, 1, 1)
+        specs = []
+        for n in range(rng.randint(0, 7)):
+            start = base + dt.timedelta(days=rng.randint(0, 8))
+            end = None if rng.random() < 0.3 else start + dt.timedelta(days=rng.randint(15, 40))
+            specs.append({
+                "item_id": f"p{n}", "subject": "subj", "scope": dict(rng.choice(self.SCOPES)), "effective_from": start.isoformat(),
+                "effective_to": end.isoformat() if end else None, "authority": rng.choice(km.AUTHORITY_NAMES), "formula": rng.choice(("f1", "f2")),
+                "owner": "admin" if rng.random() < 0.15 else "system", "traceable": rng.random() < 0.85,
+                "source": {"kind": "fixture", "locator": f"fixture:p{n}"},
+            })
+        return specs
+
+    def test_the_product_resolver_agrees_with_the_independent_oracle_on_every_seeded_case(self) -> None:
+        rng = random.Random(_PROPERTY_SEED)
+        seen: dict[str, int] = {}
+        for round_no in range(_PROPERTY_ROUNDS):
+            specs = self._random_specs(rng)
+            scope = dict(rng.choice(self.SCOPES))
+            day = dt.date(2026, 1, 1) + dt.timedelta(days=rng.randint(0, 45))
+            label = f"seed={_PROPERTY_SEED} round={round_no} scope={scope} day={day} specs={specs}"
+            items = imp.ki.mark_admin_conflicts([
+                _plain(s["authority"], s["scope"], _date(s["effective_from"]), _date(s["effective_to"]) if s["effective_to"] else None,
+                       s["formula"], traceable=s["traceable"], item_id=s["item_id"], owner=s["owner"])
+                for s in specs
+            ])
+            out = kr.resolve("subj", scope, day, _Items(items), kr.ResolveSettings(km.AUTHORITY_NAMES))
+            want = g3_oracle.resolve_items(specs, [], scope, day.isoformat())
+            self.assertEqual(out.status, want["status"], label)
+            self.assertEqual(out.message_id, want.get("message_id"), label)
+            if out.status == "resolved":
+                oracle_winners = want.get("winner_item_ids") or [want["winner_item_id"]]
+                self.assertEqual(sorted(out.winner_ids), sorted(oracle_winners), label)
+                self.assertEqual(sorted(out.ignored_ids), want["ignored_item_ids"], label)
+                self.assertEqual(sorted(out.admin_conflict_ids), want.get("admin_conflict_item_ids", []), label)
+            seen[out.status] = seen.get(out.status, 0) + 1
+        for status in ("resolved", "refused", "unknown", "expired_or_not_yet_effective"):
+            self.assertGreater(seen.get(status, 0), 10, (status, seen))
 
     def test_resolution_never_breaks_the_rules(self) -> None:
         rng = random.Random(_PROPERTY_SEED)
@@ -249,7 +351,7 @@ class TestProperties(unittest.TestCase):
         seen = {"resolved": 0, "refused": 0, "other": 0}
         for _ in range(_PROPERTY_ROUNDS):
             items = self._random_items(rng)
-            scope = dict(rng.choice(self.SCOPES[:2]))
+            scope = dict(rng.choice(self.SCOPES))
             day = dt.date(2026, 1, 1) + dt.timedelta(days=rng.randint(0, 45))
             out = kr.resolve("subj", scope, day, _Items(items), kr.ResolveSettings(order))
             by = {i.item_id: i for i in items}
