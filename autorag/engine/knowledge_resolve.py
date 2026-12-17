@@ -94,12 +94,6 @@ def _covers_scope(item: km.KnowledgeItem, scope: dict[str, str]) -> bool:
     return all(scope.get(k) == v for k, v in item.scope.items())
 
 
-def _definition(item: km.KnowledgeItem) -> str:
-    return km.canonical_json(
-        {"kind": item.kind, "grain": item.grain.model_dump(mode="json"), "additivity": item.additivity, "content": item.content}
-    )
-
-
 def _scope_key(item: km.KnowledgeItem) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(item.scope.items()))
 
@@ -150,7 +144,7 @@ def resolve(subject: str, scope: dict[str, str], as_of: _dt.date, store_reader: 
     if top[0].authority == _DRAFT:
         return _no(REASON_NEEDS_CONFIRMATION, MSG_NEEDS_CONFIRMATION, subject, as_of, admin_ids)
     maximal = [i for i in top if not any(set(j.scope.items()) > set(i.scope.items()) for j in top if j is not i)]
-    if len({_scope_key(i) for i in maximal}) > 1 or len({_definition(i) for i in maximal}) > 1:
+    if len({_scope_key(i) for i in maximal}) > 1 or len({km.definition_sha256(i) for i in maximal}) > 1:
         sides = tuple(sorted((_side(i) for i in maximal), key=lambda s: s.item_id))
         return _no(REASON_CONFLICT, MSG_CONFLICT, subject, as_of, admin_ids, sides=sides)
     ignored = tuple(sorted(i.item_id for i in possible if not i.traceable and settings.rank(i.authority) > best))
@@ -185,7 +179,9 @@ class _Fixed:
         return list(self._items)
 
 
-def _item_status(item: km.KnowledgeItem, same_subject: Sequence[km.KnowledgeItem], day: _dt.date, settings: ResolveSettings) -> str:
+def _item_status(
+    item: km.KnowledgeItem, same_subject: Sequence[km.KnowledgeItem], day: _dt.date, settings: ResolveSettings, merged: frozenset[str],
+) -> str:
     if item.admin_conflict:
         return ITEM_ADMIN_CONFLICT
     if not item.usable or item.trust_level == _NOT_USABLE_TRUST:
@@ -194,6 +190,8 @@ def _item_status(item: km.KnowledgeItem, same_subject: Sequence[km.KnowledgeItem
         return ITEM_NOT_YET if _not_yet(item, day) else ITEM_EXPIRED
     if not item.traceable:
         return ITEM_UNTRACEABLE
+    if item.item_id in merged:
+        return ITEM_CONFLICT
     out = resolve(item.subject, item.scope, day, _Fixed(same_subject), settings)
     if item.item_id in out.winner_ids:
         return ITEM_CURRENT
@@ -206,12 +204,48 @@ def _item_status(item: km.KnowledgeItem, same_subject: Sequence[km.KnowledgeItem
     return ITEM_OUTRANKED
 
 
+def _scopes_compatible(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
+    return all(b.scope.get(k, v) == v for k, v in a.scope.items())
+
+
+def _overlap_day(a: km.KnowledgeItem, b: km.KnowledgeItem, day: _dt.date) -> _dt.date | None:
+    """A date on which both items are in effect: the report date when it is inside the overlap, otherwise the day the later one starts
+    (or the last day before the earlier one ends); None when the two date ranges never overlap."""
+    start = max((d for d in (a.effective_from, b.effective_from) if d is not None), default=None)
+    end = min((d for d in (a.effective_to, b.effective_to) if d is not None), default=None)
+    if start is not None and end is not None and start >= end:
+        return None
+    if a.covers_date(day) and b.covers_date(day):
+        return day
+    return start if start is not None else end - _dt.timedelta(days=1)  # type: ignore[operator]
+
+
+def _merged_scope_conflicts(same_subject: Sequence[km.KnowledgeItem], day: _dt.date, settings: ResolveSettings) -> set[str]:
+    """Items whose scopes can apply together (no key with two values) and whose dates overlap are also resolved at the merged scope
+    on an overlap date; when that is a conflict naming both items, both are in the returned set."""
+    live = [i for i in same_subject if not i.admin_conflict and i.usable and i.trust_level != _NOT_USABLE_TRUST and i.traceable]
+    found: set[str] = set()
+    for n, a in enumerate(live):
+        for b in live[n + 1:]:
+            if a.scope == b.scope or not _scopes_compatible(a, b):
+                continue
+            when = _overlap_day(a, b, day)
+            if when is None:
+                continue
+            out = resolve(a.subject, {**a.scope, **b.scope}, when, _Fixed(same_subject), settings)
+            if out.reason == REASON_CONFLICT and {a.item_id, b.item_id} <= {s.item_id for s in out.sides}:
+                found.update((a.item_id, b.item_id))
+    return found
+
+
 def item_statuses(items: Sequence[km.KnowledgeItem], as_of: _dt.date, settings: ResolveSettings) -> list[str]:
-    """One status per item, in the same order, decided by the same `resolve()` rules: `current` only for an item resolve() would pick."""
+    """One status per item, in the same order, decided by the same `resolve()` rules: `current` only for an item resolve() would pick,
+    and never for an item that conflicts with another at a scope both can apply to."""
     by_subject: dict[str, list[km.KnowledgeItem]] = {}
     for item in items:
         by_subject.setdefault(item.subject, []).append(item)
-    return [_item_status(i, by_subject[i.subject], as_of, settings) for i in items]
+    merged = {subject: frozenset(_merged_scope_conflicts(group, as_of, settings)) for subject, group in by_subject.items()}
+    return [_item_status(i, by_subject[i.subject], as_of, settings, merged[i.subject]) for i in items]
 
 
 def _validity_words(out: Resolution) -> str:

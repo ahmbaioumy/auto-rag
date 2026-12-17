@@ -461,10 +461,23 @@ def _additivity_agrees(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
     return a.additivity is None or b.additivity is None or a.additivity == b.additivity
 
 
+class AdminIdClash(ValueError):
+    """A rebuilt item that is not admin-owned uses the id of an admin item; ids stay unique per generation, so the rebuild is refused."""
+
+    def __init__(self, item_id: str) -> None:
+        super().__init__(item_id)
+        self.item_id = item_id
+
+
 def carry_admin_items(previous: Sequence[km.KnowledgeItem], rebuilt: Sequence[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
-    """C5: a rebuild never drops an admin item; one missing from the rebuilt list is carried over unchanged from the previous generation."""
-    present = {i.item_id for i in rebuilt}
-    return list(rebuilt) + [i for i in previous if i.owner == _OWNER_ADMIN and i.item_id not in present]
+    """C5: a rebuild never drops an admin item. One is replaced only by an admin-owned item with the same id; any other item with
+    that id raises `AdminIdClash`; an admin item not in the rebuilt list is carried over unchanged from the previous generation."""
+    admin_ids = {i.item_id for i in previous if i.owner == _OWNER_ADMIN}
+    for item in rebuilt:
+        if item.item_id in admin_ids and item.owner != _OWNER_ADMIN:
+            raise AdminIdClash(item.item_id)
+    replaced = {i.item_id for i in rebuilt if i.owner == _OWNER_ADMIN}
+    return list(rebuilt) + [i for i in previous if i.item_id in admin_ids and i.item_id not in replaced]
 
 
 def mark_admin_conflicts(items: Sequence[km.KnowledgeItem]) -> list[km.KnowledgeItem]:

@@ -46,6 +46,7 @@ _MSG_BAD_NAME = "MSG-KNW-48"
 _MSG_BACK_REFUSED = "MSG-KNW-06"
 _MSG_STORE_VERSION = "MSG-KNW-07"
 _MSG_LOCK_BUSY = "MSG-KNW-39"
+_MSG_ADMIN_ID = "MSG-KNW-49"
 _MSG_INTEGRITY = "MSG-KNW-40"
 _MSG_NO_EARLIER = "MSG-KNW-41"
 _MSG_NONE_VERIFIES = "MSG-KNW-42"
@@ -668,12 +669,19 @@ class KnowledgeStore:
     ) -> PublishResult:
         from autorag.engine import knowledge_import as ki  # late import: keeps the store free of the import module's load cost
 
-        previous: list[km.KnowledgeItem] = []
-        if self.active_generation() is not None:
-            with self.reader() as reader:
-                previous = reader.read_items()
-        carried = ki.mark_admin_conflicts(ki.carry_admin_items(previous, items))
-        return self.publish({ITEMS_FILE_NAME: carried}, watermarks=watermarks, build_started_at=build_started_at)
+        def carry(previous: list[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
+            return ki.mark_admin_conflicts(ki.carry_admin_items(previous, items))
+
+        try:
+            return self.publish({ITEMS_FILE_NAME: items}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry)
+        except ki.AdminIdClash as clash:
+            raise StoreRefusedError(_MSG_ADMIN_ID, item_id=clash.item_id) from None
+
+    def _active_items(self) -> list[km.KnowledgeItem]:
+        if self.active_generation() is None:
+            return []
+        with self.reader() as reader:
+            return reader.read_items()
 
     def publish(
         self,
@@ -681,12 +689,15 @@ class KnowledgeStore:
         *,
         watermarks: dict[str, str] | None = None,
         build_started_at: float | None = None,
+        _carry: Callable[[list[km.KnowledgeItem]], list[km.KnowledgeItem]] | None = None,
     ) -> PublishResult:
         result: PublishResult
         self._check_payload_names(list(payload))
         with self.commit_lock() as lock:
             self._kill_point(_STEP_LOCK)
             self._check_build_time(build_started_at)
+            if _carry is not None:
+                payload = {**payload, ITEMS_FILE_NAME: _carry(self._active_items())}
             gen_id = self._next_gen_id()
             staging = self.staging_root / uuid.uuid4().hex
             final = self.gen_dir(gen_id)

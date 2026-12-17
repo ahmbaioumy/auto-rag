@@ -182,6 +182,14 @@ class TestContent(unittest.TestCase):
         self.assertIn(get_message("MSG-KRP-STATUS-untraceable"), attention)
         self.assertIn(get_message("MSG-KRP-SRC-none"), page)
 
+    def test_two_items_with_incomparable_scopes_and_different_content_are_both_under_attention(self) -> None:
+        items = {i.item_id: i for i in _fixture_items()}
+        page = kp.render_report([items["i005a"], items["i005b"]], as_of=dt.date(2026, 6, 1))
+        attention = page.split('id="attention"', 1)[1].split("<section", 1)[0]
+        self.assertEqual(attention.count(get_message("MSG-KRP-STATUS-conflict")), 2)
+        self.assertNotIn(get_message("MSG-KRP-STATUS-current"), page)
+        self.assertIn(get_message("MSG-KRP-SUM-usable", n=0), page)
+
     def test_row_ratio_average_is_shown_as_average_of_per_row_ratios(self) -> None:
         flagged = _item("r1", subject="ratio_subject", content={"row_ratio_average": True})
         plain = _item("r2", subject="plain_subject", content={"row_ratio_average": False})

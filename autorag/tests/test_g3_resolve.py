@@ -10,7 +10,9 @@ import datetime as dt
 import random
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 from typing import Any
 
 import yaml
@@ -239,6 +241,57 @@ class TestAdminItemSurvivesRebuild(unittest.TestCase):
         self.assertEqual(kept["iadm_a"].content_sha256, admin_item.content_sha256)
         self.assertEqual((out.winner_ids, out.admin_conflict_ids), (("iadm_a",), ("iadm_sys",)))
 
+    def test_a_system_item_that_reuses_an_admin_id_is_refused_and_the_admin_item_is_kept(self) -> None:
+        # MAJOR 1 (r2): carry-forward is by id AND owner; a system item can never replace an admin item that has the same id.
+        admin = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "admin-formula", item_id="a", owner="admin")
+        system = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "changed", item_id="a")
+        with self.assertRaises(imp.ki.AdminIdClash) as clash:
+            imp.ki.carry_admin_items([admin], [system])
+        self.assertEqual(clash.exception.item_id, "a")
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ks.KnowledgeStore(st._settings(Path(tmp)))
+            first = store.publish_items([admin])
+            with self.assertRaises(ks.StoreRefusedError) as refused:
+                store.publish_items([system])
+            self.assertEqual(refused.exception.message_id, "MSG-KNW-49")
+            self.assertEqual(store.active_generation(), first.gen_id)
+            with store.reader() as reader:
+                kept = reader.read_items()
+        self.assertEqual([(i.item_id, i.owner, i.content) for i in kept], [("a", "admin", {"formula_hash": "admin-formula"})])
+
+    def test_an_admin_item_may_replace_an_admin_item_with_the_same_id(self) -> None:
+        old = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "old", item_id="a", owner="admin")
+        new = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "new", item_id="a", owner="admin")
+        out = imp.ki.carry_admin_items([old], [new])
+        self.assertEqual([(i.item_id, i.content) for i in out], [("a", {"formula_hash": "new"})])
+
+    def test_an_admin_item_published_between_the_read_and_the_publish_is_not_lost(self) -> None:
+        # MAJOR 2 (r2): writer B publishes while writer A is waiting for the commit lock; A must carry B's admin item.
+        base = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="base", subject="s1")
+        newer = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "admin-new", item_id="new-admin", owner="admin", subject="s2")
+        rebuilt = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f2", item_id="rebuilt", subject="s3")
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = st._settings(Path(tmp))
+            writer_a, writer_b = ks.KnowledgeStore(settings), ks.KnowledgeStore(settings)
+            writer_a.publish_items([base])
+            real_lock = writer_a.commit_lock
+            fired: list[int] = []
+
+            @contextmanager
+            def lock_after_b_published():
+                if not fired:
+                    fired.append(1)
+                    writer_b.publish_items([base, newer])
+                with real_lock() as held:
+                    yield held
+
+            with mock.patch.object(writer_a, "commit_lock", lock_after_b_published):
+                result = writer_a.publish_items([rebuilt])
+            with writer_a.reader_for(result.gen_id) as reader:
+                ids = sorted(i.item_id for i in reader.read_items())
+        self.assertEqual(fired, [1])
+        self.assertEqual(ids, ["new-admin", "rebuilt"])
+
     def test_a_flagged_item_is_never_a_winner_even_when_it_is_the_only_one(self) -> None:
         only = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="solo", admin_conflict=True)
         out = kr.resolve("subj", {}, dt.date(2026, 6, 1), _Items([only]), kr.ResolveSettings(km.AUTHORITY_NAMES))
@@ -279,6 +332,114 @@ class TestDefinitionConflict(unittest.TestCase):
     def test_two_items_that_differ_only_in_kind_are_a_refused_conflict(self) -> None:
         out = self._out(*self._pair(kind="measure"))
         self.assertEqual((out.status, out.reason), ("refused", "conflict"))
+
+
+class TestIncomparableScopes(unittest.TestCase):
+    """MAJOR 3 (r2): two items whose scopes can both apply at once are checked at the merged scope; a refusal there marks both."""
+
+    SETTINGS = kr.ResolveSettings(km.AUTHORITY_NAMES)
+    DAY = dt.date(2026, 6, 1)
+
+    def _statuses(self, *items: km.KnowledgeItem) -> list[str]:
+        return kr.item_statuses(list(items), self.DAY, self.SETTINGS)
+
+    def test_the_conf_005_items_are_both_marked_as_a_conflict(self) -> None:
+        items = {i.item_id: i for i in _fixture_items().items}
+        pair = [items["i005a"], items["i005b"]]
+        self.assertEqual(kr.item_statuses(pair, self.DAY, self.SETTINGS), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
+
+    def test_compatible_scopes_with_different_content_are_both_a_conflict(self) -> None:
+        a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
+        b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
+
+    def test_the_overlap_date_is_used_when_the_report_date_is_outside_it(self) -> None:
+        a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), dt.date(2026, 4, 1), "f1", item_id="a")
+        b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 3, 1), dt.date(2026, 9, 1), "f2", item_id="b")
+        self.assertEqual(kr.item_statuses([a, b], dt.date(2026, 8, 1), self.SETTINGS), [kr.ITEM_EXPIRED, kr.ITEM_CONFLICT])
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_EXPIRED, kr.ITEM_CONFLICT])
+
+    def test_intervals_that_never_overlap_are_not_a_conflict(self) -> None:
+        a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), dt.date(2026, 6, 1), "f1", item_id="a")
+        b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 6, 1), None, "f2", item_id="b")
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_EXPIRED, kr.ITEM_CURRENT])
+
+    def test_scopes_that_can_never_apply_together_are_not_a_conflict(self) -> None:
+        a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
+        b = _plain("installed_pack", {"region": "s"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_CURRENT])
+
+    def test_compatible_scopes_with_the_same_formula_are_still_a_conflict_because_the_scopes_differ(self) -> None:
+        a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
+        b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 1, 1), None, "f1", item_id="b")
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
+
+    def test_a_nested_scope_with_a_different_rank_is_not_a_conflict(self) -> None:
+        a = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "f1", item_id="a")
+        b = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_OUTRANKED])
+
+
+class TestDefinitionHash(unittest.TestCase):
+    """MAJOR 4 (r2, PM ruling R-S4-2 amended): same-rank 'same content' means an equal definition hash (what the item says)."""
+
+    DAY = dt.date(2026, 2, 1)
+
+    def _out(self, a: km.KnowledgeItem, b: km.KnowledgeItem) -> kr.Resolution:
+        return kr.resolve("subj", {}, self.DAY, _Items([a, b]), kr.ResolveSettings(km.AUTHORITY_NAMES))
+
+    def _same_content(self, **second: Any) -> kr.Resolution:
+        a = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="a")
+        return self._out(a, _plain("installed_pack", {}, dt.date(2026, 1, 1), None, second.pop("formula", "f1"), item_id="b", **second))
+
+    def test_the_hash_is_over_exactly_the_listed_definition_fields(self) -> None:
+        self.assertEqual(km.DEFINITION_FIELDS, ("kind", "subject", "grain", "additivity", "content"))
+        base = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="a", grain=km.Grain(keys=["k"], time_grain="day"), additivity="additive")
+        changed = {
+            "kind": base.model_copy(update={"kind": "measure"}),
+            "subject": base.model_copy(update={"subject": "other"}),
+            "grain": base.model_copy(update={"grain": km.Grain(keys=["k"], time_grain="month")}),
+            "additivity": base.model_copy(update={"additivity": "non_additive"}),
+            "content": base.model_copy(update={"content": {"formula_hash": "f2"}}),
+        }
+        self.assertEqual(set(changed), set(km.DEFINITION_FIELDS))
+        for name, item in changed.items():
+            self.assertNotEqual(km.definition_sha256(item), km.definition_sha256(base), name)
+        ignored = {
+            "item_id": "z", "scope": {"region": "n"}, "effective_from": dt.date(2025, 1, 1), "effective_to": dt.date(2027, 1, 1),
+            "authority": "verified_admin", "owner": "admin", "trust_level": "inferred", "source": km.ItemSource(kind="fixture", locator="x"),
+            "provenance": km.Provenance(item_sha256="b" * 64, inputs=[km.InputHash(name="n", sha256="d" * 64)]), "version": 9,
+            "content_sha256": "e" * 64,
+        }
+        for name, value in ignored.items():
+            self.assertEqual(km.definition_sha256(base.model_copy(update={name: value})), km.definition_sha256(base), name)
+
+    def test_two_items_that_differ_only_in_trust_level_are_the_same_content(self) -> None:
+        out = self._same_content(trust_level="inferred")
+        self.assertEqual((out.status, out.winner_ids, out.same_content), ("resolved", ("a", "b"), True))
+
+    def test_two_items_that_differ_only_in_owner_are_the_same_content(self) -> None:
+        out = self._same_content(owner="admin")
+        self.assertEqual((out.status, out.winner_ids, out.same_content), ("resolved", ("a", "b"), True))
+
+    def test_two_items_that_differ_only_in_id_dates_and_source_are_the_same_content(self) -> None:
+        a = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="a")
+        b = _plain("installed_pack", {}, dt.date(2026, 1, 15), dt.date(2026, 9, 1), "f1", item_id="b", traceable=True)
+        b = b.model_copy(update={"source": km.ItemSource(kind="pack", locator="elsewhere")})
+        out = self._out(a, b)
+        self.assertEqual((out.status, out.winner_ids, out.same_content), ("resolved", ("a", "b"), True))
+
+    def test_two_items_that_differ_only_in_the_formula_are_a_refused_conflict(self) -> None:
+        out = self._same_content(formula="f2")
+        self.assertEqual((out.status, out.reason, out.message_id, out.winner_ids), ("refused", "conflict", "MSG-KNW-05", ()))
+
+    def test_the_report_agrees_with_the_resolver_on_the_same_content_pairs(self) -> None:
+        a = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="a")
+        same = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="b", trust_level="inferred")
+        other = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f2", item_id="c")
+        settings = kr.ResolveSettings(km.AUTHORITY_NAMES)
+        self.assertEqual(kr.item_statuses([a, same], self.DAY, settings), [kr.ITEM_CURRENT, kr.ITEM_CURRENT])
+        self.assertEqual(kr.item_statuses([a, other], self.DAY, settings), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
 
 
 _ORACLE_SCOPES = ({}, {"region": "n"}, {"region": "s"}, {"channel": "w"}, {"region": "n", "channel": "w"})
