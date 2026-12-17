@@ -52,7 +52,7 @@ items:
   - {item_id: i007a, subject: conf_007, scope: {}, effective_from: "2026-03-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: fixture, file: dated_definitions.yaml, locator: "fixture:dated_definitions.yaml#i007a"}, formula: "SUM(sales_amount)", vectors: [KNW-CONF-007]}
   # KNW-CONF-008: subject s9 has no item in this list
   # KNW-CONF-009: a verified_admin item with no source, and an installed_pack item with a source
-  - {item_id: i009a, subject: conf_009, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: verified_admin, owner: admin, traceable: false, source: null, formula: "SUM(sales_amount)", vectors: [KNW-CONF-009]}
+  - {item_id: i009a, subject: conf_009, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: verified_admin, owner: system, traceable: false, source: null, formula: "SUM(sales_amount)", vectors: [KNW-CONF-009]}
   - {item_id: i009b, subject: conf_009, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: installed_pack, owner: system, traceable: true, source: {kind: fixture, file: dated_definitions.yaml, locator: "fixture:dated_definitions.yaml#i009b"}, formula: "SUM(sales_amount - returns_amount)", vectors: [KNW-CONF-009]}
   # KNW-CONF-010: a data_evidence item with no source, and an installed_pack item with a source
   - {item_id: i010a, subject: conf_010, scope: {}, effective_from: "2026-01-01", effective_to: null, authority: data_evidence, owner: system, traceable: false, source: null, formula: "SUM(sales_amount)", vectors: [KNW-CONF-010]}

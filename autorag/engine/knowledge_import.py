@@ -70,6 +70,7 @@ class _Hidden:
     def __init__(self, config: EngineConfig, snapshot: discovery.Snapshot | None, prefix: str) -> None:
         self._prefix = prefix
         self._ids: dict[str, str] = {}
+        self._ordinals: dict[str, int] = {}
         tables = {str(t).lower() for t in config.auto_build.excluded_tables}
         users = getattr(config.auth, "users_table", None)
         if users:
@@ -89,6 +90,12 @@ class _Hidden:
     @property
     def count(self) -> int:
         return len(self._ids)
+
+    def next_ordinal(self, refs: Sequence[str]) -> str:
+        """`<ids>:<n>`: the n-th hidden link on the same hidden ids, so two links never share an id and no name is used."""
+        key = "+".join(refs)
+        self._ordinals[key] = self._ordinals.get(key, 0) + 1
+        return f"{key}:{self._ordinals[key]}"
 
     def is_hidden_table(self, name: str) -> bool:
         return name.lower() in self._tables
@@ -297,6 +304,12 @@ def _snapshot_items(
                 result.rejected.append(_bad_item(ident))
 
 
+def _relation_id(rel_id: str, refs: list[str], hidden: _Hidden) -> str:
+    if not refs:
+        return f"{_KIND_RELATION}:{rel_id}"
+    return f"{_KIND_RELATION}:{hidden.next_ordinal(refs)}"
+
+
 def _edge_item(
     edge: JoinEdge, *, snapshot: discovery.Snapshot | None, label: str, hidden: _Hidden, result: ImportResult
 ) -> None:
@@ -324,16 +337,17 @@ def _edge_item(
         "sources": list(edge.sources),
     }
     if refs:
+        content.pop("rel_id")
         content["hidden_refs"] = refs
     else:
         content["from_cols"] = list(edge.from_cols)
         content["to_cols"] = list(edge.to_cols)
-    ident = f"{_KIND_RELATION}:{edge.rel_id}"
+    ident = _relation_id(edge.rel_id, refs, hidden)
     inputs: list[tuple[str, bytes | str, str | None]] = []
     if snapshot is not None:
         inputs.append((label, str(snapshot.content_sha256), snapshot.hash_source))
     inputs.append((ident, km.sha256_hex(km.canonical_json(content if refs else doc)), _COMPUTED))
-    src = km.ItemSource(kind=_KIND_RELATION, locator=edge.rel_id, hidden_refs=refs)
+    src = km.ItemSource(kind=_KIND_RELATION, locator=ident.split(':', 1)[1], hidden_refs=refs)
     try:
         result.items.append(
             km.build_item(
@@ -421,14 +435,22 @@ def _overlap(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
     return a_start < b_end and b_start < a_end
 
 
+def _same_definition(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
+    """Formula items are the same definition when formula hash matches and the additivity matches when both state one (unit, direction, variant, layout ignored)."""
+    ha, hb = a.content.get("formula_hash"), b.content.get("formula_hash")
+    if ha is not None and hb is not None:
+        return ha == hb and (a.additivity is None or b.additivity is None or a.additivity == b.additivity)
+    return a.content == b.content
+
+
 def mark_admin_conflicts(items: Sequence[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
-    """C5 step 0: an `owner = system` item with the same subject and scope as a traceable `owner = admin` item, an overlapping
-    interval and a different content hash is kept but flagged `admin_conflict`; the admin item is never changed."""
-    admin = [i for i in items if i.owner == _OWNER_ADMIN and i.traceable]
+    """C5 step 0: an `owner = system` item with the same subject and scope as an `owner = admin` item, an overlapping interval
+    and a different definition is kept but flagged `admin_conflict`; the admin item is never changed."""
+    admin = [i for i in items if i.owner == _OWNER_ADMIN]
     out: list[km.KnowledgeItem] = []
     for item in items:
         flag = item.owner == _OWNER_SYSTEM and any(
-            a.subject == item.subject and a.scope == item.scope and _overlap(a, item) and a.content != item.content
+            a.subject == item.subject and a.scope == item.scope and _overlap(a, item) and not _same_definition(a, item)
             for a in admin
         )
         out.append(item.model_copy(update={"admin_conflict": True}) if flag else item)

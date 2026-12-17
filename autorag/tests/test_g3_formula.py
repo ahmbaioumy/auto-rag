@@ -12,7 +12,7 @@ import yaml
 
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
-from autorag.engine.config import ConfigError, ConfigService
+from autorag.engine.config import ConfigError, ConfigService, get_message
 from autorag.testsupport import g3_netguard
 
 _G3_DIR = Path(__file__).resolve().parent / "fixtures" / "g3"
@@ -171,6 +171,32 @@ class TestRefusedForms(unittest.TestCase):
         res = _check("SUM(not_declared)")
         text = fa.refusal_message("K1", res)
         self.assertIn("K1", text)
+
+
+class TestPlainRefusalMessages(unittest.TestCase):
+    _REASONS = sorted(v for k, v in vars(fa).items() if k.startswith("REASON_") and isinstance(v, str))
+    _M = frozenset({"a", "b"})
+
+    def test_every_reason_has_its_own_plain_message_without_the_raw_code(self) -> None:
+        self.assertEqual(sorted(fa.REFUSAL_MESSAGES), self._REASONS)
+        self.assertEqual(len(set(fa.REFUSAL_MESSAGES.values())), len(self._REASONS))
+        for reason in self._REASONS:
+            text = get_message(fa.REFUSAL_MESSAGES[reason], kpi_id="K1", ident="zz")
+            self.assertNotIn(reason, text)
+            self.assertNotRegex(text, r"[A-Z]{3,}_[A-Z_]+")
+            self.assertIn("K1", text)
+
+    def test_refusal_message_and_the_result_message_use_the_plain_text(self) -> None:
+        res = fa.check_formula("SUM(AVG(a))", measures=self._M)
+        self.assertEqual(res.reason, fa.REASON_NESTED_AGGREGATE)
+        self.assertNotIn(fa.REASON_NESTED_AGGREGATE, res.message)
+        self.assertNotIn(fa.REASON_NESTED_AGGREGATE, fa.refusal_message("K1", res))
+        self.assertIn("K1", fa.refusal_message("K1", res))
+
+    def test_the_unknown_name_and_the_function_name_are_still_shown(self) -> None:
+        unknown = fa.check_formula("SUM(nope_nope)", measures=self._M)
+        self.assertIn("nope_nope", fa.refusal_message("K1", unknown))
+        self.assertNotIn("UNKNOWN_IDENTIFIER", fa.refusal_message("K1", unknown))
 
 
 class TestRowRatioAverage(unittest.TestCase):

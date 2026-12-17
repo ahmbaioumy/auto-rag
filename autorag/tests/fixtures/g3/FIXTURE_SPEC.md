@@ -65,7 +65,7 @@ The KPI ids are in `neutral_pack/definitions.yaml`; CASE / DISTINCT forms are in
 | `KNW-CONF-006` | subject `conf_006`: `i006a` `[2026-01-01, 2026-03-01)`; calendar has 2026-03-01 |
 | `KNW-CONF-007` | subject `conf_007`: `i007a` `[2026-03-01, null)`; calendar has 2026-02-28 |
 | `KNW-CONF-008` | subject `s9`: no item at all |
-| `KNW-CONF-009` | subject `conf_009`: `i009a` verified_admin untraceable, `i009b` installed_pack traceable |
+| `KNW-CONF-009` | subject `conf_009`: `i009a` verified_admin (owner system) untraceable, `i009b` installed_pack traceable |
 | `KNW-CONF-010` | subject `conf_010`: `i010a` data_evidence untraceable, `i010b` installed_pack traceable |
 | `KNW-CONF-011` | subject `conf_011`: `i011a` model_draft only |
 | `KNW-CONF-012` | subject `conf_012`: `i012a`, `i012b` same formula, different sources |

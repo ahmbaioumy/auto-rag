@@ -370,7 +370,8 @@ class TestItemFile(unittest.TestCase):
             path.write_text(yaml.safe_dump(doc), encoding="utf-8")
             res = _run(snapshot=None, item_files=[path])
         self.assertEqual([(r.item_id, r.code) for r in res.rejected], [("bad1", ki.CODE_FORMULA_REJECTED)])
-        self.assertIn(fa.REASON_NESTED_AGGREGATE, res.rejected[0].message)
+        self.assertNotIn(fa.REASON_NESTED_AGGREGATE, res.rejected[0].message)
+        self.assertEqual(res.rejected[0].message, get_message(fa.REFUSAL_MESSAGES[fa.REASON_NESTED_AGGREGATE], kpi_id="bad1", ident=""))
         self.assertNotIn("bad1", {i.item_id for i in res.items})
 
 
@@ -423,7 +424,7 @@ class TestHiddenIds(unittest.TestCase):
         ev.edges[0] = ev.edges[0].model_copy(update={"from_cols": ("valid_to",)})
         res = _run(relationships=ev)
         by = {i.item_id: i for i in res.items}
-        self.assertEqual(by["relationship:rh"].source.hidden_refs, ["hidden-1"])
+        self.assertEqual(by["relationship:hidden-1:1"].source.hidden_refs, ["hidden-1"])
         self.assertEqual(by["ihid_a"].source.hidden_refs, ["hidden-2"])
         self.assertEqual(by["ihid_b"].source.hidden_refs, ["hidden-3"])
         self.assertEqual(res.hidden_count, 3)
@@ -449,6 +450,29 @@ class TestHiddenIds(unittest.TestCase):
         self.assertEqual(item.source.hidden_refs, ["hidden-1"])
         self.assertNotIn("valid_to", item.model_dump_json())
         self.assertNotIn("valid_to", _all_text(res))
+
+    def test_a_hidden_relationship_has_no_rel_id_in_id_locator_content_or_provenance(self) -> None:
+        edge = _edge("rs", "store_segments", "stores", "verified-proof", True).model_copy(
+            update={"rel_id": "rel_abc123", "from_cols": ("valid_to",), "to_cols": ("store_id",)}
+        )
+        other = _edge("ro", "orders", "stores", "verified-proof", True).model_copy(update={"rel_id": "rel_def456"})
+        res = _run(pack_dirs=[], item_files=[], relationships=JoinEvidence(edges=[edge, other]))
+        item = next(i for i in res.items if i.kind == "relationship" and not i.usable)
+        self.assertEqual(item.item_id, "relationship:hidden-1:1")
+        self.assertEqual(item.source.locator, "hidden-1:1")
+        self.assertNotIn("rel_abc123", item.model_dump_json())
+        self.assertNotIn("rel_abc123", _all_text(res))
+        self.assertNotIn("rel_id", item.content)
+        visible = next(i for i in res.items if i.kind == "relationship" and i.usable)
+        self.assertEqual(visible.content["rel_id"], "rel_def456")
+
+    def test_two_hidden_relationships_on_one_hidden_column_get_distinct_ids(self) -> None:
+        mk = lambda rid: _edge(rid, "store_segments", "stores", "verified-proof", True).model_copy(  # noqa: E731
+            update={"rel_id": rid, "from_cols": ("valid_to",), "to_cols": ("store_id",)}
+        )
+        res = _run(pack_dirs=[], item_files=[], relationships=JoinEvidence(edges=[mk("rel_x1"), mk("rel_x2")]))
+        ids = [i.item_id for i in res.items if i.kind == "relationship"]
+        self.assertEqual(ids, ["relationship:hidden-1:1", "relationship:hidden-1:2"])
 
     def test_two_builds_are_byte_equal_even_from_copied_input_files(self) -> None:
         a = _run(item_sections=("items", "rebuild_items"))
@@ -519,8 +543,30 @@ class TestAdminConflict(unittest.TestCase):
 
     def test_an_untraceable_admin_item_and_a_different_scope_do_not_mark_anything(self) -> None:
         by = {i.item_id: i for i in _run(snapshot=None).items}
-        self.assertFalse(by["i009b"].admin_conflict)
+        self.assertEqual((by["i009a"].owner, by["i009a"].traceable, by["i009b"].owner), ("system", False, "system"))
+        self.assertFalse(by["i009a"].admin_conflict or by["i009b"].admin_conflict)
         self.assertFalse(by["i004b"].admin_conflict)
+
+    def _pack_clash(self, formula: str, **over: object) -> bool:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "adm.yaml"
+            base = yaml.safe_load(_DATED.read_text(encoding="utf-8"))["items"][0]
+            row = dict(base, item_id="adm_pack", subject="SALES_SUM", owner="admin", authority="verified_admin", effective_from="2026-01-01", effective_to=None, formula=formula)
+            row.update(over)
+            path.write_text(yaml.safe_dump({"items": [row]}), encoding="utf-8")
+            res = _run(snapshot=None, item_files=[path])
+        return {i.item_id: i for i in res.items}["neutral_g3:SALES_SUM"].admin_conflict
+
+    def test_same_formula_is_not_a_clash_even_with_other_spacing_or_extra_pack_fields(self) -> None:
+        self.assertFalse(self._pack_clash("SUM(sales_amount)"))
+        self.assertFalse(self._pack_clash("SUM( sales_amount )"))
+        self.assertFalse(self._pack_clash("sum(sales_amount)"))
+
+    def test_a_different_formula_is_a_clash(self) -> None:
+        self.assertTrue(self._pack_clash("SUM(returns_amount)"))
+
+    def test_unit_and_direction_are_ignored_by_the_clash_check(self) -> None:
+        self.assertFalse(self._pack_clash("SUM(sales_amount)", unit="count", direction="lower_is_better"))
 
     def test_a_pack_item_clashing_with_an_admin_item_is_marked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

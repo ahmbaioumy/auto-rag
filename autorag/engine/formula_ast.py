@@ -26,6 +26,7 @@ REASON_AGGREGATE_IN_PREDICATE = "AGGREGATE_IN_PREDICATE"
 REASON_FUNCTION_NOT_ALLOWED = "FUNCTION_NOT_ALLOWED"
 REASON_UNKNOWN_IDENTIFIER = "UNKNOWN_IDENTIFIER"
 REASON_PARAMETER_REFERENCE = "PARAMETER_REFERENCE"
+_THE_FORMULA = "The formula"
 _NODE_DISTINCT = "DISTINCT"
 _NODE_BRANCH = "BRANCH"
 _BRANCH_NODE = exp.Case
@@ -119,12 +120,34 @@ def resolve_allowed_functions(
     return names
 
 
+REFUSAL_MESSAGES: dict[str, str] = {
+    REASON_EMPTY: "MSG-KNW-22",
+    REASON_PARSE_ERROR: "MSG-KNW-23",
+    REASON_RAW_SQL: "MSG-KNW-24",
+    REASON_NESTED_AGGREGATE: "MSG-KNW-25",
+    REASON_AGGREGATE_IN_PREDICATE: "MSG-KNW-26",
+    REASON_FUNCTION_NOT_ALLOWED: "MSG-KNW-27",
+    REASON_UNKNOWN_IDENTIFIER: "MSG-KNW-28",
+    REASON_PARAMETER_REFERENCE: "MSG-KNW-21",
+    REASON_QUALIFIED_NAME: "MSG-KNW-29",
+    REASON_QUOTED_IDENTIFIER: "MSG-KNW-30",
+    REASON_COMPARISON_OUTSIDE_PREDICATE: "MSG-KNW-31",
+    REASON_NOT_A_PREDICATE: "MSG-KNW-32",
+    REASON_DIMENSION_OUTSIDE_PREDICATE: "MSG-KNW-33",
+    REASON_STRING_LITERAL: "MSG-KNW-34",
+    REASON_CAST_NOT_NUMERIC: "MSG-KNW-35",
+    REASON_STAR: "MSG-KNW-36",
+    REASON_UNSUPPORTED_NODE: "MSG-KNW-37",
+    REASON_ARGUMENT_COUNT: "MSG-KNW-38",
+}
+
+
+def _plain_message(item_label: str, reason: str, detail: str) -> str:
+    return get_message(REFUSAL_MESSAGES[reason], kpi_id=item_label, ident=detail)
+
+
 def refusal_message(item_label: str, res: FormulaCheck) -> str:
-    if res.reason == REASON_PARAMETER_REFERENCE:
-        return get_message("MSG-KNW-21", kpi_id=item_label, ident=res.detail or "")
-    if res.reason == REASON_UNKNOWN_IDENTIFIER:
-        return get_message("MSG-PAK-03", kpi_id=item_label, label=res.reason, ident=res.detail)
-    return get_message("MSG-PAK-02", kpi_id=item_label, label=res.reason or "", snippet=res.detail or res.reason or "")
+    return _plain_message(item_label, res.reason or REASON_UNSUPPORTED_NODE, res.detail or "")
 
 
 class _Walker:
@@ -340,7 +363,7 @@ def check_formula(
             where_root = _parse(where, use_dialect)
             where_ast = walker.pred(where_root)
     except _Refuse as refuse:
-        message = get_message("MSG-CFG-03", config_key="formula", detail=refuse.reason)
+        message = _plain_message(_THE_FORMULA, refuse.reason, refuse.detail or "")
         return FormulaCheck(ok=False, reason=refuse.reason, detail=refuse.detail, message=message, dialect=use_dialect, sqlglot_version=version)
     digest = sha256_hex(canonical_json({"ast": ast, "dialect": use_dialect, "sqlglot_version": version, "where": where_ast}))
     return FormulaCheck(
