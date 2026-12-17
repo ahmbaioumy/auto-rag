@@ -30,6 +30,7 @@ MSG_EXPIRED = "MSG-KNW-02"
 MSG_UNTRACEABLE = "MSG-KNW-03"
 MSG_NEEDS_CONFIRMATION = "MSG-KNW-04"
 MSG_CONFLICT = "MSG-KNW-05"
+_MSG_COULD_NOT_ANSWER = "MSG-KNW-54"
 
 _VALIDITY_RANGE = "MSG-KNW-02-RANGE"
 _VALIDITY_OPEN = "MSG-KNW-02-OPEN"
@@ -124,6 +125,7 @@ def _expired(scope_items: Sequence[km.KnowledgeItem], subject: str, day: _dt.dat
     )
 
 
+@km.owner_boundary(km.KnowledgeRefusedError, _MSG_COULD_NOT_ANSWER)
 def resolve(subject: str, scope: dict[str, str], as_of: _dt.date, store_reader: _ItemReader, settings: ResolveSettings) -> Resolution:
     stored = [i for i in store_reader.read_items() if i.subject == subject]
     admin_ids = tuple(sorted(i.item_id for i in stored if i.admin_conflict))
@@ -260,6 +262,7 @@ def _side_label(side: Side) -> str:
     return side.source.locator if side.source is not None else side.item_id
 
 
+@km.owner_boundary(km.KnowledgeRefusedError, _MSG_COULD_NOT_ANSWER)
 def render_message(out: Resolution, *, hidden_names: Collection[str]) -> str:
     """The plain-words message for a refusal; an answered question has none (empty text). Every hidden name in it (subject, source
     labels) is redacted; `hidden_names` is required (an empty collection means none)."""

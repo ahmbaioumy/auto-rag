@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import datetime as _dt
+import functools
 import hashlib
+import inspect
 import json
 import re
-from typing import Any, Collection, Literal, Sequence
+from typing import Any, Callable, Collection, Literal, Sequence, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -32,6 +34,40 @@ _TRUST_MAP: dict[str, str] = {
 _FALLBACK_TRUST = "not_usable"
 _ENCODING = "utf-8"
 _KIND_FALLBACK = "x"
+
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+class KnowledgeRefusedError(Exception):
+    """An owner-facing S4 action was refused with a fixed plain-language message (strings MSG-*); nothing was changed."""
+
+    def __init__(self, message_id: str, **fields: Any) -> None:
+        self.message_id = message_id
+        super().__init__(get_message(message_id, **fields))
+
+
+def owner_boundary(error: type[KnowledgeRefusedError], message_id: str) -> Callable[[_F], _F]:
+    """Owner boundary: any unexpected error inside the wrapped entry becomes `error(message_id)` (a fixed message, no parameters,
+    so nothing raw reaches the owner); the original is chained (`from exc`) for logs only. A refusal already made passes through,
+    and a wrong call (missing or extra argument) is a programmer mistake that stays a `TypeError`."""
+
+    def decorate(func: _F) -> _F:
+        signature = inspect.signature(func)
+
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            signature.bind(*args, **kwargs)
+            try:
+                return func(*args, **kwargs)
+            except KnowledgeRefusedError:
+                raise
+            except Exception as exc:
+                raise error(message_id) from exc
+
+        return wrapper  # type: ignore[return-value]
+
+    return decorate
 
 
 def additivity_parts(value: str | None) -> tuple[str | None, str | None]:

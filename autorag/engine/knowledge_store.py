@@ -54,6 +54,8 @@ _MSG_NONE_VERIFIES = "MSG-KNW-42"
 _MSG_BUILD_TIMEOUT = "MSG-KNW-43"
 _MSG_RENAME_BLOCKED = "MSG-KNW-44"
 _MSG_NOT_LISTED = "MSG-KNW-45"
+_MSG_UNREADABLE_ITEM = "MSG-KNW-51"
+_MSG_UNEXPECTED = "MSG-KNW-52"
 _STEP_LOCK = 1
 _STEP_STAGED = 2
 _STEP_MANIFEST = _STEP_STAGED + 1
@@ -78,18 +80,13 @@ def _shown_id(item_id: str, hidden_names: Collection[str] | None) -> str:
     return km.redact_hidden(item_id, hidden_names)
 
 
-class StoreRefusedError(Exception):
+class StoreRefusedError(km.KnowledgeRefusedError):
     """A store action was refused with a plain-language message (MSG-KNW-*); the saved knowledge is unchanged."""
 
-    def __init__(self, message_id: str, **fields: Any) -> None:
-        self.message_id = message_id
-        super().__init__(get_message(message_id, **fields))
 
-
-class _DuplicateItemId(ValueError):
-    def __init__(self, item_id: str) -> None:
-        self.item_id = item_id
-        super().__init__(item_id)
+def _store_boundary(func: Callable[..., Any]) -> Callable[..., Any]:
+    """The owner boundary of every store entry an owner action reaches: an unexpected error becomes the fixed MSG-KNW-52 refusal."""
+    return km.owner_boundary(StoreRefusedError, _MSG_UNEXPECTED)(func)
 
 
 class SimulatedKill(BaseException):
@@ -194,8 +191,11 @@ class Reader:
         return (self._store.gen_dir(self.gen_id) / name).read_bytes()
 
     def read_items(self) -> list[km.KnowledgeItem]:
-        docs = json.loads(self.read_file(ITEMS_FILE_NAME).decode("utf-8"))
-        return [km.KnowledgeItem.model_validate(doc) for doc in docs]
+        try:
+            docs = json.loads(self.read_file(ITEMS_FILE_NAME).decode("utf-8"))
+            return [km.KnowledgeItem.model_validate(doc) for doc in docs]
+        except Exception as exc:
+            raise StoreRefusedError(_MSG_UNREADABLE_ITEM) from exc
 
 
 def _now_iso() -> str:
@@ -673,6 +673,7 @@ class KnowledgeStore:
 
     # ---- publish (A3: six numbered steps) ---------------------------------------
 
+    @_store_boundary
     def publish_items(
         self,
         items: list[km.KnowledgeItem],
@@ -685,20 +686,18 @@ class KnowledgeStore:
         from autorag.engine import knowledge_import as ki  # late import: keeps the store free of the import module's load cost
 
         def carry(previous: list[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
-            carried = ki.carry_admin_items(previous, items)
+            try:
+                carried = ki.carry_admin_items(previous, items)
+            except ki.AdminIdClash as clash:
+                raise StoreRefusedError(_MSG_ADMIN_ID, item_id=_shown_id(clash.item_id, hidden_names)) from None
             seen: set[str] = set()
             for item in carried:
                 if item.item_id in seen:
-                    raise _DuplicateItemId(item.item_id)
+                    raise StoreRefusedError(_MSG_DUPLICATE_ITEM_ID, item_id=_shown_id(item.item_id, hidden_names))
                 seen.add(item.item_id)
             return ki.mark_admin_conflicts(carried)
 
-        try:
-            return self.publish({ITEMS_FILE_NAME: items}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry)
-        except ki.AdminIdClash as clash:
-            raise StoreRefusedError(_MSG_ADMIN_ID, item_id=_shown_id(clash.item_id, hidden_names)) from None
-        except _DuplicateItemId as duplicate:
-            raise StoreRefusedError(_MSG_DUPLICATE_ITEM_ID, item_id=_shown_id(duplicate.item_id, hidden_names)) from None
+        return self.publish({ITEMS_FILE_NAME: items}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry)
 
     def _active_items(self) -> list[km.KnowledgeItem]:
         if self.active_generation() is None:
@@ -706,6 +705,7 @@ class KnowledgeStore:
         with self.reader() as reader:
             return reader.read_items()
 
+    @_store_boundary
     def publish(
         self,
         payload: dict[str, list[km.KnowledgeItem] | bytes],
@@ -847,15 +847,19 @@ class KnowledgeStore:
 
     @contextmanager
     def reader(self) -> Iterator[Reader]:
-        session, gen_id = self._pin(None)
+        session, gen_id = self._pin_or_refuse(None)
         with self._release_pin(session):
             yield Reader(self, gen_id)
 
     @contextmanager
     def reader_for(self, gen_id: int) -> Iterator[Reader]:
-        session, pinned = self._pin(gen_id)
+        session, pinned = self._pin_or_refuse(gen_id)
         with self._release_pin(session):
             yield Reader(self, pinned)
+
+    @_store_boundary
+    def _pin_or_refuse(self, wanted: int | None) -> tuple[str, int]:
+        return self._pin(wanted)
 
     def _pin(self, wanted: int | None) -> tuple[str, int]:
         session = uuid.uuid4().hex
@@ -908,6 +912,7 @@ class KnowledgeStore:
             raise
         self._unpin(session)
 
+    @_store_boundary
     def _unpin(self, session: str) -> None:
         try:
             with closing(self._conn()) as conn:
@@ -945,6 +950,7 @@ class KnowledgeStore:
     def _refuse_generation(self, gen_id: int, problems: list[str]) -> None:
         self._audit("knowledge_generation_refused", "KNW-VERIFY-01", gen_id=gen_id, problem_count=len(problems))
 
+    @_store_boundary
     def rollback(self) -> SwitchResult:
         with self.commit_lock() as lock:
             current = self.active_generation()
@@ -971,6 +977,7 @@ class KnowledgeStore:
                 self._refuse_generation(candidate, check.problems)
             raise StoreRefusedError(_MSG_BACK_REFUSED, reason=get_message(_MSG_NONE_VERIFIES))
 
+    @_store_boundary
     def activate(self, gen_id: int) -> SwitchResult:
         with self.commit_lock() as lock:
             if gen_id not in self.generation_ids():
@@ -1002,6 +1009,7 @@ class KnowledgeStore:
             if self.gen_dir(int(gen_id)).exists() and self._delete_folder(int(gen_id)):
                 self._audit("knowledge_gc_retried", "KNW-GC-03", gen_id=int(gen_id))
 
+    @_store_boundary
     def gc(self) -> list[int]:
         deleted: list[int] = []
         with self.commit_lock() as lock:
@@ -1038,6 +1046,7 @@ class KnowledgeStore:
 
     # ---- startup sweep -----------------------------------------------------------
 
+    @_store_boundary
     def recover(self) -> RecoveryReport:
         report = RecoveryReport()
         takeovers_before = self._takeovers

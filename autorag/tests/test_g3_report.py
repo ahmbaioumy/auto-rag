@@ -6,10 +6,12 @@ import datetime as dt
 import tempfile
 import unittest
 from html.parser import HTMLParser
+from unittest import mock
 from pathlib import Path
 
 from autorag.engine import discovery_report as dr
 from autorag.engine.discovery_report import html_text
+from autorag.engine import knowledge_import as ki
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_report as kp
 from autorag.engine import knowledge_resolve as kr
@@ -372,6 +374,135 @@ class TestFileNameErrorsNeverShowHiddenNames(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 kp.write_report([_item("w1")], Path(tmp), hidden_names={"other"}, file_name="owner_page.txt")
         self.assertEqual(str(ctx.exception), get_message("MSG-KRP-FILENAME", name="owner_page.txt"))
+
+
+class TestReportLoadAndWriteErrorsNeverShowHiddenNames(unittest.TestCase):
+    """Round 4e fix 2 (aud7 RR-2): settings-load and file-write failures are fixed messages with the redacted file name."""
+
+    def test_rr2_a_saved_file_name_setting_that_fails_to_load_is_a_fixed_refusal(self) -> None:
+        svc = ConfigService()
+        values = svc.load().to_dict()
+        values["knowledge"]["report_file_name"] = "store_costs/a.html"
+        with mock.patch.object(svc, "load", side_effect=lambda: svc._validate_and_build(values)):
+            with self.assertRaises(ValueError) as ctx:
+                kp.write_report([], ".", hidden_names={"store_costs"}, config_service=svc)
+        self.assertNotIn("store_costs", str(ctx.exception).lower())
+        self.assertEqual(str(ctx.exception), get_message("MSG-KRP-FAILED"))
+        self.assertIsNotNone(ctx.exception.__cause__)
+
+    def test_rr2_a_file_system_error_while_saving_shows_only_the_redacted_file_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for step in ("write_text", "replace"):
+                with self.subTest(step=step):
+                    patch = (
+                        mock.patch.object(Path, "write_text", side_effect=PermissionError(13, "denied", "store_costs.html.part"))
+                        if step == "write_text"
+                        else mock.patch.object(kp.os, "replace", side_effect=PermissionError(13, "denied", "C:/store_costs.html.part"))
+                    )
+                    with patch:
+                        with self.assertRaises(ValueError) as ctx:
+                            kp.write_report([], tmp, hidden_names={"store_costs"}, file_name="store_costs.html")
+                    self.assertNotIn("store_costs", str(ctx.exception).lower())
+                    self.assertEqual(str(ctx.exception), get_message("MSG-KRP-WRITE-FAILED", name=get_message("MSG-KRP-HIDDEN-FIELD") + ".html"))
+                    self.assertIsInstance(ctx.exception.__cause__, PermissionError)
+
+    def test_a_file_system_error_for_a_name_that_hides_nothing_still_names_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(Path, "write_text", side_effect=PermissionError(13, "denied", "x")):
+                with self.assertRaises(ValueError) as ctx:
+                    kp.write_report([], tmp, hidden_names={"other"}, file_name="owner_page.html")
+        self.assertEqual(str(ctx.exception), get_message("MSG-KRP-WRITE-FAILED", name="owner_page.html"))
+
+
+class TestOwnerBoundarySweep(unittest.TestCase):
+    """Round 4e fix 2: every owner-reachable S4 entry gets a dependency that raises with a hidden name in its text; what comes out is
+    the module's refusal type with a fixed message that holds no hidden name, the original chained for logs only."""
+
+    HIDDEN = "store_costs"
+
+    def boom(self) -> RuntimeError:
+        return RuntimeError(f"{self.HIDDEN} exploded at C:/{self.HIDDEN}/x.html subject={self.HIDDEN}")
+
+    def check(self, ctx: object, kind: type[BaseException]) -> None:
+        exc = ctx.exception  # type: ignore[attr-defined]
+        self.assertIsInstance(exc, kind)
+        self.assertNotIn(self.HIDDEN, str(exc).lower())
+        self.assertIsInstance(exc.__cause__, RuntimeError)
+
+    def make_store(self, tmp: str) -> ks.KnowledgeStore:
+        store = ks.KnowledgeStore(store_tests._settings(Path(tmp) / "store"))
+        store.publish_items([_item("w1")])
+        store.publish_items([_item("w2")])
+        return store
+
+    def test_the_store_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = self.make_store(tmp)
+            calls = {
+                "publish_items": ("_next_gen_id", lambda: store.publish_items([_item("w3")], hidden_names={self.HIDDEN})),
+                "publish": ("_next_gen_id", lambda: store.publish({"a.bin": b"x"})),
+                "rollback": ("generation_ids", lambda: store.rollback()),
+                "activate": ("generation_ids", lambda: store.activate(1)),
+                "gc": ("_clear_stale_pins", lambda: store.gc()),
+                "reader": ("_pin", lambda: store.reader().__enter__()),
+            }
+            for name, (target, call) in calls.items():
+                with self.subTest(entry=name), mock.patch.object(store, target, side_effect=self.boom()):
+                    with self.assertRaises(ks.StoreRefusedError) as ctx:
+                        call()
+                    self.check(ctx, ks.StoreRefusedError)
+            with store.reader() as reader, mock.patch.object(reader, "read_file", side_effect=self.boom()):
+                with self.subTest(entry="read_items"), self.assertRaises(ks.StoreRefusedError) as ctx:
+                    reader.read_items()
+                self.check(ctx, ks.StoreRefusedError)
+
+    def test_the_report_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = ConfigService()
+            with mock.patch.object(svc, "engine_setting", side_effect=self.boom()):
+                with self.subTest(entry="render_report"), self.assertRaises(ValueError) as ctx:
+                    kp.render_report([_item("w1")], hidden_names={self.HIDDEN}, config_service=svc)
+                self.check(ctx, ValueError)
+            with mock.patch.object(kp, "render_report", side_effect=self.boom()):
+                with self.subTest(entry="write_report render"), self.assertRaises(ValueError) as ctx:
+                    kp.write_report([_item("w1")], tmp, hidden_names={self.HIDDEN}, file_name="page.html")
+                self.check(ctx, ValueError)
+            with mock.patch.object(svc, "load", side_effect=self.boom()):
+                with self.subTest(entry="write_report load"), self.assertRaises(ValueError) as ctx:
+                    kp.write_report([_item("w1")], tmp, hidden_names={self.HIDDEN}, config_service=svc)
+                self.check(ctx, ValueError)
+            with mock.patch.object(Path, "write_text", side_effect=self.boom()):
+                with self.subTest(entry="write_report write"), self.assertRaises(ValueError) as ctx:
+                    kp.write_report([_item("w1")], tmp, hidden_names={self.HIDDEN}, file_name="page.html")
+                self.check(ctx, ValueError)
+
+    def test_resolve_and_its_message(self) -> None:
+        failure = self.boom()
+
+        class Failing:
+            def read_items(inner) -> list[km.KnowledgeItem]:  # noqa: N805
+                raise failure
+
+        settings = kr.ResolveSettings.from_config(ConfigService())
+        with self.subTest(entry="resolve"), self.assertRaises(km.KnowledgeRefusedError) as ctx:
+            kr.resolve(self.HIDDEN, {}, _AS_OF, Failing(), settings)
+        self.check(ctx, km.KnowledgeRefusedError)
+        out = kr.Resolution(status="unknown", subject=self.HIDDEN, as_of=_AS_OF, message_id="MSG-KNW-01")
+        with mock.patch.object(kr, "get_message", side_effect=self.boom()):
+            with self.subTest(entry="render_message"), self.assertRaises(km.KnowledgeRefusedError) as ctx:
+                kr.render_message(out, hidden_names={self.HIDDEN})
+        self.check(ctx, km.KnowledgeRefusedError)
+
+    def test_import_knowledge(self) -> None:
+        with mock.patch.object(ki, "_snapshot_items", side_effect=self.boom()):
+            with self.assertRaises(km.KnowledgeRefusedError) as ctx:
+                imp._run()
+        self.check(ctx, km.KnowledgeRefusedError)
+
+    def test_the_boundary_never_hides_a_caller_mistake_in_how_the_function_is_called(self) -> None:
+        out = kr.Resolution(status="unknown", subject="s", as_of=_AS_OF, message_id="MSG-KNW-01")
+        with self.assertRaises(TypeError):
+            kr.render_message(out)  # type: ignore[call-arg]
 
 
 class TestPurity(unittest.TestCase):

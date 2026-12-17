@@ -1187,8 +1187,9 @@ class TestAuditSameTransactionF3(StoreCase):
     def test_a_failure_inside_the_publish_transaction_records_neither_row_nor_event(self) -> None:
         _publish_multi(self.store, "one")
         self.store.txn_hook = self._boom
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ks.StoreRefusedError) as refused:
             _publish_multi(self.store, "two")
+        self.assertIsInstance(refused.exception.__cause__, RuntimeError)
         self.store.txn_hook = None
         self.assertEqual(self.store.generation_ids(), [1])
         self.assertEqual([e["details"]["gen_id"] for e in self.store.audit_events() if e["kind"] == "knowledge_publish"], [1])
@@ -1198,15 +1199,17 @@ class TestAuditSameTransactionF3(StoreCase):
         _publish_multi(self.store, "one")
         _publish_multi(self.store, "two")
         self.store.txn_hook = self._boom
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ks.StoreRefusedError) as refused:
             self.store.rollback()
+        self.assertIsInstance(refused.exception.__cause__, RuntimeError)
         self.assertEqual(self.store.active_generation(), 2)
         self.assertNotIn("knowledge_rollback", self.kinds())
         self.store.txn_hook = None
         self.store.rollback()
         self.store.txn_hook = self._boom
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ks.StoreRefusedError) as refused:
             self.store.activate(2)
+        self.assertIsInstance(refused.exception.__cause__, RuntimeError)
         self.assertEqual(self.store.active_generation(), 1)
         self.assertNotIn("knowledge_activate", self.kinds())
         self.store.txn_hook = None
@@ -1217,8 +1220,9 @@ class TestAuditSameTransactionF3(StoreCase):
             _publish_multi(self.store, f"g{n}")
         store = self.new_store(settings=replace(self.settings, versions_to_keep=2))
         store.txn_hook = self._boom
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ks.StoreRefusedError) as refused:
             store.gc()
+        self.assertIsInstance(refused.exception.__cause__, RuntimeError)
         store.txn_hook = None
         self.assertEqual(store.generation_ids(), [1, 2, 3])
         self.assertNotIn("knowledge_gc_deleted", self.kinds(store))
@@ -1731,6 +1735,116 @@ class TestLayoutConstantsBlock(unittest.TestCase):
                 self.assertEqual(inside.count(name), 1)
                 self.assertNotIn(name, outside)
         self.assertNotIn("audit.sqlite", outside + inside)
+
+
+class TestOwnerBoundaryStoreR9(StoreCase):
+    """Round 4e fix 2: no owner-reachable store entry lets a raw error text out; the original is chained for logs only."""
+
+    HIDDEN = "store_costs"
+
+    def _stored_doc(self, **over: object) -> dict[str, object]:
+        doc: dict[str, object] = dict(
+            item_id="bad", kind="metric", subject=self.HIDDEN, authority="installed_pack", owner="system", traceable=False,
+            effective_from="2026-06-01", effective_to="2026-01-01",
+        )
+        doc.update(over)
+        return doc
+
+    def _assert_safe(self, ctx: object, cause: type[BaseException] | None = None) -> None:
+        exc = ctx.exception  # type: ignore[attr-defined]
+        self.assertIsInstance(exc, ks.StoreRefusedError)
+        self.assertNotIn(self.HIDDEN, str(exc).lower())
+        if cause is not None:
+            self.assertIsInstance(exc.__cause__, cause)
+
+    def test_rr1_a_stored_item_that_fails_validation_is_a_fixed_refusal_with_no_subject(self) -> None:
+        reader = ks.Reader(None, 1)  # type: ignore[arg-type]
+        store = object.__new__(ks.KnowledgeStore)
+
+        def active_read(*args: object, **kwargs: object) -> object:
+            return reader.read_items()
+
+        with mock.patch.object(reader, "read_file", return_value=json.dumps([self._stored_doc()]).encode()), mock.patch.object(
+            store, "publish", side_effect=active_read
+        ):
+            with self.assertRaises(Exception) as ctx:
+                store.publish_items([], hidden_names={self.HIDDEN})
+        self._assert_safe(ctx)
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-51")  # type: ignore[attr-defined]
+        self.assertEqual(str(ctx.exception), get_message("MSG-KNW-51"))
+
+    def test_a_stored_file_that_is_not_readable_json_or_not_text_is_the_same_fixed_refusal(self) -> None:
+        reader = ks.Reader(None, 1)  # type: ignore[arg-type]
+        for blob in (b"{not json " + self.HIDDEN.encode(), b"\xff\xfe" + self.HIDDEN.encode(), b'[{"item_id": 1, "subject": "store_costs"}]'):
+            with self.subTest(blob=blob):
+                with mock.patch.object(reader, "read_file", return_value=blob):
+                    with self.assertRaises(ks.StoreRefusedError) as ctx:
+                        reader.read_items()
+                self.assertEqual(str(ctx.exception), get_message("MSG-KNW-51"))
+                self.assertIsNotNone(ctx.exception.__cause__)
+
+    def test_an_unreadable_stored_file_is_a_fixed_refusal_too(self) -> None:
+        reader = ks.Reader(None, 1)  # type: ignore[arg-type]
+        with mock.patch.object(reader, "read_file", side_effect=PermissionError(13, "denied", f"{self.HIDDEN}/items.json")):
+            with self.assertRaises(ks.StoreRefusedError) as ctx:
+                reader.read_items()
+        self._assert_safe(ctx, PermissionError)
+
+    def test_a_real_publish_over_a_damaged_stored_item_refuses_without_the_subject(self) -> None:
+        self.store.publish_items(_batch("one"))
+        path = self.store.gen_dir(1) / ks.ITEMS_FILE_NAME
+        docs = json.loads(path.read_text(encoding="utf-8"))
+        docs[0]["subject"] = self.HIDDEN
+        docs[0]["effective_from"] = "2026-06-01"
+        docs[0]["effective_to"] = "2026-01-01"
+        path.write_text(json.dumps(docs), encoding="utf-8")
+        with self.assertRaises(ks.StoreRefusedError) as ctx:
+            self.store.publish_items(_batch("two"), hidden_names={self.HIDDEN})
+        self._assert_safe(ctx)
+        self.assertEqual(self.store.generation_ids(), [1])
+
+    def test_every_store_entry_turns_an_unexpected_error_into_a_fixed_refusal(self) -> None:
+        for marker in ("one", "two", "three", "four"):
+            self.store.publish_items(_batch(marker))
+        boom = RuntimeError(f"{self.HIDDEN} exploded at C:/{self.HIDDEN}/meta.sqlite")
+        small = self.new_store(settings=replace(self.settings, versions_to_keep=1))
+        entries: dict[str, tuple[ks.KnowledgeStore, str, Callable[[ks.KnowledgeStore], object]]] = {
+            "publish_items": (self.store, "_next_gen_id", lambda s: s.publish_items(_batch("x"), hidden_names={self.HIDDEN})),
+            "publish": (self.store, "_next_gen_id", lambda s: s.publish({"a.bin": b"x"})),
+            "rollback": (self.store, "generation_ids", lambda s: s.rollback()),
+            "activate": (self.store, "generation_ids", lambda s: s.activate(1)),
+            "gc": (small, "_clear_stale_pins", lambda s: s.gc()),
+            "recover": (self.store, "_clear_stale_pins", lambda s: s.recover()),
+            "reader": (self.store, "_pin", lambda s: s.reader().__enter__()),
+            "reader_for": (self.store, "_pin", lambda s: s.reader_for(1).__enter__()),
+        }
+        for name, (store, target, call) in entries.items():
+            with self.subTest(entry=name):
+                with mock.patch.object(store, target, side_effect=boom):
+                    with self.assertRaises(ks.StoreRefusedError) as ctx:
+                        call(store)
+                self._assert_safe(ctx, RuntimeError)
+                self.assertEqual(str(ctx.exception), get_message("MSG-KNW-52"))
+
+    def test_a_refusal_the_store_already_made_passes_through_unchanged(self) -> None:
+        with self.assertRaises(ks.StoreRefusedError) as ctx:
+            self.store.rollback()
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-06")
+
+    def test_an_error_raised_by_the_caller_inside_the_reader_body_is_not_rewritten(self) -> None:
+        self.store.publish_items(_batch("one"))
+        with self.assertRaises(RuntimeError):
+            with self.store.reader():
+                raise RuntimeError(self.HIDDEN)
+
+    def test_a_clash_found_while_carrying_items_is_still_the_id_refusal_with_the_id_hidden(self) -> None:
+        admin = _item("a", "x", item_id="Edit-store_costs")
+        admin = admin.model_copy(update={"owner": "admin"})
+        self.store.publish_items([admin])
+        with self.assertRaises(ks.StoreRefusedError) as ctx:
+            self.store.publish_items([_item("a", "y", item_id="Edit-store_costs")], hidden_names={self.HIDDEN})
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-49")
+        self.assertNotIn(self.HIDDEN, str(ctx.exception))
 
 
 class TestGuardsAndScans(unittest.TestCase):

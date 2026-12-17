@@ -30,6 +30,7 @@ CODE_FORMULA_REJECTED = "FORMULA_REJECTED"
 CODE_BAD_ITEM = "BAD_ITEM"
 
 MSG_HIDDEN = "MSG-KNW-16"
+_MSG_COULD_NOT_IMPORT = "MSG-KNW-53"
 MSG_NOT_ACCEPTED = "MSG-KNW-17"
 MSG_NOT_USABLE = "MSG-KNW-18"
 
@@ -518,6 +519,7 @@ def mark_admin_conflicts(items: Sequence[km.KnowledgeItem]) -> list[km.Knowledge
     return out
 
 
+@km.owner_boundary(km.KnowledgeRefusedError, _MSG_COULD_NOT_IMPORT)
 def import_knowledge(
     *,
     config: EngineConfig,

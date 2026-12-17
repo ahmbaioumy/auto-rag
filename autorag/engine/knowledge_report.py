@@ -16,8 +16,12 @@ from typing import Callable, Collection, Sequence
 
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
-from autorag.engine.config import ConfigError, ConfigService, get_message
+from autorag.engine.config import ConfigError, ConfigService
 from autorag.engine.discovery_report import _el, html_text
+
+_MSG_FILENAME = "MSG-KRP-FILENAME"
+_MSG_FAILED = "MSG-KRP-FAILED"
+_MSG_WRITE_FAILED = "MSG-KRP-WRITE-FAILED"
 
 __all__ = ["render_report", "write_report", "html_text", "_el"]
 
@@ -174,6 +178,15 @@ class _Page:
         return "<!DOCTYPE html>\n" + _el("html", head + body, lang="en") + "\n"
 
 
+class _ReportFailed(km.KnowledgeRefusedError, ValueError):
+    """The report's own refusal: a ValueError with a fixed strings message (the original error, if any, chained for logs only)."""
+
+
+def _report_boundary(func: Callable[..., object]) -> Callable[..., object]:
+    return km.owner_boundary(_ReportFailed, _MSG_FAILED)(func)
+
+
+@_report_boundary
 def render_report(
     items: Sequence[km.KnowledgeItem], *, hidden_names: Collection[str], as_of: _dt.date | None = None,
     config_service: ConfigService | None = None, generation: int | None = None,
@@ -181,6 +194,7 @@ def render_report(
     return _Page(items, config_service or ConfigService(), as_of or _dt.date.today(), generation, hidden_names).page()
 
 
+@_report_boundary
 def write_report(
     items: Sequence[km.KnowledgeItem],
     folder: Path | str,
@@ -195,16 +209,21 @@ def write_report(
     name = file_name if file_name is not None else str(svc.load().get("knowledge.report_file_name"))
     shown = km.redact_hidden(name, hidden_names)
     if not name or Path(name).name != name or "\\" in name or "/" in name:
-        raise ValueError(get_message("MSG-KRP-FILENAME", name=shown))
+        raise _ReportFailed(_MSG_FILENAME, name=shown)
     if file_name is not None:
         values = svc.load().to_dict()
         values["knowledge"]["report_file_name"] = name
         try:
             svc._validate_and_build(values)
         except ConfigError:
-            raise ValueError(get_message("MSG-KRP-FILENAME", name=shown)) from None
+            raise _ReportFailed(_MSG_FILENAME, name=shown) from None
     target = Path(folder) / name
     tmp = target.with_name(target.name + ".part")
-    tmp.write_text(render_report(items, hidden_names=hidden_names, as_of=as_of, config_service=svc, generation=generation), encoding="utf-8", newline="\n")
-    os.replace(tmp, target)
+    page = render_report(items, hidden_names=hidden_names, as_of=as_of, config_service=svc, generation=generation)
+    try:
+        tmp.write_text(page, encoding="utf-8", newline="\n")
+        os.replace(tmp, target)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        raise _ReportFailed(_MSG_WRITE_FAILED, name=shown) from exc
     return target
