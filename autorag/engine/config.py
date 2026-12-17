@@ -30,9 +30,6 @@ from pydantic import (
 from autorag.tools.config_loader import load_proof_config
 
 _G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
-_DETAIL_NOT_ALLOWED = "not_allowed"
-_DETAIL_NOT_EACH_ONCE = "not_each_name_once"
-_DETAIL_DRAFT_NOT_LAST = "draft_not_last"
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _TRUST_CERT_RE = re.compile(r"trust\s*server\s*certificate\s*=\s*(?:yes|true|1)\b", re.IGNORECASE)
@@ -202,7 +199,7 @@ def _make_section_model(group: str, entries: dict[str, dict[str, Any]]) -> type[
                 if v is not None:
                     for name in v:
                         if name not in _ok:
-                            raise ValueError(get_message("MSG-CFG-03", config_key=_k, detail=_DETAIL_NOT_ALLOWED))
+                            raise ValueError(get_message("MSG-KNW-11"))
                 return v
 
             validators[f"validate_{key}_allowed"] = field_validator(key)(_validate_allowed)
@@ -384,9 +381,9 @@ class ConfigService:
         names = tuple(self.safety_floor(dotted))
         got = list(order or [])
         if sorted(got) != sorted(names):
-            raise ConfigError(self.get_message("MSG-CFG-03", config_key=dotted, detail=_DETAIL_NOT_EACH_ONCE))
+            raise ConfigError(self.get_message("MSG-KNW-09"))
         if got[-1] != names[-1]:
-            raise ConfigError(self.get_message("MSG-CFG-03", config_key=dotted, detail=_DETAIL_DRAFT_NOT_LAST))
+            raise ConfigError(self.get_message("MSG-KNW-10"))
 
     def engine_setting(self, section: str, key: str) -> Any:
         """Return an operational engine setting from autorag/config/g1_config.yaml."""

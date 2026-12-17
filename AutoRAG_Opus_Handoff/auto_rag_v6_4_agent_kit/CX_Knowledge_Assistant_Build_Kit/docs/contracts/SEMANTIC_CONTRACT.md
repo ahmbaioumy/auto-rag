@@ -312,7 +312,7 @@ Every fact, definition, metric, measure or relationship that the knowledge layer
 |---|---|
 | `item_id`, `kind`, `subject` | Unique id; what kind of item it is; the thing it defines (the subject is the item name for a named derived measure, section 10.4). |
 | `scope` | Dimension filter the item applies to, as canonical sorted JSON. `{}` means all. An item covers an asked scope when its key/value set is a subset of the asked scope. |
-| `effective_from`, `effective_to` | Half-open interval: `effective_from` included, `effective_to` excluded, `effective_to` null = open. `effective_to` must be later than `effective_from`; otherwise the item is rejected at build with a message and never stored as usable. |
+| `effective_from`, `effective_to` | Half-open interval: `effective_from` included, `effective_to` excluded, `effective_to` null = open. `effective_to` must be later than `effective_from`; otherwise the item is rejected at build with a message and never stored as usable. A missing `effective_from` on a pack or snapshot item means "no start limit" (stored as null); it is never filled with an invented date. |
 | `grain` | Grain keys plus time grain, for facts, measures and metrics. |
 | `additivity` | Per section 2.2: `non_additive` over `semi_additive` (average, first or last) over `additive`. |
 | `authority` | One of the five names in section 10.2. |

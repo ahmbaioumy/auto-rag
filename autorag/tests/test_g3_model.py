@@ -12,7 +12,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from autorag.engine import knowledge_model as km
-from autorag.engine.config import ConfigService
+from autorag.engine.config import ConfigService, get_message
 from autorag.testsupport import g3_netguard
 from autorag.tests import test_core_purity, test_literal_scan
 
@@ -121,7 +121,7 @@ class TestInterval(unittest.TestCase):
     def test_empty_interval_is_rejected_with_a_message(self) -> None:
         with self.assertRaises(ValidationError) as ctx:
             _item(effective_from=dt.date(2026, 1, 1), effective_to=dt.date(2026, 1, 1))
-        self.assertIn("effective_to", str(ctx.exception))
+        self.assertIn(get_message("MSG-KNW-08", subject="s1"), str(ctx.exception))
 
     def test_end_before_start_is_rejected(self) -> None:
         with self.assertRaises(ValidationError):
@@ -138,6 +138,46 @@ class TestInterval(unittest.TestCase):
         item = _item(effective_from=dt.date(2026, 3, 1), effective_to=None)
         self.assertTrue(item.covers_date(dt.date(2999, 1, 1)))
         self.assertFalse(item.covers_date(dt.date(2026, 2, 28)))
+
+
+class TestNoStartLimitAndPlainMessages(unittest.TestCase):
+    def test_a_missing_start_means_no_start_limit(self) -> None:
+        item = _item(effective_from=None, effective_to=dt.date(2026, 3, 1))
+        self.assertIsNone(item.effective_from)
+        self.assertTrue(item.covers_date(dt.date(1900, 1, 1)))
+        self.assertTrue(item.covers_date(dt.date(2026, 2, 28)))
+        self.assertFalse(item.covers_date(dt.date(2026, 3, 1)))
+        self.assertTrue(_item(effective_from=None, effective_to=None).covers_date(dt.date(1600, 1, 1)))
+
+    def test_a_missing_start_is_kept_by_build_item(self) -> None:
+        item = km.build_item(
+            item_id="n1", kind="metric", subject="s", scope={}, effective_from=None, effective_to=None, grain=km.Grain(),
+            additivity=None, authority="installed_pack", owner="system", trust_level=None, source=_src(), inputs=[("x", b"1", None)],
+            content={},
+        )
+        self.assertIsNone(item.effective_from)
+        self.assertIsNone(item.trust_level)
+        self.assertTrue(item.eligible)
+
+    def test_range_message_comes_from_the_strings_file_and_has_no_raw_code(self) -> None:
+        with self.assertRaises(ValidationError) as ctx:
+            _item(effective_from=dt.date(2026, 1, 1), effective_to=dt.date(2026, 1, 1))
+        text = str(ctx.exception)
+        self.assertIn(get_message("MSG-KNW-08", subject="s1"), text)
+        self.assertNotIn("not_later_than_effective_from", text)
+
+    def test_other_model_messages_are_plain_language(self) -> None:
+        with self.assertRaises(ValidationError) as ctx:
+            _item(additivity="sideways")
+        self.assertIn(get_message("MSG-KNW-13", subject="s1"), str(ctx.exception))
+        self.assertNotIn("bad_additivity", str(ctx.exception))
+        with self.assertRaises(ValidationError) as ctx:
+            _item(provenance=None)
+        self.assertIn(get_message("MSG-KNW-12", subject="s1"), str(ctx.exception))
+        with self.assertRaises(ValueError) as vctx:
+            km.normalize_direction("sideways", "kpi_x")
+        self.assertIn(get_message("MSG-KNW-14", subject="kpi_x"), str(vctx.exception))
+        self.assertNotIn("bad_direction", str(vctx.exception))
 
 
 class TestAuthorityAndTrust(unittest.TestCase):

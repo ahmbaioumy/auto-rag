@@ -1,7 +1,8 @@
 """Knowledge import (SC 10, D8): packs, item files and a discovery snapshot become typed knowledge items.
 
-Order of work: `validate_pack` first for every pack; then the snapshot, the packs and the item files in that order. Dates are
-never read from snapshot columns. A hidden object (hidden table, or a column marked sensitive in the snapshot) is only ever
+Order of work: `validate_pack` first for every pack; then the snapshot, the relationships, the packs and the item files in that
+order. Pack and snapshot items have no start date (null = "no start limit"); dates are never read from snapshot columns and
+never invented. A hidden object (hidden table, or a column marked sensitive in the snapshot) is only ever
 named by a `hidden-<n>` id, one id per hidden table, numbered by first reference; the real name is never copied.
 """
 
@@ -28,11 +29,14 @@ CODE_BAD_RANGE = "BAD_RANGE"
 CODE_FORMULA_REJECTED = "FORMULA_REJECTED"
 CODE_BAD_ITEM = "BAD_ITEM"
 
-REASON_HIDDEN = "hidden_reference"
-REASON_NOT_ACCEPTED = "not_accepted"
-REASON_NOT_USABLE = "not_usable"
+MSG_HIDDEN = "MSG-KNW-16"
+MSG_NOT_ACCEPTED = "MSG-KNW-17"
+MSG_NOT_USABLE = "MSG-KNW-18"
 
-_SECTION = "knowledge_import"
+_HIDDEN_PREFIX = "hidden-"
+_PACK_AUTHORITY = "installed_pack"
+_SNAPSHOT_AUTHORITY = "data_evidence"
+_GRAIN_TRUST = "inferred"
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _KIND_PACK = "pack"
 _KIND_SNAPSHOT = "snapshot"
@@ -44,7 +48,6 @@ _OWNER_SYSTEM = "system"
 _OWNER_ADMIN = "admin"
 _ENC = "utf-8"
 _COMPUTED = "computed"
-_MAIN_SECTION = "items"
 
 
 @dataclass(frozen=True)
@@ -61,10 +64,6 @@ class ImportResult:
     hidden_count: int = 0
 
 
-def default_effective_from(config_service: ConfigService | None = None) -> str:
-    return str((config_service or ConfigService()).engine_setting(_SECTION, "default_effective_from"))
-
-
 class _Hidden:
     """Hidden-object registry: names map to `hidden-<n>` ids by first reference; the names stay inside this object."""
 
@@ -76,12 +75,16 @@ class _Hidden:
         if users:
             tables.add(str(users).lower())
         self._tables = tables
-        self._columns: dict[str, str] = {}
+        self._pairs: set[tuple[str, str]] = set()
+        self._by_column: dict[str, list[str]] = {}
         if snapshot is not None:
             for table in snapshot.tables:
                 for col in table.columns:
                     if col.sensitive:
-                        self._columns[col.name.lower()] = table.name.lower()
+                        self._pairs.add((table.name.lower(), col.name.lower()))
+                        owners = self._by_column.setdefault(col.name.lower(), [])
+                        if table.name.lower() not in owners:
+                            owners.append(table.name.lower())
 
     @property
     def count(self) -> int:
@@ -91,25 +94,36 @@ class _Hidden:
         return name.lower() in self._tables
 
     def is_hidden_column(self, table: str, column: str) -> bool:
-        return self._columns.get(column.lower()) == table.lower()
+        return (table.lower(), column.lower()) in self._pairs
 
     def _id_for(self, key: str) -> str:
         if key not in self._ids:
             self._ids[key] = f"{self._prefix}{len(self._ids) + 1}"
         return self._ids[key]
 
+    def _keys_for_name(self, low: str) -> list[str]:
+        if low in self._by_column:
+            return list(self._by_column[low])
+        return [low] if low in self._tables else []
+
+    def ids_for_columns(self, table: str, columns: Iterable[str]) -> list[str]:
+        """Ids of the hidden columns among `columns` of `table` (a hidden column counts as its table)."""
+        found: list[str] = []
+        for col in columns:
+            if self.is_hidden_column(table, col):
+                ident = self._id_for(table.lower())
+                if ident not in found:
+                    found.append(ident)
+        return found
+
     def refs_in(self, texts: Iterable[str | None], declared: str | None = None) -> list[str]:
         """Hidden ids referenced by a declared hidden name and by identifier tokens, in order of first appearance."""
         keys: list[str] = []
         if declared:
-            keys.append(self._columns.get(declared.lower(), declared.lower()))
+            keys.extend(self._keys_for_name(declared.lower()) or [declared.lower()])
         for text in texts:
             for token in _TOKEN.findall(text or ""):
-                low = token.lower()
-                if low in self._columns:
-                    keys.append(self._columns[low])
-                elif low in self._tables:
-                    keys.append(low)
+                keys.extend(self._keys_for_name(token.lower()))
         found: list[str] = []
         for key in keys:
             ident = self._id_for(key)
@@ -128,17 +142,12 @@ def _to_date(value: Any) -> _dt.date | None:
     return _dt.date.fromisoformat(str(value))
 
 
-def _trust(config_service: ConfigService, authority: str) -> str:
-    table = config_service.engine_setting(_SECTION, "authority_trust")
-    return str(table[authority])
-
-
 def _formula_reject(item_label: str, res: fa.FormulaCheck) -> Rejection:
     return Rejection(item_label, CODE_FORMULA_REJECTED, fa.refusal_message(item_label, res))
 
 
 def _bad_item(item_label: str) -> Rejection:
-    return Rejection(item_label, CODE_BAD_ITEM, get_message("MSG-CFG-03", config_key="item", detail=CODE_BAD_ITEM))
+    return Rejection(item_label, CODE_BAD_ITEM, get_message("MSG-KNW-19", item=item_label))
 
 
 def _formula_content(res: fa.FormulaCheck) -> dict[str, Any]:
@@ -157,14 +166,13 @@ def _pack_items(
     service: ConfigService,
     dimensions: frozenset[str],
     hidden: _Hidden,
-    effective_from: _dt.date,
     result: ImportResult,
     measures_out: set[str],
 ) -> None:
     check = validate_pack(pack_dir)
     if not check.valid:
-        message = " ".join(str(e) for e in check.errors) or pack_dir.name
-        result.rejected.append(Rejection(check.pack_id or pack_dir.name, CODE_PACK_INVALID, message))
+        label = check.pack_id or pack_dir.name
+        result.rejected.append(Rejection(label, CODE_PACK_INVALID, get_message("MSG-KNW-15", pack=label)))
         return
     manifest_path = pack_dir / "manifest.yaml"
     manifest = _read_yaml(manifest_path)
@@ -173,8 +181,7 @@ def _pack_items(
     doc = _read_yaml(defs_path)
     pack_id, version = str(manifest.get("id")), str(manifest.get("version"))
     inputs = [(Path(defs_name).name, defs_path.read_bytes(), None), (manifest_path.name, manifest_path.read_bytes(), None)]
-    authority = str(service.engine_setting(_SECTION, "pack_authority"))
-    trust = _trust(service, authority)
+    authority = _PACK_AUTHORITY
     fields = doc.get("standard_fields") or {}
     kpis = [k for k in (doc.get("kpis") or []) if isinstance(k, dict)]
     top_params = set((doc.get("parameters") or {}).keys())
@@ -190,8 +197,8 @@ def _pack_items(
         try:
             result.items.append(
                 km.build_item(
-                    item_id=label, kind=_KIND_MEASURE, subject=str(name), scope={}, effective_from=effective_from, effective_to=None,
-                    grain=km.Grain(), additivity=meta.get("additivity"), authority=authority, owner=_OWNER_SYSTEM, trust_level=trust,
+                    item_id=label, kind=_KIND_MEASURE, subject=str(name), scope={}, effective_from=None, effective_to=None,
+                    grain=km.Grain(), additivity=meta.get("additivity"), authority=authority, owner=_OWNER_SYSTEM, trust_level=None,
                     source=source(f"standard_fields/{name}"), inputs=inputs,
                     content={"unit": meta.get("unit"), "grain": meta.get("grain"), "meaning": meta.get("meaning")},
                 )
@@ -208,7 +215,7 @@ def _pack_items(
         where = kpi.get("where")
         refs = hidden.refs_in([formula, where])
         if refs:
-            result.items.append(_hidden_item(label, kid, source(f"kpis/{kid}"), refs, authority, trust, effective_from, inputs))
+            result.items.append(_hidden_item(label, kid, source(f"kpis/{kid}"), refs, authority, inputs))
             continue
         params = top_params | set((kpi.get("parameters") or {}).keys())
         res = fa.check_formula(
@@ -223,12 +230,12 @@ def _pack_items(
             content["variant"] = active
         try:
             if kpi.get("direction") is not None:
-                content["direction"] = km.normalize_direction(str(kpi["direction"]))
+                content["direction"] = km.normalize_direction(str(kpi["direction"]), kid)
             result.items.append(
                 km.build_item(
-                    item_id=label, kind=_KIND_METRIC, subject=res.subject or kid, scope={}, effective_from=effective_from,
+                    item_id=label, kind=_KIND_METRIC, subject=res.subject or kid, scope={}, effective_from=None,
                     effective_to=None, grain=km.Grain(), additivity=res.additivity or kpi.get("additivity"), authority=authority,
-                    owner=_OWNER_SYSTEM, trust_level=trust, source=source(f"kpis/{kid}"), inputs=inputs, content=content,
+                    owner=_OWNER_SYSTEM, trust_level=None, source=source(f"kpis/{kid}"), inputs=inputs, content=content,
                     formula_hash=res.formula_hash, dialect=res.dialect, sqlglot_version=res.sqlglot_version,
                 )
             )
@@ -242,28 +249,28 @@ def _hidden_item(
     source: km.ItemSource | None,
     refs: list[str],
     authority: str,
-    trust: str,
-    effective_from: _dt.date,
     inputs: Sequence[tuple[str, bytes | str, str | None]],
     *,
     owner: str = _OWNER_SYSTEM,
     scope: dict[str, str] | None = None,
+    effective_from: _dt.date | None = None,
     effective_to: _dt.date | None = None,
+    trust: str | None = None,
     traceable: bool = True,
 ) -> km.KnowledgeItem:
     src = source.model_copy(update={"hidden_refs": refs}) if source is not None else None
     return km.build_item(
         item_id=item_id, kind=_KIND_METRIC, subject=subject, scope=scope or {}, effective_from=effective_from,
         effective_to=effective_to, grain=km.Grain(), additivity=None, authority=authority, owner=owner, trust_level=trust,
-        source=src, inputs=inputs, content={"hidden_refs": refs}, usable=False, unusable_reason=REASON_HIDDEN, traceable=traceable,
+        source=src, inputs=inputs, content={"hidden_refs": refs}, usable=False, unusable_reason=get_message(MSG_HIDDEN), traceable=traceable,
     )
 
 
 def _snapshot_items(
-    snapshot: discovery.Snapshot, label: str, *, service: ConfigService, hidden: _Hidden, effective_from: _dt.date, result: ImportResult
+    snapshot: discovery.Snapshot, label: str, *, hidden: _Hidden, result: ImportResult
 ) -> None:
-    authority = str(service.engine_setting(_SECTION, "snapshot_authority"))
-    trust = _trust(service, authority)
+    authority = _SNAPSHOT_AUTHORITY
+    trust = _GRAIN_TRUST
     inputs = [(label, str(snapshot.content_sha256), snapshot.hash_source)]
     for table in snapshot.tables:
         if hidden.is_hidden_table(table.name):
@@ -280,7 +287,7 @@ def _snapshot_items(
             try:
                 result.items.append(
                     km.build_item(
-                        item_id=ident, kind=_KIND_GRAIN, subject=subject, scope={}, effective_from=effective_from, effective_to=None,
+                        item_id=ident, kind=_KIND_GRAIN, subject=subject, scope={}, effective_from=None, effective_to=None,
                         grain=km.Grain(keys=list(keys)), additivity=None, authority=authority, owner=_OWNER_SYSTEM, trust_level=trust,
                         source=km.ItemSource(kind=_KIND_SNAPSHOT, locator=f"{label}#{subject}", file=label), inputs=inputs,
                         content={"keys": list(keys)},
@@ -291,34 +298,48 @@ def _snapshot_items(
 
 
 def _edge_item(
-    edge: JoinEdge, *, service: ConfigService, hidden: _Hidden, effective_from: _dt.date, result: ImportResult
+    edge: JoinEdge, *, snapshot: discovery.Snapshot | None, label: str, hidden: _Hidden, result: ImportResult
 ) -> None:
     if hidden.is_hidden_table(edge.from_table) or hidden.is_hidden_table(edge.to_table):
         return
-    authority = str(service.engine_setting(_SECTION, "snapshot_authority"))
     trust = km.map_trust(edge.trust_level)
-    usable = edge.accepted and trust != km.TRUST_LEVELS[-1]
-    reason = None if usable else (REASON_NOT_USABLE if trust == km.TRUST_LEVELS[-1] else REASON_NOT_ACCEPTED)
+    refs = hidden.ids_for_columns(edge.from_table, edge.from_cols)
+    for ident in hidden.ids_for_columns(edge.to_table, edge.to_cols):
+        if ident not in refs:
+            refs.append(ident)
+    usable = edge.accepted and trust != km.TRUST_LEVELS[-1] and not refs
+    if refs:
+        reason = get_message(MSG_HIDDEN)
+    elif usable:
+        reason = None
+    else:
+        reason = get_message(MSG_NOT_USABLE if trust == km.TRUST_LEVELS[-1] else MSG_NOT_ACCEPTED)
     doc = edge.model_dump(mode="json")
-    content = {
+    content: dict[str, Any] = {
         "rel_id": edge.rel_id,
         "from": f"{edge.from_schema}.{edge.from_table}",
-        "from_cols": list(edge.from_cols),
         "to": f"{edge.to_schema}.{edge.to_table}",
-        "to_cols": list(edge.to_cols),
         "cardinality": edge.cardinality,
         "accepted": edge.accepted,
         "sources": list(edge.sources),
     }
+    if refs:
+        content["hidden_refs"] = refs
+    else:
+        content["from_cols"] = list(edge.from_cols)
+        content["to_cols"] = list(edge.to_cols)
     ident = f"{_KIND_RELATION}:{edge.rel_id}"
+    inputs: list[tuple[str, bytes | str, str | None]] = []
+    if snapshot is not None:
+        inputs.append((label, str(snapshot.content_sha256), snapshot.hash_source))
+    inputs.append((ident, km.sha256_hex(km.canonical_json(content if refs else doc)), _COMPUTED))
+    src = km.ItemSource(kind=_KIND_RELATION, locator=edge.rel_id, hidden_refs=refs)
     try:
         result.items.append(
             km.build_item(
                 item_id=ident, kind=_KIND_RELATION, subject=f"{content['from']}->{content['to']}", scope={},
-                effective_from=effective_from, effective_to=None, grain=km.Grain(), additivity=None, authority=authority,
-                owner=_OWNER_SYSTEM, trust_level=trust,
-                source=km.ItemSource(kind=_KIND_RELATION, locator=edge.rel_id),
-                inputs=[(ident, km.sha256_hex(km.canonical_json(doc)), _COMPUTED)], content=content,
+                effective_from=None, effective_to=None, grain=km.Grain(), additivity=None, authority=_SNAPSHOT_AUTHORITY,
+                owner=_OWNER_SYSTEM, trust_level=trust, source=src, inputs=inputs, content=content,
                 usable=usable, unusable_reason=reason,
             )
         )
@@ -343,7 +364,6 @@ def _file_items(
     dimensions: frozenset[str],
     hidden: _Hidden,
     result: ImportResult,
-    rebuilt: set[str],
 ) -> None:
     doc = _read_yaml(path)
     inputs = [(path.name, path.read_bytes(), None)]
@@ -358,14 +378,14 @@ def _file_items(
             except ValueError:
                 result.rejected.append(_bad_item(ident))
                 continue
-            if start is None or (end is not None and end <= start):
-                message = get_message("MSG-CFG-03", config_key="effective_to", detail=km._REASON_RANGE)
+            if start is not None and end is not None and end <= start:
+                message = get_message("MSG-KNW-08", subject=str(row.get("subject")))
                 result.rejected.append(Rejection(ident, CODE_BAD_RANGE, message))
                 continue
             authority = str(row.get("authority"))
             owner = str(row.get("owner") or _OWNER_SYSTEM)
             try:
-                trust = str(row.get("trust_level") or _trust(service, authority))
+                trust = str(row["trust_level"]) if row.get("trust_level") else None
                 source = _source_from(row.get("source"))
                 traceable = bool(row.get("traceable")) and source is not None
                 scope = {str(k): str(v) for k, v in (row.get("scope") or {}).items()}
@@ -373,8 +393,8 @@ def _file_items(
                 refs = hidden.refs_in([formula, where], row.get("hidden_ref"))
                 if refs:
                     item = _hidden_item(
-                        ident, str(row.get("subject")), source, refs, authority, trust, start, inputs, owner=owner, scope=scope,
-                        effective_to=end, traceable=traceable,
+                        ident, str(row.get("subject")), source, refs, authority, inputs, owner=owner, scope=scope,
+                        effective_from=start, effective_to=end, trust=trust, traceable=traceable,
                     )
                 else:
                     res = fa.check_formula(formula, measures=measures, dimensions=dimensions, where=where, config=config)
@@ -393,30 +413,23 @@ def _file_items(
                 result.rejected.append(_bad_item(ident))
                 continue
             result.items.append(item)
-            if section != _MAIN_SECTION:
-                rebuilt.add(ident)
 
 
 def _overlap(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
-    a_end = a.effective_to or _dt.date.max
-    b_end = b.effective_to or _dt.date.max
-    return a.effective_from < b_end and b.effective_from < a_end
+    a_start, b_start = a.effective_from or _dt.date.min, b.effective_from or _dt.date.min
+    a_end, b_end = a.effective_to or _dt.date.max, b.effective_to or _dt.date.max
+    return a_start < b_end and b_start < a_end
 
 
-def mark_admin_conflicts(items: Sequence[km.KnowledgeItem], candidates: Iterable[str] | None = None) -> list[km.KnowledgeItem]:
-    """C5: a system item with the same subject and scope as an admin item, overlapping dates and different content is kept
-    but flagged `admin_conflict`; the admin item is never changed. `candidates` limits which system items may be flagged."""
-    allowed = None if candidates is None else set(candidates)
-    admin = [i for i in items if i.owner == _OWNER_ADMIN]
+def mark_admin_conflicts(items: Sequence[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
+    """C5 step 0: an `owner = system` item with the same subject and scope as a traceable `owner = admin` item, an overlapping
+    interval and a different content hash is kept but flagged `admin_conflict`; the admin item is never changed."""
+    admin = [i for i in items if i.owner == _OWNER_ADMIN and i.traceable]
     out: list[km.KnowledgeItem] = []
     for item in items:
-        flag = (
-            item.owner == _OWNER_SYSTEM
-            and (allowed is None or item.item_id in allowed)
-            and any(
-                a.subject == item.subject and a.scope == item.scope and _overlap(a, item) and a.content != item.content
-                for a in admin
-            )
+        flag = item.owner == _OWNER_SYSTEM and any(
+            a.subject == item.subject and a.scope == item.scope and _overlap(a, item) and a.content != item.content
+            for a in admin
         )
         out.append(item.model_copy(update={"admin_conflict": True}) if flag else item)
     return out
@@ -437,25 +450,20 @@ def import_knowledge(
     service = config_service
     result = ImportResult()
     dims = frozenset(dimensions)
-    start = _to_date(default_effective_from(service)) or _dt.date.min
-    hidden = _Hidden(config, snapshot, str(service.engine_setting(_SECTION, "hidden_id_prefix")))
+    hidden = _Hidden(config, snapshot, _HIDDEN_PREFIX)
     measures: set[str] = set()
     if snapshot is not None:
-        _snapshot_items(snapshot, snapshot_label, service=service, hidden=hidden, effective_from=start, result=result)
+        _snapshot_items(snapshot, snapshot_label, hidden=hidden, result=result)
     if relationships is not None:
         for edge in relationships.edges:
-            _edge_item(edge, service=service, hidden=hidden, effective_from=start, result=result)
+            _edge_item(edge, snapshot=snapshot, label=snapshot_label, hidden=hidden, result=result)
     for pack in pack_dirs:
-        _pack_items(
-            Path(pack), config=config, service=service, dimensions=dims, hidden=hidden, effective_from=start, result=result,
-            measures_out=measures,
-        )
-    rebuilt: set[str] = set()
+        _pack_items(Path(pack), config=config, service=service, dimensions=dims, hidden=hidden, result=result, measures_out=measures)
     for path in item_files:
         _file_items(
             Path(path), item_sections, config=config, service=service, measures=frozenset(measures), dimensions=dims,
-            hidden=hidden, result=result, rebuilt=rebuilt,
+            hidden=hidden, result=result,
         )
-    result.items = mark_admin_conflicts(result.items, rebuilt)
+    result.items = mark_admin_conflicts(result.items)
     result.hidden_count = hidden.count
     return result

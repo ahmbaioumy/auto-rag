@@ -29,10 +29,6 @@ _TRUST_MAP: dict[str, str] = {
     "rejected": "not_usable",
 }
 _FALLBACK_TRUST = "not_usable"
-_REASON_RANGE = "not_later_than_effective_from"
-_REASON_TRACE = "traceable_needs_source_and_provenance"
-_REASON_ADDITIVITY = "bad_additivity"
-_REASON_DIRECTION = "bad_direction"
 _ENCODING = "utf-8"
 _KIND_FALLBACK = "x"
 
@@ -78,13 +74,13 @@ class KnowledgeItem(BaseModel):
     kind: str
     subject: str
     scope: dict[str, str] = Field(default_factory=dict)
-    effective_from: _dt.date
+    effective_from: _dt.date | None = None
     effective_to: _dt.date | None = None
     grain: Grain = Field(default_factory=Grain)
     additivity: str | None = None
     authority: Literal[AUTHORITY_NAMES]  # type: ignore[valid-type]
     owner: Literal[OWNERS]  # type: ignore[valid-type]
-    trust_level: Literal[TRUST_LEVELS]  # type: ignore[valid-type]
+    trust_level: Literal[TRUST_LEVELS] | None = None  # type: ignore[valid-type]
     source: ItemSource | None = None
     provenance: Provenance | None = None
     version: int = 1
@@ -97,21 +93,21 @@ class KnowledgeItem(BaseModel):
 
     @field_validator("additivity")
     @classmethod
-    def _additivity_form(cls, value: str | None) -> str | None:
+    def _additivity_form(cls, value: str | None, info: Any) -> str | None:
         if value is None or value in _ADDITIVE_PLAIN:
             return value
         if value.startswith(_NON_PREFIX) and len(value) > len(_NON_PREFIX):
             return value
         if value.startswith(_SEMI_PREFIX) and value[len(_SEMI_PREFIX):] in _SEMI_FORMS:
             return value
-        raise ValueError(get_message("MSG-CFG-03", config_key="additivity", detail=_REASON_ADDITIVITY))
+        raise ValueError(get_message("MSG-KNW-13", subject=info.data.get("subject", "")))
 
     @model_validator(mode="after")
     def _checks(self) -> "KnowledgeItem":
-        if self.effective_to is not None and self.effective_to <= self.effective_from:
-            raise ValueError(get_message("MSG-CFG-03", config_key="effective_to", detail=_REASON_RANGE))
+        if self.effective_from is not None and self.effective_to is not None and self.effective_to <= self.effective_from:
+            raise ValueError(get_message("MSG-KNW-08", subject=self.subject))
         if self.traceable and (self.source is None or self.provenance is None):
-            raise ValueError(get_message("MSG-CFG-03", config_key="traceable", detail=_REASON_TRACE))
+            raise ValueError(get_message("MSG-KNW-12", subject=self.subject))
         return self
 
     @property
@@ -119,7 +115,7 @@ class KnowledgeItem(BaseModel):
         return self.traceable and not self.admin_conflict and self.usable and self.trust_level != _FALLBACK_TRUST
 
     def covers_date(self, day: _dt.date) -> bool:
-        return self.effective_from <= day and (self.effective_to is None or day < self.effective_to)
+        return (self.effective_from is None or self.effective_from <= day) and (self.effective_to is None or day < self.effective_to)
 
 
 def map_trust(label: str) -> str:
@@ -127,11 +123,11 @@ def map_trust(label: str) -> str:
     return _TRUST_MAP.get(label, _FALLBACK_TRUST)
 
 
-def normalize_direction(value: str) -> str:
+def normalize_direction(value: str, subject: str = "") -> str:
     if value == _NEUTRAL:
         return _NONE
     if value not in DIRECTIONS:
-        raise ValueError(get_message("MSG-CFG-03", config_key="direction", detail=_REASON_DIRECTION))
+        raise ValueError(get_message("MSG-KNW-14", subject=subject or value))
     return value
 
 
@@ -184,13 +180,13 @@ def build_item(
     kind: str,
     subject: str,
     scope: dict[str, str],
-    effective_from: _dt.date,
+    effective_from: _dt.date | None,
     effective_to: _dt.date | None,
     grain: Grain,
     additivity: str | None,
     authority: str,
     owner: str,
-    trust_level: str,
+    trust_level: str | None,
     source: ItemSource | None,
     inputs: Sequence[tuple[str, bytes | str, str | None]],
     content: dict[str, Any],
@@ -214,7 +210,7 @@ def build_item(
         identity = {
             "item_id": item_id,
             "source": source.model_dump(mode="json") if source else None,
-            "effective_from": effective_from.isoformat(),
+            "effective_from": effective_from.isoformat() if effective_from else None,
             "effective_to": effective_to.isoformat() if effective_to else None,
             "content_sha256": content_hash,
         }

@@ -216,13 +216,42 @@ class TestCanonicalHash(unittest.TestCase):
         ):
             self.assertEqual(_check(text).formula_hash, base, text)
 
-    def test_hash_is_stable_across_nested_case_layout(self) -> None:
+    def test_layout_means_whitespace_and_keyword_case_only_hash_is_structural(self) -> None:
+        """Layout = whitespace and keyword case only; the hash is of the parsed structure, not of the text."""
         a = "SUM(CASE WHEN status = 'booked' THEN CASE WHEN returns_amount > 0 THEN sales_amount ELSE 0 END ELSE 0 END)"
         b = (
             "SUM(CASE\n  WHEN status = 'booked'\n  THEN (CASE WHEN returns_amount > 0\n       THEN sales_amount\n       ELSE 0 END)\n"
             "  ELSE 0\nEND)"
         )
         self.assertEqual(_check(a).formula_hash, _check(b).formula_hash)
+
+    def test_nullif_second_argument_is_hashed_walked_and_checked(self) -> None:
+        self.assertNotEqual(_check("sales_amount / NULLIF(transactions, 0)").formula_hash, _check("sales_amount / NULLIF(transactions, 1)").formula_hash)
+        res = _check("sales_amount / NULLIF(transactions, nope)")
+        self.assertFalse(res.ok)
+        self.assertEqual(res.reason, fa.REASON_UNKNOWN_IDENTIFIER)
+        res = _check("sales_amount / NULLIF(transactions, SUM(AVG(requested)))")
+        self.assertFalse(res.ok)
+        self.assertEqual(res.reason, fa.REASON_NESTED_AGGREGATE)
+        res = _check("SUM(NULLIF(transactions, SUM(requested)))")
+        self.assertEqual(res.reason, fa.REASON_NESTED_AGGREGATE)
+
+    def test_coalesce_every_argument_is_hashed_and_checked(self) -> None:
+        self.assertNotEqual(_check("COALESCE(sales_amount, returns_amount, 0)").formula_hash, _check("COALESCE(sales_amount, returns_amount, 1)").formula_hash)
+        self.assertEqual(_check("COALESCE(sales_amount, nope, 0)").reason, fa.REASON_UNKNOWN_IDENTIFIER)
+
+    def test_cast_type_parameters_are_hashed(self) -> None:
+        a = _check("CAST(sales_amount AS DECIMAL(10, 2))").formula_hash
+        b = _check("CAST(sales_amount AS DECIMAL(18, 4))").formula_hash
+        self.assertIsNotNone(a)
+        self.assertNotEqual(a, b)
+
+    def test_default_config_cache_is_keyed_by_content_hash(self) -> None:
+        self.assertFalse(hasattr(fa._default_config, "cache_info"))
+        first = fa._default_config()
+        self.assertIs(fa._default_config(), first)
+        fa._CONTEXT.clear()
+        self.assertIsNot(fa._default_config(), first)
 
     def test_commutative_operands_hash_alike_but_ordered_ones_do_not(self) -> None:
         self.assertEqual(_check("sales_amount + returns_amount").formula_hash, _check("returns_amount + sales_amount").formula_hash)

@@ -58,7 +58,7 @@ The KPI ids are in `neutral_pack/definitions.yaml`; CASE / DISTINCT forms are in
 | ID | Realised by |
 |---|---|
 | `KNW-CONF-001` | subject `s1`: items `i001a`, `i001b` (same rank, scope `{}`, overlapping dates, different formula) |
-| `KNW-CONF-002` | subject `conf_002`: `i002a` verified_admin, `i002b` installed_pack |
+| `KNW-CONF-002` | subject `conf_002`: `i002a` verified_admin (owner system), `i002b` installed_pack |
 | `KNW-CONF-003` | subject `conf_003`: `i003a` scope `{}`, `i003b` scope `{region: north}`; `stores.region` has `north` |
 | `KNW-CONF-004` | subject `conf_004`: `i004a` verified_admin `{}`, `i004b` installed_pack `{region: north}` |
 | `KNW-CONF-005` | subject `conf_005`: `i005a` `{region: north}`, `i005b` `{channel: web}`; `stores` has both `region` and `channel` |

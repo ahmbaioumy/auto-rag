@@ -6,7 +6,7 @@ The allow-list is closed: any node not named here is refused with a single-token
 
 from __future__ import annotations
 
-import functools
+import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
@@ -14,7 +14,8 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from autorag.engine.config import ConfigError, ConfigService, EngineConfig, get_message
+from autorag.engine.config import _G1_PATHS_CONFIG, ConfigError, ConfigService, EngineConfig, _resolve_repo_path, get_message
+from autorag.tools.config_loader import load_proof_config
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 
 REASON_EMPTY = "EMPTY"
@@ -25,11 +26,9 @@ REASON_AGGREGATE_IN_PREDICATE = "AGGREGATE_IN_PREDICATE"
 REASON_FUNCTION_NOT_ALLOWED = "FUNCTION_NOT_ALLOWED"
 REASON_UNKNOWN_IDENTIFIER = "UNKNOWN_IDENTIFIER"
 REASON_PARAMETER_REFERENCE = "PARAMETER_REFERENCE"
-_DETAIL_NOT_ALLOWED = "not_allowed"
 _NODE_DISTINCT = "DISTINCT"
 _NODE_BRANCH = "BRANCH"
-# sqlglot names its conditional node with a word the core-purity scan reserves for pack vocabulary, so it is looked up by parts.
-_BRANCH_NODE = getattr(exp, "".join(("Ca", "se")))
+_BRANCH_NODE = exp.Case
 REASON_QUALIFIED_NAME = "QUALIFIED_NAME"
 REASON_QUOTED_IDENTIFIER = "QUOTED_IDENTIFIER"
 REASON_COMPARISON_OUTSIDE_PREDICATE = "COMPARISON_OUTSIDE_PREDICATE"
@@ -79,19 +78,32 @@ class FormulaCheck:
     referenced: tuple[str, ...] = field(default_factory=tuple)
 
 
-@functools.lru_cache(maxsize=1)
+_CONTEXT: dict[str, tuple[EngineConfig, frozenset[str], frozenset[str]]] = {}
+
+
+def _context() -> tuple[EngineConfig, frozenset[str], frozenset[str]]:
+    """Default config, schema function superset and dialect list; reused only while the schema and defaults file contents are unchanged."""
+    paths = load_proof_config(_G1_PATHS_CONFIG)["paths"]
+    stamp = sha256_hex(
+        "".join(hashlib.sha256(_resolve_repo_path(paths[k]).read_bytes()).hexdigest() for k in ("schema_path", "defaults_path"))
+    )
+    if stamp not in _CONTEXT:
+        service = ConfigService()
+        _CONTEXT.clear()
+        _CONTEXT[stamp] = (service.load(), frozenset(service.schema_allowed(_FN_FUNCTIONS)), frozenset(service.schema_allowed(_FN_DIALECT)))
+    return _CONTEXT[stamp]
+
+
 def _default_config() -> EngineConfig:
-    return ConfigService().load()
+    return _context()[0]
 
 
-@functools.lru_cache(maxsize=1)
 def _schema_superset() -> frozenset[str]:
-    return frozenset(ConfigService().schema_allowed(_FN_FUNCTIONS))
+    return _context()[1]
 
 
-@functools.lru_cache(maxsize=1)
 def _dialects() -> frozenset[str]:
-    return frozenset(ConfigService().schema_allowed(_FN_DIALECT))
+    return _context()[2]
 
 
 def resolve_allowed_functions(
@@ -103,11 +115,13 @@ def resolve_allowed_functions(
     superset = frozenset(service.schema_allowed(_FN_FUNCTIONS)) if service is not None else _schema_superset()
     names = frozenset(requested) if requested is not None else frozenset((config or _default_config()).get(_FN_FUNCTIONS))
     if not names <= superset:
-        raise ConfigError(get_message("MSG-CFG-03", config_key=_FN_FUNCTIONS, detail=_DETAIL_NOT_ALLOWED))
+        raise ConfigError(get_message("MSG-KNW-11"))
     return names
 
 
 def refusal_message(item_label: str, res: FormulaCheck) -> str:
+    if res.reason == REASON_PARAMETER_REFERENCE:
+        return get_message("MSG-KNW-21", kpi_id=item_label, ident=res.detail or "")
     if res.reason == REASON_UNKNOWN_IDENTIFIER:
         return get_message("MSG-PAK-03", kpi_id=item_label, label=res.reason, ident=res.detail)
     return get_message("MSG-PAK-02", kpi_id=item_label, label=res.reason or "", snippet=res.detail or res.reason or "")
@@ -197,7 +211,7 @@ class _Walker:
         if type(node) in _SCALARS:
             name = _SCALARS[type(node)]
             self._fn_allowed(name)
-            args = [node.this, *node.args.get("expressions", [])]
+            args = [node.this, node.args.get("expression"), *node.args.get("expressions", [])]
             return {"t": "fn", "n": name, "a": [self.expr(a, **kw) for a in args if a is not None]}
         if type(node) is exp.Cast:
             self._fn_allowed(_CAST)
@@ -205,7 +219,7 @@ class _Walker:
             kind = target.this
             if kind not in exp.DataType.NUMERIC_TYPES:
                 raise _Refuse(REASON_CAST_NOT_NUMERIC, str(getattr(kind, "value", kind)))
-            return {"t": "fn", "n": _CAST, "a": [self.expr(node.this, **kw)], "to": str(getattr(kind, "value", kind))}
+            return {"t": "fn", "n": _CAST, "a": [self.expr(node.this, **kw)], "to": str(getattr(kind, "value", kind)), "ty": target.sql()}
         if isinstance(node, _BRANCH_NODE):
             return self.branch(node, **kw)
         if isinstance(node, exp.Func):
@@ -299,7 +313,7 @@ def check_formula(
     cfg = config or _default_config()
     use_dialect = dialect or cfg.get(_FN_DIALECT)
     if use_dialect not in _dialects():
-        raise ValueError(get_message("MSG-CFG-03", config_key=_FN_DIALECT, detail=_DETAIL_NOT_ALLOWED))
+        raise ValueError(get_message("MSG-KNW-20"))
     allowed = resolve_allowed_functions(cfg, None, allowed_functions if allowed_functions is not None else None)
     version = sqlglot.__version__
     walker = _Walker(frozenset(measures), frozenset(dimensions), frozenset(parameters), allowed)

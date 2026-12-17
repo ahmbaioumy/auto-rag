@@ -373,11 +373,21 @@ class TestKnowledgeAuthorityOrderAndAllowed(unittest.TestCase):
             with self.assertRaises(ConfigError) as ctx:
                 self._save(order, target)
             self.assertFalse(target.exists())
-            self.assertIn("knowledge.authority_order", str(ctx.exception))
+            plain = (self.service.get_message("MSG-KNW-09"), self.service.get_message("MSG-KNW-10"))
+            self.assertTrue(any(m in str(ctx.exception) for m in plain), str(ctx.exception))
             return str(ctx.exception)
 
     def test_a_missing_data_evidence_is_rejected(self) -> None:
         self._rejected(["verified_admin", "installed_pack", "authoritative_document", "model_draft"])
+
+    def test_rejections_are_plain_language_without_raw_codes(self) -> None:
+        names = ["verified_admin", "installed_pack", "authoritative_document", "data_evidence"]
+        each_once = self._rejected(names + ["verified_admin"])
+        self.assertIn(self.service.get_message("MSG-KNW-09"), each_once)
+        self.assertNotIn("not_each_name_once", each_once)
+        draft_first = self._rejected(["model_draft"] + names)
+        self.assertIn(self.service.get_message("MSG-KNW-10"), draft_first)
+        self.assertNotIn("draft_not_last", draft_first)
 
     def test_b_verified_admin_twice_is_rejected(self) -> None:
         self._rejected(["verified_admin", "installed_pack", "verified_admin", "data_evidence", "model_draft"])
