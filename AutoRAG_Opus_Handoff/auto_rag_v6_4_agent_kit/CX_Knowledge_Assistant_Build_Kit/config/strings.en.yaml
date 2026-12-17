@@ -434,3 +434,4 @@ messages:
   MSG-KRP-STATUS-untraceable: "Not used: it cannot be traced to a source"
   MSG-KRP-STATUS-not_usable: "Not used: it is not usable"
   MSG-KRP-ROWRATIO: "average of per-row ratios"
+  MSG-KRP-FILENAME: "The report file name '{name}' cannot be used. In the setting 'Knowledge report file name', type a plain file name such as knowledge_report.html, without folders."

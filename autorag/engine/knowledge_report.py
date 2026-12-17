@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from autorag.engine import knowledge_model as km
-from autorag.engine.config import ConfigService
+from autorag.engine.config import ConfigService, get_message
 from autorag.engine.discovery_report import _el, html_text
 
 __all__ = ["render_report", "write_report", "html_text", "_el"]
@@ -153,7 +153,7 @@ def write_report(
     svc = config_service or ConfigService()
     name = file_name if file_name is not None else str(svc.load().get("knowledge.report_file_name"))
     if not name or Path(name).name != name or "\\" in name or "/" in name:
-        raise ValueError(name)
+        raise ValueError(get_message("MSG-KRP-FILENAME", name=name))
     target = Path(folder) / name
     tmp = target.with_name(target.name + ".part")
     tmp.write_text(render_report(items, config_service=svc), encoding="utf-8", newline="\n")

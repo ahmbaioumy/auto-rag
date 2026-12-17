@@ -292,7 +292,7 @@ class TestProperties(unittest.TestCase):
     def test_half_open_interval_edges(self) -> None:
         item = _plain("installed_pack", {}, dt.date(2026, 3, 1), dt.date(2026, 3, 5), "f1", item_id="edge")
         settings = kr.ResolveSettings(km.AUTHORITY_NAMES)
-        got = {d: kr.resolve("subj", {}, dt.date(2026, 3, d), _Items([item]), settings).status for d in (0 + 1, 4, 5)}
+        got = {d: kr.resolve("subj", {}, dt.date(2026, 3, d), _Items([item]), settings).status for d in (1, 4, 5)}
         self.assertEqual(got, {1: "resolved", 4: "resolved", 5: "expired_or_not_yet_effective"})
         before = kr.resolve("subj", {}, dt.date(2026, 2, 28), _Items([item]), settings)
         self.assertEqual((before.status, before.validity), ("expired_or_not_yet_effective", "not_yet_effective"))
@@ -305,8 +305,8 @@ class TestPlainWordsAndPurity(unittest.TestCase):
             self.assertNotIn(fragment, text)
 
     def test_the_module_is_listed_in_the_core_scans(self) -> None:
-        names = {p.name for p in test_core_purity.ENGINE_DIR.glob("*.py")} if hasattr(test_core_purity, "ENGINE_DIR") else {Path(kr.__file__).name}
-        self.assertIn("knowledge_resolve.py", names)
+        self.assertEqual(Path(kr.__file__).parent, test_core_purity.ENGINE_DIR)
+        self.assertIn("knowledge_resolve.py", {p.name for p in test_core_purity.ENGINE_DIR.glob("*.py")})
 
 
 if __name__ == "__main__":

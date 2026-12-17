@@ -153,6 +153,15 @@ class TestContent(unittest.TestCase):
             self.assertIn(f'id="{section}"', page)
 
 
+class TestDeterminism(unittest.TestCase):
+    def test_the_same_items_always_give_the_same_page_whatever_the_scope_key_order(self) -> None:
+        forward = _item("d1", scope={"region": "north", "channel": "web"}, grain=km.Grain(keys=["a", "b"]))
+        backward = _item("d1", scope={"channel": "web", "region": "north"}, grain=km.Grain(keys=["a", "b"]))
+        self.assertEqual(kp.render_report([forward]), kp.render_report([forward]))
+        self.assertEqual(kp.render_report([forward]), kp.render_report([backward]))
+        self.assertEqual(kp.render_report(_fixture_items()), kp.render_report(list(_fixture_items())))
+
+
 class TestFileName(unittest.TestCase):
     def test_file_name_comes_from_the_knowledge_report_file_name_setting(self) -> None:
         default = str(ConfigService().load().get("knowledge.report_file_name"))
@@ -168,8 +177,10 @@ class TestFileName(unittest.TestCase):
     def test_a_file_name_with_a_folder_part_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             for bad in ("..\\x.html", "a/b.html", ""):
-                with self.assertRaises(ValueError, msg=bad):
+                with self.assertRaises(ValueError, msg=bad) as ctx:
                     kp.write_report([_item("w1")], Path(tmp), file_name=bad)
+                self.assertEqual(str(ctx.exception), get_message("MSG-KRP-FILENAME", name=bad))
+                self.assertIn("Knowledge report file name", str(ctx.exception))
 
 
 class TestPurity(unittest.TestCase):
