@@ -369,6 +369,36 @@ class AuditStore:
         timestamp_utc: str | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("BEGIN IMMEDIATE")
+            self.append_event(
+                conn,
+                kind=kind,
+                rule_id=rule_id,
+                pid=pid,
+                protocol=protocol,
+                remote_ip=remote_ip,
+                remote_port=remote_port,
+                timestamp_utc=timestamp_utc,
+                details=details,
+            )
+            conn.commit()
+
+    def append_event(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        kind: str,
+        rule_id: str,
+        pid: int,
+        protocol: str,
+        remote_ip: str,
+        remote_port: int,
+        timestamp_utc: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        """Append one chained event inside a transaction the caller already opened (no BEGIN/COMMIT here)."""
         clean_kind, clean_rule, clean_proto, clean_ip = _validate_structured_fields(
             kind=kind,
             rule_id=rule_id,
@@ -378,43 +408,37 @@ class AuditStore:
         ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
         safe_details = redact_mapping(details or {}, log_sensitive_text=self.log_sensitive_text)
         details_str = json.dumps(safe_details, sort_keys=True)
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            conn.execute("PRAGMA synchronous=FULL")
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT event_hash FROM audit_events ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-            prev_hash = str(row[0]) if row is not None else _GENESIS_HASH
-            ev_hash = _compute_event_hash(
-                timestamp_utc=ts,
-                kind=clean_kind,
-                rule_id=clean_rule,
-                pid=int(pid),
-                protocol=clean_proto,
-                remote_ip=clean_ip,
-                remote_port=int(remote_port),
-                details_json=details_str,
-                prev_event_hash=prev_hash,
-            )
-            conn.execute(
-                "INSERT INTO audit_events "
-                f"(timestamp_utc, {_COL_KIND}, rule_id, pid, protocol, remote_ip, remote_port, "
-                "details_json, prev_event_hash, event_hash) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    ts,
-                    clean_kind,
-                    clean_rule,
-                    int(pid),
-                    clean_proto,
-                    clean_ip,
-                    int(remote_port),
-                    details_str,
-                    prev_hash,
-                    ev_hash,
-                ),
-            )
-            conn.commit()
+        row = conn.execute("SELECT event_hash FROM audit_events ORDER BY id DESC LIMIT 1").fetchone()
+        prev_hash = str(row[0]) if row is not None else _GENESIS_HASH
+        ev_hash = _compute_event_hash(
+            timestamp_utc=ts,
+            kind=clean_kind,
+            rule_id=clean_rule,
+            pid=int(pid),
+            protocol=clean_proto,
+            remote_ip=clean_ip,
+            remote_port=int(remote_port),
+            details_json=details_str,
+            prev_event_hash=prev_hash,
+        )
+        conn.execute(
+            "INSERT INTO audit_events "
+            f"(timestamp_utc, {_COL_KIND}, rule_id, pid, protocol, remote_ip, remote_port, "
+            "details_json, prev_event_hash, event_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                ts,
+                clean_kind,
+                clean_rule,
+                int(pid),
+                clean_proto,
+                clean_ip,
+                int(remote_port),
+                details_str,
+                prev_hash,
+                ev_hash,
+            ),
+        )
 
     def verify_chain(self) -> bool:
         """Verify the SHA-256 hash chain across all rows in audit_events."""

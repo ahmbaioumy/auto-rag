@@ -8,6 +8,7 @@ Temp folders only; sockets blocked (P1).
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import shutil
@@ -22,6 +23,8 @@ import uuid
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from typing import Callable
+from unittest import mock
 
 import psutil
 
@@ -84,6 +87,28 @@ def _item(subject: str, marker: str, item_id: str | None = None) -> km.Knowledge
 
 def _batch(marker: str, count: int = 4) -> list[km.KnowledgeItem]:
     return [_item(f"s{i}", marker) for i in range(count)]
+
+
+def _publish_multi(store: ks.KnowledgeStore, marker: str, count: int = 4) -> ks.PublishResult:
+    """Three payload files per generation, each carrying the generation marker."""
+    return store.publish(
+        {"a.bin": marker.encode(), "b.bin": marker.encode(), ks.ITEMS_FILE_NAME: _batch(marker, count)}
+    )
+
+
+def _generation_view(read: Callable[[str], bytes]) -> tuple[set[str], bool]:
+    """Read the manifest and every file it lists through `read`; return (markers seen, all hashes match)."""
+    manifest = json.loads(read(ks.MANIFEST_NAME))
+    markers: set[str] = set()
+    hashes_ok = True
+    for name, digest in manifest["files"].items():
+        data = read(name)
+        hashes_ok = hashes_ok and hashlib.sha256(data).hexdigest() == digest
+        if name == ks.ITEMS_FILE_NAME:
+            markers |= {doc["content"]["marker"] for doc in json.loads(data)}
+        else:
+            markers.add(data.decode())
+    return markers, hashes_ok
 
 
 def _dead_marker() -> dict[str, float | int]:
@@ -231,7 +256,7 @@ class TestKillPointsKNWATOM001(StoreCase):
 
         self.store.kill_hook = hook
         with self.assertRaises(ks.SimulatedKill):
-            self.store.publish_items(_batch("two"))
+            _publish_multi(self.store, "two")
         self.store.kill_hook = None
 
     def _reader_loop(self, stop: threading.Event, seen: list[set[str]], errors: list[str]) -> None:
@@ -239,16 +264,16 @@ class TestKillPointsKNWATOM001(StoreCase):
         while not stop.is_set():
             try:
                 with reader_store.reader() as rd:
-                    markers = {i.content["marker"] for i in rd.read_items()}
+                    markers, hashes_ok = _generation_view(rd.read_file)
                     seen.append(markers)
-                    if len(markers) != 1:
-                        errors.append(f"mixed {markers}")
+                    if len(markers) != 1 or not hashes_ok:
+                        errors.append(f"mixed {markers} hashes_ok={hashes_ok}")
             except Exception as exc:  # noqa: BLE001
                 errors.append(repr(exc))
             time.sleep(0.001)
 
     def _run(self, step: int) -> ks.KnowledgeStore:
-        self.store.publish_items(_batch("one"))
+        _publish_multi(self.store, "one")
         stop = threading.Event()
         seen: list[set[str]] = []
         errors: list[str] = []
@@ -324,6 +349,8 @@ class TestKillPointsKNWATOM001(StoreCase):
         self.assertTrue(fresh.verify_generation(2).ok)
         self.assertEqual(self.report.orphans_deleted, [])
         self.assertTrue(fresh.verify_audit_chain())
+        published = [e["details"]["gen_id"] for e in fresh.audit_events() if e["kind"] == "knowledge_publish"]
+        self.assertEqual(published, [1, 2])
 
     def test_kill_6_after_release_no_lock_remains(self) -> None:
         fresh = self._run(6)
@@ -332,8 +359,39 @@ class TestKillPointsKNWATOM001(StoreCase):
         self.assertEqual(fresh.active_generation(), 2)
         self.assertTrue(fresh.verify_generation(2).ok)
 
+    def test_atom_001_the_generation_view_check_can_fail_a_reader_that_resolves_files_through_the_active_pointer(self) -> None:
+        _publish_multi(self.store, "first")
+        good_first: bytes | None = None
+        with self.store.reader() as rd:
+            good_first = rd.read_file("a.bin")
+            _publish_multi(self.store, "second")
+            good_second = rd.read_file("b.bin")
+        self.assertEqual((good_first, good_second), (b"first", b"first"))
+        calls: list[str] = []
+
+        def through_the_active_pointer(name: str) -> bytes:
+            calls.append(name)
+            data = (self.store.gen_dir(self.store.active_generation()) / name).read_bytes()  # type: ignore[arg-type]
+            if len(calls) == 2:
+                _publish_multi(self.store, "third")
+            return data
+
+        markers, hashes_ok = _generation_view(through_the_active_pointer)
+        self.assertTrue(len(markers) != 1 or not hashes_ok)
+
+    def test_atom_001_a_pinned_reader_sees_one_generation_across_all_its_files_and_the_manifest(self) -> None:
+        _publish_multi(self.store, "first")
+        with self.store.reader() as rd:
+            seen: list[tuple[set[str], bool]] = [_generation_view(rd.read_file)]
+            _publish_multi(self.store, "second")
+            seen.append(_generation_view(rd.read_file))
+        self.assertEqual([m for m, _ in seen], [{"first"}, {"first"}])
+        self.assertTrue(all(ok for _, ok in seen))
+        with self.store.reader() as rd:
+            self.assertEqual(_generation_view(rd.read_file), ({"second"}, True))
+
     def test_a_reader_never_sees_a_mixed_generation_during_clean_publishes(self) -> None:
-        self.store.publish_items(_batch("m0", 20))
+        _publish_multi(self.store, "m0", 20)
         stop = threading.Event()
         seen: list[set[str]] = []
         errors: list[str] = []
@@ -341,7 +399,7 @@ class TestKillPointsKNWATOM001(StoreCase):
         thread.start()
         try:
             for n in range(1, 4):
-                self.store.publish_items(_batch(f"m{n}", 20))
+                _publish_multi(self.store, f"m{n}", 20)
         finally:
             stop.set()
             thread.join()
@@ -373,7 +431,7 @@ class TestNumbering(StoreCase):
         self.assertEqual(self.store.activate(2).to_gen, 2)
         self.assertEqual(self.store.active_generation(), 2)
 
-    def test_a_recorded_number_is_never_reused_even_when_its_row_is_deleted(self) -> None:
+    def test_a_recorded_number_is_never_reused_even_when_its_row_is_marked_deleted(self) -> None:
         self.store.publish_items(_batch("one"))
         with closing(self.meta()) as conn:
             conn.execute("INSERT INTO generations(gen_id, manifest_sha256, committed_at, state) VALUES (5, ?, 't', 'deleted')", (_HASH_A,))
@@ -475,7 +533,6 @@ class TestStaleMarkers(StoreCase):
         probe = FakeProbe(1000.0, {4242: 5000.0})
         record = {"pid": 4242, "create_time": 5000.0 + tol - 1, "boot_time": 1000.0 + tol - 1}
         self.assertEqual(self._both(record, probe), (False, False))
-        self.assertTrue(self.store.lock_path.exists() or True)
 
     def test_a_live_lock_makes_the_second_starter_wait_then_refuse_with_the_message(self) -> None:
         probe = FakeProbe(1000.0, {4242: 5000.0})
@@ -495,17 +552,19 @@ class TestStaleMarkers(StoreCase):
         release = self.base / "release"
         code = (
             "import sys, time\nfrom pathlib import Path\nfrom autorag.engine import knowledge_store as ks\n"
+            "from autorag.testsupport import g3_netguard\n"
             "root, barrier, release = sys.argv[1:4]\n"
             "s = ks.StoreSettings(store_folder=root, commit_lock_wait_sec=1, rename_retry_count=3, rename_retry_wait_ms=50,"
             " process_time_tolerance_sec=5, versions_to_keep=3, max_build_hours=6)\n"
-            "store = ks.KnowledgeStore(s)\n"
-            "while not Path(barrier).exists():\n    time.sleep(0.005)\n"
-            "try:\n"
-            "    with store.commit_lock():\n"
-            "        print('HELD', flush=True)\n"
-            "        t = time.time()\n"
-            "        while not Path(release).exists() and time.time() - t < 60:\n            time.sleep(0.05)\n"
-            "except ks.StoreRefusedError:\n    print('BUSY', flush=True)\n"
+            "with g3_netguard.sockets_blocked():\n"
+            "    store = ks.KnowledgeStore(s)\n"
+            "    while not Path(barrier).exists():\n        time.sleep(0.005)\n"
+            "    try:\n"
+            "        with store.commit_lock():\n"
+            "            print('HELD', flush=True)\n"
+            "            t = time.time()\n"
+            "            while not Path(release).exists() and time.time() - t < 60:\n                time.sleep(0.05)\n"
+            "    except ks.StoreRefusedError:\n        print('BUSY', flush=True)\n"
         )
         procs = [
             subprocess.Popen(
@@ -773,7 +832,8 @@ class TestTamper(StoreCase):
         fresh = self.new_store()
         with self.assertRaises(ks.StoreRefusedError) as ctx:
             fresh.recover()
-        self.assertEqual(ctx.exception.message_id, "MSG-KNW-40")
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-46")
+        self.assertNotIn("unchanged", str(ctx.exception))
 
 
 class TestBuildTimeout(StoreCase):
@@ -827,6 +887,443 @@ class TestAuditChain(StoreCase):
         self.assertFalse(self.store.verify_audit_chain())
 
 
+class _FlakyFirstProbe(ks.ProcessProbe):
+    """Judges the first process lookup as 'gone' (a transient misread), every later lookup truthfully."""
+
+    def __init__(self) -> None:
+        self.lookups = 0
+
+    def create_time(self, pid: int) -> float | None:
+        self.lookups += 1
+        return None if self.lookups == 1 else super().create_time(pid)
+
+
+class TestLockTakeoverRaceF1(StoreCase):
+    def _taker(self, during_park: Callable[[], None]) -> ks.KnowledgeStore:
+        def parking_replace(src: object, dst: object) -> None:
+            os.replace(src, dst)  # type: ignore[arg-type]
+            if Path(str(dst)).name.startswith(ks.LOCK_FILE_NAME + ".stale-"):
+                during_park()
+
+        return self.new_store(probe=_FlakyFirstProbe(), replace_fn=parking_replace)
+
+    def test_rr7_a_live_lock_whose_path_is_taken_while_it_is_parked_never_gives_two_holders(self) -> None:
+        _publish_multi(self.store, "one")
+        other = self.new_store()
+        other_record = other._own_record()
+        outcome: dict[str, bool] = {}
+
+        def during_park() -> None:
+            outcome["C_created"] = other._try_create_lock(other_record)
+
+        taker = self._taker(during_park)
+
+        def hook(step: int) -> None:
+            if step == 4:
+                outcome["B_takeover"] = taker._try_takeover()
+
+        self.store.kill_hook = hook
+        with self.assertRaises(ks.StoreRefusedError) as ctx:
+            _publish_multi(self.store, "two")
+        self.assertEqual(outcome, {"C_created": True, "B_takeover": False})
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-47")
+        self.assertEqual(self.store.active_generation(), 1)
+        self.assertEqual(self.store.generation_ids(), [1])
+        self.assertFalse(self.store.gen_dir(2).exists())
+        self.assertTrue(other._lock_still_mine(other_record))
+        self.assertIn("knowledge_lock_restore_failed", self.kinds())
+        self.assertTrue(self.store.verify_audit_chain())
+
+    def test_a_live_lock_parked_by_a_wrong_stale_verdict_is_put_back_and_still_held(self) -> None:
+        held = self.store._acquire_lock()
+        taker = self._taker(lambda: None)
+        self.assertFalse(taker._try_takeover())
+        self.assertTrue(self.store._lock_still_mine(held))
+        self.assertEqual(list(self.root.glob(ks.LOCK_FILE_NAME + ".stale-*")), [])
+        self.assertNotIn("knowledge_lock_restore_failed", self.kinds())
+        self.store._release_lock(held)
+
+    def test_a_lock_released_while_it_is_parked_is_not_put_back(self) -> None:
+        held = self.store._acquire_lock()
+        taker = self._taker(lambda: self.store._release_lock(held))
+        taker._try_takeover()
+        self.assertFalse(self.store.lock_path.exists())
+        self.assertEqual(list(self.root.glob(ks.LOCK_FILE_NAME + ".stale-*")), [])
+        with self.new_store().commit_lock():
+            pass
+
+    def test_a_failed_publish_never_deletes_a_version_folder_it_did_not_create(self) -> None:
+        _publish_multi(self.store, "one")
+        foreign = self.store.gen_dir(2)
+        real = os.replace
+
+        def make_foreign(step: int) -> None:
+            if step == 3:
+                foreign.mkdir()
+                (foreign / "theirs.bin").write_bytes(b"x")
+
+        def refuse(src: object, dst: object) -> None:
+            if Path(str(dst)).name == "v002":
+                raise PermissionError("held")
+            real(src, dst)  # type: ignore[arg-type]
+
+        store = self.new_store(replace_fn=refuse)
+        store.kill_hook = make_foreign
+        with self.assertRaises(ks.StoreRefusedError) as ctx:
+            _publish_multi(store, "two")
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-44")
+        self.assertTrue((foreign / "theirs.bin").is_file())
+
+    def test_commit_meta_checks_the_lock_inside_its_own_transaction(self) -> None:
+        _publish_multi(self.store, "one")
+        stranger = self.store._own_record()
+        with self.assertRaises(ks.StoreRefusedError) as ctx:
+            self.store._commit_meta(2, _HASH_A, {}, stranger)
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-47")
+        self.assertEqual(self.store.generation_ids(), [1])
+        self.assertEqual(self.store.active_generation(), 1)
+
+
+class TestGcRaceF2F10(StoreCase):
+    def _five(self) -> ks.KnowledgeStore:
+        for n in range(1, 6):
+            _publish_multi(self.store, f"g{n}")
+        return self.new_store(settings=replace(self.settings, versions_to_keep=2))
+
+    def _state(self, gen_id: int) -> str:
+        with closing(self.meta()) as conn:
+            return str(conn.execute("SELECT state FROM generations WHERE gen_id = ?", (gen_id,)).fetchone()[0])
+
+    def test_a_pin_taken_after_the_keep_set_is_computed_is_never_deleted(self) -> None:
+        store = self._five()
+        pins: list[tuple[str, int]] = []
+
+        def hook(gen_id: int) -> None:
+            if gen_id == 2:
+                pins.append(store._pin(2))
+
+        store.gc_hook = hook
+        deleted = store.gc()
+        self.assertEqual(sorted(deleted), [1, 3])
+        self.assertTrue(store.verify_generation(2).ok)
+        session, gen_id = pins[0]
+        self.assertEqual(_generation_view(ks.Reader(store, gen_id).read_file), ({"g2"}, True))
+        store._unpin(session)
+
+    def test_a_pin_after_the_row_is_marked_is_refused_and_never_gets_missing_files(self) -> None:
+        store = self._five()
+        seen: list[tuple[int, str, str]] = []
+        real = store._remove_tree
+
+        def spy(path: Path) -> None:
+            gen_id = int(path.name[1:])
+            try:
+                store._pin(gen_id)
+                outcome = "pinned"
+            except ks.StoreRefusedError as exc:
+                outcome = exc.message_id
+            seen.append((gen_id, self._state(gen_id), outcome))
+            real(path)
+
+        store._remove_tree = spy  # type: ignore[method-assign]
+        store.gc()
+        self.assertEqual(seen, [(1, "deleted", "MSG-KNW-06"), (2, "deleted", "MSG-KNW-06"), (3, "deleted", "MSG-KNW-06")])
+
+    def test_readers_racing_a_gc_get_whole_generations_or_a_refusal_never_a_partial_one(self) -> None:
+        store = self._five()
+        stop = threading.Event()
+        errors: list[str] = []
+        reads = {"ok": 0}
+
+        def racer() -> None:
+            local = self.new_store()
+            while not stop.is_set():
+                for gen_id in (1, 2, 3):
+                    try:
+                        with local.reader_for(gen_id) as rd:
+                            markers, hashes_ok = _generation_view(rd.read_file)
+                            reads["ok"] += 1
+                            if markers != {f"g{gen_id}"} or not hashes_ok:
+                                errors.append(f"partial {gen_id} {markers} {hashes_ok}")
+                    except ks.StoreRefusedError:
+                        pass
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(repr(exc))
+
+        thread = threading.Thread(target=racer)
+        thread.start()
+        try:
+            store.gc()
+        finally:
+            stop.set()
+            thread.join()
+        self.assertEqual(errors, [])
+
+    def test_a_failed_folder_delete_is_audited_the_row_is_already_marked_and_the_next_gc_retries(self) -> None:
+        store = self._five()
+        fail = {"on": True}
+        real = store._remove_tree
+
+        def flaky(path: Path) -> None:
+            if fail["on"] and path.name == "v002":
+                raise OSError("held")
+            real(path)
+
+        store._remove_tree = flaky  # type: ignore[method-assign]
+        deleted = store.gc()
+        self.assertIn(2, deleted)
+        self.assertEqual(self._state(2), "deleted")
+        self.assertTrue(store.gen_dir(2).is_dir())
+        self.assertIn("knowledge_gc_delete_failed", self.kinds(store))
+        fail["on"] = False
+        store.gc()
+        self.assertFalse(store.gen_dir(2).exists())
+        self.assertIn("knowledge_gc_retried", self.kinds(store))
+        self.assertTrue(store.verify_audit_chain())
+
+    def test_startup_retries_a_folder_whose_delete_failed_and_does_not_call_it_an_orphan(self) -> None:
+        store = self._five()
+        real = store._remove_tree
+
+        def flaky(path: Path) -> None:
+            if path.name == "v002":
+                raise OSError("held")
+            real(path)
+
+        store._remove_tree = flaky  # type: ignore[method-assign]
+        store.gc()
+        fresh = self.new_store()
+        report = fresh.recover()
+        self.assertFalse(fresh.gen_dir(2).exists())
+        self.assertNotIn(2, report.orphans_deleted)
+        self.assertIn("knowledge_gc_retried", self.kinds(fresh))
+
+
+class TestAuditSameTransactionF3(StoreCase):
+    @staticmethod
+    def _boom() -> None:
+        raise RuntimeError("inside the transaction")
+
+    def test_the_audit_chain_is_hosted_in_meta_sqlite(self) -> None:
+        self.assertEqual(self.store.audit_store.db_path, self.store.meta_path)
+        _publish_multi(self.store, "one")
+        self.assertEqual(sorted(p.name for p in self.root.glob("*.sqlite")), ["meta.sqlite"])
+        self.assertTrue(self.store.verify_audit_chain())
+
+    def test_a_kill_inside_the_meta_transaction_leaves_neither_the_generation_nor_its_event(self) -> None:
+        _publish_multi(self.store, "one")
+
+        def kill() -> None:
+            raise ks.SimulatedKill(5)
+
+        self.store.txn_hook = kill
+        with self.assertRaises(ks.SimulatedKill):
+            _publish_multi(self.store, "two")
+        self.store.txn_hook = None
+        self.write_stale_lock(_dead_marker())
+        fresh = self.new_store()
+        report = fresh.recover()
+        self.assertEqual(fresh.generation_ids(), [1])
+        self.assertEqual(fresh.active_generation(), 1)
+        self.assertEqual(report.orphans_deleted, [2])
+        published = [e["details"]["gen_id"] for e in fresh.audit_events() if e["kind"] == "knowledge_publish"]
+        self.assertEqual(published, [1])
+        self.assertTrue(fresh.verify_audit_chain())
+
+    def test_a_failure_inside_the_publish_transaction_records_neither_row_nor_event(self) -> None:
+        _publish_multi(self.store, "one")
+        self.store.txn_hook = self._boom
+        with self.assertRaises(RuntimeError):
+            _publish_multi(self.store, "two")
+        self.store.txn_hook = None
+        self.assertEqual(self.store.generation_ids(), [1])
+        self.assertEqual([e["details"]["gen_id"] for e in self.store.audit_events() if e["kind"] == "knowledge_publish"], [1])
+        self.assertFalse(self.store.gen_dir(2).exists())
+
+    def test_rollback_and_activate_append_their_event_in_the_same_transaction(self) -> None:
+        _publish_multi(self.store, "one")
+        _publish_multi(self.store, "two")
+        self.store.txn_hook = self._boom
+        with self.assertRaises(RuntimeError):
+            self.store.rollback()
+        self.assertEqual(self.store.active_generation(), 2)
+        self.assertNotIn("knowledge_rollback", self.kinds())
+        self.store.txn_hook = None
+        self.store.rollback()
+        self.store.txn_hook = self._boom
+        with self.assertRaises(RuntimeError):
+            self.store.activate(2)
+        self.assertEqual(self.store.active_generation(), 1)
+        self.assertNotIn("knowledge_activate", self.kinds())
+        self.store.txn_hook = None
+        self.assertTrue(self.store.verify_audit_chain())
+
+    def test_gc_marks_the_row_and_appends_its_event_in_one_transaction(self) -> None:
+        for n in range(1, 4):
+            _publish_multi(self.store, f"g{n}")
+        store = self.new_store(settings=replace(self.settings, versions_to_keep=2))
+        store.txn_hook = self._boom
+        with self.assertRaises(RuntimeError):
+            store.gc()
+        store.txn_hook = None
+        self.assertEqual(store.generation_ids(), [1, 2, 3])
+        self.assertNotIn("knowledge_gc_deleted", self.kinds(store))
+        self.assertTrue(store.gen_dir(1).is_dir())
+
+    def test_an_orphan_delete_event_exists_only_if_the_orphan_was_really_deleted(self) -> None:
+        _publish_multi(self.store, "one")
+        orphan = self.root / "v009"
+        orphan.mkdir()
+        (orphan / "a.bin").write_bytes(b"1")
+        store = self.new_store()
+        real = store._remove_tree
+
+        def killed(path: Path) -> None:
+            if path.name == "v009":
+                raise ks.SimulatedKill(0)
+            real(path)
+
+        store._remove_tree = killed  # type: ignore[method-assign]
+        with self.assertRaises(ks.SimulatedKill):
+            store.recover()
+        self.assertNotIn("knowledge_orphan_deleted", self.kinds(store))
+        self.write_stale_lock(_dead_marker())
+        fresh = self.new_store()
+        fresh.recover()
+        events = [e for e in fresh.audit_events() if e["kind"] == "knowledge_orphan_deleted"]
+        self.assertEqual(len(events), 1)
+        self.assertTrue(fresh.verify_audit_chain())
+
+    def test_append_inside_a_caller_connection_commits_and_rolls_back_with_the_caller(self) -> None:
+        from autorag.engine.audit import AuditStore
+
+        audit = AuditStore(self.base / "own_audit.sqlite")
+        fields = dict(kind="probe_event", rule_id="PROBE-01", pid=os.getpid(), protocol="SQLITE", remote_ip="127.0.0.1", remote_port=0)
+        with closing(sqlite3.connect(audit.db_path, isolation_level=None)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            audit.append_event(conn, details={"n": 1}, **fields)  # type: ignore[arg-type]
+            conn.execute("ROLLBACK")
+        with closing(sqlite3.connect(audit.db_path, isolation_level=None)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0], 0)
+            conn.execute("BEGIN IMMEDIATE")
+            audit.append_event(conn, details={"n": 2}, **fields)  # type: ignore[arg-type]
+            audit.append_event(conn, details={"n": 3}, **fields)  # type: ignore[arg-type]
+            conn.execute("COMMIT")
+        self.assertTrue(audit.verify_chain())
+        audit.record_event(details={"n": 4}, **fields)  # type: ignore[arg-type]
+        self.assertTrue(audit.verify_chain())
+
+
+class TestPayloadNamesAndTreeF7(StoreCase):
+    def test_nested_payload_files_are_stored_listed_and_verified(self) -> None:
+        self.store.publish({"index/part1.bin": b"p1", "index/deep/part2.bin": b"p2", ks.ITEMS_FILE_NAME: _batch("one")})
+        self.assertTrue(self.store.verify_generation(1).ok)
+        manifest = json.loads((self.store.gen_dir(1) / ks.MANIFEST_NAME).read_text(encoding="utf-8"))
+        self.assertIn("index/deep/part2.bin", manifest["files"])
+        with self.store.reader() as rd:
+            self.assertEqual(rd.read_file("index/part1.bin"), b"p1")
+
+    def test_a_changed_or_extra_or_missing_nested_file_fails_verification(self) -> None:
+        self.store.publish({"index/part1.bin": b"p1", ks.ITEMS_FILE_NAME: _batch("one")})
+        nested = self.store.gen_dir(1) / "index" / "part1.bin"
+        extra = self.store.gen_dir(1) / "index" / "extra.bin"
+        extra.write_bytes(b"x")
+        res = self.store.verify_generation(1)
+        self.assertFalse(res.ok)
+        self.assertIn("index/extra.bin", res.problems)
+        extra.unlink()
+        nested.write_bytes(b"changed")
+        self.assertFalse(self.store.verify_generation(1).ok)
+        nested.unlink()
+        self.assertFalse(self.store.verify_generation(1).ok)
+
+    def test_unsafe_or_reserved_payload_names_are_refused_before_anything_is_written(self) -> None:
+        bad = ["../x.bin", "a/../../x.bin", "/abs.bin", "C:/abs.bin", "C:\\abs.bin", "\\\\host\\share\\x.bin", ks.MANIFEST_NAME,
+               ks.MANIFEST_NAME.upper(), "sub/../manifest.json", "", "a//b.bin", "./x.bin"]
+        for name in bad:
+            with self.subTest(name=name):
+                with self.assertRaises(ks.StoreRefusedError) as ctx:
+                    self.store.publish({name: b"x", ks.ITEMS_FILE_NAME: _batch("one")})
+                self.assertEqual(ctx.exception.message_id, "MSG-KNW-48")
+                self.assertEqual(self.store.generation_ids(), [])
+                self.assertEqual(self.store.staging_dirs(), [])
+                self.assertFalse(self.store.lock_path.exists())
+        self.assertFalse((self.root.parent / "x.bin").exists())
+
+
+class TestProbeAndRetryF8F9(StoreCase):
+    def test_access_denied_and_zombie_process_lookups_count_as_stale(self) -> None:
+        record = {"pid": 4242, "create_time": 1.0, "boot_time": ks.ProcessProbe().boot_time()}
+        for error in (psutil.AccessDenied(pid=4242), psutil.ZombieProcess(pid=4242)):
+            with self.subTest(error=type(error).__name__):
+                with mock.patch.object(psutil, "Process", side_effect=error):
+                    self.assertIsNone(ks.ProcessProbe().create_time(4242))
+                    self.assertTrue(self.new_store()._is_stale(record))
+
+    def _rename_blocked(self, blocked_times: int) -> tuple[ks.KnowledgeStore, dict[str, int]]:
+        real = os.replace
+        calls = {"v001": 0}
+
+        def flaky(src: object, dst: object) -> None:
+            if Path(str(dst)).name == "v001":
+                calls["v001"] += 1
+                if calls["v001"] <= blocked_times:
+                    raise PermissionError("held")
+            real(src, dst)  # type: ignore[arg-type]
+
+        return self.new_store(replace_fn=flaky), calls
+
+    def test_a_rename_blocked_exactly_the_retry_count_times_still_succeeds_on_the_extra_attempt(self) -> None:
+        count = self.settings.rename_retry_count
+        store, calls = self._rename_blocked(count)
+        self.assertEqual(store.publish_items(_batch("one")).gen_id, 1)
+        self.assertEqual(calls["v001"], count + 1)
+
+    def test_a_rename_blocked_one_time_more_is_refused_after_count_plus_one_attempts(self) -> None:
+        count = self.settings.rename_retry_count
+        store, calls = self._rename_blocked(count + 1)
+        with self.assertRaises(ks.StoreRefusedError) as ctx:
+            store.publish_items(_batch("one"))
+        self.assertEqual(ctx.exception.message_id, "MSG-KNW-44")
+        self.assertEqual(calls["v001"], count + 1)
+
+
+class TestMessagesAndHelpF6F12(StoreCase):
+    def test_the_startup_and_lock_lost_messages_are_plain_and_say_the_right_thing(self) -> None:
+        none_usable = get_message("MSG-KNW-46")
+        lock_lost = get_message("MSG-KNW-47")
+        self.assertNotIn("unchanged", none_usable)
+        self.assertNotEqual(lock_lost, get_message("MSG-KNW-39"))
+        self.assertNotIn("not started", lock_lost)
+        self.assertTrue(get_message("MSG-KNW-48"))
+
+    def test_the_two_borrowed_settings_say_so_in_their_help_text(self) -> None:
+        schema = ConfigService()._schema["knowledge"]
+        wait_help = str(schema["rename_retry_wait_ms"]["help"]).lower()
+        tolerance_help = str(schema["process_time_tolerance_sec"]["help"]).lower()
+        self.assertIn("lock", wait_help)
+        self.assertIn("unreadable", tolerance_help)
+        self.assertEqual(schema["rename_retry_wait_ms"]["help"], schema["rename_retry_wait_ms"]["description"])
+        self.assertEqual(schema["process_time_tolerance_sec"]["help"], schema["process_time_tolerance_sec"]["description"])
+
+
+class TestLayoutConstantsBlock(unittest.TestCase):
+    _MARK = "internal layout constants (PUBLICATION_CONTRACT §1–2 format; not admin settings, OWN-10 n/a)"
+    _NAMES = ('"staging"', '"manifest.json"', '"meta.sqlite"', '"meta.commit.lock"', '"items.json"', '".stale-"', '".tmp"', '"v{:03d}"')
+
+    def test_the_on_disk_names_appear_only_in_one_marked_block(self) -> None:
+        lines = (_ENGINE / "knowledge_store.py").read_text(encoding="utf-8").splitlines()
+        start = next(i for i, line in enumerate(lines) if self._MARK in line)
+        end = next(i for i in range(start, len(lines)) if not lines[i].strip())
+        inside = "\n".join(lines[start:end])
+        outside = "\n".join(lines[:start] + lines[end:])
+        for name in self._NAMES:
+            with self.subTest(name=name):
+                self.assertEqual(inside.count(name), 1)
+                self.assertNotIn(name, outside)
+        self.assertNotIn("audit.sqlite", outside + inside)
+
+
 class TestGuardsAndScans(unittest.TestCase):
     def test_socket_guard_blocks_connections_in_these_tests(self) -> None:
         import socket
@@ -851,7 +1348,7 @@ class TestGuardsAndScans(unittest.TestCase):
             self.assertNotIn(banned, source)
 
     def test_every_new_message_id_exists_in_the_strings_file(self) -> None:
-        for n in (6, 7, 39, 40, 41, 42, 43, 44, 45):
+        for n in (6, 7, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48):
             self.assertTrue(get_message(f"MSG-KNW-{n:02d}", **{"reason": "r", "store_version": "v", "generation": "1"}))
 
 

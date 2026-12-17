@@ -23,16 +23,20 @@ from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService, _resolve_repo_path, get_engine_setting, get_message
 
 SCHEMA_VERSION = 1
+# internal layout constants (PUBLICATION_CONTRACT §1–2 format; not admin settings, OWN-10 n/a)
 MANIFEST_NAME = "manifest.json"
 ITEMS_FILE_NAME = "items.json"
 STAGING_DIR_NAME = "staging"
 LOCK_FILE_NAME = "meta.commit.lock"
 META_FILE_NAME = "meta.sqlite"
-AUDIT_FILE_NAME = "audit.sqlite"
 _GEN_DIR_RE = re.compile(r"^v(\d+)$")
 _GEN_DIR_FORMAT = "v{:03d}"
 _STALE_SUFFIX = ".stale-"
 _TMP_SUFFIX = ".tmp"
+
+_MSG_NONE_USABLE = "MSG-KNW-46"
+_MSG_LOCK_LOST = "MSG-KNW-47"
+_MSG_BAD_NAME = "MSG-KNW-48"
 _MSG_BACK_REFUSED = "MSG-KNW-06"
 _MSG_STORE_VERSION = "MSG-KNW-07"
 _MSG_LOCK_BUSY = "MSG-KNW-39"
@@ -107,7 +111,7 @@ class ProcessProbe:
     def create_time(self, pid: int) -> float | None:
         try:
             return float(psutil.Process(pid).create_time())
-        except psutil.NoSuchProcess:
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             return None
 
 
@@ -192,6 +196,8 @@ class KnowledgeStore:
         self._replace = replace_fn or os.replace
         self._clock = clock or time.time
         self.kill_hook: Callable[[int], None] | None = None
+        self.txn_hook: Callable[[], None] | None = None
+        self.gc_hook: Callable[[int], None] | None = None
         self.meta_path = self.root / META_FILE_NAME
         self.lock_path = self.root / LOCK_FILE_NAME
         self.staging_root = self.root / STAGING_DIR_NAME
@@ -199,7 +205,7 @@ class KnowledgeStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self._local_ip = str(ConfigService().safety_floor("network.engine_host"))
         self._no_port = int(get_engine_setting("audit", "sentinel_no_port"))
-        self.audit_store = AuditStore(self.root / AUDIT_FILE_NAME)
+        self.audit_store = AuditStore(self.meta_path)
         self._init_meta()
 
     # ---- paths and small helpers -------------------------------------------------
@@ -224,6 +230,38 @@ class KnowledgeStore:
             remote_port=self._no_port,
             details=details,
         )
+
+    def _audit_in(self, conn: sqlite3.Connection, kind: str, rule_id: str, **details: Any) -> None:
+        self.audit_store.append_event(
+            conn,
+            kind=kind,
+            rule_id=rule_id,
+            pid=os.getpid(),
+            protocol="SQLITE",
+            remote_ip=self._local_ip,
+            remote_port=self._no_port,
+            details=details,
+        )
+
+    def _txn_point(self) -> None:
+        if self.txn_hook is not None:
+            self.txn_hook()
+
+    @contextmanager
+    def _txn(self, lock: dict[str, Any] | None) -> Iterator[sqlite3.Connection]:
+        """One meta transaction; the commit lock is re-checked inside it, and the audit chain shares it."""
+        with closing(self._conn()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if lock is not None and not self._lock_still_mine(lock):
+                    raise StoreRefusedError(_MSG_LOCK_LOST)
+                yield conn
+                self._txn_point()
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
 
     def audit_events(self) -> list[dict[str, Any]]:
         with closing(sqlite3.connect(self.audit_store.db_path)) as conn:
@@ -385,6 +423,8 @@ class KnowledgeStore:
             return True
         except PermissionError:
             return False
+        if not parked.exists():
+            return True
         record = self._read_record(parked)
         still_stale = True if record is None else self._is_stale(record)
         if record is None:
@@ -393,10 +433,12 @@ class KnowledgeStore:
             except OSError:
                 still_stale = True
         if not still_stale:
-            try:
-                os.rename(parked, self.lock_path)
-            except OSError:
-                pass
+            if not self._restore_parked(parked):
+                self._audit(
+                    "knowledge_lock_restore_failed",
+                    "KNW-LOCK-03",
+                    previous_pid=int(record["pid"]) if record is not None and "pid" in record else -1,
+                )
             return False
         parked.unlink(missing_ok=True)
         self._takeovers += 1
@@ -405,6 +447,31 @@ class KnowledgeStore:
             "KNW-LOCK-02",
             previous_pid=int(record["pid"]) if record is not None and "pid" in record else -1,
         )
+        return True
+
+    def _restore_parked(self, parked: Path) -> bool:
+        """Put a wrongly parked live lock back only if its path is still free; never overwrite a newer lock."""
+        try:
+            try:
+                os.link(parked, self.lock_path)
+            except FileExistsError:
+                parked.unlink(missing_ok=True)
+                return False
+            except FileNotFoundError:
+                return True
+            except OSError:
+                data = parked.read_bytes()
+                fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+        except FileNotFoundError:
+            return True
+        except OSError:
+            parked.unlink(missing_ok=True)
+            return False
+        parked.unlink(missing_ok=True)
         return True
 
     def _acquire_lock(self) -> dict[str, Any]:
@@ -423,6 +490,10 @@ class KnowledgeStore:
         current = self._read_record(self.lock_path)
         if current is not None and current.get("owner") == record["owner"]:
             self.lock_path.unlink(missing_ok=True)
+        for parked in self.root.glob(f"{LOCK_FILE_NAME}{_STALE_SUFFIX}*"):
+            parked_record = self._read_record(parked)
+            if parked_record is not None and parked_record.get("owner") == record["owner"]:
+                parked.unlink(missing_ok=True)
 
     def _lock_still_mine(self, record: dict[str, Any]) -> bool:
         current = self._read_record(self.lock_path)
@@ -444,16 +515,17 @@ class KnowledgeStore:
     # ---- file helpers ------------------------------------------------------------
 
     def _replace_with_retry(self, src: Path, dst: Path) -> None:
-        for attempt in range(self.settings.rename_retry_count):
+        for attempt in range(self.settings.rename_retry_count + 1):
             try:
                 self._replace(src, dst)
                 return
             except PermissionError:
-                if attempt + 1 < self.settings.rename_retry_count:
+                if attempt < self.settings.rename_retry_count:
                     time.sleep(self._poll_seconds())
         raise StoreRefusedError(_MSG_RENAME_BLOCKED)
 
     def _write_file(self, path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + _TMP_SUFFIX)
         with tmp.open("wb") as handle:
             handle.write(data)
@@ -503,7 +575,9 @@ class KnowledgeStore:
             listed = dict(manifest["files"])
         except (OSError, ValueError, KeyError, TypeError):
             return VerifyResult(False, problems or [MANIFEST_NAME])
-        present = {p.name for p in folder.iterdir() if p.is_file() and p.name != MANIFEST_NAME}
+        present = {
+            p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()
+        } - {MANIFEST_NAME}
         for name, digest in sorted(listed.items()):
             path = folder / name
             if not path.is_file():
@@ -533,6 +607,7 @@ class KnowledgeStore:
         build_started_at: float | None = None,
     ) -> PublishResult:
         result: PublishResult
+        self._check_payload_names(list(payload))
         with self.commit_lock() as lock:
             self._kill_point(_STEP_LOCK)
             self._check_build_time(build_started_at)
@@ -540,6 +615,7 @@ class KnowledgeStore:
             staging = self.staging_root / uuid.uuid4().hex
             final = self.gen_dir(gen_id)
             recorded = False
+            renamed = False
             try:
                 staging.mkdir(parents=True)
                 stamped = {
@@ -562,26 +638,28 @@ class KnowledgeStore:
                 self._kill_point(_STEP_MANIFEST)
                 self._check_build_time(build_started_at)
                 self._replace_with_retry(staging, final)
+                renamed = True
                 fsync_root = self._fsync_dir(self.root)
                 self._kill_point(_STEP_RENAMED)
-                if not self._lock_still_mine(lock):
-                    raise StoreRefusedError(_MSG_LOCK_BUSY)
                 manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
-                self._commit_meta(gen_id, manifest_sha, watermarks or {})
-                recorded = True
-                self._audit(
-                    "knowledge_publish",
-                    "KNW-PUBLISH-01",
-                    gen_id=gen_id,
-                    manifest_sha256=manifest_sha,
-                    file_count=len(files),
-                    dir_fsync=_SQL_OK if fsync_staging == _SQL_OK and fsync_root == _SQL_OK else _SQL_UNSUPPORTED,
+                self._commit_meta(
+                    gen_id,
+                    manifest_sha,
+                    watermarks or {},
+                    lock,
+                    {
+                        "gen_id": gen_id,
+                        "manifest_sha256": manifest_sha,
+                        "file_count": len(files),
+                        "dir_fsync": _SQL_OK if fsync_staging == _SQL_OK and fsync_root == _SQL_OK else _SQL_UNSUPPORTED,
+                    },
                 )
+                recorded = True
                 self._kill_point(_STEP_META)
             except Exception:
                 if staging.exists():
                     self._remove_tree(staging)
-                if not recorded and final.exists():
+                if renamed and not recorded and final.exists():
                     self._remove_tree(final)
                 self._drop_empty_staging_root()
                 raise
@@ -596,41 +674,57 @@ class KnowledgeStore:
         except OSError:
             pass
 
-    def _commit_meta(self, gen_id: int, manifest_sha: str, watermarks: dict[str, str]) -> None:
-        with closing(self._conn()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                parent = conn.execute("SELECT gen_id FROM active_generation WHERE id = 1").fetchone()
-                conn.execute(
-                    "INSERT INTO generations(gen_id, manifest_sha256, committed_at, state) VALUES (?, ?, ?, ?)",
-                    (gen_id, manifest_sha, _now_iso(), _COMMITTED),
-                )
-                if parent is not None:
-                    conn.execute(
-                        "INSERT INTO generation_watermarks(gen_id, source_key, watermark) "
-                        "SELECT ?, source_key, watermark FROM generation_watermarks WHERE gen_id = ?",
-                        (gen_id, int(parent[0])),
-                    )
-                for source_key, mark in watermarks.items():
-                    conn.execute(
-                        "INSERT OR REPLACE INTO generation_watermarks(gen_id, source_key, watermark) VALUES (?, ?, ?)",
-                        (gen_id, source_key, mark),
-                    )
-                conn.execute("INSERT OR REPLACE INTO active_generation(id, gen_id) VALUES (1, ?)", (gen_id,))
-                conn.execute("COMMIT")
-            except BaseException:
-                conn.execute("ROLLBACK")
-                raise
+    def _check_payload_names(self, names: list[str]) -> None:
+        seen: set[str] = set()
+        for name in names:
+            parts = name.split("/")
+            bad = (
+                any(part in ("", ".", "..") or part != part.rstrip(". ") for part in parts)
+                or "\\" in name
+                or ":" in name
+                or name.lower() == MANIFEST_NAME.lower()
+                or name.lower() in seen
+            )
+            if bad:
+                raise StoreRefusedError(_MSG_BAD_NAME)
+            seen.add(name.lower())
+        for name in seen:
+            parts = name.split("/")
+            if any("/".join(parts[:cut]) in seen for cut in range(1, len(parts))):
+                raise StoreRefusedError(_MSG_BAD_NAME)
 
-    def _set_active(self, gen_id: int) -> None:
-        with closing(self._conn()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                conn.execute("INSERT OR REPLACE INTO active_generation(id, gen_id) VALUES (1, ?)", (gen_id,))
-                conn.execute("COMMIT")
-            except BaseException:
-                conn.execute("ROLLBACK")
-                raise
+    def _commit_meta(
+        self,
+        gen_id: int,
+        manifest_sha: str,
+        watermarks: dict[str, str],
+        lock: dict[str, Any],
+        audit_details: dict[str, Any] | None = None,
+    ) -> None:
+        with self._txn(lock) as conn:
+            parent = conn.execute("SELECT gen_id FROM active_generation WHERE id = 1").fetchone()
+            conn.execute(
+                "INSERT INTO generations(gen_id, manifest_sha256, committed_at, state) VALUES (?, ?, ?, ?)",
+                (gen_id, manifest_sha, _now_iso(), _COMMITTED),
+            )
+            if parent is not None:
+                conn.execute(
+                    "INSERT INTO generation_watermarks(gen_id, source_key, watermark) "
+                    "SELECT ?, source_key, watermark FROM generation_watermarks WHERE gen_id = ?",
+                    (gen_id, int(parent[0])),
+                )
+            for source_key, mark in watermarks.items():
+                conn.execute(
+                    "INSERT OR REPLACE INTO generation_watermarks(gen_id, source_key, watermark) VALUES (?, ?, ?)",
+                    (gen_id, source_key, mark),
+                )
+            conn.execute("INSERT OR REPLACE INTO active_generation(id, gen_id) VALUES (1, ?)", (gen_id,))
+            self._audit_in(conn, "knowledge_publish", "KNW-PUBLISH-01", **(audit_details or {"gen_id": gen_id}))
+
+    def _set_active(self, lock: dict[str, Any], gen_id: int, kind: str, rule_id: str, **details: Any) -> None:
+        with self._txn(lock) as conn:
+            conn.execute("INSERT OR REPLACE INTO active_generation(id, gen_id) VALUES (1, ?)", (gen_id,))
+            self._audit_in(conn, kind, rule_id, **details)
 
     # ---- readers and pins (B4) ---------------------------------------------------
 
@@ -705,7 +799,7 @@ class KnowledgeStore:
         self._audit("knowledge_generation_refused", "KNW-VERIFY-01", gen_id=gen_id, problem_count=len(problems))
 
     def rollback(self) -> SwitchResult:
-        with self.commit_lock():
+        with self.commit_lock() as lock:
             current = self.active_generation()
             if current is None:
                 raise StoreRefusedError(_MSG_BACK_REFUSED, reason=get_message(_MSG_NO_EARLIER))
@@ -716,9 +810,14 @@ class KnowledgeStore:
             for candidate in sorted(older, reverse=True):
                 check = self.verify_generation(candidate)
                 if check.ok:
-                    self._set_active(candidate)
-                    self._audit(
-                        "knowledge_rollback", "KNW-ROLLBACK-01", from_gen=current, to_gen=candidate, skipped=skipped
+                    self._set_active(
+                        lock,
+                        candidate,
+                        "knowledge_rollback",
+                        "KNW-ROLLBACK-01",
+                        from_gen=current,
+                        to_gen=candidate,
+                        skipped=skipped,
                     )
                     return SwitchResult(current, candidate, skipped)
                 skipped.append(candidate)
@@ -726,7 +825,7 @@ class KnowledgeStore:
             raise StoreRefusedError(_MSG_BACK_REFUSED, reason=get_message(_MSG_NONE_VERIFIES))
 
     def activate(self, gen_id: int) -> SwitchResult:
-        with self.commit_lock():
+        with self.commit_lock() as lock:
             if gen_id not in self.generation_ids():
                 raise StoreRefusedError(_MSG_BACK_REFUSED, reason=get_message(_MSG_NOT_LISTED))
             check = self.verify_generation(gen_id)
@@ -734,14 +833,32 @@ class KnowledgeStore:
                 self._refuse_generation(gen_id, check.problems)
                 raise StoreRefusedError(_MSG_INTEGRITY, generation=gen_id)
             current = self.active_generation()
-            self._set_active(gen_id)
-            self._audit("knowledge_activate", "KNW-ROLLFWD-01", from_gen=current, to_gen=gen_id)
+            self._set_active(lock, gen_id, "knowledge_activate", "KNW-ROLLFWD-01", from_gen=current, to_gen=gen_id)
             return SwitchResult(current, gen_id)
+
+    def _delete_folder(self, gen_id: int) -> bool:
+        folder = self.gen_dir(gen_id)
+        if not folder.exists():
+            return True
+        try:
+            self._remove_tree(folder)
+        except OSError:
+            self._audit("knowledge_gc_delete_failed", "KNW-GC-02", gen_id=gen_id)
+            return False
+        return True
+
+    def _retry_marked_folders(self) -> None:
+        with closing(self._conn()) as conn:
+            rows = conn.execute("SELECT gen_id FROM generations WHERE state = ? ORDER BY gen_id", (_DELETED,)).fetchall()
+        for (gen_id,) in rows:
+            if self.gen_dir(int(gen_id)).exists() and self._delete_folder(int(gen_id)):
+                self._audit("knowledge_gc_retried", "KNW-GC-03", gen_id=int(gen_id))
 
     def gc(self) -> list[int]:
         deleted: list[int] = []
-        with self.commit_lock():
+        with self.commit_lock() as lock:
             self._clear_stale_pins()
+            self._retry_marked_folders()
             committed = self.generation_ids()
             active = self.active_generation()
             keep = set(sorted(committed, reverse=True)[: self.settings.versions_to_keep])
@@ -754,16 +871,21 @@ class KnowledgeStore:
             for gen_id in committed:
                 if gen_id in keep:
                     continue
-                folder = self.gen_dir(gen_id)
-                try:
-                    if folder.exists():
-                        self._remove_tree(folder)
-                except OSError:
-                    continue
-                with closing(self._conn()) as conn:
-                    conn.execute("UPDATE generations SET state = ? WHERE gen_id = ?", (_DELETED, gen_id))
-                deleted.append(gen_id)
-                self._audit("knowledge_gc_deleted", "KNW-GC-01", gen_id=gen_id)
+                if self.gc_hook is not None:
+                    self.gc_hook(gen_id)
+                marked = False
+                with self._txn(lock) as conn:
+                    pinned = conn.execute("SELECT 1 FROM reader_pins WHERE gen_id = ?", (gen_id,)).fetchone()
+                    if pinned is None:
+                        conn.execute(
+                            "UPDATE generations SET state = ? WHERE gen_id = ? AND state = ?",
+                            (_DELETED, gen_id, _COMMITTED),
+                        )
+                        self._audit_in(conn, "knowledge_gc_deleted", "KNW-GC-01", gen_id=gen_id)
+                        marked = True
+                if marked:
+                    deleted.append(gen_id)
+                    self._delete_folder(gen_id)
         return deleted
 
     # ---- startup sweep -----------------------------------------------------------
@@ -771,7 +893,7 @@ class KnowledgeStore:
     def recover(self) -> RecoveryReport:
         report = RecoveryReport()
         takeovers_before = self._takeovers
-        with self.commit_lock():
+        with self.commit_lock() as lock:
             report.lock_takeovers = self._takeovers - takeovers_before
             for leftover in self.root.glob(f"{LOCK_FILE_NAME}{_STALE_SUFFIX}*"):
                 leftover.unlink(missing_ok=True)
@@ -781,7 +903,9 @@ class KnowledgeStore:
                 report.staging_deleted += 1
                 self._audit("knowledge_staging_deleted", "KNW-STAGING-01", file_count=count)
             self._drop_empty_staging_root()
-            recorded = set(self.generation_ids())
+            self._retry_marked_folders()
+            with closing(self._conn()) as conn:
+                recorded = {int(r[0]) for r in conn.execute("SELECT gen_id FROM generations").fetchall()}
             for number in self._disk_generation_numbers():
                 if number in recorded:
                     continue
@@ -791,10 +915,10 @@ class KnowledgeStore:
                 report.orphans_deleted.append(number)
                 self._audit("knowledge_orphan_deleted", "KNW-ORPH-01", gen_id=number, file_count=count)
             report.pins_cleared = self._clear_stale_pins()
-            self._verify_active(report)
+            self._verify_active(report, lock)
         return report
 
-    def _verify_active(self, report: RecoveryReport) -> None:
+    def _verify_active(self, report: RecoveryReport, lock: dict[str, Any]) -> None:
         current = self.active_generation()
         if current is None:
             return
@@ -806,10 +930,11 @@ class KnowledgeStore:
         for candidate in sorted((g for g in self.generation_ids() if g < current), reverse=True):
             attempt = self.verify_generation(candidate)
             if attempt.ok:
-                self._set_active(candidate)
+                self._set_active(
+                    lock, candidate, "knowledge_active_fallback", "KNW-VERIFY-02", from_gen=current, to_gen=candidate
+                )
                 report.fell_back_to = candidate
-                self._audit("knowledge_active_fallback", "KNW-VERIFY-02", from_gen=current, to_gen=candidate)
                 return
             report.refused.append(candidate)
             self._refuse_generation(candidate, attempt.problems)
-        raise StoreRefusedError(_MSG_INTEGRITY, generation=current)
+        raise StoreRefusedError(_MSG_NONE_USABLE)

@@ -1418,9 +1418,9 @@ knowledge:
     - 50
     - 5000
     screen: Knowledge > Versions
-    help: Pause between folder rename retries, in milliseconds.
+    help: Pause between folder rename retries, in milliseconds. The same pause is used between checks while waiting for another update to release the commit lock.
     admin_label: Folder rename retry wait (ms)
-    description: Pause between folder rename retries, in milliseconds.
+    description: Pause between folder rename retries, in milliseconds. The same pause is used between checks while waiting for another update to release the commit lock.
     recommended: 200
     group: knowledge
     tier: Advanced
@@ -1431,9 +1431,9 @@ knowledge:
     - 1
     - 60
     screen: Knowledge > Versions
-    help: Allowed clock difference when deciding whether a left-over lock or reader marker belongs to a program that is still running. A larger value treats more markers as live.
+    help: Allowed clock difference when deciding whether a left-over lock or reader marker belongs to a program that is still running. A larger value treats more markers as live. It is also the age after which an unreadable lock file is treated as left over.
     admin_label: Process clock tolerance (seconds)
-    description: Allowed clock difference when deciding whether a left-over lock or reader marker belongs to a program that is still running. A larger value treats more markers as live.
+    description: Allowed clock difference when deciding whether a left-over lock or reader marker belongs to a program that is still running. A larger value treats more markers as live. It is also the age after which an unreadable lock file is treated as left over.
     recommended: 5
     group: knowledge
     tier: Advanced
