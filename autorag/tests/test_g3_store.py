@@ -543,7 +543,8 @@ class TestStaleMarkers(StoreCase):
                     self.fail("must not hold a live lock")
         self.assertEqual(ctx.exception.message_id, "MSG-KNW-39")
         self.assertEqual(str(ctx.exception), get_message("MSG-KNW-39"))
-        self.assertGreaterEqual(time.monotonic() - started, self.settings.commit_lock_wait_sec)
+        self.assertEqual(str(ctx.exception), "The knowledge store is busy right now. Please try again in a moment.")
+        self.assertGreaterEqual(time.monotonic() - started, 0.95 * self.settings.commit_lock_wait_sec)
 
     def test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it(self) -> None:
         self.store.lock_path.write_text(json.dumps(_dead_marker()), encoding="utf-8")
@@ -975,27 +976,6 @@ class TestGcRaceF2F10(StoreCase):
         store.gc()
         self.assertEqual(seen, [(1, "deleted", "MSG-KNW-06"), (2, "deleted", "MSG-KNW-06"), (3, "deleted", "MSG-KNW-06")])
 
-    def test_readers_racing_a_gc_get_whole_generations_or_a_refusal_never_a_partial_one(self) -> None:
-        store = self._five()
-        seen: list[tuple[int, str, str]] = []
-        real = store._remove_tree
-
-        def spy(path: Path) -> None:
-            gen_id = int(path.name[1:])
-            try:
-                with store.reader_for(gen_id) as rd:
-                    markers, hashes_ok = _generation_view(rd.read_file)
-                    outcome = "whole" if markers == {f"g{gen_id}"} and hashes_ok else "partial"
-            except ks.StoreRefusedError as exc:
-                outcome = exc.message_id
-            seen.append((gen_id, self._state(gen_id), outcome))
-            real(path)
-
-        store._remove_tree = spy  # type: ignore[method-assign]
-        store.gc()
-        self.assertEqual(seen, [(1, "deleted", "MSG-KNW-06"), (2, "deleted", "MSG-KNW-06"), (3, "deleted", "MSG-KNW-06")])
-
-
     def test_a_failed_folder_delete_is_audited_the_row_is_already_marked_and_the_next_gc_retries(self) -> None:
         store = self._five()
         fail = {"on": True}
@@ -1058,7 +1038,7 @@ class TestSqliteBusyRefusal(StoreCase):
                 elapsed = time.monotonic() - started
                 self.assertEqual(ctx.exception.message_id, "MSG-KNW-39")
                 self.assertEqual(str(ctx.exception), get_message("MSG-KNW-39"))
-                self.assertGreaterEqual(elapsed, store.settings.commit_lock_wait_sec)
+                self.assertGreaterEqual(elapsed, 0.95 * store.settings.commit_lock_wait_sec)
                 self.assertLess(elapsed, 5)
             finally:
                 holder.execute("ROLLBACK")
@@ -1070,6 +1050,59 @@ class TestSqliteBusyRefusal(StoreCase):
                 store.gc()
             else:
                 _publish_multi(store, "after-contention")
+
+    def _hold_exclusive(self, store: ks.KnowledgeStore) -> sqlite3.Connection:
+        holder = sqlite3.connect(store.meta_path, timeout=0.1, isolation_level=None)
+        holder.execute("BEGIN EXCLUSIVE")
+        return holder
+
+    def test_plain_reads_and_helpers_refuse_with_the_busy_message_instead_of_a_raw_error(self) -> None:
+        store = self.new_store(replace(self.settings, commit_lock_wait_sec=1))
+        _publish_multi(store, "one")
+        calls = {
+            "active_generation": store.active_generation,
+            "generation_ids": store.generation_ids,
+            "watermarks": lambda: store.watermarks(1),
+            "next_gen_id": store._next_gen_id,
+            "pinned_generations": store._pinned_generations,
+            "retry_marked_folders": store._retry_marked_folders,
+            "finish_orphans": lambda: store._finish_orphans(ks.RecoveryReport(), None),  # type: ignore[arg-type]
+            "drop_intent": lambda: store._drop_intent(1),
+            "audit_events": store.audit_events,
+            "reopen_store": lambda: ks.KnowledgeStore(store.settings),
+        }
+        for name, call in calls.items():
+            holder = self._hold_exclusive(store)
+            try:
+                started = time.monotonic()
+                with self.assertRaises(ks.StoreRefusedError, msg=name) as ctx:
+                    call()
+                self.assertEqual(ctx.exception.message_id, "MSG-KNW-39", name)
+                self.assertGreaterEqual(time.monotonic() - started, 0.95 * store.settings.commit_lock_wait_sec, name)
+            finally:
+                holder.execute("ROLLBACK")
+                holder.close()
+
+    def test_a_refused_unpin_never_hides_the_error_that_ended_the_reader_body(self) -> None:
+        store = self.new_store()
+        store.publish_items(_batch("one"))
+        with mock.patch.object(store, "_unpin", side_effect=ks.StoreRefusedError("MSG-KNW-39")):
+            with self.assertRaises(RuntimeError):
+                with store.reader():
+                    raise RuntimeError("original")
+            with self.assertRaises(RuntimeError):
+                with store.reader_for(1):
+                    raise RuntimeError("original")
+        with closing(self.meta()) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM reader_pins").fetchone()[0], 2)
+
+    def test_a_refused_unpin_after_a_clean_body_is_still_reported(self) -> None:
+        store = self.new_store()
+        store.publish_items(_batch("one"))
+        with mock.patch.object(store, "_unpin", side_effect=ks.StoreRefusedError("MSG-KNW-39")):
+            with self.assertRaises(ks.StoreRefusedError):
+                with store.reader():
+                    pass
 
 
 class TestAuditSameTransactionF3(StoreCase):

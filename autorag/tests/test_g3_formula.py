@@ -522,5 +522,19 @@ class TestWfmPackFormulas(unittest.TestCase):
         self.assertTrue(res.ok)
 
 
+class TestFormulaLabelFromStrings(unittest.TestCase):
+    """S4 carried item: the label put in front of a refusal comes from strings.en.yaml, not from code."""
+
+    def test_the_label_is_a_strings_key_and_no_english_label_is_in_the_module(self) -> None:
+        label = get_message("MSG-KNW-FORMULA-LABEL")
+        self.assertEqual(label, "The formula")
+        self.assertNotIn(label, Path(fa.__file__).read_text(encoding="utf-8"))
+
+    def test_a_refused_formula_message_is_built_with_that_label(self) -> None:
+        res = fa.check_formula("SUM(AVG(a))", measures=frozenset({"a"}), dimensions=frozenset())
+        self.assertFalse(res.ok)
+        self.assertEqual(res.message, fa.refusal_message(get_message("MSG-KNW-FORMULA-LABEL"), res))
+
+
 if __name__ == "__main__":
     unittest.main()

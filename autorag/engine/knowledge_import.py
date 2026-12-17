@@ -157,8 +157,17 @@ def _bad_item(item_label: str) -> Rejection:
     return Rejection(item_label, CODE_BAD_ITEM, get_message("MSG-KNW-19", item=item_label))
 
 
+def _bare_measure(res: fa.FormulaCheck) -> str | None:
+    ast = res.ast
+    return str(ast["n"]) if isinstance(ast, dict) and ast.get("t") == "col" else None
+
+
 def _formula_content(res: fa.FormulaCheck) -> dict[str, Any]:
-    return {"formula_hash": res.formula_hash, "row_ratio_average": bool(res.row_ratio_average)}
+    content: dict[str, Any] = {"formula_hash": res.formula_hash, "row_ratio_average": bool(res.row_ratio_average)}
+    measure = _bare_measure(res)
+    if measure is not None:
+        content["measure_ref"] = measure
+    return content
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -436,8 +445,13 @@ def _overlap(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
 
 
 def _same_definition(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
-    """Formula items are the same definition when formula hash matches and the additivity matches when both state one (unit, direction, variant, layout ignored)."""
+    """A plain measure and a formula compare like with like: the same definition unless the formula is just another measure. Formula items are the same definition when formula hash matches and the additivity matches when both state one (unit, direction, variant, layout ignored)."""
     ha, hb = a.content.get("formula_hash"), b.content.get("formula_hash")
+    if (ha is None) != (hb is None):
+        measure, formula = (a, b) if ha is None else (b, a)
+        if measure.kind == _KIND_MEASURE:
+            ref = formula.content.get("measure_ref")
+            return ref is None or ref == measure.subject
     if ha is not None and hb is not None:
         return ha == hb and (a.additivity is None or b.additivity is None or a.additivity == b.additivity)
     return a.content == b.content

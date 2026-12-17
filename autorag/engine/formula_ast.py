@@ -26,7 +26,7 @@ REASON_AGGREGATE_IN_PREDICATE = "AGGREGATE_IN_PREDICATE"
 REASON_FUNCTION_NOT_ALLOWED = "FUNCTION_NOT_ALLOWED"
 REASON_UNKNOWN_IDENTIFIER = "UNKNOWN_IDENTIFIER"
 REASON_PARAMETER_REFERENCE = "PARAMETER_REFERENCE"
-_THE_FORMULA = "The formula"
+_FORMULA_LABEL_KEY = "MSG-KNW-FORMULA-LABEL"
 _NODE_DISTINCT = "DISTINCT"
 _NODE_BRANCH = "BRANCH"
 _BRANCH_NODE = exp.Case
@@ -363,7 +363,7 @@ def check_formula(
             where_root = _parse(where, use_dialect)
             where_ast = walker.pred(where_root)
     except _Refuse as refuse:
-        message = _plain_message(_THE_FORMULA, refuse.reason, refuse.detail or "")
+        message = _plain_message(get_message(_FORMULA_LABEL_KEY), refuse.reason, refuse.detail or "")
         return FormulaCheck(ok=False, reason=refuse.reason, detail=refuse.detail, message=message, dialect=use_dialect, sqlglot_version=version)
     digest = sha256_hex(canonical_json({"ast": ast, "dialect": use_dialect, "sqlglot_version": version, "where": where_ast}))
     return FormulaCheck(

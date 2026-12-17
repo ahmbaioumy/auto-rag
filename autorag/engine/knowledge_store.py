@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import time
 import uuid
+import functools
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -204,6 +205,21 @@ def items_to_bytes(items: list[km.KnowledgeItem]) -> bytes:
     return km.canonical_json(docs).encode("utf-8")
 
 
+def _busy_refused(func: Callable[..., Any]) -> Callable[..., Any]:
+    """A locked or busy sqlite file becomes the plain MSG-KNW-39 refusal instead of a raw error."""
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return func(*args, **kwargs)
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                raise StoreRefusedError(_MSG_LOCK_BUSY) from exc
+            raise
+
+    return wrapper
+
+
 class KnowledgeStore:
     def __init__(
         self,
@@ -228,7 +244,7 @@ class KnowledgeStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self._local_ip = str(ConfigService().safety_floor("network.engine_host"))
         self._no_port = int(get_engine_setting("audit", "sentinel_no_port"))
-        self.audit_store = AuditStore(
+        self.audit_store = _busy_refused(AuditStore)(
             self.meta_path, busy_timeout_sec=self.settings.commit_lock_wait_sec
         )
         self._init_meta()
@@ -299,6 +315,7 @@ class KnowledgeStore:
                     conn.execute("ROLLBACK")
                 raise
 
+    @_busy_refused
     def audit_events(self) -> list[dict[str, Any]]:
         with closing(
             sqlite3.connect(
@@ -317,6 +334,7 @@ class KnowledgeStore:
 
     # ---- meta schema and version -------------------------------------------------
 
+    @_busy_refused
     def _init_meta(self) -> None:
         with closing(self._conn()) as conn:
             has_info = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_info'").fetchone()
@@ -358,16 +376,19 @@ class KnowledgeStore:
 
     # ---- generation queries ------------------------------------------------------
 
+    @_busy_refused
     def active_generation(self) -> int | None:
         with closing(self._conn()) as conn:
             row = conn.execute("SELECT gen_id FROM active_generation WHERE id = 1").fetchone()
         return int(row[0]) if row is not None else None
 
+    @_busy_refused
     def generation_ids(self) -> list[int]:
         with closing(self._conn()) as conn:
             rows = conn.execute("SELECT gen_id FROM generations WHERE state = ? ORDER BY gen_id", (_COMMITTED,)).fetchall()
         return [int(r[0]) for r in rows]
 
+    @_busy_refused
     def watermarks(self, gen_id: int) -> dict[str, str]:
         with closing(self._conn()) as conn:
             rows = conn.execute("SELECT source_key, watermark FROM generation_watermarks WHERE gen_id = ?", (gen_id,)).fetchall()
@@ -386,6 +407,7 @@ class KnowledgeStore:
                 found.append(int(match.group(1)))
         return sorted(found)
 
+    @_busy_refused
     def _next_gen_id(self) -> int:
         with closing(self._conn()) as conn:
             row = conn.execute("SELECT MAX(gen_id) FROM generations").fetchone()
@@ -785,18 +807,14 @@ class KnowledgeStore:
     @contextmanager
     def reader(self) -> Iterator[Reader]:
         session, gen_id = self._pin(None)
-        try:
+        with self._release_pin(session):
             yield Reader(self, gen_id)
-        finally:
-            self._unpin(session)
 
     @contextmanager
     def reader_for(self, gen_id: int) -> Iterator[Reader]:
         session, pinned = self._pin(gen_id)
-        try:
+        with self._release_pin(session):
             yield Reader(self, pinned)
-        finally:
-            self._unpin(session)
 
     def _pin(self, wanted: int | None) -> tuple[str, int]:
         session = uuid.uuid4().hex
@@ -833,6 +851,19 @@ class KnowledgeStore:
                 raise
         return session, gen_id
 
+    @contextmanager
+    def _release_pin(self, session: str) -> Iterator[None]:
+        """Drop the pin when the body ends; a refused drop never hides the body's own error (the stale sweep clears the pin)."""
+        try:
+            yield
+        except BaseException:
+            try:
+                self._unpin(session)
+            except StoreRefusedError:
+                pass
+            raise
+        self._unpin(session)
+
     def _unpin(self, session: str) -> None:
         try:
             with closing(self._conn()) as conn:
@@ -859,6 +890,7 @@ class KnowledgeStore:
             raise
         return cleared
 
+    @_busy_refused
     def _pinned_generations(self) -> set[int]:
         with closing(self._conn()) as conn:
             rows = conn.execute("SELECT DISTINCT gen_id FROM reader_pins").fetchall()
@@ -918,6 +950,7 @@ class KnowledgeStore:
             return False
         return True
 
+    @_busy_refused
     def _retry_marked_folders(self) -> None:
         with closing(self._conn()) as conn:
             rows = conn.execute("SELECT gen_id FROM generations WHERE state = ? ORDER BY gen_id", (_DELETED,)).fetchall()
@@ -979,6 +1012,7 @@ class KnowledgeStore:
             self._verify_active(report, lock)
         return report
 
+    @_busy_refused
     def _finish_orphans(self, report: RecoveryReport, lock: _HeldLock) -> None:
         with closing(self._conn()) as conn:
             recorded = {int(r[0]) for r in conn.execute("SELECT gen_id FROM generations").fetchall()}
@@ -1003,6 +1037,7 @@ class KnowledgeStore:
             report.orphans_deleted.append(number)
             self._drop_intent(number)
 
+    @_busy_refused
     def _drop_intent(self, number: int) -> None:
         with closing(self._conn()) as conn:
             conn.execute("DELETE FROM orphan_intents WHERE gen_id = ?", (number,))

@@ -579,6 +579,31 @@ class TestAdminConflict(unittest.TestCase):
         self.assertFalse(by["adm_pack"].admin_conflict)
 
 
+class TestMeasureAgainstAdminFormula(unittest.TestCase):
+    """S4 carried item: a plain pack measure and an admin formula are compared like with like (C5 step 0)."""
+
+    def _flagged(self, formula: str) -> bool:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "adm.yaml"
+            base = yaml.safe_load(_DATED.read_text(encoding="utf-8"))["items"][0]
+            row = dict(base, item_id="adm_meas", subject="sales_amount", owner="admin", authority="verified_admin", effective_from="2026-01-01", effective_to=None, formula=formula)
+            path.write_text(yaml.safe_dump({"items": [row]}), encoding="utf-8")
+            res = _run(snapshot=None, item_files=[path])
+        by = {i.item_id: i for i in res.items}
+        self.assertFalse(by["adm_meas"].admin_conflict)
+        return by["neutral_g3:sales_amount"].admin_conflict
+
+    def test_an_admin_formula_that_is_just_the_measure_is_not_a_clash(self) -> None:
+        self.assertFalse(self._flagged("sales_amount"))
+        self.assertFalse(self._flagged("( sales_amount )"))
+
+    def test_an_admin_formula_over_other_columns_is_not_comparable_with_a_plain_measure(self) -> None:
+        self.assertFalse(self._flagged("SUM(sales_amount - returns_amount)"))
+
+    def test_an_admin_formula_that_names_a_different_measure_is_a_clash(self) -> None:
+        self.assertTrue(self._flagged("returns_amount"))
+
+
 class TestGuardAndPurity(unittest.TestCase):
     def test_socket_guard_is_active(self) -> None:
         import socket
