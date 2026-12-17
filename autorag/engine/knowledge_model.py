@@ -5,7 +5,8 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import json
-from typing import Any, Literal, Sequence
+import re
+from typing import Any, Collection, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -153,6 +154,22 @@ def sha256_hex(data: str | bytes) -> str:
 
 def item_sha256(doc: dict[str, Any]) -> str:
     return sha256_hex(canonical_json(doc))
+
+
+def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str | None = None) -> str:
+    """The one display-time redaction: every hidden name (whole identifier, any case) becomes the strings placeholder.
+    The caller passes the names explicitly; an empty collection means "none hidden", never "unknown". A caller that redacts
+    many texts may pass the placeholder it already read."""
+    shown = str(text)
+    names = {str(n) for n in hidden_names if n}
+    if not names:
+        return shown
+    pattern = r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")(?![A-Za-z0-9_])"
+    found = re.compile(pattern, re.IGNORECASE)
+    if not found.search(shown):
+        return shown
+    word = placeholder if placeholder is not None else get_message("MSG-KRP-HIDDEN-FIELD")
+    return found.sub(lambda _match: word, shown)
 
 
 DEFINITION_FIELDS: tuple[str, ...] = ("kind", "subject", "grain", "additivity", "content")

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import datetime as _dt
 from dataclasses import dataclass
-from typing import Protocol, Sequence
+from typing import Collection, Protocol, Sequence
 
 from autorag.engine import knowledge_model as km
 from autorag.engine.config import ConfigService, get_message
@@ -260,13 +260,16 @@ def _side_label(side: Side) -> str:
     return side.source.locator if side.source is not None else side.item_id
 
 
-def render_message(out: Resolution) -> str:
-    """The plain-words message for a refusal; an answered question has none (empty text)."""
+def render_message(out: Resolution, *, hidden_names: Collection[str]) -> str:
+    """The plain-words message for a refusal; an answered question has none (empty text). Every hidden name in it (subject, source
+    labels) is redacted; `hidden_names` is required (an empty collection means none)."""
     if out.message_id is None:
         return ""
     if out.message_id == MSG_EXPIRED:
-        return get_message(MSG_EXPIRED, subject=out.subject, date=out.as_of.isoformat(), validity=_validity_words(out))
-    if out.message_id == MSG_CONFLICT:
+        text = get_message(MSG_EXPIRED, subject=out.subject, date=out.as_of.isoformat(), validity=_validity_words(out))
+    elif out.message_id == MSG_CONFLICT:
         labels = [_side_label(s) for s in out.sides]
-        return get_message(MSG_CONFLICT, subject=out.subject, source_a=labels[0], source_b=labels[1])
-    return get_message(out.message_id, subject=out.subject)
+        text = get_message(MSG_CONFLICT, subject=out.subject, source_a=labels[0], source_b=labels[1])
+    else:
+        text = get_message(out.message_id, subject=out.subject)
+    return km.redact_hidden(text, hidden_names)

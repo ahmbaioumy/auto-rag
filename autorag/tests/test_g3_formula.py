@@ -536,5 +536,48 @@ class TestFormulaLabelFromStrings(unittest.TestCase):
         self.assertEqual(res.message, fa.refusal_message(get_message("MSG-KNW-FORMULA-LABEL"), res))
 
 
+class TestDisplayKeepsDistinctAndCastTarget(unittest.TestCase):
+    """Round 4e (OWN-21): the owner-visible formula text keeps DISTINCT and the CAST target; the hash is untouched by display."""
+
+    def _shown(self, text: str) -> tuple[str, fa.FormulaCheck]:
+        res = _check(text)
+        self.assertTrue(res.ok, res.message)
+        return fa.normalized_formula_text(res.ast), res
+
+    def test_count_distinct_and_count_display_differently(self) -> None:
+        plain, plain_res = self._shown("COUNT(sales_amount)")
+        distinct, distinct_res = self._shown("COUNT(DISTINCT sales_amount)")
+        self.assertNotEqual(plain, distinct)
+        self.assertIn("DISTINCT", distinct)
+        self.assertNotIn("DISTINCT", plain)
+        self.assertNotEqual(plain_res.formula_hash, distinct_res.formula_hash)
+
+    def test_cast_targets_display_differently_and_name_the_type(self) -> None:
+        as_int, _ = self._shown("CAST(sales_amount AS INT)")
+        as_float, _ = self._shown("CAST(sales_amount AS FLOAT)")
+        as_dec, _ = self._shown("CAST(sales_amount AS DECIMAL(10, 2))")
+        self.assertEqual(len({as_int, as_float, as_dec}), 3)
+        self.assertIn("INT", as_int)
+        self.assertIn("FLOAT", as_float)
+        self.assertIn("DECIMAL(10, 2)", as_dec)
+        self.assertIn(" AS ", as_int)
+
+    def test_display_is_read_only_and_the_hash_does_not_change(self) -> None:
+        for text in ("COUNT(DISTINCT sales_amount)", "CAST(sales_amount AS INT)", "SUM(sales_amount) / COUNT(DISTINCT buyers)"):
+            res = _check(text)
+            before = json.dumps(res.ast, sort_keys=True)
+            first = fa.normalized_formula_text(res.ast)
+            self.assertEqual(first, fa.normalized_formula_text(res.ast))
+            self.assertEqual(before, json.dumps(res.ast, sort_keys=True))
+            self.assertEqual(res.formula_hash, _check(text).formula_hash)
+
+    def test_the_shown_text_checks_again_to_the_same_hash(self) -> None:
+        for text in ("COUNT(DISTINCT sales_amount)", "CAST(sales_amount AS INT)", "CAST(sales_amount AS DECIMAL(10, 2))"):
+            shown, res = self._shown(text)
+            again = _check(shown)
+            self.assertTrue(again.ok, again.message)
+            self.assertEqual(again.formula_hash, res.formula_hash, shown)
+
+
 if __name__ == "__main__":
     unittest.main()

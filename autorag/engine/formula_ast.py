@@ -169,7 +169,10 @@ def normalized_formula_text(tree: dict[str, Any] | None) -> str:
     if tag == "fn":
         name = str(tree.get("n", ""))
         args = ", ".join(normalized_formula_text(v) for v in tree.get("a", []))
-        return f"{name}({args})"
+        target = tree.get("ty") or tree.get("to")
+        if name == "CAST" and target:
+            return f"{name}({args} AS {target})"
+        return f"{name}(DISTINCT {args})" if tree.get("d") else f"{name}({args})"
     if tag == "switch":
         return " ".join("WHEN " + normalized_formula_text(c) + " THEN " + normalized_formula_text(v) for c, v in ((x.get("c", {}), x.get("v", {})) for x in tree.get("w", []))) + (" ELSE " + normalized_formula_text(tree["e"]) if tree.get("e") else "") + " END"
     if tag in {"eq", "ne", "gt", "ge", "lt", "le", "and", "or", "in"}:

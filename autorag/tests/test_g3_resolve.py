@@ -18,6 +18,7 @@ from typing import Any
 import yaml
 
 from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_report as kp
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import knowledge_store as ks
 from autorag.engine.config import ConfigService, get_message
@@ -170,19 +171,19 @@ class TestAnswerKeyVectors(unittest.TestCase):
 
     def test_refusals_carry_a_message_from_the_strings_file(self) -> None:
         out = self._resolve("s1")
-        text = kr.render_message(out)
+        text = kr.render_message(out, hidden_names=())
         self.assertIn("s1", text)
         self.assertIn("fixture:dated_definitions.yaml#i001a", text)
         self.assertIn("fixture:dated_definitions.yaml#i001b", text)
         for subject in ("conf_006", "conf_007", "conf_009", "conf_011", "s9"):
-            self.assertTrue(kr.render_message(self._resolve(subject)))
-        self.assertEqual(kr.render_message(self._resolve("conf_002")), "")
+            self.assertTrue(kr.render_message(self._resolve(subject), hidden_names=()))
+        self.assertEqual(kr.render_message(self._resolve("conf_002"), hidden_names=()), "")
 
     def test_validity_words_come_from_strings_keys(self) -> None:
-        expired = kr.render_message(self._resolve("conf_006"))
+        expired = kr.render_message(self._resolve("conf_006"), hidden_names=())
         valid = get_message("MSG-KNW-02-RANGE", start="2026-01-01", end="2026-03-01")
         self.assertEqual(expired, get_message("MSG-KNW-02", subject="conf_006", date="2026-03-01", validity=valid))
-        future = kr.render_message(self._resolve("conf_007"))
+        future = kr.render_message(self._resolve("conf_007"), hidden_names=())
         self.assertEqual(
             future,
             get_message("MSG-KNW-02", subject="conf_007", date="2026-02-28", validity=get_message("MSG-KNW-02-OPEN", start="2026-03-01")),
@@ -468,6 +469,40 @@ class TestDefinitionHash(unittest.TestCase):
 
 _ORACLE_SCOPES = ({}, {"region": "n"}, {"region": "s"}, {"channel": "w"}, {"region": "n", "channel": "w"})
 
+_HIDDEN = frozenset(imp._HIDDEN_NAMES)
+_RENAME_KEY = {"region": "valid_to", "channel": "store_costs"}
+_RENAME_VALUE = {"n": "account_users", "s": "cost_amount", "w": "login_name"}
+_RENAMED_SUBJECT = "store_costs"
+
+
+def _renamed(item: km.KnowledgeItem) -> km.KnowledgeItem:
+    scope = {_RENAME_KEY[k]: _RENAME_VALUE[v] for k, v in item.scope.items()}
+    source = item.source.model_copy(update={"locator": f"edits/store_costs/{item.item_id}", "file": "valid_to.yaml"}) if item.source else None
+    return item.model_copy(update={"subject": _RENAMED_SUBJECT, "scope": scope, "source": source})
+
+
+def _renamed_scope(scope: dict[str, str]) -> dict[str, str]:
+    return {_RENAME_KEY[k]: _RENAME_VALUE[v] for k, v in scope.items()}
+
+
+def _strings_read_once() -> mock._patch:  # type: ignore[type-arg]
+    """Test-speed only: the strings file is parsed once instead of once per message (400 pages are swept)."""
+    real = ConfigService._read_yaml_dict
+    cache: dict[Path, dict[str, Any]] = {}
+
+    def memo(path: Path, label: str) -> dict[str, Any]:
+        if label != "strings":
+            return real(path, label)
+        if path not in cache:
+            cache[path] = real(path, label)
+        return cache[path]
+
+    return mock.patch.object(ConfigService, "_read_yaml_dict", staticmethod(memo))
+
+
+def _outcome(out: kr.Resolution) -> tuple[Any, ...]:
+    return (out.status, out.reason, out.message_id, out.winner_ids, out.ignored_ids, out.admin_conflict_ids, out.same_content)
+
 
 class TestProperties(unittest.TestCase):
     """Seeded loops over synthetic interval sets (stdlib only; hypothesis is not installed). Seed: `_PROPERTY_SEED`."""
@@ -501,8 +536,13 @@ class TestProperties(unittest.TestCase):
         return specs
 
     def test_the_product_resolver_agrees_with_the_independent_oracle_on_every_seeded_case(self) -> None:
+        patcher = _strings_read_once()
+        patcher.start()
+        self.addCleanup(patcher.stop)
         rng = random.Random(_PROPERTY_SEED)
         seen: dict[str, int] = {}
+        masked = 0
+        service = ConfigService()
         for round_no in range(_PROPERTY_ROUNDS):
             specs = self._random_specs(rng)
             scope = dict(rng.choice(self.SCOPES))
@@ -523,8 +563,20 @@ class TestProperties(unittest.TestCase):
                 self.assertEqual(sorted(out.ignored_ids), want["ignored_item_ids"], label)
                 self.assertEqual(sorted(out.admin_conflict_ids), want.get("admin_conflict_item_ids", []), label)
             seen[out.status] = seen.get(out.status, 0) + 1
+            hidden_items = [_renamed(i) for i in items]
+            hidden_out = kr.resolve(_RENAMED_SUBJECT, _renamed_scope(scope), day, _Items(hidden_items), kr.ResolveSettings(km.AUTHORITY_NAMES))
+            self.assertEqual(_outcome(hidden_out), _outcome(out), label)
+            shown = [
+                kr.render_message(hidden_out, hidden_names=_HIDDEN),
+                kp.render_report(hidden_items, as_of=day, hidden_names=_HIDDEN, config_service=service),
+            ]
+            blob = "\n".join(shown).lower()
+            for name in sorted(_HIDDEN):
+                self.assertNotIn(name, blob, f"{name} {label}")
+            masked += get_message("MSG-KRP-HIDDEN-FIELD") in blob
         for status in ("resolved", "refused", "unknown", "expired_or_not_yet_effective"):
             self.assertGreater(seen.get(status, 0), 10, (status, seen))
+        self.assertGreater(masked, _PROPERTY_ROUNDS // 2, "the sweep must really meet hidden names, not pass on empty pages")
 
     def test_resolution_never_breaks_the_rules(self) -> None:
         rng = random.Random(_PROPERTY_SEED)

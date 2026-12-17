@@ -163,6 +163,15 @@ class TestSettingsAndLayout(StoreCase):
         self.assertEqual(self.store.generation_ids(), [])
         self.assertIsNone(self.store.active_generation())
 
+    def test_a_refused_publish_never_shows_a_hidden_item_id(self) -> None:
+        shown = get_message("MSG-KRP-HIDDEN-FIELD")
+        for hidden_names, expect in ((("store_costs",), f"Edit-{shown}"), ((), "Edit-store_costs"), (None, shown)):
+            with self.assertRaises(ks.StoreRefusedError) as ctx:
+                self.store.publish_items([_item("a", "1", item_id="Edit-store_costs"), _item("b", "2", item_id="Edit-store_costs")], hidden_names=hidden_names)
+            self.assertEqual(ctx.exception.message_id, "MSG-KNW-50")
+            self.assertEqual(str(ctx.exception), get_message("MSG-KNW-50", item_id=expect))
+            self.assertEqual(("store_costs" in str(ctx.exception)), hidden_names == ())
+
     def test_settings_come_from_the_config_schema_not_from_code(self) -> None:
         cfg = ConfigService().load()
         got = ks.StoreSettings.from_config()

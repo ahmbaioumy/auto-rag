@@ -15,7 +15,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Collection, Iterator
 
 import psutil
 
@@ -70,6 +70,12 @@ _UNKNOWN = "unknown"
 _ORPHAN_TABLE_SQL = (
     "CREATE TABLE IF NOT EXISTS orphan_intents(gen_id INTEGER PRIMARY KEY, file_count INTEGER NOT NULL, recorded_at TEXT NOT NULL)"
 )
+
+
+def _shown_id(item_id: str, hidden_names: Collection[str] | None) -> str:
+    if hidden_names is None:
+        return get_message("MSG-KRP-HIDDEN-FIELD")
+    return km.redact_hidden(item_id, hidden_names)
 
 
 class StoreRefusedError(Exception):
@@ -673,7 +679,9 @@ class KnowledgeStore:
         *,
         watermarks: dict[str, str] | None = None,
         build_started_at: float | None = None,
+        hidden_names: Collection[str] | None = None,
     ) -> PublishResult:
+        """`hidden_names` redacts the item id in a refusal message; left out (None), the id is hidden altogether (fail closed)."""
         from autorag.engine import knowledge_import as ki  # late import: keeps the store free of the import module's load cost
 
         def carry(previous: list[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
@@ -688,9 +696,9 @@ class KnowledgeStore:
         try:
             return self.publish({ITEMS_FILE_NAME: items}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry)
         except ki.AdminIdClash as clash:
-            raise StoreRefusedError(_MSG_ADMIN_ID, item_id=clash.item_id) from None
+            raise StoreRefusedError(_MSG_ADMIN_ID, item_id=_shown_id(clash.item_id, hidden_names)) from None
         except _DuplicateItemId as duplicate:
-            raise StoreRefusedError(_MSG_DUPLICATE_ITEM_ID, item_id=duplicate.item_id) from None
+            raise StoreRefusedError(_MSG_DUPLICATE_ITEM_ID, item_id=_shown_id(duplicate.item_id, hidden_names)) from None
 
     def _active_items(self) -> list[km.KnowledgeItem]:
         if self.active_generation() is None:

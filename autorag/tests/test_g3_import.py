@@ -136,8 +136,8 @@ class TestNeutralPackItems(unittest.TestCase):
             defs["kpis"][0]["formula"] = "SUM(returns_amount)"
             defs_path.write_text(yaml.safe_dump(defs), encoding="utf-8")
             second = _run(pack_dirs=[pack], item_files=[], snapshot=_snap())
-            page1 = kp.render_report(first.items, as_of=dt.date(2026, 8, 1))
-            page2 = kp.render_report(second.items, as_of=dt.date(2026, 8, 1))
+            page1 = kp.render_report(first.items, hidden_names=first.hidden_names, as_of=dt.date(2026, 8, 1))
+            page2 = kp.render_report(second.items, hidden_names=second.hidden_names, as_of=dt.date(2026, 8, 1))
         self.assertNotIn("store_costs", page1.lower())
         self.assertNotEqual(page1, page2)
         self.assertIn("SUM(sales_amount)", page1)
@@ -705,6 +705,112 @@ class TestMeasureAgainstAdminFormula(unittest.TestCase):
     def test_a_measure_and_a_formula_with_the_same_or_unstated_additivity_are_not_a_clash(self) -> None:
         self.assertEqual(self._flags("additive", "additive"), {"system": False, "admin": False})
         self.assertEqual(self._flags(None, "non_additive"), {"system": False, "admin": False})
+
+
+def _packs_with_meanings(tmp: str, meanings: dict[str, str]) -> list[Path]:
+    packs = []
+    for pack_id, meaning in meanings.items():
+        pack = Path(tmp) / pack_id
+        shutil.copytree(_PACK, pack)
+        manifest = yaml.safe_load((pack / "manifest.yaml").read_text(encoding="utf-8"))
+        manifest["id"] = pack_id
+        (pack / "manifest.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        defs = yaml.safe_load((pack / "definitions.yaml").read_text(encoding="utf-8"))
+        defs["pack"]["id"] = pack_id
+        defs["standard_fields"]["sales_amount"]["meaning"] = meaning
+        (pack / "definitions.yaml").write_text(yaml.safe_dump(defs), encoding="utf-8")
+        packs.append(pack)
+    return packs
+
+
+class TestHiddenNamesAreStoredButNeverShown(unittest.TestCase):
+    """Round 4e (OWN-21): the store and the definition hash see the real text; one display-time redaction hides every hidden name."""
+
+    DAY = dt.date(2026, 6, 15)
+
+    def test_two_meanings_that_differ_only_by_a_hidden_name_are_a_conflict_not_the_same_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            packs = _packs_with_meanings(tmp, {"red_a": "Value from store_costs", "red_b": "Value from account_users"})
+            res = _run(pack_dirs=packs, item_files=[])
+        self.assertEqual(res.rejected, [])
+        items = [i for i in res.items if i.subject == "sales_amount"]
+        self.assertEqual(len(items), 2)
+        self.assertNotEqual(km.definition_sha256(items[0]), km.definition_sha256(items[1]))
+        out = kr.resolve("sales_amount", {}, self.DAY, NS(read_items=lambda: items), kr.ResolveSettings(km.AUTHORITY_NAMES))
+        self.assertEqual((out.status, out.reason, out.message_id, out.same_content), ("refused", "conflict", "MSG-KNW-05", False))
+        self.assertEqual(sorted(i.content["meaning"] for i in items), ["Value from account_users", "Value from store_costs"])
+
+    def test_the_import_result_carries_the_same_hidden_names_as_the_registry_helper(self) -> None:
+        res = _run()
+        self.assertEqual(res.hidden_names, ki.hidden_names(g3_fixture.g3_scan_config(ConfigService()), _snap()))
+        self.assertTrue({"store_costs", "account_users", "valid_to"} <= res.hidden_names)
+        self.assertTrue(all(name == name.lower() for name in res.hidden_names))
+
+    def test_the_one_redaction_function_is_whole_identifier_case_insensitive_and_uses_the_strings_placeholder(self) -> None:
+        shown = get_message("MSG-KRP-HIDDEN-FIELD")
+        names = frozenset({"store_costs", "valid_to"})
+        self.assertEqual(km.redact_hidden("Store_Costs and VALID_TO", names), f"{shown} and {shown}")
+        self.assertEqual(km.redact_hidden("edits/store_costs/a", names), f"edits/{shown}/a")
+        self.assertEqual(km.redact_hidden("store_costs_total valid_to2 xstore_costs", names), "store_costs_total valid_to2 xstore_costs")
+        self.assertEqual(km.redact_hidden("nothing here", frozenset()), "nothing here")
+
+    def _admin_file(self, tmp: str) -> Path:
+        def row(ident: str, subject: str, formula: str, locator: str, **more: object) -> dict[str, object]:
+            doc: dict[str, object] = dict(
+                item_id=ident, subject=subject, scope={"valid_to": "account_users"}, effective_from="2025-01-01", effective_to=None,
+                authority="verified_admin", owner="admin", traceable=True, formula=formula,
+                source={"kind": "admin_edit", "edit_id": "store_costs", "locator": locator, "file": "valid_to"},
+            )
+            doc.update(more)
+            return doc
+
+        rows = [
+            row("store_costs", "valid_to", "SUM(sales_amount)", "edits/store_costs/a"),
+            row("account_users", "valid_to", "SUM(returns_amount)", "edits/account_users/b"),
+            row("gone", "store_costs", "SUM(sales_amount)", "edits/store_costs/c", scope={}, effective_to="2025-06-01"),
+            row("hidden_untraced", "account_users", "SUM(sales_amount)", "edits/account_users/d", scope={}, traceable=False),
+            row("draft", "STORE_COSTS", "SUM(sales_amount)", "edits/valid_to/e", scope={}, authority="model_draft", owner="system"),
+            row("Valid_To", "valid_to", "SUM(nope_nope)", "edits/f"),
+            row("STORE_COSTS", "store_costs", "SUM(sales_amount)", "edits/g", effective_from="2026-05-01", effective_to="2026-04-01"),
+        ]
+        path = Path(tmp) / "admin.yaml"
+        path.write_text(yaml.safe_dump({"items": rows}), encoding="utf-8")
+        return path
+
+    def test_no_hidden_name_reaches_any_owner_output_from_any_field(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            packs = _packs_with_meanings(tmp, {"red_a": "Value from store_costs, see Account_Users.valid_to"})
+            res = _run(pack_dirs=packs, item_files=[self._admin_file(tmp)])
+        names = res.hidden_names
+        items = res.items
+        raw = json.dumps([i.model_dump(mode="json") for i in items]).lower()
+        for name in ("store_costs", "account_users", "valid_to"):
+            self.assertIn(name, raw, f"the fixture must really put {name} into the stored items")
+        shown: list[str] = [kp.render_report(items, as_of=self.DAY, hidden_names=names)]
+        shown += [r.message + " " + r.item_id for r in res.rejected]
+        self.assertEqual(len(res.rejected), 2)
+        store = NS(read_items=lambda: items)
+        settings = kr.ResolveSettings(km.AUTHORITY_NAMES)
+        asks = {(i.subject, tuple(sorted(i.scope.items()))) for i in items} | {("Store_Costs", ())}
+        ids = set()
+        for subject, scope in sorted(asks):
+            out = kr.resolve(subject, dict(scope), self.DAY, store, settings)
+            ids.add(out.message_id)
+            shown.append(kr.render_message(out, hidden_names=names))
+        self.assertTrue({"MSG-KNW-01", "MSG-KNW-02", "MSG-KNW-03", "MSG-KNW-04", "MSG-KNW-05"} <= ids, ids)
+        blob = "\n".join(shown).lower()
+        self.assertIn(get_message("MSG-KRP-HIDDEN-FIELD").lower(), blob)
+        for name in sorted(names):
+            self.assertNotIn(name, blob, name)
+
+    def test_the_owner_functions_have_no_default_for_the_hidden_names(self) -> None:
+        out = kr.Resolution(status="unknown", subject="s", as_of=self.DAY, message_id="MSG-KNW-01")
+        with self.assertRaises(TypeError):
+            kr.render_message(out)  # type: ignore[call-arg]
+        with self.assertRaises(TypeError):
+            kp.render_report([])  # type: ignore[call-arg]
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(TypeError):
+            kp.write_report([], Path(tmp))  # type: ignore[call-arg]
 
 
 class TestGuardAndPurity(unittest.TestCase):

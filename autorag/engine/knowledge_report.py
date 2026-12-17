@@ -3,8 +3,8 @@
 Uses the G2 safe-HTML helpers (`html_text`, `_el`) and the G2 page style; every word comes from strings.en.yaml. Which sections
 show and which statuses count as "needs attention" are the admin settings `knowledge.report_sections` and
 `knowledge.report_attention_statuses`. Each item's status is decided by `knowledge_resolve.item_statuses`, i.e. by the same rules
-as `resolve()`. Hidden objects only ever appear as the opaque ids the importer already put in the items, so no real hidden name
-can reach the page.
+as `resolve()`. The items keep the real text; every cell goes through `knowledge_model.redact_hidden` with the hidden names the
+caller passes (`hidden_names`, required; an empty collection means none), so no hidden name reaches the page.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from __future__ import annotations
 import datetime as _dt
 import os
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Collection, Sequence
 
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
@@ -32,8 +32,11 @@ _NON = "non_additive"
 
 
 class _Page:
-    def __init__(self, items: Sequence[km.KnowledgeItem], svc: ConfigService, as_of: _dt.date, generation: int | None) -> None:
+    def __init__(
+        self, items: Sequence[km.KnowledgeItem], svc: ConfigService, as_of: _dt.date, generation: int | None, hidden_names: Collection[str]
+    ) -> None:
         self.svc = svc
+        self.hidden_names = frozenset(hidden_names)
         self.as_of = as_of
         cfg = svc.load()
         self.sections = list(dict.fromkeys(str(s) for s in cfg.get("knowledge.report_sections")))
@@ -124,7 +127,7 @@ class _Page:
             item.subject, self.what_words(item), self.source_words(item), self.scope_words(item), self.date_words(item), self.grain_words(item),
             self.additivity_words(item), self.text(f"MSG-KRP-AUTH-{item.authority}"), self.status_words(item, status),
         )
-        return _el("tr", "".join(_el("td", html_text(c)) for c in cells), f"item item-{status}")
+        return _el("tr", "".join(_el("td", html_text(km.redact_hidden(c, self.hidden_names, self.text("MSG-KRP-HIDDEN-FIELD")))) for c in cells), f"item item-{status}")
 
     def table(self, rows: Sequence[tuple[km.KnowledgeItem, str]]) -> str:
         head = _el("tr", "".join(_el("th", self.t(f"MSG-KRP-COL-{c}")) for c in _COLUMNS))
@@ -172,16 +175,17 @@ class _Page:
 
 
 def render_report(
-    items: Sequence[km.KnowledgeItem], *, as_of: _dt.date | None = None, config_service: ConfigService | None = None,
-    generation: int | None = None,
+    items: Sequence[km.KnowledgeItem], *, hidden_names: Collection[str], as_of: _dt.date | None = None,
+    config_service: ConfigService | None = None, generation: int | None = None,
 ) -> str:
-    return _Page(items, config_service or ConfigService(), as_of or _dt.date.today(), generation).page()
+    return _Page(items, config_service or ConfigService(), as_of or _dt.date.today(), generation, hidden_names).page()
 
 
 def write_report(
     items: Sequence[km.KnowledgeItem],
     folder: Path | str,
     *,
+    hidden_names: Collection[str],
     file_name: str | None = None,
     as_of: _dt.date | None = None,
     config_service: ConfigService | None = None,
@@ -200,6 +204,6 @@ def write_report(
             raise ValueError(get_message("MSG-KRP-FILENAME", name=name)) from None
     target = Path(folder) / name
     tmp = target.with_name(target.name + ".part")
-    tmp.write_text(render_report(items, as_of=as_of, config_service=svc, generation=generation), encoding="utf-8", newline="\n")
+    tmp.write_text(render_report(items, hidden_names=hidden_names, as_of=as_of, config_service=svc, generation=generation), encoding="utf-8", newline="\n")
     os.replace(tmp, target)
     return target

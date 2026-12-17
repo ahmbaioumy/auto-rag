@@ -46,6 +46,7 @@ _FIXTURE: list[km.KnowledgeItem] = []
 
 
 def _render(items: list[km.KnowledgeItem], **kw: object) -> str:
+    kw.setdefault("hidden_names", ())
     return kp.render_report(items, as_of=_AS_OF, **kw)  # type: ignore[arg-type]
 
 
@@ -132,7 +133,7 @@ class TestContent(unittest.TestCase):
                     out = kr.resolve("revenue", {}, day, reader, kr.ResolveSettings(km.AUTHORITY_NAMES))
                     self.assertEqual(out.status, kr.STATUS_RESOLVED)
                     winner = next(i for i in items if i.item_id in out.winner_ids)
-                    report = kp.render_report(items, as_of=day, generation=reader.gen_id)
+                    report = kp.render_report(items, hidden_names=(), as_of=day, generation=reader.gen_id)
                     return report, km.definition_sha256(winner), winner.content["meaning"]
 
             store.publish_items([measure("Revenue before refunds")])
@@ -175,7 +176,7 @@ class TestContent(unittest.TestCase):
         today = dt.date.today()
         gone = _item("t1", effective_to=today - dt.timedelta(days=1))
         live = _item("t2", subject="live", effective_from=today)
-        page = kp.render_report([gone, live])
+        page = kp.render_report([gone, live], hidden_names=())
         self.assertIn(get_message("MSG-KRP-STATUS-expired"), page)
         self.assertIn(get_message("MSG-KRP-STATUS-current"), page)
 
@@ -238,7 +239,7 @@ class TestContent(unittest.TestCase):
 
     def test_two_items_with_incomparable_scopes_and_different_content_are_both_under_attention(self) -> None:
         items = {i.item_id: i for i in _fixture_items()}
-        page = kp.render_report([items["i005a"], items["i005b"]], as_of=dt.date(2026, 6, 1))
+        page = kp.render_report([items["i005a"], items["i005b"]], hidden_names=(), as_of=dt.date(2026, 6, 1))
         attention = page.split('id="attention"', 1)[1].split("<section", 1)[0]
         self.assertEqual(attention.count(get_message("MSG-KRP-STATUS-conflict")), 2)
         self.assertNotIn(get_message("MSG-KRP-STATUS-current"), page)
@@ -310,10 +311,10 @@ class TestFileName(unittest.TestCase):
         default = str(ConfigService().load().get("knowledge.report_file_name"))
         self.assertEqual(default, "knowledge_report.html")
         with tempfile.TemporaryDirectory() as tmp:
-            path = kp.write_report([_item("w1")], Path(tmp))
+            path = kp.write_report([_item("w1")], Path(tmp), hidden_names=())
             self.assertEqual(path, Path(tmp) / default)
             self.assertIn("<!DOCTYPE html>", path.read_text(encoding="utf-8"))
-            other = kp.write_report([_item("w1")], Path(tmp), file_name="owner_page.html")
+            other = kp.write_report([_item("w1")], Path(tmp), hidden_names=(), file_name="owner_page.html")
             self.assertEqual(other.name, "owner_page.html")
             self.assertTrue(other.exists())
 
@@ -340,14 +341,14 @@ class TestFileName(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for bad in ("..\\x.html", "a/b.html", ""):
                 with self.assertRaises(ValueError, msg=bad) as ctx:
-                    kp.write_report([_item("w1")], Path(tmp), file_name=bad)
+                    kp.write_report([_item("w1")], Path(tmp), hidden_names=(), file_name=bad)
                 self.assertEqual(str(ctx.exception), get_message("MSG-KRP-FILENAME", name=bad))
                 self.assertIn("Knowledge report file name", str(ctx.exception))
 
     def test_a_file_name_override_must_match_the_setting_pattern(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError) as ctx:
-                kp.write_report([_item("w1")], Path(tmp), file_name="owner_page.txt")
+                kp.write_report([_item("w1")], Path(tmp), hidden_names=(), file_name="owner_page.txt")
         self.assertEqual(str(ctx.exception), get_message("MSG-KRP-FILENAME", name="owner_page.txt"))
 
 
