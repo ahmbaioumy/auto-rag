@@ -26,18 +26,21 @@ __all__ = ["render_report", "write_report", "html_text", "_el"]
 _SOURCE_KINDS = ("pack", "snapshot", "relationship", "fixture", "admin_edit", "model_draft")
 _OTHER_SOURCE_KIND = "other"
 _SECTION_NAMES = ("summary", "attention", "items")
-_COLUMNS = ("subject", "source", "scope", "dates", "grain", "additivity", "authority", "status")
+_COLUMNS = ("subject", "what", "source", "scope", "dates", "grain", "additivity", "authority", "status")
 _SEMI = "semi_additive"
 _NON = "non_additive"
 
 
 class _Page:
-    def __init__(self, items: Sequence[km.KnowledgeItem], svc: ConfigService, as_of: _dt.date) -> None:
+    def __init__(self, items: Sequence[km.KnowledgeItem], svc: ConfigService, as_of: _dt.date, generation: int | None) -> None:
         self.svc = svc
+        self.as_of = as_of
         cfg = svc.load()
         self.sections = list(dict.fromkeys(str(s) for s in cfg.get("knowledge.report_sections")))
         self.attention_statuses = {str(s) for s in cfg.get("knowledge.report_attention_statuses")}
         self.items = list(items)
+        versions = {item.version for item in self.items}
+        self.generation = generation if generation is not None else (next(iter(versions)) if len(versions) == 1 else None)
         self.statuses = kr.item_statuses(self.items, as_of, kr.ResolveSettings.from_config(svc))
         self.rows = list(zip(self.items, self.statuses))
         self._words: dict[tuple[str, tuple[tuple[str, str], ...]], str] = {}
@@ -93,6 +96,23 @@ class _Page:
             return self.text("MSG-KRP-ADD-non_additive_why", why=detail)
         return self.text(f"MSG-KRP-ADD-{form}")
 
+    def what_words(self, item: km.KnowledgeItem) -> str:
+        meaning = item.content.get("meaning")
+        if isinstance(meaning, str) and meaning.strip():
+            return meaning
+        parts: list[str] = []
+        unit = item.content.get("unit")
+        if isinstance(unit, str) and unit.strip():
+            parts.append(self.text("MSG-KRP-WHAT-UNIT", unit=unit))
+        definition = next(
+            (item.content.get(key) for key in ("formula", "formula_text", "definition", "measure_ref")
+             if isinstance(item.content.get(key), str) and str(item.content.get(key)).strip()),
+            None,
+        )
+        if definition is not None:
+            parts.append(self.text("MSG-KRP-WHAT-DEFINITION", definition=definition))
+        return "; ".join(parts) if parts else self.text("MSG-KRP-WHAT-UNKNOWN")
+
     def status_words(self, item: km.KnowledgeItem, status: str) -> str:
         words = self.text(f"MSG-KRP-STATUS-{status}")
         if item.content.get("row_ratio_average"):
@@ -101,7 +121,7 @@ class _Page:
 
     def row(self, item: km.KnowledgeItem, status: str) -> str:
         cells = (
-            item.subject, self.source_words(item), self.scope_words(item), self.date_words(item), self.grain_words(item),
+            item.subject, self.what_words(item), self.source_words(item), self.scope_words(item), self.date_words(item), self.grain_words(item),
             self.additivity_words(item), self.text(f"MSG-KRP-AUTH-{item.authority}"), self.status_words(item, status),
         )
         return _el("tr", "".join(_el("td", html_text(c)) for c in cells), f"item item-{status}")
@@ -142,16 +162,20 @@ class _Page:
         )
         sections = "".join(_el("section", _el("h2", self.t(f"MSG-KRP-SEC-{s}")) + builders[s](), id=s) for s in order)
         title = self.t("MSG-KRP-TITLE")
+        context = self.t("MSG-KRP-ASOF", date=self.as_of.isoformat())
+        if self.generation is not None:
+            context += " · " + self.t("MSG-KRP-GENERATION", generation=self.generation)
         css = str(self.svc.engine_setting("discovery_report", "css"))
         head = _el("head", '<meta charset="utf-8">' + _el("title", title) + _el("style", css))
-        body = _el("body", _el("main", _el("h1", title) + _el("p", self.t("MSG-KRP-INTRO")) + nav + sections))
+        body = _el("body", _el("main", _el("h1", title) + _el("p", self.t("MSG-KRP-INTRO")) + _el("p", context) + nav + sections))
         return "<!DOCTYPE html>\n" + _el("html", head + body, lang="en") + "\n"
 
 
 def render_report(
-    items: Sequence[km.KnowledgeItem], *, as_of: _dt.date | None = None, config_service: ConfigService | None = None
+    items: Sequence[km.KnowledgeItem], *, as_of: _dt.date | None = None, config_service: ConfigService | None = None,
+    generation: int | None = None,
 ) -> str:
-    return _Page(items, config_service or ConfigService(), as_of or _dt.date.today()).page()
+    return _Page(items, config_service or ConfigService(), as_of or _dt.date.today(), generation).page()
 
 
 def write_report(
@@ -161,6 +185,7 @@ def write_report(
     file_name: str | None = None,
     as_of: _dt.date | None = None,
     config_service: ConfigService | None = None,
+    generation: int | None = None,
 ) -> Path:
     svc = config_service or ConfigService()
     name = file_name if file_name is not None else str(svc.load().get("knowledge.report_file_name"))
@@ -175,6 +200,6 @@ def write_report(
             raise ValueError(get_message("MSG-KRP-FILENAME", name=name)) from None
     target = Path(folder) / name
     tmp = target.with_name(target.name + ".part")
-    tmp.write_text(render_report(items, as_of=as_of, config_service=svc), encoding="utf-8", newline="\n")
+    tmp.write_text(render_report(items, as_of=as_of, config_service=svc, generation=generation), encoding="utf-8", newline="\n")
     os.replace(tmp, target)
     return target

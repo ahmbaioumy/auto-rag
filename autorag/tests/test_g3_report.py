@@ -13,9 +13,10 @@ from autorag.engine.discovery_report import html_text
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_report as kp
 from autorag.engine import knowledge_resolve as kr
+from autorag.engine import knowledge_store as ks
 from autorag.engine.config import ConfigService, get_message
 from autorag.testsupport import g3_netguard
-from autorag.tests import test_core_purity, test_g3_import as imp
+from autorag.tests import test_core_purity, test_g3_import as imp, test_g3_store as store_tests
 
 _HIDDEN_NAMES = ("store_costs", "account_users", "cost_amount", "login_name", "valid_to")
 _GUARD: object | None = None
@@ -94,6 +95,59 @@ class TestHiddenNames(unittest.TestCase):
 
 
 class TestContent(unittest.TestCase):
+    def test_report_shows_business_meaning_and_the_as_of_date(self) -> None:
+        item = _item(
+            "rev", subject="revenue", content={"meaning": "Revenue before refunds", "unit": "AED"},
+        )
+        page = _render([item])
+        self.assertIn("What it is", page)
+        self.assertIn("Revenue before refunds", page)
+        self.assertIn("Status as of 2025-06-01", page)
+
+    def test_what_it_is_falls_back_to_unit_and_escaped_definition_text(self) -> None:
+        item = _item("rev", subject="revenue", content={"unit": "AED", "formula": "revenue & <refunds>"})
+        page = _render([item])
+        self.assertIn("Unit: AED", page)
+        self.assertIn("Definition: revenue &amp; &lt;refunds&gt;", page)
+
+    def test_report_shows_generation_when_given(self) -> None:
+        page = _render([_item("rev")], generation=7)
+        self.assertIn("Knowledge generation 7", page)
+
+    def test_rollback_restores_the_reported_business_meaning(self) -> None:
+        day = dt.date(2026, 6, 15)
+
+        def measure(meaning: str) -> km.KnowledgeItem:
+            return _item(
+                "revenue", subject="revenue", scope={}, effective_from=None, effective_to=None,
+                grain=km.Grain(), additivity="additive", content={"unit": "AED", "grain": None, "meaning": meaning},
+            )
+
+        with tempfile.TemporaryDirectory() as folder:
+            store = ks.KnowledgeStore(store_tests._settings(Path(folder)))
+
+            def inspect() -> tuple[str, str, str]:
+                with store.reader() as reader:
+                    items = reader.read_items()
+                    out = kr.resolve("revenue", {}, day, reader, kr.ResolveSettings(km.AUTHORITY_NAMES))
+                    self.assertEqual(out.status, kr.STATUS_RESOLVED)
+                    winner = next(i for i in items if i.item_id in out.winner_ids)
+                    report = kp.render_report(items, as_of=day, generation=reader.gen_id)
+                    return report, km.definition_sha256(winner), winner.content["meaning"]
+
+            store.publish_items([measure("Revenue before refunds")])
+            first = inspect()
+            store.publish_items([measure("Revenue after refunds")])
+            second = inspect()
+            store.rollback()
+            restored = inspect()
+
+        self.assertNotEqual(first[1], second[1])
+        self.assertIn("Revenue before refunds", first[0])
+        self.assertIn("Revenue after refunds", second[0])
+        self.assertNotEqual(first[0], second[0])
+        self.assertEqual(restored, first)
+
     def test_every_item_shows_source_scope_dates_grain_authority_and_status_in_plain_words(self) -> None:
         item = _item(
             "c1", subject="revenue", scope={"region": "north"}, effective_from=dt.date(2025, 1, 1), effective_to=dt.date(2026, 1, 1),
