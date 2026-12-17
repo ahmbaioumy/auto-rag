@@ -4,6 +4,7 @@ definition ID. Property: the unredacted text is equal exactly when `definition_s
 from __future__ import annotations
 
 import datetime as dt
+import os
 import random
 import re
 import tempfile
@@ -57,6 +58,7 @@ _VALUES = (
     ["a"], ["a", "b"], {"a": 1}, {"a": [1, 2]}, "sales_amount > 0", "sales_amount > 100",
 )
 _HASHES = tuple(f"{n:02x}" * 32 for n in range(6))
+_DISPLAY_TEXTS = ("SUM(x)", "SUM(y)", "a different way of showing it", "")
 
 
 def _random_item(rng: random.Random, n: int) -> km.KnowledgeItem:
@@ -64,9 +66,9 @@ def _random_item(rng: random.Random, n: int) -> km.KnowledgeItem:
     for key in rng.sample(_KEYS, rng.randint(0, 4)):
         content[key] = rng.choice(_VALUES)
     if rng.random() < 0.5:
-        digest = rng.choice(_HASHES)
-        content["formula_hash"] = digest
-        content["formula_text"] = f"expr-{digest[:6]}"
+        content["formula_hash"] = rng.choice(_HASHES)
+    if rng.random() < 0.5:
+        content["formula_text"] = rng.choice(_DISPLAY_TEXTS)
     return _item(
         f"r{n}", subject=rng.choice(_SUBJECTS), kind=rng.choice(_KINDS), additivity=rng.choice(_ADDITIVITY),
         grain=km.Grain(keys=[rng.choice(_GRAIN_KEYS) for _ in range(rng.randint(0, 2))], time_grain=rng.choice(_TIME_GRAINS)),
@@ -103,6 +105,10 @@ def _import_with_filter(predicate: str) -> km.KnowledgeItem:
         imported = imp._run(item_files=[path])
     assert not imported.rejected, imported.rejected
     return next(i for i in imported.items if i.item_id == "filtered_sales")
+
+
+def _in_message(item: km.KnowledgeItem) -> str:
+    return km.render_definition(item).replace("\n", kr._DEFINITION_JOIN)
 
 
 def _render(items: list[km.KnowledgeItem], **kw: object) -> str:
@@ -269,6 +275,123 @@ class TestStringsForTheDefinitionWords(unittest.TestCase):
         template = get_message("MSG-KNW-05", subject="s", source_a="A", source_b="B", definition_a="DA", definition_b="DB", id_a="11111111", id_b="22222222")
         for token in ("DA", "DB", "11111111", "22222222"):
             self.assertIn(token, template)
+
+
+class TestCanonicalTextIsAFunctionOfTheHashedFieldsOnly(unittest.TestCase):
+    def test_same_formula_hash_with_different_or_missing_display_text_gives_the_same_canonical_text(self) -> None:
+        shown = _item("a", content={"formula_hash": "a" * 64, "formula_text": "SUM(x)"})
+        other = shown.model_copy(update={"item_id": "b", "content": {"formula_hash": "a" * 64, "formula_text": "SUM( x )"}})
+        missing = shown.model_copy(update={"item_id": "c", "content": {"formula_hash": "a" * 64}})
+        self.assertEqual(len({km.definition_sha256(i) for i in (shown, other, missing)}), 1)
+        self.assertEqual(len({km.render_definition(i) for i in (shown, other, missing)}), 1)
+        self.assertEqual(len({km.definition_id(i) for i in (shown, other, missing)}), 1)
+
+    def test_no_derived_display_key_is_inside_the_canonical_text(self) -> None:
+        for key in km.DERIVED_DISPLAY_CONTENT_KEYS:
+            with self.subTest(key=key):
+                item = _item("a", content={"unit": "AED", key: "marker-derived-987"})
+                self.assertNotIn("marker-derived-987", km.render_definition(item))
+                self.assertEqual(km.render_definition(item), km.render_definition(_item("a", content={"unit": "AED"})))
+
+    def test_the_readable_formula_is_a_separate_labelled_line_and_absent_when_missing(self) -> None:
+        with_text = _item("a", content={"formula_hash": "a" * 64, "formula_text": "SUM(x)"})
+        without = _item("a", content={"formula_hash": "a" * 64})
+        label = get_message("MSG-KRP-DEF-c-formula_text")
+        self.assertEqual(km.render_reading_line(with_text), f"{label}: SUM(x)")
+        self.assertEqual(km.render_reading_line(without), "")
+        self.assertNotIn(label, km.render_definition(with_text))
+        self.assertIn("for reading only", label)
+
+    def test_the_report_shows_the_reading_line_after_the_canonical_block_and_before_the_id(self) -> None:
+        item = _item("a", content={"unit": "AED", "formula_hash": "a" * 64, "formula_text": "SUM(<x>) & y"})
+        page = _render([item])
+        label = get_message("MSG-KRP-DEF-c-formula_text")
+        reading = kp.html_text(f"{label}: SUM(<x>) & y")
+        id_line = kp.html_text(get_message("MSG-KRP-DEF-ID", definition_id=km.definition_id(item)))
+        last_canonical = kp.html_text(km.render_definition(item).split("\n")[-1])
+        self.assertLess(page.index(last_canonical), page.index(reading))
+        self.assertLess(page.index(reading), page.index(id_line))
+        self.assertNotIn(label, _render([_item("a", content={"unit": "AED", "formula_hash": "a" * 64})]))
+
+    def test_the_reading_line_is_redacted_before_it_is_escaped(self) -> None:
+        item = _item("a", content={"formula_hash": "a" * 64, "formula_text": "SUM(store_costs)"})
+        page = _render([item], hidden_names={"store_costs"})
+        self.assertNotIn("store_costs", page)
+        self.assertIn(get_message("MSG-KRP-HIDDEN-FIELD"), page)
+
+
+class TestClashMessageKeepsDistinctDefinitionsDistinct(unittest.TestCase):
+    @staticmethod
+    def _clash(a: km.KnowledgeItem, b: km.KnowledgeItem) -> kr.Resolution:
+        return kr.resolve("s", {}, _DAY, NS(read_items=lambda: [a, b]), kr.ResolveSettings(km.AUTHORITY_NAMES))
+
+    def test_the_aed_gbp_pair_stays_distinguishable_in_the_message_text(self) -> None:
+        unit_label = get_message("MSG-KRP-DEF-c-unit")
+        a = _item("a", content={"meaning": f"Amount; {unit_label}: AED", "unit": "GBP"})
+        b = _item("b", content={"meaning": "Amount", "unit": f"AED; {unit_label}: GBP"})
+        self.assertNotEqual(km.render_definition(a), km.render_definition(b))
+        out = self._clash(a, b)
+        self.assertEqual(out.message_id, "MSG-KNW-05")
+        text = kr.render_message(out, hidden_names=())
+        self.assertIn(_in_message(a), text)
+        self.assertIn(_in_message(b), text)
+        self.assertIn(km.definition_id(a), text)
+        self.assertIn(km.definition_id(b), text)
+
+    def test_distinct_canonical_texts_always_give_distinct_clash_descriptions(self) -> None:
+        rng = random.Random(SEED)
+        fixed = {"subject": "s", "scope": {}, "authority": "installed_pack", "owner": "system", "effective_from": None, "effective_to": None}
+        items = [_random_item(rng, n).model_copy(update=fixed) for n in range(400)]
+        checked = 0
+        for first, second in zip(items[0::2], items[1::2]):
+            if km.definition_sha256(first) == km.definition_sha256(second):
+                continue
+            out = self._clash(first, second)
+            self.assertEqual(out.message_id, "MSG-KNW-05")
+            text = kr.render_message(out, hidden_names=())
+            self.assertIn(_in_message(first), text)
+            self.assertIn(_in_message(second), text)
+            self.assertNotEqual(km.render_definition(first), km.render_definition(second))
+            checked += 1
+        self.assertGreater(checked, 100, f"seed {SEED} must give many distinct clashing pairs")
+
+
+class TestWordCacheFollowsTheFileContent(unittest.TestCase):
+    def test_a_changed_strings_file_with_the_same_timestamp_takes_effect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "strings.yaml"
+            path.write_text("old", encoding="utf-8")
+            stamp = path.stat()
+            service = NS(strings_path=path)
+            with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=service), \
+                    mock.patch.object(km, "get_message", side_effect=lambda *a, **k: path.read_text(encoding="utf-8")):
+                first = km._word("MSG-KRP-DEF-kind")
+                path.write_text("new", encoding="utf-8")
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                self.assertEqual(path.stat().st_mtime_ns, stamp.st_mtime_ns)
+                second = km._word("MSG-KRP-DEF-kind")
+        self.assertEqual((first, second), ("old", "new"))
+
+    def test_an_unchanged_strings_file_is_read_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "strings.yaml"
+            path.write_text("same", encoding="utf-8")
+            with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=NS(strings_path=path)), \
+                    mock.patch.object(km, "get_message", return_value="same") as getter:
+                km._word("MSG-KRP-DEF-kind")
+                km._word("MSG-KRP-DEF-kind")
+        self.assertEqual(getter.call_count, 1)
+
+    def test_a_strings_file_that_cannot_be_read_is_never_cached(self) -> None:
+        state = {"word": "Old label"}
+        with tempfile.TemporaryDirectory() as tmp:
+            service = NS(strings_path=Path(tmp) / "missing.yaml")
+            with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=service), \
+                    mock.patch.object(km, "get_message", side_effect=lambda *a, **k: state["word"]):
+                first = km._word("MSG-KRP-DEF-kind")
+                state["word"] = "New label"
+                second = km._word("MSG-KRP-DEF-kind")
+        self.assertEqual((first, second), ("Old label", "New label"))
 
 
 if __name__ == "__main__":

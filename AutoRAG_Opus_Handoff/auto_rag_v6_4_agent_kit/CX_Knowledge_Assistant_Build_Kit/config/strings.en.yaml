@@ -470,7 +470,7 @@ messages:
   MSG-KRP-DEF-grain-time: "Detail level, time"
   MSG-KRP-DEF-additivity: "How it adds up (stored form)"
   MSG-KRP-DEF-c-meaning: "Meaning"
-  MSG-KRP-DEF-c-formula_text: "Formula"
+  MSG-KRP-DEF-c-formula_text: "Formula as written (for reading only)"
   MSG-KRP-DEF-c-formula: "Definition"
   MSG-KRP-DEF-c-definition: "Written definition"
   MSG-KRP-DEF-c-measure_ref: "Measure"

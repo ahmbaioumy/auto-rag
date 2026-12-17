@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import json
 import re
+from pathlib import Path
 from typing import Any, Callable, Collection, Literal, Sequence, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -229,16 +230,22 @@ def definition_sha256(item: "KnowledgeItem") -> str:
     return item_sha256(shown)
 
 
-_WORDS: dict[tuple[str, int, str], str] = {}
+_WORDS: dict[tuple[str, str, str], str] = {}
 
 
 def _word(message_id: str, **fields: Any) -> str:
-    """`get_message` for the fixed definition words, read once per strings file version (the file is parsed on every plain call)."""
+    """`get_message` for the fixed definition words, read once per strings file CONTENT (the file is parsed on every plain call);
+    a file that cannot be read is never cached."""
     path = _config._default_service().strings_path
-    key = (str(path), path.stat().st_mtime_ns, message_id)
-    if key not in _WORDS:
-        _WORDS[key] = get_message(message_id)
-    template = _WORDS[key]
+    try:
+        content_key = hashlib.sha256(Path(str(path)).read_bytes()).hexdigest()
+    except OSError:
+        template = get_message(message_id)
+    else:
+        key = (str(path), content_key, message_id)
+        if key not in _WORDS:
+            _WORDS[key] = get_message(message_id)
+        template = _WORDS[key]
     return template.format(**fields) if fields else template
 
 
@@ -252,12 +259,13 @@ _FIELD_LABEL_IDS: dict[str, str] = {
     "kind": "MSG-KRP-DEF-kind", "subject": "MSG-KRP-DEF-subject", "additivity": "MSG-KRP-DEF-additivity",
 }
 _CONTENT_LABELLED: tuple[str, ...] = (
-    "meaning", "formula_text", "formula", "definition", "measure_ref", "where", "unit", "direction", "variant", "layout",
+    "meaning", "formula", "definition", "measure_ref", "where", "unit", "direction", "variant", "layout",
     "row_ratio_average", "formula_hash",
 )
 _CONTENT_LABEL_IDS: dict[str, str] = {key: f"MSG-KRP-DEF-c-{key}" for key in _CONTENT_LABELLED}
+_MSG_DEF_READING = "MSG-KRP-DEF-c-formula_text"
 DEFINITION_LABEL_IDS: tuple[str, ...] = (
-    *_FIELD_LABEL_IDS.values(), _MSG_DEF_GRAIN_KEYS, _MSG_DEF_GRAIN_TIME, *_CONTENT_LABEL_IDS.values(), _MSG_DEF_OTHER,
+    *_FIELD_LABEL_IDS.values(), _MSG_DEF_GRAIN_KEYS, _MSG_DEF_GRAIN_TIME, *_CONTENT_LABEL_IDS.values(), _MSG_DEF_OTHER, _MSG_DEF_READING,
 )
 _PLAIN_KEY = re.compile(r"[A-Za-z0-9_.\-]+")
 _LINE_BREAK = "\n"
@@ -310,9 +318,10 @@ def _content_lines(content: dict[str, Any]) -> list[str]:
 
 def render_definition(item: "KnowledgeItem") -> str:
     """The one canonical, UNREDACTED text of what an item says, one `label: value` line per piece, driven by `DEFINITION_FIELDS`
-    (every hashed field, and every key of `content` including the derived display text). Equal text exactly when equal
-    `definition_sha256` (the derived display text follows from the hashed formula). Callers redact, then escape."""
+    (every hashed field, and every key of `content` except the derived display keys, exactly as `definition_sha256` sees them).
+    Equal text exactly when equal `definition_sha256`, with no condition. Callers redact, then escape."""
     shown = item.model_dump(mode="json", include=set(DEFINITION_FIELDS))
+    shown["content"] = {key: value for key, value in shown["content"].items() if key not in DERIVED_DISPLAY_CONTENT_KEYS}
     lines: list[str] = []
     for field in DEFINITION_FIELDS:
         value = shown[field]
@@ -327,6 +336,13 @@ def render_definition(item: "KnowledgeItem") -> str:
         else:
             lines.append(_definition_line(_other_label(field), value))
     return _LINE_BREAK.join(lines)
+
+
+def render_reading_line(item: "KnowledgeItem") -> str:
+    """The readable formula, for reading only: a separate labelled line OUTSIDE the canonical text (it is derived, never hashed);
+    empty when the item has none. UNREDACTED: callers redact, then escape."""
+    value = item.content.get("formula_text")
+    return "" if value is None else _definition_line(_word(_MSG_DEF_READING), value)
 
 
 def build_provenance(

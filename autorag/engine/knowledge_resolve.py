@@ -35,9 +35,9 @@ _MSG_COULD_NOT_ANSWER = "MSG-KNW-54"
 _VALIDITY_RANGE = "MSG-KNW-02-RANGE"
 _VALIDITY_OPEN = "MSG-KNW-02-OPEN"
 _VALIDITY_UNTIL = "MSG-KNW-02-UNTIL"
-_DEFINITION_JOIN = "; "
 _DRAFT = "model_draft"
 _NOT_USABLE_TRUST = "not_usable"
+_DEFINITION_JOIN = "\n  "  # raw line breaks only separate lines (values with one are quoted), so this keeps the text reversible
 
 
 class _ItemReader(Protocol):
