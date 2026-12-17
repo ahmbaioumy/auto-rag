@@ -17,6 +17,7 @@ from autorag.engine import discovery
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_import as ki
 from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_report as kp
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine.config import ConfigService, get_message
 from autorag.engine.join_evidence import JoinEdge, JoinEvidence
@@ -120,6 +121,27 @@ class TestNeutralPackItems(unittest.TestCase):
         self.assertTrue(set(defs["standard_fields"]) <= subjects)
         self.assertTrue({k["id"] for k in defs["kpis"]} <= subjects)
         self.assertEqual(self.res.rejected, [])
+
+    def test_imported_meaning_and_canonical_formula_reach_report_without_hidden_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp) / "pack"
+            shutil.copytree(_PACK, pack)
+            defs_path = pack / "definitions.yaml"
+            defs = yaml.safe_load(defs_path.read_text(encoding="utf-8"))
+            defs["standard_fields"]["sales_amount"]["meaning"] = "Revenue excluding store_costs adjustments"
+            defs["kpis"][0]["formula"] = "SUM(sales_amount)"
+            defs["kpis"][0].pop("formula_variants", None)
+            defs_path.write_text(yaml.safe_dump(defs), encoding="utf-8")
+            first = _run(pack_dirs=[pack], item_files=[], snapshot=_snap())
+            defs["kpis"][0]["formula"] = "SUM(returns_amount)"
+            defs_path.write_text(yaml.safe_dump(defs), encoding="utf-8")
+            second = _run(pack_dirs=[pack], item_files=[], snapshot=_snap())
+            page1 = kp.render_report(first.items, as_of=dt.date(2026, 8, 1))
+            page2 = kp.render_report(second.items, as_of=dt.date(2026, 8, 1))
+        self.assertNotIn("store_costs", page1.lower())
+        self.assertNotEqual(page1, page2)
+        self.assertIn("SUM(sales_amount)", page1)
+        self.assertIn("SUM(returns_amount)", page2)
 
     def test_pack_items_are_system_installed_pack_with_no_trust_value_and_traceable(self) -> None:
         item = self.by["SALES_SUM"]

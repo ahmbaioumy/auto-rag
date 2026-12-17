@@ -103,6 +103,13 @@ class _Hidden:
     def is_hidden_column(self, table: str, column: str) -> bool:
         return (table.lower(), column.lower()) in self._pairs
 
+    def redact_text(self, text: str) -> str:
+        names = set(self._tables) | {column for _, column in self._pairs}
+        if not names:
+            return text
+        pattern = r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")(?![A-Za-z0-9_])"
+        return re.sub(pattern, get_message("MSG-KRP-HIDDEN-FIELD"), str(text), flags=re.IGNORECASE)
+
     def _id_for(self, key: str) -> str:
         if key not in self._ids:
             self._ids[key] = f"{self._prefix}{len(self._ids) + 1}"
@@ -163,7 +170,10 @@ def _bare_measure(res: fa.FormulaCheck) -> str | None:
 
 
 def _formula_content(res: fa.FormulaCheck) -> dict[str, Any]:
-    content: dict[str, Any] = {"formula_hash": res.formula_hash, "row_ratio_average": bool(res.row_ratio_average)}
+    content: dict[str, Any] = {
+        "formula_hash": res.formula_hash, "formula_text": fa.normalized_formula_text(res.ast),
+        "row_ratio_average": bool(res.row_ratio_average),
+    }
     measure = _bare_measure(res)
     if measure is not None:
         content["measure_ref"] = measure
@@ -216,7 +226,7 @@ def _pack_items(
                     item_id=label, kind=_KIND_MEASURE, subject=str(name), scope={}, effective_from=None, effective_to=None,
                     grain=km.Grain(), additivity=meta.get("additivity"), authority=authority, owner=_OWNER_SYSTEM, trust_level=None,
                     source=source(f"standard_fields/{name}"), inputs=inputs,
-                    content={"unit": meta.get("unit"), "grain": meta.get("grain"), "meaning": meta.get("meaning")},
+                    content={"unit": meta.get("unit"), "grain": meta.get("grain"), "meaning": hidden.redact_text(str(meta["meaning"])) if meta.get("meaning") is not None else None},
                 )
             )
         except (ValidationError, ValueError):
@@ -241,6 +251,7 @@ def _pack_items(
             result.rejected.append(_formula_reject(label, res))
             continue
         content = _formula_content(res)
+        content["formula_text"] = hidden.redact_text(str(content.get("formula_text", "")))
         content.update({"unit": kpi.get("unit"), "where": where})
         if variants and active in variants:
             content["variant"] = active
@@ -425,6 +436,7 @@ def _file_items(
                         result.rejected.append(_formula_reject(ident, res))
                         continue
                     content = _formula_content(res)
+                    content["formula_text"] = hidden.redact_text(str(content.get("formula_text", "")))
                     content["where"] = where
                     item = km.build_item(
                         item_id=ident, kind=_KIND_METRIC, subject=str(row.get("subject")), scope=scope, effective_from=start,

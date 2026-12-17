@@ -416,6 +416,7 @@ messages:
   MSG-KRP-COL-authority: "Who decided it"
   MSG-KRP-COL-additivity: "How it adds up"
   MSG-KRP-COL-status: "Status"
+  MSG-KRP-HIDDEN-FIELD: "(hidden field)"
   MSG-KRP-ADD-none: "Not stated"
   MSG-KRP-ADD-additive: "Can be added up across any group"
   MSG-KRP-ADD-non_additive: "Cannot be added up; work it out again for each group"

@@ -150,6 +150,39 @@ def refusal_message(item_label: str, res: FormulaCheck) -> str:
     return _plain_message(item_label, res.reason or REASON_UNSUPPORTED_NODE, res.detail or "")
 
 
+def normalized_formula_text(tree: dict[str, Any] | None) -> str:
+    """Readable expression rendered from the canonical AST used by formula_hash."""
+    if not isinstance(tree, dict):
+        return ""
+    tag = tree.get("t")
+    if tag == "col":
+        return str(tree.get("n", ""))
+    if tag == "num":
+        return str(tree.get("v", ""))
+    if tag == "str":
+        return "'" + str(tree.get("v", "")).replace("'", "''") + "'"
+    if tag == "neg":
+        return "-" + normalized_formula_text((tree.get("a") or [{}])[0])
+    if tag in {"add", "mul", "sub", "div"}:
+        op = {"add": " + ", "mul": " * ", "sub": " - ", "div": " / "}[tag]
+        return "(" + op.join(normalized_formula_text(v) for v in tree.get("a", [])) + ")"
+    if tag == "fn":
+        name = str(tree.get("n", ""))
+        args = ", ".join(normalized_formula_text(v) for v in tree.get("a", []))
+        return f"{name}({args})"
+    if tag == "switch":
+        return " ".join("WHEN " + normalized_formula_text(c) + " THEN " + normalized_formula_text(v) for c, v in ((x.get("c", {}), x.get("v", {})) for x in tree.get("w", []))) + (" ELSE " + normalized_formula_text(tree["e"]) if tree.get("e") else "") + " END"
+    if tag in {"eq", "ne", "gt", "ge", "lt", "le", "and", "or", "in"}:
+        args = tree.get("a", [])
+        if tag == "in":
+            return normalized_formula_text(args[0]) + " IN (" + ", ".join(normalized_formula_text(v) for v in tree.get("v", [])) + ")"
+        op = {"eq": "=", "ne": "<>", "gt": ">", "ge": ">=", "lt": "<", "le": "<=", "and": " AND ", "or": " OR "}[tag]
+        return op.join(normalized_formula_text(v) for v in args)
+    if tag == "not":
+        return "NOT " + normalized_formula_text((tree.get("a") or [{}])[0])
+    return ""
+
+
 class _Walker:
     def __init__(self, measures: frozenset[str], dimensions: frozenset[str], parameters: frozenset[str], allowed: frozenset[str]) -> None:
         self.measures = measures
