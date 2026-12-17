@@ -35,6 +35,7 @@ _MSG_COULD_NOT_ANSWER = "MSG-KNW-54"
 _VALIDITY_RANGE = "MSG-KNW-02-RANGE"
 _VALIDITY_OPEN = "MSG-KNW-02-OPEN"
 _VALIDITY_UNTIL = "MSG-KNW-02-UNTIL"
+_DEFINITION_JOIN = "; "
 _DRAFT = "model_draft"
 _NOT_USABLE_TRUST = "not_usable"
 
@@ -63,6 +64,8 @@ class Side:
     effective_from: _dt.date | None
     effective_to: _dt.date | None
     authority: str
+    definition: str = ""
+    definition_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -88,7 +91,9 @@ class Resolution:
 
 
 def _side(item: km.KnowledgeItem) -> Side:
-    return Side(item.item_id, item.source, item.effective_from, item.effective_to, item.authority)
+    return Side(
+        item.item_id, item.source, item.effective_from, item.effective_to, item.authority, km.render_definition(item), km.definition_id(item),
+    )
 
 
 def _covers_scope(item: km.KnowledgeItem, scope: dict[str, str]) -> bool:
@@ -271,8 +276,12 @@ def render_message(out: Resolution, *, hidden_names: Collection[str]) -> str:
     if out.message_id == MSG_EXPIRED:
         text = get_message(MSG_EXPIRED, subject=out.subject, date=out.as_of.isoformat(), validity=_validity_words(out))
     elif out.message_id == MSG_CONFLICT:
-        labels = [_side_label(s) for s in out.sides]
-        text = get_message(MSG_CONFLICT, subject=out.subject, source_a=labels[0], source_b=labels[1])
+        a, b = out.sides[0], out.sides[1]
+        text = get_message(
+            MSG_CONFLICT, subject=out.subject, source_a=_side_label(a), source_b=_side_label(b),
+            definition_a=a.definition.replace("\n", _DEFINITION_JOIN), definition_b=b.definition.replace("\n", _DEFINITION_JOIN),
+            id_a=a.definition_id, id_b=b.definition_id,
+        )
     else:
         text = get_message(out.message_id, subject=out.subject)
     return km.redact_hidden(text, hidden_names)

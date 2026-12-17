@@ -103,22 +103,11 @@ class _Page:
             return self.text("MSG-KRP-ADD-non_additive_why", why=detail)
         return self.text(f"MSG-KRP-ADD-{form}")
 
-    def what_words(self, item: km.KnowledgeItem) -> str:
-        meaning = item.content.get("meaning")
-        if isinstance(meaning, str) and meaning.strip():
-            return meaning
-        parts: list[str] = []
-        unit = item.content.get("unit")
-        if isinstance(unit, str) and unit.strip():
-            parts.append(self.text("MSG-KRP-WHAT-UNIT", unit=unit))
-        definition = next(
-            (item.content.get(key) for key in ("formula", "formula_text", "definition", "measure_ref")
-             if isinstance(item.content.get(key), str) and str(item.content.get(key)).strip()),
-            None,
-        )
-        if definition is not None:
-            parts.append(self.text("MSG-KRP-WHAT-DEFINITION", definition=definition))
-        return "; ".join(parts) if parts else self.text("MSG-KRP-WHAT-UNKNOWN")
+    def what_cell(self, item: km.KnowledgeItem) -> str:
+        """The whole definition (`km.render_definition`), redacted, then escaped line by line, then the short definition ID."""
+        shown = km.redact_hidden(km.render_definition(item), self.hidden_names, self.text("MSG-KRP-HIDDEN-FIELD"))
+        lines = shown.split("\n") + [km.definition_id_words(item)]
+        return "<br>".join(html_text(line) for line in lines)
 
     def status_words(self, item: km.KnowledgeItem, status: str) -> str:
         words = self.text(f"MSG-KRP-STATUS-{status}")
@@ -127,11 +116,16 @@ class _Page:
         return words
 
     def row(self, item: km.KnowledgeItem, status: str) -> str:
-        cells = (
-            item.subject, self.what_words(item), self.source_words(item), self.scope_words(item), self.date_words(item), self.grain_words(item),
+        before = (item.subject,)
+        after = (
+            self.source_words(item), self.scope_words(item), self.date_words(item), self.grain_words(item),
             self.additivity_words(item), self.text(f"MSG-KRP-AUTH-{item.authority}"), self.status_words(item, status),
         )
-        return _el("tr", "".join(_el("td", html_text(km.redact_hidden(c, self.hidden_names, self.text("MSG-KRP-HIDDEN-FIELD")))) for c in cells), f"item item-{status}")
+        hidden_word = self.text("MSG-KRP-HIDDEN-FIELD")
+        cells = [html_text(km.redact_hidden(c, self.hidden_names, hidden_word)) for c in before]
+        cells.append(self.what_cell(item))
+        cells.extend(html_text(km.redact_hidden(c, self.hidden_names, hidden_word)) for c in after)
+        return _el("tr", "".join(_el("td", c) for c in cells), f"item item-{status}")
 
     def table(self, rows: Sequence[tuple[km.KnowledgeItem, str]]) -> str:
         head = _el("tr", "".join(_el("th", self.t(f"MSG-KRP-COL-{c}")) for c in _COLUMNS))

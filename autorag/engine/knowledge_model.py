@@ -12,6 +12,7 @@ from typing import Any, Callable, Collection, Literal, Sequence, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from autorag.engine import config as _config
 from autorag.engine.config import get_message
 
 AUTHORITY_NAMES: tuple[str, ...] = ("verified_admin", "installed_pack", "authoritative_document", "data_evidence", "model_draft")
@@ -226,6 +227,106 @@ def definition_sha256(item: "KnowledgeItem") -> str:
     shown = item.model_dump(mode="json", include=set(DEFINITION_FIELDS))
     shown["content"] = {key: value for key, value in shown["content"].items() if key not in DERIVED_DISPLAY_CONTENT_KEYS}
     return item_sha256(shown)
+
+
+_WORDS: dict[tuple[str, int, str], str] = {}
+
+
+def _word(message_id: str, **fields: Any) -> str:
+    """`get_message` for the fixed definition words, read once per strings file version (the file is parsed on every plain call)."""
+    path = _config._default_service().strings_path
+    key = (str(path), path.stat().st_mtime_ns, message_id)
+    if key not in _WORDS:
+        _WORDS[key] = get_message(message_id)
+    template = _WORDS[key]
+    return template.format(**fields) if fields else template
+
+
+_DEFINITION_ID_LENGTH = 8
+_MSG_DEF_ID = "MSG-KRP-DEF-ID"
+_MSG_DEF_NONE = "MSG-KRP-DEF-NONE"
+_MSG_DEF_OTHER = "MSG-KRP-DEF-OTHER"
+_MSG_DEF_GRAIN_KEYS = "MSG-KRP-DEF-grain-keys"
+_MSG_DEF_GRAIN_TIME = "MSG-KRP-DEF-grain-time"
+_FIELD_LABEL_IDS: dict[str, str] = {
+    "kind": "MSG-KRP-DEF-kind", "subject": "MSG-KRP-DEF-subject", "additivity": "MSG-KRP-DEF-additivity",
+}
+_CONTENT_LABELLED: tuple[str, ...] = (
+    "meaning", "formula_text", "formula", "definition", "measure_ref", "where", "unit", "direction", "variant", "layout",
+    "row_ratio_average", "formula_hash",
+)
+_CONTENT_LABEL_IDS: dict[str, str] = {key: f"MSG-KRP-DEF-c-{key}" for key in _CONTENT_LABELLED}
+DEFINITION_LABEL_IDS: tuple[str, ...] = (
+    *_FIELD_LABEL_IDS.values(), _MSG_DEF_GRAIN_KEYS, _MSG_DEF_GRAIN_TIME, *_CONTENT_LABEL_IDS.values(), _MSG_DEF_OTHER,
+)
+_PLAIN_KEY = re.compile(r"[A-Za-z0-9_.\-]+")
+_LINE_BREAK = "\n"
+
+
+def definition_id(item: "KnowledgeItem") -> str:
+    """The short, owner-facing name of a definition: the first hex digits of `definition_sha256`."""
+    return definition_sha256(item)[:_DEFINITION_ID_LENGTH]
+
+
+def definition_id_words(item: "KnowledgeItem") -> str:
+    return _word(_MSG_DEF_ID, definition_id=definition_id(item))
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _definition_value(value: Any) -> str:
+    """One value on one line, never ambiguous: None is the strings word, text is plain unless it could be mistaken for another
+    kind of value (JSON, the none word, a line break or backslash), in which case it is quoted; everything else is canonical JSON."""
+    none_word = _word(_MSG_DEF_NONE)
+    if value is None:
+        return none_word
+    if isinstance(value, str):
+        risky = value == none_word or value.startswith("(") or "\n" in value or "\r" in value or "\\" in value
+        return canonical_json(value) if risky or _is_json(value) else value
+    return canonical_json(value)
+
+
+def _definition_line(label: str, value: Any) -> str:
+    return f"{label}: {_definition_value(value)}"
+
+
+def _other_label(key: str) -> str:
+    return _word(_MSG_DEF_OTHER, key=key if _PLAIN_KEY.fullmatch(key) else canonical_json(key))
+
+
+def _content_lines(content: dict[str, Any]) -> list[str]:
+    ordered = [key for key in _CONTENT_LABELLED if key in content] + sorted(key for key in content if key not in _CONTENT_LABEL_IDS)
+    return [
+        _definition_line(_word(_CONTENT_LABEL_IDS[key]) if key in _CONTENT_LABEL_IDS else _other_label(key), content[key])
+        for key in ordered
+    ]
+
+
+def render_definition(item: "KnowledgeItem") -> str:
+    """The one canonical, UNREDACTED text of what an item says, one `label: value` line per piece, driven by `DEFINITION_FIELDS`
+    (every hashed field, and every key of `content` including the derived display text). Equal text exactly when equal
+    `definition_sha256` (the derived display text follows from the hashed formula). Callers redact, then escape."""
+    shown = item.model_dump(mode="json", include=set(DEFINITION_FIELDS))
+    lines: list[str] = []
+    for field in DEFINITION_FIELDS:
+        value = shown[field]
+        if field == "content":
+            lines.extend(_content_lines(value))
+        elif field == "grain":
+            keys = value["keys"]
+            lines.append(_definition_line(_word(_MSG_DEF_GRAIN_KEYS), keys if keys else None))
+            lines.append(_definition_line(_word(_MSG_DEF_GRAIN_TIME), value["time_grain"]))
+        elif field in _FIELD_LABEL_IDS:
+            lines.append(_definition_line(_word(_FIELD_LABEL_IDS[field]), value))
+        else:
+            lines.append(_definition_line(_other_label(field), value))
+    return _LINE_BREAK.join(lines)
 
 
 def build_provenance(
