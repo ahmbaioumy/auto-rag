@@ -666,7 +666,14 @@ class KnowledgeStore:
         watermarks: dict[str, str] | None = None,
         build_started_at: float | None = None,
     ) -> PublishResult:
-        return self.publish({ITEMS_FILE_NAME: items}, watermarks=watermarks, build_started_at=build_started_at)
+        from autorag.engine import knowledge_import as ki  # late import: keeps the store free of the import module's load cost
+
+        previous: list[km.KnowledgeItem] = []
+        if self.active_generation() is not None:
+            with self.reader() as reader:
+                previous = reader.read_items()
+        carried = ki.mark_admin_conflicts(ki.carry_admin_items(previous, items))
+        return self.publish({ITEMS_FILE_NAME: carried}, watermarks=watermarks, build_started_at=build_started_at)
 
     def publish(
         self,

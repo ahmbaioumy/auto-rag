@@ -229,11 +229,8 @@ class TestAdminItemSurvivesRebuild(unittest.TestCase):
         self.assertNotIn("iadm_a", {i.item_id for i in rebuild_without_admin})
         with tempfile.TemporaryDirectory() as tmp:
             store = ks.KnowledgeStore(st._settings(Path(tmp)))
-            first = store.publish_items(first_build)
-            with store.reader_for(first.gen_id) as reader:
-                previous = reader.read_items()
-            merged = imp.ki.mark_admin_conflicts(imp.ki.carry_admin_items(previous, rebuild_without_admin))
-            second = store.publish_items(merged)
+            store.publish_items(first_build)
+            second = store.publish_items(rebuild_without_admin)
             ask = _asks()["adm_001"]
             with store.reader_for(second.gen_id) as reader:
                 kept = {i.item_id: i for i in reader.read_items()}
