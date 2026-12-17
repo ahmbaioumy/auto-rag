@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import unittest
 from pathlib import Path
 
@@ -577,6 +578,224 @@ class TestDisplayKeepsDistinctAndCastTarget(unittest.TestCase):
             again = _check(shown)
             self.assertTrue(again.ok, again.message)
             self.assertEqual(again.formula_hash, res.formula_hash, shown)
+
+
+_EXTRA_MEASURES = _MEASURES | {"cost_amount"}
+_EXTRA_DIMS = _DIMS | {"login_name"}
+
+
+def _check_extra(text: str, where: str | None = None) -> fa.FormulaCheck:
+    return fa.check_formula(text, measures=_EXTRA_MEASURES, dimensions=_EXTRA_DIMS, where=where)
+
+
+def _round_trip(testcase: unittest.TestCase, text: str, where: str | None = None) -> None:
+    original = _check_extra(text, where)
+    testcase.assertTrue(original.ok, f"{text!r} where={where!r}: {original.message}")
+    shown = fa.normalized_formula_text(original.ast)
+    again = _check_extra(shown, where)
+    testcase.assertTrue(again.ok, f"{text!r} shown as {shown!r}: {again.message}")
+    testcase.assertEqual(again.formula_hash, original.formula_hash, f"{text!r} shown as {shown!r}")
+    if original.where_ast is not None:
+        shown_where = fa.normalized_formula_text(original.where_ast)
+        back = _check_extra(text, shown_where)
+        testcase.assertTrue(back.ok, f"where {where!r} shown as {shown_where!r}: {back.message}")
+        testcase.assertEqual(back.formula_hash, original.formula_hash, f"where {where!r} shown as {shown_where!r}")
+
+
+def _pack_formulas() -> list[tuple[str, str | None]]:
+    found: list[tuple[str, str | None]] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("formula"), str):
+                found.append((node["formula"], node["where"] if isinstance(node.get("where"), str) else None))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for path in sorted(_PACK.glob("*.yaml")):
+        walk(yaml.safe_load(path.read_text(encoding="utf-8")))
+    return found
+
+
+class TestShownTextIsFaithful(unittest.TestCase):
+    """Round 4f: for every allow-listed node, the shown text checks again to the SAME formula hash (display never changes meaning)."""
+
+    CRAFTED = (
+        "CASE WHEN sales_amount > 0 THEN sales_amount ELSE 0 END",
+        "CASE WHEN status = 'booked' THEN sales_amount WHEN status = 'open' THEN returns_amount END",
+        "SUM(CASE WHEN NOT (status = 'a' OR status = 'b') THEN sales_amount ELSE 0 END)",
+        "SUM(CASE WHEN (region = 'n' OR region = 's') AND channel = 'web' THEN sales_amount ELSE 0 END)",
+        "SUM(CASE WHEN region = 'n' OR region = 's' AND channel = 'web' THEN sales_amount ELSE 0 END)",
+        "SUM(CASE WHEN NOT status = 'a' THEN 1 ELSE 0 END)",
+        "SUM(CASE WHEN region IN ('n', 's') THEN sales_amount ELSE 0 END)",
+        "SUM(CASE WHEN NOT region IN ('n', 's') THEN sales_amount ELSE 0 END)",
+        "SUM(CASE WHEN NOT NOT status = 'a' THEN 1 ELSE 0 END)",
+        "SUM(CASE WHEN status = 'it''s' THEN 1 ELSE 0 END)",
+        "SUM(CASE WHEN returns_amount > 0 THEN CASE WHEN sales_amount > 1 THEN 1 ELSE 2 END ELSE 3 END)",
+        "SUM(sales_amount) - (SUM(returns_amount) - SUM(transactions))",
+        "(SUM(sales_amount) - SUM(returns_amount)) - SUM(transactions)",
+        "SUM(sales_amount) / (SUM(returns_amount) / SUM(transactions))",
+        "(SUM(sales_amount) + SUM(returns_amount)) * SUM(transactions)",
+        "SUM(sales_amount) + SUM(returns_amount) * SUM(transactions)",
+        "SUM(sales_amount) / (SUM(returns_amount) + SUM(transactions))",
+        "-(SUM(sales_amount) + SUM(returns_amount))",
+        "-SUM(sales_amount)",
+        "-(-SUM(sales_amount))",
+        "- (SUM(sales_amount) - SUM(returns_amount))",
+        "SUM(-sales_amount)",
+        "SUM(sales_amount * -1)",
+        "SUM(sales_amount) * (1 - 0.25)",
+        "SUM(ABS(sales_amount - returns_amount))",
+        "NULLIF(SUM(sales_amount), 0)",
+        "COALESCE(SUM(sales_amount), SUM(returns_amount), 0)",
+        "COALESCE(NULLIF(SUM(sales_amount), 0), 1)",
+        "CAST(SUM(sales_amount) AS INT)",
+        "CAST(SUM(sales_amount) AS DECIMAL(10, 2))",
+        "CAST(SUM(sales_amount) AS DOUBLE) / NULLIF(CAST(SUM(returns_amount) AS DOUBLE), 0)",
+        "COUNT(DISTINCT buyer_code)",
+        "COUNT(DISTINCT buyers)",
+        "COUNT(sales_amount)",
+        "AVG(sales_amount / returns_amount)",
+        "MIN(sales_amount) + MAX(sales_amount)",
+        "((SUM(sales_amount)))",
+        "SUM((sales_amount))",
+        "sales_amount",
+        "NET_SALES = sales_amount - returns_amount",
+    )
+    CRAFTED_WHERE = (
+        "status = 'booked'",
+        "NOT (status = 'a' OR status = 'b')",
+        "(status = 'a' OR status = 'b') AND region = 'n'",
+        "status = 'a' OR (status = 'b' AND region = 'n')",
+        "NOT status IN ('a', 'b')",
+        "region IN ('n', 's') AND NOT channel = 'web'",
+        "sales_amount > 0 AND (returns_amount <= 5 OR transactions <> 3)",
+        "NOT (NOT (status = 'a'))",
+        "sales_amount - returns_amount > 0",
+        "-sales_amount < -1",
+    )
+
+    def test_crafted_formulas_keep_their_hash_when_shown_and_checked_again(self) -> None:
+        for text in self.CRAFTED:
+            with self.subTest(text=text):
+                _round_trip(self, text)
+
+    def test_crafted_where_predicates_keep_their_hash_when_shown_and_checked_again(self) -> None:
+        for where in self.CRAFTED_WHERE:
+            with self.subTest(where=where):
+                _round_trip(self, "SUM(sales_amount)", where)
+
+    def test_every_pack_formula_that_checks_keeps_its_hash_when_shown(self) -> None:
+        formulas = _pack_formulas()
+        self.assertGreaterEqual(len(formulas), 25)
+        passed = 0
+        for text, where in formulas:
+            if not _check_extra(text, where).ok:
+                continue
+            passed += 1
+            with self.subTest(text=text, where=where):
+                _round_trip(self, text, where)
+        self.assertGreaterEqual(passed, 20)
+
+
+class _Gen:
+    """Seeded stdlib generator of formula text from random nesting."""
+
+    MEAS = ("sales_amount", "returns_amount", "transactions", "quantity")
+    DIMS = ("status", "region", "channel")
+    STRS = ("a", "b", "it''s")
+
+    def __init__(self, seed: int) -> None:
+        self.r = random.Random(seed)
+
+    def num(self) -> str:
+        return self.r.choice(("0", "1", "2", "10", "0.5", "2.50"))
+
+    def scalar(self, depth: int) -> str:
+        r = self.r
+        pick = r.randrange(9 if depth > 0 else 2)
+        if pick == 0:
+            return r.choice(self.MEAS)
+        if pick == 1:
+            return self.num()
+        a, b = self.scalar(depth - 1), self.scalar(depth - 1)
+        if pick == 2:
+            return f"{a} {r.choice(('+', '-', '*', '/'))} {b}"
+        if pick == 3:
+            return f"({a})"
+        if pick == 4:
+            return "-" + r.choice((f"({a})", r.choice(self.MEAS), "-" + r.choice(self.MEAS)))
+        if pick == 5:
+            return r.choice((f"ABS({a})", f"NULLIF({a}, {b})", f"COALESCE({a}, {b})"))
+        if pick == 6:
+            return f"CAST({a} AS {r.choice(('INT', 'FLOAT', 'DECIMAL(10, 2)', 'DOUBLE'))})"
+        if pick == 7:
+            return f"CASE {self.whens(depth - 1)} END"
+        return f"{a} {r.choice(('+', '*'))} {b} {r.choice(('+', '*'))} {self.scalar(depth - 1)}"
+
+    def whens(self, depth: int) -> str:
+        parts = [f"WHEN {self.pred(depth)} THEN {self.scalar(depth)}" for _ in range(self.r.randint(1, 2))]
+        if self.r.random() < 0.7:
+            parts.append(f"ELSE {self.scalar(depth)}")
+        return " ".join(parts)
+
+    def atom(self, depth: int) -> str:
+        r = self.r
+        pick = r.randrange(3)
+        if pick == 0:
+            return f"{r.choice(self.DIMS)} {r.choice(('=', '<>'))} '{r.choice(self.STRS)}'"
+        if pick == 1:
+            values = ", ".join("'" + r.choice(self.STRS) + "'" for _ in range(r.randint(1, 3)))
+            return f"{r.choice(self.DIMS)} IN ({values})"
+        low = max(depth - 1, 0)
+        return f"{self.scalar(low)} {r.choice(('=', '<>', '>', '>=', '<', '<='))} {self.scalar(low)}"
+
+    def pred(self, depth: int) -> str:
+        r = self.r
+        pick = r.randrange(6 if depth > 0 else 1)
+        if pick == 0:
+            return self.atom(depth)
+        a, b = self.pred(depth - 1), self.pred(depth - 1)
+        if pick == 1:
+            return f"{a} AND {b}"
+        if pick == 2:
+            return f"{a} OR {b}"
+        if pick == 3:
+            return f"NOT ({a})"
+        if pick == 4:
+            return f"({a}) {r.choice(('AND', 'OR'))} {b}"
+        return f"NOT {self.atom(depth)}"
+
+    def formula(self) -> str:
+        agg = self.r.choice(("SUM", "AVG", "MIN", "MAX", "COUNT", "SUM", "SUM"))
+        wrapped = f"{agg}({self.scalar(3)})"
+        return wrapped if self.r.random() < 0.8 else f"{wrapped} {self.r.choice(('+', '-', '*', '/'))} {self.num()}"
+
+
+class TestSeededGeneratedShownTextIsFaithful(unittest.TestCase):
+    SEED = 20261217
+
+    def test_generated_formulas_and_predicates_round_trip_to_the_same_hash(self) -> None:
+        gen = _Gen(self.SEED)
+        accepted = predicates = 0
+        for _ in range(4000):
+            text = gen.formula()
+            if _check_extra(text).ok:
+                accepted += 1
+                with self.subTest(seed=self.SEED, text=text):
+                    _round_trip(self, text)
+            where = gen.pred(3)
+            if _check_extra("SUM(sales_amount)", where).ok:
+                predicates += 1
+                with self.subTest(seed=self.SEED, where=where):
+                    _round_trip(self, "SUM(sales_amount)", where)
+            if accepted >= 250 and predicates >= 250:
+                break
+        self.assertGreaterEqual(accepted, 250, f"seed {self.SEED}")
+        self.assertGreaterEqual(predicates, 250, f"seed {self.SEED}")
 
 
 if __name__ == "__main__":

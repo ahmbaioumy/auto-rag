@@ -30,6 +30,7 @@ _FORMULA_LABEL_KEY = "MSG-KNW-FORMULA-LABEL"
 _NODE_DISTINCT = "DISTINCT"
 _NODE_BRANCH = "BRANCH"
 _BRANCH_NODE = exp.Case
+_BRANCH_KEYWORD = _BRANCH_NODE.key.upper()
 REASON_QUALIFIED_NAME = "QUALIFIED_NAME"
 REASON_QUOTED_IDENTIFIER = "QUOTED_IDENTIFIER"
 REASON_COMPARISON_OUTSIDE_PREDICATE = "COMPARISON_OUTSIDE_PREDICATE"
@@ -151,10 +152,12 @@ def refusal_message(item_label: str, res: FormulaCheck) -> str:
 
 
 def normalized_formula_text(tree: dict[str, Any] | None) -> str:
-    """Readable expression rendered from the canonical AST used by formula_hash."""
+    """Readable expression rendered from the canonical AST used by formula_hash; checking it again gives the same hash.
+    Every arithmetic, AND/OR and NOT group is bracketed, so no reader (or the checker) has to guess precedence."""
     if not isinstance(tree, dict):
         return ""
     tag = tree.get("t")
+    args = tree.get("a") or []
     if tag == "col":
         return str(tree.get("n", ""))
     if tag == "num":
@@ -162,27 +165,33 @@ def normalized_formula_text(tree: dict[str, Any] | None) -> str:
     if tag == "str":
         return "'" + str(tree.get("v", "")).replace("'", "''") + "'"
     if tag == "neg":
-        return "-" + normalized_formula_text((tree.get("a") or [{}])[0])
+        inner = normalized_formula_text(args[0] if args else None)
+        return "-(" + inner + ")" if inner[:1] == "-" else "-" + inner
     if tag in {"add", "mul", "sub", "div"}:
         op = {"add": " + ", "mul": " * ", "sub": " - ", "div": " / "}[tag]
-        return "(" + op.join(normalized_formula_text(v) for v in tree.get("a", [])) + ")"
+        return "(" + op.join(normalized_formula_text(v) for v in args) + ")"
     if tag == "fn":
         name = str(tree.get("n", ""))
-        args = ", ".join(normalized_formula_text(v) for v in tree.get("a", []))
+        shown = ", ".join(normalized_formula_text(v) for v in args)
         target = tree.get("ty") or tree.get("to")
         if name == "CAST" and target:
-            return f"{name}({args} AS {target})"
-        return f"{name}(DISTINCT {args})" if tree.get("d") else f"{name}({args})"
+            return f"{name}({shown} AS {target})"
+        return f"{name}(DISTINCT {shown})" if tree.get("d") else f"{name}({shown})"
     if tag == "switch":
-        return " ".join("WHEN " + normalized_formula_text(c) + " THEN " + normalized_formula_text(v) for c, v in ((x.get("c", {}), x.get("v", {})) for x in tree.get("w", []))) + (" ELSE " + normalized_formula_text(tree["e"]) if tree.get("e") else "") + " END"
-    if tag in {"eq", "ne", "gt", "ge", "lt", "le", "and", "or", "in"}:
-        args = tree.get("a", [])
-        if tag == "in":
-            return normalized_formula_text(args[0]) + " IN (" + ", ".join(normalized_formula_text(v) for v in tree.get("v", [])) + ")"
-        op = {"eq": "=", "ne": "<>", "gt": ">", "ge": ">=", "lt": "<", "le": "<=", "and": " AND ", "or": " OR "}[tag]
+        whens = " ".join("WHEN " + normalized_formula_text(w.get("c")) + " THEN " + normalized_formula_text(w.get("v")) for w in tree.get("w", []))
+        other = " ELSE " + normalized_formula_text(tree["e"]) if tree.get("e") else ""
+        return f"{_BRANCH_KEYWORD} {whens}{other} END"
+    if tag == "in":
+        return normalized_formula_text(args[0] if args else None) + " IN (" + ", ".join(normalized_formula_text(v) for v in tree.get("v", [])) + ")"
+    if tag in {"eq", "ne", "gt", "ge", "lt", "le"}:
+        op = {"eq": " = ", "ne": " <> ", "gt": " > ", "ge": " >= ", "lt": " < ", "le": " <= "}[tag]
         return op.join(normalized_formula_text(v) for v in args)
+    if tag in {"and", "or"}:
+        return "(" + {"and": " AND ", "or": " OR "}[tag].join(normalized_formula_text(v) for v in args) + ")"
     if tag == "not":
-        return "NOT " + normalized_formula_text((tree.get("a") or [{}])[0])
+        child = args[0] if args else None
+        inner = normalized_formula_text(child)
+        return "NOT " + inner if isinstance(child, dict) and child.get("t") in {"and", "or"} else "NOT (" + inner + ")"
     return ""
 
 

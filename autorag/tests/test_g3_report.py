@@ -352,6 +352,28 @@ class TestFileName(unittest.TestCase):
         self.assertEqual(str(ctx.exception), get_message("MSG-KRP-FILENAME", name="owner_page.txt"))
 
 
+class TestFileNameErrorsNeverShowHiddenNames(unittest.TestCase):
+    """Round 4f: an owner-facing file-name error redacts hidden names like every other owner-facing text."""
+
+    def test_both_file_name_refusals_redact_the_hidden_name(self) -> None:
+        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad in ("store_costs/a.html", "store_costs.txt", "STORE_COSTS\\x.html", "store_costs"):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ValueError) as ctx:
+                        kp.write_report([_item("w1")], Path(tmp), hidden_names={"store_costs"}, file_name=bad)
+                    self.assertNotIn("store_costs", str(ctx.exception).lower())
+                    self.assertIn(placeholder, str(ctx.exception))
+                    self.assertIn("Knowledge report file name", str(ctx.exception))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_a_file_name_that_hides_nothing_is_still_shown_in_the_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as ctx:
+                kp.write_report([_item("w1")], Path(tmp), hidden_names={"other"}, file_name="owner_page.txt")
+        self.assertEqual(str(ctx.exception), get_message("MSG-KRP-FILENAME", name="owner_page.txt"))
+
+
 class TestPurity(unittest.TestCase):
     def test_module_has_no_network_import_and_no_hard_coded_word(self) -> None:
         src = (test_core_purity.ENGINE_DIR / "knowledge_report.py").read_text(encoding="utf-8")

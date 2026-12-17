@@ -466,8 +466,8 @@ def _same_definition(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
             return False
         if measure.grain != formula.grain or not _additivity_agrees(measure, formula):
             return False
-        measure_content = dict(measure.content)
-        formula_content = dict(formula.content)
+        measure_content = km.definition_content(measure)
+        formula_content = km.definition_content(formula)
         formula_content.pop("formula_hash", None)
         formula_content.pop("measure_ref", None)
         if formula_content.get("row_ratio_average") is False:

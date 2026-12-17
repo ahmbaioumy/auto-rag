@@ -678,11 +678,25 @@ class TestMeasureAgainstAdminFormula(unittest.TestCase):
             item_id="sys", kind="measure", authority="installed_pack", owner="system", additivity="additive",
             content={"unit": "count"}, traceable=False, **common,
         )
+        checked = fa.check_formula("s", measures=frozenset({"s"}), dimensions=frozenset())
+        self.assertTrue(checked.ok, checked.message)
+        generated = ki._formula_content(checked)
+        self.assertIn("formula_text", generated)
         formula = km.KnowledgeItem(
             item_id="adm", kind="metric", authority="verified_admin", owner="admin", additivity="additive",
-            content={"formula_hash": "f", "measure_ref": "s", "unit": "count", "row_ratio_average": False}, traceable=False, **common,
+            content={**generated, "unit": "count"}, traceable=False, **common,
         )
         self.assertFalse({i.item_id: i.admin_conflict for i in ki.mark_admin_conflicts([measure, formula])}["sys"])
+
+    def test_the_display_text_is_not_part_of_what_a_definition_says(self) -> None:
+        checked = fa.check_formula("SUM(sales_amount)", measures=frozenset({"sales_amount"}), dimensions=frozenset())
+        content = ki._formula_content(checked)
+        common = dict(subject="s", kind="metric", authority="verified_admin", owner="admin", additivity="additive", traceable=False)
+        one = km.KnowledgeItem(item_id="a", content=content, **common)
+        other = km.KnowledgeItem(item_id="b", content={**content, "formula_text": "a different way of showing it"}, **common)
+        self.assertEqual(km.definition_sha256(one), km.definition_sha256(other))
+        changed = km.KnowledgeItem(item_id="c", content={**content, "formula_hash": "f" * 64}, **common)
+        self.assertNotEqual(km.definition_sha256(one), km.definition_sha256(changed))
 
     def test_an_admin_formula_over_other_columns_conflicts_with_a_plain_measure(self) -> None:
         self.assertTrue(self._flagged("SUM(sales_amount - returns_amount)"))

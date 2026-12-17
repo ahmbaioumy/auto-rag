@@ -193,15 +193,16 @@ def write_report(
 ) -> Path:
     svc = config_service or ConfigService()
     name = file_name if file_name is not None else str(svc.load().get("knowledge.report_file_name"))
+    shown = km.redact_hidden(name, hidden_names)
     if not name or Path(name).name != name or "\\" in name or "/" in name:
-        raise ValueError(get_message("MSG-KRP-FILENAME", name=name))
+        raise ValueError(get_message("MSG-KRP-FILENAME", name=shown))
     if file_name is not None:
         values = svc.load().to_dict()
         values["knowledge"]["report_file_name"] = name
         try:
             svc._validate_and_build(values)
         except ConfigError:
-            raise ValueError(get_message("MSG-KRP-FILENAME", name=name)) from None
+            raise ValueError(get_message("MSG-KRP-FILENAME", name=shown)) from None
     target = Path(folder) / name
     tmp = target.with_name(target.name + ".part")
     tmp.write_text(render_report(items, hidden_names=hidden_names, as_of=as_of, config_service=svc, generation=generation), encoding="utf-8", newline="\n")

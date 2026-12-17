@@ -173,13 +173,23 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
 
 
 DEFINITION_FIELDS: tuple[str, ...] = ("kind", "subject", "grain", "additivity", "content")
+DERIVED_DISPLAY_CONTENT_KEYS: tuple[str, ...] = ("formula_text",)
+
+
+def definition_content(item: "KnowledgeItem") -> dict[str, Any]:
+    """The content that says something: `content` without the derived display fields (the text shown for a formula is rendered from
+    the hashed AST, so the formula hash already carries its identity)."""
+    return {key: value for key, value in item.content.items() if key not in DERIVED_DISPLAY_CONTENT_KEYS}
 
 
 def definition_sha256(item: "KnowledgeItem") -> str:
     """R-S4-2: hash of what an item says, over exactly `DEFINITION_FIELDS` (grain includes its time grain; content holds the formula
-    hash and measure references). Never owner, authority, trust level, source, provenance (and its input hashes), id, dates or scope:
-    owner is step 0's job, authority is rank, trust is usability, scope and dates are compared on their own."""
-    return item_sha256(item.model_dump(mode="json", include=set(DEFINITION_FIELDS)))
+    hash and measure references, never the derived display fields). Never owner, authority, trust level, source, provenance (and its
+    input hashes), id, dates or scope: owner is step 0's job, authority is rank, trust is usability, scope and dates are compared on
+    their own."""
+    shown = item.model_dump(mode="json", include=set(DEFINITION_FIELDS))
+    shown["content"] = {key: value for key, value in shown["content"].items() if key not in DERIVED_DISPLAY_CONTENT_KEYS}
+    return item_sha256(shown)
 
 
 def build_provenance(
