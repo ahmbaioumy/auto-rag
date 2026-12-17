@@ -1197,6 +1197,11 @@ class TestPayloadNamesAndTreeF7(StoreCase):
                 self.assertFalse(self.store.lock_path.exists())
         self.assertFalse((self.root.parent / "x.bin").exists())
 
+    def test_payloads_under_private_temp_folder_are_refused_case_insensitively(self) -> None:
+        for name in (".tmp/file.bin", ".TMP/file.bin"):
+            with self.subTest(name=name), self.assertRaises(ks.StoreRefusedError):
+                self.store.publish({name: b"x", ks.ITEMS_FILE_NAME: _batch("one")})
+
 
 class TestProbeAndRetryF8F9(StoreCase):
     def test_access_denied_is_cannot_inspect_and_zombie_is_confirmed_dead(self) -> None:
@@ -1298,6 +1303,14 @@ _HOLDER_CODE = (
     "        while not Path(release).exists() and time.time() - t < 120:\n            time.sleep(0.05)\n"
 )
 
+_REACQUIRE_CODE = (
+    "import sys\nfrom autorag.engine import knowledge_store as ks\n"
+    "root = sys.argv[1]\n"
+    "s = ks.StoreSettings(store_folder=root, commit_lock_wait_sec=1, rename_retry_count=3, rename_retry_wait_ms=10,"
+    " process_time_tolerance_sec=5, versions_to_keep=3, max_build_hours=6)\n"
+    "with ks.KnowledgeStore(s).commit_lock(): print('ACQUIRED', flush=True)\n"
+)
+
 
 class TestKernelLockR1(StoreCase):
     """R-S3-1: the OS file lock is the only authority for who holds the commit lock."""
@@ -1386,6 +1399,37 @@ class TestKernelLockR1(StoreCase):
             assert rec is not None
             self.assertEqual(rec["pid"], os.getpid())
         self.assertIsNone(self.store.lock_holder())
+
+    def _assert_lock_reacquirable_after_failed_takeover(self, previous: dict[str, object], *, audit_fails: bool) -> None:
+        self.store.lock_path.write_text(json.dumps(previous), encoding="utf-8")
+        if audit_fails:
+            with mock.patch.object(self.store, "_audit", side_effect=OSError("audit unavailable")):
+                with self.assertRaisesRegex(OSError, "audit unavailable"):
+                    self.store._try_lock()
+        else:
+            with self.assertRaises(ValueError):
+                self.store._try_lock()
+
+        other = self.new_store()
+        held = other._try_lock()
+        self.assertIsNotNone(held, "failed acquisition must release its OS lock")
+        assert held is not None
+        other._release_lock(held)
+
+        child = subprocess.run(
+            [sys.executable, "-c", _REACQUIRE_CODE, str(self.root)],
+            cwd=str(_REPO), capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
+        self.assertIn("ACQUIRED", child.stdout)
+
+    def test_a_takeover_audit_failure_releases_lock_for_other_store_and_process(self) -> None:
+        self._assert_lock_reacquirable_after_failed_takeover(
+            {"pid": 999999999, "create_time": 1.0, "boot_time": 1.0}, audit_fails=True,
+        )
+
+    def test_a_malformed_holder_pid_releases_lock_for_other_store_and_process(self) -> None:
+        self._assert_lock_reacquirable_after_failed_takeover({"pid": "bad"}, audit_fails=False)
 
 
 class TestPinLivenessR2(StoreCase):

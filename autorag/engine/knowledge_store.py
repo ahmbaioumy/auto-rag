@@ -471,18 +471,18 @@ class KnowledgeStore:
             os.lseek(fd, 0, os.SEEK_SET)
             os.write(fd, json.dumps(record).encode("utf-8"))
             os.fsync(fd)
+            if previous is not None and self._is_stale(previous):
+                self._takeovers += 1
+                self._audit(
+                    "knowledge_lock_takeover",
+                    "KNW-LOCK-02",
+                    previous_pid=int(previous["pid"]) if "pid" in previous else -1,
+                )
+            return _HeldLock(record, fd)
         except BaseException:
             self._os_unlock(fd)
             os.close(fd)
             raise
-        if previous is not None and self._is_stale(previous):
-            self._takeovers += 1
-            self._audit(
-                "knowledge_lock_takeover",
-                "KNW-LOCK-02",
-                previous_pid=int(previous["pid"]) if "pid" in previous else -1,
-            )
-        return _HeldLock(record, fd)
 
     def _acquire_lock(self) -> _HeldLock:
         deadline = time.monotonic() + self.settings.commit_lock_wait_sec
@@ -717,6 +717,7 @@ class KnowledgeStore:
                 any(part in ("", ".", "..") or part != part.rstrip(". ") for part in parts)
                 or "\\" in name
                 or ":" in name
+                or parts[0].casefold() == _TMP_DIR_NAME.casefold()
                 or name.lower() == MANIFEST_NAME.lower()
                 or name.lower() in seen
             )
