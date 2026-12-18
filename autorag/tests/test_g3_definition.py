@@ -556,12 +556,6 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
                 self.assertEqual(_u.normalize("NFKC", raw), _u.normalize("NFKC", hidden))
                 self.assertEqual(km.redact_hidden(f"x {raw} y", {hidden}), f"x {placeholder} y")
 
-    def test_a_mark_before_the_end_of_a_visible_name_makes_it_a_different_name(self) -> None:
-        for visible in ("r\u00e9sum\u00e9", "re\u0301sume", "resum\u00e9x"):
-            with self.subTest(visible=ascii(visible)):
-                self.assertEqual(km.redact_hidden(visible, {"resume"}), visible)
-        self.assertEqual(km.redact_hidden("resume\u0301", {"resume"}), get_message("MSG-KRP-HIDDEN-FIELD"))
-
     def test_hidden_names_starting_with_marks_and_extra_trailing_marks_are_redacted(self) -> None:
         placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
         for leading in ("\u0301", "\u0323\u0301", "\u0308\u0327\u0301"):
@@ -603,49 +597,9 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
                 )
         self.assertGreater(tested, 500)
 
-    def test_seeded_different_hangul_and_internal_kana_marks_stay_visible(self) -> None:
-        import random
-        import unicodedata as u
-
-        rng = random.Random(20261222)
-        hangul = [chr(code) for code in range(0xAC00, 0xD7A4)]
-        kana_pairs = (("\u304c\u304d", "\u304b\u304d"), ("\u30ac\u30ca", "\u30ab\u30ca"))
-        checked = 0
-        for _ in range(250):
-            hidden = rng.choice(hangul)
-            visible = rng.choice(hangul)
-            if u.normalize("NFKC", hidden) == u.normalize("NFKC", visible):
-                continue
-            self.assertEqual(km.redact_hidden(visible, {hidden}), visible)
-            checked += 1
-        for hidden, visible in kana_pairs:
-            self.assertNotEqual(km.normalize_hidden_name(hidden), km.normalize_hidden_name(visible))
-            self.assertEqual(km.redact_hidden(visible, {hidden}), visible)
-        self.assertGreater(checked, 200)
-
     def test_unicode_letter_neighbor_is_not_a_word_boundary(self) -> None:
         text = "store_costs\u00e9"
         self.assertEqual(km.redact_hidden(text, {"store_costs"}), text)
-
-    def test_full_text_offset_view_matches_unicode_normalization_for_decompositions(self) -> None:
-        import unicodedata as u
-
-        checked = 0
-        for code in range(0x110000):
-            char = chr(code)
-            if not u.decomposition(char):
-                continue
-            for form in ("NFD", "NFKD"):
-                raw = u.normalize(form, char)
-                if len(raw) < 2:
-                    continue
-                text = "left " + raw + " right"
-                view, source_spans, _ = km._normalized_text_view(text)
-                expected = u.normalize("NFD", km.normalize_hidden_name(text))
-                self.assertEqual(view, expected, f"U+{code:04X} {form} {ascii(raw)}")
-                self.assertEqual(len(view), len(source_spans))
-                checked += 1
-        self.assertGreater(checked, 1000)
 
     def test_every_spelling_with_the_same_nfkc_form_as_a_random_hidden_name_is_redacted(self) -> None:
         import random
@@ -697,47 +651,6 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
                 self.assertEqual(km.redact_hidden(f"x {raw} y", {hidden}, placeholder), f"x {placeholder} y", f"round={round_no} form={form} raw={ascii(raw)} hidden={ascii(hidden)}")
         self.assertGreater(tested, 1000)
 
-    def test_a_visible_name_whose_own_marks_differ_from_the_hidden_name_is_never_redacted(self) -> None:
-        import random
-        import unicodedata as u
-
-        rng = random.Random(20261220)
-        letters = "abcdefnorstuvw"
-        marks = [chr(c) for c in (0x300, 0x301, 0x302, 0x303, 0x308, 0x323, 0x327, 0x30c)]
-        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
-
-        def spell(clusters: list[tuple[str, tuple[str, ...]]]) -> str:
-            return "".join(base + "".join(m) for base, m in clusters)
-
-        tested = 0
-        for round_no in range(400):
-            size = rng.randint(2, 4)
-            clusters = [(rng.choice(letters), tuple(rng.sample(marks, rng.randint(0, 2)))) for _ in range(size)]
-            hidden = u.normalize("NFC", spell(clusters))
-            for position in range(size):
-                changed = list(clusters)
-                base, own = changed[position]
-                if position < size - 1 or own:
-                    # an internal cluster loses / gains / swaps a mark; the last cluster must lose its own marks or swap them
-                    others = [m for m in marks if m not in own]
-                    changed[position] = (base, (rng.choice(others),) if position == size - 1 or rng.random() < 0.5 else own[:-1] if own else (rng.choice(others),))
-                    if position == size - 1 and not own:
-                        continue
-                    if position == size - 1 and own:
-                        changed[position] = (base, (rng.choice(others),))
-                else:
-                    continue
-                visible = spell(changed)
-                if u.normalize("NFD", visible) == u.normalize("NFD", hidden):
-                    continue
-                # the last cluster of the visible text still carries the hidden marks only when it is a superset; skip those
-                if position == size - 1 and set(own) <= set(changed[position][1]):
-                    continue
-                tested += 1
-                text = f"x {u.normalize(rng.choice(('NFC', 'NFD')), visible)} y"
-                self.assertEqual(km.redact_hidden(text, {hidden}, placeholder), text, f"round={round_no} pos={position} visible={ascii(visible)} hidden={ascii(hidden)}")
-        self.assertGreater(tested, 500)
-
     def test_the_20400_character_budget_holds_with_accented_names_and_trailing_marks(self) -> None:
         import time
 
@@ -765,7 +678,7 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
 
         boundaries = tuple(
             neighbour for neighbour in _AROUND
-            if not (neighbour and (neighbour[0].isalnum() or unicodedata.category(neighbour[0])[0] == "M"))
+            if not (neighbour and (neighbour[0].isalnum() or unicodedata.category(neighbour[0]) in ("Mn", "Mc", "Me", "Cf")))
         )
         items = []
         for n, around in enumerate(boundaries):
@@ -804,6 +717,329 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
         self.assertNotEqual(km.definition_id(a), km.definition_id(b))
         visible = _item("c", content={"meaning": "Value from\nsomething else"})
         self.assertNotEqual(km.render_definition(a, _HIDDEN), km.render_definition(visible, _HIDDEN))
+
+
+_PLACEHOLDER_KEY = "MSG-KRP-HIDDEN-FIELD"
+_INVISIBLE = ("\u200b", "\u200c", "\u200d", "\u00ad", "\u2060", "\ufe0f", "\ufe0e", "\u180b", "\u3164", "\uffa0", "\u115f", "\u1160", "\ufeff", "\u034f", "\u0640", "\u2800", "\u202e")
+_EXTRA_MARKS = ("\u0300", "\u0301", "\u0302", "\u0308", "\u0323", "\u0327", "\u030a", "\u20dd", "\u0653")
+# name, True when a letter of the same script may touch the name (its skeleton edge is not an ASCII word character)
+_NAME_FAMILIES = (
+    ("caf\u00e9", False), ("r\u00e9sum\u00e9", False), ("\u00d1and\u00fa", False), ("na\u00efve", False), ("store_costs", False),
+    ("Stra\u00dfe", False), ("ti\u1ebfng vi\u1ec7t", False), ("\u0110\u00e0 N\u1eb5ng", False), ("account_users", False),
+    ("\u03ac\u03bb\u03c6\u03b1", True), ("\u0395\u03bb\u03bb\u03ac\u03b4\u03b1", True), ("\u03c0\u03cc\u03bb\u03b7", True),
+    ("\ud55c\uae00", True), ("\uac12", True), ("\uac01", True), ("\uac00\ub098\ub2e4", True), ("\ub9e4\ucd9c", True), ("\uc78a\ub2e4", True),
+    ("\u30ac\u30b9", True), ("\u3071\u3093", True), ("\u30ab\u30bf\u30ab\u30ca", True), ("\u3072\u3089\u304c\u306a", True),
+    ("\u58f2\u4e0a", True), ("\u9500\u552e\u989d", True),
+    ("\u0645\u0628\u064a\u0639\u0627\u062a", True), ("\u0643\u062a\u0627\u0628", True), ("\u06a9\u062a\u0627\u0628", True), ("\u06cc\u06a9", True),
+    ("\u05e9\u05dc\u05d5\u05dd", True), ("\u05de\u05db\u05d9\u05e8\u05d5\u05ea", True), ("\u05e1\u05d9\u05db\u05d5\u05dd", True),
+)
+# letters a reader takes for the same letter (written here, not read from the code under test)
+_LOOKALIKES = {
+    "\u0643": "\u06a9", "\u06a9": "\u0643", "\u064a": "\u06cc", "\u06cc": "\u064a", "\u0649": "\u06cc",
+    "\u05dd": "\u05de", "\u05df": "\u05e0", "\u05da": "\u05db", "\u05e3": "\u05e4", "\u05e5": "\u05e6", "\u05de": "\u05dd",
+    "i": "\u0131", "\u0131": "i",
+}
+_LIGATURES = {"ffi": "\ufb03", "ffl": "\ufb04", "ff": "\ufb00", "fi": "\ufb01", "fl": "\ufb02"}
+_NEIGHBOUR_TEXT = (("", ""), ("Total of ", " amount"), ("(", ")"), ("x: ", ", y"), ("\n", "\n"), ("a. ", ".\tz"))
+_NEIGHBOUR_LETTERS = (("", ""), ("\u03c3", "\u03c3"), ("\u05d5", "\u05d5"), ("\u0627", "\u0627"), ("\u306e", "\u306f"), ("\uc0c8", "\uc774"), ("\u58f2", "\u4e0a"))
+
+
+def _compat_reverse() -> dict[str, list[str]]:
+    import unicodedata as u
+
+    forms: dict[str, list[str]] = {}
+    for code in [*range(0x3130, 0x3190), *range(0xFF01, 0xFFEF), *range(0xFE70, 0xFEFD), *range(0xFB1D, 0xFB50), *range(0x2460, 0x24EB)]:
+        char = chr(code)
+        flat = u.normalize("NFKD", char)
+        if flat != char and len(flat) == 1:
+            forms.setdefault(flat, []).append(char)
+    return forms
+
+
+def _typed_jamo(name: str) -> str:
+    """The name as separate compatibility jamo (what is typed without composing): built from the Unicode NAMES of the jamo."""
+    import unicodedata as u
+
+    reverse = {u.normalize("NFKD", chr(code)): chr(code) for code in range(0x3131, 0x318F)}
+    out = []
+    for jamo in u.normalize("NFD", name):
+        label = u.name(jamo, "")
+        if label.startswith("HANGUL JONGSEONG "):
+            try:
+                jamo = u.lookup("HANGUL CHOSEONG " + label[len("HANGUL JONGSEONG "):])
+            except KeyError:
+                pass
+        out.append(reverse.get(jamo, jamo))
+    return "".join(out)
+
+
+class TestHiddenNamesAreNeverShownInAnySpelling(unittest.TestCase):
+    """WO-G3-KNOW S5b re-plan R1: fail closed. A hidden name that can be read in the text is hidden; showing a different name that
+    looks alike is accepted, a missed name is not. The expected text is built from the pieces, never computed by the code under test."""
+
+    placeholder = get_message(_PLACEHOLDER_KEY)
+
+    def hide(self, text: str, *names: str) -> str:
+        return km.redact_hidden(text, set(names), self.placeholder)
+
+    def test_scout_corpus(self) -> None:
+        w = self.placeholder
+        cases = (
+            ("a\u0345b", ("ab",), w), ("a\u3164b", ("ab",), w), ("a\u0640b", ("ab",), w), ("a\u2800b", ("ab",), w),
+            ("\u314e\u314f\u3134\u3131\u3161\u3139", ("\ud55c\uae00",), w), ("\u3131\u314f\u3144", ("\uac12",), w),
+            ("\u30ac", ("\u30ab\u309b",), w), ("\u30ab\u309b", ("\u30ac",), w), ("\u05e9\u05dc\u05d5\u05de\u05d5", ("\u05e9\u05dc\u05d5\u05dd",), w + "\u05d5"),
+            ("\u0131", ("i",), w), ("i", ("\u0131",), w), ("\uff76\uff9e", ("\u30ac",), w), ("\ufb01le", ("file",), w), ("\u0130", ("i",), w),
+            ("\u00df", ("ss",), w), ("\u0130", ("\u0130",), w), ("\u00df", ("\u00df",), w),
+            ("x\u0301store_costs", ("store_costs",), "x\u0301store_costs"), ("xstore_costs", ("store_costs",), "xstore_costs"),
+            ("store_costsx", ("store_costs",), "store_costsx"), ("store_costs_", ("store_costs",), "store_costs_"),
+            ("store_costs\u0301x", ("store_costs",), "store_costs\u0301x"),
+            ("\u1fb3\u0323", (km.normalize_hidden_name("\u1fb3"),), w), ("\u03b1\u0345\u0323", (km.normalize_hidden_name("\u1fb3"),), w),
+            ("\u1fb3", ("\u03b1",), w), ("\u03b1\u03b9", ("\u1fb3",), w),
+        )
+        for text, names, expected in cases:
+            with self.subTest(text=ascii(text), names=ascii(names)):
+                self.assertEqual(self.hide(text, *names), expected)
+
+    def test_a_normalized_name_hides_what_the_raw_name_hides(self) -> None:
+        """The registry holds NFKC + case-fold names; they must hide exactly what the raw spelling hides."""
+        for raw, text in (("\u30ab\u309b", "\u30ac"), ("\u30ab\u309b\u30b9", "\u30ac\u30b9"), ("\u1fb3", "\u03b1\u0345"), ("\u00b4\u00e9", "\u00e9"), ("\u0130D", "i\u0307d")):
+            with self.subTest(raw=ascii(raw)):
+                self.assertEqual(self.hide(text, km.normalize_hidden_name(raw)), self.hide(text, raw))
+                self.assertNotEqual(self.hide(text, km.normalize_hidden_name(raw)), text)
+
+    def test_prior_audit_probes_leading_marks_invisible_marks_and_attached_particles(self) -> None:
+        w = self.placeholder
+        name = "\u0301caf\u00e9"
+        for before in ("x ", "(", "\n", "Total: ", ""):
+            for after in ("\u0323", "\u0301\u0323", ""):
+                with self.subTest(before=ascii(before), after=ascii(after)):
+                    shown = self.hide(before + name + after, km.normalize_hidden_name(name))
+                    self.assertNotIn("caf", shown)
+                    self.assertEqual(shown, before + w)
+        for text, expected in (
+            ("store_costs\ufe0f", w), ("store_costs\u034f", w), ("store_costs\u20dd", w), ("\ufe0fstore_costs", w), ("a store_costs\ufe0e b", "a " + w + " b"),
+            ("(\u0301store_costs\u0301)", "(\u0301" + w + ")"),
+        ):
+            with self.subTest(text=ascii(text)):
+                self.assertEqual(self.hide(text, "store_costs"), expected)
+        self.assertEqual(self.hide("\u58f2\u4e0a\u306f", "\u58f2\u4e0a"), w + "\u306f")
+        self.assertEqual(self.hide("\ub9e4\ucd9c\uc774", "\ub9e4\ucd9c"), w + "\uc774")
+        self.assertEqual(self.hide("\u0648\u0627\u0644\u0645\u0628\u064a\u0639\u0627\u062a", "\u0645\u0628\u064a\u0639\u0627\u062a"), "\u0648\u0627\u0644" + w)
+        self.assertEqual(self.hide("r\u00e9sum\u00e9", "resume"), w, "fail closed: an accented spelling of a hidden name is hidden too")
+        self.assertEqual(self.hide("re\u0301sume", "resume"), w)
+        self.assertEqual(self.hide("resum\u00e9x", "resume"), "resum\u00e9x", "a different word stays")
+
+    def test_a_name_made_only_of_marks_is_still_hidden(self) -> None:
+        w = self.placeholder
+        self.assertEqual(self.hide("(\u09c7\u09be) total", "\u09cb"), f"({w}) total")
+
+    def test_ascii_names_keep_ascii_word_boundaries_in_every_neighbourhood(self) -> None:
+        import unicodedata
+
+        rng = random.Random(20261301)
+        word = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+        visible = checked = 0
+        for _ in range(600):
+            name = "".join(rng.choice(word) for _ in range(rng.randint(3, 12)))
+            changed = list(name)
+            slot = rng.randrange(len(name))
+            changed[slot] = rng.choice([c for c in word if c.lower() != name[slot].lower()])
+            others = (
+                "".join(changed), rng.choice(word) + name, name + rng.choice(word), name[:slot] + name[slot + 1:],
+                "x\u0301" + name, name + "\u0301x", "\u00e9" + name, name + "\u00e9",
+            )
+            for text in others:
+                unmarked = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.category(c).startswith("M"))
+                if re.search(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", unmarked, re.IGNORECASE):
+                    continue
+                checked += 1
+                shown = self.hide(f"a {text} b", name)
+                self.assertEqual(shown, f"a {text} b", f"name={name!r} text={text!r}")
+                visible += 1
+        self.assertGreater(checked, 2500)
+        self.assertEqual(visible, checked)
+
+    def test_different_hangul_syllables_stay_visible(self) -> None:
+        for hidden, other in (("\uac00", "\uac01"), ("\uac00", "\uac04"), ("\uac00", "\uac11"), ("\uc544", "\uc548"), ("\uac12", "\uac00")):
+            with self.subTest(hidden=hidden, other=other):
+                self.assertEqual(self.hide(other, hidden), other)
+                self.assertEqual(self.hide("x " + other + " y", hidden), "x " + other + " y")
+        rng = random.Random(20261302)
+        pairs = 0
+        for _ in range(400):
+            lead, vowel, tail = rng.randrange(19), rng.randrange(21), rng.randrange(1, 28)
+            plain = chr(0xAC00 + (lead * 21 + vowel) * 28)
+            full = chr(ord(plain) + tail)
+            pairs += 1
+            self.assertEqual(self.hide(full, plain), full, f"{plain!r} must not hide {full!r}")
+            self.assertEqual(self.hide(f"({full})", plain), f"({full})")
+            self.assertEqual(self.hide(plain, full), plain)
+            other_vowel = chr(0xAC00 + (lead * 21 + (vowel + 1 + rng.randrange(20)) % 21) * 28)
+            self.assertEqual(self.hide(other_vowel, plain), other_vowel)
+        self.assertGreaterEqual(pairs, 200)
+
+    def test_seeded_every_spelling_of_a_hidden_name_is_hidden_at_start_middle_and_end(self) -> None:
+        import unicodedata as u
+
+        rng = random.Random(20261303)
+        reverse = _compat_reverse()
+        w = self.placeholder
+        tested = 0
+        for round_no in range(500):
+            name, attach = rng.choice(_NAME_FAMILIES)
+            variants = [u.normalize(form, name) for form in ("NFC", "NFD", "NFKC", "NFKD")] + [name.upper(), name.lower()]
+            # per-character compatibility and look-alike spellings
+            flat = u.normalize("NFKD", name)
+            variants.append("".join(rng.choice([c, *reverse.get(c, []), *([_LOOKALIKES[c]] if c in _LOOKALIKES else [])]) for c in flat))
+            if "\uac00" <= name[0] <= "\ud7a3":
+                variants.append(_typed_jamo(name))
+            for plain, ligature in _LIGATURES.items():
+                if plain in name:
+                    variants.append(name.replace(plain, ligature))
+            spelled = rng.choice(variants)
+            letters = [c for c in spelled]
+            cut = rng.randrange(1, len(letters) + 1)
+            before_marks = "".join(rng.choice(_EXTRA_MARKS) for _ in range(rng.choice((0, 0, 1, 2))))
+            if rng.random() < 0.5:  # invisible characters and extra marks inside, never before the first letter's mark
+                letters.insert(cut, "".join(rng.choice(_INVISIBLE + _EXTRA_MARKS) for _ in range(rng.randint(1, 3))))
+            tail = "".join(rng.choice(_INVISIBLE + _EXTRA_MARKS) for _ in range(rng.choice((0, 0, 1, 3))))
+            lead = rng.choice(_INVISIBLE) if rng.random() < 0.3 else ""
+            shown_name = lead + "".join(letters) + tail
+            head, foot = rng.choice(_NEIGHBOUR_LETTERS if attach and rng.random() < 0.5 else _NEIGHBOUR_TEXT)
+            for hidden in ({name}, {km.normalize_hidden_name(name)}):
+                tested += 1
+                got = km.redact_hidden(head + before_marks + shown_name + foot, hidden, w)
+                self.assertEqual(got, head + before_marks + w + foot, f"round={round_no} name={ascii(name)} text={ascii(head + before_marks + shown_name + foot)}")
+        self.assertGreaterEqual(tested, 1000)
+
+    def test_seeded_hidden_name_is_hidden_among_other_hidden_names_and_repeats(self) -> None:
+        rng = random.Random(20261304)
+        w = self.placeholder
+        names = [name for name, _ in _NAME_FAMILIES]
+        for _ in range(60):
+            chosen = rng.sample(names, 4)
+            text = " | ".join(chosen + chosen[:2])
+            shown = km.redact_hidden(text, set(chosen), w)
+            self.assertEqual(shown, " | ".join([w] * 6))
+
+    def test_every_assigned_character_has_a_stable_skeleton_and_marks_and_invisibles_have_none(self) -> None:
+        import unicodedata as u
+
+        compute = km._skeleton_char.__wrapped__  # skip the cache: this scan touches every character
+        trailing = km._TRAILING
+        checked = 0
+        for code in range(0x110000):
+            char = chr(code)
+            kind = u.category(char)
+            if kind in ("Cn", "Co", "Cs"):
+                continue
+            out = compute(char, False, False)
+            checked += 1
+            if kind in ("Mn", "Mc", "Me", "Cf") or char in km._IGNORABLE:
+                self.assertEqual(out, (), f"U+{code:04X} is invisible")
+            for item, flag in out:
+                self.assertTrue(not flag or item in trailing or item in km._LEADING, f"U+{code:04X} flagged non-jamo")
+                again = compute(item, False, False)
+                self.assertEqual(tuple(piece for piece, _ in again), (item,), f"U+{code:04X} skeleton is not a fixed point")
+                self.assertEqual(item, item.casefold())
+        self.assertGreater(checked, 100000)
+        self.assertEqual(compute("\u0345", True, False), (("\u03b9", False),))
+        self.assertEqual(compute("\u0345", False, False), ())
+
+    def test_canonical_and_compatibility_spellings_of_any_text_give_one_skeleton(self) -> None:
+        import unicodedata as u
+
+        rng = random.Random(20261305)
+        pool = [chr(c) for c in range(0x110000) if u.category(chr(c)) not in ("Cn", "Co", "Cs", "Cc")]
+        for _ in range(3000):
+            text = "".join(rng.choice(pool) for _ in range(rng.randint(1, 3)))
+            for keep in (False, True):
+                base = km._skeleton(text, keep)[0]
+                for form in ("NFC", "NFD"):
+                    self.assertEqual(km._skeleton(u.normalize(form, text), keep)[0], base, f"{ascii(text)} {form} keep={keep}")
+
+    def test_every_decomposable_character_has_the_skeleton_of_its_decompositions(self) -> None:
+        """Successor of the old normalization-view parity sweep (that view is gone): the skeleton of a character in a sentence equals
+        the skeleton of its canonical and compatibility decompositions, in both matching modes."""
+        import unicodedata as u
+
+        checked = 0
+        for code in range(0x110000):
+            char = chr(code)
+            if not u.decomposition(char):
+                continue
+            for keep in (False, True):
+                base = km._skeleton("x " + char + " y", keep)[0]
+                for form in ("NFD", "NFKD"):
+                    raw = u.normalize(form, char)
+                    self.assertEqual(km._skeleton("x " + raw + " y", keep)[0], base, f"U+{code:04X} {form} keep={keep} {ascii(raw)}")
+                checked += 1
+        self.assertGreater(checked, 5000)
+
+    def test_a_text_is_always_hidden_by_itself_and_by_its_normalized_form(self) -> None:
+        import unicodedata as u
+
+        rng = random.Random(20261306)
+        pool = [chr(c) for c in range(0x110000) if u.category(chr(c)) not in ("Cn", "Co", "Cs", "Cc", "Zs", "Zl", "Zp")]
+        hidden_count = 0
+        for _ in range(4000):
+            text = "".join(rng.choice(pool) for _ in range(rng.randint(1, 3)))
+            if not km._skeleton(text, False)[0] and not km._skeleton(text, False, True)[0]:
+                continue
+            for name in (text, km.normalize_hidden_name(text)):
+                if not (km._skeleton(name, False)[0] or km._skeleton(name, False, True)[0]):
+                    continue
+                hidden_count += 1
+                self.assertNotEqual(km.redact_hidden(text, {name}, self.placeholder), text, f"{ascii(text)} vs {ascii(name)}")
+        self.assertGreater(hidden_count, 3000)
+
+    def test_every_compatibility_letter_is_hidden_by_its_ascii_form(self) -> None:
+        import unicodedata as u
+
+        checked = 0
+        for code in range(0x110000):
+            char = chr(code)
+            flat = u.normalize("NFKD", char)
+            if flat == char or not flat.isascii() or not flat.isalnum() or len(flat) > 3:
+                continue
+            checked += 1
+            self.assertEqual(self.hide(f" {char} ", flat), f" {self.placeholder} ", f"U+{code:04X} {flat!r}")
+            self.assertEqual(self.hide(f" {flat} ", char), f" {self.placeholder} ", f"U+{code:04X} {flat!r}")
+        self.assertGreater(checked, 800)
+
+    def test_long_texts_and_worst_cases_stay_fast(self) -> None:
+        import time
+
+        text = ("caf\u00e9\u0323 store_costs\u0301 \uff76\uff9e\uff7d \uac00\u11a8 \u05e9\u05dc\u05d5\u05de\u05d5 ") * 800
+        names = {"caf\u00e9", "store_costs", "\u30ac\u30b9", "\uac01", "\u05e9\u05dc\u05d5\u05dd"}
+        started = time.perf_counter()
+        shown = km.redact_hidden(text[:20000], names, self.placeholder)
+        self.assertLess(time.perf_counter() - started, 2.0)
+        self.assertNotIn("store_costs", shown)
+        for attack in ("a" * 20000, "\u0301" * 20000, "a\u0301" * 10000, "\u200b" * 20000, "a b " * 5000, "\uac00" * 10000):
+            started = time.perf_counter()
+            km.redact_hidden(attack, {"aa", "a b", "\uac00\uac00", "store_costs"}, self.placeholder)
+            self.assertLess(time.perf_counter() - started, 2.0, repr(attack[:8]))
+
+    def test_the_generated_table_names_its_files_version_and_licence(self) -> None:
+        from autorag.engine import unicode_fold_table as table
+
+        header = table.__doc__ or ""
+        for name in ("UnicodeData.txt", "DerivedCoreProperties.txt", "HangulSyllableType.txt", "confusables.txt"):
+            self.assertIn(name, header)
+        self.assertEqual(len(re.findall(r"sha256 [0-9a-f]{64}", header)), 4)
+        self.assertEqual(header.count("https://www.unicode.org/Public/"), 4)
+        self.assertIn("Unicode License v3", header)
+        self.assertIn(table.UNICODE_VERSION, header)
+        self.assertTrue(set(km._TRAILING_TO_LEADING) <= km._TRAILING)
+        self.assertTrue(set(km._TRAILING_TO_LEADING.values()) <= km._LEADING)
+        for char in ("\u200b", "\u3164", "\uffa0", "\u115f", "\u1160", "\u0640", "\u2800", "\U000e0001", "\ufe0f", "\u00ad"):
+            self.assertIn(char, km._IGNORABLE)
+
+    def test_the_old_cluster_code_is_gone(self) -> None:
+        for dead in ("_clusters", "_segments", "_view", "_joins_previous", "_compat", "_contains_marks", "_mark_view", "_normalized_text_view", "_ORPHAN", "_HANGUL_L"):
+            self.assertFalse(hasattr(km, dead), dead)
+
 
 
 class TestClashDescribesEveryDistinctDefinition(unittest.TestCase):

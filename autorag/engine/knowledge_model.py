@@ -10,13 +10,13 @@ import json
 import re
 import unicodedata
 import yaml
-from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Collection, Literal, Sequence, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autorag.engine import config as _config
+from autorag.engine import unicode_fold_table as _fold_table
 from autorag.engine.config import get_message
 
 AUTHORITY_NAMES: tuple[str, ...] = ("verified_admin", "installed_pack", "authoritative_document", "data_evidence", "model_draft")
@@ -201,216 +201,195 @@ def item_sha256(doc: dict[str, Any]) -> str:
     return sha256_hex(canonical_json(doc))
 
 
-_HANGUL_L = (("\u1100", "\u115f"), ("\ua960", "\ua97c"))
-_HANGUL_V = (("\u1160", "\u11a7"), ("\ud7b0", "\ud7c6"))
-_HANGUL_T = (("\u11a8", "\u11ff"), ("\ud7cb", "\ud7fb"))
-_HANGUL_SYLLABLES = (("\uac00", "\ud7a3"),)
+def _expand(pairs: str) -> frozenset[str]:
+    """Every character in the generated range table (a string of first/last character pairs)."""
+    return frozenset(chr(code) for first, last in zip(pairs[0::2], pairs[1::2]) for code in range(ord(first), ord(last) + 1))
 
 
-def _in_ranges(char: str, ranges: tuple[tuple[str, str], ...]) -> bool:
-    return any(low <= char <= high for low, high in ranges)
+def _pair_map(pairs: str) -> dict[str, str]:
+    return dict(zip(pairs[0::2], pairs[1::2]))
 
 
-@functools.cache  # keys are single characters: at most one entry per distinct Unicode character seen (finite), never a customer string
-def _compat(char: str) -> str:
-    """One character with its compatibility form applied (half-width kana, compatibility jamo, ligatures). NFKC of a text equals NFKC
-    of the concatenated per-character forms, so this is context-free and only canonical composition is left across characters."""
-    return unicodedata.normalize("NFKC", char) or char
+_IGNORABLE = _expand(_fold_table.IGNORABLE_RANGES)
+_LEADING = _expand(_fold_table.HANGUL_LEADING_RANGES)
+_VOWEL = _expand(_fold_table.HANGUL_VOWEL_RANGES)
+_TRAILING = _expand(_fold_table.HANGUL_TRAILING_RANGES)
+_TRAILING_TO_LEADING = _pair_map(_fold_table.TRAILING_TO_LEADING)
+_LETTER_FOLDS = _pair_map(_fold_table.LETTER_FOLDS)
+_IOTA_SUBSCRIPT = "\u0345"  # the one mark whose case fold is a letter (iota); handled by two matching modes
+_SPACE = " "
+_MARKS = ("Mn", "Mc", "Me")
+_FORMAT = "Cf"
 
 
-def _joins_previous(previous: str, char: str) -> bool:
-    """True when `char` can take part in a canonical composition with the text before it, so both stay one segment. After the
-    compatibility forms are applied the only second halves of a canonical composition are combining marks (any M* character, also
-    after a symbol or letter, not after space, punctuation or a control character) and Hangul V / T jamo after an L / V jamo or a syllable."""
-    lead = _compat(char)[0]
-    last = _compat(previous)[-1]
-    if unicodedata.category(lead)[0] == "M":
-        # no canonical composite has a space, punctuation or control character as its base; a symbol can have one (`<` + U+0338)
-        return unicodedata.category(last)[0] not in "ZPC"
-    if _in_ranges(last, _HANGUL_L) and _in_ranges(lead, _HANGUL_V):
-        return True
-    return _in_ranges(lead, _HANGUL_T) and (_in_ranges(last, _HANGUL_V) or _in_ranges(last, _HANGUL_SYLLABLES))
+def _is_mark(char: str) -> bool:
+    return unicodedata.category(char) in _MARKS
 
 
-_ORPHAN = "\x00"  # stands where a mark has no base before it, so a match never runs across it
+def _is_droppable(char: str, keep_marks: bool = False) -> bool:
+    """A mark, a format character or a default-ignorable character: invisible to the skeleton (`keep_marks`: marks are kept)."""
+    return (_is_mark(char) and not keep_marks) or unicodedata.category(char) == _FORMAT or char in _IGNORABLE
 
 
-def _clusters(folded: str, *, orphans: bool) -> tuple[str, list[tuple[str, ...]]] | None:
-    """NFD text as base characters with nonzero-CCC marks; leading marks form an explicit orphan cluster."""
-    bases: list[str] = []
-    marks: list[list[str]] = []
-    for char in unicodedata.normalize("NFD", folded):
-        if unicodedata.combining(char) > 0:
-            if bases:
-                marks[-1].append(char)
+def _strip(text: str, keep_iota: bool, keep_marks: bool) -> str:
+    return "".join(char for char in text if not _is_droppable(char, keep_marks) or (keep_iota and char == _IOTA_SUBSCRIPT))
+
+
+def _is_spacing_mark(decomposed: str, keep_iota: bool) -> bool:
+    """A spacing form of a mark (U+309B, U+00B4 ...) decomposes to a space plus marks only; it has no skeleton."""
+    return len(decomposed) > 1 and decomposed[0] == _SPACE and not _strip(decomposed[1:], keep_iota, False)
+
+
+@functools.cache  # keys are (single character, two flags): at most four entries per distinct Unicode character seen (finite), never a customer string
+def _skeleton_char(char: str, keep_iota: bool, keep_marks: bool = False) -> tuple[tuple[str, bool], ...]:
+    """The skeleton of ONE source character: marks, format and default-ignorable characters dropped; NFKD, case fold, NFKD again and
+    drop again until nothing changes; then the generated folds (trailing jamo to leading jamo, Hebrew final forms, Persian/Arabic
+    kaf and yeh, dotless i); every white-space character is one space. Each item carries `True` when it came from a trailing jamo.
+    `keep_iota` keeps U+0345 so that its case fold (iota) is part of the skeleton; the default drops it like any other mark.
+    `keep_marks` keeps every mark: only for a hidden name made of nothing but marks (it has no ordinary skeleton)."""
+    if char == _IOTA_SUBSCRIPT and not keep_iota and not keep_marks:
+        return ()
+    text = _strip(char, keep_iota, keep_marks)
+    seen = {text}
+    while True:
+        decomposed = unicodedata.normalize("NFKD", text)
+        if not keep_marks and _is_spacing_mark(decomposed, keep_iota):
+            return ()
+        folded = _strip(unicodedata.normalize("NFKD", _strip(decomposed, keep_iota, keep_marks).casefold()), keep_iota, keep_marks)
+        if folded in seen:
+            break
+        seen.add(folded)
+        text = folded
+    return tuple(
+        (_SPACE, False) if item.isspace() else (_TRAILING_TO_LEADING.get(item) or _LETTER_FOLDS.get(item, item), item in _TRAILING)
+        for item in text
+    )
+
+
+def _skeleton(text: str, keep_iota: bool, keep_marks: bool = False) -> tuple[str, list[bool], list[int], list[int]]:
+    """The skeleton of a whole text (concatenated per-character skeletons, white-space runs collapsed to one space), the
+    trailing-jamo flag of each skeleton character and the source span [start, stop) each came from. Linear in the text length."""
+    chars: list[str] = []
+    flags: list[bool] = []
+    starts: list[int] = []
+    stops: list[int] = []
+    for index, char in enumerate(text):
+        for item, trailing in _skeleton_char(char, keep_iota, keep_marks):
+            if item == _SPACE and chars and chars[-1] == _SPACE:
+                stops[-1] = index + 1
                 continue
-            bases.append(_ORPHAN)
-            marks.append([char])
-            continue
-        bases.append(char)
-        marks.append([])
-    return "".join(bases), [tuple(m) for m in marks]
+            chars.append(item)
+            flags.append(trailing)
+            starts.append(index)
+            stops.append(index + 1)
+    return "".join(chars), flags, starts, stops
 
 
-def _contains_marks(have: tuple[tuple[str, int], ...], need: tuple[tuple[str, int], ...]) -> bool:
-    available = Counter(have)
-    required = Counter(need)
-    if any(available[mark] < count for mark, count in required.items()):
+def _without_spacing_marks(name: str) -> str:
+    """The name without a white-space character that is directly followed by a mark. NFKC turns a spacing mark (U+309B) into exactly
+    that (space + combining mark), and the registry holds NFKC forms, so such a name must also be searched without that space."""
+    return "".join(char for index, char in enumerate(name) if not (char.isspace() and index + 1 < len(name) and _is_mark(name[index + 1])))
+
+
+def _is_ascii_word(char: str) -> bool:
+    return char.isascii() and (char.isalnum() or char == "_")
+
+
+def _hangul_class(char: str, trailing: bool) -> str:
+    """L (leading), V (vowel) or T (trailing, even after its fold to a leading jamo) for a Hangul jamo; empty for anything else."""
+    if trailing:
+        return "T"
+    if char in _LEADING:
+        return "L"
+    return "V" if char in _VOWEL else ""
+
+
+def _edges_allow(name: tuple[str, list[bool]], text: tuple[str, list[bool]], position: int) -> bool:
+    """Boundary rules in skeleton space. An ASCII letter, digit or underscore at a name edge must not touch another one (a whole
+    identifier); Hangul jamo edges must not cut a syllable (a leading or vowel jamo must not be followed by a vowel, a vowel or
+    trailing jamo not by a trailing one, a leading not by a leading; a name starting with a leading jamo must not follow a leading
+    one, a name starting with a vowel must not follow a leading or vowel jamo). Every other edge is no boundary: over-redaction is
+    accepted, a missed name is not."""
+    chars, flags = name
+    shown, shown_flags = text
+    stop = position + len(chars)
+    if _is_ascii_word(chars[0]) and position and _is_ascii_word(shown[position - 1]):
         return False
-    extra = available - required
-    return all(mark[1] > 0 for mark in extra.elements())
+    if _is_ascii_word(chars[-1]) and stop < len(shown) and _is_ascii_word(shown[stop]):
+        return False
+    first = _hangul_class(chars[0], flags[0])
+    if first and position:
+        before = _hangul_class(shown[position - 1], shown_flags[position - 1])
+        if (first == "L" and before == "L") or (first == "V" and before in ("L", "V")):
+            return False
+    last = _hangul_class(chars[-1], flags[-1])
+    if last and stop < len(shown):
+        after = _hangul_class(shown[stop], shown_flags[stop])
+        if (last in ("L", "V") and after == "V") or (last in ("V", "T") and after == "T") or (last == "L" and after == "L"):
+            return False
+    return True
 
 
-def _normalized_text_view(shown: str) -> tuple[str, list[tuple[int, int]], list[int]]:
-    """Return full-text NFD(NFKC+casefold) and source spans, canonically reordered in linear time."""
-    compatibility: list[tuple[str, tuple[int, int], int]] = []
-    for source_index, char in enumerate(shown):
-        source_ccc = unicodedata.combining(char)
-        for normalized in unicodedata.normalize("NFKD", char):
-            compatibility.append((normalized, (source_index, source_index + 1), source_ccc))
-
-    def canonical_order(atoms: list[tuple[str, tuple[int, int], int]]) -> list[tuple[str, tuple[int, int], int]]:
-        ordered: list[tuple[str, tuple[int, int], int]] = []
-        buckets: dict[int, list[tuple[str, tuple[int, int], int]]] = {}
-
-        def flush() -> None:
-            for ccc in sorted(buckets):
-                ordered.extend(buckets[ccc])
-            buckets.clear()
-
-        for atom in atoms:
-            ccc = unicodedata.combining(atom[0])
-            if ccc == 0:
-                flush()
-                ordered.append(atom)
-            else:
-                buckets.setdefault(ccc, []).append(atom)
-        flush()
-        return ordered
-
-    compatibility = canonical_order(compatibility)
-    folded_atoms: list[tuple[str, tuple[int, int], int]] = []
-    for char, span, source_ccc in compatibility:
-        for folded in char.casefold():
-            for normalized in unicodedata.normalize("NFD", folded):
-                folded_atoms.append((normalized, span, source_ccc))
-    ordered = canonical_order(folded_atoms)
-    return "".join(char for char, _, _ in ordered), [span for _, span, _ in ordered], [ccc for _, _, ccc in ordered]
-
-
-def _mark_view(
-    folded: str, spans: list[tuple[int, int]], source_cccs: list[int],
-) -> tuple[str, list[tuple[tuple[str, int], ...]], list[tuple[int, int]]]:
-    """Build base/mark clusters from the full normalized view, retaining each cluster's source extent."""
-    bases: list[str] = []
-    marks: list[list[tuple[str, int]]] = []
-    base_spans: list[tuple[int, int]] = []
-    for char, (start, stop), source_ccc in zip(folded, spans, source_cccs):
-        ccc = unicodedata.combining(char) or source_ccc
-        if ccc > 0:
-            if bases:
-                marks[-1].append((char, ccc))
-                old_start, old_stop = base_spans[-1]
-                base_spans[-1] = (min(old_start, start), max(old_stop, stop))
-            else:
-                bases.append(_ORPHAN)
-                marks.append([(char, ccc)])
-                base_spans.append((start, stop))
-            continue
-        bases.append(char)
-        marks.append([])
-        base_spans.append((start, stop))
-    return "".join(bases), [tuple(group) for group in marks], base_spans
-
-
-def _segments(shown: str) -> list[tuple[int, int]]:
-    """Split into (start, stop) segments: a base character plus every following character that can compose into it."""
-    pieces: list[tuple[int, int]] = []
-    start = 0
-    for index in range(1, len(shown)):
-        if not _joins_previous(shown[index - 1], shown[index]):
-            pieces.append((start, index))
-            start = index
-    if shown:
-        pieces.append((start, len(shown)))
-    return pieces
-
-
-def _view(
-    shown: str, pieces: list[tuple[int, int]], fold: Callable[[str], str],
-) -> tuple[str, list[tuple[int, int]], list[int]]:
-    """The folded text of every segment joined, the source span of each folded character and the segment number of each."""
-    parts: list[str] = []
-    spans: list[tuple[int, int]] = []
-    owners: list[int] = []
-    for number, (start, stop) in enumerate(pieces):
-        folded = fold(shown[start:stop])
-        parts.append(folded)
-        spans.extend([(start, stop)] * len(folded))
-        owners.extend([number] * len(folded))
-    return "".join(parts), spans, owners
+def _extend_span(shown: str, start: int, stop: int, name_starts_with_mark: bool, keep_iota: bool, keep_marks: bool) -> tuple[int, int]:
+    """Take in what belongs to the match but has no skeleton: to the right every character with an empty skeleton (marks, format and
+    default-ignorable characters, spacing and half-width voiced marks); to the left only format and default-ignorable characters (a
+    mark on the left belongs to the character before it, unless the hidden name itself starts with a mark)."""
+    while stop < len(shown) and not _skeleton_char(shown[stop], keep_iota, keep_marks):
+        stop += 1
+    while start and (
+        shown[start - 1] in _IGNORABLE or unicodedata.category(shown[start - 1]) == _FORMAT or (name_starts_with_mark and _is_mark(shown[start - 1]))
+    ):
+        start -= 1
+    return start, stop
 
 
 def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str | None = None) -> str:
-    """The one display-time redaction: every hidden name (whole identifier, any case) becomes the strings placeholder.
-    The caller passes names explicitly; an empty collection means none hidden. Normalized text and offsets are built in one full-text pass.
+    """The one display-time redaction: every hidden name becomes the strings placeholder. Fail closed: a name that is shown in any
+    spelling is hidden; a name that is hidden when it should not be is accepted.
+    The caller passes names explicitly; an empty collection means none hidden.
 
-    Matching uses the full NFKC+casefold view at Unicode word boundaries. A second canonical-decomposition view keeps each hidden
-    name's own marks exact; only extra nonzero-CCC marks after its final name cluster are absorbed."""
+    Both texts are reduced to a skeleton (`_skeleton_char`: marks, format and default-ignorable characters dropped, compatibility
+    forms, case and the generated folds applied, white space collapsed) with a map back to the source characters, and the name's
+    skeleton is searched in the text's. Boundaries are checked in skeleton space (`_edges_allow`); the redacted source span is
+    extended over the invisible characters that belong to the match (`_extend_span`); overlapping or touching spans merge into one
+    placeholder. Linear apart from the plain substring search per name."""
     shown = str(text)
-    raw_names = {str(n) for n in hidden_names if n}
-    names = {normalize_hidden_name(name) for name in raw_names}
-    if not names:
+    names = sorted({str(n) for n in hidden_names if n}, key=len, reverse=True)
+    if not names or not shown:
         return shown
-    is_word = lambda char: bool(char) and (char == "_" or char.isalnum() or unicodedata.category(char)[0] == "M")
+    modes = [False]
+    if any(_skeleton_char(char, True) != _skeleton_char(char, False) for char in set(shown).union(*names)):
+        modes.append(True)  # a U+0345 or a letter that decomposes to it: also match with its iota case fold
     matches: list[tuple[int, int]] = []
-    # Normalize the full text, decomposed only to map characters back to source spans.
-    folded_text, spans, source_cccs = _normalized_text_view(shown)
-    for name in sorted(names, key=len, reverse=True):
-        pattern = unicodedata.normalize("NFD", name)
-        offset = 0
-        while True:
-            pos = folded_text.find(pattern, offset)
-            if pos < 0:
-                break
-            stop = pos + len(pattern)
-            offset = pos + 1
-            left = folded_text[pos - 1] if pos else ""
-            right = folded_text[stop] if stop < len(folded_text) else ""
-            if not (is_word(left) or is_word(right)):
-                source_start = min(span[0] for span in spans[pos:stop])
-                source_stop = max(span[1] for span in spans[pos:stop])
-                matches.append((source_start, source_stop))
-    # Exact internal marks; only extra marks on the final matched cluster may be absorbed.
-    base_text, marks, base_spans = _mark_view(folded_text, spans, source_cccs)
-    for name in sorted(raw_names, key=len, reverse=True):
-        name_view, name_spans, name_cccs = _normalized_text_view(name)
-        need_base, need_marks, _ = _mark_view(name_view, name_spans, name_cccs)
-        if not need_base:
-            continue
-        last = len(need_base) - 1
-        offset = 0
-        while True:
-            pos = base_text.find(need_base, offset)
-            if pos < 0:
-                break
-            stop = pos + len(need_base)
-            offset = pos + 1
-            left = base_text[pos - 1] if pos else ""
-            right = base_text[stop] if stop < len(base_text) else ""
-            if is_word(left) or is_word(right):
-                continue
-            if all(marks[pos + i] == need_marks[i] for i in range(last)) and _contains_marks(marks[pos + last], need_marks[last]):
-                source_start = min(span[0] for span in base_spans[pos:stop])
-                source_stop = max(span[1] for span in base_spans[pos:stop])
-                matches.append((source_start, source_stop))
+    views: dict[tuple[bool, bool], tuple[str, list[bool], list[int], list[int]]] = {}
+    searches = [(name, name) for name in names]
+    searches.extend((name, plain) for name in names if (plain := _without_spacing_marks(name)) != name)
+    for keep_iota in modes:
+        for name, spelled in searches:
+            name_skeleton, name_flags, _, _ = _skeleton(spelled, keep_iota)
+            keep_marks = not name_skeleton  # a name made only of marks is searched with its marks
+            if keep_marks:
+                name_skeleton, name_flags, _, _ = _skeleton(spelled, keep_iota, True)
+                if not name_skeleton:
+                    continue
+            if (keep_iota, keep_marks) not in views:
+                views[(keep_iota, keep_marks)] = _skeleton(shown, keep_iota, keep_marks)
+            skeleton, flags, starts, stops = views[(keep_iota, keep_marks)]
+            leading_mark = _is_mark(name[0])
+            offset = 0
+            while True:
+                position = skeleton.find(name_skeleton, offset)
+                if position < 0:
+                    break
+                offset = position + 1
+                if _edges_allow((name_skeleton, name_flags), (skeleton, flags), position):
+                    matches.append(_extend_span(shown, starts[position], stops[position + len(name_skeleton) - 1], leading_mark, keep_iota, keep_marks))
     if not matches:
         return shown
     word = placeholder if placeholder is not None else get_message("MSG-KRP-HIDDEN-FIELD")
-    # Leftmost first, longer first; overlapping matches merge into one redacted span so no part of a name survives.
     chosen: list[list[int]] = []
-    for start, stop in sorted(matches, key=lambda pair: (pair[0], -(pair[1] - pair[0]))):
-        if chosen and start < chosen[-1][1]:
+    for start, stop in sorted(matches):
+        if chosen and start <= chosen[-1][1]:
             chosen[-1][1] = max(chosen[-1][1], stop)
             continue
         chosen.append([start, stop])
