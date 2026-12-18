@@ -418,6 +418,16 @@ class TestWordCacheFollowsTheFileContent(unittest.TestCase):
                 path.write_text("messages:\n  MSG-KRP-DEF-kind: New label\n", encoding="utf-8")
                 self.assertEqual(km._word("MSG-KRP-DEF-kind"), "New label")
 
+    def test_strings_read_oserror_becomes_fixed_config_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "strings.yaml"
+            path.write_text("messages:\n  MSG-KRP-DEF-kind: label\n", encoding="utf-8")
+            with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=NS(strings_path=path)), \
+                    mock.patch.object(Path, "read_bytes", autospec=True, side_effect=PermissionError("private OS detail")):
+                with self.assertRaisesRegex(km._config.ConfigError, "unreadable:strings") as caught:
+                    km._word("MSG-KRP-DEF-kind")
+                self.assertNotIn("private OS detail", str(caught.exception))
+
     def test_word_cache_uses_config_service_errors_for_invalid_root_and_missing_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "strings.yaml"
@@ -460,14 +470,22 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
         literal = _item("literal", content={"nested": {"(mapping)": [["(hidden field)", 2], ["(hidden field)", 1]]}})
         rendered_mapping = km.render_definition(mapping, _HIDDEN)
         rendered_literal = km.render_definition(literal, _HIDDEN)
-        same = rendered_mapping == rendered_literal
-        print(same)
-        self.assertFalse(same)
+        self.assertNotEqual(rendered_mapping, rendered_literal)
 
-    def test_a_real_list_and_a_collided_mapping_remain_distinguishable(self) -> None:
-        mapping = _item("mapping", content={"nested": {"account_users": 2, "store_costs": 1}})
-        listed = _item("listed", content={"nested": [["(hidden field 1)", 2], ["(hidden field 2)", 1]]})
-        self.assertNotEqual(km.render_definition(mapping, _HIDDEN), km.render_definition(listed, _HIDDEN))
+    def test_containing_hidden_names_that_redact_to_one_key_keep_both_values(self) -> None:
+        collided = {"cost of store_costs": 1, "cost of account_users": 2}
+        raw = km._redact_raw(collided, frozenset(_HIDDEN), "(hidden field)")
+        self.assertEqual(len(raw), 2)
+        self.assertEqual(sorted(raw.values()), [1, 2])
+        a = _item("a", content={"nested": collided})
+        b = _item("b", content={"nested": {"cost of store_costs": 2}})
+        self.assertNotEqual(km.render_definition(a, _HIDDEN), km.render_definition(b, _HIDDEN))
+
+    def test_multiple_colliding_key_groups_keep_all_values(self) -> None:
+        collided = {"x store_costs": 1, "x account_users": 2, "y store_costs": 3, "y account_users": 4}
+        raw = km._redact_raw(collided, frozenset(_HIDDEN), "(hidden field)")
+        self.assertEqual(len(raw), 4)
+        self.assertEqual(sorted(raw.values()), [1, 2, 3, 4])
 
     def test_redaction_matches_nfkc_casefold_names_and_text(self) -> None:
         cases = (

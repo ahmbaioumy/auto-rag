@@ -345,15 +345,15 @@ class TestIncomparableScopes(unittest.TestCase):
     def _statuses(self, *items: km.KnowledgeItem) -> list[str]:
         return kr.item_statuses(list(items), self.DAY, self.SETTINGS)
 
-    def test_the_conf_005_items_are_current_for_their_own_scopes(self) -> None:
+    def test_the_conf_005_items_are_conflicts_even_when_each_wins_its_own_scope(self) -> None:
         items = {i.item_id: i for i in _fixture_items().items}
         pair = [items["i005a"], items["i005b"]]
-        self.assertEqual(kr.item_statuses(pair, self.DAY, self.SETTINGS), [kr.ITEM_CURRENT, kr.ITEM_CURRENT])
+        self.assertEqual(kr.item_statuses(pair, self.DAY, self.SETTINGS), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
 
     def test_compatible_scopes_with_different_content_are_both_a_conflict(self) -> None:
         a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
         b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
-        self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_CURRENT])
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
 
     def test_a_past_overlap_does_not_change_report_date_status(self) -> None:
         a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), dt.date(2026, 4, 1), "f1", item_id="a")
@@ -375,20 +375,20 @@ class TestIncomparableScopes(unittest.TestCase):
         b = _plain("installed_pack", {"region": "s"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
         self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_CURRENT])
 
-    def test_compatible_scopes_with_the_same_formula_are_current_for_their_own_scopes(self) -> None:
+    def test_compatible_scopes_with_the_same_formula_still_conflict_at_merged_scope(self) -> None:
         a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
         b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 1, 1), None, "f1", item_id="b")
-        self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_CURRENT])
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
 
     def test_a_nested_scope_with_a_different_rank_is_not_a_conflict(self) -> None:
         a = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "f1", item_id="a")
         b = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
         self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_OUTRANKED])
 
-    def test_an_untraceable_merged_scope_does_not_hide_an_own_scope_winner(self) -> None:
+    def test_an_untraceable_merged_scope_blocks_a_traceable_own_scope_winner(self) -> None:
         a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
         u = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 1, 1), None, "f2", item_id="u", traceable=False)
-        self.assertEqual(self._statuses(a, u), [kr.ITEM_CURRENT, kr.ITEM_UNTRACEABLE])
+        self.assertEqual(self._statuses(a, u), [kr.ITEM_BLOCKED, kr.ITEM_UNTRACEABLE])
 
     def test_a_merged_scope_needs_confirmation_and_blocks_its_draft_items(self) -> None:
         a = _plain("model_draft", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
@@ -655,7 +655,9 @@ class TestProperties(unittest.TestCase):
                 out = kr.resolve(item.subject, item.scope, day, _Items(items), settings)
                 if status == kr.ITEM_CURRENT:
                     self.assertIn(item.item_id, out.winner_ids, f"seed={_PROPERTY_SEED + 1} round={round_no}")
-                if item.item_id in out.winner_ids:
+                group = [candidate for candidate in items if candidate.subject == item.subject]
+                merged = kr._merged_scope_statuses(group, day, settings)
+                if item.item_id in out.winner_ids and item.item_id not in merged:
                     self.assertEqual(status, kr.ITEM_CURRENT, f"winner {item.item_id} has status {status}; seed={_PROPERTY_SEED + 1} round={round_no}")
                 checked += 1
         self.assertGreater(checked, 100)

@@ -208,20 +208,36 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
     names = {normalize_hidden_name(str(n)) for n in hidden_names if n}
     if not names:
         return shown
-    # Normalize each growing prefix and retain source spans for any suffix that
-    # normalization rewrites. This handles class-0 compositions such as Hangul
-    # jamo and Bengali/Oriya two-part vowels as well as combining marks.
-    folded_text = ""
+    # Normalize each grapheme-like segment once. Marks stay with their starter;
+    # Hangul L/V/T jamo and Indic split-vowel marks also share a segment so
+    # class-0 compositions retain a source-span mapping without rescanning prefixes.
+    normalized_parts: list[str] = []
     spans: list[tuple[int, int]] = []
-    for source_end in range(1, len(shown) + 1):
-        normalized_prefix = normalize_hidden_name(shown[:source_end])
-        common = 0
-        limit = min(len(folded_text), len(normalized_prefix))
-        while common < limit and folded_text[common] == normalized_prefix[common]:
-            common += 1
-        source_start = min((span[0] for span in spans[common:]), default=source_end - 1)
-        folded_text = normalized_prefix
-        spans = spans[:common] + [(source_start, source_end)] * (len(normalized_prefix) - common)
+    piece_start = 0
+    piece = ""
+    hangul_l = lambda c: "\u1100" <= c <= "\u115f" or "\ua960" <= c <= "\ua97c"
+    hangul_v = lambda c: "\u1160" <= c <= "\u11a7" or "\ud7b0" <= c <= "\ud7c6"
+    hangul_t = lambda c: "\u11a8" <= c <= "\u11ff" or "\ud7cb" <= c <= "\ud7fb"
+    for index, char in enumerate(shown):
+        category = unicodedata.category(char)
+        previous_category = unicodedata.category(piece[-1]) if piece else ""
+        joins = bool(piece) and (
+            (category.startswith("M") and previous_category[0] not in "ZPS")
+            or (piece and hangul_l(piece[-1]) and hangul_v(char))
+            or (piece and hangul_v(piece[-1]) and hangul_t(char))
+        )
+        if piece and not joins:
+            normalized_piece = normalize_hidden_name(piece)
+            normalized_parts.append(normalized_piece)
+            spans.extend([(piece_start, index)] * len(normalized_piece))
+            piece_start = index
+            piece = ""
+        piece += char
+    if piece:
+        normalized_piece = normalize_hidden_name(piece)
+        normalized_parts.append(normalized_piece)
+        spans.extend([(piece_start, len(shown))] * len(normalized_piece))
+    folded_text = "".join(normalized_parts)
     matches: list[tuple[int, int]] = []
     for name in sorted(names, key=len, reverse=True):
         offset = 0
@@ -286,7 +302,10 @@ def _word(message_id: str, **fields: Any) -> str:
     path = Path(str(service.strings_path))
     if not path.is_file():
         raise _config.ConfigError(f"missing:strings:{path}")
-    content = path.read_bytes()
+    try:
+        content = path.read_bytes()
+    except OSError as exc:
+        raise _config.ConfigError(f"unreadable:strings:{path}") from exc
     content_key = hashlib.sha256(content).hexdigest()
     key = (str(path), content_key, message_id)
     if key not in _WORDS:
@@ -343,31 +362,28 @@ _Redact = Callable[[Any], Any]
 
 
 def _redact_raw(value: Any, names: frozenset[str], word: str) -> Any:
-    """Redact the RAW value (text, list items, mapping keys and values) before anything encodes it; a mapping whose keys collapse
-        to the same placeholder becomes an explicitly marked mapping so no value or container type is lost."""
+    """Redact raw values before encoding; collided mapping keys get distinct configured labels."""
     if isinstance(value, str):
         return redact_hidden(value, names, word)
     if isinstance(value, list):
         return [_redact_raw(v, names, word) for v in value]
     if isinstance(value, dict):
-        entries = sorted(value.items(), key=lambda kv: str(kv[0]))
+        entries = sorted(value.items(), key=lambda kv: (str(kv[0]), type(kv[0]).__name__, repr(kv[0])))
         pairs = [(str(k), redact_hidden(str(k), names, word), _redact_raw(v, names, word)) for k, v in entries]
         groups: dict[str, list[tuple[str, str, Any]]] = {}
         for pair in pairs:
             groups.setdefault(pair[1], []).append(pair)
         reserved = {rendered for rendered, group in groups.items() if len(group) == 1}
         output: dict[str, Any] = {}
+        ordinal = 1
         for rendered, group in groups.items():
             if len(group) == 1:
                 original, _, nested = group[0]
                 output[rendered] = nested
                 continue
-            hidden_group = [entry for entry in group if normalize_hidden_name(entry[0]) in names]
-            visible_group = [entry for entry in group if normalize_hidden_name(entry[0]) not in names]
-            for original, key, nested in visible_group:
-                output[key] = nested
-            ordinal = 1
-            for _, _, nested in hidden_group:
+            # A literal numbered placeholder in real content can still resemble a hidden key;
+            # that residual is accepted, like a literal hidden-field placeholder value.
+            for _, _, nested in group:
                 key = _word(_MSG_HIDDEN_NUMBERED, number=ordinal)
                 while key in reserved or key in output:
                     ordinal += 1

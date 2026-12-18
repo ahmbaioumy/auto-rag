@@ -202,11 +202,13 @@ def _item_status(
         return ITEM_NOT_YET if _not_yet(item, day) else ITEM_EXPIRED
     if not item.traceable:
         return ITEM_UNTRACEABLE
+    # A compatible merged scope can be refused even when this item wins alone;
+    # surface that conflict/blocking warning before assigning its own-scope winner label.
+    if item.item_id in merged:
+        return merged[item.item_id]
     out = resolve(item.subject, item.scope, day, _Fixed(same_subject), settings)
     if item.item_id in out.winner_ids:
         return ITEM_CURRENT
-    if item.item_id in merged:
-        return merged[item.item_id]
     if out.reason == REASON_CONFLICT and item.item_id in {s.item_id for s in out.sides}:
         return ITEM_CONFLICT
     if out.reason == REASON_NEEDS_CONFIRMATION and item.authority == _DRAFT:
@@ -254,8 +256,7 @@ def _merged_scope_statuses(same_subject: Sequence[km.KnowledgeItem], day: _dt.da
 
 
 def item_statuses(items: Sequence[km.KnowledgeItem], as_of: _dt.date, settings: ResolveSettings) -> list[str]:
-    """One status per item, in the same order, decided by the same `resolve()` rules: `current` only for an item resolve() would pick,
-    and `blocked` when a report-date merged-scope refusal prevents a usable answer."""
+    """Return one status per item: merged-scope refusals can mark own-scope winners conflict/blocked; otherwise resolver winners are current."""
     by_subject: dict[str, list[km.KnowledgeItem]] = {}
     for item in items:
         by_subject.setdefault(item.subject, []).append(item)
