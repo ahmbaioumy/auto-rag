@@ -210,7 +210,7 @@ def _in_ranges(char: str, ranges: tuple[tuple[str, str], ...]) -> bool:
     return any(low <= char <= high for low, high in ranges)
 
 
-@functools.cache
+@functools.cache  # keys are single characters: at most one entry per distinct Unicode character seen (finite), never a customer string
 def _compat(char: str) -> str:
     """One character with its compatibility form applied (half-width kana, compatibility jamo, ligatures). NFKC of a text equals NFKC
     of the concatenated per-character forms, so this is context-free and only canonical composition is left across characters."""
@@ -231,10 +231,36 @@ def _joins_previous(previous: str, char: str) -> bool:
     return _in_ranges(lead, _HANGUL_T) and (_in_ranges(last, _HANGUL_V) or _in_ranges(last, _HANGUL_SYLLABLES))
 
 
-def _base_form(text: str) -> str:
-    """The segment without its combining marks."""
-    decomposed = unicodedata.normalize("NFD", normalize_hidden_name(text))
-    return unicodedata.normalize("NFC", "".join(c for c in decomposed if not unicodedata.category(c).startswith("M")))
+_ORPHAN = "\x00"  # stands where a mark has no base before it, so a match never runs across it
+
+
+def _clusters(folded: str, *, orphans: bool) -> tuple[str, list[tuple[str, ...]]] | None:
+    """The NFD form of folded text as base characters, each with its combining marks in canonical order. A mark with no base before it
+    becomes an `_ORPHAN` base (text) or makes the whole text unusable (a hidden name that starts with a mark: `None`)."""
+    bases: list[str] = []
+    marks: list[list[str]] = []
+    for char in unicodedata.normalize("NFD", folded):
+        if unicodedata.category(char)[0] == "M":
+            if marks:
+                marks[-1].append(char)
+                continue
+            if not orphans:
+                return None
+            bases.append(_ORPHAN)
+            marks.append([])
+            continue
+        bases.append(char)
+        marks.append([])
+    return "".join(bases), [tuple(m) for m in marks]
+
+
+def _contains_marks(have: tuple[str, ...], need: tuple[str, ...]) -> bool:
+    spare = list(have)
+    for mark in need:
+        if mark not in spare:
+            return False
+        spare.remove(mark)
+    return True
 
 
 def _segments(shown: str) -> list[tuple[int, int]]:
@@ -272,37 +298,60 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
 
     A hidden name matches when the NFKC + casefold form of the shown text contains the NFKC + casefold name at word boundaries; the
     folded text is built segment by segment (a segment is closed under canonical composition, see `_joins_previous`) with a map back to
-    the source span of every folded character. A second view without combining marks lets a name still match when its LAST character
-    carries a following mark (`store_costs` + U+0301); marks anywhere before the end are not ignored (`resume` never hides `résumé`)."""
+    the source span of every folded character. A second view (base characters with their marks) keeps the name's own marks exact on every character and lets
+    only its LAST character carry extra marks (`café` + U+0323, `store_costs` + U+0301); a mark anywhere else must be the name's own (`resume` never hides `résumé`)."""
     shown = str(text)
     names = {normalize_hidden_name(str(n)) for n in hidden_names if n}
     if not names:
         return shown
     pieces = _segments(shown)
     identifier = lambda char: bool(char) and (char.isascii() and (char.isalnum() or char == "_"))
-    altered = [_base_form(shown[a:b]) != normalize_hidden_name(shown[a:b]) for a, b in pieces]
-    altered_before = [0]
-    for flag in altered:
-        altered_before.append(altered_before[-1] + int(flag))
     matches: list[tuple[int, int]] = []
-    for fold, stripped in ((normalize_hidden_name, False), (_base_form, True)):
-        folded_text, spans, owners = _view(shown, pieces, fold)
-        for name in sorted(names, key=len, reverse=True):
-            offset = 0
-            while True:
-                pos = folded_text.find(name, offset)
-                if pos < 0:
-                    break
-                stop = pos + len(name)
-                left = folded_text[pos - 1] if pos else ""
-                right = folded_text[stop] if stop < len(folded_text) else ""
-                offset = pos + 1
-                if identifier(left) or identifier(right):
-                    continue
-                first, last = owners[pos], owners[stop - 1]
-                if stripped and altered_before[last] - altered_before[first] > 0:
-                    continue  # a mark inside the name (not after its end) is a different spelling
+    # View A: the NFKC + casefold text itself.
+    folded_text, spans, _ = _view(shown, pieces, normalize_hidden_name)
+    for name in sorted(names, key=len, reverse=True):
+        offset = 0
+        while True:
+            pos = folded_text.find(name, offset)
+            if pos < 0:
+                break
+            stop = pos + len(name)
+            offset = pos + 1
+            left = folded_text[pos - 1] if pos else ""
+            right = folded_text[stop] if stop < len(folded_text) else ""
+            if not (identifier(left) or identifier(right)):
                 matches.append((spans[pos][0], spans[stop - 1][1]))
+    # View B: base characters with their marks. A hidden name keeps its OWN marks exactly on every character; only its last base
+    # character may carry extra marks in the text (they alter that last character, nothing before the end of the name).
+    bases: list[str] = []
+    marks: list[tuple[str, ...]] = []
+    base_spans: list[tuple[int, int]] = []
+    for start, stop in pieces:
+        built = _clusters(normalize_hidden_name(shown[start:stop]), orphans=True)
+        if built is not None:
+            bases.extend(built[0])
+            marks.extend(built[1])
+            base_spans.extend([(start, stop)] * len(built[0]))
+    base_text = "".join(bases)
+    for name in sorted(names, key=len, reverse=True):
+        built = _clusters(name, orphans=False)
+        if built is None or not built[0]:
+            continue
+        need_base, need_marks = built
+        last = len(need_base) - 1
+        offset = 0
+        while True:
+            pos = base_text.find(need_base, offset)
+            if pos < 0:
+                break
+            stop = pos + len(need_base)
+            offset = pos + 1
+            left = base_text[pos - 1] if pos else ""
+            right = base_text[stop] if stop < len(base_text) else ""
+            if identifier(left) or identifier(right):
+                continue
+            if all(marks[pos + i] == need_marks[i] for i in range(last)) and _contains_marks(marks[pos + last], need_marks[last]):
+                matches.append((base_spans[pos][0], base_spans[stop - 1][1]))
     if not matches:
         return shown
     word = placeholder if placeholder is not None else get_message("MSG-KRP-HIDDEN-FIELD")

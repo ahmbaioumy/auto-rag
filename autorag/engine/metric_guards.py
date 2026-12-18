@@ -433,14 +433,17 @@ def _metric_additivity(request: Request, world: _World, names: Iterable[str]) ->
     return kinds[0] if kinds else ""
 
 
-def _finish(decision: Decision, hidden_names: Collection[str]) -> Decision:
+def _finish(decision: Decision, hidden_names: Collection[str], *, message_done: bool = False) -> Decision:
     """The ONE exit every decision leaves through: every owner-visible text (message, notes, side ids) is redacted with the caller's
-    hidden-name registry, whatever refusal built it and whatever parameter carried the name."""
+    hidden-name registry, whatever refusal built it and whatever parameter carried the name. `message_done` is for a message the
+    resolver already rendered: it redacted the source text BEFORE inserting its generated definition IDs, so a second pass would
+    erase those IDs (and never finds more); only the other fields are redacted then."""
     if not hidden_names:
         return decision
     hide = lambda text: km.redact_hidden(text, hidden_names)  # noqa: E731
     return dataclasses.replace(
-        decision, message=hide(decision.message), notes=tuple(hide(n) for n in decision.notes), side_ids=tuple(hide(i) for i in decision.side_ids),
+        decision, message=decision.message if message_done else hide(decision.message),
+        notes=tuple(hide(n) for n in decision.notes), side_ids=tuple(hide(i) for i in decision.side_ids),
     )
 
 
@@ -689,7 +692,7 @@ def plan_resolved(
         return _finish(Decision(
             allowed=False, message_id=out.message_id, message=kr.render_message(out, hidden_names=hidden_names),
             reason=out.reason or out.status, side_ids=tuple(side.item_id for side in out.sides),
-        ), hidden_names)
+        ), hidden_names, message_done=True)
     by_id = {item.item_id: item for item in items}
     item = by_id[out.winner_ids[0]]
     formula = item.content.get("formula_text")

@@ -593,6 +593,76 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
                     self.assertEqual(km.redact_hidden(f"x {raw} y", {hidden}, placeholder), f"x {placeholder} y", f"round={round_no} raw={ascii(raw)} hidden={ascii(hidden)}")
         self.assertGreater(tested, 800)
 
+    def test_an_accented_hidden_name_followed_by_more_marks_is_redacted_in_any_order(self) -> None:
+        import random
+        import unicodedata as u
+
+        rng = random.Random(20261219)
+        pieces = ["caf\u00e9", "r\u00e9sum\u00e9", "\u00f1", "\u00fc", "\u1ebf", "\u1ec7", "\u1eaf", "\u1ed3", "\u03ac", "\u03ad", "\u03ae", "\u03cc",
+                  "\uac01", "\uac00", "\ud55c", "\u304b", "\u30d1", "\u30ac", "store", "a", "e\u0301", "o\u0302\u0301", "n\u0303"]
+        extras = [chr(c) for c in (0x300, 0x301, 0x302, 0x303, 0x304, 0x306, 0x307, 0x308, 0x30a, 0x30b, 0x30c, 0x323, 0x324, 0x327, 0x328, 0x331)]
+        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
+        tested = 0
+        for round_no in range(400):
+            hidden = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 3)))
+            tail = "".join(rng.choice(extras) for _ in range(rng.randint(1, 3)))
+            for form in ("NFC", "NFD", "NFKD"):
+                raw = u.normalize(form, hidden) + tail
+                tested += 1
+                self.assertEqual(km.redact_hidden(f"x {raw} y", {hidden}, placeholder), f"x {placeholder} y", f"round={round_no} form={form} raw={ascii(raw)} hidden={ascii(hidden)}")
+        self.assertGreater(tested, 1000)
+
+    def test_a_visible_name_whose_own_marks_differ_from_the_hidden_name_is_never_redacted(self) -> None:
+        import random
+        import unicodedata as u
+
+        rng = random.Random(20261220)
+        letters = "abcdefnorstuvw"
+        marks = [chr(c) for c in (0x300, 0x301, 0x302, 0x303, 0x308, 0x323, 0x327, 0x30c)]
+        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
+
+        def spell(clusters: list[tuple[str, tuple[str, ...]]]) -> str:
+            return "".join(base + "".join(m) for base, m in clusters)
+
+        tested = 0
+        for round_no in range(400):
+            size = rng.randint(2, 4)
+            clusters = [(rng.choice(letters), tuple(rng.sample(marks, rng.randint(0, 2)))) for _ in range(size)]
+            hidden = u.normalize("NFC", spell(clusters))
+            for position in range(size):
+                changed = list(clusters)
+                base, own = changed[position]
+                if position < size - 1 or own:
+                    # an internal cluster loses / gains / swaps a mark; the last cluster must lose its own marks or swap them
+                    others = [m for m in marks if m not in own]
+                    changed[position] = (base, (rng.choice(others),) if position == size - 1 or rng.random() < 0.5 else own[:-1] if own else (rng.choice(others),))
+                    if position == size - 1 and not own:
+                        continue
+                    if position == size - 1 and own:
+                        changed[position] = (base, (rng.choice(others),))
+                else:
+                    continue
+                visible = spell(changed)
+                if u.normalize("NFD", visible) == u.normalize("NFD", hidden):
+                    continue
+                # the last cluster of the visible text still carries the hidden marks only when it is a superset; skip those
+                if position == size - 1 and set(own) <= set(changed[position][1]):
+                    continue
+                tested += 1
+                text = f"x {u.normalize(rng.choice(('NFC', 'NFD')), visible)} y"
+                self.assertEqual(km.redact_hidden(text, {hidden}, placeholder), text, f"round={round_no} pos={position} visible={ascii(visible)} hidden={ascii(hidden)}")
+        self.assertGreater(tested, 500)
+
+    def test_the_20400_character_budget_holds_with_accented_names_and_trailing_marks(self) -> None:
+        import time
+
+        text = ("caf\u00e9\u0323 store_costs\u0301 \uff76\uff9e\uff7d \uac00\u11a8 ") * 1000
+        text = text[:20400]
+        started = time.perf_counter()
+        shown = km.redact_hidden(text, {"caf\u00e9", "store_costs", "\u30ac\u30b9", "\uac01"})
+        self.assertLess(time.perf_counter() - started, 2.0)
+        self.assertNotIn("store_costs", shown)
+
     def test_a_line_break_before_a_hidden_name_does_not_hide_it_from_the_redaction(self) -> None:
         item = _item("a", content={"meaning": "Value from\nstore_costs"})
         shown = km.render_definition(item, _HIDDEN)

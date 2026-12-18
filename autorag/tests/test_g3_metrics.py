@@ -26,6 +26,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService, get_message
+from autorag.tests.test_g3_definition import _item as _definition_item
 from autorag.testsupport import g3_fixture, g3_metric_model, g3_netguard, g3_oracle
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -590,6 +591,53 @@ class TestHiddenNamesNeverShown(unittest.TestCase):
         out = kr.resolve("cm02_08", {}, _day("2026-06-01"), _Reader(_ITEMS), kr.ResolveSettings.from_config())
         decision = mg.plan_resolved(out, _ITEMS, _private_model(), metric="Safe", dialect=_SQLITE, hidden_names={"cm02_08"})
         self.assertNotIn("cm02_08", decision.message.casefold())
+
+
+class TestResolverMessageKeepsItsGeneratedIds(unittest.TestCase):
+    """plan_resolved passes a rendered resolver message through without a second redaction: generated definition IDs survive."""
+
+    def _clash(self) -> tuple[list[Any], Any]:
+        a = _definition_item("a", content={"meaning": "Value from store_costs"})
+        b = _definition_item("b", content={"meaning": "Value from account_users"})
+        out = kr.resolve("s", {}, dt.date(2026, 6, 15), NS(read_items=lambda: [a, b]), kr.ResolveSettings(km.AUTHORITY_NAMES))
+        self.assertEqual(out.message_id, "MSG-KNW-05")
+        return [a, b], out
+
+    def _refuse(self, items: list[Any], out: Any, hidden: set[str]) -> Any:
+        empty = mg.Model(tables=(), measures=(), dimensions=(), links=())
+        return mg.plan_resolved(out, items, empty, metric="Safe metric", dialect=_SQLITE, hidden_names=hidden)
+
+    def test_generated_definition_ids_survive_the_guard_even_when_they_are_in_the_hidden_set(self) -> None:
+        items, out = self._clash()
+        ids = {km.definition_id(i) for i in items}
+        self.assertEqual(len(ids), 2)
+        hidden = {"store_costs", "account_users"} | ids
+        direct = kr.render_message(out, hidden_names=hidden)
+        decision = self._refuse(items, out, hidden)
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.message_id, out.message_id)
+        self.assertEqual(decision.message, direct, "the guard adds nothing to and removes nothing from the resolver's message")
+        for identifier in ids:
+            self.assertIn("definition id " + identifier, decision.message.lower())
+        for name in ("store_costs", "account_users"):
+            self.assertNotIn(name, decision.message)
+
+    def test_a_hidden_name_that_looks_like_an_eight_hex_id_changes_nothing_more(self) -> None:
+        items, out = self._clash()
+        ids = sorted(km.definition_id(i) for i in items)
+        hidden = {"store_costs", "account_users", "deadbeef", ids[0][:4], "x" + ids[1]}
+        direct = kr.render_message(out, hidden_names=hidden)
+        decision = self._refuse(items, out, hidden)
+        self.assertEqual(decision.message, direct)
+        for identifier in ids:
+            self.assertIn("definition id " + identifier, decision.message.lower())
+
+    def test_the_guards_own_notes_are_still_redacted(self) -> None:
+        items, out = self._clash()
+        decision = self._refuse(items, out, {"store_costs", "account_users", "Safe metric"})
+        for note in decision.notes:
+            self.assertNotIn("store_costs", note)
+            self.assertNotIn("account_users", note)
 
 
 class TestNullGroupsAndRowRatios(unittest.TestCase):
