@@ -608,20 +608,25 @@ class _Built:
             inner = inner.group_by(*[e.copy() for e in entity], *[r.copy() for r in local_refs], *[scope.ref(n) for n in foreign])
             keep: exp.Expression | None = None
         else:
+            time_column_name = table.time_column or ""
             # first / last per entity without a window function: the rows of the period, joined to each entity's earliest / latest date
-            rows = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(table.name)), *foreign_refs).from_(exp.to_table(table.name))
+            # explicit, uniquely named columns (never `table.*` next to extra columns: SQL Server rejects duplicate derived-table names)
+            used = [world.column_home(n)[1] for t in block.terms for n in _names(t.node) if n in world.measures]
+            used += [world.column_home(n)[1] for n in wanted if n not in foreign]
+            kept = list(dict.fromkeys([*(c.name for c in entity), time_column_name, *used]))
+            rows = exp.select(*[exp.column(c, table=table.name) for c in kept], *foreign_refs).from_(exp.to_table(table.name))
             rows = scope.attach(rows)
             if conditions:
                 rows = rows.where(*conditions)
             pick = exp.Max if block.semi == _SEMI_LAST else exp.Min
-            time_column = table.time_column or ""
+            time_column = time_column_name
             edge = exp.select(*[exp.column(c.name, table=_EDGE_ROWS) for c in entity], exp.alias_(pick(this=exp.column(time_column, table=_EDGE_ROWS)), _EDGE_COLUMN))
             edge = edge.from_(rows.subquery(_EDGE_ROWS)).group_by(*[exp.column(c.name, table=_EDGE_ROWS) for c in entity])
             on = exp.and_(
-                *[exp.EQ(this=exp.column(c.name, table=table.name), expression=exp.column(c.name, table=_EDGE)) for c in entity],
+                *[_same_group(exp.column(c.name, table=table.name), exp.column(c.name, table=_EDGE)) for c in entity],
                 exp.EQ(this=exp.column(time_column, table=table.name), expression=exp.column(_EDGE_COLUMN, table=_EDGE)),
             )
-            inner = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(table.name)), *[exp.column(a, table=table.name) for a in foreign.values()])
+            inner = exp.select(*[exp.column(c, table=table.name) for c in kept], *[exp.column(a, table=table.name) for a in foreign.values()])
             inner = inner.from_(rows.subquery(table.name)).join(edge.subquery(_EDGE), on=on)
             keep = None
         outer_scope = _Scope(world, block.table, request.metric, aliased=foreign)
@@ -656,7 +661,7 @@ def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_B
 
     def hook(node: dict[str, Any]) -> exp.Expression | None:
         alias, column = place[id(node)]
-        return exp.Coalesce(this=exp.column(column, table=alias), expressions=[exp.Literal.number(0)])
+        return exp.column(column, table=alias)  # no zero-fill: a missing or all-NULL aggregate stays NULL, as in plain SQL
 
     value = exp.alias_(_Compiler(lambda n: exp.column(n), hook).sql(lifted), VALUE_COLUMN)
     queries = [(alias, b.blockwise()) for alias, b in zip(names, built)]

@@ -1,6 +1,6 @@
 {
   "dialect_for_execution": "sqlite",
-  "generated": "2026-12-18T13:03:19+00:00",
+  "generated": "2026-12-18T21:18:56+00:00",
   "metrics": {
     "all_nine_present": true,
     "cases": [
@@ -92,7 +92,7 @@
         },
         "expected": 420,
         "passed": true,
-        "sql": "SELECT SUM(account_balances.balance) AS value FROM (SELECT account_balances.* FROM (SELECT account_balances.* FROM account_balances WHERE account_balances.snapshot_date >= '2026-02-01' AND account_balances.snapshot_date < '2026-03-01') AS account_balances JOIN (SELECT r.account_id, MAX(r.snapshot_date) AS edge_time FROM (SELECT account_balances.* FROM account_balances WHERE account_balances.snapshot_date >= '2026-02-01' AND account_balances.snapshot_date < '2026-03-01') AS r GROUP BY r.account_id) AS e ON account_balances.account_id = e.account_id AND account_balances.snapshot_date = e.edge_time) AS account_balances",
+        "sql": "SELECT SUM(account_balances.balance) AS value FROM (SELECT account_balances.account_id, account_balances.snapshot_date, account_balances.balance FROM (SELECT account_balances.account_id, account_balances.snapshot_date, account_balances.balance FROM account_balances WHERE account_balances.snapshot_date >= '2026-02-01' AND account_balances.snapshot_date < '2026-03-01') AS account_balances JOIN (SELECT r.account_id, MAX(r.snapshot_date) AS edge_time FROM (SELECT account_balances.account_id, account_balances.snapshot_date, account_balances.balance FROM account_balances WHERE account_balances.snapshot_date >= '2026-02-01' AND account_balances.snapshot_date < '2026-03-01') AS r GROUP BY r.account_id) AS e ON (account_balances.account_id = e.account_id OR (account_balances.account_id IS NULL AND e.account_id IS NULL)) AND account_balances.snapshot_date = e.edge_time) AS account_balances",
         "statements_run": 1
       },
       {

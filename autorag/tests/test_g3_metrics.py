@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -667,26 +668,132 @@ class TestNullGroupsAndRowRatios(unittest.TestCase):
         decision = mg.plan_metric(model, mg.Request(metric="Combined", formula="SUM(x) + SUM(y)", group_by=("g",)), dialect=_SQLITE)
         self.assertIsNotNone(sql_guard.validate_and_bound_sql(decision.sql(_SQLITE), allowed_tables={"a", "b", "d"}, dialect=_SQLITE))
 
-    def test_seeded_multi_fact_totals_equal_a_pure_python_reference_including_null_groups(self) -> None:
+    def test_seeded_multi_fact_results_equal_a_pure_python_reference_with_standard_sql_null_rules(self) -> None:
+        """Random small datasets: NULL amounts, empty facts, NULL group links, groups present in one fact only. Missing or all-NULL
+        aggregates stay NULL (never zero-filled), so a formula's own COALESCE fallback applies; reference written independently."""
         rng = random.Random(_SEED + 7)
-        seen_null = 0
+        formulas = (
+            ("SUM(x) + SUM(y)", lambda x, y: None if x is None or y is None else x + y),
+            ("COALESCE(SUM(x), 7) + SUM(y)", lambda x, y: None if y is None else (7 if x is None else x) + y),
+            ("SUM(x) / SUM(y)", lambda x, y: None if x is None or y is None or y == 0 else x / y),
+        )
+        seen = {"null_group": 0, "one_fact_only": 0, "null_amount_group": 0, "empty_fact": 0}
+
+        def totals(rows: list[tuple[int, Any, Any]], label: dict[Any, Any]) -> dict[Any, Any]:
+            out: dict[Any, Any] = {}
+            for _, did, value in rows:
+                key = label.get(did)
+                if value is None:
+                    out.setdefault(key, None)
+                else:
+                    out[key] = (out.get(key) or 0) + value
+            return out
+
         for round_no in range(150):
             groups = [(n, rng.choice([None, "p", "q"])) for n in range(1, rng.randint(2, 6))]
             ids = [n for n, _ in groups]
-            rows_a = [(n, rng.choice([*ids, None]), rng.randint(0, 9)) for n in range(1, rng.randint(1, 8))]
-            rows_b = [(n, rng.choice([*ids, None]), rng.randint(0, 9)) for n in range(1, rng.randint(1, 8))]
+            amount = lambda: rng.choice([None, None, None, *range(0, 10)])  # noqa: E731
+            rows_a = [(n, rng.choice([*ids, None]), amount()) for n in range(1, rng.randint(1, 8))] if rng.random() > 0.15 else []
+            rows_b = [(n, rng.choice([*ids, None]), amount()) for n in range(1, rng.randint(1, 8))] if rng.random() > 0.15 else []
             conn, model = self._two_facts(rows_a, rows_b, groups)
-            decision = mg.plan_metric(model, mg.Request(metric="c", formula="SUM(x) + SUM(y)", group_by=("g",)), dialect=_SQLITE)
-            self.assertTrue(decision.allowed)
-            got = dict(conn.execute(decision.sql(_SQLITE)).fetchall())
             label = dict(groups)
-            expected: dict[Any, int] = {}
-            for _, did, value in [*rows_a, *rows_b]:
-                key = label.get(did)
-                expected[key] = expected.get(key, 0) + value
-            self.assertEqual(got, expected, f"round={round_no}")
-            seen_null += None in expected
-        self.assertGreater(seen_null, 30)
+            by_a, by_b = totals(rows_a, label), totals(rows_b, label)
+            seen["empty_fact"] += not rows_a or not rows_b
+            seen["null_group"] += None in {*by_a, *by_b}
+            seen["one_fact_only"] += bool(set(by_a) ^ set(by_b))
+            seen["null_amount_group"] += any(v is None for v in (*by_a.values(), *by_b.values()))
+            for formula, reference in formulas:
+                grouped = mg.plan_metric(model, mg.Request(metric="c", formula=formula, group_by=("g",)), dialect=_SQLITE)
+                self.assertTrue(grouped.allowed, grouped.message)
+                got = dict(conn.execute(grouped.sql(_SQLITE)).fetchall())
+                expected = {key: reference(by_a.get(key), by_b.get(key)) for key in {*by_a, *by_b}}
+                self.assertEqual(set(got), set(expected), f"round={round_no} {formula}")
+                for key, value in expected.items():
+                    if value is None:
+                        self.assertIsNone(got[key], f"round={round_no} {formula} group={key}")
+                    else:
+                        self.assertAlmostEqual(got[key], value, places=9, msg=f"round={round_no} {formula} group={key}")
+                total = mg.plan_metric(model, mg.Request(metric="c", formula=formula), dialect=_SQLITE)
+                self.assertTrue(total.allowed, total.message)
+                got_total = conn.execute(total.sql(_SQLITE)).fetchall()
+                every_x = [v for _, _, v in rows_a if v is not None]
+                every_y = [v for _, _, v in rows_b if v is not None]
+                expected_total = reference(sum(every_x) if every_x else None, sum(every_y) if every_y else None)
+                self.assertEqual(len(got_total), 1)
+                if expected_total is None:
+                    self.assertIsNone(got_total[0][0], f"round={round_no} {formula}")
+                else:
+                    self.assertAlmostEqual(got_total[0][0], expected_total, places=9, msg=f"round={round_no} {formula}")
+        for name, count in seen.items():
+            self.assertGreater(count, 30, name)
+
+    def test_seeded_first_and_last_balances_equal_a_reference_with_nullable_grain_parts_and_null_balances(self) -> None:
+        rng = random.Random(_SEED + 11)
+        dates = ["2026-02-01", "2026-02-10", "2026-02-20", "2026-02-28", "2026-03-05", "2026-01-15"]
+        seen = {"null_bucket": 0, "null_balance": 0, "all_null": 0}
+        for round_no in range(150):
+            conn = sqlite3.connect(":memory:")
+            conn.execute("CREATE TABLE balances(account_id TEXT NOT NULL, bucket TEXT, snapshot_date TEXT NOT NULL, balance REAL, UNIQUE(account_id, bucket, snapshot_date))")
+            rows: list[tuple[str, Any, str, Any]] = []
+            for account in rng.sample("ABCDE", rng.randint(0, 4)):
+                bucket = rng.choice([None, "x", "y"])
+                for day in rng.sample(dates, rng.randint(1, 5)):
+                    rows.append((account, bucket, day, rng.choice([None, None, None, *range(1, 50)])))
+            conn.executemany("INSERT INTO balances VALUES (?,?,?,?)", rows)
+            seen["null_bucket"] += any(r[1] is None for r in rows)
+            seen["null_balance"] += any(r[3] is None for r in rows)
+            model = mg.Model(
+                tables=(mg.Table("balances", ("account_id", "bucket", "snapshot_date"), time_column="snapshot_date", time_unit="day"),),
+                measures=(), dimensions=(), links=(), time_units=("day", "month"),
+            )
+            for mode, pick in (("first", min), ("last", max)):
+                model = mg.Model(
+                    tables=model.tables, measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:" + mode),),
+                    dimensions=(), links=(), time_units=("day", "month"),
+                )
+                decision = mg.plan_metric(
+                    model, mg.Request(metric="t", formula="SUM(bal)", period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_SQLITE,
+                )
+                self.assertTrue(decision.allowed, decision.message)
+                inside = [r for r in rows if "2026-02-01" <= r[2] < "2026-03-01"]
+                chosen = []
+                for entity in {(r[0], r[1]) for r in inside}:
+                    mine = [r for r in inside if (r[0], r[1]) == entity]
+                    chosen.append(next(r for r in mine if r[2] == pick(x[2] for x in mine)))
+                values = [r[3] for r in chosen if r[3] is not None]
+                expected = sum(values) if values else None
+                got = conn.execute(decision.sql(_SQLITE)).fetchone()[0]
+                seen["all_null"] += expected is None
+                if expected is None:
+                    self.assertIsNone(got, f"round={round_no} {mode}")
+                else:
+                    self.assertAlmostEqual(got, expected, places=9, msg=f"round={round_no} {mode} rows={rows}")
+        for name, count in seen.items():
+            self.assertGreater(count, 30, name)
+
+    def test_the_nullable_snapshot_key_totals_are_110_and_140_with_and_without_null_buckets(self) -> None:
+        for bucket in (None, "assigned"):
+            conn = sqlite3.connect(":memory:")
+            conn.execute("CREATE TABLE balances(account_id TEXT NOT NULL, bucket TEXT, snapshot_date TEXT NOT NULL, balance REAL NOT NULL, UNIQUE(account_id, bucket, snapshot_date))")
+            conn.executemany(
+                "INSERT INTO balances VALUES (?,?,?,?)",
+                [("A", bucket, "2026-02-01", 100), ("A", bucket, "2026-02-28", 120), ("B", "regular", "2026-02-01", 10), ("B", "regular", "2026-02-28", 20)],
+            )
+            for mode, expected in (("first", 110), ("last", 140)):
+                model = mg.Model(
+                    tables=(mg.Table("balances", ("account_id", "bucket", "snapshot_date"), time_column="snapshot_date", time_unit="day"),),
+                    measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:" + mode),), dimensions=(), links=(),
+                    time_units=("day", "month"),
+                )
+                decision = mg.plan_metric(model, mg.Request(metric="t", formula="SUM(bal)", period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_SQLITE)
+                self.assertEqual(conn.execute(decision.sql(_SQLITE)).fetchone()[0], expected, f"{bucket} {mode}")
+
+    def test_the_formulas_own_fallback_and_unknown_numerator_follow_standard_sql(self) -> None:
+        conn, model = self._two_facts([(1, 1, None)], [(1, 1, 10)], [(1, "p")])
+        for formula, expected in (("COALESCE(SUM(x), 7) + SUM(y)", 17), ("SUM(x) / SUM(y)", None), ("SUM(x) + SUM(y)", None)):
+            decision = mg.plan_metric(model, mg.Request(metric="c", formula=formula), dialect=_SQLITE)
+            self.assertEqual(conn.execute(decision.sql(_SQLITE)).fetchone()[0], expected, formula)
+            self.assertNotRegex(decision.sql(_SQLITE), r"COALESCE\(b\d\.\w+, 0\)", "no injected zero-fill")
 
     def test_summing_minimum_or_maximum_of_row_ratios_is_refused_even_when_flagged(self) -> None:
         for formula in ("SUM(fulfilled / requested)", "MIN(fulfilled / requested)", "MAX(fulfilled / requested)"):
@@ -710,6 +817,101 @@ class TestNullGroupsAndRowRatios(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- the proof script
+
+class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
+    """SQL Server rejects a derived table that exposes one column name twice (SQLite tolerates it): check every allowed plan."""
+
+    @staticmethod
+    def _duplicates(plan: Any) -> list[str]:
+        import sqlglot.expressions as exp
+
+        found: list[str] = []
+        for select in plan.find_all(exp.Select):
+            names = [p.alias_or_name for p in select.expressions if not p.is_star and p.alias_or_name]
+            stars = [p for p in select.expressions if p.is_star or (isinstance(p, exp.Column) and isinstance(p.this, exp.Star))]
+            if stars and isinstance(select.parent, exp.Subquery):
+                found.append("star projection inside a derived table")
+            found.extend(sorted({n for n in names if names.count(n) > 1}))
+        return found
+
+    def _check(self, decision: mg.Decision, tables: set[str], label: str) -> None:
+        from autorag.engine import sql_guard
+
+        self.assertTrue(decision.allowed, f"{label}: {decision.message}")
+        self.assertEqual(self._duplicates(decision.plan), [], label)
+        text = decision.sql(_TSQL)
+        import sqlglot
+
+        reparsed = sqlglot.parse_one(text, read=_TSQL)
+        self.assertEqual(self._duplicates(reparsed), [], f"{label}: {text}")
+        self.assertIsNotNone(sql_guard.validate_and_bound_sql(text, allowed_tables=tables, dialect=_TSQL), label)
+
+    def test_the_rr3_plan_last_balance_by_region_has_unique_columns_and_is_accepted(self) -> None:
+        model = mg.Model(
+            tables=(mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"), mg.Table("regions", ("id",))),
+            measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:last"),),
+            dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("balances", "region_id", "regions", "id"),),
+            time_units=("day", "month"),
+        )
+        for mode in ("first", "last", "avg"):
+            model = mg.Model(
+                tables=model.tables, measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:" + mode),),
+                dimensions=model.dimensions, links=model.links, time_units=model.time_units,
+            )
+            decision = mg.plan_metric(
+                model, mg.Request(metric="b", formula="SUM(bal)", group_by=("region",), period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_TSQL,
+            )
+            self._check(decision, {"balances", "regions"}, mode)
+
+    def test_every_allowed_plan_of_the_g3_cases_and_the_guard_rules_is_unique_in_tsql_and_passes_the_guard(self) -> None:
+        recorded: list[mg.Decision] = []
+        real_metric, real_resolved = mg.plan_metric, mg.plan_resolved
+
+        def metric(*args: Any, **kwargs: Any) -> mg.Decision:
+            decision = real_metric(*args, **kwargs)
+            recorded.append(decision)
+            return decision
+
+        def resolved(*args: Any, **kwargs: Any) -> mg.Decision:
+            decision = real_resolved(*args, **kwargs)
+            recorded.append(decision)
+            return decision
+
+        suite = unittest.TestSuite()
+        for case in (TestG3Cases, TestGuardRules):
+            suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(case))
+        for name in (
+            "test_a_null_group_keeps_its_numbers_across_facts", "test_the_nullable_snapshot_key_totals_are_110_and_140_with_and_without_null_buckets",
+            "test_the_formulas_own_fallback_and_unknown_numerator_follow_standard_sql", "test_sum_over_sum_stays_allowed_and_correct",
+        ):
+            suite.addTest(TestNullGroupsAndRowRatios(name))
+        with mock.patch.object(mg, "plan_metric", metric), mock.patch.object(mg, "plan_resolved", resolved):
+            result = unittest.TestResult()
+            suite.run(result)
+        self.assertEqual(result.failures + result.errors, [])
+        allowed = [d for d in recorded if d.allowed and d.plan is not None]
+        self.assertGreater(len(allowed), 40)
+        for number, decision in enumerate(allowed):
+            self.assertEqual(self._duplicates(decision.plan), [], f"plan {number}")
+            text = decision.sql(_TSQL)
+            import sqlglot
+
+            self.assertEqual(self._duplicates(sqlglot.parse_one(text, read=_TSQL)), [], f"plan {number}: {text}")
+        checked = 0
+        import sqlglot.expressions as sqlglot_exp
+        from autorag.engine import sql_guard
+
+        for decision in allowed:
+
+            try:
+                own = {t.name for t in decision.plan.find_all(sqlglot_exp.Table)}
+                guarded = sql_guard.validate_and_bound_sql(decision.sql(_TSQL), allowed_tables=own, dialect=_TSQL)
+            except Exception as error:  # a plan using a table outside the test list is reported, not hidden
+                self.fail(f"sql_guard rejected an allowed plan: {error}: {decision.sql(_TSQL)}")
+            self.assertIsNotNone(guarded)
+            checked += 1
+        self.assertEqual(checked, len(allowed))
+
 
 class TestProof(unittest.TestCase):
     def test_the_proof_runs_all_nine_cases_and_every_one_passes(self) -> None:
