@@ -10,6 +10,7 @@ import json
 import re
 import unicodedata
 import yaml
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Collection, Literal, Sequence, TypeVar
 
@@ -235,32 +236,91 @@ _ORPHAN = "\x00"  # stands where a mark has no base before it, so a match never 
 
 
 def _clusters(folded: str, *, orphans: bool) -> tuple[str, list[tuple[str, ...]]] | None:
-    """The NFD form of folded text as base characters, each with its combining marks in canonical order. A mark with no base before it
-    becomes an `_ORPHAN` base (text) or makes the whole text unusable (a hidden name that starts with a mark: `None`)."""
+    """NFD text as base characters with nonzero-CCC marks; leading marks form an explicit orphan cluster."""
     bases: list[str] = []
     marks: list[list[str]] = []
     for char in unicodedata.normalize("NFD", folded):
-        if unicodedata.category(char)[0] == "M":
-            if marks:
+        if unicodedata.combining(char) > 0:
+            if bases:
                 marks[-1].append(char)
                 continue
-            if not orphans:
-                return None
             bases.append(_ORPHAN)
-            marks.append([])
+            marks.append([char])
             continue
         bases.append(char)
         marks.append([])
     return "".join(bases), [tuple(m) for m in marks]
 
 
-def _contains_marks(have: tuple[str, ...], need: tuple[str, ...]) -> bool:
-    spare = list(have)
-    for mark in need:
-        if mark not in spare:
-            return False
-        spare.remove(mark)
-    return True
+def _contains_marks(have: tuple[tuple[str, int], ...], need: tuple[tuple[str, int], ...]) -> bool:
+    available = Counter(have)
+    required = Counter(need)
+    if any(available[mark] < count for mark, count in required.items()):
+        return False
+    extra = available - required
+    return all(mark[1] > 0 for mark in extra.elements())
+
+
+def _normalized_text_view(shown: str) -> tuple[str, list[tuple[int, int]], list[int]]:
+    """Return full-text NFD(NFKC+casefold) and source spans, canonically reordered in linear time."""
+    compatibility: list[tuple[str, tuple[int, int], int]] = []
+    for source_index, char in enumerate(shown):
+        source_ccc = unicodedata.combining(char)
+        for normalized in unicodedata.normalize("NFKD", char):
+            compatibility.append((normalized, (source_index, source_index + 1), source_ccc))
+
+    def canonical_order(atoms: list[tuple[str, tuple[int, int], int]]) -> list[tuple[str, tuple[int, int], int]]:
+        ordered: list[tuple[str, tuple[int, int], int]] = []
+        buckets: dict[int, list[tuple[str, tuple[int, int], int]]] = {}
+
+        def flush() -> None:
+            for ccc in sorted(buckets):
+                ordered.extend(buckets[ccc])
+            buckets.clear()
+
+        for atom in atoms:
+            ccc = unicodedata.combining(atom[0])
+            if ccc == 0:
+                flush()
+                ordered.append(atom)
+            else:
+                buckets.setdefault(ccc, []).append(atom)
+        flush()
+        return ordered
+
+    compatibility = canonical_order(compatibility)
+    folded_atoms: list[tuple[str, tuple[int, int], int]] = []
+    for char, span, source_ccc in compatibility:
+        for folded in char.casefold():
+            for normalized in unicodedata.normalize("NFD", folded):
+                folded_atoms.append((normalized, span, source_ccc))
+    ordered = canonical_order(folded_atoms)
+    return "".join(char for char, _, _ in ordered), [span for _, span, _ in ordered], [ccc for _, _, ccc in ordered]
+
+
+def _mark_view(
+    folded: str, spans: list[tuple[int, int]], source_cccs: list[int],
+) -> tuple[str, list[tuple[tuple[str, int], ...]], list[tuple[int, int]]]:
+    """Build base/mark clusters from the full normalized view, retaining each cluster's source extent."""
+    bases: list[str] = []
+    marks: list[list[tuple[str, int]]] = []
+    base_spans: list[tuple[int, int]] = []
+    for char, (start, stop), source_ccc in zip(folded, spans, source_cccs):
+        ccc = unicodedata.combining(char) or source_ccc
+        if ccc > 0:
+            if bases:
+                marks[-1].append((char, ccc))
+                old_start, old_stop = base_spans[-1]
+                base_spans[-1] = (min(old_start, start), max(old_stop, stop))
+            else:
+                bases.append(_ORPHAN)
+                marks.append([(char, ccc)])
+                base_spans.append((start, stop))
+            continue
+        bases.append(char)
+        marks.append([])
+        base_spans.append((start, stop))
+    return "".join(bases), [tuple(group) for group in marks], base_spans
 
 
 def _segments(shown: str) -> list[tuple[int, int]]:
@@ -293,51 +353,41 @@ def _view(
 
 def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str | None = None) -> str:
     """The one display-time redaction: every hidden name (whole identifier, any case) becomes the strings placeholder.
-    The caller passes the names explicitly; an empty collection means "none hidden", never "unknown". A caller that redacts
-    many texts may pass the placeholder it already read. Linear in the text length.
+    The caller passes names explicitly; an empty collection means none hidden. Normalized text and offsets are built in one full-text pass.
 
-    A hidden name matches when the NFKC + casefold form of the shown text contains the NFKC + casefold name at word boundaries; the
-    folded text is built segment by segment (a segment is closed under canonical composition, see `_joins_previous`) with a map back to
-    the source span of every folded character. A second view (base characters with their marks) keeps the name's own marks exact on every character and lets
-    only its LAST character carry extra marks (`café` + U+0323, `store_costs` + U+0301); a mark anywhere else must be the name's own (`resume` never hides `résumé`)."""
+    Matching uses the full NFKC+casefold view at Unicode word boundaries. A second canonical-decomposition view keeps each hidden
+    name's own marks exact; only extra nonzero-CCC marks after its final name cluster are absorbed."""
     shown = str(text)
-    names = {normalize_hidden_name(str(n)) for n in hidden_names if n}
+    raw_names = {str(n) for n in hidden_names if n}
+    names = {normalize_hidden_name(name) for name in raw_names}
     if not names:
         return shown
-    pieces = _segments(shown)
-    identifier = lambda char: bool(char) and (char.isascii() and (char.isalnum() or char == "_"))
+    is_word = lambda char: bool(char) and (char == "_" or char.isalnum() or unicodedata.category(char)[0] == "M")
     matches: list[tuple[int, int]] = []
-    # View A: the NFKC + casefold text itself.
-    folded_text, spans, _ = _view(shown, pieces, normalize_hidden_name)
+    # Normalize the full text, decomposed only to map characters back to source spans.
+    folded_text, spans, source_cccs = _normalized_text_view(shown)
     for name in sorted(names, key=len, reverse=True):
+        pattern = unicodedata.normalize("NFD", name)
         offset = 0
         while True:
-            pos = folded_text.find(name, offset)
+            pos = folded_text.find(pattern, offset)
             if pos < 0:
                 break
-            stop = pos + len(name)
+            stop = pos + len(pattern)
             offset = pos + 1
             left = folded_text[pos - 1] if pos else ""
             right = folded_text[stop] if stop < len(folded_text) else ""
-            if not (identifier(left) or identifier(right)):
-                matches.append((spans[pos][0], spans[stop - 1][1]))
-    # View B: base characters with their marks. A hidden name keeps its OWN marks exactly on every character; only its last base
-    # character may carry extra marks in the text (they alter that last character, nothing before the end of the name).
-    bases: list[str] = []
-    marks: list[tuple[str, ...]] = []
-    base_spans: list[tuple[int, int]] = []
-    for start, stop in pieces:
-        built = _clusters(normalize_hidden_name(shown[start:stop]), orphans=True)
-        if built is not None:
-            bases.extend(built[0])
-            marks.extend(built[1])
-            base_spans.extend([(start, stop)] * len(built[0]))
-    base_text = "".join(bases)
-    for name in sorted(names, key=len, reverse=True):
-        built = _clusters(name, orphans=False)
-        if built is None or not built[0]:
+            if not (is_word(left) or is_word(right)):
+                source_start = min(span[0] for span in spans[pos:stop])
+                source_stop = max(span[1] for span in spans[pos:stop])
+                matches.append((source_start, source_stop))
+    # Exact internal marks; only extra marks on the final matched cluster may be absorbed.
+    base_text, marks, base_spans = _mark_view(folded_text, spans, source_cccs)
+    for name in sorted(raw_names, key=len, reverse=True):
+        name_view, name_spans, name_cccs = _normalized_text_view(name)
+        need_base, need_marks, _ = _mark_view(name_view, name_spans, name_cccs)
+        if not need_base:
             continue
-        need_base, need_marks = built
         last = len(need_base) - 1
         offset = 0
         while True:
@@ -348,10 +398,12 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
             offset = pos + 1
             left = base_text[pos - 1] if pos else ""
             right = base_text[stop] if stop < len(base_text) else ""
-            if identifier(left) or identifier(right):
+            if is_word(left) or is_word(right):
                 continue
             if all(marks[pos + i] == need_marks[i] for i in range(last)) and _contains_marks(marks[pos + last], need_marks[last]):
-                matches.append((base_spans[pos][0], base_spans[stop - 1][1]))
+                source_start = min(span[0] for span in base_spans[pos:stop])
+                source_stop = max(span[1] for span in base_spans[pos:stop])
+                matches.append((source_start, source_stop))
     if not matches:
         return shown
     word = placeholder if placeholder is not None else get_message("MSG-KRP-HIDDEN-FIELD")

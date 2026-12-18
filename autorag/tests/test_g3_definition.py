@@ -562,6 +562,91 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
                 self.assertEqual(km.redact_hidden(visible, {"resume"}), visible)
         self.assertEqual(km.redact_hidden("resume\u0301", {"resume"}), get_message("MSG-KRP-HIDDEN-FIELD"))
 
+    def test_hidden_names_starting_with_marks_and_extra_trailing_marks_are_redacted(self) -> None:
+        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
+        for leading in ("\u0301", "\u0323\u0301", "\u0308\u0327\u0301"):
+            for trailing in ("\u0323", "\u0301\u0323", "\u0323\u0301\u0308"):
+                hidden = leading + "caf\u00e9"
+                text = hidden + trailing
+                with self.subTest(leading=ascii(leading), trailing=ascii(trailing)):
+                    self.assertEqual(km.redact_hidden(text, {hidden}), placeholder)
+
+    def test_seeded_composable_hidden_names_and_all_nfkc_spellings_with_leading_marks(self) -> None:
+        import random
+        import unicodedata as u
+
+        rng = random.Random(20261221)
+        ccc_marks = [chr(code) for code in range(0x300, 0x370) if u.combining(chr(code)) > 0]
+        variants = (
+            ("caf\u00e9",), ("e\u0302\u0301",), ("\u1ebf",), ("\u03ac",),
+            ("\uac01",), ("\uac00",), ("\u304c",), ("\u30ac",),
+        )
+        compatibility = {"\uac00": "\u3131\u314f", "\u30ac": "\uff76\uff9e"}
+        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
+        tested = 0
+        for round_no in range(250):
+            name = "".join(rng.choice(rng.choice(variants)) for _ in range(rng.randint(1, 3)))
+            leading = "".join(rng.choice(ccc_marks) for _ in range(rng.randint(1, 2))) if round_no % 2 == 0 else ""
+            hidden = leading + name
+            expected_nfkc = u.normalize("NFKC", hidden)
+            extra = "".join(rng.choice(ccc_marks) for _ in range(rng.randint(1, 3)))
+            spellings = {u.normalize(form, hidden) for form in ("NFC", "NFD", "NFKC", "NFKD")}
+            if name in compatibility:
+                spellings.add(leading + compatibility[name])
+            for raw in spellings:
+                if u.normalize("NFKC", raw) != expected_nfkc:
+                    continue
+                tested += 1
+                self.assertEqual(
+                    km.redact_hidden(raw + extra, {hidden}, placeholder), placeholder,
+                    f"round={round_no} raw={ascii(raw + extra)} hidden={ascii(hidden)}",
+                )
+        self.assertGreater(tested, 500)
+
+    def test_seeded_different_hangul_and_internal_kana_marks_stay_visible(self) -> None:
+        import random
+        import unicodedata as u
+
+        rng = random.Random(20261222)
+        hangul = [chr(code) for code in range(0xAC00, 0xD7A4)]
+        kana_pairs = (("\u304c\u304d", "\u304b\u304d"), ("\u30ac\u30ca", "\u30ab\u30ca"))
+        checked = 0
+        for _ in range(250):
+            hidden = rng.choice(hangul)
+            visible = rng.choice(hangul)
+            if u.normalize("NFKC", hidden) == u.normalize("NFKC", visible):
+                continue
+            self.assertEqual(km.redact_hidden(visible, {hidden}), visible)
+            checked += 1
+        for hidden, visible in kana_pairs:
+            self.assertNotEqual(km.normalize_hidden_name(hidden), km.normalize_hidden_name(visible))
+            self.assertEqual(km.redact_hidden(visible, {hidden}), visible)
+        self.assertGreater(checked, 200)
+
+    def test_unicode_letter_neighbor_is_not_a_word_boundary(self) -> None:
+        text = "store_costs\u00e9"
+        self.assertEqual(km.redact_hidden(text, {"store_costs"}), text)
+
+    def test_full_text_offset_view_matches_unicode_normalization_for_decompositions(self) -> None:
+        import unicodedata as u
+
+        checked = 0
+        for code in range(0x110000):
+            char = chr(code)
+            if not u.decomposition(char):
+                continue
+            for form in ("NFD", "NFKD"):
+                raw = u.normalize(form, char)
+                if len(raw) < 2:
+                    continue
+                text = "left " + raw + " right"
+                view, source_spans, _ = km._normalized_text_view(text)
+                expected = u.normalize("NFD", km.normalize_hidden_name(text))
+                self.assertEqual(view, expected, f"U+{code:04X} {form} {ascii(raw)}")
+                self.assertEqual(len(view), len(source_spans))
+                checked += 1
+        self.assertGreater(checked, 1000)
+
     def test_every_spelling_with_the_same_nfkc_form_as_a_random_hidden_name_is_redacted(self) -> None:
         import random
         import unicodedata as u
@@ -676,10 +761,16 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
         self.assertEqual(km.render_definition(item), km.render_definition(item, ()))
 
     def test_no_hidden_name_survives_any_neighbour_in_report_clash_message_and_reading_line(self) -> None:
+        import unicodedata
+
+        boundaries = tuple(
+            neighbour for neighbour in _AROUND
+            if not (neighbour and (neighbour[0].isalnum() or unicodedata.category(neighbour[0])[0] == "M"))
+        )
         items = []
-        for n, around in enumerate(_AROUND):
+        for n, around in enumerate(boundaries):
             for m, name in enumerate(sorted(_HIDDEN)):
-                items.append(_hidden_item(f"h{n}_{m}", around, name, _AROUND[(n + 3) % len(_AROUND)]))
+                items.append(_hidden_item(f"h{n}_{m}", around, name, boundaries[(n + 3) % len(boundaries)]))
         page = _render(items, hidden_names=_HIDDEN).lower()
         for name in _HIDDEN:
             self.assertNotIn(name, page)
