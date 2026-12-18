@@ -15,6 +15,7 @@ Data used (all Unicode License v3):
   * HangulSyllableType.txt     -> Hangul leading (L), vowel (V) and trailing (T) jamo ranges
   * UnicodeData.txt            -> names: every trailing jamo -> the leading jamo of the same name; every Hebrew final form -> its
                                   ordinary letter
+  * license.txt                -> the Unicode License v3, copied verbatim into the header
   * confusables.txt (UTS #39)  -> the explicit source list below (Persian/Arabic kaf and yeh, dotless i), each checked to be present
 """
 
@@ -35,8 +36,9 @@ FILES = {
     "DerivedCoreProperties.txt": UCD + "DerivedCoreProperties.txt",
     "HangulSyllableType.txt": UCD + "HangulSyllableType.txt",
     "confusables.txt": f"https://www.unicode.org/Public/security/{VERSION}/confusables.txt",
+    "license.txt": "https://www.unicode.org/license.txt",
 }
-LICENCE_URL = "https://www.unicode.org/license.txt"
+LICENCE_URL = FILES["license.txt"]
 DEFAULT_DATA = REPO / "autorag_staging" / "unicode_data"
 DEFAULT_OUT = REPO / "autorag" / "engine" / "unicode_fold_table.py"
 
@@ -161,6 +163,7 @@ def build(data: Path) -> str:
     sources = [
         f'#   {name}\n#     {FILES[name]}\n#     sha256 {_sha(paths[name])}' for name in sorted(FILES)
     ]
+    licence = _lines(paths["license.txt"])
     header = [
         '"""GENERATED FILE - do not edit. Regenerate with `python PROJECT_HQ/tools/gen_unicode_fold_table.py --download`.',
         "",
@@ -171,11 +174,9 @@ def build(data: Path) -> str:
         *[line.replace("#   ", "  ", 1).replace("#     ", "    ", 1) for source in sources for line in source.split("\n")],
         "",
         f"Licence notice: these tables are derived from Unicode Data Files and are used under the Unicode License v3 ({LICENCE_URL}).",
-        "Copyright (c) 1991-2026 Unicode, Inc. Unicode and the Unicode Logo are registered trademarks of Unicode, Inc. in the U.S. and",
-        "other countries. Permission is hereby granted, free of charge, to any person obtaining a copy of the data files and any",
-        "associated documentation (the Data Files) to deal in the Data Files without restriction, subject to the copyright and",
-        "permission notice appearing in all copies of the Data Files and associated documentation, as set out in the licence text.",
-        "THE DATA FILES ARE PROVIDED AS IS, WITHOUT WARRANTY OF ANY KIND.",
+        "The complete licence text follows, verbatim from that file:",
+        "",
+        *licence,
         "(No separate third-party notices file exists in this repository; this header is the NOTICE entry for the data.)",
         "",
     ]

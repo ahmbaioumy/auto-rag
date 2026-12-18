@@ -220,6 +220,7 @@ _IOTA_SUBSCRIPT = "\u0345"  # the one mark whose case fold is a letter (iota); h
 _SPACE = " "
 _MARKS = ("Mn", "Mc", "Me")
 _FORMAT = "Cf"
+_UNASSIGNED = "Cn"  # not known to this Python's Unicode data: could be a mark added later, so it is invisible to the skeleton (fail closed)
 
 
 def _is_mark(char: str) -> bool:
@@ -227,8 +228,9 @@ def _is_mark(char: str) -> bool:
 
 
 def _is_droppable(char: str, keep_marks: bool = False) -> bool:
-    """A mark, a format character or a default-ignorable character: invisible to the skeleton (`keep_marks`: marks are kept)."""
-    return (_is_mark(char) and not keep_marks) or unicodedata.category(char) == _FORMAT or char in _IGNORABLE
+    """A mark, a format character, an unassigned code point or a default-ignorable character: invisible to the skeleton
+    (`keep_marks`: marks are kept)."""
+    return (_is_mark(char) and not keep_marks) or unicodedata.category(char) in (_FORMAT, _UNASSIGNED) or char in _IGNORABLE
 
 
 def _strip(text: str, keep_iota: bool, keep_marks: bool) -> str:
@@ -304,43 +306,95 @@ def _hangul_class(char: str, trailing: bool) -> str:
     return "V" if char in _VOWEL else ""
 
 
-def _edges_allow(name: tuple[str, list[bool]], text: tuple[str, list[bool]], position: int) -> bool:
+def _edges_allow(name: tuple[str, list[bool]], text: tuple[str, list[bool]], position: int, before: int, after: int) -> bool:
     """Boundary rules in skeleton space. An ASCII letter, digit or underscore at a name edge must not touch another one (a whole
     identifier); Hangul jamo edges must not cut a syllable (a leading or vowel jamo must not be followed by a vowel, a vowel or
     trailing jamo not by a trailing one, a leading not by a leading; a name starting with a leading jamo must not follow a leading
     one, a name starting with a vowel must not follow a leading or vowel jamo). Every other edge is no boundary: over-redaction is
-    accepted, a missed name is not."""
+    accepted, a missed name is not. `before` / `after` are the neighbouring skeleton indexes (-1 / len(text) for none)."""
     chars, flags = name
     shown, shown_flags = text
-    stop = position + len(chars)
-    if _is_ascii_word(chars[0]) and position and _is_ascii_word(shown[position - 1]):
+    if _is_ascii_word(chars[0]) and before >= 0 and _is_ascii_word(shown[before]):
         return False
-    if _is_ascii_word(chars[-1]) and stop < len(shown) and _is_ascii_word(shown[stop]):
+    if _is_ascii_word(chars[-1]) and after < len(shown) and _is_ascii_word(shown[after]):
         return False
     first = _hangul_class(chars[0], flags[0])
-    if first and position:
-        before = _hangul_class(shown[position - 1], shown_flags[position - 1])
-        if (first == "L" and before == "L") or (first == "V" and before in ("L", "V")):
+    if first and before >= 0:
+        neighbour = _hangul_class(shown[before], shown_flags[before])
+        if (first == "L" and neighbour == "L") or (first == "V" and neighbour in ("L", "V")):
             return False
     last = _hangul_class(chars[-1], flags[-1])
-    if last and stop < len(shown):
-        after = _hangul_class(shown[stop], shown_flags[stop])
-        if (last in ("L", "V") and after == "V") or (last in ("V", "T") and after == "T") or (last == "L" and after == "L"):
+    if last and after < len(shown):
+        neighbour = _hangul_class(shown[after], shown_flags[after])
+        if (last in ("L", "V") and neighbour == "V") or (last in ("V", "T") and neighbour == "T") or (last == "L" and neighbour == "L"):
             return False
     return True
 
 
-def _extend_span(shown: str, start: int, stop: int, name_starts_with_mark: bool, keep_iota: bool, keep_marks: bool) -> tuple[int, int]:
-    """Take in what belongs to the match but has no skeleton: to the right every character with an empty skeleton (marks, format and
-    default-ignorable characters, spacing and half-width voiced marks); to the left only format and default-ignorable characters (a
-    mark on the left belongs to the character before it, unless the hidden name itself starts with a mark)."""
-    while stop < len(shown) and not _skeleton_char(shown[stop], keep_iota, keep_marks):
-        stop += 1
-    while start and (
-        shown[start - 1] in _IGNORABLE or unicodedata.category(shown[start - 1]) == _FORMAT or (name_starts_with_mark and _is_mark(shown[start - 1]))
-    ):
-        start -= 1
-    return start, stop
+def _real_neighbours(shown: str, starts: list[int]) -> tuple[list[int], list[int]]:
+    """For the iota matching mode: for every skeleton index, the nearest skeleton index before it / at or after it that does NOT come from
+    a bare U+0345. That mark is invisible in the text, so for the boundary rules its neighbours are the characters around it. Linear."""
+    count = len(starts)
+    previous = [-1] * (count + 1)
+    nearest = -1
+    for index in range(count):
+        previous[index] = nearest
+        if shown[starts[index]] != _IOTA_SUBSCRIPT:
+            nearest = index
+    previous[count] = nearest
+    following = [count] * (count + 1)
+    nearest = count
+    for index in range(count - 1, -1, -1):
+        if shown[starts[index]] != _IOTA_SUBSCRIPT:
+            nearest = index
+        following[index] = nearest
+    return previous, following
+
+
+def _run_starts(flags: list[bool]) -> list[int]:
+    """For every index, where the run of True flags ending at it begins (the index itself when its flag is False). Linear."""
+    starts: list[int] = []
+    for index, flag in enumerate(flags):
+        starts.append(starts[index - 1] if flag and index and flags[index - 1] else index)
+    return starts
+
+
+def _first_false_from(flags: list[bool]) -> list[int]:
+    """For every index, the first index at or after it whose flag is False (len(flags) when none). Linear."""
+    ends = [len(flags)] * (len(flags) + 1)
+    for index in range(len(flags) - 1, -1, -1):
+        ends[index] = ends[index + 1] if flags[index] else index
+    return ends
+
+
+class _Reach:
+    """How far a match may be extended over characters that belong to it but have no skeleton, computed once per text in linear time:
+    to the right over every character with an empty skeleton; to the left over format, unassigned and default-ignorable characters,
+    and, for a hidden name that itself starts with a mark, also over marks."""
+
+    def __init__(self, shown: str) -> None:
+        self.shown = shown
+        self._right: dict[tuple[bool, bool], list[int]] = {}
+        invisible = [unicodedata.category(c) in (_FORMAT, _UNASSIGNED) or c in _IGNORABLE for c in shown]
+        self._plain = _run_starts(invisible)
+        self._invisible = invisible
+        self._with_marks: tuple[list[bool], list[int]] | None = None
+
+    def extend(self, start: int, stop: int, name_starts_with_mark: bool, keep_iota: bool, keep_marks: bool) -> tuple[int, int]:
+        key = (keep_iota, keep_marks)
+        if key not in self._right:
+            self._right[key] = _first_false_from([not _skeleton_char(c, keep_iota, keep_marks) for c in self.shown])
+        stop = self._right[key][stop]
+        if start:
+            if name_starts_with_mark:
+                if self._with_marks is None:
+                    flags = [invisible or _is_mark(c) for invisible, c in zip(self._invisible, self.shown)]
+                    self._with_marks = (flags, _run_starts(flags))
+                flags, runs = self._with_marks
+                start = runs[start - 1] if flags[start - 1] else start
+            else:
+                start = self._plain[start - 1] if self._invisible[start - 1] else start
+        return start, stop
 
 
 def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str | None = None) -> str:
@@ -361,9 +415,11 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
     if any(_skeleton_char(char, True) != _skeleton_char(char, False) for char in set(shown).union(*names)):
         modes.append(True)  # a U+0345 or a letter that decomposes to it: also match with its iota case fold
     matches: list[tuple[int, int]] = []
-    views: dict[tuple[bool, bool], tuple[str, list[bool], list[int], list[int]]] = {}
+    pending: list[tuple[int, int, bool, bool, bool]] = []
+    views: dict[tuple[bool, bool], tuple[str, list[bool], list[int], list[int], list[int] | None, list[int] | None]] = {}
     searches = [(name, name) for name in names]
     searches.extend((name, plain) for name in names if (plain := _without_spacing_marks(name)) != name)
+    empty_names: set[str] = set()
     for keep_iota in modes:
         for name, spelled in searches:
             name_skeleton, name_flags, _, _ = _skeleton(spelled, keep_iota)
@@ -371,10 +427,13 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
             if keep_marks:
                 name_skeleton, name_flags, _, _ = _skeleton(spelled, keep_iota, True)
                 if not name_skeleton:
+                    empty_names.add(name)  # only invisible characters: searched as the exact characters below
                     continue
             if (keep_iota, keep_marks) not in views:
-                views[(keep_iota, keep_marks)] = _skeleton(shown, keep_iota, keep_marks)
-            skeleton, flags, starts, stops = views[(keep_iota, keep_marks)]
+                built = _skeleton(shown, keep_iota, keep_marks)
+                near = _real_neighbours(shown, built[2]) if keep_iota else (None, None)
+                views[(keep_iota, keep_marks)] = (*built, *near)
+            skeleton, flags, starts, stops, previous, following = views[(keep_iota, keep_marks)]
             leading_mark = _is_mark(name[0])
             offset = 0
             while True:
@@ -382,8 +441,22 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
                 if position < 0:
                     break
                 offset = position + 1
-                if _edges_allow((name_skeleton, name_flags), (skeleton, flags), position):
-                    matches.append(_extend_span(shown, starts[position], stops[position + len(name_skeleton) - 1], leading_mark, keep_iota, keep_marks))
+                end = position + len(name_skeleton)
+                before = previous[position] if previous is not None else position - 1
+                after = following[end] if following is not None else end
+                if _edges_allow((name_skeleton, name_flags), (skeleton, flags), position, before, after):
+                    pending.append((starts[position], stops[end - 1], leading_mark, keep_iota, keep_marks))
+    for name in empty_names:
+        offset = 0
+        while True:
+            position = shown.find(name, offset)
+            if position < 0:
+                break
+            offset = position + 1
+            matches.append((position, position + len(name)))
+    if pending:
+        reach = _Reach(shown)
+        matches.extend(reach.extend(*item) for item in pending)
     if not matches:
         return shown
     word = placeholder if placeholder is not None else get_message("MSG-KRP-HIDDEN-FIELD")

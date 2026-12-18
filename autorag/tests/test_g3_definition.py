@@ -931,11 +931,11 @@ class TestHiddenNamesAreNeverShownInAnySpelling(unittest.TestCase):
         for code in range(0x110000):
             char = chr(code)
             kind = u.category(char)
-            if kind in ("Cn", "Co", "Cs"):
+            if kind in ("Co", "Cs"):
                 continue
             out = compute(char, False, False)
             checked += 1
-            if kind in ("Mn", "Mc", "Me", "Cf") or char in km._IGNORABLE:
+            if kind in ("Mn", "Mc", "Me", "Cf", "Cn") or char in km._IGNORABLE:
                 self.assertEqual(out, (), f"U+{code:04X} is invisible")
             for item, flag in out:
                 self.assertTrue(not flag or item in trailing or item in km._LEADING, f"U+{code:04X} flagged non-jamo")
@@ -1027,14 +1027,68 @@ class TestHiddenNamesAreNeverShownInAnySpelling(unittest.TestCase):
         header = table.__doc__ or ""
         for name in ("UnicodeData.txt", "DerivedCoreProperties.txt", "HangulSyllableType.txt", "confusables.txt"):
             self.assertIn(name, header)
-        self.assertEqual(len(re.findall(r"sha256 [0-9a-f]{64}", header)), 4)
+        self.assertEqual(len(re.findall(r"sha256 [0-9a-f]{64}", header)), 5)
         self.assertEqual(header.count("https://www.unicode.org/Public/"), 4)
         self.assertIn("Unicode License v3", header)
+        for part in ("UNICODE LICENSE V3", "COPYRIGHT AND PERMISSION NOTICE", "NOTICE TO USER", "Permission is hereby granted", "WITHOUT WARRANTY",
+                     "IN NO EVENT SHALL THE COPYRIGHT HOLDER", "authorization of the copyright holder"):
+            self.assertIn(part, header, "the complete licence text is in the header")
         self.assertIn(table.UNICODE_VERSION, header)
         self.assertTrue(set(km._TRAILING_TO_LEADING) <= km._TRAILING)
         self.assertTrue(set(km._TRAILING_TO_LEADING.values()) <= km._LEADING)
         for char in ("\u200b", "\u3164", "\uffa0", "\u115f", "\u1160", "\u0640", "\u2800", "\U000e0001", "\ufe0f", "\u00ad"):
             self.assertIn(char, km._IGNORABLE)
+
+    def test_characters_unknown_to_this_unicode_version_are_invisible_like_marks(self) -> None:
+        import unicodedata as u
+
+        w = self.placeholder
+        for char in ("\U0001e5ee", "\U000113b8"):  # marks added after Unicode 15
+            self.assertEqual(u.category(char), "Cn")
+            self.assertEqual(self.hide("sto" + char + "re_costs", "store_costs"), w)
+        rng = random.Random(20261401)
+        unassigned = [chr(c) for c in range(0x110000) if u.category(chr(c)) == "Cn"]
+        tested = 0
+        for round_no in range(300):
+            name, attach = rng.choice(_NAME_FAMILIES)
+            junk = lambda: "".join(rng.choice(unassigned) for _ in range(rng.randint(1, 3)))
+            cut = rng.randrange(1, len(name) + 1)
+            shown_name = junk() + name[:cut] + junk() + name[cut:] + junk()
+            head, foot = rng.choice(_NEIGHBOUR_TEXT)
+            tested += 1
+            got = km.redact_hidden(head + shown_name + foot, {name}, w)
+            self.assertEqual(got, head + w + foot, f"round={round_no} name={ascii(name)} text={ascii(shown_name)}")
+        self.assertEqual(tested, 300)
+
+    def test_a_name_made_only_of_invisible_characters_is_hidden_wherever_it_is_written(self) -> None:
+        w = self.placeholder
+        for name in ("\ufe0f", "\u034f", "\u200b", "\u200b\u200d", "\u0378", "\u2060\ufe0f"):
+            with self.subTest(name=ascii(name)):
+                self.assertEqual(self.hide(name, name), w)
+                self.assertEqual(self.hide("a" + name + "b " + name, name), "a" + w + "b " + w)
+        self.assertEqual(self.hide("a\u200bb", "\u200b"), "a" + w + "b")
+
+    def test_the_iota_mode_keeps_the_ascii_word_boundaries(self) -> None:
+        for raw in ("x\u0345store_costs", "store_costs\u0345x", "_\u0345store_costs", "store_costs\u0345_", "7\u0345store_costs"):
+            with self.subTest(raw=ascii(raw)):
+                self.assertEqual(self.hide(raw, "store_costs"), raw)
+        self.assertEqual(self.hide("a \u0345store_costs\u0345 b", "store_costs"), "a \u0345" + self.placeholder + " b")
+
+    def test_a_mark_only_name_over_twenty_thousand_marks_stays_linear(self) -> None:
+        import time
+
+        for size in (1000, 20000):
+            text = "\u0301" * size
+            started = time.perf_counter()
+            shown = self.hide(text, "\u0301")
+            elapsed = time.perf_counter() - started
+            self.assertEqual(shown, self.placeholder)
+            self.assertLess(elapsed, 2.0, f"size={size}")
+        for text in ("\u200b" * 20000, "a\u0301" * 10000, "\U0001e5ee" * 20000):
+            started = time.perf_counter()
+            self.hide(text, "\u0301")
+            self.hide(text, "\u200b")
+            self.assertLess(time.perf_counter() - started, 2.0)
 
     def test_the_old_cluster_code_is_gone(self) -> None:
         for dead in ("_clusters", "_segments", "_view", "_joins_previous", "_compat", "_contains_marks", "_mark_view", "_normalized_text_view", "_ORPHAN", "_HANGUL_L"):
