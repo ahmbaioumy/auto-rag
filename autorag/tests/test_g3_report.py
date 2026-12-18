@@ -251,8 +251,8 @@ class TestContent(unittest.TestCase):
         flagged = _item("r1", subject="ratio_subject", content={"row_ratio_average": True})
         plain = _item("r2", subject="plain_subject", content={"row_ratio_average": False})
         self.assertEqual(get_message("MSG-KRP-ROWRATIO"), "average of per-row ratios")
-        self.assertIn(get_message("MSG-KRP-ROWRATIO"), _render([flagged]))
-        self.assertNotIn(get_message("MSG-KRP-ROWRATIO"), _render([plain]))
+        self.assertIn(get_message("MSG-KRP-ROWRATIO-yes"), _render([flagged]))
+        self.assertIn(get_message("MSG-KRP-ROWRATIO-no"), _render([plain]))
 
     def test_the_fixture_renders_every_item_once_and_an_empty_store_says_so(self) -> None:
         items = _fixture_items()

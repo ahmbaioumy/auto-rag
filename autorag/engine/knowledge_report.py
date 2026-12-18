@@ -108,6 +108,15 @@ class _Page:
         before it is encoded (`hidden_names`), then escaped line by line, then the short definition ID (never redacted)."""
         word = self.text("MSG-KRP-HIDDEN-FIELD")
         lines = km.render_definition(item, self.hidden_names, word).split("\n")
+        formula_label = self.text("MSG-KRP-DEF-c-formula_hash") + ": "
+        ratio_label = self.text("MSG-KRP-DEF-c-row_ratio_average") + ": "
+        for index, line in enumerate(lines):
+            if line.startswith(formula_label):
+                code = line[len(formula_label):]
+                lines[index] = self.text("MSG-KRP-FORMULA-CODE", code=code[:8])
+            elif line.startswith(ratio_label):
+                value = line[len(ratio_label):]
+                lines[index] = self.text("MSG-KRP-ROWRATIO-yes" if value.lower() == "true" else "MSG-KRP-ROWRATIO-no")
         reading = km.render_reading_line(item, self.hidden_names, word)
         if reading:
             lines.append(reading)
@@ -116,8 +125,6 @@ class _Page:
 
     def status_words(self, item: km.KnowledgeItem, status: str) -> str:
         words = self.text(f"MSG-KRP-STATUS-{status}")
-        if item.content.get("row_ratio_average"):
-            words += " (" + self.text("MSG-KRP-ROWRATIO") + ")"
         return words
 
     def row(self, item: km.KnowledgeItem, status: str) -> str:

@@ -107,7 +107,9 @@ class _Hidden:
 
     @property
     def names(self) -> frozenset[str]:
-        return frozenset(self._tables) | frozenset(column for _, column in self._pairs)
+        return frozenset(km.normalize_hidden_name(name) for name in self._tables) | frozenset(
+            km.normalize_hidden_name(column) for _, column in self._pairs
+        )
 
     def _id_for(self, key: str) -> str:
         if key not in self._ids:
@@ -467,8 +469,8 @@ def _same_definition(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
             return False
         if measure.grain != formula.grain or not _additivity_agrees(measure, formula):
             return False
-        measure_content = km.definition_content(measure)
-        formula_content = km.definition_content(formula)
+        measure_content = {k: v for k, v in km.definition_content(measure).items() if v is not None}
+        formula_content = {k: v for k, v in km.definition_content(formula).items() if v is not None}
         formula_content.pop("formula_hash", None)
         formula_content.pop("measure_ref", None)
         if formula_content.get("row_ratio_average") is False:
@@ -476,13 +478,26 @@ def _same_definition(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
         if formula_content.get("where") is None:
             formula_content.pop("where", None)
         return measure_content == formula_content
+    if ha is not None and hb is not None:
+        return _normalized_formula_definition(a) == _normalized_formula_definition(b)
     return km.definition_sha256(a) == km.definition_sha256(b)
 
 
+def _normalized_formula_definition(item: km.KnowledgeItem) -> dict[str, Any]:
+    """Ignore only optional null metadata and the false default representation; preserve every stated definition field."""
+    content = km.definition_content(item)
+    content = {key: value for key, value in content.items() if value is not None}
+    if content.get("row_ratio_average") is False:
+        content.pop("row_ratio_average")
+    return {"kind": item.kind, "subject": item.subject, "grain": item.grain.model_dump(mode="json"),
+            "additivity": item.additivity, "content": content}
+
+
 def _additivity_agrees(a: km.KnowledgeItem, b: km.KnowledgeItem) -> bool:
-    if a.additivity is None or b.additivity is None:
-        unspecified = a if a.additivity is None else b
-        return unspecified.kind == _KIND_MEASURE
+    measure, formula = (a, b) if a.kind == _KIND_MEASURE else (b, a)
+    if formula.kind == _KIND_METRIC and formula.content.get("measure_ref") == measure.subject and formula.additivity is None:
+        # A bare formula reference inherits the referenced measure's add-up rule.
+        return True
     return a.additivity == b.additivity
 
 

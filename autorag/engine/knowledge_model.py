@@ -8,6 +8,8 @@ import hashlib
 import inspect
 import json
 import re
+import unicodedata
+import yaml
 from pathlib import Path
 from typing import Any, Callable, Collection, Literal, Sequence, TypeVar
 
@@ -39,6 +41,10 @@ _KIND_FALLBACK = "x"
 
 
 _F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def normalize_hidden_name(value: str) -> str:
+    return unicodedata.normalize("NFKC", value).casefold()
 
 
 class KnowledgeRefusedError(Exception):
@@ -199,15 +205,54 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
     The caller passes the names explicitly; an empty collection means "none hidden", never "unknown". A caller that redacts
     many texts may pass the placeholder it already read."""
     shown = str(text)
-    names = {str(n) for n in hidden_names if n}
+    names = {normalize_hidden_name(str(n)) for n in hidden_names if n}
     if not names:
         return shown
-    pattern = r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")(?![A-Za-z0-9_])"
-    found = re.compile(pattern, re.IGNORECASE)
-    if not found.search(shown):
+    # Normalize grapheme-like clusters while retaining a map to the original spans.
+    normalized: list[str] = []
+    spans: list[tuple[int, int]] = []
+    start = 0
+    while start < len(shown):
+        end = start + 1
+        while end < len(shown) and unicodedata.combining(shown[end]):
+            end += 1
+        part = normalize_hidden_name(shown[start:end])
+        normalized.extend(part)
+        spans.extend([(start, end)] * len(part))
+        start = end
+    folded_text = "".join(normalized)
+    matches: list[tuple[int, int]] = []
+    for name in sorted(names, key=len, reverse=True):
+        offset = 0
+        while True:
+            pos = folded_text.find(name, offset)
+            if pos < 0:
+                break
+            stop = pos + len(name)
+            left = folded_text[pos - 1] if pos else ""
+            right = folded_text[stop] if stop < len(folded_text) else ""
+            identifier = lambda char: bool(char) and (char.isascii() and (char.isalnum() or char == "_"))
+            if not identifier(left) and not identifier(right):
+                matches.append((pos, stop))
+            offset = pos + 1
+    if not matches:
         return shown
     word = placeholder if placeholder is not None else get_message("MSG-KRP-HIDDEN-FIELD")
-    return found.sub(lambda _match: word, shown)
+    # Prefer longer matches, then leftmost; never overlap a previously selected span.
+    chosen: list[tuple[int, int]] = []
+    for pos, stop in sorted(matches, key=lambda pair: (pair[0], -(pair[1] - pair[0]))):
+        if chosen and pos < chosen[-1][1]:
+            continue
+        chosen.append((pos, stop))
+    output: list[str] = []
+    cursor = 0
+    for pos, stop in chosen:
+        original_start, _ = spans[pos]
+        _, original_end = spans[stop - 1]
+        output.extend((shown[cursor:original_start], word))
+        cursor = original_end
+    output.append(shown[cursor:])
+    return "".join(output)
 
 
 DEFINITION_FIELDS: tuple[str, ...] = ("kind", "subject", "grain", "additivity", "content")
@@ -238,13 +283,15 @@ def _word(message_id: str, **fields: Any) -> str:
     a file that cannot be read is never cached."""
     path = _config._default_service().strings_path
     try:
-        content_key = hashlib.sha256(Path(str(path)).read_bytes()).hexdigest()
+        content = Path(str(path)).read_bytes()
+        content_key = hashlib.sha256(content).hexdigest()
     except OSError:
         template = get_message(message_id)
     else:
         key = (str(path), content_key, message_id)
         if key not in _WORDS:
-            _WORDS[key] = get_message(message_id)
+            strings = yaml.safe_load(content.decode("utf-8"))
+            _WORDS[key] = strings["messages"][message_id] if isinstance(strings, dict) else content.decode("utf-8")
         template = _WORDS[key]
     return template.format(**fields) if fields else template
 
@@ -294,7 +341,7 @@ _Redact = Callable[[Any], Any]
 
 def _redact_raw(value: Any, names: frozenset[str], word: str) -> Any:
     """Redact the RAW value (text, list items, mapping keys and values) before anything encodes it; a mapping whose keys collapse
-    to the same placeholder becomes a list of pairs so no value is dropped."""
+        to the same placeholder becomes an explicitly marked mapping so no value or container type is lost."""
     if isinstance(value, str):
         return redact_hidden(value, names, word)
     if isinstance(value, list):
@@ -302,7 +349,7 @@ def _redact_raw(value: Any, names: frozenset[str], word: str) -> Any:
     if isinstance(value, dict):
         pairs = [(redact_hidden(str(k), names, word), _redact_raw(v, names, word)) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))]
         keys = [k for k, _ in pairs]
-        return dict(pairs) if len(set(keys)) == len(keys) else [[k, v] for k, v in pairs]
+        return dict(pairs) if len(set(keys)) == len(keys) else {"(mapping)": [[k, v] for k, v in pairs]}
     return value
 
 

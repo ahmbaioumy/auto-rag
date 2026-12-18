@@ -310,9 +310,12 @@ class TestCanonicalTextIsAFunctionOfTheHashedFieldsOnly(unittest.TestCase):
         label = get_message("MSG-KRP-DEF-c-formula_text")
         reading = kp.html_text(f"{label}: SUM(<x>) & y")
         id_line = kp.html_text(get_message("MSG-KRP-DEF-ID", definition_id=km.definition_id(item)))
-        last_canonical = kp.html_text(km.render_definition(item).split("\n")[-1])
+        last_canonical = kp.html_text(km.render_definition(item).split("\n")[-2])
+        short_code = item.content["formula_hash"][:8]
         self.assertLess(page.index(last_canonical), page.index(reading))
         self.assertLess(page.index(reading), page.index(id_line))
+        self.assertIn(get_message("MSG-KRP-FORMULA-CODE", code=short_code), page)
+        self.assertNotIn("a" * 64, page)
         self.assertNotIn(label, _render([_item("a", content={"unit": "AED", "formula_hash": "a" * 64})]))
 
     def test_the_reading_line_is_redacted_before_it_is_escaped(self) -> None:
@@ -340,6 +343,16 @@ class TestClashMessageKeepsDistinctDefinitionsDistinct(unittest.TestCase):
         self.assertIn(_in_message(b), text)
         self.assertIn(km.definition_id(a), text)
         self.assertIn(km.definition_id(b), text)
+
+    def test_final_redaction_never_removes_generated_definition_ids(self) -> None:
+        a = _item("a", content={"meaning": "Value from store_costs"})
+        b = _item("b", content={"meaning": "Value from account_users"})
+        ids = {km.definition_id(a), km.definition_id(b)}
+        hidden = _HIDDEN | ids
+        out = self._clash(a, b)
+        message = kr.render_message(out, hidden_names=hidden)
+        for identifier in ids:
+            self.assertIn(f"definition id {identifier}", message.lower())
 
     def test_distinct_canonical_texts_always_give_distinct_clash_descriptions(self) -> None:
         rng = random.Random(SEED)
@@ -376,15 +389,16 @@ class TestWordCacheFollowsTheFileContent(unittest.TestCase):
                 second = km._word("MSG-KRP-DEF-kind")
         self.assertEqual((first, second), ("old", "new"))
 
-    def test_an_unchanged_strings_file_is_read_once(self) -> None:
+    def test_each_lookup_uses_one_read_for_both_hash_and_template(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "strings.yaml"
             path.write_text("same", encoding="utf-8")
+            original_read_bytes = Path.read_bytes
             with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=NS(strings_path=path)), \
-                    mock.patch.object(km, "get_message", return_value="same") as getter:
+                    mock.patch.object(Path, "read_bytes", autospec=True, side_effect=lambda self: original_read_bytes(self)) as read_bytes:
                 km._word("MSG-KRP-DEF-kind")
                 km._word("MSG-KRP-DEF-kind")
-        self.assertEqual(getter.call_count, 1)
+        self.assertEqual(read_bytes.call_count, 2, "each lookup hashes and parses the same one-read content")
 
     def test_a_strings_file_that_cannot_be_read_is_never_cached(self) -> None:
         state = {"word": "Old label"}
@@ -414,6 +428,23 @@ def _hidden_item(item_id: str, prefix: str, name: str, suffix: str) -> km.Knowle
 
 
 class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
+    def test_redaction_keeps_mapping_structure_when_hidden_keys_collide(self) -> None:
+        mapping = _item("mapping", content={"nested": {"account_users": 2, "store_costs": 1}})
+        listed = _item("listed", content={"nested": [["(hidden field)", 2], ["(hidden field)", 1]]})
+        self.assertNotEqual(km.render_definition(mapping, _HIDDEN), km.render_definition(listed, _HIDDEN))
+        self.assertIn('"(mapping)"', km.render_definition(mapping, _HIDDEN))
+
+    def test_redaction_matches_nfkc_casefold_names_and_text(self) -> None:
+        cases = (
+            ("\\u0130D", "i\\u0307d"), ("stra\\u00dfe", "STRASSE"), ("o\\ufb03ce", "OFFICE"),
+            ("\\uff21\\uff22\\uff23", "abc"), ("\\u00e9", "e\\u0301"),
+        )
+        for name, text in cases:
+            with self.subTest(name=name):
+                hidden = bytes(name, "ascii").decode("unicode_escape")
+                visible = bytes(text, "ascii").decode("unicode_escape")
+                self.assertEqual(km.redact_hidden(visible, {hidden}), get_message("MSG-KRP-HIDDEN-FIELD"))
+
     def test_a_line_break_before_a_hidden_name_does_not_hide_it_from_the_redaction(self) -> None:
         item = _item("a", content={"meaning": "Value from\nstore_costs"})
         shown = km.render_definition(item, _HIDDEN)

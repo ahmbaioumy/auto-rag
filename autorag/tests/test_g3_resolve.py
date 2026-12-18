@@ -392,13 +392,27 @@ class TestIncomparableScopes(unittest.TestCase):
     def test_a_merged_scope_needs_confirmation_and_blocks_its_draft_items(self) -> None:
         a = _plain("model_draft", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
         b = _plain("model_draft", {"channel": "w"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
-        self.assertEqual(self._statuses(a, b), [kr.ITEM_BLOCKED, kr.ITEM_BLOCKED])
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_DRAFT, kr.ITEM_DRAFT])
 
     def test_a_lower_rank_item_is_blocked_when_the_higher_rank_items_conflict(self) -> None:
         h1 = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "f1", item_id="h1")
         h2 = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "f2", item_id="h2")
         low = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="low")
         self.assertEqual(self._statuses(h1, h2, low), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT, kr.ITEM_BLOCKED])
+
+    def test_conflict_and_blocked_labels_are_permutation_independent(self) -> None:
+        a = _plain("installed_pack", {"region": "north"}, self.DAY, None, "f1", item_id="a")
+        b = _plain("installed_pack", {"channel": "web"}, self.DAY, None, "f2", item_id="b")
+        untraceable = _plain("installed_pack", {"region": "north", "product": "x"}, self.DAY, None, "f3", item_id="u", traceable=False)
+        cases = ([a, b, untraceable], [b, a, untraceable], [untraceable, b, a])
+        results = [{i.item_id: status for i, status in zip(case, kr.item_statuses(case, self.DAY, self.SETTINGS))} for case in cases]
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0], results[2])
+
+    def test_draft_in_a_merged_scope_keeps_needs_confirmation_label(self) -> None:
+        draft = _plain("model_draft", {"region": "north"}, self.DAY, None, "f1", item_id="draft")
+        other = _plain("model_draft", {"channel": "web"}, self.DAY, None, "f2", item_id="other")
+        self.assertEqual(self._statuses(draft, other)[0], kr.ITEM_DRAFT)
 
     def test_an_unusable_item_has_the_not_usable_status(self) -> None:
         item = _plain("installed_pack", {}, dt.date(2026, 1, 1), None, "f1", item_id="bad", usable=False)
@@ -624,6 +638,21 @@ class TestProperties(unittest.TestCase):
         self.assertGreater(seen["resolved"], 20)
         self.assertGreater(seen["refused"], 10)
         self.assertGreater(seen["other"], 20)
+
+    def test_seeded_item_statuses_current_label_agrees_with_resolver(self) -> None:
+        rng = random.Random(_PROPERTY_SEED + 1)
+        settings = kr.ResolveSettings(km.AUTHORITY_NAMES)
+        checked = 0
+        for round_no in range(_PROPERTY_ROUNDS):
+            items = self._random_items(rng)
+            day = dt.date(2026, 1, 1) + dt.timedelta(days=rng.randint(0, 45))
+            statuses = kr.item_statuses(items, day, settings)
+            for item, status in zip(items, statuses):
+                out = kr.resolve(item.subject, item.scope, day, _Items(items), settings)
+                if status == kr.ITEM_CURRENT:
+                    self.assertIn(item.item_id, out.winner_ids, f"seed={_PROPERTY_SEED + 1} round={round_no}")
+                checked += 1
+        self.assertGreater(checked, 100)
 
     def test_half_open_interval_edges(self) -> None:
         item = _plain("installed_pack", {}, dt.date(2026, 3, 1), dt.date(2026, 3, 5), "f1", item_id="edge")

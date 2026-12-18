@@ -244,7 +244,11 @@ def _merged_scope_statuses(same_subject: Sequence[km.KnowledgeItem], day: _dt.da
             elif out.reason in (REASON_UNTRACEABLE, REASON_NEEDS_CONFIRMATION):
                 for item in (a, b):
                     if item.traceable:
-                        found[item.item_id] = ITEM_BLOCKED
+                        status = ITEM_DRAFT if item.authority == _DRAFT and out.reason == REASON_NEEDS_CONFIRMATION else ITEM_BLOCKED
+                        previous = found.get(item.item_id)
+                        # Conflict takes precedence over a merged-scope warning, independent of pair order.
+                        if previous != ITEM_CONFLICT:
+                            found[item.item_id] = status
     return found
 
 
@@ -299,4 +303,15 @@ def render_message(out: Resolution, *, hidden_names: Collection[str]) -> str:
         text = get_message(MSG_CONFLICT, subject=out.subject, definitions=_definitions_words(out.sides, hidden_names))
     else:
         text = get_message(out.message_id, subject=out.subject)
+    if out.message_id == MSG_CONFLICT:
+        # Definition IDs are generated display tokens; protect them while redacting source-derived text.
+        protected: dict[str, str] = {}
+        for index, side in enumerate(out.sides):
+            token = f"\ue000{index}\ue001"
+            protected[token] = side.definition_id
+            text = text.replace(side.definition_id, token)
+        text = km.redact_hidden(text, hidden_names)
+        for token, identifier in protected.items():
+            text = text.replace(token, identifier)
+        return text
     return km.redact_hidden(text, hidden_names)

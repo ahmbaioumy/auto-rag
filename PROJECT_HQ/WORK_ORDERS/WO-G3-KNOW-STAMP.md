@@ -13,3 +13,8 @@
 
 ## Kit rule update at stamp time (owner decision)
 - See the commit `wo-g3-know-kit-conflict-rule` (separate from this stamp commit): backup `_backup_before_G3/`, SEMANTIC_CONTRACT "Deterministic Metric Resolution" text for knowledge-layer facts, OPEN_ITEMS V6-05 owner decision, kit restamp, KIT_CHECK_OK + V64_CHECK_OK. The rest of S0 stays in the build.
+
+## S5a carried-items authorization (2026-12-17)
+- Top PM approval: "Approved — S4 ACCEPTED WITH CARRIED ITEMS at 2067dc1; S5 first item = these carried items, they BLOCK G3 exit and push. Worker per OWN-21 = GPT Luna (different model from the S4 R1/R2 worker claude-sonnet-5-5, which used its 3 rounds). Prefer ONE wrapper at the store/reader boundary."
+- Scope: carried store/reader boundary, post-commit result handling, redaction edge cases, and S4 minors as listed in `run-G3-S5a/REPORT.md`.
+- No push or commit. Report and edits remain in the working tree for separate commit chore.

@@ -1871,8 +1871,104 @@ class TestGuardsAndScans(unittest.TestCase):
             self.assertNotIn(banned, source)
 
     def test_every_new_message_id_exists_in_the_strings_file(self) -> None:
-        for n in (6, 7, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50):
+        for n in (6, 7, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50, 55):
             self.assertTrue(get_message(f"MSG-KNW-{n:02d}", **{"reason": "r", "store_version": "v", "generation": "1", "item_id": "item"}))
+
+
+class TestS5aStoreBoundaryRegressions(unittest.TestCase):
+    def test_constructor_and_reader_entries_hide_raw_errors(self) -> None:
+        failure = PermissionError(13, "denied", "store_costs/knowledge_store")
+        with mock.patch.object(ks, "resolve_store_root", return_value=Path("store_costs")), \
+                mock.patch.object(Path, "mkdir", side_effect=failure):
+            with self.assertRaises(ks.StoreRefusedError) as caught:
+                ks.KnowledgeStore(_settings(Path("store_costs")))
+        self.assertNotIn("store_costs", str(caught.exception).lower())
+        self.assertIs(caught.exception.__cause__, failure)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ks.KnowledgeStore(_settings(Path(tmp)))
+            metadata_failure = RuntimeError("store_costs metadata failed")
+            with mock.patch.object(store, "_conn", side_effect=metadata_failure):
+                with self.assertRaises(ks.StoreRefusedError) as caught:
+                    store.active_generation()
+            self.assertNotIn("store_costs", str(caught.exception).lower())
+            self.assertIs(caught.exception.__cause__, metadata_failure)
+
+        reader = ks.Reader(type("S", (), {"gen_dir": lambda _self, _gen: Path("store_costs")})(), 1)
+        with mock.patch.object(Path, "read_bytes", side_effect=failure):
+            with self.assertRaises(ks.StoreRefusedError) as caught:
+                reader.read_file(ks.ITEMS_FILE_NAME)
+        self.assertNotIn("store_costs", str(caught.exception).lower())
+        self.assertIs(caught.exception.__cause__, failure)
+
+    def test_cleanup_audit_failure_preserves_original_body_error_and_reader_refusal(self) -> None:
+        store = object.__new__(ks.KnowledgeStore)
+        original = RuntimeError("original caller failure")
+        audit_failure = RuntimeError("store_costs audit database failed")
+        with mock.patch.object(store, "_pin", return_value=("session", 1)), \
+                mock.patch.object(store, "_unpin", side_effect=ks.StoreRefusedError("MSG-KNW-39")), \
+                mock.patch.object(store, "_audit", side_effect=audit_failure):
+            with self.assertRaises(RuntimeError) as caught:
+                with store.reader():
+                    raise original
+        self.assertIs(caught.exception, original)
+
+        reader = ks.Reader(None, 1)
+        original_refusal = ks.StoreRefusedError("MSG-KNW-39")
+        with mock.patch.object(reader, "read_file", side_effect=original_refusal):
+            with self.assertRaises(ks.StoreRefusedError) as caught:
+                reader.read_items()
+        self.assertIs(caught.exception, original_refusal)
+
+    def test_each_metadata_reader_converts_injected_failures_to_fixed_refusals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ks.KnowledgeStore(_settings(Path(tmp)))
+            for name in ("audit_events", "verify_audit_chain", "active_generation", "generation_ids", "watermarks",
+                         "verify_generation", "staging_dirs", "lock_holder"):
+                with self.subTest(reader=name):
+                    dependency_failure = RuntimeError("store_costs injected failure")
+                    if name in {"active_generation", "generation_ids", "watermarks", "verify_generation"}:
+                        injected = mock.patch.object(store, "_conn", side_effect=dependency_failure)
+                    elif name == "audit_events":
+                        injected = mock.patch.object(ks.sqlite3, "connect", side_effect=dependency_failure)
+                    elif name == "verify_audit_chain":
+                        injected = mock.patch.object(store.audit_store, "verify_chain", side_effect=dependency_failure)
+                    elif name == "staging_dirs":
+                        with mock.patch.object(Path, "is_dir", return_value=True), mock.patch.object(Path, "iterdir", side_effect=dependency_failure):
+                            with self.assertRaises(ks.StoreRefusedError) as caught:
+                                store.staging_dirs()
+                        self.assertNotIn("store_costs", str(caught.exception).lower())
+                        self.assertIs(caught.exception.__cause__, dependency_failure)
+                        continue
+                    else:
+                        injected = mock.patch.object(store, "_read_record", side_effect=dependency_failure)
+                    with injected:
+                        with self.assertRaises(ks.StoreRefusedError) as caught:
+                            getattr(store, name)(1) if name in {"watermarks", "verify_generation"} else getattr(store, name)()
+                    self.assertNotIn("store_costs", str(caught.exception).lower())
+                    self.assertIs(caught.exception.__cause__, dependency_failure)
+
+    def test_retry_after_committed_lock_cleanup_failure_does_not_duplicate_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ks.KnowledgeStore(_settings(Path(tmp)))
+            item = _item("subject", "retry", item_id="retry-id")
+            release = store._release_lock
+            calls = {"n": 0}
+
+            def fail_once(held: ks._HeldLock) -> None:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    release(held)
+                    raise RuntimeError("lock cleanup failed")
+                release(held)
+
+            with mock.patch.object(store, "_release_lock", side_effect=fail_once):
+                with self.assertRaises(ks.StoreRefusedError) as caught:
+                    store.publish_items([item])
+                self.assertEqual(caught.exception.message_id, "MSG-KNW-55")
+                self.assertEqual(store.active_generation(), 1)
+                self.assertEqual(store.publish_items([item]).gen_id, 1)
+                self.assertEqual(store.generation_ids(), [1])
 
 
 if __name__ == "__main__":

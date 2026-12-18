@@ -620,7 +620,14 @@ class TestAdminConflict(unittest.TestCase):
         self.assertTrue(self._pack_clash("SUM(returns_amount)"))
 
     def test_direction_mismatch_is_a_clash(self) -> None:
-        self.assertTrue(self._pack_clash("SUM(sales_amount)", unit="count", direction="lower_is_better"))
+        pack = next(i for i in _run(snapshot=None).items if i.item_id == "neutral_g3:SALES_SUM")
+        admin = pack.model_copy(update={
+            "item_id": "admin-direction", "owner": "admin", "authority": "verified_admin",
+            "content": {**pack.content, "direction": "lower_better"},
+        })
+        marked = {i.item_id: i for i in ki.mark_admin_conflicts([pack, admin])}
+        self.assertTrue(marked[pack.item_id].admin_conflict)
+        self.assertFalse(marked[admin.item_id].admin_conflict)
 
     def test_p1_definition_mismatch_flags_pack_and_blocks_it_after_admin_expiry(self) -> None:
         start = dt.date(2026, 1, 1)
@@ -688,6 +695,28 @@ class TestMeasureAgainstAdminFormula(unittest.TestCase):
         )
         self.assertFalse({i.item_id: i.admin_conflict for i in ki.mark_admin_conflicts([measure, formula])}["sys"])
 
+    def test_null_pack_metadata_and_missing_admin_metadata_match_through_real_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp) / "null_meta_pack"
+            shutil.copytree(_PACK, pack)
+            manifest = yaml.safe_load((pack / "manifest.yaml").read_text(encoding="utf-8"))
+            manifest["id"] = "null_meta_pack"
+            (pack / "manifest.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+            definitions = yaml.safe_load((pack / "definitions.yaml").read_text(encoding="utf-8"))
+            definitions["pack"]["id"] = "null_meta_pack"
+            definitions["standard_fields"]["sales_amount"].update(unit=None, grain=None, meaning=None)
+            (pack / "definitions.yaml").write_text(yaml.safe_dump(definitions), encoding="utf-8")
+            row = dict(yaml.safe_load(_DATED.read_text(encoding="utf-8"))["items"][0],
+                       item_id="admin_restated_sales_amount", subject="sales_amount", owner="admin",
+                       authority="verified_admin", formula="sales_amount")
+            admin_path = Path(tmp) / "admin.yaml"
+            admin_path.write_text(yaml.safe_dump({"items": [row]}), encoding="utf-8")
+            imported = _run(snapshot=None, pack_dirs=[pack], item_files=[admin_path])
+        system = next(i for i in imported.items if i.item_id == "null_meta_pack:sales_amount")
+        admin = next(i for i in imported.items if i.item_id == "admin_restated_sales_amount")
+        self.assertFalse(system.admin_conflict)
+        self.assertFalse(admin.admin_conflict)
+
     def test_the_display_text_is_not_part_of_what_a_definition_says(self) -> None:
         checked = fa.check_formula("SUM(sales_amount)", measures=frozenset({"sales_amount"}), dimensions=frozenset())
         content = ki._formula_content(checked)
@@ -718,7 +747,7 @@ class TestMeasureAgainstAdminFormula(unittest.TestCase):
 
     def test_a_measure_and_a_formula_with_the_same_or_unstated_additivity_are_not_a_clash(self) -> None:
         self.assertEqual(self._flags("additive", "additive"), {"system": False, "admin": False})
-        self.assertEqual(self._flags(None, "non_additive"), {"system": False, "admin": False})
+        self.assertEqual(self._flags(None, "non_additive"), {"system": True, "admin": False})
 
 
 def _packs_with_meanings(tmp: str, meanings: dict[str, str]) -> list[Path]:

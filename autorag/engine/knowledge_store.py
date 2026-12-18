@@ -56,6 +56,7 @@ _MSG_RENAME_BLOCKED = "MSG-KNW-44"
 _MSG_NOT_LISTED = "MSG-KNW-45"
 _MSG_UNREADABLE_ITEM = "MSG-KNW-51"
 _MSG_UNEXPECTED = "MSG-KNW-52"
+_MSG_POST_COMMIT = "MSG-KNW-55"
 _STEP_LOCK = 1
 _STEP_STAGED = 2
 _STEP_MANIFEST = _STEP_STAGED + 1
@@ -178,6 +179,7 @@ class RecoveryReport:
 class _HeldLock:
     record: dict[str, Any]
     fd: int | None
+    committed: bool = False
 
 
 class Reader:
@@ -187,13 +189,17 @@ class Reader:
         self._store = store
         self.gen_id = gen_id
 
+    @_store_boundary
     def read_file(self, name: str) -> bytes:
         return (self._store.gen_dir(self.gen_id) / name).read_bytes()
 
+    @_store_boundary
     def read_items(self) -> list[km.KnowledgeItem]:
         try:
             docs = json.loads(self.read_file(ITEMS_FILE_NAME).decode("utf-8"))
             return [km.KnowledgeItem.model_validate(doc) for doc in docs]
+        except km.KnowledgeRefusedError:
+            raise
         except Exception as exc:
             raise StoreRefusedError(_MSG_UNREADABLE_ITEM) from exc
 
@@ -235,6 +241,7 @@ def _busy_refused(func: Callable[..., Any]) -> Callable[..., Any]:
 
 
 class KnowledgeStore:
+    @_store_boundary
     def __init__(
         self,
         settings: StoreSettings,
@@ -329,6 +336,7 @@ class KnowledgeStore:
                     conn.execute("ROLLBACK")
                 raise
 
+    @_store_boundary
     @_busy_refused
     def audit_events(self) -> list[dict[str, Any]]:
         with closing(
@@ -340,6 +348,7 @@ class KnowledgeStore:
             rows = conn.execute("SELECT * FROM audit_events ORDER BY id ASC").fetchall()
         return [{"kind": str(row[2]), "rule_id": str(row[3]), "details": json.loads(row[8])} for row in rows]
 
+    @_store_boundary
     def verify_audit_chain(self) -> bool:
         return self.audit_store.verify_chain()
 
@@ -390,24 +399,28 @@ class KnowledgeStore:
 
     # ---- generation queries ------------------------------------------------------
 
+    @_store_boundary
     @_busy_refused
     def active_generation(self) -> int | None:
         with closing(self._conn()) as conn:
             row = conn.execute("SELECT gen_id FROM active_generation WHERE id = 1").fetchone()
         return int(row[0]) if row is not None else None
 
+    @_store_boundary
     @_busy_refused
     def generation_ids(self) -> list[int]:
         with closing(self._conn()) as conn:
             rows = conn.execute("SELECT gen_id FROM generations WHERE state = ? ORDER BY gen_id", (_COMMITTED,)).fetchall()
         return [int(r[0]) for r in rows]
 
+    @_store_boundary
     @_busy_refused
     def watermarks(self, gen_id: int) -> dict[str, str]:
         with closing(self._conn()) as conn:
             rows = conn.execute("SELECT source_key, watermark FROM generation_watermarks WHERE gen_id = ?", (gen_id,)).fetchall()
         return {str(k): str(v) for k, v in rows}
 
+    @_store_boundary
     def staging_dirs(self) -> list[Path]:
         if not self.staging_root.is_dir():
             return []
@@ -504,6 +517,7 @@ class KnowledgeStore:
             return {}
         return doc if isinstance(doc, dict) else {}
 
+    @_store_boundary
     def lock_holder(self) -> dict[str, Any] | None:
         """The record written by the current holder (for reports); the OS lock, not this file, decides who holds."""
         return self._read_record(self.lock_path)
@@ -584,11 +598,21 @@ class KnowledgeStore:
         except SimulatedKill:
             self._drop_lock_unreleased(held)
             raise
-        except BaseException:
-            self._release_lock(held)
+        except BaseException as body_error:
+            try:
+                self._release_lock(held)
+            except Exception as cleanup_error:
+                if held.committed:
+                    raise StoreRefusedError(_MSG_POST_COMMIT) from body_error
+                raise cleanup_error from body_error
             raise
         else:
-            self._release_lock(held)
+            try:
+                self._release_lock(held)
+            except Exception as exc:
+                if held.committed:
+                    raise StoreRefusedError(_MSG_POST_COMMIT) from exc
+                raise
 
     # ---- file helpers ------------------------------------------------------------
 
@@ -640,6 +664,7 @@ class KnowledgeStore:
 
     # ---- verification ------------------------------------------------------------
 
+    @_store_boundary
     def verify_generation(self, gen_id: int) -> VerifyResult:
         folder = self.gen_dir(gen_id)
         with closing(self._conn()) as conn:
@@ -721,6 +746,22 @@ class KnowledgeStore:
             self._check_build_time(build_started_at)
             if _carry is not None:
                 payload = {**payload, ITEMS_FILE_NAME: _carry(self._active_items())}
+            active = self.active_generation()
+            requested_items = payload.get(ITEMS_FILE_NAME)
+            if active is not None and isinstance(requested_items, list):
+                try:
+                    current_items = self._active_items()
+                    same_items = items_to_bytes([i.model_copy(update={"version": 0}) for i in requested_items]) == items_to_bytes(
+                        [i.model_copy(update={"version": 0}) for i in current_items]
+                    )
+                    current_marks = self.watermarks(active)
+                    same_marks = all(current_marks.get(k) == v for k, v in (watermarks or {}).items())
+                    if same_items and same_marks and set(payload) == {ITEMS_FILE_NAME}:
+                        folder = self.gen_dir(active)
+                        manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
+                        return PublishResult(active, hashlib.sha256((folder / MANIFEST_NAME).read_bytes()).hexdigest(), sorted(manifest["files"]))
+                except StoreRefusedError:
+                    raise
             gen_id = self._next_gen_id()
             staging = self.staging_root / uuid.uuid4().hex
             final = self.gen_dir(gen_id)
@@ -766,6 +807,7 @@ class KnowledgeStore:
                         "dir_fsync": _SQL_OK if fsync_staging == _SQL_OK and fsync_root == _SQL_OK else _SQL_UNSUPPORTED,
                     },
                 )
+                lock.committed = True
                 recorded = True
                 self._kill_point(_STEP_META)
             except Exception:
@@ -842,16 +884,19 @@ class KnowledgeStore:
         with self._txn(lock) as conn:
             conn.execute("INSERT OR REPLACE INTO active_generation(id, gen_id) VALUES (1, ?)", (gen_id,))
             self._audit_in(conn, kind, rule_id, **details)
+        lock.committed = True
 
     # ---- readers and pins (B4) ---------------------------------------------------
 
     @contextmanager
+    @_store_boundary
     def reader(self) -> Iterator[Reader]:
         session, gen_id = self._pin_or_refuse(None)
         with self._release_pin(session):
             yield Reader(self, gen_id)
 
     @contextmanager
+    @_store_boundary
     def reader_for(self, gen_id: int) -> Iterator[Reader]:
         session, pinned = self._pin_or_refuse(gen_id)
         with self._release_pin(session):
@@ -907,7 +952,8 @@ class KnowledgeStore:
             except StoreRefusedError:
                 try:
                     self._audit("knowledge_pin_release_refused", "KNW-PIN-02", unpin_refused=1)
-                except StoreRefusedError:
+                except Exception:
+                    # Cleanup and its audit are best-effort; never hide the caller's failure.
                     pass
             raise
         self._unpin(session)
