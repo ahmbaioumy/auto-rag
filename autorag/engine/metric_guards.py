@@ -73,11 +73,14 @@ _BLOCK_PREFIX = "b"
 _KEYS_ALIAS = "k"
 _DOUBLE = "DOUBLE"
 _ROW_LEVEL_ONLY = frozenset({"SUM", "MIN", "MAX"})  # adding up / comparing row-by-row ratios is never a ratio of totals
+_SOURCE_PREFIX = "t"  # alias of a schema-qualified table (`dbo.sales` is not one identifier)
 
 _AGGREGATES: dict[str, Callable[..., exp.Expression]] = {
     "SUM": exp.Sum, "AVG": exp.Avg, "MIN": exp.Min, "MAX": exp.Max, "COUNT": exp.Count,
 }
 _ARITHMETIC: dict[str, Callable[..., exp.Expression]] = {"add": exp.Add, "sub": exp.Sub, "mul": exp.Mul}
+# the only positions where a bare (aggregate-free) division can still become a ratio of totals: directly under + - * / and negation
+_TOP_LEVEL_TAGS = frozenset({*_ARITHMETIC, "div", "neg"})
 _COMPARISONS: dict[str, Callable[..., exp.Expression]] = {
     "eq": exp.EQ, "ne": exp.NEQ, "gt": exp.GT, "ge": exp.GTE, "lt": exp.LT, "le": exp.LTE,
 }
@@ -224,6 +227,7 @@ class _World:
     def __init__(self, model: Model) -> None:
         self.model = model
         self.names = _Names(model)
+        self._aliases: dict[str, str] = {}
         self.tables = {t.name: t for t in model.tables}
         self.measures = {m.id: m for m in model.measures}
         self.dimensions = {d.id: d for d in model.dimensions}
@@ -232,6 +236,19 @@ class _World:
         for link in model.links:
             self.up.setdefault(link.child_table, []).append(link)
             self.down.setdefault(link.parent_table, []).append(link)
+
+    def alias_of(self, table: str) -> str:
+        """The name every column reference and derived table uses for a physical table: its own name, except a schema-qualified
+        table (`dbo.sales`), which gets a generated alias because `dbo.sales` as one quoted qualifier binds to nothing."""
+        if table not in self._aliases:
+            self._aliases[table] = self.names.take(_SOURCE_PREFIX) if exp.to_table(table).args.get("db") else table
+        return self._aliases[table]
+
+    def source(self, table: str) -> exp.Table:
+        """The FROM / JOIN item of a physical table (a fresh node each call), aliased when `alias_of` differs from its name."""
+        node = exp.to_table(table)
+        alias = self.alias_of(table)
+        return node if alias == table else node.as_(alias)
 
     def column_home(self, name: str) -> tuple[str, str]:
         if name in self.measures:
@@ -297,9 +314,38 @@ def _has_division(node: Any) -> bool:
     return any(n.get("t") == "div" for n in _walk_nodes(node))
 
 
-def _lift(node: Any, world: _World) -> Any:
+def _bare_ratio_misplaced(node: Any, top_level: bool = True) -> bool:
+    """True when a division with no aggregate in either operand sits below anything but + - * / and negation (a CASE branch or
+    condition, a comparison, and / or / not / in, ABS, COALESCE, NULLIF, CAST ...). Such a division can not be turned into a ratio
+    of totals, and summing it row by row gives the wrong answer. Aggregates are opaque here (SUM / MIN / MAX of a ratio and the
+    average of ratios have their own rules)."""
+    if isinstance(node, list):
+        return any(_bare_ratio_misplaced(item, top_level) for item in node)
+    if not isinstance(node, dict) or _is_aggregate(node):
+        return False
+    tag = node.get("t")
+    if tag == "div" and not top_level and not any(_has_aggregate(operand) for operand in node.get("a", [])):
+        return True
+    below = top_level and tag in _TOP_LEVEL_TAGS
+    return any(_bare_ratio_misplaced(value, below) for key, value in node.items() if key != "t")
+
+
+def _bare_measures(node: Any, world: _World) -> bool:
+    """True when a measure is read outside every aggregate somewhere in `node`."""
+    if isinstance(node, list):
+        return any(_bare_measures(item, world) for item in node)
+    if not isinstance(node, dict) or _is_aggregate(node):
+        return False
+    if node.get("t") == "col" and node.get("n") in world.measures:
+        return True
+    return any(_bare_measures(value, world) for key, value in node.items() if key != "t")
+
+
+def _lift(node: Any, world: _World, metric: str) -> Any:
     """Every measure must sit inside an aggregate. A row-level piece is summed (or counted distinct for a distinct-count field);
-    a division is never lifted as a whole: each side is aggregated, so a ratio is always sum over sum."""
+    a division is never lifted as a whole: each side is aggregated, so a ratio is always sum over sum. A division that is not
+    directly under + - * / and negation can not be lifted that way, so it is refused here, never wrapped (the plan checks it first;
+    this is the second line of defence)."""
     if not isinstance(node, dict) or node.get("t") in {"num", "str"}:
         return node
     if _is_aggregate(node):
@@ -312,10 +358,14 @@ def _lift(node: Any, world: _World) -> Any:
             return {"t": "fn", "n": "SUM", "a": [node]}
         if not _has_division(node):
             return {"t": "fn", "n": "SUM", "a": [node]}
+        if node.get("t") not in _TOP_LEVEL_TAGS:
+            raise _refuse(REASON_ROW_RATIO_TOTAL, MSG_ROW_RATIO_TOTAL, metric=metric)
     if "w" in node:
-        return {"t": "fn", "n": "SUM", "a": [node]} if not _has_aggregate(node) else node
+        if _bare_measures(node, world):
+            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=metric, why=get_message(MSG_WHY_MIXED))
+        return node
     lifted = dict(node)
-    lifted["a"] = [_lift(child, world) for child in node.get("a", [])]
+    lifted["a"] = [_lift(child, world, metric) for child in node.get("a", [])]
     return lifted
 
 
@@ -332,14 +382,14 @@ class _Scope:
     def ref(self, name: str, *, purpose: str = "filter") -> exp.Expression:
         table, column = self.world.column_home(name)
         if self.aliased is not None and name in self.aliased:
-            return exp.column(self.aliased[name], table=self.table)
+            return exp.column(self.aliased[name], table=self.world.alias_of(self.table))
         if table == self.table:
-            return exp.column(column, table=table)
+            return exp.column(column, table=self.world.alias_of(table))
         how, path = self.world.route(self.table, table)
         if how == "up":
             for link in path:
                 self.joins.setdefault(link.parent_table, link)
-            return exp.column(column, table=table)
+            return exp.column(column, table=self.world.alias_of(table))
         label = self.world.tables[self.table].label or ", ".join(self.world.tables[self.table].grain)
         if how == "down":
             if purpose == "group":
@@ -348,9 +398,13 @@ class _Scope:
         raise _refuse(REASON_LINK, MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
 
     def attach(self, select: exp.Select) -> exp.Select:
+        world = self.world
         for parent, link in self.joins.items():
-            on = exp.EQ(this=exp.column(link.parent_column, table=parent), expression=exp.column(link.child_column, table=link.child_table))
-            select = select.join(exp.to_table(parent), on=on, join_type="left")
+            on = exp.EQ(
+                this=exp.column(link.parent_column, table=world.alias_of(parent)),
+                expression=exp.column(link.child_column, table=world.alias_of(link.child_table)),
+            )
+            select = select.join(world.source(parent), on=on, join_type="left")
         return select
 
 
@@ -514,6 +568,8 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     for node in _walk_nodes(check.ast):
         if node.get("t") == "fn" and node.get("n") in _ROW_LEVEL_ONLY and any(_has_division(a) for a in node.get("a", [])):
             raise _refuse(REASON_ROW_RATIO_TOTAL, MSG_ROW_RATIO_TOTAL, metric=request.metric)
+    if _bare_ratio_misplaced(check.ast):
+        raise _refuse(REASON_ROW_RATIO_TOTAL, MSG_ROW_RATIO_TOTAL, metric=request.metric)
     names = _names(check.ast)
     additivity = _metric_additivity(request, world, names)
     if request.row_ratio_average and (request.sum_across or request.sum_across_time):
@@ -526,7 +582,7 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
         if name not in world.dimensions:
             raise _refuse(REASON_UNKNOWN, MSG_UNKNOWN_NAME, metric=request.metric, name=name)
 
-    lifted = _lift(check.ast, world)
+    lifted = _lift(check.ast, world, request.metric)
     blocks, terms = _blocks(world, request, lifted)
     where_ast = check.where_ast
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
@@ -600,7 +656,7 @@ class _Built:
         table = self.world.tables[self.block.table]
         conditions: list[exp.Expression] = []
         if self.request.period is not None and table.time_column is not None:
-            column = exp.column(table.time_column, table=table.name)
+            column = exp.column(table.time_column, table=self.world.alias_of(table.name))
             start, end = self.request.period
             conditions.append(exp.GTE(this=column, expression=exp.Literal.string(start.isoformat())))
             conditions.append(exp.LT(this=column.copy(), expression=exp.Literal.string(end.isoformat())))
@@ -622,7 +678,7 @@ class _Built:
         needed = sorted({n for term in block.terms for n in _names(term.node) if n in world.dimensions})
         if block.semi is None:
             dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
-            select = exp.select(*dims, *projections(scope.ref)).from_(exp.to_table(block.table))
+            select = exp.select(*dims, *projections(scope.ref)).from_(world.source(block.table))
             select = scope.attach(select)
             if conditions:
                 select = select.where(*conditions)
@@ -638,10 +694,11 @@ class _Built:
         block, world, request = self.block, self.world, self.request
         table = world.tables[block.table]
         names = world.names
+        alias = world.alias_of(table.name)  # what the columns of this table are called inside the plan
         entity = [c for c in table.grain if c != table.time_column]
         wanted = [*request.group_by, *(n for n in needed if n not in request.group_by)]
         foreign = {n: names.indexed(_DIM_PREFIX, 1) for n in wanted if world.column_home(n)[0] != block.table}
-        foreign_refs = [exp.alias_(scope.ref(n), alias) for n, alias in foreign.items()]
+        foreign_refs = [exp.alias_(scope.ref(n), name) for n, name in foreign.items()]
         used_measures = sorted({n for t in block.terms for n in _names(t.node) if n in world.measures})
         aliased = dict(foreign)
         if block.semi == _SEMI_AVG:
@@ -652,9 +709,9 @@ class _Built:
             aliased.update({n: average_name for n in used_measures})
             local = [world.column_home(n)[1] for n in wanted if n not in foreign]
             plain = list({c.casefold(): c for c in [*entity, *local]}.values())
-            plain_refs = [exp.column(c, table=table.name) for c in plain]
-            average = exp.alias_(exp.Avg(this=exp.column(measure_columns[0], table=table.name)), average_name)
-            inner = exp.select(*plain_refs, *foreign_refs, average).from_(exp.to_table(table.name))
+            plain_refs = [exp.column(c, table=alias) for c in plain]
+            average = exp.alias_(exp.Avg(this=exp.column(measure_columns[0], table=alias)), average_name)
+            inner = exp.select(*plain_refs, *foreign_refs, average).from_(world.source(table.name))
             inner = scope.attach(inner)
             if conditions:
                 inner = inner.where(*conditions)
@@ -666,7 +723,7 @@ class _Built:
             measure_cols = [world.column_home(n)[1] for n in used_measures]
             kept = list({c.casefold(): c for c in [*entity, time_column, *measure_cols, *local]}.values())
             rows_alias, edge_alias, edge_name = names.take(_EDGE_ROWS), names.take(_EDGE), names.take(_EDGE_COLUMN)
-            rows = exp.select(*[exp.column(c, table=table.name) for c in kept], *foreign_refs).from_(exp.to_table(table.name))
+            rows = exp.select(*[exp.column(c, table=alias) for c in kept], *foreign_refs).from_(world.source(table.name))
             rows = scope.attach(rows)
             if conditions:
                 rows = rows.where(*conditions)
@@ -674,15 +731,15 @@ class _Built:
             edge = exp.select(*[exp.column(c, table=rows_alias) for c in entity], exp.alias_(pick(this=exp.column(time_column, table=rows_alias)), edge_name))
             edge = edge.from_(rows.subquery(rows_alias)).group_by(*[exp.column(c, table=rows_alias) for c in entity])
             on = exp.and_(
-                *[_same_group(exp.column(c, table=table.name), exp.column(c, table=edge_alias)) for c in entity],
-                exp.EQ(this=exp.column(time_column, table=table.name), expression=exp.column(edge_name, table=edge_alias)),
+                *[_same_group(exp.column(c, table=alias), exp.column(c, table=edge_alias)) for c in entity],
+                exp.EQ(this=exp.column(time_column, table=alias), expression=exp.column(edge_name, table=edge_alias)),
             )
-            inner = exp.select(*[exp.column(c, table=table.name) for c in kept], *[exp.column(a, table=table.name) for a in foreign.values()])
-            inner = inner.from_(rows.subquery(table.name)).join(edge.subquery(edge_alias), on=on)
+            inner = exp.select(*[exp.column(c, table=alias) for c in kept], *[exp.column(a, table=alias) for a in foreign.values()])
+            inner = inner.from_(rows.subquery(alias)).join(edge.subquery(edge_alias), on=on)
         outer_scope = _Scope(world, block.table, request.metric, aliased=aliased)
         group_refs = [outer_scope.ref(name, purpose="group") for name in request.group_by]
         dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
-        outer = exp.select(*dims, *projections(outer_scope.ref)).from_(inner.subquery(table.name))
+        outer = exp.select(*dims, *projections(outer_scope.ref)).from_(inner.subquery(alias))
         return outer.group_by(*[ref.copy() for ref in group_refs]) if group_refs else outer
 
     def single(self, lifted: Any) -> exp.Select:

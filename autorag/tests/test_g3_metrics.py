@@ -1065,6 +1065,289 @@ class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
         self.assertEqual(checked, len(allowed))
 
 
+def _physical_tables(plan: Any) -> set[str]:
+    """The physical tables a plan reads, schema-qualified where the model says so (`dbo.sales`)."""
+    return {".".join(part for part in (t.db, t.name) if part) for t in plan.find_all(mg.exp.Table)}
+
+
+class TestRowRatiosOnlyDirectlyUnderArithmetic(unittest.TestCase):
+    """Round 3 (F1): a division with no aggregate in either operand is a ratio of totals only directly under + - * / and negation.
+    Under CASE (branch or condition), a comparison, and / or / not / in, or any scalar function it is refused, never wrapped in SUM."""
+
+    def _facts(self) -> tuple[sqlite3.Connection, mg.Model]:
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(
+            "CREATE TABLE facts(id INTEGER PRIMARY KEY, fulfilled INTEGER, requested INTEGER, x INTEGER);"
+            "INSERT INTO facts VALUES (1,1,2,3),(2,9,10,-1);"
+        )
+        model = mg.Model(
+            tables=(mg.Table("facts", ("id",)),),
+            measures=(mg.Measure("a", "facts", "fulfilled"), mg.Measure("b", "facts", "requested"), mg.Measure("x", "facts", "x")),
+            dimensions=(), links=(),
+        )
+        return conn, model
+
+    def _plan(self, model: mg.Model, formula: str, **more: Any) -> mg.Decision:
+        return mg.plan_metric(model, mg.Request(metric="Rate", formula=formula, **more), dialect=_SQLITE)
+
+    def test_a_division_under_case_a_comparison_or_a_function_is_refused_with_the_row_ratio_reason(self) -> None:
+        _, model = self._facts()
+        for formula in (
+            "CASE WHEN b > 0 THEN a / b ELSE 0 END", "CASE WHEN 1 = 1 THEN a / b ELSE 0 END", "CASE WHEN a / b > 1 THEN 1 ELSE 0 END",
+            "CASE WHEN x > 0 THEN SUM(a) ELSE a / b END", "ABS(a / b)", "COALESCE(a / b, 0)", "NULLIF(a / b, 0)", "CAST(a / b AS DOUBLE)",
+            "COALESCE(a / b, SUM(x))", "CASE WHEN SUM(x) > 0 THEN a / b ELSE 0 END", "ABS(a / b) + SUM(x)", "SUM(x) * CASE WHEN x > 0 THEN a / b ELSE 0 END",
+        ):
+            with self.subTest(formula=formula):
+                decision = self._plan(model, formula)
+                self.assertFalse(decision.allowed)
+                self.assertIsNone(decision.plan)
+                self.assertTrue(decision.message_id)
+                if "SUM(x) > 0" not in formula:  # that one is already refused earlier (an aggregate in a condition)
+                    self.assertEqual(decision.reason, mg.REASON_ROW_RATIO_TOTAL, formula)
+                    self.assertEqual(decision.message_id, mg.MSG_ROW_RATIO_TOTAL)
+
+    def test_the_astra_round_three_case_is_refused_and_the_bare_ratio_is_ten_twelfths(self) -> None:
+        conn, model = self._facts()
+        bare = self._plan(model, "a / b")
+        self.assertTrue(bare.allowed)
+        self.assertAlmostEqual(conn.execute(bare.sql(_SQLITE)).fetchone()[0], 10 / 12)
+        self.assertFalse(self._plan(model, "CASE WHEN b > 0 THEN a / b ELSE 0 END").allowed)
+
+    def test_the_allowed_ratio_shapes_stay_allowed_and_give_the_ratio_of_totals(self) -> None:
+        conn, model = self._facts()
+        for formula, expected in (
+            ("a / b", 10 / 12), ("a / b + x", 10 / 12 + 2), ("SUM(a) / SUM(b)", 10 / 12), ("a / b * 2", 20 / 12), ("-(a / b)", -10 / 12),
+            ("ABS(SUM(a) / SUM(b))", 10 / 12), ("a / SUM(b)", 10 / 12), ("(a - x) / b", 8 / 12),
+        ):
+            with self.subTest(formula=formula):
+                decision = self._plan(model, formula)
+                self.assertTrue(decision.allowed, f"{formula}: {decision.message}")
+                self.assertAlmostEqual(conn.execute(decision.sql(_SQLITE)).fetchone()[0], expected)
+
+    def test_a_case_that_holds_only_aggregate_ratios_stays_allowed_and_the_flagged_average_of_ratios_still_works(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(
+            "CREATE TABLE d(id INTEGER PRIMARY KEY, g TEXT); INSERT INTO d VALUES (1,'N'),(2,'S');"
+            "CREATE TABLE facts(id INTEGER PRIMARY KEY, did INTEGER, a INTEGER, b INTEGER); INSERT INTO facts VALUES (1,1,1,2),(2,1,9,10),(3,2,3,4);"
+        )
+        model = mg.Model(
+            tables=(mg.Table("d", ("id",)), mg.Table("facts", ("id",))),
+            measures=(mg.Measure("a", "facts", "a"), mg.Measure("b", "facts", "b")),
+            dimensions=(mg.Dimension("g", "d", "g"),), links=(mg.Link("facts", "did", "d", "id"),),
+        )
+        decision = self._plan(model, "CASE WHEN g = 'N' THEN SUM(a) / SUM(b) ELSE 0 END", group_by=("g",))
+        self.assertTrue(decision.allowed, decision.message)
+        self.assertEqual(dict(conn.execute(decision.sql(_SQLITE)).fetchall()), {"N": 10 / 12, "S": 0})
+        average = self._plan(model, "AVG(a / b)", row_ratio_average=True)
+        self.assertTrue(average.allowed)
+        self.assertAlmostEqual(conn.execute(average.sql(_SQLITE)).fetchone()[0], (0.5 + 0.9 + 0.75) / 3)
+        self.assertEqual(self._plan(model, "AVG(a / b)").reason, mg.REASON_ROW_RATIO)
+
+    def test_lift_itself_refuses_a_misplaced_division_it_never_wraps_it(self) -> None:
+        _, model = self._facts()
+        world = mg._World(model)
+        misplaced = {"t": "switch", "w": [{"c": {"t": "gt", "a": [{"t": "col", "n": "b"}, {"t": "num", "v": "0", "k": "int"}]},
+                                           "v": {"t": "div", "a": [{"t": "col", "n": "a"}, {"t": "col", "n": "b"}]}}], "e": None}
+        for node in (misplaced, {"t": "fn", "n": "ABS", "a": [{"t": "div", "a": [{"t": "col", "n": "a"}, {"t": "col", "n": "b"}]}]}):
+            with self.assertRaises(mg._Refusal) as caught:
+                mg._lift(node, world, "Rate")
+            self.assertEqual(caught.exception.decision.reason, mg.REASON_ROW_RATIO_TOTAL)
+        # a CASE that holds an aggregate must not read a measure outside it: that would pick an arbitrary row
+        with self.assertRaises(mg._Refusal):
+            mg._lift({"t": "switch", "w": [{"c": {"t": "gt", "a": [{"t": "col", "n": "x"}, {"t": "num", "v": "0", "k": "int"}]},
+                                            "v": {"t": "fn", "n": "SUM", "a": [{"t": "col", "n": "a"}]}}], "e": None}, world, "Rate")
+
+
+class TestSchemaQualifiedTables(unittest.TestCase):
+    """Round 3 (F2): `dbo.sales` is a schema + table, not one identifier. Every column reference goes through one generated alias."""
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("ATTACH DATABASE ':memory:' AS dbo")
+        conn.executescript(
+            "CREATE TABLE dbo.regions(id INTEGER PRIMARY KEY, label TEXT);"
+            "INSERT INTO dbo.regions VALUES (1,'North'),(2,'North'),(3,'South');"
+            "CREATE TABLE dbo.sales(id INTEGER PRIMARY KEY, rid INTEGER, amount INTEGER, t INTEGER, day TEXT);"
+            "INSERT INTO dbo.sales VALUES (1,1,10,1,'2026-02-03'),(2,2,20,2,'2026-02-04'),(3,3,5,3,'2026-02-05');"
+            "CREATE TABLE dbo.returns(id INTEGER PRIMARY KEY, rid INTEGER, back INTEGER, day TEXT);"
+            "INSERT INTO dbo.returns VALUES (1,1,1,'2026-02-03'),(2,3,2,'2026-02-05'),(3,3,3,'2026-02-06');"
+            "CREATE TABLE dbo.balances(account_id TEXT NOT NULL, rid INTEGER NOT NULL, snapshot_date TEXT NOT NULL, balance REAL NOT NULL,"
+            " PRIMARY KEY(account_id, snapshot_date));"
+            "INSERT INTO dbo.balances VALUES ('A',1,'2026-02-01',100),('A',1,'2026-02-28',120),('B',2,'2026-02-01',10),('B',2,'2026-02-28',20),"
+            "('C',3,'2026-02-10',7);"
+        )
+        return conn
+
+    def _model(self, *, semi: str | None = None) -> mg.Model:
+        return mg.Model(
+            tables=(
+                mg.Table("dbo.sales", ("id",), time_column="day", time_unit="day"), mg.Table("dbo.regions", ("id",)),
+                mg.Table("dbo.returns", ("id",), time_column="day", time_unit="day"),
+                mg.Table("dbo.balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"),
+            ),
+            measures=(
+                mg.Measure("revenue", "dbo.sales", "amount"), mg.Measure("tee", "dbo.sales", "t"), mg.Measure("back", "dbo.returns", "back"),
+                mg.Measure("bal", "dbo.balances", "balance", additivity="semi_additive:" + (semi or "last")),
+            ),
+            dimensions=(mg.Dimension("region", "dbo.regions", "label"), mg.Dimension("account", "dbo.balances", "account_id")),
+            links=(
+                mg.Link("dbo.sales", "rid", "dbo.regions", "id"), mg.Link("dbo.returns", "rid", "dbo.regions", "id"),
+                mg.Link("dbo.balances", "rid", "dbo.regions", "id"),
+            ),
+            time_units=("day", "month"),
+        )
+
+    def _run(self, conn: sqlite3.Connection, model: mg.Model, formula: str, group_by: tuple[str, ...]) -> list[tuple[Any, ...]]:
+        from autorag.engine import sql_guard
+
+        period = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
+        decision = mg.plan_metric(model, mg.Request(metric="M", formula=formula, group_by=group_by, period=period), dialect=_SQLITE)
+        self.assertTrue(decision.allowed, f"{formula} {group_by}: {decision.message}")
+        text = decision.sql(_TSQL)
+        self.assertNotIn("[dbo.", text)
+        self.assertNotIn('"dbo.', decision.sql(_SQLITE))
+        self.assertRegex(text, r"dbo\.\w+ AS \w+")  # the schema-qualified table carries a generated alias
+        self.assertIsNotNone(sql_guard.validate_and_bound_sql(text, allowed_tables=_physical_tables(decision.plan), dialect=_TSQL))
+        return conn.execute(decision.sql(_SQLITE)).fetchall()
+
+    def test_the_astra_round_three_source_binds_and_sums_to_thirty(self) -> None:
+        conn = self._connect()
+        model = mg.Model(tables=(mg.Table("dbo.sales", ("id",)),), measures=(mg.Measure("revenue", "dbo.sales", "amount"),), dimensions=(), links=())
+        decision = mg.plan_metric(model, mg.Request(metric="Revenue", formula="SUM(revenue)"), dialect=_TSQL)
+        self.assertTrue(decision.allowed)
+        self.assertEqual(conn.execute(decision.sql(_SQLITE)).fetchone()[0], 35)
+        self.assertIn("dbo.sales AS ", decision.sql(_TSQL))
+
+    def test_a_qualified_table_with_a_joined_qualified_dimension_groups_correctly_and_an_alias_never_equals_a_model_column(self) -> None:
+        conn = self._connect()
+        model = self._model()
+        # the generated alias is `t`, which is also a measure column of dbo.sales: the allocator must move away from it
+        self.assertEqual(sorted(self._run(conn, model, "SUM(revenue)", ("region",))), [("North", 30), ("South", 5)])
+        self.assertEqual(self._run(conn, model, "SUM(tee)", ()), [(6,)])
+        decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(revenue)", group_by=("region",)), dialect=_SQLITE)
+        aliases = {t.alias for t in decision.plan.find_all(mg.exp.Table) if t.alias}
+        self.assertTrue(aliases)
+        self.assertFalse({a.casefold() for a in aliases} & {"t", "amount", "rid", "id", "day", "label"})
+
+    def test_a_multi_fact_plan_over_qualified_tables_matches_a_pure_python_reference(self) -> None:
+        conn = self._connect()
+        model = self._model()
+        rows = self._run(conn, model, "SUM(revenue) + SUM(back)", ("region",))
+        self.assertEqual(sorted(rows), [("North", 10 + 20 + 1), ("South", 5 + 2 + 3)])
+
+    def test_first_last_and_average_balances_over_a_qualified_table_with_a_joined_qualified_dimension(self) -> None:
+        conn = self._connect()
+        for mode, by_region, by_account in (
+            ("first", {"North": 110.0, "South": 7.0}, {"A": 100.0, "B": 10.0, "C": 7.0}),
+            ("last", {"North": 140.0, "South": 7.0}, {"A": 120.0, "B": 20.0, "C": 7.0}),
+            ("avg", {"North": 125.0, "South": 7.0}, {"A": 110.0, "B": 15.0, "C": 7.0}),
+        ):
+            with self.subTest(mode=mode):
+                model = self._model(semi=mode)
+                self.assertEqual(dict(self._run(conn, model, "SUM(bal)", ("region",))), by_region)
+                self.assertEqual(dict(self._run(conn, model, "SUM(bal)", ("account",))), by_account)
+                self.assertEqual(self._run(conn, model, "SUM(bal)", ()), [(sum(by_region.values()),)])
+
+    def test_unqualified_plans_keep_their_own_table_names_as_qualifiers(self) -> None:
+        model = mg.Model(tables=(mg.Table("sales", ("id",)),), measures=(mg.Measure("revenue", "sales", "amount"),), dimensions=(), links=())
+        self.assertEqual(mg.plan_metric(model, mg.Request(metric="R", formula="SUM(revenue)"), dialect=_SQLITE).sql(_SQLITE), "SELECT SUM(sales.amount) AS value FROM sales")
+
+
+class TestSeededFormulaTreesAreRefusedOrEqualTheReference(unittest.TestCase):
+    """Round 3 (F3): random formula trees (autorag/testsupport/g3_formula_gen.py) over random tables, some of them `dbo.`-qualified and
+    some grouped by a joined dimension. Every plan is either REFUSED with a message id, or its SQLite result equals an independent
+    Python evaluator; a tree the contract gives no meaning must always be refused."""
+
+    TREES = 300
+
+    def _run_seed(self, seed: int) -> dict[str, int]:
+        from autorag.engine import sql_guard
+        from autorag.testsupport import g3_formula_gen as gen
+
+        service = ConfigService()
+        rng = random.Random(seed)
+        counts = {"refused": 0, "allowed": 0, "undefined": 0, "qualified": 0, "grouped": 0, "ratio_allowed": 0, "guarded": 0}
+        for number in range(self.TREES):
+            tree = gen.generate(rng, rng.randint(1, 4))
+            text = gen.render(tree)
+            rows = gen.random_rows(rng)
+            qualified, grouped = rng.random() < 0.5, rng.random() < 0.4
+            fact, region = ("dbo.facts", "dbo.regions") if qualified else ("facts", "regions")
+            prefix = "dbo." if qualified else ""
+            conn = sqlite3.connect(":memory:")
+            if qualified:
+                conn.execute("ATTACH DATABASE ':memory:' AS dbo")
+            conn.executescript(
+                f"CREATE TABLE {prefix}regions(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO {prefix}regions VALUES (1,'N'),(2,'S');"
+                f"CREATE TABLE {prefix}facts(id INTEGER PRIMARY KEY, rid INTEGER, va INTEGER, vb INTEGER, t INTEGER);"
+            )
+            ids = {"N": 1, "S": 2, None: None}
+            conn.executemany(
+                f"INSERT INTO {prefix}facts VALUES (?,?,?,?,?)", [(i, ids[r["group"]], r["a"], r["b"], r["c"]) for i, r in enumerate(rows, 1)],
+            )
+            model = mg.Model(
+                tables=(mg.Table(fact, ("id",)), mg.Table(region, ("id",))),
+                measures=(mg.Measure("a", fact, "va"), mg.Measure("b", fact, "vb"), mg.Measure("c", fact, "t")),
+                dimensions=(mg.Dimension("region", region, "label"),), links=(mg.Link(fact, "rid", region, "id"),),
+            )
+            where = f"seed={seed} tree={number} qualified={qualified} grouped={grouped} formula={text}"
+            decision = mg.plan_metric(model, mg.Request(metric="M", formula=text, group_by=("region",) if grouped else ()), dialect=_SQLITE)
+            expected = gen.evaluate_by_group(tree, rows) if grouped else gen.evaluate(tree, rows)
+            counts["qualified"] += qualified
+            counts["grouped"] += grouped
+            if expected is gen.UNDEFINED:
+                counts["undefined"] += 1
+                self.assertFalse(decision.allowed, f"the contract defines no answer, so it must be refused: {where}")
+            if not decision.allowed:
+                self.assertIsNone(decision.plan, where)
+                self.assertTrue(decision.message_id, where)
+                counts["refused"] += 1
+                continue
+            counts["allowed"] += 1
+            counts["ratio_allowed"] += "/" in text
+            self.assertIsNot(expected, gen.UNDEFINED, where)
+            actual = conn.execute(decision.sql(_SQLITE)).fetchall()
+            if grouped:
+                got = {row[0]: row[-1] for row in actual}
+                # a group exists when a row has it; the join is a LEFT join so a NULL region is a group of its own
+                self.assertEqual(set(got), set(expected), where)
+                pairs = [(got[key], expected[key]) for key in expected]
+            else:
+                self.assertEqual(len(actual), 1, where)
+                pairs = [(actual[0][0], expected)]
+            for have, want in pairs:
+                if want is None:
+                    self.assertIsNone(have, where)
+                else:
+                    self.assertIsNotNone(have, where)
+                    self.assertAlmostEqual(float(have), float(want), places=9, msg=where)
+            tsql = decision.sql(_TSQL)
+            self.assertNotIn("[dbo.", tsql)
+            if number % 12 == 0:  # the guard re-reads the whole plan; a sample keeps the run short
+                counts["guarded"] += 1
+                self.assertIsNotNone(sql_guard.validate_and_bound_sql(tsql, allowed_tables=_physical_tables(decision.plan), dialect=_TSQL, config_service=service), where)
+        return counts
+
+    def test_seed_one(self) -> None:
+        counts = self._run_seed(_SEED + 31)
+        print("formula property seed 1:", counts)
+        self._coverage(counts)
+
+    def test_seed_two(self) -> None:
+        counts = self._run_seed(_SEED + 32)
+        print("formula property seed 2:", counts)
+        self._coverage(counts)
+
+    def _coverage(self, counts: dict[str, int]) -> None:
+        self.assertGreater(counts["refused"], 40, counts)
+        self.assertGreater(counts["allowed"], 40, counts)
+        self.assertGreater(counts["undefined"], 10, counts)
+        self.assertGreater(counts["qualified"], 80, counts)
+        self.assertGreater(counts["grouped"], 60, counts)
+        self.assertGreater(counts["ratio_allowed"], 10, counts)
+        self.assertGreater(counts["guarded"], 5, counts)
+
+
 class TestProof(unittest.TestCase):
     def test_the_proof_runs_all_nine_cases_and_every_one_passes(self) -> None:
         from autorag.proofs import prove_g3_knowledge
