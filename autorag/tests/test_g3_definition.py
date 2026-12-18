@@ -505,6 +505,49 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
             with self.subTest(hidden=hidden):
                 self.assertEqual(km.redact_hidden(f"({decomposed}) total", {hidden}), f"({placeholder}) total")
 
+    def test_redaction_matches_halfwidth_katakana_marks_and_hangul_syllable_plus_jamo(self) -> None:
+        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
+        cases = (("\u30ac\u30b9", "\uff76\uff9e\uff7d"), ("\u30d1", "\uff8a\uff9f"), ("\uac01", "\uac00\u11a8"))
+        for hidden, text in cases:
+            with self.subTest(hidden=hidden):
+                shown = km.redact_hidden(f"x {text} y", {hidden})
+                self.assertEqual(shown, f"x {placeholder} y")
+
+    def test_a_hidden_name_followed_by_a_combining_mark_is_still_redacted(self) -> None:
+        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
+        for mark in ("\u0301", "\u0323\u0301", "\u0308"):
+            with self.subTest(mark=mark):
+                self.assertEqual(km.redact_hidden(f"total store_costs{mark} here", {"store_costs"}), f"total {placeholder} here")
+        self.assertEqual(km.redact_hidden("store_costs\u0301", {"store_costs"}), placeholder)
+
+    def test_redaction_edge_inputs_never_crash(self) -> None:
+        for text in ("", "\u0301", "a\u0301", "\U0001F469\u200d\U0001F4BB", "\u1100", "(\u09c7", "\u2764\ufe0f store_costs", "\uff9e"):
+            with self.subTest(text=text):
+                self.assertIsInstance(km.redact_hidden(text, {"store_costs", "\u0130D"}), str)
+
+    def test_redaction_of_a_long_text_stays_fast_with_marks_and_jamo(self) -> None:
+        import time
+        text = ("store_costs\u0301 \uff76\uff9e\uff7d \uac00\u11a8 ") * 1500
+        started = time.perf_counter()
+        shown = km.redact_hidden(text, {"store_costs", "\u30ac\u30b9", "\uac01"})
+        self.assertLess(time.perf_counter() - started, 5.0)
+        self.assertNotIn("store_costs", shown)
+
+    def test_collided_keys_keep_their_visible_text_with_only_the_placeholder_numbered(self) -> None:
+        raw = km._redact_raw({"cost of store_costs": 1, "cost of account_users": 2}, frozenset(_HIDDEN), "(hidden field)")
+        first, second = (f"cost of {get_message('MSG-KRP-HIDDEN-FIELD-NUMBERED', number=n)}" for n in (1, 2))
+        self.assertEqual(set(raw), {first, second})
+        self.assertEqual(sorted(raw.values()), [1, 2])
+        a = _item("a", content={"n": {"cost of store_costs": 1, "cost of account_users": 2}})
+        b = _item("b", content={"n": {"price of store_costs": 1, "price of account_users": 2}})
+        self.assertNotEqual(km.render_definition(a, _HIDDEN).split("\n")[-1], km.render_definition(b, _HIDDEN).split("\n")[-1])
+        self.assertIn("cost of ", km.render_definition(a, _HIDDEN))
+        self.assertIn("price of ", km.render_definition(b, _HIDDEN))
+
+    def test_collided_keys_with_no_hidden_name_still_get_distinct_keys(self) -> None:
+        raw = km._redact_raw({1: "a", "1": "b"}, frozenset(_HIDDEN), "(hidden field)")
+        self.assertEqual(sorted(raw.values()), ["a", "b"])
+
     def test_a_line_break_before_a_hidden_name_does_not_hide_it_from_the_redaction(self) -> None:
         item = _item("a", content={"meaning": "Value from\nstore_costs"})
         shown = km.render_definition(item, _HIDDEN)

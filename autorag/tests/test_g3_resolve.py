@@ -655,9 +655,16 @@ class TestProperties(unittest.TestCase):
                 out = kr.resolve(item.subject, item.scope, day, _Items(items), settings)
                 if status == kr.ITEM_CURRENT:
                     self.assertIn(item.item_id, out.winner_ids, f"seed={_PROPERTY_SEED + 1} round={round_no}")
-                group = [candidate for candidate in items if candidate.subject == item.subject]
-                merged = kr._merged_scope_statuses(group, day, settings)
-                if item.item_id in out.winner_ids and item.item_id not in merged:
+                # Independent of the code under test: a merged-scope warning needs another live item of the same subject whose
+                # scope is different, compatible (every key of this item agrees with it) and in effect on the same day.
+                partners = [
+                    other for other in items
+                    if other is not item and other.subject == item.subject and not other.admin_conflict and other.usable
+                    and other.trust_level != "not_usable" and other.scope != item.scope
+                    and other.covers_date(day) and item.covers_date(day)
+                    and all(other.scope.get(k, v) == v for k, v in item.scope.items())
+                ]
+                if item.item_id in out.winner_ids and not partners:
                     self.assertEqual(status, kr.ITEM_CURRENT, f"winner {item.item_id} has status {status}; seed={_PROPERTY_SEED + 1} round={round_no}")
                 checked += 1
         self.assertGreater(checked, 100)

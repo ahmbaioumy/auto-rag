@@ -200,74 +200,98 @@ def item_sha256(doc: dict[str, Any]) -> str:
     return sha256_hex(canonical_json(doc))
 
 
+_HANGUL_L = (("\u1100", "\u115f"), ("\ua960", "\ua97c"))
+_HANGUL_V = (("\u1160", "\u11a7"), ("\ud7b0", "\ud7c6"))
+_HANGUL_T = (("\u11a8", "\u11ff"), ("\ud7cb", "\ud7fb"))
+_HANGUL_SYLLABLES = (("\uac00", "\ud7a3"),)
+
+
+def _in_ranges(char: str, ranges: tuple[tuple[str, str], ...]) -> bool:
+    return any(low <= char <= high for low, high in ranges)
+
+
+def _joins_previous(previous: str, char: str) -> bool:
+    """True when `char` can be composed into `previous` by NFKC (or is a mark of it), so both stay one redaction segment:
+    marks (M*) and modifier letters (Lm, e.g. half-width katakana voiced marks) after a non-space/punctuation/symbol, Hangul
+    L+V, V+T and syllable+T. Joining too much only widens a redacted span; it never leaks."""
+    category = unicodedata.category(char)
+    if (category[0] == "M" or category == "Lm") and unicodedata.category(previous)[0] not in "ZPS":
+        return True
+    if _in_ranges(previous, _HANGUL_L) and _in_ranges(char, _HANGUL_V):
+        return True
+    return _in_ranges(char, _HANGUL_T) and (_in_ranges(previous, _HANGUL_V) or _in_ranges(previous, _HANGUL_SYLLABLES))
+
+
+def _base_form(text: str) -> str:
+    """The segment without combining marks: a hidden name whose last character is only altered by a following mark is still the name."""
+    decomposed = unicodedata.normalize("NFD", normalize_hidden_name(text))
+    return unicodedata.normalize("NFC", "".join(c for c in decomposed if not unicodedata.category(c).startswith("M")))
+
+
+def _segments(shown: str) -> list[tuple[int, int]]:
+    """Split into (start, stop) segments: a base character plus every following character NFKC can compose into it or that is a mark."""
+    pieces: list[tuple[int, int]] = []
+    start = 0
+    for index in range(1, len(shown)):
+        if not _joins_previous(shown[index - 1], shown[index]):
+            pieces.append((start, index))
+            start = index
+    if shown:
+        pieces.append((start, len(shown)))
+    return pieces
+
+
+def _view(shown: str, pieces: list[tuple[int, int]], fold: Callable[[str], str]) -> tuple[str, list[tuple[int, int]]]:
+    parts: list[str] = []
+    spans: list[tuple[int, int]] = []
+    for start, stop in pieces:
+        folded = fold(shown[start:stop])
+        parts.append(folded)
+        spans.extend([(start, stop)] * len(folded))
+    return "".join(parts), spans
+
+
 def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str | None = None) -> str:
     """The one display-time redaction: every hidden name (whole identifier, any case) becomes the strings placeholder.
     The caller passes the names explicitly; an empty collection means "none hidden", never "unknown". A caller that redacts
-    many texts may pass the placeholder it already read."""
+    many texts may pass the placeholder it already read. Linear in the text length: the text is folded once per segment, in two
+    views (full NFKC fold, and the same without combining marks), each with a map back to its source span."""
     shown = str(text)
     names = {normalize_hidden_name(str(n)) for n in hidden_names if n}
     if not names:
         return shown
-    # Normalize each grapheme-like segment once. Marks stay with their starter;
-    # Hangul L/V/T jamo and Indic split-vowel marks also share a segment so
-    # class-0 compositions retain a source-span mapping without rescanning prefixes.
-    normalized_parts: list[str] = []
-    spans: list[tuple[int, int]] = []
-    piece_start = 0
-    piece = ""
-    hangul_l = lambda c: "\u1100" <= c <= "\u115f" or "\ua960" <= c <= "\ua97c"
-    hangul_v = lambda c: "\u1160" <= c <= "\u11a7" or "\ud7b0" <= c <= "\ud7c6"
-    hangul_t = lambda c: "\u11a8" <= c <= "\u11ff" or "\ud7cb" <= c <= "\ud7fb"
-    for index, char in enumerate(shown):
-        category = unicodedata.category(char)
-        previous_category = unicodedata.category(piece[-1]) if piece else ""
-        joins = bool(piece) and (
-            (category.startswith("M") and previous_category[0] not in "ZPS")
-            or (piece and hangul_l(piece[-1]) and hangul_v(char))
-            or (piece and hangul_v(piece[-1]) and hangul_t(char))
-        )
-        if piece and not joins:
-            normalized_piece = normalize_hidden_name(piece)
-            normalized_parts.append(normalized_piece)
-            spans.extend([(piece_start, index)] * len(normalized_piece))
-            piece_start = index
-            piece = ""
-        piece += char
-    if piece:
-        normalized_piece = normalize_hidden_name(piece)
-        normalized_parts.append(normalized_piece)
-        spans.extend([(piece_start, len(shown))] * len(normalized_piece))
-    folded_text = "".join(normalized_parts)
+    pieces = _segments(shown)
+    identifier = lambda char: bool(char) and (char.isascii() and (char.isalnum() or char == "_"))
     matches: list[tuple[int, int]] = []
-    for name in sorted(names, key=len, reverse=True):
-        offset = 0
-        while True:
-            pos = folded_text.find(name, offset)
-            if pos < 0:
-                break
-            stop = pos + len(name)
-            left = folded_text[pos - 1] if pos else ""
-            right = folded_text[stop] if stop < len(folded_text) else ""
-            identifier = lambda char: bool(char) and (char.isascii() and (char.isalnum() or char == "_"))
-            if not identifier(left) and not identifier(right):
-                matches.append((pos, stop))
-            offset = pos + 1
+    for fold in (normalize_hidden_name, _base_form):
+        folded_text, spans = _view(shown, pieces, fold)
+        for name in sorted(names, key=len, reverse=True):
+            offset = 0
+            while True:
+                pos = folded_text.find(name, offset)
+                if pos < 0:
+                    break
+                stop = pos + len(name)
+                left = folded_text[pos - 1] if pos else ""
+                right = folded_text[stop] if stop < len(folded_text) else ""
+                if not identifier(left) and not identifier(right):
+                    matches.append((spans[pos][0], spans[stop - 1][1]))
+                offset = pos + 1
     if not matches:
         return shown
     word = placeholder if placeholder is not None else get_message("MSG-KRP-HIDDEN-FIELD")
-    # Prefer longer matches, then leftmost; never overlap a previously selected span.
-    chosen: list[tuple[int, int]] = []
-    for pos, stop in sorted(matches, key=lambda pair: (pair[0], -(pair[1] - pair[0]))):
-        if chosen and pos < chosen[-1][1]:
+    # Leftmost first, longer first; overlapping matches merge into one redacted span so no part of a name survives.
+    chosen: list[list[int]] = []
+    for start, stop in sorted(matches, key=lambda pair: (pair[0], -(pair[1] - pair[0]))):
+        if chosen and start < chosen[-1][1]:
+            chosen[-1][1] = max(chosen[-1][1], stop)
             continue
-        chosen.append((pos, stop))
+        chosen.append([start, stop])
     output: list[str] = []
     cursor = 0
-    for pos, stop in chosen:
-        original_start, _ = spans[pos]
-        _, original_end = spans[stop - 1]
-        output.extend((shown[cursor:original_start], word))
-        cursor = original_end
+    for start, stop in chosen:
+        output.extend((shown[cursor:start], word))
+        cursor = stop
     output.append(shown[cursor:])
     return "".join(output)
 
@@ -361,6 +385,13 @@ _MSG_HIDDEN_NUMBERED = "MSG-KRP-HIDDEN-FIELD-NUMBERED"
 _Redact = Callable[[Any], Any]
 
 
+def _numbered_key(original: str, names: frozenset[str], number: int) -> str:
+    """A collided key with only its placeholder numbered; a key with no hidden name in it (two raw keys that print alike) is just the numbered word."""
+    word = _word(_MSG_HIDDEN_NUMBERED, number=number)
+    key = redact_hidden(original, names, word)
+    return word if key == original else key
+
+
 def _redact_raw(value: Any, names: frozenset[str], word: str) -> Any:
     """Redact raw values before encoding; collided mapping keys get distinct configured labels."""
     if isinstance(value, str):
@@ -383,11 +414,12 @@ def _redact_raw(value: Any, names: frozenset[str], word: str) -> Any:
                 continue
             # A literal numbered placeholder in real content can still resemble a hidden key;
             # that residual is accepted, like a literal hidden-field placeholder value.
-            for _, _, nested in group:
-                key = _word(_MSG_HIDDEN_NUMBERED, number=ordinal)
+            for original, _, nested in group:
+                # Number only the placeholder inside the key: the visible text around the hidden name stays readable.
+                key = _numbered_key(original, names, ordinal)
                 while key in reserved or key in output:
                     ordinal += 1
-                    key = _word(_MSG_HIDDEN_NUMBERED, number=ordinal)
+                    key = _numbered_key(original, names, ordinal)
                 output[key] = nested
                 reserved.add(key)
                 ordinal += 1

@@ -1,0 +1,677 @@
+"""WO-G3-KNOW S5b: metric guards (SEMANTIC_CONTRACT 10.5, D6).
+
+Given one metric formula and a request (group-by dimensions, period, filters), the guards either REFUSE with a plain message
+(no SQL is ever built for a refusal) or return the plan for the allowed case, built with the pinned `sqlglot` builder API:
+
+* grain: a breakdown finer than the grain the measure is recorded at is refused (`MSG-SEM-04`);
+* additivity: a non-additive measure is never summed; a semi-additive measure uses its declared first / last / average per entity
+  and is never added up over time;
+* ratio: a division always compiles to `CAST(agg(num) AS DOUBLE) / NULLIF(CAST(agg(den) AS DOUBLE), 0)`; an average of row ratios
+  is refused unless it is its own flagged metric;
+* fan-out: each fact is aggregated at its own grain (pre-aggregation) and the blocks are combined per group; a group-by or filter
+  that only a finer table has is refused; only confirmed (`accepted`) links are used.
+
+This is the library G4's planner will call; it is not an answer route, it reads no database and it calls no model.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Callable, Collection, Iterable, Sequence
+
+from sqlglot import expressions as exp
+
+from autorag.engine import formula_ast as fa
+from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_resolve as kr
+from autorag.engine.config import get_message
+
+MSG_FINER_GRAIN = "MSG-SEM-04"
+MSG_NON_ADDITIVE = "MSG-GRD-01"
+MSG_SEMI_ADDITIVE = "MSG-GRD-02"
+MSG_ROW_RATIO = "MSG-GRD-03"
+MSG_FAN_OUT = "MSG-GRD-04"
+MSG_LINK_UNCONFIRMED = "MSG-GRD-05"
+MSG_UNKNOWN_NAME = "MSG-GRD-06"
+MSG_CANNOT_PLAN = "MSG-GRD-07"
+MSG_BAD_PERIOD = "MSG-GRD-08"
+MSG_WHY_PERIOD = "MSG-GRD-WHY-period"
+MSG_WHY_SEMI = "MSG-GRD-WHY-semi"
+MSG_WHY_MIXED = "MSG-GRD-WHY-mixed"
+MSG_WHY_NOT_METRIC = "MSG-GRD-WHY-not-metric"
+MSG_GRAIN_AND = "MSG-GRD-AND"
+
+REASON_FINER = "finer_than_grain"
+REASON_NON_ADDITIVE = "non_additive_sum"
+REASON_SEMI = "semi_additive_over_time"
+REASON_ROW_RATIO = "row_ratio_average"
+REASON_FAN_OUT = "fan_out"
+REASON_LINK = "link_not_confirmed"
+REASON_UNKNOWN = "unknown_name"
+REASON_CANNOT = "cannot_plan"
+REASON_PERIOD = "bad_period"
+REASON_CONFLICT = kr.REASON_CONFLICT
+
+VALUE_COLUMN = "value"
+_SEMI_PREFIX = "semi_additive:"
+_SEMI_LAST, _SEMI_FIRST, _SEMI_AVG = "last", "first", "avg"
+_NON_ADDITIVE = "non_additive"
+_DISTINCT_COUNT = "distinct_count"
+_EDGE = "e"
+_EDGE_ROWS = "r"
+_EDGE_COLUMN = "edge_time"
+_DIM_PREFIX = "d_"
+_MEASURE_PREFIX = "m"
+_BLOCK_PREFIX = "b"
+_KEYS_ALIAS = "k"
+_DOUBLE = "DOUBLE"
+
+_AGGREGATES: dict[str, Callable[..., exp.Expression]] = {
+    "SUM": exp.Sum, "AVG": exp.Avg, "MIN": exp.Min, "MAX": exp.Max, "COUNT": exp.Count,
+}
+_ARITHMETIC: dict[str, Callable[..., exp.Expression]] = {"add": exp.Add, "sub": exp.Sub, "mul": exp.Mul}
+_COMPARISONS: dict[str, Callable[..., exp.Expression]] = {
+    "eq": exp.EQ, "ne": exp.NEQ, "gt": exp.GT, "ge": exp.GTE, "lt": exp.LT, "le": exp.LTE,
+}
+
+
+# ------------------------------------------------------------------------------------------------ the model and the request
+
+@dataclass(frozen=True)
+class Table:
+    """A table as the guards need it: the columns that make one row unique, and its date column (if any) with the unit it is stored in."""
+    name: str
+    grain: tuple[str, ...]
+    time_column: str | None = None
+    time_unit: str | None = None
+    label: str = ""
+
+
+@dataclass(frozen=True)
+class Measure:
+    id: str
+    table: str
+    column: str
+    additivity: str = "additive"
+    aggregate: str | None = None  # "distinct_count" for a field whose base aggregate is a distinct count
+
+
+@dataclass(frozen=True)
+class Dimension:
+    id: str
+    table: str
+    column: str
+
+
+@dataclass(frozen=True)
+class Link:
+    """Many rows of `child_table` point to one row of `parent_table` (many-to-one). Only `accepted` links are used."""
+    child_table: str
+    child_column: str
+    parent_table: str
+    parent_column: str
+    accepted: bool = True
+
+
+@dataclass(frozen=True)
+class Model:
+    tables: tuple[Table, ...]
+    measures: tuple[Measure, ...]
+    dimensions: tuple[Dimension, ...]
+    links: tuple[Link, ...]
+    time_units: tuple[str, ...] = ()  # finest first
+
+
+@dataclass(frozen=True)
+class Filter:
+    dimension: str
+    value: str
+
+
+@dataclass(frozen=True)
+class Request:
+    metric: str
+    formula: str
+    where: str | None = None
+    additivity: str | None = None
+    row_ratio_average: bool = False
+    group_by: tuple[str, ...] = ()
+    time_unit: str | None = None
+    period: tuple[_dt.date, _dt.date] | None = None  # half-open [start, end)
+    sum_across: tuple[str, ...] = ()  # the caller wants to add already-grouped values up across these dimensions
+    sum_across_time: bool = False  # ... or across time
+    filters: tuple[Filter, ...] = ()
+    join_tables: tuple[str, ...] = ()  # tables a view or the planner joined without needing a column from them
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    message_id: str | None = None
+    message: str = ""
+    reason: str | None = None
+    plan: exp.Select | None = None
+    columns: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+    side_ids: tuple[str, ...] = ()
+
+    def sql(self, dialect: str) -> str:
+        if self.plan is None:
+            raise ValueError(self.reason or "refused")
+        return self.plan.sql(dialect=dialect)
+
+
+class _Refusal(Exception):
+    def __init__(self, decision: Decision) -> None:
+        super().__init__(decision.reason)
+        self.decision = decision
+
+
+def _refuse(reason: str, message_id: str, **fields: Any) -> _Refusal:
+    return _Refusal(Decision(allowed=False, message_id=message_id, message=get_message(message_id, **fields), reason=reason))
+
+
+# ------------------------------------------------------------------------------------------------ lookups and paths
+
+class _World:
+    def __init__(self, model: Model) -> None:
+        self.model = model
+        self.tables = {t.name: t for t in model.tables}
+        self.measures = {m.id: m for m in model.measures}
+        self.dimensions = {d.id: d for d in model.dimensions}
+        self.up: dict[str, list[Link]] = {}
+        self.down: dict[str, list[Link]] = {}
+        for link in model.links:
+            self.up.setdefault(link.child_table, []).append(link)
+            self.down.setdefault(link.parent_table, []).append(link)
+
+    def column_home(self, name: str) -> tuple[str, str]:
+        if name in self.measures:
+            return self.measures[name].table, self.measures[name].column
+        return self.dimensions[name].table, self.dimensions[name].column
+
+    def _walk(self, start: str, goal: str, edges: dict[str, list[Link]], *, accepted_only: bool, forward: bool) -> list[Link] | None:
+        pending: deque[tuple[str, list[Link]]] = deque([(start, [])])
+        seen = {start}
+        while pending:
+            here, path = pending.popleft()
+            if here == goal:
+                return path
+            for link in edges.get(here, ()):
+                if accepted_only and not link.accepted:
+                    continue
+                nxt = link.parent_table if forward else link.child_table
+                if nxt not in seen:
+                    seen.add(nxt)
+                    pending.append((nxt, [*path, link]))
+        return None
+
+    def route(self, start: str, goal: str) -> tuple[str, list[Link]]:
+        """How a column of `goal` is reached from rows of `start`: same, up (safe), down (multiplies rows), unconfirmed or none."""
+        if start == goal:
+            return "same", []
+        path = self._walk(start, goal, self.up, accepted_only=True, forward=True)
+        if path is not None:
+            return "up", path
+        if self._walk(start, goal, self.up, accepted_only=False, forward=True) is not None:
+            return "unconfirmed", []
+        if self._walk(start, goal, self.down, accepted_only=False, forward=False) is not None:
+            return "down", []
+        return "none", []
+
+
+# ------------------------------------------------------------------------------------------------ AST helpers
+
+def _walk_nodes(node: Any) -> Iterable[dict[str, Any]]:
+    if isinstance(node, dict):
+        if "t" in node:
+            yield node
+        for value in node.values():
+            yield from _walk_nodes(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk_nodes(value)
+
+
+def _names(node: Any) -> list[str]:
+    return [n["n"] for n in _walk_nodes(node) if n.get("t") == "col"]
+
+
+def _is_aggregate(node: Any) -> bool:
+    return isinstance(node, dict) and node.get("t") == "fn" and node.get("n") in _AGGREGATES
+
+
+def _has_aggregate(node: Any) -> bool:
+    return any(_is_aggregate(n) for n in _walk_nodes(node))
+
+
+def _has_division(node: Any) -> bool:
+    return any(n.get("t") == "div" for n in _walk_nodes(node))
+
+
+def _lift(node: Any, world: _World) -> Any:
+    """Every measure must sit inside an aggregate. A row-level piece is summed (or counted distinct for a distinct-count field);
+    a division is never lifted as a whole: each side is aggregated, so a ratio is always sum over sum."""
+    if not isinstance(node, dict) or node.get("t") in {"num", "str"}:
+        return node
+    if _is_aggregate(node):
+        return node
+    if not _has_aggregate(node):
+        if node.get("t") == "col":
+            measure = world.measures.get(node["n"])
+            if measure is not None and measure.aggregate == _DISTINCT_COUNT:
+                return {"t": "fn", "n": "COUNT", "d": True, "a": [node]}
+            return {"t": "fn", "n": "SUM", "a": [node]}
+        if not _has_division(node):
+            return {"t": "fn", "n": "SUM", "a": [node]}
+    if "w" in node:
+        return {"t": "fn", "n": "SUM", "a": [node]} if not _has_aggregate(node) else node
+    lifted = dict(node)
+    lifted["a"] = [_lift(child, world) for child in node.get("a", [])]
+    return lifted
+
+
+# ------------------------------------------------------------------------------------------------ SQL building
+
+class _Scope:
+    """Column references of one block: the block's own table, plus parent tables joined (many-to-one) on demand."""
+
+    def __init__(self, world: _World, table: str, metric: str, *, aliased: dict[str, str] | None = None) -> None:
+        self.world, self.table, self.metric = world, table, metric
+        self.joins: dict[str, Link] = {}
+        self.aliased = aliased  # semi-additive outer query: dimension id -> projected alias
+
+    def ref(self, name: str, *, purpose: str = "filter") -> exp.Expression:
+        table, column = self.world.column_home(name)
+        if table == self.table:
+            return exp.column(column, table=table)
+        if self.aliased is not None and name in self.aliased:
+            return exp.column(self.aliased[name], table=self.table)
+        how, path = self.world.route(self.table, table)
+        if how == "up":
+            for link in path:
+                self.joins.setdefault(link.parent_table, link)
+            return exp.column(column, table=table)
+        label = self.world.tables[self.table].label or ", ".join(self.world.tables[self.table].grain)
+        if how == "down":
+            if purpose == "group":
+                raise _refuse(REASON_FINER, MSG_FINER_GRAIN, metric=self.metric, source_grain=label, requested_grain=name)
+            raise _refuse(REASON_FAN_OUT, MSG_FAN_OUT, metric=self.metric, source_grain=label, other=table)
+        raise _refuse(REASON_LINK, MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
+
+    def attach(self, select: exp.Select) -> exp.Select:
+        for parent, link in self.joins.items():
+            on = exp.EQ(this=exp.column(link.parent_column, table=parent), expression=exp.column(link.child_column, table=link.child_table))
+            select = select.join(exp.to_table(parent), on=on, join_type="left")
+        return select
+
+
+def _paren(expression: exp.Expression) -> exp.Expression:
+    return exp.Paren(this=expression) if isinstance(expression, exp.Binary) else expression
+
+
+class _Compiler:
+    def __init__(self, ref: Callable[[str], exp.Expression], hook: Callable[[dict[str, Any]], exp.Expression | None] | None = None) -> None:
+        self.ref, self.hook = ref, hook
+
+    def inner(self) -> "_Compiler":
+        return _Compiler(self.ref)
+
+    def sql(self, node: dict[str, Any]) -> exp.Expression:
+        tag = node["t"]
+        args = node.get("a", [])
+        if tag == "col":
+            return self.ref(node["n"])
+        if tag == "num":
+            return exp.Literal.number(node["v"])
+        if tag == "str":
+            return exp.Literal.string(node["v"])
+        if tag == "neg":
+            return exp.Neg(this=_paren(self.sql(args[0])))
+        if tag in _ARITHMETIC:
+            parts = [_paren(self.sql(a)) for a in args]
+            out = parts[0]
+            for part in parts[1:]:
+                out = _ARITHMETIC[tag](this=out, expression=part)
+            return out
+        if tag == "div":
+            double = exp.DataType.build(_DOUBLE)
+            top = exp.Cast(this=self.sql(args[0]), to=double)
+            bottom = exp.Cast(this=self.sql(args[1]), to=exp.DataType.build(_DOUBLE))
+            return exp.Div(this=top, expression=exp.Nullif(this=bottom, expression=exp.Literal.number(0)))
+        if tag == "fn":
+            return self._function(node)
+        if tag == "switch":
+            ifs = [exp.If(this=self.sql(w["c"]), true=self.sql(w["v"])) for w in node["w"]]
+            default = self.sql(node["e"]) if node.get("e") else None
+            return fa._BRANCH_NODE(ifs=ifs, default=default)
+        if tag in _COMPARISONS:
+            return _COMPARISONS[tag](this=self.sql(args[0]), expression=self.sql(args[1]))
+        if tag in {"and", "or"}:
+            cls = exp.And if tag == "and" else exp.Or
+            parts = [self.sql(a) for a in args]
+            parts = [exp.Paren(this=p) if isinstance(p, (exp.And, exp.Or)) and not isinstance(p, cls) else p for p in parts]
+            out = parts[0]
+            for part in parts[1:]:
+                out = cls(this=out, expression=part)
+            return out
+        if tag == "not":
+            return exp.Not(this=exp.Paren(this=self.sql(args[0])))
+        if tag == "in":
+            return exp.In(this=self.sql(args[0]), expressions=[self.sql(v) for v in node["v"]])
+        raise ValueError(tag)
+
+    def _function(self, node: dict[str, Any]) -> exp.Expression:
+        name = node["n"]
+        if name in _AGGREGATES:
+            if self.hook is not None:
+                hooked = self.hook(node)
+                if hooked is not None:
+                    return hooked
+            argument = self.inner().sql(node["a"][0])
+            if node.get("d"):
+                return exp.Count(this=exp.Distinct(expressions=[argument]))
+            return _AGGREGATES[name](this=argument)
+        args = [self.sql(a) for a in node.get("a", [])]
+        if name == "ABS":
+            return exp.Abs(this=args[0])
+        if name == "NULLIF":
+            return exp.Nullif(this=args[0], expression=args[1])
+        if name == "COALESCE":
+            return exp.Coalesce(this=args[0], expressions=args[1:])
+        if name == "CAST":
+            return exp.Cast(this=args[0], to=exp.DataType.build(node.get("ty") or node["to"]))
+        raise ValueError(name)
+
+
+@dataclass
+class _Term:
+    key: int
+    node: dict[str, Any]
+    table: str
+    semi: str | None
+    alias: str
+
+
+@dataclass
+class _Block:
+    table: str
+    semi: str | None
+    terms: list[_Term] = field(default_factory=list)
+
+
+# ------------------------------------------------------------------------------------------------ the planner
+
+def _semi_form(measure: Measure, request: Request) -> str | None:
+    for source in (request.additivity, measure.additivity):
+        if source and source.startswith(_SEMI_PREFIX):
+            return source[len(_SEMI_PREFIX):]
+    return None
+
+
+def _check_period(request: Request) -> None:
+    if request.period is not None and request.period[0] >= request.period[1]:
+        raise _refuse(REASON_PERIOD, MSG_BAD_PERIOD, metric=request.metric)
+
+
+def _metric_additivity(request: Request, world: _World, names: Iterable[str]) -> str:
+    if request.additivity:
+        return request.additivity
+    kinds = [world.measures[n].additivity for n in names if n in world.measures]
+    for kind in kinds:
+        if kind.startswith(_NON_ADDITIVE):
+            return kind
+    for kind in kinds:
+        if kind.startswith(_SEMI_PREFIX):
+            return kind
+    return kinds[0] if kinds else ""
+
+
+def plan_metric(model: Model, request: Request, *, dialect: str | None = None) -> Decision:
+    """Decide one metric request: a refusal (message, no plan) or the allowed plan. Never reads data."""
+    try:
+        return _plan(_World(model), request, dialect)
+    except _Refusal as refusal:
+        return refusal.decision
+
+
+def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
+    _check_period(request)
+    check = fa.check_formula(
+        request.formula, measures=world.measures, dimensions=world.dimensions, dialect=dialect, where=request.where,
+    )
+    if not check.ok or check.ast is None:
+        reason = REASON_UNKNOWN if check.reason == fa.REASON_UNKNOWN_IDENTIFIER else REASON_CANNOT
+        if reason == REASON_UNKNOWN:
+            raise _refuse(reason, MSG_UNKNOWN_NAME, metric=request.metric, name=check.detail)
+        raise _refuse(reason, MSG_CANNOT_PLAN, metric=request.metric, why=check.message)
+    if check.row_ratio_average and not request.row_ratio_average:
+        raise _refuse(REASON_ROW_RATIO, MSG_ROW_RATIO, metric=request.metric)
+    names = _names(check.ast)
+    additivity = _metric_additivity(request, world, names)
+    if request.row_ratio_average and (request.sum_across or request.sum_across_time):
+        raise _refuse(REASON_ROW_RATIO, MSG_ROW_RATIO, metric=request.metric)
+    if additivity.startswith(_NON_ADDITIVE) and (request.sum_across or request.sum_across_time):
+        raise _refuse(REASON_NON_ADDITIVE, MSG_NON_ADDITIVE, metric=request.metric)
+    if additivity.startswith(_SEMI_PREFIX) and request.sum_across_time:
+        raise _refuse(REASON_SEMI, MSG_SEMI_ADDITIVE, metric=request.metric)
+    for name in (*request.group_by, *request.sum_across, *(f.dimension for f in request.filters)):
+        if name not in world.dimensions:
+            raise _refuse(REASON_UNKNOWN, MSG_UNKNOWN_NAME, metric=request.metric, name=name)
+
+    lifted = _lift(check.ast, world)
+    blocks, terms = _blocks(world, request, lifted)
+    where_ast = check.where_ast
+    plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
+    notes = tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
+    if len(blocks) == 1:
+        select = plan_blocks[0].single(lifted)
+        return Decision(True, plan=select, columns=(*request.group_by, VALUE_COLUMN), notes=notes)
+    return Decision(True, plan=_combine(request, lifted, blocks, plan_blocks), columns=(*request.group_by, VALUE_COLUMN), notes=notes)
+
+
+def _blocks(world: _World, request: Request, lifted: Any) -> tuple[list[_Block], dict[int, _Term]]:
+    blocks: dict[tuple[str, str | None], _Block] = {}
+    terms: dict[int, _Term] = {}
+    for node in _walk_nodes(lifted):
+        if not _is_aggregate(node):
+            continue
+        referenced = _names(node)
+        measure_tables = {world.measures[n].table for n in referenced if n in world.measures}
+        dimension_tables = {world.dimensions[n].table for n in referenced if n in world.dimensions}
+        tables = measure_tables or dimension_tables
+        if len(tables) != 1:
+            raise _refuse(REASON_FAN_OUT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_MIXED))
+        table = next(iter(tables))
+        semi_forms = {f for n in referenced if n in world.measures for f in [_semi_form(world.measures[n], request)] if f}
+        for n in referenced:
+            measure = world.measures.get(n)
+            if measure is None:
+                continue
+            if node["n"] == "SUM" and not node.get("d") and (measure.additivity.startswith(_NON_ADDITIVE) or measure.aggregate == _DISTINCT_COUNT):
+                raise _refuse(REASON_NON_ADDITIVE, MSG_NON_ADDITIVE, metric=request.metric)
+        semi = None
+        if semi_forms:
+            if node["n"] != "SUM" or len(semi_forms) != 1:
+                raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+            semi = next(iter(semi_forms))
+        block = blocks.setdefault((table, semi), _Block(table, semi))
+        term = _Term(id(node), node, table, semi, f"{_MEASURE_PREFIX}{len(terms)}")
+        block.terms.append(term)
+        terms[id(node)] = term
+    if not blocks:
+        raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_NOT_METRIC))
+    ordered = list(blocks.values())
+    for block in ordered:
+        _check_grain(world, request, block)
+    return ordered, terms
+
+
+def _check_grain(world: _World, request: Request, block: _Block) -> None:
+    table = world.tables[block.table]
+    label = table.label or get_message(MSG_GRAIN_AND).join(table.grain)
+    units = world.model.time_units
+    if request.time_unit is not None:
+        if request.time_unit not in units:
+            raise _refuse(REASON_UNKNOWN, MSG_UNKNOWN_NAME, metric=request.metric, name=request.time_unit)
+        if table.time_unit in units and units.index(request.time_unit) < units.index(table.time_unit):
+            raise _refuse(REASON_FINER, MSG_FINER_GRAIN, metric=request.metric, source_grain=label, requested_grain=request.time_unit)
+    if request.period is not None:
+        if table.time_column is None or table.time_unit != (units[0] if units else None):
+            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_PERIOD))
+    if block.semi is not None and (table.time_column is None or table.time_column not in table.grain or len(table.grain) < 2):
+        raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+
+
+class _Built:
+    """One block ready to be put together: it produces its own select, or the final select when it is the only block."""
+
+    def __init__(self, world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> None:
+        self.world, self.request, self.block, self.where_ast = world, request, block, where_ast
+
+    def _conditions(self, scope: _Scope) -> list[exp.Expression]:
+        table = self.world.tables[self.block.table]
+        conditions: list[exp.Expression] = []
+        if self.request.period is not None and table.time_column is not None:
+            column = exp.column(table.time_column, table=table.name)
+            start, end = self.request.period
+            conditions.append(exp.GTE(this=column, expression=exp.Literal.string(start.isoformat())))
+            conditions.append(exp.LT(this=column.copy(), expression=exp.Literal.string(end.isoformat())))
+        for item in self.request.filters:
+            conditions.append(exp.EQ(this=scope.ref(item.dimension), expression=exp.Literal.string(item.value)))
+        if self.where_ast is not None:
+            conditions.append(_Compiler(scope.ref).sql(self.where_ast))
+        return conditions
+
+    def query(self, projections: Callable[[Callable[[str], exp.Expression]], list[exp.Expression]]) -> exp.Select:
+        """The block's select; `projections` gets the column resolver of the aggregate query and returns the value columns."""
+        block, request, world = self.block, self.request, self.world
+        scope = _Scope(world, block.table, request.metric)
+        conditions = self._conditions(scope)
+        group_refs = [scope.ref(name, purpose="group") for name in request.group_by]
+        needed = sorted({n for term in block.terms for n in _names(term.node) if n in world.dimensions})
+        if block.semi is None:
+            dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, request.group_by)]
+            select = exp.select(*dims, *projections(scope.ref)).from_(exp.to_table(block.table))
+            select = scope.attach(select)
+            if conditions:
+                select = select.where(*conditions)
+            return select.group_by(*[ref.copy() for ref in group_refs]) if group_refs else select
+        return self._semi(scope, conditions, projections, needed)
+
+    def _semi(
+        self, scope: _Scope, conditions: list[exp.Expression], projections: Callable[..., list[exp.Expression]], needed: list[str],
+    ) -> exp.Select:
+        """Semi-additive: take the declared first / last / average per entity inside the period, THEN add up across entities."""
+        block, world, request = self.block, self.world, self.request
+        table = world.tables[block.table]
+        entity = [exp.column(c, table=table.name) for c in table.grain if c != table.time_column]
+        wanted = [*request.group_by, *(n for n in needed if n not in request.group_by)]
+        foreign = {n: f"{_DIM_PREFIX}{n}" for n in wanted if world.column_home(n)[0] != block.table}
+        foreign_refs = [exp.alias_(scope.ref(n), alias) for n, alias in foreign.items()]
+        if block.semi == _SEMI_AVG:
+            measure_columns = sorted({world.column_home(n)[1] for t in block.terms for n in _names(t.node) if n in world.measures})
+            if len(measure_columns) != 1:
+                raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+            local = [world.column_home(n)[1] for n in wanted if n not in foreign and world.column_home(n)[1] not in measure_columns]
+            local_refs = [exp.column(c, table=table.name) for c in dict.fromkeys(local)]
+            average = exp.alias_(exp.Avg(this=exp.column(measure_columns[0], table=table.name)), measure_columns[0])
+            inner = exp.select(*entity, *local_refs, *foreign_refs, average).from_(exp.to_table(table.name))
+            inner = scope.attach(inner)
+            if conditions:
+                inner = inner.where(*conditions)
+            inner = inner.group_by(*[e.copy() for e in entity], *[r.copy() for r in local_refs], *[scope.ref(n) for n in foreign])
+            keep: exp.Expression | None = None
+        else:
+            # first / last per entity without a window function: the rows of the period, joined to each entity's earliest / latest date
+            rows = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(table.name)), *foreign_refs).from_(exp.to_table(table.name))
+            rows = scope.attach(rows)
+            if conditions:
+                rows = rows.where(*conditions)
+            pick = exp.Max if block.semi == _SEMI_LAST else exp.Min
+            time_column = table.time_column or ""
+            edge = exp.select(*[exp.column(c.name, table=_EDGE_ROWS) for c in entity], exp.alias_(pick(this=exp.column(time_column, table=_EDGE_ROWS)), _EDGE_COLUMN))
+            edge = edge.from_(rows.subquery(_EDGE_ROWS)).group_by(*[exp.column(c.name, table=_EDGE_ROWS) for c in entity])
+            on = exp.and_(
+                *[exp.EQ(this=exp.column(c.name, table=table.name), expression=exp.column(c.name, table=_EDGE)) for c in entity],
+                exp.EQ(this=exp.column(time_column, table=table.name), expression=exp.column(_EDGE_COLUMN, table=_EDGE)),
+            )
+            inner = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier(table.name)), *[exp.column(a, table=table.name) for a in foreign.values()])
+            inner = inner.from_(rows.subquery(table.name)).join(edge.subquery(_EDGE), on=on)
+            keep = None
+        outer_scope = _Scope(world, block.table, request.metric, aliased=foreign)
+        group_refs = [outer_scope.ref(name, purpose="group") for name in request.group_by]
+        dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, request.group_by)]
+        outer = exp.select(*dims, *projections(outer_scope.ref)).from_(inner.subquery(table.name))
+        if keep is not None:
+            outer = outer.where(keep)
+        return outer.group_by(*[ref.copy() for ref in group_refs]) if group_refs else outer
+
+    def single(self, lifted: Any) -> exp.Select:
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(lifted), VALUE_COLUMN)])
+
+    def blockwise(self) -> exp.Select:
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(t.node), t.alias) for t in self.block.terms])
+
+
+def _build_block(world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> _Built:
+    return _Built(world, request, block, where_ast)
+
+
+def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built]) -> exp.Select:
+    """Several facts of different grain: each is aggregated on its own, then the blocks are put side by side per group."""
+    names = [f"{_BLOCK_PREFIX}{n}" for n in range(len(blocks))]
+    place = {term.key: (names[n], term.alias) for n, block in enumerate(blocks) for term in block.terms}
+
+    def hook(node: dict[str, Any]) -> exp.Expression | None:
+        alias, column = place[id(node)]
+        return exp.Coalesce(this=exp.column(column, table=alias), expressions=[exp.Literal.number(0)])
+
+    value = exp.alias_(_Compiler(lambda n: exp.column(n), hook).sql(lifted), VALUE_COLUMN)
+    queries = [(alias, b.blockwise()) for alias, b in zip(names, built)]
+    dims = list(request.group_by)
+    if not dims:
+        select = exp.select(value).from_(queries[0][1].subquery(queries[0][0]))
+        for alias, query in queries[1:]:
+            select = select.join(query.subquery(alias), join_type="cross")
+        return select
+    keys: exp.Expression | None = None
+    for _, query in queries:
+        part = exp.select(*[exp.column(d, table=_KEYS_ALIAS) for d in dims]).from_(query.subquery(_KEYS_ALIAS))
+        keys = part if keys is None else exp.union(keys, part, distinct=True)
+    assert keys is not None
+    select = exp.select(*[exp.alias_(exp.column(d, table=_KEYS_ALIAS), d) for d in dims], value).from_(keys.subquery(_KEYS_ALIAS))
+    for alias, query in queries:
+        on = exp.and_(*[exp.EQ(this=exp.column(d, table=_KEYS_ALIAS), expression=exp.column(d, table=alias)) for d in dims])
+        select = select.join(query.subquery(alias), on=on, join_type="left")
+    return select
+
+
+# ------------------------------------------------------------------------------------------------ resolver glue
+
+def plan_resolved(
+    out: kr.Resolution, items: Sequence[km.KnowledgeItem], model: Model, *, metric: str, dialect: str | None = None,
+    hidden_names: Collection[str] = (), period: tuple[_dt.date, _dt.date] | None = None, group_by: tuple[str, ...] = (),
+    time_unit: str | None = None, filters: tuple[Filter, ...] = (), sum_across: tuple[str, ...] = (), sum_across_time: bool = False,
+    join_tables: tuple[str, ...] = (),
+) -> Decision:
+    """Plan the winner of a resolution. A refusal of the resolver (conflict, unknown, expired, ...) is passed on with its own message
+    and the ids of the sides it lists; nothing is planned."""
+    if out.status != kr.STATUS_RESOLVED:
+        return Decision(
+            allowed=False, message_id=out.message_id, message=kr.render_message(out, hidden_names=hidden_names),
+            reason=out.reason or out.status, side_ids=tuple(side.item_id for side in out.sides),
+        )
+    by_id = {item.item_id: item for item in items}
+    item = by_id[out.winner_ids[0]]
+    formula = item.content.get("formula_text")
+    if not formula:
+        return Decision(False, MSG_CANNOT_PLAN, get_message(MSG_CANNOT_PLAN, metric=metric, why=get_message(MSG_WHY_NOT_METRIC)), REASON_CANNOT)
+    request = Request(
+        metric=metric, formula=str(formula), where=item.content.get("where"), additivity=item.additivity,
+        row_ratio_average=bool(item.content.get("row_ratio_average")), group_by=group_by, time_unit=time_unit, period=period,
+        sum_across=sum_across, sum_across_time=sum_across_time, filters=filters, join_tables=join_tables,
+    )
+    return plan_metric(model, request, dialect=dialect)
