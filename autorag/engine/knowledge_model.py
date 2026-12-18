@@ -208,19 +208,20 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
     names = {normalize_hidden_name(str(n)) for n in hidden_names if n}
     if not names:
         return shown
-    # Normalize grapheme-like clusters while retaining a map to the original spans.
-    normalized: list[str] = []
+    # Normalize each growing prefix and retain source spans for any suffix that
+    # normalization rewrites. This handles class-0 compositions such as Hangul
+    # jamo and Bengali/Oriya two-part vowels as well as combining marks.
+    folded_text = ""
     spans: list[tuple[int, int]] = []
-    start = 0
-    while start < len(shown):
-        end = start + 1
-        while end < len(shown) and unicodedata.combining(shown[end]):
-            end += 1
-        part = normalize_hidden_name(shown[start:end])
-        normalized.extend(part)
-        spans.extend([(start, end)] * len(part))
-        start = end
-    folded_text = "".join(normalized)
+    for source_end in range(1, len(shown) + 1):
+        normalized_prefix = normalize_hidden_name(shown[:source_end])
+        common = 0
+        limit = min(len(folded_text), len(normalized_prefix))
+        while common < limit and folded_text[common] == normalized_prefix[common]:
+            common += 1
+        source_start = min((span[0] for span in spans[common:]), default=source_end - 1)
+        folded_text = normalized_prefix
+        spans = spans[:common] + [(source_start, source_end)] * (len(normalized_prefix) - common)
     matches: list[tuple[int, int]] = []
     for name in sorted(names, key=len, reverse=True):
         offset = 0
@@ -281,18 +282,19 @@ _WORDS: dict[tuple[str, str, str], str] = {}
 def _word(message_id: str, **fields: Any) -> str:
     """`get_message` for the fixed definition words, read once per strings file CONTENT (the file is parsed on every plain call);
     a file that cannot be read is never cached."""
-    path = _config._default_service().strings_path
-    try:
-        content = Path(str(path)).read_bytes()
-        content_key = hashlib.sha256(content).hexdigest()
-    except OSError:
-        template = get_message(message_id)
-    else:
-        key = (str(path), content_key, message_id)
-        if key not in _WORDS:
-            strings = yaml.safe_load(content.decode("utf-8"))
-            _WORDS[key] = strings["messages"][message_id] if isinstance(strings, dict) else content.decode("utf-8")
-        template = _WORDS[key]
+    service = _config._default_service()
+    path = Path(str(service.strings_path))
+    if not path.is_file():
+        raise _config.ConfigError(f"missing:strings:{path}")
+    content = path.read_bytes()
+    content_key = hashlib.sha256(content).hexdigest()
+    key = (str(path), content_key, message_id)
+    if key not in _WORDS:
+        strings = yaml.safe_load(content.decode("utf-8"))
+        if not isinstance(strings, dict):
+            raise _config.ConfigError(f"invalid_yaml_root:strings:{path}")
+        _WORDS[key] = _config._message_template(strings, message_id, path)
+    template = _WORDS[key]
     return template.format(**fields) if fields else template
 
 
@@ -336,6 +338,7 @@ def _is_json(text: str) -> bool:
 
 
 _MSG_HIDDEN = "MSG-KRP-HIDDEN-FIELD"
+_MSG_HIDDEN_NUMBERED = "MSG-KRP-HIDDEN-FIELD-NUMBERED"
 _Redact = Callable[[Any], Any]
 
 
@@ -347,14 +350,37 @@ def _redact_raw(value: Any, names: frozenset[str], word: str) -> Any:
     if isinstance(value, list):
         return [_redact_raw(v, names, word) for v in value]
     if isinstance(value, dict):
-        pairs = [(redact_hidden(str(k), names, word), _redact_raw(v, names, word)) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))]
-        keys = [k for k, _ in pairs]
-        return dict(pairs) if len(set(keys)) == len(keys) else {"(mapping)": [[k, v] for k, v in pairs]}
+        entries = sorted(value.items(), key=lambda kv: str(kv[0]))
+        pairs = [(str(k), redact_hidden(str(k), names, word), _redact_raw(v, names, word)) for k, v in entries]
+        groups: dict[str, list[tuple[str, str, Any]]] = {}
+        for pair in pairs:
+            groups.setdefault(pair[1], []).append(pair)
+        reserved = {rendered for rendered, group in groups.items() if len(group) == 1}
+        output: dict[str, Any] = {}
+        for rendered, group in groups.items():
+            if len(group) == 1:
+                original, _, nested = group[0]
+                output[rendered] = nested
+                continue
+            hidden_group = [entry for entry in group if normalize_hidden_name(entry[0]) in names]
+            visible_group = [entry for entry in group if normalize_hidden_name(entry[0]) not in names]
+            for original, key, nested in visible_group:
+                output[key] = nested
+            ordinal = 1
+            for _, _, nested in hidden_group:
+                key = _word(_MSG_HIDDEN_NUMBERED, number=ordinal)
+                while key in reserved or key in output:
+                    ordinal += 1
+                    key = _word(_MSG_HIDDEN_NUMBERED, number=ordinal)
+                output[key] = nested
+                reserved.add(key)
+                ordinal += 1
+        return output
     return value
 
 
 def _redactor(hidden_names: Collection[str] | None, placeholder: str | None) -> _Redact:
-    names = frozenset(str(n) for n in hidden_names if n) if hidden_names else frozenset()
+    names = frozenset(normalize_hidden_name(str(n)) for n in hidden_names if n) if hidden_names else frozenset()
     if not names:
         return lambda value: value
     word = placeholder if placeholder is not None else _word(_MSG_HIDDEN)

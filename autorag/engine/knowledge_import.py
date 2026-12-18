@@ -73,10 +73,10 @@ class _Hidden:
         self._prefix = prefix
         self._ids: dict[str, str] = {}
         self._ordinals: dict[str, int] = {}
-        tables = {str(t).lower() for t in config.auto_build.excluded_tables}
+        tables = {km.normalize_hidden_name(str(t)) for t in config.auto_build.excluded_tables}
         users = getattr(config.auth, "users_table", None)
         if users:
-            tables.add(str(users).lower())
+            tables.add(km.normalize_hidden_name(str(users)))
         self._tables = tables
         self._pairs: set[tuple[str, str]] = set()
         self._by_column: dict[str, list[str]] = {}
@@ -84,10 +84,12 @@ class _Hidden:
             for table in snapshot.tables:
                 for col in table.columns:
                     if col.sensitive:
-                        self._pairs.add((table.name.lower(), col.name.lower()))
-                        owners = self._by_column.setdefault(col.name.lower(), [])
-                        if table.name.lower() not in owners:
-                            owners.append(table.name.lower())
+                        table_name = km.normalize_hidden_name(table.name)
+                        column_name = km.normalize_hidden_name(col.name)
+                        self._pairs.add((table_name, column_name))
+                        owners = self._by_column.setdefault(column_name, [])
+                        if table_name not in owners:
+                            owners.append(table_name)
 
     @property
     def count(self) -> int:
@@ -100,10 +102,10 @@ class _Hidden:
         return f"{key}:{self._ordinals[key]}"
 
     def is_hidden_table(self, name: str) -> bool:
-        return name.lower() in self._tables
+        return km.normalize_hidden_name(name) in self._tables
 
     def is_hidden_column(self, table: str, column: str) -> bool:
-        return (table.lower(), column.lower()) in self._pairs
+        return (km.normalize_hidden_name(table), km.normalize_hidden_name(column)) in self._pairs
 
     @property
     def names(self) -> frozenset[str]:
@@ -117,6 +119,7 @@ class _Hidden:
         return self._ids[key]
 
     def _keys_for_name(self, low: str) -> list[str]:
+        low = km.normalize_hidden_name(low)
         if low in self._by_column:
             return list(self._by_column[low])
         return [low] if low in self._tables else []
@@ -135,10 +138,11 @@ class _Hidden:
         """Hidden ids referenced by a declared hidden name and by identifier tokens, in order of first appearance."""
         keys: list[str] = []
         if declared:
-            keys.extend(self._keys_for_name(declared.lower()) or [declared.lower()])
+            normalized = km.normalize_hidden_name(declared)
+            keys.extend(self._keys_for_name(normalized) or [normalized])
         for text in texts:
             for token in _TOKEN.findall(text or ""):
-                keys.extend(self._keys_for_name(token.lower()))
+                keys.extend(self._keys_for_name(km.normalize_hidden_name(token)))
         found: list[str] = []
         for key in keys:
             ident = self._id_for(key)

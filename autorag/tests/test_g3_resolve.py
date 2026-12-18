@@ -7,6 +7,7 @@ field by field with what resolve() returns from a pinned store generation. Temp 
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import random
 import tempfile
 import unittest
@@ -336,7 +337,7 @@ class TestDefinitionConflict(unittest.TestCase):
 
 
 class TestIncomparableScopes(unittest.TestCase):
-    """MAJOR 3 (r2): two items whose scopes can both apply at once are checked at the merged scope; a refusal there marks both."""
+    """Merged-scope warnings do not relabel an item that wins for its own scope."""
 
     SETTINGS = kr.ResolveSettings(km.AUTHORITY_NAMES)
     DAY = dt.date(2026, 6, 1)
@@ -344,15 +345,15 @@ class TestIncomparableScopes(unittest.TestCase):
     def _statuses(self, *items: km.KnowledgeItem) -> list[str]:
         return kr.item_statuses(list(items), self.DAY, self.SETTINGS)
 
-    def test_the_conf_005_items_are_both_marked_as_a_conflict(self) -> None:
+    def test_the_conf_005_items_are_current_for_their_own_scopes(self) -> None:
         items = {i.item_id: i for i in _fixture_items().items}
         pair = [items["i005a"], items["i005b"]]
-        self.assertEqual(kr.item_statuses(pair, self.DAY, self.SETTINGS), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
+        self.assertEqual(kr.item_statuses(pair, self.DAY, self.SETTINGS), [kr.ITEM_CURRENT, kr.ITEM_CURRENT])
 
     def test_compatible_scopes_with_different_content_are_both_a_conflict(self) -> None:
         a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
         b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
-        self.assertEqual(self._statuses(a, b), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_CURRENT])
 
     def test_a_past_overlap_does_not_change_report_date_status(self) -> None:
         a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), dt.date(2026, 4, 1), "f1", item_id="a")
@@ -374,20 +375,20 @@ class TestIncomparableScopes(unittest.TestCase):
         b = _plain("installed_pack", {"region": "s"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
         self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_CURRENT])
 
-    def test_compatible_scopes_with_the_same_formula_are_still_a_conflict_because_the_scopes_differ(self) -> None:
+    def test_compatible_scopes_with_the_same_formula_are_current_for_their_own_scopes(self) -> None:
         a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
         b = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 1, 1), None, "f1", item_id="b")
-        self.assertEqual(self._statuses(a, b), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT])
+        self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_CURRENT])
 
     def test_a_nested_scope_with_a_different_rank_is_not_a_conflict(self) -> None:
         a = _plain("verified_admin", {}, dt.date(2026, 1, 1), None, "f1", item_id="a")
         b = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f2", item_id="b")
         self.assertEqual(self._statuses(a, b), [kr.ITEM_CURRENT, kr.ITEM_OUTRANKED])
 
-    def test_an_untraceable_item_blocks_a_traceable_item_at_merged_scope(self) -> None:
+    def test_an_untraceable_merged_scope_does_not_hide_an_own_scope_winner(self) -> None:
         a = _plain("installed_pack", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
         u = _plain("installed_pack", {"channel": "w"}, dt.date(2026, 1, 1), None, "f2", item_id="u", traceable=False)
-        self.assertEqual(self._statuses(a, u), [kr.ITEM_BLOCKED, kr.ITEM_UNTRACEABLE])
+        self.assertEqual(self._statuses(a, u), [kr.ITEM_CURRENT, kr.ITEM_UNTRACEABLE])
 
     def test_a_merged_scope_needs_confirmation_and_blocks_its_draft_items(self) -> None:
         a = _plain("model_draft", {"region": "n"}, dt.date(2026, 1, 1), None, "f1", item_id="a")
@@ -401,13 +402,16 @@ class TestIncomparableScopes(unittest.TestCase):
         self.assertEqual(self._statuses(h1, h2, low), [kr.ITEM_CONFLICT, kr.ITEM_CONFLICT, kr.ITEM_BLOCKED])
 
     def test_conflict_and_blocked_labels_are_permutation_independent(self) -> None:
-        a = _plain("installed_pack", {"region": "north"}, self.DAY, None, "f1", item_id="a")
-        b = _plain("installed_pack", {"channel": "web"}, self.DAY, None, "f2", item_id="b")
-        untraceable = _plain("installed_pack", {"region": "north", "product": "x"}, self.DAY, None, "f3", item_id="u", traceable=False)
-        cases = ([a, b, untraceable], [b, a, untraceable], [untraceable, b, a])
-        results = [{i.item_id: status for i, status in zip(case, kr.item_statuses(case, self.DAY, self.SETTINGS))} for case in cases]
-        self.assertEqual(results[0], results[1])
-        self.assertEqual(results[0], results[2])
+        draft = _plain("model_draft", {"region": "north"}, self.DAY, None, "f1", item_id="draft")
+        other_draft = _plain("model_draft", {"channel": "web"}, self.DAY, None, "f2", item_id="other_draft")
+        untraceable = _plain("installed_pack", {"product": "x"}, self.DAY, None, "f3", item_id="untraceable", traceable=False)
+        items = (draft, other_draft, untraceable)
+        results = [
+            {item.item_id: status for item, status in zip(order, kr.item_statuses(order, self.DAY, self.SETTINGS))}
+            for order in itertools.permutations(items)
+        ]
+        self.assertTrue(all(result == results[0] for result in results))
+        self.assertEqual(results[0], {"draft": kr.ITEM_BLOCKED, "other_draft": kr.ITEM_BLOCKED, "untraceable": kr.ITEM_UNTRACEABLE})
 
     def test_draft_in_a_merged_scope_keeps_needs_confirmation_label(self) -> None:
         draft = _plain("model_draft", {"region": "north"}, self.DAY, None, "f1", item_id="draft")
@@ -651,6 +655,8 @@ class TestProperties(unittest.TestCase):
                 out = kr.resolve(item.subject, item.scope, day, _Items(items), settings)
                 if status == kr.ITEM_CURRENT:
                     self.assertIn(item.item_id, out.winner_ids, f"seed={_PROPERTY_SEED + 1} round={round_no}")
+                if item.item_id in out.winner_ids:
+                    self.assertEqual(status, kr.ITEM_CURRENT, f"winner {item.item_id} has status {status}; seed={_PROPERTY_SEED + 1} round={round_no}")
                 checked += 1
         self.assertGreater(checked, 100)
 

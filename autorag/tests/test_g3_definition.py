@@ -348,11 +348,20 @@ class TestClashMessageKeepsDistinctDefinitionsDistinct(unittest.TestCase):
         a = _item("a", content={"meaning": "Value from store_costs"})
         b = _item("b", content={"meaning": "Value from account_users"})
         ids = {km.definition_id(a), km.definition_id(b)}
-        hidden = _HIDDEN | ids
+        hidden = _HIDDEN | ids | {"0", "1", "deadbeef"}
         out = self._clash(a, b)
         message = kr.render_message(out, hidden_names=hidden)
         for identifier in ids:
             self.assertIn(f"definition id {identifier}", message.lower())
+        self.assertNotIn("\ue000", message)
+
+    def test_generated_ids_follow_redaction_when_numeric_names_are_hidden(self) -> None:
+        a = _item("a", content={"unit": "AED"})
+        b = _item("b", content={"unit": "GBP"})
+        message = kr.render_message(self._clash(a, b), hidden_names={"0", "1", "deadbeef"})
+        self.assertIn(km.definition_id(a), message)
+        self.assertIn(km.definition_id(b), message)
+        self.assertNotIn("\ue000", message)
 
     def test_distinct_canonical_texts_always_give_distinct_clash_descriptions(self) -> None:
         rng = random.Random(SEED)
@@ -377,13 +386,12 @@ class TestWordCacheFollowsTheFileContent(unittest.TestCase):
     def test_a_changed_strings_file_with_the_same_timestamp_takes_effect(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "strings.yaml"
-            path.write_text("old", encoding="utf-8")
+            path.write_text("messages:\n  MSG-KRP-DEF-kind: old\n", encoding="utf-8")
             stamp = path.stat()
             service = NS(strings_path=path)
-            with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=service), \
-                    mock.patch.object(km, "get_message", side_effect=lambda *a, **k: path.read_text(encoding="utf-8")):
+            with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=service):
                 first = km._word("MSG-KRP-DEF-kind")
-                path.write_text("new", encoding="utf-8")
+                path.write_text("messages:\n  MSG-KRP-DEF-kind: new\n", encoding="utf-8")
                 os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
                 self.assertEqual(path.stat().st_mtime_ns, stamp.st_mtime_ns)
                 second = km._word("MSG-KRP-DEF-kind")
@@ -392,24 +400,35 @@ class TestWordCacheFollowsTheFileContent(unittest.TestCase):
     def test_each_lookup_uses_one_read_for_both_hash_and_template(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "strings.yaml"
-            path.write_text("same", encoding="utf-8")
+            path.write_text("messages:\n  MSG-KRP-DEF-kind: same\n", encoding="utf-8")
             original_read_bytes = Path.read_bytes
             with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=NS(strings_path=path)), \
                     mock.patch.object(Path, "read_bytes", autospec=True, side_effect=lambda self: original_read_bytes(self)) as read_bytes:
-                km._word("MSG-KRP-DEF-kind")
-                km._word("MSG-KRP-DEF-kind")
+                self.assertEqual(km._word("MSG-KRP-DEF-kind"), "same")
+                self.assertEqual(km._word("MSG-KRP-DEF-kind"), "same")
         self.assertEqual(read_bytes.call_count, 2, "each lookup hashes and parses the same one-read content")
 
     def test_a_strings_file_that_cannot_be_read_is_never_cached(self) -> None:
-        state = {"word": "Old label"}
         with tempfile.TemporaryDirectory() as tmp:
-            service = NS(strings_path=Path(tmp) / "missing.yaml")
-            with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=service), \
-                    mock.patch.object(km, "get_message", side_effect=lambda *a, **k: state["word"]):
-                first = km._word("MSG-KRP-DEF-kind")
-                state["word"] = "New label"
-                second = km._word("MSG-KRP-DEF-kind")
-        self.assertEqual((first, second), ("Old label", "New label"))
+            path = Path(tmp) / "missing.yaml"
+            service = NS(strings_path=path)
+            with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=service):
+                with self.assertRaises(km._config.ConfigError):
+                    km._word("MSG-KRP-DEF-kind")
+                path.write_text("messages:\n  MSG-KRP-DEF-kind: New label\n", encoding="utf-8")
+                self.assertEqual(km._word("MSG-KRP-DEF-kind"), "New label")
+
+    def test_word_cache_uses_config_service_errors_for_invalid_root_and_missing_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "strings.yaml"
+            service = NS(strings_path=path)
+            with mock.patch.object(km, "_WORDS", {}), mock.patch.object(km._config, "_default_service", return_value=service):
+                path.write_text("a plain string, not a mapping", encoding="utf-8")
+                with self.assertRaisesRegex(km._config.ConfigError, "invalid_yaml_root:strings"):
+                    km._word("MSG-KRP-DEF-kind")
+                path.write_text("messages:\n  known: label\n", encoding="utf-8")
+                with self.assertRaisesRegex(km._config.ConfigError, "unknown_message_key:MSG-KRP-DEF-kind"):
+                    km._word("MSG-KRP-DEF-kind")
 
 
 _HIDDEN = frozenset({"store_costs", "account_users"})
@@ -430,9 +449,25 @@ def _hidden_item(item_id: str, prefix: str, name: str, suffix: str) -> km.Knowle
 class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
     def test_redaction_keeps_mapping_structure_when_hidden_keys_collide(self) -> None:
         mapping = _item("mapping", content={"nested": {"account_users": 2, "store_costs": 1}})
-        listed = _item("listed", content={"nested": [["(hidden field)", 2], ["(hidden field)", 1]]})
+        listed = _item("listed", content={"nested": [["(hidden field 1)", 2], ["(hidden field 2)", 1]]})
+        shown = km.render_definition(mapping, _HIDDEN)
+        self.assertNotEqual(shown, km.render_definition(listed, _HIDDEN))
+        self.assertIn('"(hidden field 1)"', shown)
+        self.assertIn('"(hidden field 2)"', shown)
+
+    def test_rr3_numbered_hidden_mapping_does_not_collide_with_a_literal_mapping(self) -> None:
+        mapping = _item("mapping", content={"nested": {"store_costs": 1, "account_users": 2}})
+        literal = _item("literal", content={"nested": {"(mapping)": [["(hidden field)", 2], ["(hidden field)", 1]]}})
+        rendered_mapping = km.render_definition(mapping, _HIDDEN)
+        rendered_literal = km.render_definition(literal, _HIDDEN)
+        same = rendered_mapping == rendered_literal
+        print(same)
+        self.assertFalse(same)
+
+    def test_a_real_list_and_a_collided_mapping_remain_distinguishable(self) -> None:
+        mapping = _item("mapping", content={"nested": {"account_users": 2, "store_costs": 1}})
+        listed = _item("listed", content={"nested": [["(hidden field 1)", 2], ["(hidden field 2)", 1]]})
         self.assertNotEqual(km.render_definition(mapping, _HIDDEN), km.render_definition(listed, _HIDDEN))
-        self.assertIn('"(mapping)"', km.render_definition(mapping, _HIDDEN))
 
     def test_redaction_matches_nfkc_casefold_names_and_text(self) -> None:
         cases = (
@@ -444,6 +479,13 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
                 hidden = bytes(name, "ascii").decode("unicode_escape")
                 visible = bytes(text, "ascii").decode("unicode_escape")
                 self.assertEqual(km.redact_hidden(visible, {hidden}), get_message("MSG-KRP-HIDDEN-FIELD"))
+
+    def test_redaction_matches_class_zero_hangul_and_bengali_compositions(self) -> None:
+        cases = (("\uac01", "\u1100\u1161\u11a8"), ("\u09cb", "\u09c7\u09be"))
+        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
+        for hidden, decomposed in cases:
+            with self.subTest(hidden=hidden):
+                self.assertEqual(km.redact_hidden(f"({decomposed}) total", {hidden}), f"({placeholder}) total")
 
     def test_a_line_break_before_a_hidden_name_does_not_hide_it_from_the_redaction(self) -> None:
         item = _item("a", content={"meaning": "Value from\nstore_costs"})

@@ -1970,6 +1970,71 @@ class TestS5aStoreBoundaryRegressions(unittest.TestCase):
                 self.assertEqual(store.publish_items([item]).gen_id, 1)
                 self.assertEqual(store.generation_ids(), [1])
 
+    def test_precommit_lock_cleanup_failure_preserves_owner_refusal_and_audits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ks.KnowledgeStore(_settings(Path(tmp)))
+            release = store._release_lock
+
+            def fail_after_release(held: ks._HeldLock) -> None:
+                release(held)
+                raise RuntimeError("cleanup detail must not replace refusal")
+
+            item = _item("subject", "duplicate", item_id="dup")
+            with mock.patch.object(store, "_release_lock", side_effect=fail_after_release):
+                with self.assertRaises(ks.StoreRefusedError) as caught:
+                    store.publish_items([item, item])
+            self.assertEqual(caught.exception.message_id, "MSG-KNW-50")
+            event = [e for e in store.audit_events() if e["kind"] == "knowledge_lock_cleanup_failed"][-1]
+            self.assertEqual(event["rule_id"], "KNW-LOCK-CLEANUP-01")
+            self.assertEqual(event["details"]["committed"], False)
+            self.assertEqual(event["details"]["error_type"], "RuntimeError")
+
+    def test_postcommit_body_error_with_successful_cleanup_reports_saved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ks.KnowledgeStore(_settings(Path(tmp)))
+
+            def fail_after_commit(step: int) -> None:
+                if step == ks._STEP_META:
+                    raise RuntimeError("post-commit hook error")
+
+            store.kill_hook = fail_after_commit
+            with self.assertRaises(ks.StoreRefusedError) as caught:
+                store.publish_items([_item("subject", "after", item_id="after")])
+            store.kill_hook = None
+            self.assertEqual(caught.exception.message_id, "MSG-KNW-55")
+            self.assertEqual(store.active_generation(), 1)
+
+    def test_rollback_and_activate_cleanup_failures_report_saved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ks.KnowledgeStore(_settings(Path(tmp)))
+            store.publish_items([_item("subject", "one", item_id="same")])
+            store.publish_items([_item("subject", "two", item_id="same")])
+            release = store._release_lock
+
+            def fail_after_release(held: ks._HeldLock) -> None:
+                release(held)
+                raise RuntimeError("cleanup")
+
+            for action, expected_active in ((store.rollback, 1), (lambda: store.activate(2), 2)):
+                with mock.patch.object(store, "_release_lock", side_effect=fail_after_release):
+                    with self.assertRaises(ks.StoreRefusedError) as caught:
+                        action()
+                self.assertEqual(caught.exception.message_id, "MSG-KNW-55")
+                self.assertEqual(store.active_generation(), expected_active)
+
+    def test_identical_republish_returns_existing_generation_and_writes_no_change_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ks.KnowledgeStore(_settings(Path(tmp)))
+            item = _item("subject", "same", item_id="same")
+            first = store.publish_items([item])
+            before = len([e for e in store.audit_events() if e["kind"] == "knowledge_publish_no_change"])
+            second = store.publish_items([item])
+            events = [e for e in store.audit_events() if e["kind"] == "knowledge_publish_no_change"]
+            self.assertEqual(second.gen_id, first.gen_id)
+            self.assertEqual(store.generation_ids(), [first.gen_id])
+            self.assertEqual(len(events), before + 1)
+            self.assertEqual(events[-1]["details"]["gen_id"], first.gen_id)
+
 
 if __name__ == "__main__":
     unittest.main()

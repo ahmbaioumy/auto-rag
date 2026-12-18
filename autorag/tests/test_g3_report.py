@@ -239,20 +239,26 @@ class TestContent(unittest.TestCase):
         self.assertIn(get_message("MSG-KRP-STATUS-untraceable"), attention)
         self.assertIn(get_message("MSG-KRP-SRC-none"), page)
 
-    def test_two_items_with_incomparable_scopes_and_different_content_are_both_under_attention(self) -> None:
+    def test_incomparable_items_remain_current_for_their_own_scopes(self) -> None:
         items = {i.item_id: i for i in _fixture_items()}
         page = kp.render_report([items["i005a"], items["i005b"]], hidden_names=(), as_of=dt.date(2026, 6, 1))
-        attention = page.split('id="attention"', 1)[1].split("<section", 1)[0]
-        self.assertEqual(attention.count(get_message("MSG-KRP-STATUS-conflict")), 2)
-        self.assertNotIn(get_message("MSG-KRP-STATUS-current"), page)
-        self.assertIn(get_message("MSG-KRP-SUM-usable", n=0), page)
+        self.assertNotIn(get_message("MSG-KRP-STATUS-conflict"), page)
+        self.assertEqual(page.count(get_message("MSG-KRP-STATUS-current")), 2)
+        self.assertIn(get_message("MSG-KRP-SUM-usable", n=2), page)
 
     def test_row_ratio_average_is_shown_as_average_of_per_row_ratios(self) -> None:
         flagged = _item("r1", subject="ratio_subject", content={"row_ratio_average": True})
         plain = _item("r2", subject="plain_subject", content={"row_ratio_average": False})
         self.assertEqual(get_message("MSG-KRP-ROWRATIO"), "average of per-row ratios")
+        self.assertEqual(get_message("MSG-KRP-ROWRATIO-yes"), "Yes. Work out the ratio for each row, then average those ratios.")
         self.assertIn(get_message("MSG-KRP-ROWRATIO-yes"), _render([flagged]))
         self.assertIn(get_message("MSG-KRP-ROWRATIO-no"), _render([plain]))
+
+    def test_semantic_grain_message_matches_the_contract(self) -> None:
+        self.assertEqual(
+            get_message("MSG-SEM-04", metric="sales", source_grain="month", requested_grain="hour"),
+            "sales is only recorded by month, so it cannot be broken down by hour.",
+        )
 
     def test_the_fixture_renders_every_item_once_and_an_empty_store_says_so(self) -> None:
         items = _fixture_items()

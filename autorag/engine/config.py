@@ -80,6 +80,23 @@ class ConfigError(ValueError):
     """Raised when configuration loading, validation, or saving fails."""
 
 
+def _message_template(strings: dict[str, Any], message_id: str, strings_path: Path) -> str:
+    messages = strings.get("messages", {})
+    if isinstance(messages, dict) and message_id in messages:
+        template = messages[message_id]
+    else:
+        node: Any = strings
+        for part in message_id.split("."):
+            if isinstance(node, dict) and part in node:
+                node = node[part]
+            else:
+                raise ConfigError(f"unknown_message_key:{message_id}:{strings_path}")
+        template = node
+    if not isinstance(template, str):
+        raise ConfigError(f"non_string_message_key:{message_id}")
+    return template
+
+
 class EngineConfig(BaseModel):
     """Base Pydantic model for validated engine configuration."""
 
@@ -620,19 +637,7 @@ class ConfigService:
     def get_message(self, message_id: str, /, **kwargs: Any) -> str:
         """Load a user-facing string from strings.en.yaml by message ID or dotted path."""
         strings = self._read_yaml_dict(self.strings_path, "strings")
-        messages = strings.get("messages", {})
-        if isinstance(messages, dict) and message_id in messages:
-            template = messages[message_id]
-        else:
-            node: Any = strings
-            for part in message_id.split("."):
-                if isinstance(node, dict) and part in node:
-                    node = node[part]
-                else:
-                    raise ConfigError(f"unknown_message_key:{message_id}:{self.strings_path}")
-            template = node
-        if not isinstance(template, str):
-            raise ConfigError(f"non_string_message_key:{message_id}")
+        template = _message_template(strings, message_id, self.strings_path)
         return template.format(**kwargs) if kwargs else template
 
 

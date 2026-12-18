@@ -8,6 +8,7 @@ order comes from `knowledge.authority_order`.
 from __future__ import annotations
 
 import datetime as _dt
+import uuid
 from dataclasses import dataclass, field
 from typing import Collection, Protocol, Sequence
 
@@ -201,11 +202,11 @@ def _item_status(
         return ITEM_NOT_YET if _not_yet(item, day) else ITEM_EXPIRED
     if not item.traceable:
         return ITEM_UNTRACEABLE
-    if item.item_id in merged:
-        return merged[item.item_id]
     out = resolve(item.subject, item.scope, day, _Fixed(same_subject), settings)
     if item.item_id in out.winner_ids:
         return ITEM_CURRENT
+    if item.item_id in merged:
+        return merged[item.item_id]
     if out.reason == REASON_CONFLICT and item.item_id in {s.item_id for s in out.sides}:
         return ITEM_CONFLICT
     if out.reason == REASON_NEEDS_CONFIRMATION and item.authority == _DRAFT:
@@ -230,6 +231,7 @@ def _merged_scope_statuses(same_subject: Sequence[km.KnowledgeItem], day: _dt.da
     """Set report-date statuses for compatible pairs whose merged scope refuses or conflicts."""
     live = [i for i in same_subject if not i.admin_conflict and i.usable and i.trust_level != _NOT_USABLE_TRUST]
     found: dict[str, str] = {}
+    precedence = (ITEM_DRAFT, ITEM_BLOCKED, ITEM_CONFLICT)
     for n, a in enumerate(live):
         for b in live[n + 1:]:
             if a.scope == b.scope or not _scopes_compatible(a, b):
@@ -246,8 +248,7 @@ def _merged_scope_statuses(same_subject: Sequence[km.KnowledgeItem], day: _dt.da
                     if item.traceable:
                         status = ITEM_DRAFT if item.authority == _DRAFT and out.reason == REASON_NEEDS_CONFIRMATION else ITEM_BLOCKED
                         previous = found.get(item.item_id)
-                        # Conflict takes precedence over a merged-scope warning, independent of pair order.
-                        if previous != ITEM_CONFLICT:
+                        if previous is None or precedence.index(status) > precedence.index(previous):
                             found[item.item_id] = status
     return found
 
@@ -275,20 +276,39 @@ def _side_label(side: Side) -> str:
     return side.source.locator if side.source is not None else side.item_id
 
 
-def _definitions_words(sides: Sequence[Side], hidden_names: Collection[str]) -> str:
+def _definitions_words(sides: Sequence[Side], hidden_names: Collection[str], generated_ids: dict[str, str], forbidden_text: str) -> str:
     """One sentence per DISTINCT definition among ALL clashing sides (identical definitions are grouped, listing every source), each
     with its short ID. The definition text is redacted on its raw values before it is encoded (`km.render_definition`)."""
     groups: dict[str, list[Side]] = {}
     for side in sides:
         groups.setdefault(side.definition, []).append(side)
-    return _DEFINITION_SEPARATOR.join(
-        get_message(
-            MSG_CONFLICT_DEFINITION, sources=_SOURCE_SEPARATOR.join(_side_label(s) for s in group),
-            definition=km.render_definition(group[0].item, hidden_names).replace("\n", _DEFINITION_JOIN),
-            definition_id=group[0].definition_id,
-        )
-        for group in groups.values()
-    )
+    words: list[str] = []
+    for group in groups.values():
+        sources = _SOURCE_SEPARATOR.join(_side_label(s) for s in group)
+        definition = km.render_definition(group[0].item, hidden_names).replace("\n", _DEFINITION_JOIN)
+        marker = f"__S5A_DEFINITION_ID_{uuid.uuid4().hex}__"
+        while marker in sources or marker in definition or marker in forbidden_text:
+            marker = f"__S5A_DEFINITION_ID_{uuid.uuid4().hex}__"
+        generated_ids[marker] = group[0].definition_id
+        words.append(get_message(MSG_CONFLICT_DEFINITION, sources=sources, definition=definition, definition_id=marker))
+    return _DEFINITION_SEPARATOR.join(words)
+
+
+def _redact_then_insert_ids(text: str, generated_ids: dict[str, str], hidden_names: Collection[str]) -> str:
+    """Redact source-derived segments, then insert generated definition IDs unchanged."""
+    output: list[str] = []
+    cursor = 0
+    while cursor < len(text):
+        matches = [(text.find(marker, cursor), marker, identifier) for marker, identifier in generated_ids.items()]
+        matches = [match for match in matches if match[0] >= 0]
+        if not matches:
+            output.append(km.redact_hidden(text[cursor:], hidden_names))
+            break
+        position, marker, identifier = min(matches, key=lambda match: match[0])
+        output.append(km.redact_hidden(text[cursor:position], hidden_names))
+        output.append(identifier)
+        cursor = position + len(marker)
+    return "".join(output)
 
 
 @km.owner_boundary(km.KnowledgeRefusedError, _MSG_COULD_NOT_ANSWER)
@@ -300,18 +320,10 @@ def render_message(out: Resolution, *, hidden_names: Collection[str]) -> str:
     if out.message_id == MSG_EXPIRED:
         text = get_message(MSG_EXPIRED, subject=out.subject, date=out.as_of.isoformat(), validity=_validity_words(out))
     elif out.message_id == MSG_CONFLICT:
-        text = get_message(MSG_CONFLICT, subject=out.subject, definitions=_definitions_words(out.sides, hidden_names))
+        generated_ids: dict[str, str] = {}
+        definitions = _definitions_words(out.sides, hidden_names, generated_ids, out.subject)
+        text = get_message(MSG_CONFLICT, subject=out.subject, definitions=definitions)
+        return _redact_then_insert_ids(text, generated_ids, hidden_names)
     else:
         text = get_message(out.message_id, subject=out.subject)
-    if out.message_id == MSG_CONFLICT:
-        # Definition IDs are generated display tokens; protect them while redacting source-derived text.
-        protected: dict[str, str] = {}
-        for index, side in enumerate(out.sides):
-            token = f"\ue000{index}\ue001"
-            protected[token] = side.definition_id
-            text = text.replace(side.definition_id, token)
-        text = km.redact_hidden(text, hidden_names)
-        for token, identifier in protected.items():
-            text = text.replace(token, identifier)
-        return text
     return km.redact_hidden(text, hidden_names)

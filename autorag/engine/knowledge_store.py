@@ -577,6 +577,17 @@ class KnowledgeStore:
     def _release_lock(self, held: _HeldLock) -> None:
         self._close_lock(held, clear_record=True)
 
+    def _audit_lock_cleanup_failure(self, held: _HeldLock, error: BaseException) -> None:
+        try:
+            self._audit(
+                "knowledge_lock_cleanup_failed",
+                "KNW-LOCK-CLEANUP-01",
+                committed=held.committed,
+                error_type=type(error).__name__,
+            )
+        except Exception:
+            pass
+
     def _drop_lock_unreleased(self, held: _HeldLock) -> None:
         self._close_lock(held, clear_record=False)
 
@@ -602,14 +613,18 @@ class KnowledgeStore:
             try:
                 self._release_lock(held)
             except Exception as cleanup_error:
+                self._audit_lock_cleanup_failure(held, cleanup_error)
                 if held.committed:
                     raise StoreRefusedError(_MSG_POST_COMMIT) from body_error
-                raise cleanup_error from body_error
+                raise body_error
+            if held.committed:
+                raise StoreRefusedError(_MSG_POST_COMMIT) from body_error
             raise
         else:
             try:
                 self._release_lock(held)
             except Exception as exc:
+                self._audit_lock_cleanup_failure(held, exc)
                 if held.committed:
                     raise StoreRefusedError(_MSG_POST_COMMIT) from exc
                 raise
@@ -749,19 +764,17 @@ class KnowledgeStore:
             active = self.active_generation()
             requested_items = payload.get(ITEMS_FILE_NAME)
             if active is not None and isinstance(requested_items, list):
-                try:
-                    current_items = self._active_items()
-                    same_items = items_to_bytes([i.model_copy(update={"version": 0}) for i in requested_items]) == items_to_bytes(
-                        [i.model_copy(update={"version": 0}) for i in current_items]
-                    )
-                    current_marks = self.watermarks(active)
-                    same_marks = all(current_marks.get(k) == v for k, v in (watermarks or {}).items())
-                    if same_items and same_marks and set(payload) == {ITEMS_FILE_NAME}:
-                        folder = self.gen_dir(active)
-                        manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
-                        return PublishResult(active, hashlib.sha256((folder / MANIFEST_NAME).read_bytes()).hexdigest(), sorted(manifest["files"]))
-                except StoreRefusedError:
-                    raise
+                current_items = self._active_items()
+                same_items = items_to_bytes([i.model_copy(update={"version": 0}) for i in requested_items]) == items_to_bytes(
+                    [i.model_copy(update={"version": 0}) for i in current_items]
+                )
+                current_marks = self.watermarks(active)
+                same_marks = all(current_marks.get(k) == v for k, v in (watermarks or {}).items())
+                if same_items and same_marks and set(payload) == {ITEMS_FILE_NAME}:
+                    folder = self.gen_dir(active)
+                    manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
+                    self._audit("knowledge_publish_no_change", "KNW-PUBLISH-NO-CHANGE-01", gen_id=active)
+                    return PublishResult(active, hashlib.sha256((folder / MANIFEST_NAME).read_bytes()).hexdigest(), sorted(manifest["files"]))
             gen_id = self._next_gen_id()
             staging = self.staging_root / uuid.uuid4().hex
             final = self.gen_dir(gen_id)

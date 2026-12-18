@@ -463,6 +463,12 @@ class TestHiddenIds(unittest.TestCase):
         self.assertFalse(hidden.is_hidden_column("t_c", "k"))
         self.assertEqual(hidden.refs_in(["SUM(k)"]), ["hidden-1", "hidden-2"])
 
+    def test_import_hidden_table_classification_uses_unicode_casefold(self) -> None:
+        cfg = NS(auto_build=NS(excluded_tables=["\u0130D"]), auth=NS(users_table=None))
+        hidden = ki._Hidden(cfg, None, "hidden-")
+        self.assertTrue(hidden.is_hidden_table("i\u0307d"))
+        self.assertIn("i\u0307d", hidden.names)
+
     def test_a_relationship_on_a_sensitive_column_is_hidden_and_never_copies_the_name(self) -> None:
         edge = _edge("rs", "store_segments", "stores", "verified-proof", True).model_copy(update={"from_cols": ("valid_to",), "to_cols": ("store_id",)})
         res = _run(pack_dirs=[], item_files=[], relationships=JoinEvidence(edges=[edge]))
