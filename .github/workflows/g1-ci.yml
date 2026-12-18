@@ -56,8 +56,20 @@ jobs:
             autorag.tests.test_g2_catalog_golden `
             autorag.tests.test_engine_import_guard `
             autorag.tests.test_native_tools `
-            autorag.tests.test_tds_tls_getters
+            autorag.tests.test_tds_tls_getters `
+            autorag.tests.test_g3_definition `
+            autorag.tests.test_g3_fixture `
+            autorag.tests.test_g3_formula `
+            autorag.tests.test_g3_import `
+            autorag.tests.test_g3_metrics `
+            autorag.tests.test_g3_model `
+            autorag.tests.test_g3_report `
+            autorag.tests.test_g3_resolve `
+            autorag.tests.test_g3_store
           if ($LASTEXITCODE -ne 0) { throw "Synthetic autorag tests failed" }
+
+          python -m pytest -q -p no:cacheprovider autorag/tests/test_g3_oracle.py
+          if ($LASTEXITCODE -ne 0) { throw "G3 oracle tests failed" }
 
           Push-Location AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit
           python -m unittest discover -s tests

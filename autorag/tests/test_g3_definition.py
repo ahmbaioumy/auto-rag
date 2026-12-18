@@ -548,6 +548,51 @@ class TestOwnerTextIsRedactedBeforeItIsEncoded(unittest.TestCase):
         raw = km._redact_raw({1: "a", "1": "b"}, frozenset(_HIDDEN), "(hidden field)")
         self.assertEqual(sorted(raw.values()), ["a", "b"])
 
+    def test_compatibility_and_half_width_jamo_are_redacted(self) -> None:
+        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
+        for hidden, raw in (("\uac00", "\u3131\u314f"), ("\uac01", "\u1100\u1161\u11a8"), ("\uac00", "\uffa1\uffc2")):
+            with self.subTest(raw=ascii(raw)):
+                import unicodedata as _u
+                self.assertEqual(_u.normalize("NFKC", raw), _u.normalize("NFKC", hidden))
+                self.assertEqual(km.redact_hidden(f"x {raw} y", {hidden}), f"x {placeholder} y")
+
+    def test_a_mark_before_the_end_of_a_visible_name_makes_it_a_different_name(self) -> None:
+        for visible in ("r\u00e9sum\u00e9", "re\u0301sume", "resum\u00e9x"):
+            with self.subTest(visible=ascii(visible)):
+                self.assertEqual(km.redact_hidden(visible, {"resume"}), visible)
+        self.assertEqual(km.redact_hidden("resume\u0301", {"resume"}), get_message("MSG-KRP-HIDDEN-FIELD"))
+
+    def test_every_spelling_with_the_same_nfkc_form_as_a_random_hidden_name_is_redacted(self) -> None:
+        import random
+        import unicodedata as u
+
+        rng = random.Random(20261218)
+        compat: dict[str, list[str]] = {}
+        for code in [*range(0x3130, 0x3190), *range(0xFF61, 0xFFDD)]:
+            char = chr(code)
+            for form in {u.normalize("NFKC", char), u.normalize("NFKD", char)}:
+                if form != char:
+                    compat.setdefault(form, []).append(char)
+        syllables = [chr(rng.randint(0xAC00, 0xD7A3)) for _ in range(40)]
+        kana = [c + m for c in "\u304b\u304d\u30cf\u30d2\u30b9" for m in ("\u3099", "\u309a", "")]
+        latin = [c + m for c in "aeionsrt" for m in ("\u0301", "\u0323", "\u0308", "")]
+        placeholder = get_message("MSG-KRP-HIDDEN-FIELD")
+        tested = 0
+        for round_no in range(300):
+            pieces = [rng.choice(rng.choice((syllables, kana, latin))) for _ in range(rng.randint(1, 3))]
+            hidden = "".join(pieces)
+            base = u.normalize("NFKC", hidden)
+            for form in ("NFC", "NFD", "NFKC", "NFKD"):
+                spellings = [u.normalize(form, hidden)]
+                parts = [rng.choice([c, *compat.get(c, [])]) for c in u.normalize("NFKD", hidden)]
+                spellings.append("".join(parts))
+                for raw in spellings:
+                    if u.normalize("NFKC", raw) != base:
+                        continue
+                    tested += 1
+                    self.assertEqual(km.redact_hidden(f"x {raw} y", {hidden}, placeholder), f"x {placeholder} y", f"round={round_no} raw={ascii(raw)} hidden={ascii(hidden)}")
+        self.assertGreater(tested, 800)
+
     def test_a_line_break_before_a_hidden_name_does_not_hide_it_from_the_redaction(self) -> None:
         item = _item("a", content={"meaning": "Value from\nstore_costs"})
         shown = km.render_definition(item, _HIDDEN)

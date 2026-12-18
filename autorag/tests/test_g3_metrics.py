@@ -174,9 +174,9 @@ class TestG3Cases(_Base):
         decision = self.plan("Target total", _kpi_formula("TARGET_TOTAL"), time_unit="day")
         self.assertRefusedWithoutSql(decision, key["message_id"])
         self.assertEqual(decision.reason, "finer_than_grain")
-        self.assertIn("Target total", decision.message)
-        self.assertIn("day", decision.message)
-        self.assertIn("store and month", decision.message)
+        self.assertEqual(
+            decision.message, get_message("MSG-SEM-04", metric="Target total", source_grain="store and month", requested_grain="day"),
+        )
         # the declared grain is the verified grain: 16 rows, 16 distinct store+month pairs, no duplicates (key)
         table = next(t for t in self.model.tables if t.name == "store_month_targets")
         self.assertEqual(list(table.grain), key["verified_grain"])
@@ -245,6 +245,8 @@ class TestG3Cases(_Base):
         for expected, (as_of, period) in zip(key["resolution"], windows):
             out = kr.resolve("cm02_04", {}, as_of, _Reader(_ITEMS), settings)
             self.assertEqual((out.status, out.winner_ids[0]), (expected["status"], expected["winner_item_id"]))
+            self.assertEqual(list(out.also_ids), expected["also_item_ids"])
+            self.assertEqual(list(out.ignored_ids), expected["ignored_item_ids"])
             decision = mg.plan_resolved(out, _ITEMS, self.model, metric="Net sales", period=period, dialect=_SQLITE)
             self.assertTrue(decision.allowed, decision.reason)
             values.append(self.db.run(decision)[0][0])
@@ -344,6 +346,13 @@ class TestG3Cases(_Base):
         for side in key["sides"]:
             self.assertIn(km.definition_id(_item(side["item_id"])), decision.message)
             self.assertIn(side["source"]["locator"], decision.message)
+        self.assertEqual(len(out.sides), len(key["sides"]))
+        for side, wanted in zip(sorted(out.sides, key=lambda x: x.item_id), sorted(key["sides"], key=lambda x: x["item_id"])):
+            self.assertEqual(side.item_id, wanted["item_id"])
+            self.assertEqual((side.source.kind, side.source.file, side.source.locator), (wanted["source"]["kind"], wanted["source"]["file"], wanted["source"]["locator"]))
+            self.assertEqual(side.effective_from.isoformat() if side.effective_from else None, wanted["effective_from"])
+            self.assertEqual(side.effective_to.isoformat() if side.effective_to else None, wanted["effective_to"])
+            self.assertEqual(side.authority, wanted["authority"])
         ids = [km.definition_id(_item(side["item_id"])) for side in key["sides"]]
         self.assertEqual(len(set(ids)), 2, "the two sides are different definitions")
 
@@ -517,6 +526,139 @@ class TestProperties(unittest.TestCase):
             by_group = mg.plan_metric(model, mg.Request(metric="n", formula="buyers", group_by=("grp",)), dialect=_SQLITE)
             got = dict(conn.execute(by_group.sql(_SQLITE)).fetchall())
             self.assertEqual(got, {g: len({b for _, gg, b in rows if gg == g}) for g in {g for _, g, _ in rows}}, f"round={round_no}")
+
+
+# ---------------------------------------------------------------- fix round 2: privacy exit, NULL groups, row ratios
+
+_HIDDEN = frozenset({"store_costs", "hid_table"})
+
+
+def _private_model() -> mg.Model:
+    return mg.Model(
+        tables=(mg.Table("f", ("id",), label="row"), mg.Table("store_costs", ("cid",)), mg.Table("hid_table", ("hid",))),
+        measures=(mg.Measure("x", "f", "x"),),
+        dimensions=(mg.Dimension("store_costs", "store_costs", "c"), mg.Dimension("hd", "hid_table", "h")),
+        links=(mg.Link("store_costs", "f_id", "f", "id"), mg.Link("f", "hid_id", "hid_table", "hid", accepted=False)),
+        time_units=g3_metric_model.TIME_UNITS,
+    )
+
+
+class TestHiddenNamesNeverShown(unittest.TestCase):
+    """Every refusal leaves through one exit that redacts with the caller's registry."""
+
+    def _assert_hidden(self, decision: mg.Decision) -> None:
+        self.assertFalse(decision.allowed)
+        self.assertIsNone(decision.plan)
+        self.assertTrue(decision.message)
+        shown = (decision.message + " ".join(decision.notes) + " ".join(decision.side_ids)).casefold()
+        for name in _HIDDEN:
+            self.assertNotIn(name, shown)
+
+    def test_every_refusal_path_hides_every_hidden_name(self) -> None:
+        model = _private_model()
+        cases = {
+            "unknown name in the formula": mg.Request(metric="Safe", formula="SUM(hid_table)"),
+            "hidden name as formula identifier": mg.Request(metric="Safe", formula="SUM(store_costs)"),
+            "unknown group-by": mg.Request(metric="Safe", formula="SUM(x)", group_by=("hid_table",)),
+            "unknown filter": mg.Request(metric="Safe", formula="SUM(x)", filters=(mg.Filter("hid_table", "1"),)),
+            "unknown time unit": mg.Request(metric="Safe", formula="SUM(x)", time_unit="store_costs"),
+            "hidden metric name": mg.Request(metric="store_costs total", formula="SUM(x) / "),
+            "finer dimension": mg.Request(metric="Safe", formula="SUM(x)", group_by=("store_costs",)),
+            "fan-out filter": mg.Request(metric="Safe", formula="SUM(x)", filters=(mg.Filter("store_costs", "1"),)),
+            "unconfirmed link": mg.Request(metric="Safe", formula="SUM(x)", group_by=("hd",)),
+            "unconfirmed link filter": mg.Request(metric="Safe", formula="SUM(x)", filters=(mg.Filter("hd", "1"),)),
+            "row ratios": mg.Request(metric="store_costs ratio", formula="SUM(x / x)"),
+            "bad period": mg.Request(metric="store_costs", formula="SUM(x)", period=(dt.date(2026, 2, 1), dt.date(2026, 1, 1))),
+        }
+        for label, request in cases.items():
+            with self.subTest(path=label):
+                self._assert_hidden(mg.plan_metric(model, request, dialect=_SQLITE, hidden_names=_HIDDEN))
+
+    def test_the_hidden_name_really_is_in_the_message_without_the_registry(self) -> None:
+        bare = mg.plan_metric(_private_model(), mg.Request(metric="Safe", formula="SUM(x)", group_by=("store_costs",)), dialect=_SQLITE)
+        self.assertIn("store_costs", bare.message)  # the test is not vacuous
+
+    def test_a_resolved_formula_that_fails_in_the_guard_hides_its_names(self) -> None:
+        item = next(i for i in _ITEMS if i.item_id == "icm08_a")
+        out = NS(status=kr.STATUS_RESOLVED, winner_ids=(item.item_id,))
+        broken = item.model_copy(update={"content": {**item.content, "formula_text": "SUM(store_costs)"}})
+        self._assert_hidden(mg.plan_resolved(out, [broken], _private_model(), metric="Safe", dialect=_SQLITE, hidden_names=_HIDDEN))
+        empty = item.model_copy(update={"content": {}})
+        self._assert_hidden(mg.plan_resolved(out, [empty], _private_model(), metric="store_costs", dialect=_SQLITE, hidden_names=_HIDDEN))
+
+    def test_a_resolver_refusal_hides_its_names_too(self) -> None:
+        out = kr.resolve("cm02_08", {}, _day("2026-06-01"), _Reader(_ITEMS), kr.ResolveSettings.from_config())
+        decision = mg.plan_resolved(out, _ITEMS, _private_model(), metric="Safe", dialect=_SQLITE, hidden_names={"cm02_08"})
+        self.assertNotIn("cm02_08", decision.message.casefold())
+
+
+class TestNullGroupsAndRowRatios(unittest.TestCase):
+    def _two_facts(self, rows_a: list[tuple[int, Any, int]], rows_b: list[tuple[int, Any, int]], groups: list[tuple[int, Any]]) -> tuple[sqlite3.Connection, mg.Model]:
+        conn = sqlite3.connect(":memory:")
+        conn.executescript("CREATE TABLE d(id INTEGER PRIMARY KEY, g TEXT); CREATE TABLE a(id INTEGER PRIMARY KEY, did INTEGER, x INTEGER); CREATE TABLE b(id INTEGER PRIMARY KEY, did INTEGER, y INTEGER);")
+        conn.executemany("INSERT INTO d VALUES (?,?)", groups)
+        conn.executemany("INSERT INTO a VALUES (?,?,?)", rows_a)
+        conn.executemany("INSERT INTO b VALUES (?,?,?)", rows_b)
+        model = mg.Model(
+            tables=(mg.Table("d", ("id",)), mg.Table("a", ("id",)), mg.Table("b", ("id",))),
+            measures=(mg.Measure("x", "a", "x"), mg.Measure("y", "b", "y")), dimensions=(mg.Dimension("g", "d", "g"),),
+            links=(mg.Link("a", "did", "d", "id"), mg.Link("b", "did", "d", "id")),
+        )
+        return conn, model
+
+    def test_a_null_group_keeps_its_numbers_across_facts(self) -> None:
+        conn, model = self._two_facts([(1, 1, 10), (2, 2, 20)], [(1, 1, 5), (2, 2, 7)], [(1, None), (2, "visible")])
+        decision = mg.plan_metric(model, mg.Request(metric="Combined", formula="SUM(x) + SUM(y)", group_by=("g",)), dialect=_SQLITE)
+        self.assertTrue(decision.allowed)
+        self.assertEqual(dict(conn.execute(decision.sql(_SQLITE)).fetchall()), {None: 15, "visible": 27})
+
+    def test_the_null_safe_join_passes_the_sql_guard(self) -> None:
+        from autorag.engine import sql_guard
+
+        _, model = self._two_facts([], [], [])
+        decision = mg.plan_metric(model, mg.Request(metric="Combined", formula="SUM(x) + SUM(y)", group_by=("g",)), dialect=_SQLITE)
+        self.assertIsNotNone(sql_guard.validate_and_bound_sql(decision.sql(_SQLITE), allowed_tables={"a", "b", "d"}, dialect=_SQLITE))
+
+    def test_seeded_multi_fact_totals_equal_a_pure_python_reference_including_null_groups(self) -> None:
+        rng = random.Random(_SEED + 7)
+        seen_null = 0
+        for round_no in range(150):
+            groups = [(n, rng.choice([None, "p", "q"])) for n in range(1, rng.randint(2, 6))]
+            ids = [n for n, _ in groups]
+            rows_a = [(n, rng.choice([*ids, None]), rng.randint(0, 9)) for n in range(1, rng.randint(1, 8))]
+            rows_b = [(n, rng.choice([*ids, None]), rng.randint(0, 9)) for n in range(1, rng.randint(1, 8))]
+            conn, model = self._two_facts(rows_a, rows_b, groups)
+            decision = mg.plan_metric(model, mg.Request(metric="c", formula="SUM(x) + SUM(y)", group_by=("g",)), dialect=_SQLITE)
+            self.assertTrue(decision.allowed)
+            got = dict(conn.execute(decision.sql(_SQLITE)).fetchall())
+            label = dict(groups)
+            expected: dict[Any, int] = {}
+            for _, did, value in [*rows_a, *rows_b]:
+                key = label.get(did)
+                expected[key] = expected.get(key, 0) + value
+            self.assertEqual(got, expected, f"round={round_no}")
+            seen_null += None in expected
+        self.assertGreater(seen_null, 30)
+
+    def test_summing_minimum_or_maximum_of_row_ratios_is_refused_even_when_flagged(self) -> None:
+        for formula in ("SUM(fulfilled / requested)", "MIN(fulfilled / requested)", "MAX(fulfilled / requested)"):
+            for flagged in (False, True):
+                with self.subTest(formula=formula, flagged=flagged):
+                    decision = mg.plan_metric(
+                        g3_metric_model.build_model(), mg.Request(metric="Rate", formula=formula, row_ratio_average=flagged), dialect=_SQLITE,
+                    )
+                    self.assertFalse(decision.allowed)
+                    self.assertIsNone(decision.plan)
+                    self.assertEqual(decision.message_id, "MSG-GRD-09")
+                    self.assertEqual(decision.message, get_message("MSG-GRD-09", metric="Rate"))
+                    self.assertIn("SUM(a) / SUM(b)", decision.message)
+
+    def test_sum_over_sum_stays_allowed_and_correct(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        conn.executescript("CREATE TABLE daily_fulfilment(fulfil_id INTEGER PRIMARY KEY, store_id INTEGER, fulfil_date TEXT, requested INTEGER, fulfilled INTEGER); INSERT INTO daily_fulfilment VALUES (1,1,'2026-01-01',1,1),(2,1,'2026-01-02',9,0);")
+        decision = mg.plan_metric(g3_metric_model.build_model(), mg.Request(metric="Rate", formula="SUM(fulfilled) / SUM(requested)"), dialect=_SQLITE)
+        self.assertTrue(decision.allowed)
+        self.assertAlmostEqual(conn.execute(decision.sql(_SQLITE)).fetchone()[0], 0.1, places=12)
 
 
 # ---------------------------------------------------------------- the proof script

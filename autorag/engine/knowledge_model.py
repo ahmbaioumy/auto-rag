@@ -210,26 +210,35 @@ def _in_ranges(char: str, ranges: tuple[tuple[str, str], ...]) -> bool:
     return any(low <= char <= high for low, high in ranges)
 
 
+@functools.cache
+def _compat(char: str) -> str:
+    """One character with its compatibility form applied (half-width kana, compatibility jamo, ligatures). NFKC of a text equals NFKC
+    of the concatenated per-character forms, so this is context-free and only canonical composition is left across characters."""
+    return unicodedata.normalize("NFKC", char) or char
+
+
 def _joins_previous(previous: str, char: str) -> bool:
-    """True when `char` can be composed into `previous` by NFKC (or is a mark of it), so both stay one redaction segment:
-    marks (M*) and modifier letters (Lm, e.g. half-width katakana voiced marks) after a non-space/punctuation/symbol, Hangul
-    L+V, V+T and syllable+T. Joining too much only widens a redacted span; it never leaks."""
-    category = unicodedata.category(char)
-    if (category[0] == "M" or category == "Lm") and unicodedata.category(previous)[0] not in "ZPS":
+    """True when `char` can take part in a canonical composition with the text before it, so both stay one segment. After the
+    compatibility forms are applied the only second halves of a canonical composition are combining marks (any M* character, also
+    after a symbol or letter, not after space, punctuation or a control character) and Hangul V / T jamo after an L / V jamo or a syllable."""
+    lead = _compat(char)[0]
+    last = _compat(previous)[-1]
+    if unicodedata.category(lead)[0] == "M":
+        # no canonical composite has a space, punctuation or control character as its base; a symbol can have one (`<` + U+0338)
+        return unicodedata.category(last)[0] not in "ZPC"
+    if _in_ranges(last, _HANGUL_L) and _in_ranges(lead, _HANGUL_V):
         return True
-    if _in_ranges(previous, _HANGUL_L) and _in_ranges(char, _HANGUL_V):
-        return True
-    return _in_ranges(char, _HANGUL_T) and (_in_ranges(previous, _HANGUL_V) or _in_ranges(previous, _HANGUL_SYLLABLES))
+    return _in_ranges(lead, _HANGUL_T) and (_in_ranges(last, _HANGUL_V) or _in_ranges(last, _HANGUL_SYLLABLES))
 
 
 def _base_form(text: str) -> str:
-    """The segment without combining marks: a hidden name whose last character is only altered by a following mark is still the name."""
+    """The segment without its combining marks."""
     decomposed = unicodedata.normalize("NFD", normalize_hidden_name(text))
     return unicodedata.normalize("NFC", "".join(c for c in decomposed if not unicodedata.category(c).startswith("M")))
 
 
 def _segments(shown: str) -> list[tuple[int, int]]:
-    """Split into (start, stop) segments: a base character plus every following character NFKC can compose into it or that is a mark."""
+    """Split into (start, stop) segments: a base character plus every following character that can compose into it."""
     pieces: list[tuple[int, int]] = []
     start = 0
     for index in range(1, len(shown)):
@@ -241,30 +250,43 @@ def _segments(shown: str) -> list[tuple[int, int]]:
     return pieces
 
 
-def _view(shown: str, pieces: list[tuple[int, int]], fold: Callable[[str], str]) -> tuple[str, list[tuple[int, int]]]:
+def _view(
+    shown: str, pieces: list[tuple[int, int]], fold: Callable[[str], str],
+) -> tuple[str, list[tuple[int, int]], list[int]]:
+    """The folded text of every segment joined, the source span of each folded character and the segment number of each."""
     parts: list[str] = []
     spans: list[tuple[int, int]] = []
-    for start, stop in pieces:
+    owners: list[int] = []
+    for number, (start, stop) in enumerate(pieces):
         folded = fold(shown[start:stop])
         parts.append(folded)
         spans.extend([(start, stop)] * len(folded))
-    return "".join(parts), spans
+        owners.extend([number] * len(folded))
+    return "".join(parts), spans, owners
 
 
 def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str | None = None) -> str:
     """The one display-time redaction: every hidden name (whole identifier, any case) becomes the strings placeholder.
     The caller passes the names explicitly; an empty collection means "none hidden", never "unknown". A caller that redacts
-    many texts may pass the placeholder it already read. Linear in the text length: the text is folded once per segment, in two
-    views (full NFKC fold, and the same without combining marks), each with a map back to its source span."""
+    many texts may pass the placeholder it already read. Linear in the text length.
+
+    A hidden name matches when the NFKC + casefold form of the shown text contains the NFKC + casefold name at word boundaries; the
+    folded text is built segment by segment (a segment is closed under canonical composition, see `_joins_previous`) with a map back to
+    the source span of every folded character. A second view without combining marks lets a name still match when its LAST character
+    carries a following mark (`store_costs` + U+0301); marks anywhere before the end are not ignored (`resume` never hides `résumé`)."""
     shown = str(text)
     names = {normalize_hidden_name(str(n)) for n in hidden_names if n}
     if not names:
         return shown
     pieces = _segments(shown)
     identifier = lambda char: bool(char) and (char.isascii() and (char.isalnum() or char == "_"))
+    altered = [_base_form(shown[a:b]) != normalize_hidden_name(shown[a:b]) for a, b in pieces]
+    altered_before = [0]
+    for flag in altered:
+        altered_before.append(altered_before[-1] + int(flag))
     matches: list[tuple[int, int]] = []
-    for fold in (normalize_hidden_name, _base_form):
-        folded_text, spans = _view(shown, pieces, fold)
+    for fold, stripped in ((normalize_hidden_name, False), (_base_form, True)):
+        folded_text, spans, owners = _view(shown, pieces, fold)
         for name in sorted(names, key=len, reverse=True):
             offset = 0
             while True:
@@ -274,9 +296,13 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
                 stop = pos + len(name)
                 left = folded_text[pos - 1] if pos else ""
                 right = folded_text[stop] if stop < len(folded_text) else ""
-                if not identifier(left) and not identifier(right):
-                    matches.append((spans[pos][0], spans[stop - 1][1]))
                 offset = pos + 1
+                if identifier(left) or identifier(right):
+                    continue
+                first, last = owners[pos], owners[stop - 1]
+                if stripped and altered_before[last] - altered_before[first] > 0:
+                    continue  # a mark inside the name (not after its end) is a different spelling
+                matches.append((spans[pos][0], spans[stop - 1][1]))
     if not matches:
         return shown
     word = placeholder if placeholder is not None else get_message("MSG-KRP-HIDDEN-FIELD")

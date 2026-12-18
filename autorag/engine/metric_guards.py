@@ -16,6 +16,7 @@ This is the library G4's planner will call; it is not an answer route, it reads 
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as _dt
 from collections import deque
 from dataclasses import dataclass, field
@@ -37,6 +38,7 @@ MSG_LINK_UNCONFIRMED = "MSG-GRD-05"
 MSG_UNKNOWN_NAME = "MSG-GRD-06"
 MSG_CANNOT_PLAN = "MSG-GRD-07"
 MSG_BAD_PERIOD = "MSG-GRD-08"
+MSG_ROW_RATIO_TOTAL = "MSG-GRD-09"
 MSG_WHY_PERIOD = "MSG-GRD-WHY-period"
 MSG_WHY_SEMI = "MSG-GRD-WHY-semi"
 MSG_WHY_MIXED = "MSG-GRD-WHY-mixed"
@@ -47,6 +49,7 @@ REASON_FINER = "finer_than_grain"
 REASON_NON_ADDITIVE = "non_additive_sum"
 REASON_SEMI = "semi_additive_over_time"
 REASON_ROW_RATIO = "row_ratio_average"
+REASON_ROW_RATIO_TOTAL = "row_ratio_aggregate"
 REASON_FAN_OUT = "fan_out"
 REASON_LINK = "link_not_confirmed"
 REASON_UNKNOWN = "unknown_name"
@@ -67,6 +70,7 @@ _MEASURE_PREFIX = "m"
 _BLOCK_PREFIX = "b"
 _KEYS_ALIAS = "k"
 _DOUBLE = "DOUBLE"
+_ROW_LEVEL_ONLY = frozenset({"SUM", "MIN", "MAX"})  # adding up / comparing row-by-row ratios is never a ratio of totals
 
 _AGGREGATES: dict[str, Callable[..., exp.Expression]] = {
     "SUM": exp.Sum, "AVG": exp.Avg, "MIN": exp.Min, "MAX": exp.Max, "COUNT": exp.Count,
@@ -429,12 +433,25 @@ def _metric_additivity(request: Request, world: _World, names: Iterable[str]) ->
     return kinds[0] if kinds else ""
 
 
-def plan_metric(model: Model, request: Request, *, dialect: str | None = None) -> Decision:
-    """Decide one metric request: a refusal (message, no plan) or the allowed plan. Never reads data."""
+def _finish(decision: Decision, hidden_names: Collection[str]) -> Decision:
+    """The ONE exit every decision leaves through: every owner-visible text (message, notes, side ids) is redacted with the caller's
+    hidden-name registry, whatever refusal built it and whatever parameter carried the name."""
+    if not hidden_names:
+        return decision
+    hide = lambda text: km.redact_hidden(text, hidden_names)  # noqa: E731
+    return dataclasses.replace(
+        decision, message=hide(decision.message), notes=tuple(hide(n) for n in decision.notes), side_ids=tuple(hide(i) for i in decision.side_ids),
+    )
+
+
+def plan_metric(model: Model, request: Request, *, dialect: str | None = None, hidden_names: Collection[str] = ()) -> Decision:
+    """Decide one metric request: a refusal (message, no plan) or the allowed plan. Never reads data. `hidden_names` is the caller's
+    registry of names that must never be shown; an empty collection means none are hidden."""
     try:
-        return _plan(_World(model), request, dialect)
+        decision = _plan(_World(model), request, dialect)
     except _Refusal as refusal:
-        return refusal.decision
+        decision = refusal.decision
+    return _finish(decision, hidden_names)
 
 
 def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
@@ -449,6 +466,9 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
         raise _refuse(reason, MSG_CANNOT_PLAN, metric=request.metric, why=check.message)
     if check.row_ratio_average and not request.row_ratio_average:
         raise _refuse(REASON_ROW_RATIO, MSG_ROW_RATIO, metric=request.metric)
+    for node in _walk_nodes(check.ast):
+        if node.get("t") == "fn" and node.get("n") in _ROW_LEVEL_ONLY and any(_has_division(a) for a in node.get("a", [])):
+            raise _refuse(REASON_ROW_RATIO_TOTAL, MSG_ROW_RATIO_TOTAL, metric=request.metric)
     names = _names(check.ast)
     additivity = _metric_additivity(request, world, names)
     if request.row_ratio_average and (request.sum_across or request.sum_across_time):
@@ -620,6 +640,12 @@ def _build_block(world: _World, request: Request, block: _Block, where_ast: dict
     return _Built(world, request, block, where_ast)
 
 
+def _same_group(left: exp.Expression, right: exp.Expression) -> exp.Expression:
+    """Group keys are equal when both are the same value or both are NULL (a NULL group is a real group, never dropped)."""
+    both_null = exp.and_(exp.Is(this=left.copy(), expression=exp.Null()), exp.Is(this=right.copy(), expression=exp.Null()))
+    return exp.Paren(this=exp.or_(exp.EQ(this=left, expression=right), exp.Paren(this=both_null)))
+
+
 def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built]) -> exp.Select:
     """Several facts of different grain: each is aggregated on its own, then the blocks are put side by side per group."""
     names = [f"{_BLOCK_PREFIX}{n}" for n in range(len(blocks))]
@@ -644,7 +670,7 @@ def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_B
     assert keys is not None
     select = exp.select(*[exp.alias_(exp.column(d, table=_KEYS_ALIAS), d) for d in dims], value).from_(keys.subquery(_KEYS_ALIAS))
     for alias, query in queries:
-        on = exp.and_(*[exp.EQ(this=exp.column(d, table=_KEYS_ALIAS), expression=exp.column(d, table=alias)) for d in dims])
+        on = exp.and_(*[_same_group(exp.column(d, table=_KEYS_ALIAS), exp.column(d, table=alias)) for d in dims])
         select = select.join(query.subquery(alias), on=on, join_type="left")
     return select
 
@@ -660,18 +686,19 @@ def plan_resolved(
     """Plan the winner of a resolution. A refusal of the resolver (conflict, unknown, expired, ...) is passed on with its own message
     and the ids of the sides it lists; nothing is planned."""
     if out.status != kr.STATUS_RESOLVED:
-        return Decision(
+        return _finish(Decision(
             allowed=False, message_id=out.message_id, message=kr.render_message(out, hidden_names=hidden_names),
             reason=out.reason or out.status, side_ids=tuple(side.item_id for side in out.sides),
-        )
+        ), hidden_names)
     by_id = {item.item_id: item for item in items}
     item = by_id[out.winner_ids[0]]
     formula = item.content.get("formula_text")
     if not formula:
-        return Decision(False, MSG_CANNOT_PLAN, get_message(MSG_CANNOT_PLAN, metric=metric, why=get_message(MSG_WHY_NOT_METRIC)), REASON_CANNOT)
+        refusal = Decision(False, MSG_CANNOT_PLAN, get_message(MSG_CANNOT_PLAN, metric=metric, why=get_message(MSG_WHY_NOT_METRIC)), REASON_CANNOT)
+        return _finish(refusal, hidden_names)
     request = Request(
         metric=metric, formula=str(formula), where=item.content.get("where"), additivity=item.additivity,
         row_ratio_average=bool(item.content.get("row_ratio_average")), group_by=group_by, time_unit=time_unit, period=period,
         sum_across=sum_across, sum_across_time=sum_across_time, filters=filters, join_tables=join_tables,
     )
-    return plan_metric(model, request, dialect=dialect)
+    return plan_metric(model, request, dialect=dialect, hidden_names=hidden_names)

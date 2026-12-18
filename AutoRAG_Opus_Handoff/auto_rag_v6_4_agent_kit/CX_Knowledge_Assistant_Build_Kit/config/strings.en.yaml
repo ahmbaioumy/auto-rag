@@ -408,6 +408,7 @@ messages:
   MSG-GRD-06: "I do not know {name}, so I did not answer {metric}."
   MSG-GRD-07: "The saved definition of {metric} cannot be turned into a safe question, so I did not answer. {why}"
   MSG-GRD-08: "The date range for {metric} is empty or runs backwards, so I did not answer."
+  MSG-GRD-09: "{metric} would add up or compare ratios taken row by row, which gives the wrong answer for a group. Ask for a total divided by a total instead, for example SUM(a) / SUM(b)."
   MSG-GRD-WHY-period: "Its data has no day-level date to filter on."
   MSG-GRD-WHY-semi: "A balance over time needs one date column and one value to read."
   MSG-GRD-WHY-mixed: "It mixes records kept at different levels of detail inside one calculation."

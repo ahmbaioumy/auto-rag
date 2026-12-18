@@ -42,6 +42,15 @@ _REQUIRED_SYNTHETIC_TESTS = (
     "test_engine_import_guard",
     "test_native_tools",
     "test_tds_tls_getters",
+    "test_g3_definition",
+    "test_g3_fixture",
+    "test_g3_formula",
+    "test_g3_import",
+    "test_g3_metrics",
+    "test_g3_model",
+    "test_g3_report",
+    "test_g3_resolve",
+    "test_g3_store",
 )
 
 
@@ -183,6 +192,7 @@ class TestCIWorkflow(unittest.TestCase):
         run_text = "\n".join(combined_run)
         for mod in _REQUIRED_SYNTHETIC_TESTS:
             self.assertIn(mod, run_text, f"Workflow test step must run {mod}")
+        self.assertIn("pytest -q -p no:cacheprovider autorag/tests/test_g3_oracle.py", run_text, "the pytest-style G3 oracle tests must run too")
         self.assertIn("check_kit.py", run_text)
         self.assertIn("check_agent_skills.py", run_text)
         self.assertNotIn("autorag_staging", raw, "CI workflow must not depend on local autorag_staging/")
