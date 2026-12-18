@@ -831,8 +831,19 @@ class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
             stars = [p for p in select.expressions if p.is_star or (isinstance(p, exp.Column) and isinstance(p.this, exp.Star))]
             if stars and isinstance(select.parent, exp.Subquery):
                 found.append("star projection inside a derived table")
-            found.extend(sorted({n for n in names if names.count(n) > 1}))
+            folded = [n.casefold() for n in names]
+            found.extend(sorted({n for n in folded if folded.count(n) > 1}))
         return found
+
+    @staticmethod
+    def _generated_names(plan: Any) -> set[str]:
+        """The names this plan invents: every alias projected by a select other than the root (the root names the visible result)."""
+        import sqlglot.expressions as exp
+
+        return {
+            p.alias.casefold() for select in plan.find_all(exp.Select) if select is not plan
+            for p in select.expressions if isinstance(p, exp.Alias)
+        }
 
     def _check(self, decision: mg.Decision, tables: set[str], label: str) -> None:
         from autorag.engine import sql_guard
@@ -862,6 +873,147 @@ class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
                 model, mg.Request(metric="b", formula="SUM(bal)", group_by=("region",), period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_TSQL,
             )
             self._check(decision, {"balances", "regions"}, mode)
+
+    def test_the_round_two_challenge_models_split_nothing_and_collide_with_nothing(self) -> None:
+        """A physical grain column named like the old generated alias (`d_region`), and a dimension that is an entity column."""
+        for mode, expected in (("first", 110), ("last", 140)):
+            conn = sqlite3.connect(":memory:")
+            conn.executescript(
+                "CREATE TABLE regions(id INTEGER PRIMARY KEY, label TEXT NOT NULL); INSERT INTO regions VALUES (1,'North'),(2,'North');"
+                "CREATE TABLE balances(account_id TEXT NOT NULL, d_region INTEGER NOT NULL, snapshot_date TEXT NOT NULL, balance REAL NOT NULL,"
+                " PRIMARY KEY(account_id, d_region, snapshot_date));"
+                "INSERT INTO balances VALUES ('A',1,'2026-02-01',100),('A',1,'2026-02-28',120),('B',2,'2026-02-01',10),('B',2,'2026-02-28',20);"
+            )
+            model = mg.Model(
+                tables=(mg.Table("balances", ("account_id", "d_region", "snapshot_date"), time_column="snapshot_date", time_unit="day"), mg.Table("regions", ("id",))),
+                measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:" + mode),),
+                dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("balances", "d_region", "regions", "id"),),
+                time_units=("day", "month"),
+            )
+            decision = mg.plan_metric(model, mg.Request(metric="b", formula="SUM(bal)", group_by=("region",), period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_SQLITE)
+            self._check(mg.plan_metric(model, mg.Request(metric="b", formula="SUM(bal)", group_by=("region",), period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_TSQL), {"balances", "regions"}, mode)
+            self.assertEqual(conn.execute(decision.sql(_SQLITE)).fetchall(), [("North", expected)])
+        average = mg.Model(
+            tables=(mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"),),
+            measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:avg"),),
+            dimensions=(mg.Dimension("account", "balances", "account_id"),), links=(), time_units=("day", "month"),
+        )
+        decision = mg.plan_metric(average, mg.Request(metric="a", formula="SUM(bal)", group_by=("account",), period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_TSQL)
+        self._check(decision, {"balances"}, "average by entity")
+
+    def test_seeded_physical_names_that_look_like_generated_names_never_collide_and_results_match_a_reference(self) -> None:
+        import sqlglot
+
+        from autorag.engine import sql_guard
+
+        service = ConfigService()  # one shared service: loading the YAML config on every call dominates the run time
+        rng = random.Random(_SEED + 23)
+        traps = ["d_region", "g3_dim_1", "g3_dim_2", "g3_grp_1", "g3_avg_1", "m0", "m1", "value", "edge_time", "e", "r", "k", "b0", "b1"]
+        period = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
+        seen = {"trap_name": 0, "case_twin": 0, "dimension_is_entity": 0, "multi_fact": 0, "avg": 0, "first": 0, "last": 0, "fk_in_grain": 0}
+        for round_no in range(160):
+            used: set[str] = set()
+
+            def pick(options: list[str]) -> str:
+                free = [o for o in options if o.casefold() not in used]
+                choice = rng.choice(free)
+                used.add(choice.casefold())
+                return choice
+
+            account = pick(["account_id", "Account_ID", *traps])
+            fk = pick(["region_id", "REGION_ID", *traps])
+            when = pick(["snapshot_date", "SNAPSHOT_DATE", "g3_dim_3"])
+            amount = pick(["balance", "Balance", *traps])
+            bucket = pick(["bucket", "BUCKET", *traps]) if rng.random() < 0.4 else None
+            parent_id = rng.choice(["id", "ID", "g3_dim_1", "d_region"])
+            parent_label = rng.choice([c for c in ["label", "LABEL", *traps] if c.casefold() != parent_id.casefold()])
+            sales_id, sales_fk, sales_amount = "sid", rng.choice(["region_id", "d_region", "g3_dim_1"]), rng.choice(["y", "m0", "value"])
+            sales_extra = sales_amount if sales_amount.casefold() != sales_fk.casefold() else "yy"
+            mode = rng.choice(["first", "last", "avg"])
+            fk_in_grain = rng.random() < 0.5
+            grain = [account, *([bucket] if bucket else []), *([fk] if fk_in_grain else []), when]
+            seen["trap_name"] += any(n in traps for n in (account, fk, amount, bucket or "", parent_label))
+            seen["case_twin"] += any(c != c.lower() and c.lower() != c for c in (account, fk, when, amount))
+            seen["fk_in_grain"] += fk_in_grain
+            seen[mode] += 1
+
+            conn = sqlite3.connect(":memory:")
+            conn.execute(f'CREATE TABLE regions("{parent_id}" INTEGER PRIMARY KEY, "{parent_label}" TEXT)')
+            labels = {n: rng.choice(["North", "South", None]) for n in range(1, rng.randint(2, 5))}
+            conn.executemany("INSERT INTO regions VALUES (?,?)", list(labels.items()))
+            columns = [account, *([bucket] if bucket else []), fk, when, amount]
+            conn.execute(f'CREATE TABLE balances({", ".join(chr(34) + c + chr(34) for c in columns)})')
+            conn.execute(f'CREATE TABLE sales("{sales_id}" INTEGER PRIMARY KEY, "{sales_fk}" INTEGER, "{sales_extra}" INTEGER, sday TEXT)')
+            region_of: dict[str, int] = {}
+            rows: list[dict[str, Any]] = []
+            for who in rng.sample("ABCDEF", rng.randint(1, 4)):
+                region_of[who] = rng.choice(list(labels))
+                bucket_value = rng.choice([None, "x"]) if bucket else None
+                for day in rng.sample(["2026-02-01", "2026-02-10", "2026-02-20", "2026-02-28", "2026-03-05", "2026-01-15"], rng.randint(1, 4)):
+                    rows.append({"who": who, "bucket": bucket_value, "fk": region_of[who], "day": day, "amount": rng.randint(1, 40)})
+            conn.executemany(
+                f"INSERT INTO balances VALUES ({', '.join('?' for _ in columns)})",
+                [(r["who"], *([r["bucket"]] if bucket else []), r["fk"], r["day"], r["amount"]) for r in rows],
+            )
+            sales = [(n, rng.choice(list(labels)), rng.randint(1, 9)) for n in range(1, rng.randint(1, 6))]
+            conn.executemany("INSERT INTO sales VALUES (?,?,?,'2026-02-14')", sales)
+            model = mg.Model(
+                tables=(
+                    mg.Table("balances", tuple(grain), time_column=when, time_unit="day"), mg.Table("regions", (parent_id,)), mg.Table("sales", (sales_id,), time_column="sday", time_unit="day"),
+                ),
+                measures=(mg.Measure("bal", "balances", amount, additivity="semi_additive:" + mode), mg.Measure("sold", "sales", sales_extra)),
+                dimensions=(mg.Dimension("region", "regions", parent_label), mg.Dimension("account", "balances", account)),
+                links=(mg.Link("balances", fk, "regions", parent_id), mg.Link("sales", sales_fk, "regions", parent_id)),
+                time_units=("day", "month"),
+            )
+            seen["dimension_is_entity"] += 1
+            physical = {c.casefold() for c in (*columns, parent_id, parent_label, sales_id, sales_fk, sales_extra, "balances", "regions", "sales")}
+
+            inside = [r for r in rows if "2026-02-01" <= r["day"] < "2026-03-01"]
+            per_entity: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+            for r in inside:
+                per_entity.setdefault((r["who"], r["bucket"], r["fk"] if fk_in_grain else None), []).append(r)
+            value_of: dict[tuple[Any, ...], float] = {}
+            for entity, entity_rows in per_entity.items():
+                if mode == "avg":
+                    value_of[entity] = sum(r["amount"] for r in entity_rows) / len(entity_rows)
+                else:
+                    edge = (min if mode == "first" else max)(r["day"] for r in entity_rows)
+                    value_of[entity] = float(sum(r["amount"] for r in entity_rows if r["day"] == edge))
+            by_label: dict[Any, float] = {}
+            by_account: dict[Any, float] = {}
+            for entity, value in value_of.items():
+                label = labels[region_of[entity[0]]]
+                by_label[label] = by_label.get(label, 0.0) + value
+                by_account[entity[0]] = by_account.get(entity[0], 0.0) + value
+            sold: dict[Any, float] = {}
+            for _, region, amount_value in sales:
+                sold[labels[region]] = sold.get(labels[region], 0.0) + amount_value
+
+            cases = [("SUM(bal)", ("region",), by_label), ("SUM(bal)", ("account",), by_account), ("SUM(bal)", (), {(): sum(value_of.values()) if value_of else None})]
+            if rng.random() < 0.5:
+                seen["multi_fact"] += 1
+                keys = {*by_label, *sold}
+                cases.append(("SUM(bal) + SUM(sold)", ("region",), {k: (by_label[k] + sold[k]) if k in by_label and k in sold else None for k in keys}))
+            for formula, group_by, expected in cases:
+                decision = mg.plan_metric(model, mg.Request(metric="t", formula=formula, group_by=group_by, period=period), dialect=_SQLITE)
+                self.assertTrue(decision.allowed, f"round={round_no} {formula} {group_by}: {decision.message}")
+                got = {(row[0] if group_by else ()): row[-1] for row in conn.execute(decision.sql(_SQLITE)).fetchall()}
+                self.assertEqual(set(got), set(expected), f"round={round_no} {mode} {formula} {group_by} grain={grain}")
+                for key, value in expected.items():
+                    if value is None:
+                        self.assertIsNone(got[key], f"round={round_no} {formula} {key}")
+                    else:
+                        self.assertAlmostEqual(got[key], value, places=9, msg=f"round={round_no} {mode} {formula} {group_by} key={key}")
+                self.assertEqual(self._duplicates(decision.plan), [], f"round={round_no} {formula} {group_by}")
+                self.assertFalse(self._generated_names(decision.plan) & physical, f"round={round_no} {self._generated_names(decision.plan) & physical}")
+                text = decision.sql(_TSQL)
+                self.assertEqual(self._duplicates(sqlglot.parse_one(text, read=_TSQL)), [], f"round={round_no}: {text}")
+                own = {t.name for t in decision.plan.find_all(__import__("sqlglot").expressions.Table)}
+                self.assertIsNotNone(sql_guard.validate_and_bound_sql(text, allowed_tables=own, dialect=_TSQL, config_service=service), text)
+        for name, count in seen.items():
+            if name != "dimension_is_entity":
+                self.assertGreater(count, 20, name)
 
     def test_every_allowed_plan_of_the_g3_cases_and_the_guard_rules_is_unique_in_tsql_and_passes_the_guard(self) -> None:
         recorded: list[mg.Decision] = []

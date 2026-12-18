@@ -65,7 +65,9 @@ _DISTINCT_COUNT = "distinct_count"
 _EDGE = "e"
 _EDGE_ROWS = "r"
 _EDGE_COLUMN = "edge_time"
-_DIM_PREFIX = "d_"
+_DIM_PREFIX = "g3_dim_"
+_GROUP_PREFIX = "g3_grp_"
+_AVG_PREFIX = "g3_avg_"
 _MEASURE_PREFIX = "m"
 _BLOCK_PREFIX = "b"
 _KEYS_ALIAS = "k"
@@ -179,9 +181,49 @@ def _refuse(reason: str, message_id: str, **fields: Any) -> _Refusal:
 
 # ------------------------------------------------------------------------------------------------ lookups and paths
 
+class _Names:
+    """The one alias allocator of a plan. Every name a generated query projects (and every generated table alias) comes from here:
+    it never repeats (case-insensitively, SQL Server is case-insensitive by default) and never equals a physical column or table
+    name of the model, so a generated name can not shadow a real column or collide with another generated one."""
+
+    def __init__(self, model: Model) -> None:
+        taken: set[str] = set()
+        for table in model.tables:
+            taken.add(table.name)
+            taken.update(table.grain)
+            if table.time_column:
+                taken.add(table.time_column)
+        taken.update(m.column for m in model.measures)
+        taken.update(d.column for d in model.dimensions)
+        for link in model.links:
+            taken.update((link.child_column, link.parent_column))
+        self._taken = {name.casefold() for name in taken}
+        self._next: dict[str, int] = {}
+
+    def take(self, base: str) -> str:
+        """`base` itself when it is free, else `base_1`, `base_2` ..."""
+        name, number = base, 0
+        while name.casefold() in self._taken:
+            number += 1
+            name = f"{base}_{number}"
+        self._taken.add(name.casefold())
+        return name
+
+    def indexed(self, prefix: str, first: int = 0) -> str:
+        """`prefix` + the next free number (counting from `first`)."""
+        number = self._next.get(prefix, first)
+        while f"{prefix}{number}".casefold() in self._taken:
+            number += 1
+        self._next[prefix] = number + 1
+        name = f"{prefix}{number}"
+        self._taken.add(name.casefold())
+        return name
+
+
 class _World:
     def __init__(self, model: Model) -> None:
         self.model = model
+        self.names = _Names(model)
         self.tables = {t.name: t for t in model.tables}
         self.measures = {m.id: m for m in model.measures}
         self.dimensions = {d.id: d for d in model.dimensions}
@@ -289,10 +331,10 @@ class _Scope:
 
     def ref(self, name: str, *, purpose: str = "filter") -> exp.Expression:
         table, column = self.world.column_home(name)
-        if table == self.table:
-            return exp.column(column, table=table)
         if self.aliased is not None and name in self.aliased:
             return exp.column(self.aliased[name], table=self.table)
+        if table == self.table:
+            return exp.column(column, table=table)
         how, path = self.world.route(self.table, table)
         if how == "up":
             for link in path:
@@ -492,7 +534,7 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     if len(blocks) == 1:
         select = plan_blocks[0].single(lifted)
         return Decision(True, plan=select, columns=(*request.group_by, VALUE_COLUMN), notes=notes)
-    return Decision(True, plan=_combine(request, lifted, blocks, plan_blocks), columns=(*request.group_by, VALUE_COLUMN), notes=notes)
+    return Decision(True, plan=_combine(request, lifted, blocks, plan_blocks, world.names), columns=(*request.group_by, VALUE_COLUMN), notes=notes)
 
 
 def _blocks(world: _World, request: Request, lifted: Any) -> tuple[list[_Block], dict[int, _Term]]:
@@ -521,7 +563,7 @@ def _blocks(world: _World, request: Request, lifted: Any) -> tuple[list[_Block],
                 raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
             semi = next(iter(semi_forms))
         block = blocks.setdefault((table, semi), _Block(table, semi))
-        term = _Term(id(node), node, table, semi, f"{_MEASURE_PREFIX}{len(terms)}")
+        term = _Term(id(node), node, table, semi, world.names.indexed(_MEASURE_PREFIX))
         block.terms.append(term)
         terms[id(node)] = term
     if not blocks:
@@ -568,80 +610,86 @@ class _Built:
             conditions.append(_Compiler(scope.ref).sql(self.where_ast))
         return conditions
 
-    def query(self, projections: Callable[[Callable[[str], exp.Expression]], list[exp.Expression]]) -> exp.Select:
-        """The block's select; `projections` gets the column resolver of the aggregate query and returns the value columns."""
+    def query(
+        self, projections: Callable[[Callable[[str], exp.Expression]], list[exp.Expression]], group_names: Sequence[str],
+    ) -> exp.Select:
+        """The block's select; `projections` gets the column resolver of the aggregate query and returns the value columns;
+        `group_names` are the output names of the group columns (one per `request.group_by`)."""
         block, request, world = self.block, self.request, self.world
         scope = _Scope(world, block.table, request.metric)
         conditions = self._conditions(scope)
         group_refs = [scope.ref(name, purpose="group") for name in request.group_by]
         needed = sorted({n for term in block.terms for n in _names(term.node) if n in world.dimensions})
         if block.semi is None:
-            dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, request.group_by)]
+            dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
             select = exp.select(*dims, *projections(scope.ref)).from_(exp.to_table(block.table))
             select = scope.attach(select)
             if conditions:
                 select = select.where(*conditions)
             return select.group_by(*[ref.copy() for ref in group_refs]) if group_refs else select
-        return self._semi(scope, conditions, projections, needed)
+        return self._semi(scope, conditions, projections, needed, group_names)
 
     def _semi(
         self, scope: _Scope, conditions: list[exp.Expression], projections: Callable[..., list[exp.Expression]], needed: list[str],
+        group_names: Sequence[str],
     ) -> exp.Select:
-        """Semi-additive: take the declared first / last / average per entity inside the period, THEN add up across entities."""
+        """Semi-additive: take the declared first / last / average per entity inside the period, THEN add up across entities.
+        Every generated name comes from the plan's allocator; a physical column used for two roles is projected once."""
         block, world, request = self.block, self.world, self.request
         table = world.tables[block.table]
-        entity = [exp.column(c, table=table.name) for c in table.grain if c != table.time_column]
+        names = world.names
+        entity = [c for c in table.grain if c != table.time_column]
         wanted = [*request.group_by, *(n for n in needed if n not in request.group_by)]
-        foreign = {n: f"{_DIM_PREFIX}{n}" for n in wanted if world.column_home(n)[0] != block.table}
+        foreign = {n: names.indexed(_DIM_PREFIX, 1) for n in wanted if world.column_home(n)[0] != block.table}
         foreign_refs = [exp.alias_(scope.ref(n), alias) for n, alias in foreign.items()]
+        used_measures = sorted({n for t in block.terms for n in _names(t.node) if n in world.measures})
+        aliased = dict(foreign)
         if block.semi == _SEMI_AVG:
-            measure_columns = sorted({world.column_home(n)[1] for t in block.terms for n in _names(t.node) if n in world.measures})
+            measure_columns = sorted({world.column_home(n)[1] for n in used_measures})
             if len(measure_columns) != 1:
                 raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
-            local = [world.column_home(n)[1] for n in wanted if n not in foreign and world.column_home(n)[1] not in measure_columns]
-            local_refs = [exp.column(c, table=table.name) for c in dict.fromkeys(local)]
-            average = exp.alias_(exp.Avg(this=exp.column(measure_columns[0], table=table.name)), measure_columns[0])
-            inner = exp.select(*entity, *local_refs, *foreign_refs, average).from_(exp.to_table(table.name))
+            average_name = names.indexed(_AVG_PREFIX, 1)
+            aliased.update({n: average_name for n in used_measures})
+            local = [world.column_home(n)[1] for n in wanted if n not in foreign]
+            plain = list({c.casefold(): c for c in [*entity, *local]}.values())
+            plain_refs = [exp.column(c, table=table.name) for c in plain]
+            average = exp.alias_(exp.Avg(this=exp.column(measure_columns[0], table=table.name)), average_name)
+            inner = exp.select(*plain_refs, *foreign_refs, average).from_(exp.to_table(table.name))
             inner = scope.attach(inner)
             if conditions:
                 inner = inner.where(*conditions)
-            inner = inner.group_by(*[e.copy() for e in entity], *[r.copy() for r in local_refs], *[scope.ref(n) for n in foreign])
-            keep: exp.Expression | None = None
+            inner = inner.group_by(*[r.copy() for r in plain_refs], *[scope.ref(n) for n in foreign])
         else:
-            time_column_name = table.time_column or ""
             # first / last per entity without a window function: the rows of the period, joined to each entity's earliest / latest date
-            # explicit, uniquely named columns (never `table.*` next to extra columns: SQL Server rejects duplicate derived-table names)
-            used = [world.column_home(n)[1] for t in block.terms for n in _names(t.node) if n in world.measures]
-            used += [world.column_home(n)[1] for n in wanted if n not in foreign]
-            kept = list(dict.fromkeys([*(c.name for c in entity), time_column_name, *used]))
+            time_column = table.time_column or ""
+            local = [world.column_home(n)[1] for n in wanted if n not in foreign]
+            measure_cols = [world.column_home(n)[1] for n in used_measures]
+            kept = list({c.casefold(): c for c in [*entity, time_column, *measure_cols, *local]}.values())
+            rows_alias, edge_alias, edge_name = names.take(_EDGE_ROWS), names.take(_EDGE), names.take(_EDGE_COLUMN)
             rows = exp.select(*[exp.column(c, table=table.name) for c in kept], *foreign_refs).from_(exp.to_table(table.name))
             rows = scope.attach(rows)
             if conditions:
                 rows = rows.where(*conditions)
             pick = exp.Max if block.semi == _SEMI_LAST else exp.Min
-            time_column = time_column_name
-            edge = exp.select(*[exp.column(c.name, table=_EDGE_ROWS) for c in entity], exp.alias_(pick(this=exp.column(time_column, table=_EDGE_ROWS)), _EDGE_COLUMN))
-            edge = edge.from_(rows.subquery(_EDGE_ROWS)).group_by(*[exp.column(c.name, table=_EDGE_ROWS) for c in entity])
+            edge = exp.select(*[exp.column(c, table=rows_alias) for c in entity], exp.alias_(pick(this=exp.column(time_column, table=rows_alias)), edge_name))
+            edge = edge.from_(rows.subquery(rows_alias)).group_by(*[exp.column(c, table=rows_alias) for c in entity])
             on = exp.and_(
-                *[_same_group(exp.column(c.name, table=table.name), exp.column(c.name, table=_EDGE)) for c in entity],
-                exp.EQ(this=exp.column(time_column, table=table.name), expression=exp.column(_EDGE_COLUMN, table=_EDGE)),
+                *[_same_group(exp.column(c, table=table.name), exp.column(c, table=edge_alias)) for c in entity],
+                exp.EQ(this=exp.column(time_column, table=table.name), expression=exp.column(edge_name, table=edge_alias)),
             )
             inner = exp.select(*[exp.column(c, table=table.name) for c in kept], *[exp.column(a, table=table.name) for a in foreign.values()])
-            inner = inner.from_(rows.subquery(table.name)).join(edge.subquery(_EDGE), on=on)
-            keep = None
-        outer_scope = _Scope(world, block.table, request.metric, aliased=foreign)
+            inner = inner.from_(rows.subquery(table.name)).join(edge.subquery(edge_alias), on=on)
+        outer_scope = _Scope(world, block.table, request.metric, aliased=aliased)
         group_refs = [outer_scope.ref(name, purpose="group") for name in request.group_by]
-        dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, request.group_by)]
+        dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
         outer = exp.select(*dims, *projections(outer_scope.ref)).from_(inner.subquery(table.name))
-        if keep is not None:
-            outer = outer.where(keep)
         return outer.group_by(*[ref.copy() for ref in group_refs]) if group_refs else outer
 
     def single(self, lifted: Any) -> exp.Select:
-        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(lifted), VALUE_COLUMN)])
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(lifted), VALUE_COLUMN)], self.request.group_by)
 
-    def blockwise(self) -> exp.Select:
-        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(t.node), t.alias) for t in self.block.terms])
+    def blockwise(self, group_names: Sequence[str]) -> exp.Select:
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(t.node), t.alias) for t in self.block.terms], group_names)
 
 
 def _build_block(world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> _Built:
@@ -654,18 +702,20 @@ def _same_group(left: exp.Expression, right: exp.Expression) -> exp.Expression:
     return exp.Paren(this=exp.or_(exp.EQ(this=left, expression=right), exp.Paren(this=both_null)))
 
 
-def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built]) -> exp.Select:
+def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built], names: _Names) -> exp.Select:
     """Several facts of different grain: each is aggregated on its own, then the blocks are put side by side per group."""
-    names = [f"{_BLOCK_PREFIX}{n}" for n in range(len(blocks))]
-    place = {term.key: (names[n], term.alias) for n, block in enumerate(blocks) for term in block.terms}
+    aliases = [names.indexed(_BLOCK_PREFIX) for _ in blocks]
+    keys_alias = names.take(_KEYS_ALIAS)
+    place = {term.key: (aliases[n], term.alias) for n, block in enumerate(blocks) for term in block.terms}
 
     def hook(node: dict[str, Any]) -> exp.Expression | None:
         alias, column = place[id(node)]
         return exp.column(column, table=alias)  # no zero-fill: a missing or all-NULL aggregate stays NULL, as in plain SQL
 
     value = exp.alias_(_Compiler(lambda n: exp.column(n), hook).sql(lifted), VALUE_COLUMN)
-    queries = [(alias, b.blockwise()) for alias, b in zip(names, built)]
     dims = list(request.group_by)
+    group_names = [names.indexed(_GROUP_PREFIX, 1) for _ in dims]  # the group columns of the derived tables; the final select renames them
+    queries = [(alias, b.blockwise(group_names)) for alias, b in zip(aliases, built)]
     if not dims:
         select = exp.select(value).from_(queries[0][1].subquery(queries[0][0]))
         for alias, query in queries[1:]:
@@ -673,12 +723,12 @@ def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_B
         return select
     keys: exp.Expression | None = None
     for _, query in queries:
-        part = exp.select(*[exp.column(d, table=_KEYS_ALIAS) for d in dims]).from_(query.subquery(_KEYS_ALIAS))
+        part = exp.select(*[exp.column(g, table=keys_alias) for g in group_names]).from_(query.subquery(keys_alias))
         keys = part if keys is None else exp.union(keys, part, distinct=True)
     assert keys is not None
-    select = exp.select(*[exp.alias_(exp.column(d, table=_KEYS_ALIAS), d) for d in dims], value).from_(keys.subquery(_KEYS_ALIAS))
+    select = exp.select(*[exp.alias_(exp.column(g, table=keys_alias), d) for g, d in zip(group_names, dims)], value).from_(keys.subquery(keys_alias))
     for alias, query in queries:
-        on = exp.and_(*[_same_group(exp.column(d, table=_KEYS_ALIAS), exp.column(d, table=alias)) for d in dims])
+        on = exp.and_(*[_same_group(exp.column(g, table=keys_alias), exp.column(g, table=alias)) for g in group_names])
         select = select.join(query.subquery(alias), on=on, join_type="left")
     return select
 
