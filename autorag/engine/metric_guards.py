@@ -330,18 +330,34 @@ def _bare_ratio_misplaced(node: Any, top_level: bool = True) -> bool:
     return any(_bare_ratio_misplaced(value, below) for key, value in node.items() if key != "t")
 
 
-def _bare_measures(node: Any, world: _World) -> bool:
-    """True when a measure is read outside every aggregate somewhere in `node`."""
+def _grouped_dimensions(world: _World, group_by: Sequence[str]) -> dict[tuple[str, str], str]:
+    """The dimensions of the request's group-by, keyed by the physical column they read (the first id wins for a shared column)."""
+    grouped: dict[tuple[str, str], str] = {}
+    for name in group_by:
+        if name in world.dimensions:
+            grouped.setdefault(world.column_home(name), name)
+    return grouped
+
+
+def _ground(node: Any, world: _World, metric: str, grouped: dict[tuple[str, str], str]) -> Any:
+    """A column read outside every aggregate has one value only if it is a group column. Every such read in `node` must therefore be
+    a dimension that the request groups by (the same physical column counts: it is renamed to the grouped dimension's id); a measure,
+    or a dimension that is not grouped, would be neither aggregated nor grouped (SQL Server rejects it, SQLite reads an arbitrary row),
+    so the whole metric is refused."""
     if isinstance(node, list):
-        return any(_bare_measures(item, world) for item in node)
+        return [_ground(item, world, metric, grouped) for item in node]
     if not isinstance(node, dict) or _is_aggregate(node):
-        return False
-    if node.get("t") == "col" and node.get("n") in world.measures:
-        return True
-    return any(_bare_measures(value, world) for key, value in node.items() if key != "t")
+        return node
+    if node.get("t") == "col":
+        name = node["n"]
+        mapped = None if name in world.measures else grouped.get(world.column_home(name))
+        if mapped is None:
+            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=metric, why=get_message(MSG_WHY_MIXED))
+        return node if mapped == name else {**node, "n": mapped}
+    return {key: value if key == "t" else _ground(value, world, metric, grouped) for key, value in node.items()}
 
 
-def _lift(node: Any, world: _World, metric: str) -> Any:
+def _lift(node: Any, world: _World, metric: str, group_by: Sequence[str] = ()) -> Any:
     """Every measure must sit inside an aggregate. A row-level piece is summed (or counted distinct for a distinct-count field);
     a division is never lifted as a whole: each side is aggregated, so a ratio is always sum over sum. A division that is not
     directly under + - * / and negation can not be lifted that way, so it is refused here, never wrapped (the plan checks it first;
@@ -361,11 +377,10 @@ def _lift(node: Any, world: _World, metric: str) -> Any:
         if node.get("t") not in _TOP_LEVEL_TAGS:
             raise _refuse(REASON_ROW_RATIO_TOTAL, MSG_ROW_RATIO_TOTAL, metric=metric)
     if "w" in node:
-        if _bare_measures(node, world):
-            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=metric, why=get_message(MSG_WHY_MIXED))
-        return node
+        # a CASE that also holds an aggregate stays as it is, so whatever it reads outside the aggregates must be a group column
+        return _ground(node, world, metric, _grouped_dimensions(world, group_by))
     lifted = dict(node)
-    lifted["a"] = [_lift(child, world, metric) for child in node.get("a", [])]
+    lifted["a"] = [_lift(child, world, metric, group_by) for child in node.get("a", [])]
     return lifted
 
 
@@ -582,7 +597,7 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
         if name not in world.dimensions:
             raise _refuse(REASON_UNKNOWN, MSG_UNKNOWN_NAME, metric=request.metric, name=name)
 
-    lifted = _lift(check.ast, world, request.metric)
+    lifted = _lift(check.ast, world, request.metric, request.group_by)
     blocks, terms = _blocks(world, request, lifted)
     where_ast = check.where_ast
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
@@ -769,9 +784,10 @@ def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_B
         alias, column = place[id(node)]
         return exp.column(column, table=alias)  # no zero-fill: a missing or all-NULL aggregate stays NULL, as in plain SQL
 
-    value = exp.alias_(_Compiler(lambda n: exp.column(n), hook).sql(lifted), VALUE_COLUMN)
     dims = list(request.group_by)
     group_names = [names.indexed(_GROUP_PREFIX, 1) for _ in dims]  # the group columns of the derived tables; the final select renames them
+    # a grouped dimension read outside the aggregates (a CASE condition) is the group column of the keys table, never a bare name
+    value = exp.alias_(_Compiler(lambda n: exp.column(group_names[dims.index(n)], table=keys_alias), hook).sql(lifted), VALUE_COLUMN)
     queries = [(alias, b.blockwise(group_names)) for alias, b in zip(aliases, built)]
     if not dims:
         select = exp.select(value).from_(queries[0][1].subquery(queries[0][0]))

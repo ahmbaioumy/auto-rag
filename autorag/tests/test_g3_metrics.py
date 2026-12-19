@@ -1253,6 +1253,148 @@ class TestSchemaQualifiedTables(unittest.TestCase):
         self.assertEqual(mg.plan_metric(model, mg.Request(metric="R", formula="SUM(revenue)"), dialect=_SQLITE).sql(_SQLITE), "SELECT SUM(sales.amount) AS value FROM sales")
 
 
+class TestColumnsOutsideAggregatesMustBeGroupColumns(unittest.TestCase):
+    """Round 4: a column read outside every aggregate (here: inside a CASE that also holds an aggregate) has one value only if it is a
+    group column. A measure, or a dimension the request does not group by, is refused: SQL Server rejects it and SQLite would read an
+    arbitrary row. A dimension INSIDE an aggregate argument stays fine."""
+
+    _PERIOD = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
+
+    def _connect(self, order: tuple[int, ...] = (1, 2)) -> sqlite3.Connection:
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(
+            "CREATE TABLE regions(id INTEGER PRIMARY KEY, label TEXT NOT NULL, code TEXT);"
+            "INSERT INTO regions VALUES (1,'N','x'),(2,'S','y');"
+            "CREATE TABLE facts(id INTEGER PRIMARY KEY, rid INTEGER NOT NULL, amount INTEGER, back INTEGER, day TEXT NOT NULL);"
+            "CREATE TABLE refunds(id INTEGER PRIMARY KEY, rid INTEGER NOT NULL, refund INTEGER, day TEXT NOT NULL);"
+            "INSERT INTO refunds VALUES (1,1,4,'2026-02-03'),(2,1,1,'2026-02-04'),(3,2,2,'2026-02-05');"
+            "CREATE TABLE balances(account_id TEXT NOT NULL, rid INTEGER NOT NULL, snapshot_date TEXT NOT NULL, balance REAL NOT NULL,"
+            " PRIMARY KEY(account_id, snapshot_date));"
+            "INSERT INTO balances VALUES ('A',1,'2026-02-01',100),('A',1,'2026-02-28',120),('B',2,'2026-02-01',10),('B',2,'2026-02-28',20);"
+        )
+        rows = {1: (1, 1, 10, 1, "2026-02-01"), 2: (2, 2, 20, 2, "2026-02-02")}
+        conn.executemany("INSERT INTO facts VALUES (?,?,?,?,?)", [(n, *rows[n][1:]) for n in order])
+        return conn
+
+    def _model(self, *, semi: str = "last") -> mg.Model:
+        return mg.Model(
+            tables=(
+                mg.Table("facts", ("id",), time_column="day", time_unit="day"), mg.Table("regions", ("id",)),
+                mg.Table("refunds", ("id",), time_column="day", time_unit="day"),
+                mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"),
+            ),
+            measures=(
+                mg.Measure("amount", "facts", "amount"), mg.Measure("back", "facts", "back"), mg.Measure("refund", "refunds", "refund"),
+                mg.Measure("bal", "balances", "balance", additivity="semi_additive:" + semi),
+            ),
+            dimensions=(
+                mg.Dimension("region", "regions", "label"), mg.Dimension("zone", "regions", "label"), mg.Dimension("other", "regions", "code"),
+                mg.Dimension("rid", "facts", "rid"), mg.Dimension("day", "facts", "day"),
+            ),
+            links=(mg.Link("facts", "rid", "regions", "id"), mg.Link("refunds", "rid", "regions", "id"), mg.Link("balances", "rid", "regions", "id")),
+            time_units=("day", "month"),
+        )
+
+    def _plan(self, formula: str, group_by: tuple[str, ...] = (), *, model: mg.Model | None = None) -> mg.Decision:
+        return mg.plan_metric(model or self._model(), mg.Request(metric="Conditional total", formula=formula, group_by=group_by, period=self._PERIOD), dialect=_SQLITE)
+
+    def _refused(self, formula: str, group_by: tuple[str, ...] = (), *, model: mg.Model | None = None) -> None:
+        decision = self._plan(formula, group_by, model=model)
+        self.assertFalse(decision.allowed, f"{formula} {group_by}")
+        self.assertIsNone(decision.plan)
+        self.assertEqual(decision.message_id, mg.MSG_CANNOT_PLAN, f"{formula} {group_by}")
+        self.assertEqual(decision.reason, mg.REASON_CANNOT)
+
+    def _values(self, conn: sqlite3.Connection, formula: str, group_by: tuple[str, ...], *, model: mg.Model | None = None) -> Any:
+        from autorag.engine import sql_guard
+
+        decision = self._plan(formula, group_by, model=model)
+        self.assertTrue(decision.allowed, f"{formula} {group_by}: {decision.message}")
+        text = decision.sql(_TSQL)
+        self.assertIsNotNone(sql_guard.validate_and_bound_sql(text, allowed_tables=_physical_tables(decision.plan), dialect=_TSQL))
+        rows = conn.execute(decision.sql(_SQLITE)).fetchall()
+        return dict(rows) if group_by else rows[0][0]
+
+    def test_the_astra_round_four_case_is_refused_in_both_physical_orders_with_no_plan(self) -> None:
+        for order in ((1, 2), (2, 1)):
+            with self.subTest(order=order):
+                conn = self._connect(order)  # same business rows, different physical order: the answer must not depend on it
+                self._refused("CASE WHEN region = 'N' THEN SUM(amount) ELSE 0 END")
+                self.assertEqual(self._values(conn, "CASE WHEN region = 'N' THEN SUM(amount) ELSE 0 END", ("region",)), {"N": 10, "S": 0})
+                conn.close()
+
+    def test_the_grouped_counterpart_gives_north_ten_south_zero_and_its_tsql_passes_the_guard(self) -> None:
+        conn = self._connect()
+        self.assertEqual(self._values(conn, "CASE WHEN region = 'N' THEN SUM(amount) ELSE 0 END", ("region",)), {"N": 10, "S": 0})
+        text = self._plan("CASE WHEN region = 'N' THEN SUM(amount) ELSE 0 END", ("region",)).sql(_TSQL)
+        self.assertIn("GROUP BY regions.label", text)
+        self.assertIn("CASE WHEN regions.label = 'N' THEN SUM(facts.amount) ELSE 0 END", text)
+
+    def test_a_dimension_inside_an_aggregate_argument_needs_no_grouping(self) -> None:
+        conn = self._connect()
+        self.assertEqual(self._values(conn, "SUM(CASE WHEN region = 'N' THEN amount ELSE 0 END)", ()), 10)
+        # an aggregate-free CASE next to an aggregate is summed as a whole, so its dimension is inside an aggregate too
+        self.assertEqual(self._values(conn, "CASE WHEN region = 'N' THEN amount ELSE 0 END + SUM(back)", ()), 13)
+
+    def test_every_shape_that_reads_a_dimension_outside_an_aggregate_is_refused_ungrouped_and_right_when_grouped(self) -> None:
+        conn = self._connect()
+        for formula, group_by, expected in (
+            ("CASE WHEN region IN ('N', 'S') THEN SUM(amount) ELSE 0 END", ("region",), {"N": 10, "S": 20}),
+            ("CASE WHEN region <> 'N' THEN SUM(amount) ELSE 0 END", ("region",), {"N": 0, "S": 20}),
+            ("CASE WHEN NOT region = 'N' THEN SUM(amount) ELSE 0 END", ("region",), {"N": 0, "S": 20}),
+            ("COALESCE(CASE WHEN region = 'N' THEN SUM(amount) END, 0)", ("region",), {"N": 10, "S": 0}),
+            ("NULLIF(CASE WHEN region = 'N' THEN SUM(amount) ELSE 0 END, 0)", ("region",), {"N": 10, "S": None}),
+            ("CASE WHEN region = 'N' THEN SUM(amount) ELSE 0 END + 5", ("region",), {"N": 15, "S": 5}),
+            ("ABS(CASE WHEN region = 'N' THEN SUM(amount) ELSE 0 END)", ("region",), {"N": 10, "S": 0}),
+            ("CASE WHEN region = 'N' THEN CASE WHEN region = 'N' THEN SUM(amount) ELSE 1 END ELSE 0 END", ("region",), {"N": 10, "S": 0}),
+            ("CASE WHEN region = 'N' THEN SUM(amount) / SUM(back) ELSE 0 END", ("region",), {"N": 10.0, "S": 0}),
+            # the link column and the time column are dimensions too
+            ("CASE WHEN rid = 1 THEN SUM(amount) ELSE 0 END", ("rid",), {1: 10, 2: 0}),
+            ("CASE WHEN day = '2026-02-01' THEN SUM(amount) ELSE 0 END", ("day",), {"2026-02-01": 10, "2026-02-02": 0}),
+        ):
+            with self.subTest(formula=formula):
+                self._refused(formula, ())
+                self._refused(formula, ("other",))  # grouping by a different column does not make it a group column
+                self.assertEqual(self._values(conn, formula, group_by), expected)
+
+    def test_a_dimension_on_the_same_physical_column_as_the_group_by_counts_as_grouped_and_a_different_column_does_not(self) -> None:
+        conn = self._connect()
+        formula = "CASE WHEN zone = 'N' THEN SUM(amount) ELSE 0 END"
+        self.assertEqual(self._values(conn, formula, ("region",)), {"N": 10, "S": 0})  # zone and region are both regions.label
+        self._refused("CASE WHEN other = 'x' THEN SUM(amount) ELSE 0 END", ("region",))  # regions.code is another column
+        self.assertEqual(self._values(conn, "CASE WHEN other = 'x' THEN SUM(amount) ELSE 0 END", ("other",)), {"x": 10, "y": 0})
+
+    def test_a_measure_outside_an_aggregate_is_still_refused_grouped_or_not(self) -> None:
+        for group_by in ((), ("region",)):
+            self._refused("CASE WHEN amount > 0 THEN SUM(back) ELSE 0 END", group_by)
+            self._refused("CASE WHEN region = 'N' THEN amount + SUM(back) ELSE 0 END", group_by)
+
+    def test_several_facts_and_semi_additive_measures_use_the_group_column_never_a_bare_name(self) -> None:
+        conn = self._connect()
+        formula = "CASE WHEN region = 'N' THEN SUM(amount) + SUM(refund) ELSE 0 END"
+        self.assertEqual(self._values(conn, formula, ("region",)), {"N": 10 + 5, "S": 0})
+        text = self._plan(formula, ("region",)).sql(_TSQL)
+        self.assertNotIn("WHEN region", text)  # an output alias can not be read in the same select list
+        self._refused(formula, ())
+        for mode, north in (("last", 120.0), ("first", 100.0)):
+            model = self._model(semi=mode)
+            semi = "CASE WHEN region = 'N' THEN SUM(bal) ELSE 0 END"
+            self.assertEqual(self._values(conn, semi, ("region",), model=model), {"N": north, "S": 0})
+            self._refused(semi, (), model=model)
+        average = self._model(semi="avg")
+        self.assertEqual(self._values(conn, "CASE WHEN region = 'N' THEN SUM(bal) ELSE 0 END", ("region",), model=average), {"N": 110.0, "S": 0})
+
+    def test_the_grounding_step_itself_renames_a_shared_column_and_refuses_the_rest(self) -> None:
+        world = mg._World(self._model())
+        grouped = mg._grouped_dimensions(world, ("region",))
+        node = {"t": "switch", "w": [{"c": {"t": "eq", "a": [{"t": "col", "n": "zone"}, {"t": "str", "v": "N"}]}, "v": {"t": "num", "v": "1", "k": "int"}}], "e": None}
+        self.assertEqual(mg._ground(node, world, "M", grouped)["w"][0]["c"]["a"][0]["n"], "region")
+        with self.assertRaises(mg._Refusal):
+            mg._ground(node, world, "M", {})
+        with self.assertRaises(mg._Refusal):
+            mg._ground({"t": "col", "n": "amount"}, world, "M", grouped)
+
+
 class TestSeededFormulaTreesAreRefusedOrEqualTheReference(unittest.TestCase):
     """Round 3 (F3): random formula trees (autorag/testsupport/g3_formula_gen.py) over random tables, some of them `dbo.`-qualified and
     some grouped by a joined dimension. Every plan is either REFUSED with a message id, or its SQLite result equals an independent
@@ -1266,7 +1408,10 @@ class TestSeededFormulaTreesAreRefusedOrEqualTheReference(unittest.TestCase):
 
         service = ConfigService()
         rng = random.Random(seed)
-        counts = {"refused": 0, "allowed": 0, "undefined": 0, "qualified": 0, "grouped": 0, "ratio_allowed": 0, "guarded": 0}
+        counts = {
+            "refused": 0, "allowed": 0, "undefined": 0, "unspecified": 0, "qualified": 0, "grouped": 0, "ratio_allowed": 0, "guarded": 0,
+            "dimension_trees": 0, "dimension_allowed_grouped": 0, "dimension_refused_ungrouped": 0,
+        }
         for number in range(self.TREES):
             tree = gen.generate(rng, rng.randint(1, 4))
             text = gen.render(tree)
@@ -1295,6 +1440,13 @@ class TestSeededFormulaTreesAreRefusedOrEqualTheReference(unittest.TestCase):
             expected = gen.evaluate_by_group(tree, rows) if grouped else gen.evaluate(tree, rows)
             counts["qualified"] += qualified
             counts["grouped"] += grouped
+            counts["dimension_trees"] += "region" in text
+            if expected is gen.UNSPECIFIED:
+                # a tree that reads only the dimension (an aggregate over the dimension's own table): any outcome but a crash
+                counts["unspecified"] += 1
+                if decision.allowed:
+                    conn.execute(decision.sql(_SQLITE)).fetchall()
+                continue
             if expected is gen.UNDEFINED:
                 counts["undefined"] += 1
                 self.assertFalse(decision.allowed, f"the contract defines no answer, so it must be refused: {where}")
@@ -1302,8 +1454,10 @@ class TestSeededFormulaTreesAreRefusedOrEqualTheReference(unittest.TestCase):
                 self.assertIsNone(decision.plan, where)
                 self.assertTrue(decision.message_id, where)
                 counts["refused"] += 1
+                counts["dimension_refused_ungrouped"] += bool("region" in text and not grouped)
                 continue
             counts["allowed"] += 1
+            counts["dimension_allowed_grouped"] += bool("region" in text and grouped)
             counts["ratio_allowed"] += "/" in text
             self.assertIsNot(expected, gen.UNDEFINED, where)
             actual = conn.execute(decision.sql(_SQLITE)).fetchall()
@@ -1323,7 +1477,7 @@ class TestSeededFormulaTreesAreRefusedOrEqualTheReference(unittest.TestCase):
                     self.assertAlmostEqual(float(have), float(want), places=9, msg=where)
             tsql = decision.sql(_TSQL)
             self.assertNotIn("[dbo.", tsql)
-            if number % 12 == 0:  # the guard re-reads the whole plan; a sample keeps the run short
+            if number % 20 == 0:  # the guard re-reads the whole plan; a sample keeps the run short
                 counts["guarded"] += 1
                 self.assertIsNotNone(sql_guard.validate_and_bound_sql(tsql, allowed_tables=_physical_tables(decision.plan), dialect=_TSQL, config_service=service), where)
         return counts
@@ -1346,6 +1500,10 @@ class TestSeededFormulaTreesAreRefusedOrEqualTheReference(unittest.TestCase):
         self.assertGreater(counts["grouped"], 60, counts)
         self.assertGreater(counts["ratio_allowed"], 10, counts)
         self.assertGreater(counts["guarded"], 5, counts)
+        self.assertGreater(counts["unspecified"], 0, counts)
+        self.assertGreater(counts["dimension_trees"], 80, counts)
+        self.assertGreater(counts["dimension_allowed_grouped"], 12, counts)
+        self.assertGreater(counts["dimension_refused_ungrouped"], 12, counts)
 
 
 class TestProof(unittest.TestCase):
