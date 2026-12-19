@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as _dt
+import unicodedata as _unicodedata
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -74,6 +75,8 @@ _BLOCK_PREFIX = "b"
 _KEYS_ALIAS = "k"
 _DOUBLE = "DOUBLE"
 _TSQL_NAMES = frozenset({"tsql", "mssql"})
+_END_MARK = "# end:"
+_QUOTE_PAIRS = frozenset({("[", "]"), ("\"", "\""), ("`", "`")})
 # Transact-SQL reserved keywords (data file, one per line): an identifier spelled like one must be quoted, on every dialect.
 _RESERVED_FILE = Path(__file__).resolve().parent.parent / "config" / "tsql_reserved_words.txt"
 _DAY_LITERAL = "g3_day"  # meta flag of a period boundary: an ISO day that must stay unambiguous on SQL Server
@@ -186,16 +189,43 @@ class _Refusal(Exception):
 
 
 def _load_reserved(path: Path) -> frozenset[str]:
-    """The reserved words from the data file. A missing, unreadable, empty or damaged file refuses (never a silent skip of the quoting)."""
-    words = frozenset(
-        line.strip().upper() for line in path.read_text(encoding="utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")
-    )  # a missing or unreadable file raises OSError / UnicodeDecodeError: the module does not load
+    """The reserved words from the data file. The file ends with a line `# end: <number of words>`; a missing, unreadable, empty,
+    damaged or cut-short file (no end line, or a different count) refuses, so the quoting is never silently reduced."""
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    entries = [line for line in lines if not line.startswith("#")]
+    words = frozenset(line.upper() for line in entries)
+    marker = lines[-1].partition(_END_MARK)[2].strip() if lines and lines[-1].startswith(_END_MARK) else ""
+    if not marker.isdigit() or int(marker) != len(entries) or len(words) != len(entries):
+        raise ValueError(path)
     if not words or any(not word.replace("_", "").isalpha() for word in words):
         raise ValueError(path)
     return words
 
 
 _RESERVED = _load_reserved(_RESERVED_FILE)
+
+
+def _table_parts(name: str) -> tuple[str, ...] | None:
+    """A physical table name is data, never SQL: `table` or `schema.table`, split at the dot, each part kept exactly (spaces, case,
+    quotes). None when the spelling cannot be read exactly: an empty part, more than two parts, a control character, or a part
+    that is itself spelled as a quoted name (`[x]`, `"x"`, backticks), which could mean two things."""
+    parts = tuple(name.split("."))
+    if len(parts) > 2 or any(not part or any(_unicodedata.category(ch) == "Cc" for ch in part) for part in parts):
+        return None
+    if any((part[0], part[-1]) in _QUOTE_PAIRS for part in parts):
+        return None
+    return parts
+
+
+def _table_node(name: str) -> exp.Table:
+    """The FROM / JOIN item of a validated table name, built from identifiers (never parsed); an unsafe part is quoted."""
+    parts = _table_parts(name)
+    if parts is None:
+        raise ValueError(name)  # unreachable: plan_metric refuses such a table before any plan is built
+    node = exp.Table(this=exp.to_identifier(parts[-1]))
+    if len(parts) == 2:
+        node.set("db", exp.to_identifier(parts[0]))
+    return node
 
 
 def _for_tsql(plan: exp.Expression) -> exp.Expression:
@@ -293,12 +323,12 @@ class _World:
         """The name every column reference and derived table uses for a physical table: its own name, except a schema-qualified
         table (`dbo.sales`), which gets a generated alias because `dbo.sales` as one quoted qualifier binds to nothing."""
         if table not in self._aliases:
-            self._aliases[table] = self.names.take(_SOURCE_PREFIX) if exp.to_table(table).args.get("db") else table
+            self._aliases[table] = self.names.take(_SOURCE_PREFIX) if len(_table_parts(table) or ()) > 1 else table
         return self._aliases[table]
 
     def source(self, table: str) -> exp.Table:
         """The FROM / JOIN item of a physical table (a fresh node each call), aliased when `alias_of` differs from its name."""
-        node = exp.to_table(table)
+        node = _table_node(table)
         alias = self.alias_of(table)
         return node if alias == table else node.as_(alias)
 
@@ -626,8 +656,19 @@ def plan_metric(model: Model, request: Request, *, dialect: str | None = None, h
     return _finish(decision, hidden_names)
 
 
+def _check_tables(model: Model, request: Request) -> None:
+    """Refuse (plain message, no raw error) every table name that cannot be read exactly as `table` or `schema.table`."""
+    named = [t.name for t in model.tables]
+    named += [m.table for m in model.measures] + [d.table for d in model.dimensions]
+    named += [n for link in model.links for n in (link.child_table, link.parent_table)]
+    for name in named:
+        if _table_parts(name) is None:
+            raise _refuse(REASON_UNKNOWN, MSG_UNKNOWN_NAME, metric=request.metric, name=name)
+
+
 def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     _check_period(request)
+    _check_tables(world.model, request)
     check = fa.check_formula(
         request.formula, measures=world.measures, dimensions=world.dimensions, dialect=dialect, where=request.where,
     )

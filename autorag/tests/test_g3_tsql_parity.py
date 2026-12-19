@@ -276,6 +276,7 @@ class TestTsqlRendering(unittest.TestCase):
         import tempfile
         from pathlib import Path
         self.assertGreater(len(mg._load_reserved(mg._RESERVED_FILE)), 150)  # the shipped file loads
+        shipped = mg._RESERVED_FILE.read_text(encoding="utf-8").splitlines()
         with tempfile.TemporaryDirectory() as folder:
             missing = Path(folder) / "none.txt"
             empty = Path(folder) / "empty.txt"
@@ -284,7 +285,13 @@ class TestTsqlRendering(unittest.TestCase):
             junk.write_bytes(b"\xff\xfe\x00bad")
             odd = Path(folder) / "odd.txt"
             odd.write_text("\n".join(f"WORD{i}" for i in range(200)) + "\n", encoding="utf-8")
-            for path in (missing, empty, junk, odd):
+            cut = Path(folder) / "cut.txt"  # cut at a line boundary: every remaining line is still a valid word
+            cut.write_text("\n".join(shipped[:40]) + "\n", encoding="utf-8")
+            no_end = Path(folder) / "no_end.txt"  # only the end line missing
+            no_end.write_text("\n".join(shipped[:-1]) + "\n", encoding="utf-8")
+            wrong = Path(folder) / "wrong.txt"  # a word dropped from the middle, end line kept
+            wrong.write_text("\n".join(shipped[:50] + shipped[51:]) + "\n", encoding="utf-8")
+            for path in (missing, empty, junk, odd, cut, no_end, wrong):
                 with self.subTest(file=path.name):
                     with self.assertRaises((OSError, ValueError)):
                         mg._load_reserved(path)
@@ -292,6 +299,150 @@ class TestTsqlRendering(unittest.TestCase):
     def test_r2b_a_plain_name_stays_unquoted(self) -> None:
         text = self._plan("SUM(amount)", group_by=("region",)).sql(_TSQL)
         self.assertEqual(text, "SELECT facts.region AS region, SUM(facts.amount) AS value FROM facts GROUP BY facts.region")
+
+
+# ------------------------------------------------------------------------------------------------ round 7: names are data
+
+_PIECES = ("--", "/*", "*/", ";", "'", '"', "[", "]", " ", "select", "order", "Ab", "\u00e9", "\u5317", "x", "7", "_", "%", "(", ")", ",", "\\", "--x")
+_MIN_ALLOWED = 150
+
+
+def _nasty(rng: random.Random, *, dots: bool = False) -> str:
+    pieces = [rng.choice(_PIECES) for _ in range(rng.randint(1, 4))]
+    name = "".join(pieces)
+    if dots and rng.random() < 0.3:
+        name = name[: rng.randint(0, len(name))] + "." + name[rng.randint(0, len(name)):]
+    return name if name.strip() else "q" + name
+
+
+def _reductions(name: str) -> list[str]:
+    """What a SQL parser would make of the spelling: text before a comment or `;`, stripped, the last dotted piece."""
+    found = []
+    for mark in ("--", "/*", ";", "'", " "):
+        found.append(name.split(mark)[0])
+    found += [name.strip(), name.strip("[]\""), name.lower(), name.split(".")[-1]]
+    return [f for f in dict.fromkeys(found) if f and f != name]
+
+
+def _name_case(rng: random.Random) -> dict[str, Any]:
+    """Three nasty physical names and a decoy for each: the table, its value column and its dimension column."""
+    def pick(used: list[str]) -> str:
+        while True:
+            name = _nasty(rng)
+            if name.casefold() not in {u.casefold() for u in used} and "." not in name:
+                used.append(name)
+                return name
+
+    used: list[str] = ["id"]
+    table, amount, label = pick(used), pick(used), pick(used)
+    return {"table": table, "amount": amount, "label": label, "schema": rng.choice((None, "dbo"))}
+
+
+def _model_for(case: dict[str, Any]) -> mg.Model:
+    table = f"{case['schema']}.{case['table']}" if case["schema"] else case["table"]
+    return mg.Model(
+        tables=(mg.Table(table, ("id",)),), measures=(mg.Measure("amount", table, case["amount"]),),
+        dimensions=(mg.Dimension("region", table, case["label"]),), links=(),
+    )
+
+
+def _sqlite_quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _run_sqlite(case: dict[str, Any], sql: str) -> list[tuple[Any, ...]] | None:
+    """Run the plan on SQLite with the real table beside decoys named what a parser would reduce the spelling to."""
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("ATTACH DATABASE ':memory:' AS dbo")
+        where = "dbo." if case["schema"] else ""
+        taken: set[str] = set()
+
+        def make(table: str, amount: str, label: str, rows: list[tuple[Any, ...]]) -> bool:
+            if table.casefold() in taken:
+                return False
+            columns = [("id", "INTEGER"), (amount, "INTEGER"), (label, "TEXT")]
+            if len({c.casefold() for c, _ in columns}) < 3:
+                return False
+            taken.add(table.casefold())
+            db.execute(f"CREATE TABLE {where}{_sqlite_quote(table)}({', '.join(_sqlite_quote(c) + ' ' + t for c, t in columns)})")
+            db.executemany(f"INSERT INTO {where}{_sqlite_quote(table)} VALUES (?,?,?)", rows)
+            return True
+
+        if not make(case["table"], case["amount"], case["label"], [(1, 10, "x"), (2, 5, "y"), (3, 1, "x")]):
+            return None
+        for decoy in _reductions(case["table"]):
+            make(decoy, case["amount"], case["label"], [(1, 1000, "x"), (2, 2000, "z")])
+        return sorted(db.execute(sql).fetchall())
+    finally:
+        db.close()
+
+
+class TestNamesAreDataNeverSql(unittest.TestCase):
+    """Round 7 (Astra): a physical name is never parsed as SQL. `dbo.sales--archive` must stay that table, not become `dbo.sales`."""
+
+    def test_the_astra_scenario_reads_the_named_table_not_its_reduction(self) -> None:
+        for leaf in ("sales--archive", "sales/*archive*/", " sales", "sales;", "sa'les", 'sa"les', "sa]les", "sa[les"):
+            with self.subTest(leaf=leaf):
+                case = {"table": leaf, "amount": "amount", "label": "label", "schema": "dbo"}
+                decision = mg.plan_metric(_model_for(case), mg.Request(metric="M", formula="SUM(amount)"), dialect=_SQLITE)
+                self.assertTrue(decision.allowed, decision.message)
+                self.assertEqual(_run_sqlite(case, decision.sql(_SQLITE)), [(16,)])
+
+    def test_ambiguous_table_spellings_are_refused_with_a_plain_message(self) -> None:
+        for name in ("", ".sales", "dbo.", "a.b.c", "dbo.[sales]", '"dbo".sales', "dbo.`sales`", "dbo.sa\nles", "sa\x00les", "[sales]"):
+            with self.subTest(name=name):
+                model = mg.Model(tables=(mg.Table(name, ("id",)),), measures=(mg.Measure("amount", name, "amount"),), dimensions=(), links=())
+                decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)"), dialect=_SQLITE)
+                self.assertFalse(decision.allowed)
+                self.assertTrue(decision.message)
+                self.assertNotIn("Traceback", decision.message)
+
+    def test_ordinary_names_render_the_same_sql_as_before(self) -> None:
+        model = mg.Model(
+            tables=(mg.Table("dbo.sales", ("id",)), mg.Table("regions", ("id",))), measures=(mg.Measure("amount", "dbo.sales", "amount"),),
+            dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("dbo.sales", "rid", "regions", "id"),),
+        )
+        decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)", group_by=("region",)), dialect=_SQLITE)
+        self.assertEqual(
+            decision.sql(_TSQL),
+            "SELECT regions.label AS region, SUM(t.amount) AS value FROM dbo.sales AS t LEFT JOIN regions ON regions.id = t.rid GROUP BY regions.label",
+        )
+
+    def test_seeded_nasty_names_for_table_column_and_dimension_give_the_right_rows(self) -> None:
+        rng = random.Random(_SEED)
+        allowed = refused = 0
+        for index in range(_MIN_ALLOWED * 2):
+            case = _name_case(rng)
+            with self.subTest(index=index, case=case):
+                for request in (
+                    mg.Request(metric="M", formula="SUM(amount)"),
+                    mg.Request(metric="M", formula="SUM(amount)", group_by=("region",)),
+                    mg.Request(metric="M", formula="SUM(amount)", filters=(mg.Filter("region", "x"),)),
+                ):
+                    decision = mg.plan_metric(_model_for(case), request, dialect=_SQLITE)
+                    spelled_quoted = (case["table"][0], case["table"][-1]) in {("[", "]"), ('"', '"'), ("`", "`")}  # ambiguous: refused by design
+                    self.assertEqual(decision.allowed, not spelled_quoted, decision.message)
+                    if not decision.allowed:
+                        refused += 1
+                        self.assertTrue(decision.message)
+                        continue
+                    allowed += 1
+                    rows = _run_sqlite(case, decision.sql(_SQLITE))
+                    if rows is None:
+                        continue  # the real table and its decoy columns collide in SQLite: nothing to compare
+                    expected = {(): [(16,)], ("region",): [("x", 11), ("y", 5)], ("filter",): [(11,)]}
+                    key = request.group_by or (("filter",) if request.filters else ())
+                    self.assertEqual(rows, expected[key], decision.sql(_SQLITE))
+                    # the T-SQL text names exactly the intended table and columns (read back with the T-SQL parser)
+                    tree = sqlglot.parse_one(decision.sql(_TSQL), read=_TSQL)
+                    tables = {t.name for t in tree.find_all(sx.Table)}
+                    columns = {c.name for c in tree.find_all(sx.Column)}
+                    self.assertIn(case["table"], tables, decision.sql(_TSQL))
+                    self.assertIn(case["amount"], columns, decision.sql(_TSQL))
+        print(f"names property: allowed={allowed} refused={refused}")
+        self.assertGreaterEqual(allowed, _MIN_ALLOWED)
+        self.assertLess(refused, allowed // 4)  # refusal is the rare, explained case, not the way out
 
 
 # ------------------------------------------------------------------------------------------------ live SQL Server
@@ -667,6 +818,50 @@ class TestLiveSqlServerParity(unittest.TestCase):
             self.assertIn("overflow", str(caught.exception).lower())
             wide = _values_cte("facts", ["id", "amount"], ["int", "bigint"], [(1, 2_000_000_000), (2, 2_000_000_000)])
             self.assertEqual(_run(connection, wide, decision.sql(_TSQL)), [(4_000_000_000,)])
+
+    def test_r7_nasty_names_run_on_sql_server_and_decoys_stay_unread(self) -> None:
+        rng = random.Random(_SEED + 7)
+        ran = 0
+        with _live_connection() as connection:
+            while ran < 12:
+                case = _name_case(rng)
+                case["schema"] = None
+                if any(ch in case["table"] for ch in ("\u00e9", "\u5317")):
+                    pass  # non-ASCII names are fine in an nvarchar identifier
+                taken = {case["table"].casefold()}
+                cte_ok = True
+                parts = [self._cte(case["table"], case["amount"], case["label"], [(1, 10, "x"), (2, 5, "y"), (3, 1, "x")])]
+                for decoy in _reductions(case["table"]):
+                    if decoy.casefold() not in taken and decoy.strip():
+                        taken.add(decoy.casefold())
+                        parts.append(self._cte(decoy, case["amount"], case["label"], [(1, 1000, "x"), (2, 2000, "z")]))
+                if len({case["amount"].casefold(), case["label"].casefold(), "id"}) < 3:
+                    cte_ok = False
+                if not cte_ok:
+                    continue
+                for request, expected in (
+                    (mg.Request(metric="M", formula="SUM(amount)"), [(16,)]),
+                    (mg.Request(metric="M", formula="SUM(amount)", group_by=("region",)), [("x", 11), ("y", 5)]),
+                ):
+                    decision = mg.plan_metric(_model_for(case), request, dialect=_SQLITE)
+                    self.assertTrue(decision.allowed, decision.message)
+                    try:
+                        rows = sorted(_run(connection, ", ".join(parts), decision.sql(_TSQL)))
+                    except Exception as error:  # SQL Server also folds trailing spaces and accents: a decoy equal to the table under its collation
+                        if "Duplicate common table expression" in str(error) or "specified more than once" in str(error):
+                            break
+                        raise
+                    self.assertEqual(rows, expected, decision.sql(_TSQL))
+                else:
+                    ran += 1
+
+    @staticmethod
+    def _cte(table: str, amount: str, label: str, rows: list[tuple[Any, ...]]) -> str:
+        def bracket(name: str) -> str:
+            return "[" + name.replace("]", "]]") + "]"
+
+        values = ", ".join("(" + ", ".join(str(v) if isinstance(v, int) else "N'" + str(v).replace("'", "''") + "'" for v in row) + ")" for row in rows)
+        return f"{bracket(table)} AS (SELECT * FROM (VALUES {values}) AS v(id, {bracket(amount)}, {bracket(label)}))"
 
 
 if __name__ == "__main__":
