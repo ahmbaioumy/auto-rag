@@ -1,0 +1,46 @@
+{
+  "corrupt_active": {
+    "activate_refused": true,
+    "active_after": 2,
+    "fell_back_to": 2,
+    "read_path_note": "a pinned generation is verified at startup, rollback and activate, not on every read",
+    "recovery_refused": [
+      3
+    ],
+    "verify_ok": false
+  },
+  "corrupt_candidate": {
+    "from": 3,
+    "skipped": [
+      2
+    ],
+    "to": 1
+  },
+  "no_valid_candidate": {
+    "active_unchanged": true,
+    "message_id": "MSG-KNW-06",
+    "refused": true
+  },
+  "numbering": {
+    "folder_2_exists": true,
+    "generation_2_intact": true,
+    "generations": [
+      1,
+      2,
+      3
+    ],
+    "new_generation": 3
+  },
+  "roll_forward": {
+    "answers_bytes_equal_gen2": true,
+    "to": 2
+  },
+  "rollback": {
+    "answers_bytes_equal_gen1": true,
+    "answers_sha256": "b7f5ce82fcdf5dbb75db12df0c1a31e56298c5e718d082c3a87652a93860e9de",
+    "from": 2,
+    "gen1_gen2_observably_different": true,
+    "gen1_sha256_before": "b7f5ce82fcdf5dbb75db12df0c1a31e56298c5e718d082c3a87652a93860e9de",
+    "to": 1
+  }
+}

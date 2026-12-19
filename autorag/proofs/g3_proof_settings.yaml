@@ -1,0 +1,84 @@
+# Proof-only settings for WO-G3-KNOW S6 (read only by autorag/proofs/prove_g3_knowledge.py and its helpers; never by the product).
+# Operational numbers of the proof live here, not in the code (OWN-10). Every list below is EXPECTED data (an inventory): a check that
+# is missing, empty, skipped or timed out makes the aggregate result FAIL (amendment 6).
+as_of: "2026-06-01"                 # the fixed day every report and every live resolve uses (a report never reads today's date)
+part_cap_seconds: 540               # each proof part must finish below this wall time; above it the part is FAIL/incomplete
+property_loop: {seed: 20261219, rounds: 300}
+live:
+  snapshot_file: PROJECT_HQ/WORK_ORDERS/g2_evidence/g2_live_discovery_snapshot.json
+  label: g2_live_discovery_snapshot.json
+  independent_key: autorag/tests/fixtures/g2_answer_key.json      # the G2 answer key: hidden tables and sensitive columns, authored independently of the importer
+  min_positive_controls: 5
+crash:
+  ready_timeout_sec: 120
+  terminate_timeout_sec: 30
+  recover_timeout_sec: 240
+  reader_poll_ms: 5
+  ready_poll_sec: 0.05
+  settle_sec: 0.1
+  block_poll_sec: 1
+  # the A3 commit order: step -> what the fresh-process recovery must find (1-4 keep generation 1, 5-6 keep generation 2)
+  expectations:
+    - {step: 1, name: after_lock,        active: 1, staging_deleted: 0, orphans_deleted: [],  lock_takeovers: 1}
+    - {step: 2, name: after_staging,     active: 1, staging_deleted: 1, orphans_deleted: [],  lock_takeovers: 1}
+    - {step: 3, name: after_manifest,    active: 1, staging_deleted: 1, orphans_deleted: [],  lock_takeovers: 1}
+    - {step: 4, name: after_rename,      active: 1, staging_deleted: 0, orphans_deleted: [2], lock_takeovers: 1}
+    - {step: 5, name: after_meta_commit, active: 2, staging_deleted: 0, orphans_deleted: [],  lock_takeovers: 1}
+    - {step: 6, name: after_release,     active: 2, staging_deleted: 0, orphans_deleted: [],  lock_takeovers: 0}
+thresholds:                          # minimum amounts of real work: a check that ran less than this fails (it cannot pass on an empty input)
+  min_outcome_count: 10              # each outcome class of the seeded loop
+  min_positive_controls: 5
+  min_generation_files_scanned: 5
+  min_live_files_scanned: 3
+  min_oracle_compared: 6
+  report_columns: 9
+property_shape: {max_items: 7, start_span_days: 8, length_min_days: 15, length_max_days: 40, day_span_days: 45, open_end_probability: 0.3, admin_probability: 0.15, traceable_probability: 0.85}
+notes:                               # texts written into evidence files (kept out of the code: OWN-10)
+  authors: "model identities of plan, oracle, implementer and auditors are recorded in the S1o stamp addendum (WO-G3-KNOW-STAMP)"
+  g4_remaining: "CORE-METRIC-02 cases that stay for G4: plan EXPLAIN parity and the natural-language route."
+  repeat_compared: "payload files, manifests and reports, byte for byte, from an independent rebuild in a separate root"
+  repeat_volatile: "run_info (generated, seconds, revision)"
+  aggregate_title: "G3 knowledge S6 (aggregate of the parts)"
+  scan_scope: "every file under g3_evidence (names, raw text, decoded text, HTML text and attributes, JSON strings) and G3-EVIDENCE.md; the pack-rendered fixture reports are checked against the fixture's own hidden names (ordinary words of the definitions can equal a sensitive column of the separate live database)"
+  guard_scope: "this Python process only; native SQL clients are never started by the proof"
+  read_path: "a pinned generation is verified at startup, rollback and activate, not on every read"
+  crash_supplement: "in-process simulated kills: autorag/tests/test_g3_store.py (TestKillPointsKNWATOM001)"
+  plugin_not_applicable: "not applicable: the pack manifest declares no plugins"
+  plugin_unexpected: "UNEXPECTED_PLUGIN"
+fixture_scoped_prefixes: ["knowledge_report_gen"]   # evidence files scanned against the fixture's hidden names only (see scan_evidence)
+kit_benchmark_line: "Verified metric with composite"
+changed_definition:                 # the gen 2 pack copy: one formula changed (a different formula hash, a different answer)
+  file: definitions.yaml
+  find: "NET_SALES = sales_amount - returns_amount"
+  replace: "NET_SALES = sales_amount - returns_amount - returns_amount"
+  subject: NET_SALES
+expected:
+  metric_cases: ["CORE-METRIC-02-G3-01", "CORE-METRIC-02-G3-02", "CORE-METRIC-02-G3-03", "CORE-METRIC-02-G3-04", "CORE-METRIC-02-G3-05", "CORE-METRIC-02-G3-06", "CORE-METRIC-02-G3-07", "CORE-METRIC-02-G3-08", "CORE-METRIC-02-G3-09"]
+  oracle_numeric_cases: ["KNW-DIV-001", "KNW-DIV-002", "CORE-METRIC-02-G3-01", "CORE-METRIC-02-G3-03", "CORE-METRIC-02-G3-05", "CORE-METRIC-02-G3-06", "CORE-METRIC-02-G3-07", "CORE-METRIC-02-G3-09"]
+  resolve_vectors: ["KNW-CONF-001", "KNW-CONF-002", "KNW-CONF-003", "KNW-CONF-004", "KNW-CONF-005", "KNW-CONF-006", "KNW-CONF-007", "KNW-CONF-008", "KNW-CONF-009", "KNW-CONF-010", "KNW-CONF-011", "KNW-CONF-012", "KNW-CONF-013", "KNW-CONF-014", "KNW-CONF-015", "KNW-ADM-001", "CORE-METRIC-02-G3-08"]
+  resolve_vector_subjects: {KNW-CONF-001: s1, KNW-CONF-002: conf_002, KNW-CONF-003: conf_003, KNW-CONF-004: conf_004, KNW-CONF-005: conf_005, KNW-CONF-006: conf_006, KNW-CONF-007: conf_007, KNW-CONF-008: s9, KNW-CONF-009: conf_009, KNW-CONF-010: conf_010, KNW-CONF-011: conf_011, KNW-CONF-012: conf_012, KNW-CONF-013: conf_013, KNW-CONF-014: conf_014, KNW-CONF-015: conf_015, KNW-ADM-001: adm_001, CORE-METRIC-02-G3-08: cm02_08}
+  hidden_fixture_ids: {ihid_a: hidden-1, ihid_b: hidden-2}   # B8: ids follow the order of first reference, not the alphabet
+  checks:
+    metrics: [offline_guards, published_items_used, case_inventory, all_cases_pass, oracle_numeric_matches, key_matches, core_metric_01_three_way, no_model_adapter, dependency_inventory_unchanged, lineage_recorded, engine_isolated_from_oracle]
+    lifecycle: [offline_guards, gen1_gen2_built, generations_differ, vector_inventory, vectors_match_key_and_oracle, gen1_oracle_lifecycle, property_loop_ran, rollback_bytes_equal, roll_forward, numbering_after_rollback, corrupt_active_refused, corrupt_candidate_skipped, no_valid_candidate_refused, crash_six_processes, crash_active_generations, crash_concurrent_readers, crash_cleanup, field_presence, untraceable_classes, usable_controls, report_coverage, provenance_chain, hidden_ids_first_reference, hidden_scan_selftest, hidden_scan_generation_files, dependency_inventory_unchanged]
+    live: [offline_guards, live_imported, edge_reconciliation, edge_totals, hidden_set_reconciled, resolution_eligibility, positive_controls, report_coverage, hidden_scan_report, phase_timings_within_cap]
+    repeat: [offline_guards, fixture_payloads_equal, fixture_manifests_equal, fixture_reports_equal, live_payloads_equal, live_manifest_equal, live_report_equal]
+# amendment evidence (amendment 6): the pytest tests that carry each plan amendment; every pattern must match at least one PASSED test in the
+# inventory (`--part inventory`), built from the junit files of the real pytest runs
+amendment_tests:
+  A3_commit_order_and_kill_points: ["TestKillPointsKNWATOM001"]
+  A2_pins_gc_orphans_version: ["TestPinsAndGC", "TestOrphansKNWORPH001", "TestVersionKNWVER001", "TestWatermarksKNWWM001"]
+  B1_B4_numbering_pins_rollback: ["TestNumbering", "test_rollfwd_001", "TestRollbackKNWRB001", "TestTamper"]
+  B2_B3_stale_markers_and_orphans: ["TestStaleMarkers", "TestPinLivenessR2", "TestOrphanIntentR3"]
+  B5_C2_division_form: ["test_07_the_division_form_in_the_tsql_dialect_uses_float_and_nullif", "test_nullif_cast_division_form_of_sc_10_5"]
+  B6_guards_execute_plans: ["test_07_ratio_is_sum_over_sum_in_the_contract_division_form", "test_03_pre_aggregated_blocks_combine_per_group"]
+  B8_hidden_ids_first_reference: ["TestHiddenIds"]
+  C1_formula_outcomes: ["TestWfmPackFormulas", "TestNeutralPackFormulas"]
+  C3_lock_takeover: ["TestLockTakeoverRaceF1", "TestKernelLockR1"]
+  C4_scope_and_date: ["TestAnswerKeyVectors", "TestIncomparableScopes"]
+  C5_admin_preserved: ["TestAdminItemSurvivesRebuild", "TestAdminConflict"]
+  C7_authority_order: ["TestAuthorityOrder", "TestAuthorityAndTrust"]
+  C8_hash_semantics: ["test_literal_type_and_digits_are_kept", "test_dialect_is_part_of_the_hash_and_is_recorded"]
+  property_loops_seeded: ["TestProperties"]
+  oracle_independence: ["test_g3_oracle", "test_untraceable_only_active_candidate_refuses"]
+  s6_proof_gates: ["TestProofGates"]

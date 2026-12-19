@@ -1074,6 +1074,53 @@ class TestHiddenNamesAreNeverShownInAnySpelling(unittest.TestCase):
                 self.assertEqual(self.hide(raw, "store_costs"), raw)
         self.assertEqual(self.hide("a \u0345store_costs\u0345 b", "store_costs"), "a \u0345" + self.placeholder + " b")
 
+    def test_a_bare_iota_at_the_edge_of_the_hidden_name_keeps_the_ascii_boundaries(self) -> None:
+        """S6 amendment 10: a bare U+0345 at an edge of the hidden name is part of the match, not its edge (RR-J1 and wider)."""
+        mark, name = "\u0345", "store_costs"
+        for neighbour in ("x", "X", "7", "_"):
+            for hidden, shown in (
+                (mark + name, neighbour + mark + name),  # leading iota, neighbour on the left
+                (name + mark, name + mark + neighbour),  # trailing iota, neighbour on the right
+                (mark + name + mark, neighbour + mark + name + mark),  # both edges, neighbour on the left
+                (mark + name + mark, mark + name + mark + neighbour),  # both edges, neighbour on the right
+                (mark + mark + name + mark + mark, neighbour + mark + mark + name + mark + mark),  # repeated bare marks
+                (mark + name + mark + mark, mark + name + mark + mark + neighbour),
+            ):
+                with self.subTest(neighbour=neighbour, hidden=ascii(hidden), shown=ascii(shown)):
+                    self.assertEqual(self.hide(shown, hidden), shown)
+
+    def test_a_bare_iota_at_the_edge_of_the_hidden_name_still_hides_the_whole_span(self) -> None:
+        mark, name, w = "\u0345", "store_costs", self.placeholder
+        for hidden, shown, want in (
+            (mark + name, " " + mark + name + " ", " " + w + " "),  # the mark goes with the name
+            (mark + name, mark + name, w),  # start and end of the text
+            (name + mark, name + mark, w),
+            (name + mark, " " + name + mark, " " + w),
+            (mark + name + mark, mark + name + mark, w),
+            (mark + name + mark, "(" + mark + name + mark + ")", "(" + w + ")"),
+            (mark + mark + name + mark + mark, " " + mark + mark + name + mark + mark + " ", " " + w + " "),
+            (mark + name, "a " + mark + name + " b", "a " + w + " b"),
+        ):
+            with self.subTest(hidden=ascii(hidden), shown=ascii(shown)):
+                self.assertEqual(self.hide(shown, hidden), want)
+
+    def test_a_name_made_only_of_bare_iotas_is_still_found(self) -> None:
+        mark, w = "\u0345", self.placeholder
+        for hidden in (mark, mark + mark):
+            with self.subTest(hidden=ascii(hidden)):
+                self.assertEqual(self.hide("a" + hidden + "b", hidden), "a" + w + "b")
+                self.assertEqual(self.hide(" " + hidden + " ", hidden), " " + w + " ")
+
+    def test_the_iota_edge_rule_leaves_the_greek_decomposition_and_the_other_names_alone(self) -> None:
+        mark, w = "\u0345", self.placeholder
+        self.assertEqual(self.hide("\u1fb3", "\u03b1\u03b9"), w)  # name alpha+iota hides the precomposed form
+        self.assertEqual(self.hide("\u03b1" + mark, "\u03b1\u03b9"), w)  # ... and the decomposed form
+        self.assertEqual(self.hide("\u03b1" + mark, "\u1fb3"), w)
+        self.assertEqual(self.hide("x\u1fb3y", "\u1fb3"), "x" + w + "y")  # a non-ASCII edge has no ASCII boundary
+        self.assertEqual(self.hide("a store_costs b " + mark + "account_users c", "store_costs", mark + "account_users"), "a " + w + " b " + w + " c")
+        self.assertEqual(self.hide("x" + mark + "store_costs " + mark + "store_costs", mark + "store_costs"), "x" + mark + "store_costs " + w)
+        self.assertEqual(self.hide("a " + mark + "store_costs" + mark + " b", "store_costs"), "a " + mark + w + " b")  # left-mark ruling kept
+
     def test_a_mark_only_name_over_twenty_thousand_marks_stays_linear(self) -> None:
         import time
 
@@ -1089,6 +1136,22 @@ class TestHiddenNamesAreNeverShownInAnySpelling(unittest.TestCase):
             self.hide(text, "\u0301")
             self.hide(text, "\u200b")
             self.assertLess(time.perf_counter() - started, 2.0)
+
+    def test_the_iota_edge_rule_stays_inside_the_time_budget(self) -> None:
+        """S6 amendment 10: the edge rule is linear; runs of bare iotas next to and inside hidden names stay under the RR-J2 cap."""
+        import time
+
+        mark = "\u0345"
+        for text, name in (
+            (mark * 5000, mark),
+            (mark * 20000 + "store_costs" + mark * 20000, mark + "store_costs"),
+            ("store_costs" + mark * 20000, "store_costs" + mark),
+            (("x" + mark) * 10000, mark + "x"),
+            (mark * 20000, mark * 5),
+        ):
+            started = time.perf_counter()
+            self.hide(text, name)
+            self.assertLess(time.perf_counter() - started, 2.0, len(text))
 
     def test_the_old_cluster_code_is_gone(self) -> None:
         for dead in ("_clusters", "_segments", "_view", "_joins_previous", "_compat", "_contains_marks", "_mark_view", "_normalized_text_view", "_ORPHAN", "_HANGUL_L"):

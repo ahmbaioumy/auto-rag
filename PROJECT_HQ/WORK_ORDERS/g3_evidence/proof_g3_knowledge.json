@@ -1,163 +1,54 @@
 {
-  "dialect_for_execution": "sqlite",
-  "generated": "2026-12-18T21:18:56+00:00",
-  "metrics": {
-    "all_nine_present": true,
-    "cases": [
-      {
-        "actual": 6,
-        "case": "CORE-METRIC-02-G3-01",
-        "decision": {
-          "allowed": true,
-          "message_id": null,
-          "reason": null
-        },
-        "expected": 6,
-        "passed": true,
-        "sql": "SELECT COUNT(DISTINCT orders.buyer_code) AS value FROM orders",
-        "statements_run": 1
-      },
-      {
-        "actual": {
-          "message_id": "MSG-SEM-04",
-          "status": "refused"
-        },
-        "case": "CORE-METRIC-02-G3-02",
-        "decision": {
-          "allowed": false,
-          "message_id": "MSG-SEM-04",
-          "reason": "finer_than_grain"
-        },
-        "expected": {
-          "message_id": "MSG-SEM-04",
-          "status": "refused"
-        },
-        "passed": true,
-        "sql": null,
-        "statements_run": 0
-      },
-      {
-        "actual": 66,
-        "case": "CORE-METRIC-02-G3-03",
-        "decision": {
-          "allowed": true,
-          "message_id": null,
-          "reason": null
-        },
-        "expected": 66,
-        "passed": true,
-        "sql": "SELECT SUM(orders.shipping_fee) AS value FROM orders",
-        "statements_run": 1,
-        "trap_value": 119
-      },
-      {
-        "actual": [
-          1084,
-          1178
-        ],
-        "case": "CORE-METRIC-02-G3-04",
-        "decision": null,
-        "expected": [
-          1084,
-          1178
-        ],
-        "passed": true,
-        "sql": null,
-        "statements_run": 2,
-        "winners": [
-          "icm04_old",
-          "icm04_new"
-        ]
-      },
-      {
-        "actual": 1084,
-        "case": "CORE-METRIC-02-G3-05",
-        "decision": {
-          "allowed": true,
-          "message_id": null,
-          "reason": null
-        },
-        "expected": 1084,
-        "passed": true,
-        "sql": "SELECT SUM(daily_sales.sales_amount) AS value FROM daily_sales WHERE daily_sales.sale_date >= '2026-02-01' AND daily_sales.sale_date < '2026-03-01'",
-        "statements_run": 1
-      },
-      {
-        "actual": 420,
-        "case": "CORE-METRIC-02-G3-06",
-        "decision": {
-          "allowed": true,
-          "message_id": null,
-          "reason": null
-        },
-        "expected": 420,
-        "passed": true,
-        "sql": "SELECT SUM(account_balances.balance) AS value FROM (SELECT account_balances.account_id, account_balances.snapshot_date, account_balances.balance FROM (SELECT account_balances.account_id, account_balances.snapshot_date, account_balances.balance FROM account_balances WHERE account_balances.snapshot_date >= '2026-02-01' AND account_balances.snapshot_date < '2026-03-01') AS account_balances JOIN (SELECT r.account_id, MAX(r.snapshot_date) AS edge_time FROM (SELECT account_balances.account_id, account_balances.snapshot_date, account_balances.balance FROM account_balances WHERE account_balances.snapshot_date >= '2026-02-01' AND account_balances.snapshot_date < '2026-03-01') AS r GROUP BY r.account_id) AS e ON (account_balances.account_id = e.account_id OR (account_balances.account_id IS NULL AND e.account_id IS NULL)) AND account_balances.snapshot_date = e.edge_time) AS account_balances",
-        "statements_run": 1
-      },
-      {
-        "actual": 0.6911764705882353,
-        "case": "CORE-METRIC-02-G3-07",
-        "decision": {
-          "allowed": true,
-          "message_id": null,
-          "reason": null
-        },
-        "expected": 0.6911764705882353,
-        "passed": true,
-        "sql": "SELECT CAST(SUM(daily_fulfilment.fulfilled) AS REAL) / NULLIF(CAST(SUM(daily_fulfilment.requested) AS REAL), 0) AS value FROM daily_fulfilment",
-        "statements_run": 1
-      },
-      {
-        "actual": {
-          "message_id": "MSG-KNW-05",
-          "status": "refused"
-        },
-        "case": "CORE-METRIC-02-G3-08",
-        "decision": {
-          "allowed": false,
-          "message_id": "MSG-KNW-05",
-          "reason": "conflict"
-        },
-        "expected": {
-          "message_id": "MSG-KNW-05",
-          "status": "refused"
-        },
-        "passed": true,
-        "sides": [
-          "icm08_a",
-          "icm08_b"
-        ],
-        "sides_expected": [
-          "icm08_a",
-          "icm08_b"
-        ],
-        "sql": null,
-        "statements_run": 0
-      },
-      {
-        "actual": 170675,
-        "case": "CORE-METRIC-02-G3-09",
-        "decision": {
-          "allowed": true,
-          "message_id": null,
-          "reason": null
-        },
-        "expected": 170675,
-        "key_value": 170675,
-        "kit_value": 170675,
-        "passed": true,
-        "sql": "SELECT SUM(CASE WHEN core_metric_sales.core_day = 29 AND core_metric_sales.core_region = 'east' AND core_metric_sales.core_status = 'booked' THEN core_metric_sales.core_amount ELSE 0 END) AS value FROM core_metric_sales",
-        "statements_run": 1
-      }
-    ],
-    "passed": 9,
-    "total": 9
-  },
-  "model_adapter_modules_loaded": [],
   "note": "CORE-METRIC-02 cases that stay for G4: plan EXPLAIN parity and the natural-language route.",
-  "proof": "G3 knowledge S5b (metric guards)",
+  "parts": {
+    "lifecycle": {
+      "checks": 27,
+      "command": "python -m autorag.proofs.prove_g3_knowledge --part lifecycle",
+      "expected_checks": 26,
+      "file": "proof_part_lifecycle.json",
+      "missing": [],
+      "result": "PASS",
+      "stale": false,
+      "within_cap": true
+    },
+    "live": {
+      "checks": 11,
+      "command": "python -m autorag.proofs.prove_g3_knowledge --part live",
+      "expected_checks": 10,
+      "file": "proof_part_live.json",
+      "missing": [],
+      "result": "PASS",
+      "stale": false,
+      "within_cap": true
+    },
+    "metrics": {
+      "checks": 12,
+      "command": "python -m autorag.proofs.prove_g3_knowledge --part metrics",
+      "expected_checks": 11,
+      "file": "proof_part_metrics.json",
+      "missing": [],
+      "result": "PASS",
+      "stale": false,
+      "within_cap": true
+    },
+    "repeat": {
+      "checks": 9,
+      "command": "python -m autorag.proofs.prove_g3_knowledge --part repeat",
+      "expected_checks": 7,
+      "file": "proof_part_repeat.json",
+      "missing": [],
+      "result": "PASS",
+      "stale": false,
+      "within_cap": true
+    }
+  },
+  "problems": [],
+  "proof": "G3 knowledge S6 (aggregate of the parts)",
   "result": "PASS",
-  "sockets_blocked_while_running": true,
-  "sqlglot_version": "30.40.0"
+  "run_info": {
+    "generated": "2026-12-19T12:24:44+00:00",
+    "revision": {
+      "head": "f0e4a318fad25233703e18eeed742f608e8ceddf"
+    }
+  }
 }

@@ -351,6 +351,15 @@ def _real_neighbours(shown: str, starts: list[int]) -> tuple[list[int], list[int
     return previous, following
 
 
+def _bare_iota_edges(spelled: str, starts: list[int]) -> tuple[int, int]:
+    """For the iota matching mode: how many skeleton characters at the start and at the end of a hidden name come from a bare U+0345.
+    They are matched but are not the name's edge. A name made only of such marks has no other edge: (0, 0)."""
+    bare = [spelled[start] == _IOTA_SUBSCRIPT for start in starts]
+    if all(bare):
+        return 0, 0
+    return bare.index(False), bare[::-1].index(False)
+
+
 def _run_starts(flags: list[bool]) -> list[int]:
     """For every index, where the run of True flags ending at it begins (the index itself when its flag is False). Linear."""
     starts: list[int] = []
@@ -422,10 +431,10 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
     empty_names: set[str] = set()
     for keep_iota in modes:
         for name, spelled in searches:
-            name_skeleton, name_flags, _, _ = _skeleton(spelled, keep_iota)
+            name_skeleton, name_flags, name_starts, _ = _skeleton(spelled, keep_iota)
             keep_marks = not name_skeleton  # a name made only of marks is searched with its marks
             if keep_marks:
-                name_skeleton, name_flags, _, _ = _skeleton(spelled, keep_iota, True)
+                name_skeleton, name_flags, name_starts, _ = _skeleton(spelled, keep_iota, True)
                 if not name_skeleton:
                     empty_names.add(name)  # only invisible characters: searched as the exact characters below
                     continue
@@ -435,6 +444,8 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
                 views[(keep_iota, keep_marks)] = (*built, *near)
             skeleton, flags, starts, stops, previous, following = views[(keep_iota, keep_marks)]
             leading_mark = _is_mark(name[0])
+            lead, trail = _bare_iota_edges(spelled, name_starts) if keep_iota and not keep_marks else (0, 0)
+            core = (name_skeleton[lead:len(name_skeleton) - trail], name_flags[lead:len(name_flags) - trail])
             offset = 0
             while True:
                 position = skeleton.find(name_skeleton, offset)
@@ -442,9 +453,10 @@ def redact_hidden(text: object, hidden_names: Collection[str], placeholder: str 
                     break
                 offset = position + 1
                 end = position + len(name_skeleton)
-                before = previous[position] if previous is not None else position - 1
-                after = following[end] if following is not None else end
-                if _edges_allow((name_skeleton, name_flags), (skeleton, flags), position, before, after):
+                # the boundary rules look at the name's real edges: a bare U+0345 at an edge of the name is part of the match, not an edge
+                before = previous[position + lead] if previous is not None else position + lead - 1
+                after = following[end - trail] if following is not None else end - trail
+                if _edges_allow(core, (skeleton, flags), position + lead, before, after):
                     pending.append((starts[position], stops[end - 1], leading_mark, keep_iota, keep_marks))
     for name in empty_names:
         offset = 0

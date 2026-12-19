@@ -1,0 +1,150 @@
+{
+  "checks": [
+    {
+      "active": true,
+      "id": "offline_guards",
+      "passed": true,
+      "refused": {
+        "connector": true,
+        "discovery_scan": true,
+        "socket": true
+      },
+      "scope": "this Python process only; native SQL clients are never started by the proof",
+      "standard_user": true
+    },
+    {
+      "id": "fixture_payloads_equal",
+      "passed": true,
+      "rebuilt": {
+        "gen1_items_sha256": "947700ac608d60d671f198e8bf56773eb80869e463c511d0e622ebfb118e0d9c",
+        "gen1_manifest_sha256": "b65642fbce0496dd04493e39c3be76c981b8931d2c68ad00c05ce9f6f9f276a9",
+        "gen1_report_sha256": "0783a68d8e1850fd4d6a313fba857800250c0762a42e650471a76b88ddbbaade",
+        "gen2_items_sha256": "99c4364863c2c348ba88fc61207d417942eb56726a88519ad25aa2baacce026b",
+        "gen2_manifest_sha256": "724e59dcd495b110b3996c6ff0573e779aa61488956090445d7da02fe5dd295b",
+        "gen2_report_sha256": "9b6140a86f32e1c4de46e5bc4c3292ec772313754b49de32b70d18bf6c86953a"
+      }
+    },
+    {
+      "id": "fixture_manifests_equal",
+      "passed": true
+    },
+    {
+      "id": "fixture_reports_equal",
+      "passed": true
+    },
+    {
+      "id": "live_payloads_equal",
+      "passed": true
+    },
+    {
+      "id": "live_manifest_equal",
+      "passed": true
+    },
+    {
+      "id": "live_report_equal",
+      "passed": true
+    },
+    {
+      "count": 59,
+      "id": "dependency_inventory_unchanged",
+      "passed": true
+    },
+    {
+      "id": "phase_timings_within_cap",
+      "passed": true,
+      "total_seconds": 76.726
+    }
+  ],
+  "data": {
+    "compared": "payload files, manifests and reports, byte for byte, from an independent rebuild in a separate root",
+    "fixture": {
+      "gen1_items_sha256": "947700ac608d60d671f198e8bf56773eb80869e463c511d0e622ebfb118e0d9c",
+      "gen1_manifest_sha256": "b65642fbce0496dd04493e39c3be76c981b8931d2c68ad00c05ce9f6f9f276a9",
+      "gen1_report_sha256": "0783a68d8e1850fd4d6a313fba857800250c0762a42e650471a76b88ddbbaade",
+      "gen2_items_sha256": "99c4364863c2c348ba88fc61207d417942eb56726a88519ad25aa2baacce026b",
+      "gen2_manifest_sha256": "724e59dcd495b110b3996c6ff0573e779aa61488956090445d7da02fe5dd295b",
+      "gen2_report_sha256": "9b6140a86f32e1c4de46e5bc4c3292ec772313754b49de32b70d18bf6c86953a"
+    },
+    "previous": {
+      "lifecycle": {
+        "gen1_items_sha256": "947700ac608d60d671f198e8bf56773eb80869e463c511d0e622ebfb118e0d9c",
+        "gen1_manifest_sha256": "b65642fbce0496dd04493e39c3be76c981b8931d2c68ad00c05ce9f6f9f276a9",
+        "gen1_report_sha256": "0783a68d8e1850fd4d6a313fba857800250c0762a42e650471a76b88ddbbaade",
+        "gen2_items_sha256": "99c4364863c2c348ba88fc61207d417942eb56726a88519ad25aa2baacce026b",
+        "gen2_manifest_sha256": "724e59dcd495b110b3996c6ff0573e779aa61488956090445d7da02fe5dd295b",
+        "gen2_report_sha256": "9b6140a86f32e1c4de46e5bc4c3292ec772313754b49de32b70d18bf6c86953a"
+      },
+      "live": {
+        "items_sha256": "51111093fdf3095280cec59db006002bf1933e00ea701e90d8d000ba43b404cb",
+        "manifest_sha256": "d483f1dad7d980b1adfa43b477872b1adaa121baaa3a74c979177e67d41965c7",
+        "report_sha256": "07ca0c6868a4e875419ee1c1c9bc5a1c32d11fdc889ce9fb4f6cfac942e5e056"
+      }
+    },
+    "volatile_fields": [
+      "run_info (generated, seconds, revision)"
+    ]
+  },
+  "expected_check_ids": [
+    "offline_guards",
+    "fixture_payloads_equal",
+    "fixture_manifests_equal",
+    "fixture_reports_equal",
+    "live_payloads_equal",
+    "live_manifest_equal",
+    "live_report_equal"
+  ],
+  "missing_check_ids": [],
+  "offline": {
+    "active": true,
+    "dependencies_unchanged": true,
+    "dependency_inventory_after": {
+      "count": 59,
+      "sha256": "471cc0aa4fd2b2b63a624da13760da7ce9d0d466a3a26a5ba53947f4561846c1"
+    },
+    "dependency_inventory_before": {
+      "count": 59,
+      "sha256": "471cc0aa4fd2b2b63a624da13760da7ce9d0d466a3a26a5ba53947f4561846c1"
+    },
+    "refused": {
+      "connector": true,
+      "discovery_scan": true,
+      "socket": true
+    },
+    "scope": "this Python process only; native SQL clients are never started by the proof",
+    "standard_user": true
+  },
+  "part": "repeat",
+  "result": "PASS",
+  "run_info": {
+    "cap_seconds": 540.0,
+    "command": "python -m autorag.proofs.prove_g3_knowledge --part repeat",
+    "generated": "2026-12-19T12:24:33+00:00",
+    "phase_seconds": {
+      "fixture_rebuild": 28.554,
+      "import": 0.28,
+      "live_render": 44.079,
+      "load": 0.023,
+      "publish": 0.143
+    },
+    "python": "3.12.16",
+    "revision": {
+      "bound_file_sha256": {
+        "autorag/engine/knowledge_model.py": "00e59aba6bfb46236d727722ef820d718bf576de0ae759917a79fa4e792835ea",
+        "autorag/engine/metric_guards.py": "9dc3e8ed5cbd5e1c31ae9a2a901a875da09a8c5e4241e44742ec8efd008da7b0",
+        "autorag/proofs/g3_import_probe.py": "38a7728f44556366e2961945ed0e3ee521fe5f5be6ac1ee120bcd8f098e84b7b",
+        "autorag/proofs/g3_leakscan.py": "e7d5f78c3f7a235afb0c5dfdce4b86e6377cabc414867551844fe4e8fe1dab61",
+        "autorag/proofs/g3_proof_child.py": "7e99b5491d613cf18d80cfbc341a9e25383272783c87f1983c55ce7ed1bc1474",
+        "autorag/proofs/g3_proof_common.py": "44e8c19ced55ac4cb7e36120d333da6aec48a58d4bff301a12c9a464088eede2",
+        "autorag/proofs/g3_proof_crash.py": "d474b14d67bc2e51fb2717a51f460bb28d70ba28f4d790fa91773700b4114ac6",
+        "autorag/proofs/g3_proof_lifecycle.py": "85c72abb543dd3497876fb8a6a61112fe9f281394a21daabfa3d241613d35beb",
+        "autorag/proofs/g3_proof_live.py": "7a380156daa583441df029902687c9a68d49a78897e841d8ab2b2445c6b58ba6",
+        "autorag/proofs/g3_proof_settings.yaml": "1294f52538c05fc76af4d6f3786b5e9d0b7af87f7cde7ebce5c5787a72f80580",
+        "autorag/proofs/prove_g3_knowledge.py": "899d5c6124257ba2b316b081f4ddffaa56dd52a5b9281c19341ca222a3661be1"
+      },
+      "changed_tracked_files": 6,
+      "head": "f0e4a318fad25233703e18eeed742f608e8ceddf"
+    },
+    "total_seconds": 76.879,
+    "within_cap": true
+  }
+}

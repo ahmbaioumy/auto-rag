@@ -1,0 +1,441 @@
+{
+  "amendment_coverage": {
+    "A2_pins_gc_orphans_version": {
+      "patterns": [
+        "TestPinsAndGC",
+        "TestOrphansKNWORPH001",
+        "TestVersionKNWVER001",
+        "TestWatermarksKNWWM001"
+      ],
+      "tests_matched": 12
+    },
+    "A3_commit_order_and_kill_points": {
+      "patterns": [
+        "TestKillPointsKNWATOM001"
+      ],
+      "tests_matched": 11
+    },
+    "B1_B4_numbering_pins_rollback": {
+      "patterns": [
+        "TestNumbering",
+        "test_rollfwd_001",
+        "TestRollbackKNWRB001",
+        "TestTamper"
+      ],
+      "tests_matched": 15
+    },
+    "B2_B3_stale_markers_and_orphans": {
+      "patterns": [
+        "TestStaleMarkers",
+        "TestPinLivenessR2",
+        "TestOrphanIntentR3"
+      ],
+      "tests_matched": 13
+    },
+    "B5_C2_division_form": {
+      "patterns": [
+        "test_07_the_division_form_in_the_tsql_dialect_uses_float_and_nullif",
+        "test_nullif_cast_division_form_of_sc_10_5"
+      ],
+      "tests_matched": 2
+    },
+    "B6_guards_execute_plans": {
+      "patterns": [
+        "test_07_ratio_is_sum_over_sum_in_the_contract_division_form",
+        "test_03_pre_aggregated_blocks_combine_per_group"
+      ],
+      "tests_matched": 2
+    },
+    "B8_hidden_ids_first_reference": {
+      "patterns": [
+        "TestHiddenIds"
+      ],
+      "tests_matched": 11
+    },
+    "C1_formula_outcomes": {
+      "patterns": [
+        "TestWfmPackFormulas",
+        "TestNeutralPackFormulas"
+      ],
+      "tests_matched": 6
+    },
+    "C3_lock_takeover": {
+      "patterns": [
+        "TestLockTakeoverRaceF1",
+        "TestKernelLockR1"
+      ],
+      "tests_matched": 9
+    },
+    "C4_scope_and_date": {
+      "patterns": [
+        "TestAnswerKeyVectors",
+        "TestIncomparableScopes"
+      ],
+      "tests_matched": 19
+    },
+    "C5_admin_preserved": {
+      "patterns": [
+        "TestAdminItemSurvivesRebuild",
+        "TestAdminConflict"
+      ],
+      "tests_matched": 20
+    },
+    "C7_authority_order": {
+      "patterns": [
+        "TestAuthorityOrder",
+        "TestAuthorityAndTrust"
+      ],
+      "tests_matched": 6
+    },
+    "C8_hash_semantics": {
+      "patterns": [
+        "test_literal_type_and_digits_are_kept",
+        "test_dialect_is_part_of_the_hash_and_is_recorded"
+      ],
+      "tests_matched": 2
+    },
+    "oracle_independence": {
+      "patterns": [
+        "test_g3_oracle",
+        "test_untraceable_only_active_candidate_refuses"
+      ],
+      "tests_matched": 7
+    },
+    "property_loops_seeded": {
+      "patterns": [
+        "TestProperties"
+      ],
+      "tests_matched": 7
+    },
+    "s6_proof_gates": {
+      "patterns": [
+        "TestProofGates"
+      ],
+      "tests_matched": 10
+    }
+  },
+  "matched_test_names": {
+    "A2_pins_gc_orphans_version": [
+      "TestOrphansKNWORPH001::test_orphan_folder_is_deleted_at_startup_and_recorded_with_number_and_file_count",
+      "TestOrphansKNWORPH001::test_recorded_generations_are_never_treated_as_orphans",
+      "TestPinsAndGC::test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned",
+      "TestPinsAndGC::test_gc_002_pinned_old_generation_survives_rollback_and_gc_until_released",
+      "TestPinsAndGC::test_gc_clears_stale_pins_of_dead_processes_with_the_c3_test_before_deleting",
+      "TestPinsAndGC::test_gc_never_deletes_the_active_generation_even_when_keep_is_tiny",
+      "TestPinsAndGC::test_pin_is_released_even_if_the_reader_body_raises",
+      "TestPinsAndGC::test_pin_is_taken_in_one_transaction_that_reads_active_and_released_on_close",
+      "TestVersionKNWVER001::test_ver_001_newer_version_is_refused_with_msg_knw_07_and_nothing_changes",
+      "TestVersionKNWVER001::test_ver_001_schema_version_is_stamped_and_current_opens",
+      "TestVersionKNWVER001::test_ver_001_unknown_stamp_is_refused_too",
+      "TestWatermarksKNWWM001::test_wm_001_unrefreshed_source_watermark_is_carried_forward_unchanged"
+    ],
+    "A3_commit_order_and_kill_points": [
+      "TestKillPointsKNWATOM001::test_a_reader_never_sees_a_mixed_generation_during_clean_publishes",
+      "TestKillPointsKNWATOM001::test_atom_001_a_pinned_reader_sees_one_generation_across_all_its_files_and_the_manifest",
+      "TestKillPointsKNWATOM001::test_atom_001_the_generation_view_check_can_fail_a_reader_that_resolves_files_through_the_active_pointer",
+      "TestKillPointsKNWATOM001::test_kill_1_after_lock_before_any_staging_folder_exists",
+      "TestKillPointsKNWATOM001::test_kill_2_after_files_written_into_staging",
+      "TestKillPointsKNWATOM001::test_kill_3_after_manifest_written_inside_staging",
+      "TestKillPointsKNWATOM001::test_kill_4_after_rename_to_version_folder_before_the_meta_commit",
+      "TestKillPointsKNWATOM001::test_kill_4_with_a_reader_running",
+      "TestKillPointsKNWATOM001::test_kill_5_after_the_meta_transaction_new_generation_is_active",
+      "TestKillPointsKNWATOM001::test_kill_6_after_release_no_lock_remains",
+      "TestKillPointsKNWATOM001::test_there_are_exactly_six_kill_points"
+    ],
+    "B1_B4_numbering_pins_rollback": [
+      "TestNumbering::test_a_recorded_number_is_never_reused_even_when_its_row_is_marked_deleted",
+      "TestNumbering::test_c6_a_deleted_orphan_number_above_every_recorded_one_may_be_reallocated",
+      "TestNumbering::test_number_is_above_the_highest_folder_on_disk",
+      "TestNumbering::test_rollfwd_001_rollback_then_build_is_v003_and_v002_stays_a_valid_target",
+      "TestRollbackKNWRB001::test_rb_001_one_call_back_to_v001_and_content_is_byte_equal",
+      "TestRollbackKNWRB001::test_rollback_is_one_transaction_and_is_audited",
+      "TestRollbackKNWRB001::test_rollback_refused_when_nothing_verifies_and_active_is_unchanged",
+      "TestRollbackKNWRB001::test_rollback_skips_a_corrupt_generation_and_lists_it",
+      "TestTamper::test_activating_a_tampered_generation_is_refused_and_active_is_unchanged",
+      "TestTamper::test_edited_manifest_fails_against_the_recorded_manifest_hash",
+      "TestTamper::test_extra_file_fails_verification",
+      "TestTamper::test_missing_file_fails_verification",
+      "TestTamper::test_one_changed_byte_fails_verification",
+      "TestTamper::test_startup_refuses_a_tampered_active_generation_and_the_previous_one_becomes_active",
+      "TestTamper::test_startup_with_no_verifying_generation_refuses_and_leaves_nothing_active_silently"
+    ],
+    "B2_B3_stale_markers_and_orphans": [
+      "TestOrphanIntentR3::test_a_kill_before_the_delete_leaves_the_event_and_the_next_recovery_finishes_it",
+      "TestOrphanIntentR3::test_a_kill_right_after_the_delete_still_leaves_exactly_one_event",
+      "TestPinLivenessR2::test_a_pin_of_a_process_that_cannot_be_inspected_survives_gc_and_recover",
+      "TestPinLivenessR2::test_cannot_inspect_is_not_stale",
+      "TestPinLivenessR2::test_the_probe_tells_dead_from_cannot_inspect",
+      "TestStaleMarkers::test_a_live_lock_makes_the_second_starter_wait_then_refuse_with_the_message",
+      "TestStaleMarkers::test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it",
+      "TestStaleMarkers::test_lock_file_stores_pid_create_time_and_boot_time",
+      "TestStaleMarkers::test_pin_002_dead_process_is_stale_for_lock_and_pin",
+      "TestStaleMarkers::test_pin_003_reused_process_id_is_stale_for_lock_and_pin",
+      "TestStaleMarkers::test_pin_004_boot_time_mismatch_is_stale_for_lock_and_pin",
+      "TestStaleMarkers::test_pin_005_jitter_inside_the_tolerance_is_not_stale",
+      "TestStaleMarkers::test_takeover_leaves_a_unique_stale_file_name_that_is_removed"
+    ],
+    "B5_C2_division_form": [
+      "TestAllowedForms::test_nullif_cast_division_form_of_sc_10_5",
+      "TestG3Cases::test_07_the_division_form_in_the_tsql_dialect_uses_float_and_nullif"
+    ],
+    "B6_guards_execute_plans": [
+      "TestG3Cases::test_03_pre_aggregated_blocks_combine_per_group",
+      "TestG3Cases::test_07_ratio_is_sum_over_sum_in_the_contract_division_form"
+    ],
+    "B8_hidden_ids_first_reference": [
+      "TestHiddenIds::test_a_hidden_column_counts_as_its_table_one_id_per_hidden_table",
+      "TestHiddenIds::test_a_hidden_relationship_has_no_rel_id_in_id_locator_content_or_provenance",
+      "TestHiddenIds::test_a_relationship_on_a_sensitive_column_is_hidden_and_never_copies_the_name",
+      "TestHiddenIds::test_hidden_ids_follow_file_order_not_alphabetical_order",
+      "TestHiddenIds::test_hidden_items_are_stored_unusable_without_a_formula",
+      "TestHiddenIds::test_import_hidden_table_classification_uses_unicode_casefold",
+      "TestHiddenIds::test_no_hidden_name_appears_anywhere_in_items_provenance_or_messages",
+      "TestHiddenIds::test_snapshot_and_relationship_references_are_numbered_before_pack_and_file_references",
+      "TestHiddenIds::test_two_builds_are_byte_equal_even_from_copied_input_files",
+      "TestHiddenIds::test_two_hidden_relationships_on_one_hidden_column_get_distinct_ids",
+      "TestHiddenIds::test_two_tables_sharing_a_sensitive_column_name_are_both_hidden"
+    ],
+    "C1_formula_outcomes": [
+      "TestNeutralPackFormulas::test_dated_definitions_formulas_all_pass_except_the_hidden_references",
+      "TestNeutralPackFormulas::test_definitions_yaml_formulas",
+      "TestNeutralPackFormulas::test_extra_formulas_yaml",
+      "TestNeutralPackFormulas::test_formula_hash_feeds_a_traceable_item_provenance",
+      "TestWfmPackFormulas::test_every_wfm_formula_and_where_has_the_expected_outcome",
+      "TestWfmPackFormulas::test_wfm_where_comparison_passes"
+    ],
+    "C3_lock_takeover": [
+      "TestKernelLockR1::test_a_holder_killed_while_holding_never_blocks_the_next_starter",
+      "TestKernelLockR1::test_a_live_holder_whose_record_looks_dead_is_never_taken_over",
+      "TestKernelLockR1::test_a_malformed_holder_pid_releases_lock_for_other_store_and_process",
+      "TestKernelLockR1::test_a_takeover_audit_failure_releases_lock_for_other_store_and_process",
+      "TestKernelLockR1::test_many_threads_never_hold_the_lock_together",
+      "TestKernelLockR1::test_release_while_another_starter_waits_leaves_no_lock_and_no_parked_file",
+      "TestKernelLockR1::test_the_holder_record_is_visible_while_held_and_gone_after_release",
+      "TestLockTakeoverRaceF1::test_a_failed_publish_never_deletes_a_version_folder_it_did_not_create",
+      "TestLockTakeoverRaceF1::test_commit_meta_checks_the_lock_inside_its_own_transaction"
+    ],
+    "C4_scope_and_date": [
+      "TestAnswerKeyVectors::test_bad_ranges_never_reach_the_store_and_the_subject_is_unknown",
+      "TestAnswerKeyVectors::test_every_conf_and_adm_vector_matches_the_key",
+      "TestAnswerKeyVectors::test_refusals_carry_a_message_from_the_strings_file",
+      "TestAnswerKeyVectors::test_the_date_switch_vector_picks_old_then_new",
+      "TestAnswerKeyVectors::test_validity_words_come_from_strings_keys",
+      "TestIncomparableScopes::test_a_future_overlap_does_not_change_report_date_status",
+      "TestIncomparableScopes::test_a_lower_rank_item_is_blocked_when_the_higher_rank_items_conflict",
+      "TestIncomparableScopes::test_a_merged_scope_needs_confirmation_and_blocks_its_draft_items",
+      "TestIncomparableScopes::test_a_nested_scope_with_a_different_rank_is_not_a_conflict",
+      "TestIncomparableScopes::test_a_past_overlap_does_not_change_report_date_status",
+      "TestIncomparableScopes::test_an_untraceable_merged_scope_blocks_a_traceable_own_scope_winner",
+      "TestIncomparableScopes::test_an_unusable_item_has_the_not_usable_status",
+      "TestIncomparableScopes::test_compatible_scopes_with_different_content_are_both_a_conflict",
+      "TestIncomparableScopes::test_compatible_scopes_with_the_same_formula_still_conflict_at_merged_scope",
+      "TestIncomparableScopes::test_conflict_and_blocked_labels_are_permutation_independent",
+      "TestIncomparableScopes::test_draft_in_a_merged_scope_keeps_needs_confirmation_label",
+      "TestIncomparableScopes::test_intervals_that_never_overlap_are_not_a_conflict",
+      "TestIncomparableScopes::test_scopes_that_can_never_apply_together_are_not_a_conflict",
+      "TestIncomparableScopes::test_the_conf_005_items_are_conflicts_even_when_each_wins_its_own_scope"
+    ],
+    "C5_admin_preserved": [
+      "TestAdminConflict::test_a_different_formula_is_a_clash",
+      "TestAdminConflict::test_a_pack_item_clashing_with_an_admin_item_is_marked",
+      "TestAdminConflict::test_an_untraceable_admin_item_and_a_different_scope_do_not_mark_anything",
+      "TestAdminConflict::test_auth_001_pair_goes_through_authority_ranking_not_step_0",
+      "TestAdminConflict::test_direction_mismatch_is_a_clash",
+      "TestAdminConflict::test_each_changed_definition_field_is_a_clash",
+      "TestAdminConflict::test_equal_formula_items_with_equal_definition_fields_are_not_a_clash",
+      "TestAdminConflict::test_fixture_only_the_adm_001_system_item_is_marked_and_the_admin_item_is_not",
+      "TestAdminConflict::test_p1_definition_mismatch_flags_pack_and_blocks_it_after_admin_expiry",
+      "TestAdminConflict::test_same_content_or_disjoint_dates_or_other_scope_are_not_marked",
+      "TestAdminConflict::test_same_formula_with_different_definition_fields_is_a_clash",
+      "TestAdminConflict::test_system_item_overlapping_a_different_admin_item_is_marked",
+      "TestAdminConflict::test_the_marking_does_not_depend_on_the_section_name",
+      "TestAdminConflict::test_without_the_rebuild_section_the_clash_item_is_not_imported_and_nothing_is_marked",
+      "TestAdminItemSurvivesRebuild::test_a_contradicting_rebuild_never_displaces_the_admin_item",
+      "TestAdminItemSurvivesRebuild::test_a_flagged_item_is_never_a_winner_even_when_it_is_the_only_one",
+      "TestAdminItemSurvivesRebuild::test_a_rebuild_that_omits_the_admin_item_still_keeps_it",
+      "TestAdminItemSurvivesRebuild::test_a_system_item_that_reuses_an_admin_id_is_refused_and_the_admin_item_is_kept",
+      "TestAdminItemSurvivesRebuild::test_an_admin_item_may_replace_an_admin_item_with_the_same_id",
+      "TestAdminItemSurvivesRebuild::test_an_admin_item_published_between_the_read_and_the_publish_is_not_lost"
+    ],
+    "C7_authority_order": [
+      "TestAuthorityAndTrust::test_authority_names_are_the_five_of_sc_10_2_in_default_order",
+      "TestAuthorityAndTrust::test_trust_mapping_is_the_d10_one_way_map",
+      "TestAuthorityAndTrust::test_unknown_authority_is_refused",
+      "TestAuthorityAndTrust::test_unknown_trust_label_is_not_usable",
+      "TestAuthorityOrder::test_changing_the_order_flips_conf_002",
+      "TestAuthorityOrder::test_default_order_is_the_config_value"
+    ],
+    "C8_hash_semantics": [
+      "TestCanonicalHash::test_dialect_is_part_of_the_hash_and_is_recorded",
+      "TestCanonicalHash::test_literal_type_and_digits_are_kept"
+    ],
+    "oracle_independence": [
+      "test_g3_oracle::test_answer_key_covers_contract_data_vector_ids",
+      "test_g3_oracle::test_division_compile_shape_and_provenance_inputs",
+      "test_g3_oracle::test_invalid_item_is_rejected_without_dropping_valid_sibling",
+      "test_g3_oracle::test_reference_values_match_key",
+      "test_g3_oracle::test_second_independent_sql_per_numeric_vector",
+      "test_g3_oracle::test_socket_guard_is_active",
+      "test_g3_oracle::test_untraceable_only_active_candidate_refuses"
+    ],
+    "property_loops_seeded": [
+      "TestProperties::test_distinct_count_is_recomputed_so_groups_overlap_and_the_total_is_the_set_size",
+      "TestProperties::test_half_open_interval_edges",
+      "TestProperties::test_ratio_is_always_sum_over_sum_and_equals_row_ratio_only_when_rows_agree",
+      "TestProperties::test_resolution_never_breaks_the_rules",
+      "TestProperties::test_seeded_item_statuses_current_label_agrees_with_resolver",
+      "TestProperties::test_semi_additive_last_never_sums_over_time",
+      "TestProperties::test_the_product_resolver_agrees_with_the_independent_oracle_on_every_seeded_case"
+    ],
+    "s6_proof_gates": [
+      "TestProofGates::test_a_failed_check_fails_the_part",
+      "TestProofGates::test_a_missing_check_fails_the_part",
+      "TestProofGates::test_a_part_over_its_time_cap_fails_even_when_every_check_passed",
+      "TestProofGates::test_all_expected_checks_passing_is_a_pass",
+      "TestProofGates::test_an_empty_run_fails_the_part",
+      "TestProofGates::test_every_part_has_a_non_empty_expected_inventory",
+      "TestProofGates::test_the_aggregate_refuses_a_missing_part_file",
+      "TestProofGates::test_the_aggregate_refuses_a_stale_part_file",
+      "TestProofGates::test_the_amendment_patterns_are_all_listed_and_non_empty",
+      "TestProofGates::test_the_only_volatile_block_is_run_info"
+    ]
+  },
+  "result": "PASS",
+  "suites": [
+    {
+      "command": "python -m pytest  autorag/tests/test_g3_proof.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "proof",
+      "skipped": 0,
+      "tests": 70
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g3_definition.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "definition",
+      "skipped": 0,
+      "tests": 222
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g3_metrics.py -k \"TestNullGroupsAndRowRatios or TestDerivedTablesHaveUniqueColumns\"",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "metrics_heavy",
+      "skipped": 0,
+      "tests": 18
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g3_metrics.py -k \"not (TestNullGroupsAndRowRatios or TestDerivedTablesHaveUniqueColumns)\"",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "metrics_rest",
+      "skipped": 0,
+      "tests": 129
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g3_resolve.py autorag/tests/test_g3_report.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "resolve_report",
+      "skipped": 0,
+      "tests": 131
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g3_import.py autorag/tests/test_g3_model.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "import_model",
+      "skipped": 0,
+      "tests": 108
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g3_formula.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "formula",
+      "skipped": 0,
+      "tests": 700
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g3_store.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "store",
+      "skipped": 0,
+      "tests": 185
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g3_tsql_parity.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "tsql_parity",
+      "skipped": 0,
+      "tests": 52
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g3_oracle.py autorag/tests/test_g3_fixture.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "oracle_fixture",
+      "skipped": 0,
+      "tests": 42
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g2_report.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "g2_report",
+      "skipped": 0,
+      "tests": 89
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_g2_discovery.py autorag/tests/test_g2_join_evidence.py autorag/tests/test_g2_fixture_static.py autorag/tests/test_g2_catalog_golden.py autorag/tests/test_g2_sensitive.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "g2_other",
+      "skipped": 1,
+      "tests": 259
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_c3_company_api.py autorag/tests/test_check_kit.py autorag/tests/test_ci_workflow.py autorag/tests/test_config.py autorag/tests/test_core_purity.py autorag/tests/test_egress_and_audit.py autorag/tests/test_engine_import_guard.py autorag/tests/test_literal_scan.py autorag/tests/test_live_sql_proof.py autorag/tests/test_llm_loopback.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "other1",
+      "skipped": 1,
+      "tests": 113
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_manifest.py autorag/tests/test_model_adapter.py autorag/tests/test_native_tools.py autorag/tests/test_off_fwd_016.py autorag/tests/test_oi35_pytds_tls.py autorag/tests/test_pack_validator.py autorag/tests/test_pc_inventory.py autorag/tests/test_proof_paths.py autorag/tests/test_pub_feas_023.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "other2",
+      "skipped": 0,
+      "tests": 73
+    },
+    {
+      "command": "python -m pytest  autorag/tests/test_sql_connector.py autorag/tests/test_sql_fixture_behavior.py autorag/tests/test_sql_fixture_static.py autorag/tests/test_sql_guard.py autorag/tests/test_tds_tls_getters.py autorag/tests/test_vertical_slice.py autorag/tests/test_zero_egress.py ",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "sql_trio_other",
+      "skipped": 0,
+      "tests": 164
+    }
+  ]
+}

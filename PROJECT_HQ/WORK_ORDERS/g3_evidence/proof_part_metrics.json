@@ -1,0 +1,344 @@
+{
+  "checks": [
+    {
+      "active": true,
+      "id": "offline_guards",
+      "passed": true,
+      "refused": {
+        "connector": true,
+        "discovery_scan": true,
+        "socket": true
+      },
+      "scope": "this Python process only; native SQL clients are never started by the proof",
+      "standard_user": true
+    },
+    {
+      "generation": 1,
+      "id": "published_items_used",
+      "items": 56,
+      "passed": true
+    },
+    {
+      "executed": 9,
+      "expected": 9,
+      "id": "case_inventory",
+      "passed": true
+    },
+    {
+      "failed": [],
+      "id": "all_cases_pass",
+      "passed": true
+    },
+    {
+      "compared": 6,
+      "id": "oracle_numeric_matches",
+      "passed": true
+    },
+    {
+      "cases": 9,
+      "id": "key_matches",
+      "passed": true
+    },
+    {
+      "id": "core_metric_01_three_way",
+      "key": 170675,
+      "kit": 170675,
+      "oracle": 170675,
+      "passed": true,
+      "product": 170675
+    },
+    {
+      "id": "no_model_adapter",
+      "loaded": [],
+      "passed": true
+    },
+    {
+      "answer_key_first_commit": "1b45ef8e53d7aa9ebdc2296cb8e8d45c099bce75",
+      "answer_key_sha256": "6b21722e23b6043437c9be11fa6dfc9927ab417a2506c6391bf0c6fb9fcca81d",
+      "authors": "model identities of plan, oracle, implementer and auditors are recorded in the S1o stamp addendum (WO-G3-KNOW-STAMP)",
+      "id": "lineage_recorded",
+      "key_before_guard_code": true,
+      "key_before_resolver_code": true,
+      "oracle_before_guard_code": true,
+      "oracle_before_resolver_code": true,
+      "oracle_first_commit": "1b45ef8e53d7aa9ebdc2296cb8e8d45c099bce75",
+      "oracle_sha256": "14245fa22a59bfd5b0185bdf2be56872d659b739e37cfa4e27c83b1fd7fbfef8",
+      "passed": true
+    },
+    {
+      "clean_process_import": {
+        "import_failures": 0,
+        "loaded": [],
+        "modules": 22
+      },
+      "id": "engine_isolated_from_oracle",
+      "ok": true,
+      "passed": true,
+      "static_engine_files_naming_key_or_oracle": 0
+    },
+    {
+      "count": 59,
+      "id": "dependency_inventory_unchanged",
+      "passed": true
+    },
+    {
+      "id": "phase_timings_within_cap",
+      "passed": true,
+      "total_seconds": 12.452
+    }
+  ],
+  "data": {
+    "cases": [
+      {
+        "actual": 6,
+        "case": "CORE-METRIC-02-G3-01",
+        "decision": {
+          "allowed": true,
+          "message_id": null,
+          "reason": null
+        },
+        "expected": 6,
+        "key": 6,
+        "oracle": 6,
+        "passed": true,
+        "product_oracle_key_equal": true,
+        "sql": "SELECT COUNT(DISTINCT orders.buyer_code) AS value FROM orders",
+        "statements_run": 1
+      },
+      {
+        "actual": {
+          "message_id": "MSG-SEM-04",
+          "status": "refused"
+        },
+        "case": "CORE-METRIC-02-G3-02",
+        "decision": {
+          "allowed": false,
+          "message_id": "MSG-SEM-04",
+          "reason": "finer_than_grain"
+        },
+        "expected": {
+          "message_id": "MSG-SEM-04",
+          "status": "refused"
+        },
+        "oracle": {
+          "message_id": "MSG-SEM-04",
+          "status": "refused"
+        },
+        "passed": true,
+        "sql": null,
+        "statements_run": 0
+      },
+      {
+        "actual": 66,
+        "case": "CORE-METRIC-02-G3-03",
+        "decision": {
+          "allowed": true,
+          "message_id": null,
+          "reason": null
+        },
+        "expected": 66,
+        "key": 66,
+        "oracle": 66,
+        "oracle_trap_value": 119,
+        "passed": true,
+        "product_oracle_key_equal": true,
+        "sql": "SELECT SUM(orders.shipping_fee) AS value FROM orders",
+        "statements_run": 1,
+        "trap_value": 119
+      },
+      {
+        "actual": [
+          1084,
+          1178
+        ],
+        "case": "CORE-METRIC-02-G3-04",
+        "decision": null,
+        "expected": [
+          1084,
+          1178
+        ],
+        "oracle": [
+          1084,
+          1178
+        ],
+        "passed": true,
+        "sql": null,
+        "statements_run": 2,
+        "winners": [
+          "icm04_old",
+          "icm04_new"
+        ]
+      },
+      {
+        "actual": 1084,
+        "case": "CORE-METRIC-02-G3-05",
+        "decision": {
+          "allowed": true,
+          "message_id": null,
+          "reason": null
+        },
+        "expected": 1084,
+        "key": 1084,
+        "oracle": 1084,
+        "passed": true,
+        "product_oracle_key_equal": true,
+        "sql": "SELECT SUM(daily_sales.sales_amount) AS value FROM daily_sales WHERE daily_sales.sale_date >= '2026-02-01' AND daily_sales.sale_date < '2026-03-01'",
+        "statements_run": 1
+      },
+      {
+        "actual": 420,
+        "case": "CORE-METRIC-02-G3-06",
+        "decision": {
+          "allowed": true,
+          "message_id": null,
+          "reason": null
+        },
+        "expected": 420,
+        "key": 420,
+        "oracle": 420,
+        "passed": true,
+        "product_oracle_key_equal": true,
+        "sql": "SELECT SUM(account_balances.balance) AS value FROM (SELECT account_balances.account_id, account_balances.snapshot_date, account_balances.balance FROM (SELECT account_balances.account_id, account_balances.snapshot_date, account_balances.balance FROM account_balances WHERE account_balances.snapshot_date >= '2026-02-01' AND account_balances.snapshot_date < '2026-03-01') AS account_balances JOIN (SELECT r.account_id, MAX(r.snapshot_date) AS edge_time FROM (SELECT account_balances.account_id, account_balances.snapshot_date, account_balances.balance FROM account_balances WHERE account_balances.snapshot_date >= '2026-02-01' AND account_balances.snapshot_date < '2026-03-01') AS r GROUP BY r.account_id) AS e ON (account_balances.account_id = e.account_id OR (account_balances.account_id IS NULL AND e.account_id IS NULL)) AND account_balances.snapshot_date = e.edge_time) AS account_balances",
+        "statements_run": 1
+      },
+      {
+        "actual": 0.6911764705882353,
+        "case": "CORE-METRIC-02-G3-07",
+        "decision": {
+          "allowed": true,
+          "message_id": null,
+          "reason": null
+        },
+        "expected": 0.6911764705882353,
+        "key": 0.6911764705882353,
+        "oracle": 0.6911764705882353,
+        "passed": true,
+        "product_oracle_key_equal": true,
+        "sql": "SELECT CAST(SUM(daily_fulfilment.fulfilled) AS REAL) / NULLIF(CAST(SUM(daily_fulfilment.requested) AS REAL), 0) AS value FROM daily_fulfilment",
+        "statements_run": 1
+      },
+      {
+        "actual": {
+          "message_id": "MSG-KNW-05",
+          "status": "refused"
+        },
+        "case": "CORE-METRIC-02-G3-08",
+        "decision": {
+          "allowed": false,
+          "message_id": "MSG-KNW-05",
+          "reason": "conflict"
+        },
+        "expected": {
+          "message_id": "MSG-KNW-05",
+          "status": "refused"
+        },
+        "oracle": {
+          "message_id": "MSG-KNW-05",
+          "sides": [
+            "icm08_a",
+            "icm08_b"
+          ],
+          "status": "refused"
+        },
+        "passed": true,
+        "sides": [
+          "icm08_a",
+          "icm08_b"
+        ],
+        "sides_expected": [
+          "icm08_a",
+          "icm08_b"
+        ],
+        "sql": null,
+        "statements_run": 0
+      },
+      {
+        "actual": 170675,
+        "case": "CORE-METRIC-02-G3-09",
+        "decision": {
+          "allowed": true,
+          "message_id": null,
+          "reason": null
+        },
+        "expected": 170675,
+        "key": 170675,
+        "kit_value": 170675,
+        "oracle": 170675,
+        "passed": true,
+        "product_oracle_key_equal": true,
+        "sql": "SELECT SUM(CASE WHEN core_metric_sales.core_day = 29 AND core_metric_sales.core_region = 'east' AND core_metric_sales.core_status = 'booked' THEN core_metric_sales.core_amount ELSE 0 END) AS value FROM core_metric_sales",
+        "statements_run": 1
+      }
+    ],
+    "dialect_for_execution": "sqlite",
+    "note": "CORE-METRIC-02 cases that stay for G4: plan EXPLAIN parity and the natural-language route.",
+    "passed": 9,
+    "sqlglot_version": "30.40.0",
+    "total": 9
+  },
+  "expected_check_ids": [
+    "offline_guards",
+    "published_items_used",
+    "case_inventory",
+    "all_cases_pass",
+    "oracle_numeric_matches",
+    "key_matches",
+    "core_metric_01_three_way",
+    "no_model_adapter",
+    "dependency_inventory_unchanged",
+    "lineage_recorded",
+    "engine_isolated_from_oracle"
+  ],
+  "missing_check_ids": [],
+  "offline": {
+    "active": true,
+    "dependencies_unchanged": true,
+    "dependency_inventory_after": {
+      "count": 59,
+      "sha256": "471cc0aa4fd2b2b63a624da13760da7ce9d0d466a3a26a5ba53947f4561846c1"
+    },
+    "dependency_inventory_before": {
+      "count": 59,
+      "sha256": "471cc0aa4fd2b2b63a624da13760da7ce9d0d466a3a26a5ba53947f4561846c1"
+    },
+    "refused": {
+      "connector": true,
+      "discovery_scan": true,
+      "socket": true
+    },
+    "scope": "this Python process only; native SQL clients are never started by the proof",
+    "standard_user": true
+  },
+  "part": "metrics",
+  "result": "PASS",
+  "run_info": {
+    "cap_seconds": 540.0,
+    "command": "python -m autorag.proofs.prove_g3_knowledge --part metrics",
+    "generated": "2026-12-19T12:18:27+00:00",
+    "phase_seconds": {
+      "cases": 2.406,
+      "oracle_sql": 0.019,
+      "publish": 1.733
+    },
+    "python": "3.12.16",
+    "revision": {
+      "bound_file_sha256": {
+        "autorag/engine/knowledge_model.py": "00e59aba6bfb46236d727722ef820d718bf576de0ae759917a79fa4e792835ea",
+        "autorag/engine/metric_guards.py": "9dc3e8ed5cbd5e1c31ae9a2a901a875da09a8c5e4241e44742ec8efd008da7b0",
+        "autorag/proofs/g3_import_probe.py": "38a7728f44556366e2961945ed0e3ee521fe5f5be6ac1ee120bcd8f098e84b7b",
+        "autorag/proofs/g3_leakscan.py": "e7d5f78c3f7a235afb0c5dfdce4b86e6377cabc414867551844fe4e8fe1dab61",
+        "autorag/proofs/g3_proof_child.py": "7e99b5491d613cf18d80cfbc341a9e25383272783c87f1983c55ce7ed1bc1474",
+        "autorag/proofs/g3_proof_common.py": "44e8c19ced55ac4cb7e36120d333da6aec48a58d4bff301a12c9a464088eede2",
+        "autorag/proofs/g3_proof_crash.py": "d474b14d67bc2e51fb2717a51f460bb28d70ba28f4d790fa91773700b4114ac6",
+        "autorag/proofs/g3_proof_lifecycle.py": "85c72abb543dd3497876fb8a6a61112fe9f281394a21daabfa3d241613d35beb",
+        "autorag/proofs/g3_proof_live.py": "7a380156daa583441df029902687c9a68d49a78897e841d8ab2b2445c6b58ba6",
+        "autorag/proofs/g3_proof_settings.yaml": "1294f52538c05fc76af4d6f3786b5e9d0b7af87f7cde7ebce5c5787a72f80580",
+        "autorag/proofs/prove_g3_knowledge.py": "899d5c6124257ba2b316b081f4ddffaa56dd52a5b9281c19341ca222a3661be1"
+      },
+      "changed_tracked_files": 6,
+      "head": "f0e4a318fad25233703e18eeed742f608e8ceddf"
+    },
+    "total_seconds": 12.588,
+    "within_cap": true
+  }
+}

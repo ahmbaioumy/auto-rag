@@ -8,6 +8,7 @@ equals the key; the oracle SQL (autorag/testsupport/g3_oracle.py) is a separate 
 from __future__ import annotations
 
 import datetime as dt
+import json
 import random
 import re
 import sqlite3
@@ -633,12 +634,30 @@ class TestResolverMessageKeepsItsGeneratedIds(unittest.TestCase):
         for identifier in ids:
             self.assertIn("definition id " + identifier, decision.message.lower())
 
-    def test_the_guards_own_notes_are_still_redacted(self) -> None:
+    def test_a_refusal_has_no_notes_by_contract(self) -> None:
+        # documented behaviour: notes are only set for an allowed plan, so a refusal carries none
         items, out = self._clash()
         decision = self._refuse(items, out, {"store_costs", "account_users", "Safe metric"})
-        for note in decision.notes:
+        self.assertEqual(decision.notes, ())
+
+    def test_the_guards_own_notes_are_still_redacted(self) -> None:
+        # S6 amendment 9: an ALLOWED public-API case that really emits a note, and the redaction of it
+        request = mg.Request(metric="Safe", formula="SUM(x)", join_tables=("store_costs",))
+        bare = mg.plan_metric(_private_model(), request, dialect=_SQLITE)
+        self.assertTrue(bare.allowed)
+        self.assertEqual(bare.notes, ("pre_aggregated:store_costs",))  # not vacuous: the note exists and names the table
+        shown = mg.plan_metric(_private_model(), request, dialect=_SQLITE, hidden_names=_HIDDEN)
+        self.assertTrue(shown.allowed)
+        self.assertTrue(shown.notes)
+        for note in shown.notes:
             self.assertNotIn("store_costs", note)
-            self.assertNotIn("account_users", note)
+        self.assertEqual(shown.notes, ("pre_aggregated:" + get_message("MSG-KRP-HIDDEN-FIELD"),))
+
+    def test_the_private_exit_also_redacts_notes(self) -> None:
+        # supplement only: the public path above is the real proof
+        raw = mg.Decision(True, notes=("pre_aggregated:store_costs",))
+        for note in mg._finish(raw, _HIDDEN).notes:
+            self.assertNotIn("store_costs", note)
 
 
 class TestNullGroupsAndRowRatios(unittest.TestCase):
@@ -1508,15 +1527,17 @@ class TestSeededFormulaTreesAreRefusedOrEqualTheReference(unittest.TestCase):
 
 class TestProof(unittest.TestCase):
     def test_the_proof_runs_all_nine_cases_and_every_one_passes(self) -> None:
+        """S6: the proof's `metrics` part (published-generation items, oracle SQL, frozen key) passes and its run is non-vacuous."""
         from autorag.proofs import prove_g3_knowledge
 
         with tempfile.TemporaryDirectory() as tmp:
-            report = prove_g3_knowledge.build_report(Path(tmp))
-        self.assertEqual(report["result"], "PASS", [c for c in report["metrics"]["cases"] if not c["passed"]])
-        self.assertEqual((report["metrics"]["passed"], report["metrics"]["total"]), (9, 9))
-        self.assertTrue(report["metrics"]["all_nine_present"])
-        self.assertEqual(report["model_adapter_modules_loaded"], [])
-        for case in report["metrics"]["cases"]:
+            self.assertEqual(prove_g3_knowledge.run_part("metrics", Path(tmp)), 0)
+            report = json.loads((Path(tmp) / "proof_part_metrics.json").read_text(encoding="utf-8"))
+        cases = report["data"]["cases"]
+        self.assertEqual(report["result"], "PASS", [c["case"] for c in cases if not c["passed"]])
+        self.assertEqual((report["data"]["passed"], report["data"]["total"]), (9, 9))
+        self.assertEqual(report["missing_check_ids"], [])
+        for case in cases:
             if case["decision"] and not case["decision"]["allowed"]:
                 self.assertEqual(case["statements_run"], 0, case["case"])
 

@@ -1,0 +1,249 @@
+{
+  "cases": [
+    {
+      "active_generation": 1,
+      "answers_equal_expected_generation": true,
+      "audit_chain_valid": true,
+      "expected_active": 1,
+      "expected_recovery": {
+        "lock_takeovers": 1,
+        "orphans_deleted": [],
+        "staging_deleted": 0
+      },
+      "folders_on_disk": [
+        "v001"
+      ],
+      "handshake": true,
+      "manifests_verify": {
+        "1": true
+      },
+      "name": "after_lock",
+      "publisher_terminated_by_parent": true,
+      "readers": {
+        "all_complete": true,
+        "error_count": 0,
+        "errors": [],
+        "generations_seen": [
+          1
+        ],
+        "never_mixed": true,
+        "observations": 174
+      },
+      "recovery": {
+        "lock_takeovers": 1,
+        "orphans_deleted": [],
+        "staging_deleted": 0
+      },
+      "recovery_guard_active": true,
+      "recovery_process_exit": 0,
+      "staging_left": 0,
+      "step": 1
+    },
+    {
+      "active_generation": 1,
+      "answers_equal_expected_generation": true,
+      "audit_chain_valid": true,
+      "expected_active": 1,
+      "expected_recovery": {
+        "lock_takeovers": 1,
+        "orphans_deleted": [],
+        "staging_deleted": 1
+      },
+      "folders_on_disk": [
+        "v001"
+      ],
+      "handshake": true,
+      "manifests_verify": {
+        "1": true
+      },
+      "name": "after_staging",
+      "publisher_terminated_by_parent": true,
+      "readers": {
+        "all_complete": true,
+        "error_count": 0,
+        "errors": [],
+        "generations_seen": [
+          1
+        ],
+        "never_mixed": true,
+        "observations": 177
+      },
+      "recovery": {
+        "lock_takeovers": 1,
+        "orphans_deleted": [],
+        "staging_deleted": 1
+      },
+      "recovery_guard_active": true,
+      "recovery_process_exit": 0,
+      "staging_left": 0,
+      "step": 2
+    },
+    {
+      "active_generation": 1,
+      "answers_equal_expected_generation": true,
+      "audit_chain_valid": true,
+      "expected_active": 1,
+      "expected_recovery": {
+        "lock_takeovers": 1,
+        "orphans_deleted": [],
+        "staging_deleted": 1
+      },
+      "folders_on_disk": [
+        "v001"
+      ],
+      "handshake": true,
+      "manifests_verify": {
+        "1": true
+      },
+      "name": "after_manifest",
+      "publisher_terminated_by_parent": true,
+      "readers": {
+        "all_complete": true,
+        "error_count": 0,
+        "errors": [],
+        "generations_seen": [
+          1
+        ],
+        "never_mixed": true,
+        "observations": 179
+      },
+      "recovery": {
+        "lock_takeovers": 1,
+        "orphans_deleted": [],
+        "staging_deleted": 1
+      },
+      "recovery_guard_active": true,
+      "recovery_process_exit": 0,
+      "staging_left": 0,
+      "step": 3
+    },
+    {
+      "active_generation": 1,
+      "answers_equal_expected_generation": true,
+      "audit_chain_valid": true,
+      "expected_active": 1,
+      "expected_recovery": {
+        "lock_takeovers": 1,
+        "orphans_deleted": [
+          2
+        ],
+        "staging_deleted": 0
+      },
+      "folders_on_disk": [
+        "v001"
+      ],
+      "handshake": true,
+      "manifests_verify": {
+        "1": true
+      },
+      "name": "after_rename",
+      "publisher_terminated_by_parent": true,
+      "readers": {
+        "all_complete": true,
+        "error_count": 0,
+        "errors": [],
+        "generations_seen": [
+          1
+        ],
+        "never_mixed": true,
+        "observations": 175
+      },
+      "recovery": {
+        "lock_takeovers": 1,
+        "orphans_deleted": [
+          2
+        ],
+        "staging_deleted": 0
+      },
+      "recovery_guard_active": true,
+      "recovery_process_exit": 0,
+      "staging_left": 0,
+      "step": 4
+    },
+    {
+      "active_generation": 2,
+      "answers_equal_expected_generation": true,
+      "audit_chain_valid": true,
+      "expected_active": 2,
+      "expected_recovery": {
+        "lock_takeovers": 1,
+        "orphans_deleted": [],
+        "staging_deleted": 0
+      },
+      "folders_on_disk": [
+        "v001",
+        "v002"
+      ],
+      "handshake": true,
+      "manifests_verify": {
+        "1": true,
+        "2": true
+      },
+      "name": "after_meta_commit",
+      "publisher_terminated_by_parent": true,
+      "readers": {
+        "all_complete": true,
+        "error_count": 0,
+        "errors": [],
+        "generations_seen": [
+          1,
+          2
+        ],
+        "never_mixed": true,
+        "observations": 177
+      },
+      "recovery": {
+        "lock_takeovers": 1,
+        "orphans_deleted": [],
+        "staging_deleted": 0
+      },
+      "recovery_guard_active": true,
+      "recovery_process_exit": 0,
+      "staging_left": 0,
+      "step": 5
+    },
+    {
+      "active_generation": 2,
+      "answers_equal_expected_generation": true,
+      "audit_chain_valid": true,
+      "expected_active": 2,
+      "expected_recovery": {
+        "lock_takeovers": 0,
+        "orphans_deleted": [],
+        "staging_deleted": 0
+      },
+      "folders_on_disk": [
+        "v001",
+        "v002"
+      ],
+      "handshake": true,
+      "manifests_verify": {
+        "1": true,
+        "2": true
+      },
+      "name": "after_release",
+      "publisher_terminated_by_parent": true,
+      "readers": {
+        "all_complete": true,
+        "error_count": 0,
+        "errors": [],
+        "generations_seen": [
+          1,
+          2
+        ],
+        "never_mixed": true,
+        "observations": 176
+      },
+      "recovery": {
+        "lock_takeovers": 0,
+        "orphans_deleted": [],
+        "staging_deleted": 0
+      },
+      "recovery_guard_active": true,
+      "recovery_process_exit": 0,
+      "staging_left": 0,
+      "step": 6
+    }
+  ],
+  "supplement": "in-process simulated kills: autorag/tests/test_g3_store.py (TestKillPointsKNWATOM001)"
+}
