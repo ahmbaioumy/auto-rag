@@ -169,6 +169,131 @@ class TestAveragesAndDivisionsAreFloatingInTsql(unittest.TestCase):
             self.assertAlmostEqual(conn.execute(decision.sql(_SQLITE)).fetchone()[0], expected)
 
 
+class TestTsqlRendering(unittest.TestCase):
+    """Round 6: what SQL Server receives for literals, dates and identifiers (SQLite is untouched)."""
+
+    _UNICODE = "\u5317"  # 北
+
+    def _model(self, **names: str) -> mg.Model:
+        return mg.Model(
+            tables=(mg.Table(names.get("table", "facts"), ("id",), time_column="day", time_unit="day"), mg.Table("regions", ("id",))),
+            measures=(mg.Measure("amount", names.get("table", "facts"), names.get("amount", "amount")),),
+            dimensions=(mg.Dimension("region", names.get("table", "facts"), names.get("region", "region")),), links=(), time_units=("day", "month"),
+        )
+
+    def _plan(self, formula: str, model: mg.Model | None = None, **more: Any) -> mg.Decision:
+        decision = mg.plan_metric(model or self._model(), mg.Request(metric="M", formula=formula, **more), dialect=_SQLITE)
+        self.assertTrue(decision.allowed, decision.message)
+        return decision
+
+    def test_r1_every_non_ascii_string_literal_is_a_unicode_literal_in_tsql_and_plain_in_sqlite(self) -> None:
+        target = self._UNICODE
+        for label, formula, more in (
+            ("filter", "SUM(amount)", {"filters": (mg.Filter("region", target),)}),
+            ("where", "SUM(amount)", {"where": f"region = '{target}'"}),
+            ("case", f"SUM(CASE WHEN region = '{target}' THEN amount ELSE 0 END)", {}),
+            ("in list", f"SUM(CASE WHEN region IN ('{target}', 'abc') THEN amount ELSE 0 END)", {}),
+            ("grouped case", f"CASE WHEN region = '{target}' THEN SUM(amount) ELSE 0 END", {"group_by": ("region",)}),
+        ):
+            with self.subTest(label=label):
+                decision = self._plan(formula, **more)
+                text, lite = decision.sql(_TSQL), decision.sql(_SQLITE)
+                self.assertIn(f"N'{target}'", text)
+                self.assertNotIn(f"'{target}'", text.replace(f"N'{target}'", ""))
+                self.assertIn(f"'{target}'", lite)
+                self.assertNotIn(f"N'{target}'", lite)
+                reparsed = sqlglot.parse_one(text, read=_TSQL)
+                self.assertTrue(list(reparsed.find_all(sx.National)))
+
+    def test_r1_escaping_is_preserved_and_ascii_text_stays_a_plain_literal(self) -> None:
+        decision = self._plan("SUM(amount)", filters=(mg.Filter("region", "x' OR '1'='1 " + self._UNICODE),))
+        self.assertIn("N'x'' OR ''1''=''1 " + self._UNICODE + "'", decision.sql(_TSQL))
+        self.assertIn("'x'' OR ''1''=''1 " + self._UNICODE + "'", decision.sql(_SQLITE))
+        plain = self._plan("SUM(amount)", filters=(mg.Filter("region", "North"),))
+        self.assertIn("= 'North'", plain.sql(_TSQL))  # every SQL Server code page agrees on ASCII; the column keeps its own type
+        self.assertNotIn("N'", plain.sql(_TSQL))
+
+    def test_r1_several_facts_and_semi_additive_plans_convert_their_literals_too(self) -> None:
+        model = mg.Model(
+            tables=(
+                mg.Table("facts", ("id",), time_column="day", time_unit="day"), mg.Table("other", ("id",), time_column="day", time_unit="day"),
+                mg.Table("regions", ("id",)), mg.Table("snaps", ("account_id", "day"), time_column="day", time_unit="day"),
+            ),
+            measures=(
+                mg.Measure("amount", "facts", "amount"), mg.Measure("units", "other", "units"),
+                mg.Measure("bal", "snaps", "balance", additivity="semi_additive:last"),
+            ),
+            dimensions=(mg.Dimension("region", "regions", "label"),),
+            links=(mg.Link("facts", "rid", "regions", "id"), mg.Link("other", "rid", "regions", "id"), mg.Link("snaps", "rid", "regions", "id")),
+            time_units=("day", "month"),
+        )
+        period = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
+        for formula in ("SUM(amount) + SUM(units)", "SUM(bal)", "SUM(bal) + SUM(amount)"):
+            with self.subTest(formula=formula):
+                decision = mg.plan_metric(model, mg.Request(metric="M", formula=formula, filters=(mg.Filter("region", self._UNICODE),), period=period, group_by=("region",)), dialect=_SQLITE)
+                self.assertTrue(decision.allowed, decision.message)
+                text = decision.sql(_TSQL)
+                literals = [n for n in sqlglot.parse_one(text, read=_TSQL).find_all(sx.Literal) if n.is_string]
+                self.assertEqual([n for n in literals if not str(n.this).isascii()], [], text)  # none left as a plain non-ASCII literal
+                self.assertGreaterEqual(len(list(sqlglot.parse_one(text, read=_TSQL).find_all(sx.National))), 1)
+                self.assertNotIn(self._UNICODE, decision.sql(_SQLITE).replace(f"'{self._UNICODE}'", ""))
+
+    def test_r2a_period_boundaries_are_dates_in_tsql_so_dateformat_cannot_swap_day_and_month(self) -> None:
+        period = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
+        decision = self._plan("SUM(amount)", period=period)
+        text = decision.sql(_TSQL)
+        self.assertIn(">= CAST('2026-02-01' AS DATE)", text)
+        self.assertIn("< CAST('2026-03-01' AS DATE)", text)
+        self.assertIn(">= '2026-02-01'", decision.sql(_SQLITE))  # SQLite stores ISO text: unchanged
+        self.assertNotIn("CAST('2026", decision.sql(_SQLITE))
+        # every plan form: the first/last/average rows, several facts and an ordinary filter all carry the same cast
+        model = mg.Model(
+            tables=(mg.Table("snaps", ("account_id", "day"), time_column="day", time_unit="day"), mg.Table("other", ("id",), time_column="day", time_unit="day")),
+            measures=(mg.Measure("bal", "snaps", "balance", additivity="semi_additive:last"), mg.Measure("units", "other", "units")),
+            dimensions=(), links=(), time_units=("day", "month"),
+        )
+        for formula in ("SUM(bal)", "SUM(bal) + SUM(units)"):
+            text = mg.plan_metric(model, mg.Request(metric="M", formula=formula, period=period), dialect=_SQLITE).sql(_TSQL)
+            self.assertNotRegex(text, r">= '2026|< '2026")
+            self.assertGreaterEqual(text.count("AS DATE)"), 2)
+
+    def test_r2b_every_reserved_word_used_as_a_table_or_column_name_is_quoted(self) -> None:
+        words = sorted(mg._RESERVED)
+        self.assertGreater(len(words), 150)
+        for word in words:
+            model = self._model(table=word.lower(), amount=word.lower(), region=word.lower())
+            decision = self._plan(f"SUM(amount)", model, group_by=("region",), period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1)))
+            text = decision.sql(_TSQL)
+            self.assertIn(f"[{word.lower()}]", text, word)
+            reparsed = sqlglot.parse_one(text, read=_TSQL)
+            self.assertEqual(sorted({c.name for c in reparsed.find_all(sx.Column)} & {word.lower()}), [word.lower()], word)
+            self.assertIn(f'"{word.lower()}"', decision.sql(_SQLITE), word)
+        decision = self._plan("SUM(amount)", self._model(table="my facts", amount="my amount", region="order date"), group_by=("region",))
+        self.assertIn("[my facts].[my amount]", decision.sql(_TSQL))
+        self.assertIn("[order date]", decision.sql(_TSQL))
+
+    def test_r2b_a_missing_or_damaged_reserved_word_file_refuses_instead_of_skipping_the_quoting(self) -> None:
+        import tempfile
+        from pathlib import Path
+        self.assertGreater(len(mg._load_reserved(mg._RESERVED_FILE)), 150)  # the shipped file loads
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / "none.txt"
+            empty = Path(folder) / "empty.txt"
+            empty.write_text("# nothing\n", encoding="utf-8")
+            junk = Path(folder) / "junk.txt"
+            junk.write_bytes(b"\xff\xfe\x00bad")
+            odd = Path(folder) / "odd.txt"
+            odd.write_text("\n".join(f"WORD{i}" for i in range(200)) + "\n", encoding="utf-8")
+            for path in (missing, empty, junk, odd):
+                with self.subTest(file=path.name):
+                    with self.assertRaises((OSError, ValueError)):
+                        mg._load_reserved(path)
+
+    def test_r2b_a_plain_name_stays_unquoted(self) -> None:
+        text = self._plan("SUM(amount)", group_by=("region",)).sql(_TSQL)
+        self.assertEqual(text, "SELECT facts.region AS region, SUM(facts.amount) AS value FROM facts GROUP BY facts.region")
+
+
 # ------------------------------------------------------------------------------------------------ live SQL Server
 
 @contextmanager
@@ -230,6 +355,15 @@ def _run(connection: Any, with_clause: str, plan_sql: str) -> list[tuple[Any, ..
     try:
         cursor.execute(f"WITH {with_clause} {plan_sql}" if with_clause else plan_sql)
         return [tuple(float(v) if isinstance(v, Decimal) else v for v in row) for row in cursor.fetchall()]
+    finally:
+        cursor.close()
+
+
+def _set(connection: Any, statement: str) -> None:
+    """A session setting (no data read or written). One cursor at a time on a pytds connection."""
+    cursor = connection.cursor()
+    try:
+        cursor.execute(statement)
     finally:
         cursor.close()
 
@@ -401,6 +535,138 @@ class TestLiveSqlServerParity(unittest.TestCase):
         self.assertGreaterEqual(counts["compared"], 100, counts)
         self.assertGreater(counts["average"], 10, counts)
         self.assertGreater(counts["grouped"], 20, counts)
+
+    # ------------------------------------------------------------------ round 6 sweep
+
+    def test_r1_unicode_filters_where_and_case_literals_select_the_right_rows_whatever_the_code_page(self) -> None:
+        target = "\u5317"
+        model = mg.Model(
+            tables=(mg.Table("facts", ("id",)),), measures=(mg.Measure("amount", "facts", "amount"),),
+            dimensions=(mg.Dimension("region", "facts", "region"),), links=(),
+        )
+        source = (
+            "facts AS (SELECT id, region, amount FROM (VALUES (1, CAST(NCHAR(0x5317) AS nvarchar(10)), 10), "
+            "(2, CAST(N'?' AS nvarchar(10)), 90)) AS v(id, region, amount))"
+        )
+        requests = (
+            ("filter", mg.Request(metric="Regional total", formula="SUM(amount)", filters=(mg.Filter("region", target),))),
+            ("where", mg.Request(metric="Regional total", formula="SUM(amount)", where=f"region = '{target}'")),
+            ("conditional aggregate", mg.Request(metric="Regional total", formula=f"SUM(CASE WHEN region = '{target}' THEN amount ELSE 0 END)")),
+        )
+        with _live_connection() as connection:
+            cursor = connection.cursor()
+            cursor.execute(
+                "SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS varchar(80)), "
+                "CAST(COLLATIONPROPERTY(CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS varchar(80)), 'CodePage') AS int), "
+                f"CONVERT(nvarchar(10), '{target}')"
+            )
+            collation, code_page, converted = cursor.fetchone()
+            cursor.close()
+            print(f"observed database: collation={collation} code page={code_page}; a plain literal of {ascii(target)} reads as {ascii(converted)}")
+            for label, request in requests:
+                with self.subTest(label=label):
+                    decision = mg.plan_metric(model, request, dialect=_SQLITE)
+                    self.assertTrue(decision.allowed, decision.message)
+                    self.assertIn(f"N'{target}'", decision.sql(_TSQL))
+                    self.assertEqual(_run(connection, source, decision.sql(_TSQL)), [(10,)])
+
+    def test_r2a_a_datetime_column_is_filtered_by_the_right_days_under_a_day_month_year_dateformat(self) -> None:
+        # dates written as 'YYYYMMDD' (language independent); the days 1..3 would swap with the month under `SET DATEFORMAT dmy`
+        source = (
+            "facts AS (SELECT id, day, amount FROM (VALUES (1, CONVERT(datetime, '20260102', 112), 1), (2, CONVERT(datetime, '20260201', 112), 10), "
+            "(3, CONVERT(datetime, '20260203', 112), 100), (4, CONVERT(datetime, '20260301', 112), 1000)) AS v(id, day, amount))"
+        )
+        model = mg.Model(
+            tables=(mg.Table("facts", ("id",), time_column="day", time_unit="day"),), measures=(mg.Measure("amount", "facts", "amount"),),
+            dimensions=(), links=(), time_units=("day", "month"),
+        )
+        decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)", period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_SQLITE)
+        with _live_connection() as connection:
+            try:
+                for setting in ("mdy", "dmy", "ymd"):
+                    _set(connection, f"SET DATEFORMAT {setting}")
+                    with self.subTest(dateformat=setting):
+                        self.assertEqual(_run(connection, source, decision.sql(_TSQL)), [(110,)])
+                # the premise: the bare ISO string literal IS misread under dmy (it is the reason for the cast)
+                _set(connection, "SET DATEFORMAT dmy")
+                cursor = connection.cursor()
+                cursor.execute(f"WITH {source} SELECT SUM(facts.amount) AS value FROM facts WHERE facts.day >= '2026-02-01' AND facts.day < '2026-03-01'")
+                bare = [tuple(row) for row in cursor.fetchall()]
+                cursor.close()
+                print(f"bare 'YYYY-MM-DD' literal under DATEFORMAT dmy gives {bare}; the cast gives [(110,)]")
+                self.assertNotEqual(bare, [(110,)])
+            finally:
+                _set(connection, "SET DATEFORMAT mdy")
+
+    def test_r2a_a_date_and_a_text_date_column_give_the_same_rows(self) -> None:
+        period = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
+        model = mg.Model(
+            tables=(mg.Table("facts", ("id",), time_column="day", time_unit="day"),), measures=(mg.Measure("amount", "facts", "amount"),),
+            dimensions=(), links=(), time_units=("day", "month"),
+        )
+        decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)", period=period), dialect=_SQLITE)
+        days = ("2026-01-31", "2026-02-01", "2026-02-28", "2026-03-01")
+        with _live_connection() as connection:
+            for sql_type in ("date", "datetime2", "datetime", "varchar(10)"):
+                rows = ", ".join(f"({i}, CAST('{d}' AS {sql_type}), {10 ** i})" for i, d in enumerate(days))
+                with self.subTest(column_type=sql_type):
+                    self.assertEqual(_run(connection, f"facts AS (SELECT * FROM (VALUES {rows}) AS v(id, day, amount))", decision.sql(_TSQL)), [(110,)])
+
+    def test_r2b_reserved_word_and_spaced_names_run_on_sql_server(self) -> None:
+        model = mg.Model(
+            tables=(mg.Table("select", ("id",), time_column="order", time_unit="day"),),
+            measures=(mg.Measure("amount", "select", "group"),), dimensions=(mg.Dimension("region", "select", "my label"),), links=(), time_units=("day", "month"),
+        )
+        source = (
+            "[select] AS (SELECT * FROM (VALUES (1, CAST('2026-02-03' AS date), 5, 'x'), (2, CAST('2026-02-04' AS date), 7, 'x'), "
+            "(3, CAST('2026-02-05' AS date), 11, 'y'), (4, CAST('2025-12-05' AS date), 1000, 'y')) AS v(id, [order], [group], [my label]))"
+        )
+        decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)", group_by=("region",), period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_SQLITE)
+        self.assertIn("[select]", decision.sql(_TSQL))
+        with _live_connection() as connection:
+            self.assertTrue(_same_rows(_run(connection, source, decision.sql(_TSQL)), [("x", 12), ("y", 11)], self.tolerance))
+
+    def test_r2c_case_and_trailing_space_are_equal_on_sql_server_and_different_on_sqlite_a_pinned_dialect_difference(self) -> None:
+        """Known dialect difference, NOT changed: SQL Server's default collation is case-insensitive and ignores trailing spaces in
+        comparisons; SQLite compares exactly. The same plan therefore groups 'North' and 'north' together on SQL Server only."""
+        model = mg.Model(
+            tables=(mg.Table("facts", ("id",)),), measures=(mg.Measure("amount", "facts", "amount"),),
+            dimensions=(mg.Dimension("region", "facts", "region"),), links=(),
+        )
+        data = [(1, "North", 1), (2, "north", 10), (3, "NORTH ", 100), (4, "South", 1000)]
+        grouped = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)", group_by=("region",)), dialect=_SQLITE)
+        filtered = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)", filters=(mg.Filter("region", "north"),)), dialect=_SQLITE)
+        lite = sqlite3.connect(":memory:")
+        lite.executescript("CREATE TABLE facts(id INTEGER, region TEXT, amount INTEGER);")
+        lite.executemany("INSERT INTO facts VALUES (?,?,?)", data)
+        self.assertEqual(sorted(lite.execute(grouped.sql(_SQLITE)).fetchall()), [("NORTH ", 100), ("North", 1), ("South", 1000), ("north", 10)])
+        self.assertEqual(lite.execute(filtered.sql(_SQLITE)).fetchall(), [(10,)])
+        source = _values_cte("facts", ["id", "region", "amount"], ["int", "varchar(20)", "int"], data)
+        with _live_connection() as connection:
+            cursor = connection.cursor()
+            cursor.execute("SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS varchar(80))")
+            collation = cursor.fetchone()[0]
+            cursor.close()
+            if "_CI_" not in str(collation):
+                self.skipTest(f"the pinned behaviour is the case-insensitive default; this database uses {collation}")
+            rows = _run(connection, source, grouped.sql(_TSQL))
+            self.assertEqual(sorted(r[1] for r in rows), [111, 1000])  # the three spellings are ONE group on SQL Server
+            self.assertEqual(_run(connection, source, filtered.sql(_TSQL)), [(111,)])
+
+    def test_r2d_a_sum_over_int_that_passes_two_billion_fails_loudly_on_sql_server_never_silently(self) -> None:
+        """Known limit, reported to the PM: the model does not know column types, and no exact widening exists that is safe for every
+        type (BIGINT truncates decimals, FLOAT loses exactness). SUM(int) overflow is an error (never a wrong number)."""
+        model = mg.Model(
+            tables=(mg.Table("facts", ("id",)),), measures=(mg.Measure("amount", "facts", "amount"),), dimensions=(), links=(),
+        )
+        decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)"), dialect=_SQLITE)
+        source = _values_cte("facts", ["id", "amount"], ["int", "int"], [(1, 2_000_000_000), (2, 2_000_000_000)])
+        with _live_connection() as connection:
+            with self.assertRaises(Exception) as caught:
+                _run(connection, source, decision.sql(_TSQL))
+            self.assertIn("overflow", str(caught.exception).lower())
+            wide = _values_cte("facts", ["id", "amount"], ["int", "bigint"], [(1, 2_000_000_000), (2, 2_000_000_000)])
+            self.assertEqual(_run(connection, wide, decision.sql(_TSQL)), [(4_000_000_000,)])
 
 
 if __name__ == "__main__":

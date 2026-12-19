@@ -20,6 +20,7 @@ import dataclasses
 import datetime as _dt
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Sequence
 
 from sqlglot import expressions as exp
@@ -72,6 +73,10 @@ _MEASURE_PREFIX = "m"
 _BLOCK_PREFIX = "b"
 _KEYS_ALIAS = "k"
 _DOUBLE = "DOUBLE"
+_TSQL_NAMES = frozenset({"tsql", "mssql"})
+# Transact-SQL reserved keywords (data file, one per line): an identifier spelled like one must be quoted, on every dialect.
+_RESERVED_FILE = Path(__file__).resolve().parent.parent / "config" / "tsql_reserved_words.txt"
+_DAY_LITERAL = "g3_day"  # meta flag of a period boundary: an ISO day that must stay unambiguous on SQL Server
 _ROW_LEVEL_ONLY = frozenset({"SUM", "MIN", "MAX"})  # adding up / comparing row-by-row ratios is never a ratio of totals
 _SOURCE_PREFIX = "t"  # alias of a schema-qualified table (`dbo.sales` is not one identifier)
 
@@ -169,6 +174,8 @@ class Decision:
     def sql(self, dialect: str) -> str:
         if self.plan is None:
             raise ValueError(self.reason or "refused")
+        if str(dialect).lower() in _TSQL_NAMES:
+            return _for_tsql(self.plan).sql(dialect=dialect)
         return self.plan.sql(dialect=dialect)
 
 
@@ -176,6 +183,51 @@ class _Refusal(Exception):
     def __init__(self, decision: Decision) -> None:
         super().__init__(decision.reason)
         self.decision = decision
+
+
+def _load_reserved(path: Path) -> frozenset[str]:
+    """The reserved words from the data file. A missing, unreadable, empty or damaged file refuses (never a silent skip of the quoting)."""
+    words = frozenset(
+        line.strip().upper() for line in path.read_text(encoding="utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")
+    )  # a missing or unreadable file raises OSError / UnicodeDecodeError: the module does not load
+    if not words or any(not word.replace("_", "").isalpha() for word in words):
+        raise ValueError(path)
+    return words
+
+
+_RESERVED = _load_reserved(_RESERVED_FILE)
+
+
+def _for_tsql(plan: exp.Expression) -> exp.Expression:
+    """The plan as SQL Server must read it. A plain string literal goes through the database's code page, so a literal with any
+    character outside ASCII (`'北'`) can silently become `'?'` and match other rows: it is sent as a Unicode literal (`N'北'`, quotes
+    escaped as before). ASCII text is the same in every SQL Server code page and stays a plain literal (it keeps the column's own type).
+    A period boundary is `CAST('YYYY-MM-DD' AS date)`: a bare 'YYYY-MM-DD' compared with a datetime column is read with the session's
+    DATEFORMAT (day and month swap under `dmy`), a `date` never is. SQLite output is not touched."""
+    def convert(node: exp.Expression) -> exp.Expression:
+        if isinstance(node, exp.Literal) and node.is_string:
+            if node.meta.get(_DAY_LITERAL):
+                return exp.Cast(this=node, to=exp.DataType.build("DATE"))
+            if not str(node.this).isascii():
+                return exp.National(this=node.this)
+        return node
+
+    return plan.copy().transform(convert)
+
+
+def _quote_reserved(plan: exp.Expression) -> exp.Expression:
+    """Quote every identifier spelled like a reserved word (`order`, `group`, ...): unquoted it is a syntax error. Other identifiers
+    that need quoting (spaces, odd characters) are already quoted when they are built."""
+    for identifier in plan.find_all(exp.Identifier):
+        if not identifier.args.get("quoted") and str(identifier.this).upper() in _RESERVED:
+            identifier.set("quoted", True)
+    return plan
+
+
+def _day(value: _dt.date) -> exp.Literal:
+    literal = exp.Literal.string(value.isoformat())
+    literal.meta[_DAY_LITERAL] = True
+    return literal
 
 
 def _refuse(reason: str, message_id: str, **fields: Any) -> _Refusal:
@@ -610,8 +662,9 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     notes = tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
     if len(blocks) == 1:
         select = plan_blocks[0].single(lifted)
-        return Decision(True, plan=select, columns=(*request.group_by, VALUE_COLUMN), notes=notes)
-    return Decision(True, plan=_combine(request, lifted, blocks, plan_blocks, world.names), columns=(*request.group_by, VALUE_COLUMN), notes=notes)
+        return Decision(True, plan=_quote_reserved(select), columns=(*request.group_by, VALUE_COLUMN), notes=notes)
+    combined = _quote_reserved(_combine(request, lifted, blocks, plan_blocks, world.names))
+    return Decision(True, plan=combined, columns=(*request.group_by, VALUE_COLUMN), notes=notes)
 
 
 def _blocks(world: _World, request: Request, lifted: Any) -> tuple[list[_Block], dict[int, _Term]]:
@@ -679,8 +732,8 @@ class _Built:
         if self.request.period is not None and table.time_column is not None:
             column = exp.column(table.time_column, table=self.world.alias_of(table.name))
             start, end = self.request.period
-            conditions.append(exp.GTE(this=column, expression=exp.Literal.string(start.isoformat())))
-            conditions.append(exp.LT(this=column.copy(), expression=exp.Literal.string(end.isoformat())))
+            conditions.append(exp.GTE(this=column, expression=_day(start)))
+            conditions.append(exp.LT(this=column.copy(), expression=_day(end)))
         for item in self.request.filters:
             conditions.append(exp.EQ(this=scope.ref(item.dimension), expression=exp.Literal.string(item.value)))
         if self.where_ast is not None:
