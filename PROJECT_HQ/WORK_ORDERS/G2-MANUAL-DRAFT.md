@@ -42,3 +42,32 @@ Source note: the kit has no built-in manual file yet. The only glossary today is
 - The scan only sees what the database login can see. Tables, columns, views or procedures the login may not read are listed as blind spots; ask whoever looks after the database to give access, then scan again.
 - A "suggested" link is a guess from matching values; only you can confirm it.
 - Links whose route search stopped early (step limit reached) are not auto-accepted; they are listed under Questions for you.
+
+## G3: Company knowledge
+
+### What the knowledge layer does
+
+The knowledge layer is the app's organized record of what company terms, measures, and facts mean, where each came from, and when it applies. It helps the app answer using the right definition for the right part of the business and date. It does not change the source data.
+
+### Versions, publishing, and rollback
+
+A knowledge version is a saved, numbered set of definitions and evidence. A build prepares a new version and checks it before publishing. Publishing switches the app to that complete version; if the update fails, the version already in use stays active. Earlier saved versions are kept according to `knowledge.versions_to_keep`. An admin can roll back to an earlier saved version that passes its integrity check; the app then uses that version's knowledge again. A failed or unavailable rollback leaves the current version unchanged.
+
+### What the admin report shows
+
+For each knowledge item, the report shows its source (where it came from), scope (which part of the business it covers), effective dates (when it applies), grain (the level of detail it describes), authority (how much the source is trusted), and status. Status can show that an item is current, expired, in conflict, cannot be traced to a source, or needs confirmation. The report uses “(hidden field)” wherever a protected name has been withheld. A conflict means two supported definitions disagree, so the app blocks answers that depend on that item. An item that cannot be traced is not used as current knowledge. A draft that needs confirmation waits for an admin to check it.
+
+### Why a metric formula may be refused
+
+The app refuses a formula when its detail does not fit the question. For example, a total recorded once per order cannot safely be broken down by individual order lines: that would count the same order total more than once (message `MSG-SEM-04`). Joining a measure to a many-row table can create the same repeated-count problem, called fan-out (`MSG-GRD-04`). A category used outside a total must also be used to split the report into groups; otherwise the formula is refused (`MSG-GRD-07`). During import, an unsupported category reference outside a condition is rejected (`MSG-KNW-33`). For a ratio defined as one total divided by another, the app refuses adding or averaging ratios calculated separately on each row (`MSG-GRD-03`, `MSG-GRD-09`). A measure deliberately defined as an average of per-row ratios keeps that meaning; it is not changed into a total divided by a total and cannot be added across groups or dates. These refusals protect the answer from looking precise while using the wrong calculation.
+
+## G3 glossary
+
+- **Knowledge version:** One saved set of company definitions and facts. Like a dated copy of a staff handbook, it lets the app return to an earlier checked set if an update causes a problem.
+- **Effective date:** The date from which a definition applies, up to (but not including) its end date if one is set. For example, a new travel policy may apply to trips booked from 1 July onward.
+- **Grain:** The level of detail represented by one record or measure. A shop receipt is at receipt level; its individual items are at item level.
+- **Additivity:** Whether values can be added across the groups in a report. Additive amounts, such as sales, can usually be totalled; semi-additive amounts, such as an account balance, can be added across accounts but not across dates; non-additive values, such as a percentage, should be recalculated for the group rather than added.
+- **Authority:** How strongly a source is trusted to define a business term. An admin-approved policy has more authority than an unconfirmed suggestion, like a signed rule taking precedence over a hallway guess.
+- **Conflict:** Two supported sources give different meanings for the same thing at the same time. It is like two current price lists giving different prices for the same item; the app asks an admin to resolve it before answering.
+- **Traceable:** Possible to follow a fact back to the source it came from. A receipt number beside an expense makes it traceable; an amount with no receipt or source is not.
+- **Hidden field:** A data field deliberately withheld from the knowledge report because it may contain private or sensitive information. For example, a customer email column can be hidden while a safe order total remains visible.

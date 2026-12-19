@@ -56,7 +56,7 @@ Source: `CX_Knowledge_Assistant_Build_Kit/docs/V6_2_GATES_G0_G10.md`.
 | **G0** Environment & dependencies | Standard-user, offline-ready development proof repeatable on target Windows baseline. | CLOSED (`7ff5eec`) |
 | **G1** Local model + DB connectors | User selects an existing local model and connects a read-only source; no model DB credentials. | CLOSED 2026-12-15 (`aaa50b1`; `OWNER-SQL-02` carried) |
 | **G2** Automatic data discovery | Nontechnical owner can inspect discovered tables, columns, keys, comments, views, and safe samples. | CLOSED (2026-12-16, exit stamp) |
-| **G3** Knowledge layer | Independently versioned company knowledge preserves source, scope, effective date, grain, and authority. | Not started |
+| **G3** Knowledge layer | Independently versioned company knowledge preserves source, scope, effective date, grain, and authority. | in progress — S0–S5a done, S5b in final review, S6–S8 pending |
 | **G4** QA answers | Answers use the right path (metric/SQL, identifier, text, or mixed) and show permitted evidence. | Not started |
 | **G5** Refresh | Authorized source inserts, updates, deletes, and ACL changes become visible; "latest" fails closed if unknown. | Not started |
 | **G6** PDF/Excel/hybrid | Users can retrieve precise document spans/tables alongside structured data. | Not started |
