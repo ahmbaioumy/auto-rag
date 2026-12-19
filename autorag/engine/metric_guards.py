@@ -423,6 +423,12 @@ class _Scope:
         return select
 
 
+def _floating(expression: exp.Expression) -> exp.Expression:
+    """`CAST(x AS DOUBLE)` (FLOAT on SQL Server). Every average the guards build averages a floating value: SQL Server's AVG of an
+    integer column returns an integer (AVG(1, 2) = 1), SQLite's does not, so the plan casts first, as every division already does."""
+    return exp.Cast(this=expression, to=exp.DataType.build(_DOUBLE))
+
+
 def _paren(expression: exp.Expression) -> exp.Expression:
     return exp.Paren(this=expression) if isinstance(expression, exp.Binary) else expression
 
@@ -488,7 +494,7 @@ class _Compiler:
             argument = self.inner().sql(node["a"][0])
             if node.get("d"):
                 return exp.Count(this=exp.Distinct(expressions=[argument]))
-            return _AGGREGATES[name](this=argument)
+            return _AGGREGATES[name](this=_floating(argument) if name == "AVG" else argument)
         args = [self.sql(a) for a in node.get("a", [])]
         if name == "ABS":
             return exp.Abs(this=args[0])
@@ -725,7 +731,7 @@ class _Built:
             local = [world.column_home(n)[1] for n in wanted if n not in foreign]
             plain = list({c.casefold(): c for c in [*entity, *local]}.values())
             plain_refs = [exp.column(c, table=alias) for c in plain]
-            average = exp.alias_(exp.Avg(this=exp.column(measure_columns[0], table=alias)), average_name)
+            average = exp.alias_(exp.Avg(this=_floating(exp.column(measure_columns[0], table=alias))), average_name)
             inner = exp.select(*plain_refs, *foreign_refs, average).from_(world.source(table.name))
             inner = scope.attach(inner)
             if conditions:

@@ -1,0 +1,407 @@
+"""WO-G3-KNOW S5b round 5: SQL Server numeric parity of the metric guards.
+
+SQL Server's AVG of an integer column returns an integer (AVG(1, 2) = 1) while SQLite's keeps the fraction, so a plan that only ran on
+SQLite could be wrong on the real server. Two kinds of test:
+
+* static: every allowed plan the suite produces (the recorded plans of the G3 cases, the guard rules and the later rounds' tests, plus
+  AVG plans of every path) renders AVG only over a CAST to FLOAT, and every division casts both sides;
+* live: the plans run on the owner's local dummy SQL Server Express through the SAME connection settings, egress guard, loopback
+  forwarder and TLS-in-TDS connect the live SQL proof uses. Read-only: the data is fed through VALUES common table expressions inside
+  the one SELECT; nothing is created or written. When the fixture is not configured (CI) or not reachable, the live tests skip with an
+  explicit reason.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import random
+import re
+import sqlite3
+import tempfile
+import unittest
+from contextlib import contextmanager
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Iterator
+from unittest import mock
+
+import sqlglot
+import sqlglot.expressions as sx
+
+from autorag.engine import metric_guards as mg
+from autorag.engine.config import ConfigService
+from autorag.tests import test_g3_metrics as tgm  # the module (not its classes): pytest must not collect them a second time here
+from autorag.testsupport import g3_fixture, g3_formula_gen as gen
+
+_TSQL = "tsql"
+_SQLITE = "sqlite"
+_SEED = 20261219
+_LIVE_SKIP = "LIVE_SQL_NOT_CONFIGURED: the live SQL fixture state file or its keyring credential is missing (CI); the local run is the acceptance run"
+
+_RECORDED: list[mg.Decision] | None = None
+
+
+# ------------------------------------------------------------------------------------------------ recorded plans
+
+def _recorded_plans() -> list[mg.Decision]:
+    """Run the suite's own plan-producing tests under a recorder (same technique as TestDerivedTablesHaveUniqueColumns) and return
+    every allowed decision. Cached: the recording takes a while."""
+    global _RECORDED
+    if _RECORDED is not None:
+        return _RECORDED
+    recorded: list[mg.Decision] = []
+    real_metric, real_resolved = mg.plan_metric, mg.plan_resolved
+
+    def metric(*args: Any, **kwargs: Any) -> mg.Decision:
+        decision = real_metric(*args, **kwargs)
+        recorded.append(decision)
+        return decision
+
+    def resolved(*args: Any, **kwargs: Any) -> mg.Decision:
+        decision = real_resolved(*args, **kwargs)
+        recorded.append(decision)
+        return decision
+
+    suite = unittest.TestSuite()
+    for case in (
+        tgm.TestG3Cases, tgm.TestGuardRules, tgm.TestRowRatiosOnlyDirectlyUnderArithmetic, tgm.TestSchemaQualifiedTables,
+        tgm.TestColumnsOutsideAggregatesMustBeGroupColumns,
+    ):
+        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(case))
+    for name in (
+        "test_a_null_group_keeps_its_numbers_across_facts", "test_the_nullable_snapshot_key_totals_are_110_and_140_with_and_without_null_buckets",
+        "test_the_formulas_own_fallback_and_unknown_numerator_follow_standard_sql", "test_sum_over_sum_stays_allowed_and_correct",
+    ):
+        suite.addTest(tgm.TestNullGroupsAndRowRatios(name))
+    tgm.setUpModule()  # the G3 fixture database and the socket block the recorded tests expect
+    try:
+        with mock.patch.object(mg, "plan_metric", metric), mock.patch.object(mg, "plan_resolved", resolved):
+            result = unittest.TestResult()
+            suite.run(result)
+    finally:
+        tgm.tearDownModule()
+    if result.failures or result.errors:
+        raise AssertionError(f"the recorded tests failed: {(result.failures + result.errors)[:2]}")
+    _RECORDED = [d for d in recorded if d.allowed and d.plan is not None]
+    return _RECORDED
+
+
+def _average_plans() -> list[mg.Decision]:
+    """AVG plans of every path: ordinary, grouped, semi-additive average (plain, grouped, with a joined dimension), several facts,
+    a flagged average of row ratios, an average inside CASE, a qualified table."""
+    period = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
+    out: list[mg.Decision] = []
+
+    def add(model: mg.Model, formula: str, **more: Any) -> None:
+        decision = mg.plan_metric(model, mg.Request(metric="M", formula=formula, **more), dialect=_SQLITE)
+        assert decision.allowed and decision.plan is not None, (formula, decision.message)
+        out.append(decision)
+
+    for table in ("samples", "dbo.samples"):
+        model = mg.Model(
+            tables=(mg.Table(table, ("item_id", "day"), time_column="day", time_unit="day"), mg.Table("groups", ("id",)), mg.Table("other", ("id",), time_column="day", time_unit="day")),
+            measures=(
+                mg.Measure("qty", table, "qty"), mg.Measure("stock", table, "qty", additivity="semi_additive:avg"), mg.Measure("units", "other", "units"),
+                mg.Measure("top", table, "qty"), mg.Measure("bottom", table, "qty2"),
+            ),
+            dimensions=(mg.Dimension("grp", "groups", "label"), mg.Dimension("item", table, "item_id")),
+            links=(mg.Link(table, "gid", "groups", "id"), mg.Link("other", "gid", "groups", "id")),
+            time_units=("day", "month"),
+        )
+        add(model, "AVG(qty)")
+        add(model, "AVG(qty)", group_by=("grp",))
+        add(model, "SUM(stock)", period=period)
+        add(model, "SUM(stock)", group_by=("item",), period=period)
+        add(model, "SUM(stock)", group_by=("grp",), period=period)
+        add(model, "AVG(qty) + SUM(units)", group_by=("grp",), period=period)
+        add(model, "SUM(stock) + AVG(units)", group_by=("grp",), period=period)
+        add(model, "AVG(top / bottom)", row_ratio_average=True)
+        add(model, "CASE WHEN grp = 'x' THEN AVG(qty) ELSE 0 END", group_by=("grp",))
+        add(model, "AVG(CASE WHEN grp = 'x' THEN qty ELSE 0 END)")
+    return out
+
+
+def _avg_nodes(plan: sx.Expression) -> list[sx.Avg]:
+    return list(plan.find_all(sx.Avg))
+
+
+def _is_float_cast(node: sx.Expression | None) -> bool:
+    return isinstance(node, sx.Cast) and node.args["to"].this in {sx.DataType.Type.DOUBLE, sx.DataType.Type.FLOAT}
+
+
+class TestAveragesAndDivisionsAreFloatingInTsql(unittest.TestCase):
+    def test_every_allowed_plan_averages_only_a_floating_cast_and_every_division_casts_both_sides(self) -> None:
+        plans = [*_recorded_plans(), *_average_plans()]
+        self.assertGreater(len(plans), 60)
+        averages = divisions = 0
+        for number, decision in enumerate(plans):
+            text = decision.sql(_TSQL)
+            self.assertEqual(re.findall(r"AVG\((?!CAST\()", text), [], f"plan {number}: {text}")
+            for tree, where in ((decision.plan, "plan"), (sqlglot.parse_one(text, read=_TSQL), "re-parsed T-SQL")):
+                for avg in _avg_nodes(tree):
+                    averages += 1
+                    self.assertTrue(_is_float_cast(avg.this), f"{where} {number}: AVG over {avg.this.sql(_TSQL)}")
+                for div in tree.find_all(sx.Div):
+                    divisions += 1
+                    self.assertTrue(_is_float_cast(div.this), f"{where} {number}: {div.sql(_TSQL)}")
+                    bottom = div.args["expression"]
+                    self.assertTrue(isinstance(bottom, sx.Nullif) and _is_float_cast(bottom.this), f"{where} {number}: {div.sql(_TSQL)}")
+        self.assertGreater(averages, 25)
+        self.assertGreater(divisions, 20)
+
+    def test_the_average_plans_of_every_path_are_present_and_render_float(self) -> None:
+        for decision in _average_plans():
+            text = decision.sql(_TSQL)
+            self.assertIn("AVG(CAST(", text)
+            self.assertIn("AS FLOAT)", text)
+            self.assertNotIn("AS DOUBLE", text)
+
+    def test_sqlite_keeps_the_same_numbers(self) -> None:
+        """The cast must not change the SQLite answer: the plan of the integer-average case equals the exact mean."""
+        conn = sqlite3.connect(":memory:")
+        conn.executescript("CREATE TABLE s(item_id INTEGER, day TEXT, qty INTEGER); INSERT INTO s VALUES (1,'2026-02-01',1),(1,'2026-02-02',2),(2,'2026-02-01',3);")
+        for additivity, formula, expected in (("additive", "AVG(qty)", 2.0), ("semi_additive:avg", "SUM(qty)", 1.5 + 3.0)):
+            model = mg.Model(
+                tables=(mg.Table("s", ("item_id", "day"), time_column="day", time_unit="day"),),
+                measures=(mg.Measure("qty", "s", "qty", additivity=additivity),), dimensions=(), links=(), time_units=("day", "month"),
+            )
+            decision = mg.plan_metric(model, mg.Request(metric="M", formula=formula), dialect=_SQLITE)
+            self.assertAlmostEqual(conn.execute(decision.sql(_SQLITE)).fetchone()[0], expected)
+
+
+# ------------------------------------------------------------------------------------------------ live SQL Server
+
+@contextmanager
+def _live_connection() -> Iterator[Any]:
+    """The live SQL proof's own settings, egress guard, loopback forwarder and TLS-in-TDS connect (read-only login). Yields a pytds
+    connection, or raises unittest.SkipTest with an explicit reason. No connection setting is ever printed."""
+    import keyring
+
+    from autorag.engine.egress_guard import EgressGuard, LoopbackForwarder
+    from autorag.engine.tds_tls import connect_tds_tls
+    from autorag.proofs import prove_g1_live_sql as live
+
+    svc = ConfigService(proof_override_path=live._PROOF_OVERRIDE_PATH)
+    if not live.is_live_sql_configured(config_service=svc):
+        raise unittest.SkipTest(_LIVE_SKIP)
+    cfg = svc.load()
+    settings = live._load_proof_settings(svc)
+    password = keyring.get_password(str(settings["keyring_service"]), str(settings["username"]))
+    host, port = str(settings["host"]), int(settings["port"])
+    with tempfile.TemporaryDirectory() as tmp:
+        guard = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=Path(tmp) / "audit.sqlite", last_block_path=Path(tmp) / "block.json")
+        guard.allow_loopback_port(port)
+        with LoopbackForwarder(host, port, config_service=svc, egress_guard=guard) as forwarder:
+            guard.allow_loopback_port(forwarder.listen_port)
+            with guard.socket_guard.intercept_sockets():
+                try:
+                    connection = connect_tds_tls(
+                        forwarder_host=forwarder.listen_host, forwarder_port=forwarder.listen_port, server_hostname=str(settings["expected_hostname"]),
+                        cafile=live._resolve_path(str(settings["tls_cafile"])), user=str(settings["username"]), password=password,
+                        database=str(settings["database"]), config_service=svc, egress_guard=guard,
+                    )
+                except Exception as error:  # the type only: a message could carry connection details
+                    raise unittest.SkipTest(f"LIVE_SQL_UNREACHABLE: the configured SQL Server fixture did not accept the connection ({type(error).__name__})")
+                try:
+                    yield connection
+                finally:
+                    connection.close()
+
+
+def _cell(value: Any, sql_type: str) -> str:
+    if value is None:
+        return f"CAST(NULL AS {sql_type})"
+    if isinstance(value, str):
+        return "CAST('" + value.replace("'", "''") + f"' AS {sql_type})"
+    return f"CAST({value!r} AS {sql_type})"
+
+
+def _values_cte(name: str, columns: list[str], types: list[str], rows: list[tuple[Any, ...]]) -> str:
+    """`name AS (SELECT * FROM (VALUES ...) AS v(columns))`: a typed read-only input relation (at most 1000 rows)."""
+    body = ", ".join("(" + ", ".join(_cell(v, t) for v, t in zip(row, types)) + ")" for row in rows)
+    return f"{name} AS (SELECT * FROM (VALUES {body}) AS v({', '.join(columns)}))"
+
+
+_SQL_TYPE = {"INTEGER": "int", "TEXT": "varchar(200)", "REAL": "float"}
+
+
+def _run(connection: Any, with_clause: str, plan_sql: str) -> list[tuple[Any, ...]]:
+    cursor = connection.cursor()
+    try:
+        cursor.execute(f"WITH {with_clause} {plan_sql}" if with_clause else plan_sql)
+        return [tuple(float(v) if isinstance(v, Decimal) else v for v in row) for row in cursor.fetchall()]
+    finally:
+        cursor.close()
+
+
+def _near(left: Any, right: Any, tolerance: float) -> bool:
+    if left is None or right is None:
+        return left is None and right is None
+    if isinstance(left, str) or isinstance(right, str):
+        return str(left) == str(right)
+    return abs(float(left) - float(right)) <= tolerance
+
+
+def _same_rows(left: list[tuple[Any, ...]], right: list[tuple[Any, ...]], tolerance: float) -> bool:
+    def key(row: tuple[Any, ...]) -> tuple[Any, ...]:
+        return tuple((0, "") if v is None else ((2, v) if isinstance(v, str) else (1, round(float(v), 4))) for v in row)
+
+    if len(left) != len(right):
+        return False
+    return all(len(a) == len(b) and all(_near(x, y, tolerance) for x, y in zip(a, b)) for a, b in zip(sorted(left, key=key), sorted(right, key=key)))
+
+
+class TestLiveSqlServerParity(unittest.TestCase):
+    """Runs on the local dummy SQL Server Express (read-only; data through VALUES). Skips with an explicit reason when it is not there."""
+
+    def setUp(self) -> None:
+        self.tolerance = float(ConfigService().load().get("verifier.decimal_abs_tol"))
+
+    def _plan(self, model: mg.Model, formula: str, **more: Any) -> str:
+        decision = mg.plan_metric(model, mg.Request(metric="Parity", formula=formula, **more), dialect=_SQLITE)
+        self.assertTrue(decision.allowed, f"{formula}: {decision.message}")
+        return decision.sql(_TSQL)
+
+    def test_astra_integer_average_both_forms_give_one_and_a_half(self) -> None:
+        source = (
+            "stock_samples AS (SELECT item_id, sample_day, qty FROM (VALUES (1, CAST('2026-02-01' AS date), CAST(1 AS int)), "
+            "(1, CAST('2026-02-02' AS date), CAST(2 AS int))) AS v(item_id, sample_day, qty))"
+        )
+        with _live_connection() as connection:
+            for additivity, formula in (("additive", "AVG(qty)"), ("semi_additive:avg", "SUM(qty)")):
+                with self.subTest(additivity=additivity):
+                    model = mg.Model(
+                        tables=(mg.Table("stock_samples", ("item_id", "sample_day"), time_column="sample_day", time_unit="day"),),
+                        measures=(mg.Measure("qty", "stock_samples", "qty", additivity=additivity),), dimensions=(), links=(), time_units=("day", "month"),
+                    )
+                    rows = _run(connection, source, self._plan(model, formula))
+                    self.assertEqual(len(rows), 1)
+                    self.assertAlmostEqual(float(rows[0][0]), 1.5, delta=self.tolerance)
+
+    def test_every_average_path_gives_the_exact_mean_on_integer_data(self) -> None:
+        samples = _values_cte(
+            "samples", ["item_id", "day", "qty", "qty2", "gid"], ["int", "varchar(20)", "int", "int", "int"],
+            [(1, "2026-02-01", 1, 2, 1), (1, "2026-02-02", 2, 8, 1), (2, "2026-02-01", 3, 4, 2), (2, "2026-02-02", 4, 4, 2), (3, "2026-02-03", 1, 1, None)],
+        )
+        groups = _values_cte("groups", ["id", "label"], ["int", "varchar(20)"], [(1, "x"), (2, "y")])
+        other = _values_cte("other", ["id", "units", "gid", "day"], ["int", "int", "int", "varchar(20)"], [(1, 1, 1, "2026-02-01"), (2, 2, 1, "2026-02-02"), (3, 7, 2, "2026-02-03")])
+        period = (dt.date(2026, 2, 1), dt.date(2026, 3, 1))
+        model = mg.Model(
+            tables=(mg.Table("samples", ("item_id", "day"), time_column="day", time_unit="day"), mg.Table("groups", ("id",)), mg.Table("other", ("id",), time_column="day", time_unit="day")),
+            measures=(
+                mg.Measure("qty", "samples", "qty"), mg.Measure("stock", "samples", "qty", additivity="semi_additive:avg"), mg.Measure("units", "other", "units"),
+                mg.Measure("top", "samples", "qty"), mg.Measure("bottom", "samples", "qty2"),
+            ),
+            dimensions=(mg.Dimension("grp", "groups", "label"), mg.Dimension("item", "samples", "item_id")),
+            links=(mg.Link("samples", "gid", "groups", "id"), mg.Link("other", "gid", "groups", "id")),
+            time_units=("day", "month"),
+        )
+        # per item the mean of the snapshots: item 1 -> 1.5, item 2 -> 3.5, item 3 -> 1 (no group: its group is NULL, and no `other` row has it: NULL);
+        # the ordinary mean of qty is 11/5
+        cases: list[tuple[str, dict[str, Any], list[tuple[Any, ...]]]] = [
+            ("AVG(qty)", {}, [(2.2,)]),
+            ("AVG(qty)", {"group_by": ("grp",)}, [("x", 1.5), ("y", 3.5), (None, 1.0)]),
+            ("SUM(stock)", {"period": period}, [(1.5 + 3.5 + 1.0,)]),
+            ("SUM(stock)", {"group_by": ("item",), "period": period}, [(1, 1.5), (2, 3.5), (3, 1.0)]),
+            ("SUM(stock)", {"group_by": ("grp",), "period": period}, [("x", 1.5), ("y", 3.5), (None, 1.0)]),
+            ("AVG(qty) + SUM(units)", {"group_by": ("grp",), "period": period}, [("x", 1.5 + 3), ("y", 3.5 + 7), (None, None)]),
+            ("SUM(stock) + AVG(units)", {"group_by": ("grp",), "period": period}, [("x", 1.5 + 1.5), ("y", 3.5 + 7.0), (None, None)]),
+            ("AVG(top / bottom)", {"row_ratio_average": True}, [((0.5 + 0.25 + 0.75 + 1.0 + 1.0) / 5,)]),
+        ]
+        with _live_connection() as connection:
+            for formula, more, expected in cases:
+                with self.subTest(formula=formula, more=sorted(more)):
+                    rows = _run(connection, f"{samples}, {groups}, {other}", self._plan(model, formula, **more))
+                    self.assertTrue(_same_rows(rows, expected, self.tolerance), f"{formula} {more}: {rows} != {expected}")
+
+    def test_the_fixture_case_plans_give_on_sql_server_what_they_give_on_sqlite(self) -> None:
+        compared = skipped = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = g3_fixture.build_g3_sqlite(Path(tmp) / "g3.sqlite")
+            lite = sqlite3.connect(db_path)
+            try:
+                tables: dict[str, tuple[list[str], list[str], list[tuple[Any, ...]]]] = {}
+                for (name,) in lite.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+                    info = lite.execute(f"PRAGMA table_info({name})").fetchall()
+                    tables[name] = (
+                        [c[1] for c in info], [_SQL_TYPE.get(str(c[2]).upper(), "varchar(200)") for c in info],
+                        lite.execute(f"SELECT * FROM {name}").fetchall(),
+                    )
+                plans = _recorded_plans()
+                fixture_plans = [d for d in plans if {t.name for t in d.plan.find_all(sx.Table)} <= set(tables)]
+                self.assertGreaterEqual(len(fixture_plans), 9)
+                with _live_connection() as connection:
+                    for number, decision in enumerate(fixture_plans):
+                        used = sorted({t.name for t in decision.plan.find_all(sx.Table)})
+                        if any(len(tables[n][2]) > 1000 for n in used):
+                            skipped += 1  # a VALUES list holds at most 1000 rows (core_metric_sales has 50000)
+                            continue
+                        try:
+                            expected = lite.execute(decision.sql(_SQLITE)).fetchall()
+                        except sqlite3.Error:
+                            skipped += 1  # recorded against a modified fixture in its own test: not comparable here
+                            continue
+                        with_clause = ", ".join(_values_cte(n, *tables[n]) for n in used)
+                        rows = _run(connection, with_clause, decision.sql(_TSQL))
+                        compared += 1
+                        self.assertTrue(_same_rows(rows, expected, self.tolerance), f"fixture plan {number}: {decision.sql(_TSQL)}\n{rows} != {expected}")
+            finally:
+                lite.close()
+        print(f"fixture plans compared on SQL Server: {compared}, skipped (more than 1000 rows or not on the fixture): {skipped}")
+        self.assertGreaterEqual(compared, 9)
+
+    def test_generated_formula_trees_give_on_sql_server_what_the_independent_evaluator_says(self) -> None:
+        rng = random.Random(_SEED)
+        facts_cols, regions_cols = ["id", "rid", "va", "vb", "t"], ["id", "label"]
+        counts = {"trees": 0, "compared": 0, "refused": 0, "unspecified": 0, "grouped": 0, "average": 0}
+        with _live_connection() as connection:
+            while (counts["compared"] < 120 or counts["average"] < 15) and counts["trees"] < 900:
+                counts["trees"] += 1
+                tree = gen.generate(rng, rng.randint(1, 4))
+                text = gen.render(tree)
+                rows = gen.random_rows(rng)
+                grouped = rng.random() < 0.4
+                ids = {"N": 1, "S": 2, None: None}
+                facts = [(i, ids[r["group"]], r["a"], r["b"], r["c"]) for i, r in enumerate(rows, 1)]
+                model = mg.Model(
+                    tables=(mg.Table("facts", ("id",)), mg.Table("regions", ("id",))),
+                    measures=(mg.Measure("a", "facts", "va"), mg.Measure("b", "facts", "vb"), mg.Measure("c", "facts", "t")),
+                    dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("facts", "rid", "regions", "id"),),
+                )
+                where = f"seed={_SEED} tree={counts['trees']} grouped={grouped} formula={text}"
+                decision = mg.plan_metric(model, mg.Request(metric="M", formula=text, group_by=("region",) if grouped else ()), dialect=_SQLITE)
+                expected = gen.evaluate_by_group(tree, rows) if grouped else gen.evaluate(tree, rows)
+                if expected is gen.UNSPECIFIED:
+                    counts["unspecified"] += 1
+                    continue
+                if expected is gen.UNDEFINED:
+                    self.assertFalse(decision.allowed, where)
+                if not decision.allowed:
+                    counts["refused"] += 1
+                    continue
+                self.assertIsNot(expected, gen.UNDEFINED, where)
+                with_clause = ", ".join((
+                    _values_cte("facts", facts_cols, ["int"] * 5, facts),
+                    _values_cte("regions", regions_cols, ["int", "varchar(20)"], [(1, "N"), (2, "S")]),
+                ))
+                actual = _run(connection, with_clause, decision.sql(_TSQL))
+                counts["compared"] += 1
+                counts["grouped"] += grouped
+                counts["average"] += "AVG" in text
+                if grouped:
+                    got = {row[0]: row[-1] for row in actual}
+                    self.assertEqual(set(got), set(expected), where)
+                    pairs = [(got[key], expected[key]) for key in expected]
+                else:
+                    self.assertEqual(len(actual), 1, where)
+                    pairs = [(actual[0][0], expected)]
+                for have, want in pairs:
+                    self.assertTrue(_near(have, want, 1e-6), f"{where}: SQL Server {have!r} != evaluator {want!r}")
+        print("live generated trees:", counts)
+        self.assertGreaterEqual(counts["compared"], 100, counts)
+        self.assertGreater(counts["average"], 10, counts)
+        self.assertGreater(counts["grouped"], 20, counts)
+
+
+if __name__ == "__main__":
+    unittest.main()
