@@ -54,6 +54,18 @@ model_adapter:
 audit:
   sentinel_no_port: 0
 
+# ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
+# (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
+g9_security:
+  signing_key_bytes: 32
+  password_salt_bytes: 32
+  bootstrap_token_bytes: 32
+  hash_scheme: pbkdf2_sha256
+  hash_digest: sha256
+  hash_separator: "$"
+  token_separator: "."
+  ledger_genesis: "0000000000000000000000000000000000000000000000000000000000000000"
+
 pack_validator:
   formula_error_snippet_len: 25
 

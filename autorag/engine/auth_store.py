@@ -1,0 +1,492 @@
+"""auth_acl.sqlite: local accounts, roles, lockout, revocation ledger and bootstrap token (WO-G9-SEC S-A, ACCESS_CONTRACT 5).
+
+Sole runtime authority for local sign-in and session validity. Every admin-reducing change runs inside one
+BEGIN IMMEDIATE transaction; every revocation appends a hash-chained record to a local ledger BEFORE commit, and a
+failed ledger write rolls the change back and fails closed. A database older than the ledger refuses all access.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import math
+import os
+import secrets
+import sqlite3
+import stat
+import time
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from autorag.engine.audit import AuditStore
+from autorag.engine.auth_session import (
+    AuthError,
+    SessionClaims,
+    SessionTokenCodec,
+    check_new_password,
+    deny,
+    hash_password,
+    verify_password,
+)
+from autorag.engine.config import ConfigService, EngineConfig
+
+_SECTION = "g9_security"
+_EPOCH_KEY = "acl_epoch"
+_SEEDED_KEY = "roles_seeded"
+_RULE_ID = "CORE-AUTH-01"
+_LEDGER_FIELDS = ("principal_id", "action", "acl_epoch", "timestamp", "prev_sha256")
+
+
+class AuthStore:
+    """Local account store with lockout, session generations, role dependencies and a durable revocation ledger."""
+
+    def __init__(
+        self,
+        db_path: Path,
+        cfg: EngineConfig,
+        *,
+        config_service: ConfigService | None = None,
+        codec: SessionTokenCodec | None = None,
+        audit_store: AuditStore | None = None,
+        ledger_path: Path | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.db_path = Path(db_path)
+        self.cfg = cfg
+        self.svc = config_service or ConfigService()
+        self.codec = codec
+        self.audit_store = audit_store
+        self.ledger_path = Path(ledger_path) if ledger_path is not None else self.db_path.with_name("revocation_ledger.jsonl")
+        self.clock = clock
+        self._dummy_hash: str | None = None
+        self._init_schema()
+
+    # ---- plumbing -------------------------------------------------------------------------------------------
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            conn.execute("COMMIT")
+
+    def _init_schema(self) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS users (principal_id TEXT PRIMARY KEY, password_hash TEXT NOT NULL, "
+                "active INTEGER NOT NULL, failed_attempts INTEGER NOT NULL, locked_until REAL NOT NULL, "
+                "session_generation INTEGER NOT NULL, must_change INTEGER NOT NULL)"
+            )
+            conn.execute("CREATE TABLE IF NOT EXISTS roles (name TEXT PRIMARY KEY, can_admin INTEGER NOT NULL)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS user_roles (principal_id TEXT NOT NULL, role_name TEXT NOT NULL, "
+                "PRIMARY KEY (principal_id, role_name))"
+            )
+            conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+            conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, 0)", (_EPOCH_KEY,))
+            seeded = conn.execute("SELECT value FROM meta WHERE key = ?", (_SEEDED_KEY,)).fetchone()
+            if seeded is None:
+                for item in self.cfg.get("roles.definitions") or []:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO roles (name, can_admin) VALUES (?, ?)",
+                        (str(item["name"]), int(bool(item.get("can_admin")))),
+                    )
+                conn.execute("INSERT INTO meta (key, value) VALUES (?, 1)", (_SEEDED_KEY,))
+
+    def _audit(self, kind: str, principal_id: str, **extra: Any) -> None:
+        if self.audit_store is None:
+            return
+        self.audit_store.record_event(
+            kind=kind,
+            rule_id=_RULE_ID,
+            pid=os.getpid(),
+            protocol="SQLITE",
+            remote_ip=str(self.svc.safety_floor("network.engine_host")),
+            remote_port=int(self.svc.engine_setting("audit", "sentinel_no_port")),
+            details={"principal_id": principal_id, **extra},
+        )
+
+    def _now_iso(self) -> str:
+        return datetime.fromtimestamp(self.clock(), tz=timezone.utc).isoformat()
+
+    # ---- revocation ledger ------------------------------------------------------------------------------------
+    def _ledger_records(self) -> list[dict[str, Any]]:
+        if not self.ledger_path.exists():
+            return []
+        try:
+            lines = self.ledger_path.read_text(encoding="utf-8").splitlines()
+            return [json.loads(x) for x in lines if x.strip()]
+        except (OSError, ValueError) as exc:
+            raise deny(self.svc) from exc
+
+    @staticmethod
+    def _record_hash(rec: dict[str, Any]) -> str:
+        body = {k: rec[k] for k in _LEDGER_FIELDS}
+        return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    def verify_ledger(self) -> bool:
+        """True when every ledger record hashes correctly and chains to the previous one."""
+        try:
+            records = self._ledger_records()
+        except AuthError:
+            return False
+        prev = str(self.svc.engine_setting(_SECTION, "ledger_genesis"))
+        for rec in records:
+            if set(rec) != set(_LEDGER_FIELDS) | {"sha256"} or rec["prev_sha256"] != prev:
+                return False
+            if not hmac.compare_digest(str(rec["sha256"]), self._record_hash(rec)):
+                return False
+            prev = str(rec["sha256"])
+        return True
+
+    def _append_ledger(self, principal_id: str, action: str, epoch: int) -> None:
+        try:
+            records = self._ledger_records()
+            prev = str(records[-1]["sha256"]) if records else str(self.svc.engine_setting(_SECTION, "ledger_genesis"))
+            rec: dict[str, Any] = {
+                "principal_id": principal_id,
+                "action": action,
+                "acl_epoch": epoch,
+                "timestamp": self._now_iso(),
+                "prev_sha256": prev,
+            }
+            rec["sha256"] = self._record_hash(rec)
+            with self.ledger_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(rec, sort_keys=True) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+        except (OSError, KeyError, ValueError, AuthError) as exc:
+            raise deny(self.svc) from exc
+
+    def _check_rollback(self, conn: sqlite3.Connection) -> None:
+        """A database older than the revocation ledger cannot be trusted: refuse everything."""
+        records = self._ledger_records()
+        if records and int(records[-1]["acl_epoch"]) > self._epoch(conn):
+            raise deny(self.svc)
+
+    # ---- reads --------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _epoch(conn: sqlite3.Connection) -> int:
+        return int(conn.execute("SELECT value FROM meta WHERE key = ?", (_EPOCH_KEY,)).fetchone()[0])
+
+    def acl_epoch(self) -> int:
+        with closing(self._connect()) as conn:
+            return self._epoch(conn)
+
+    def _user(self, conn: sqlite3.Connection, principal_id: str) -> sqlite3.Row | None:
+        return conn.execute("SELECT * FROM users WHERE principal_id = ?", (principal_id,)).fetchone()
+
+    def session_generation(self, principal_id: str) -> int:
+        with closing(self._connect()) as conn:
+            row = self._user(conn, principal_id)
+            if row is None:
+                raise deny(self.svc)
+            return int(row["session_generation"])
+
+    def must_change_password(self, principal_id: str) -> bool:
+        with closing(self._connect()) as conn:
+            row = self._user(conn, principal_id)
+            return bool(row["must_change"]) if row is not None else False
+
+    def user_count(self) -> int:
+        with closing(self._connect()) as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+    @staticmethod
+    def _admin_count(conn: sqlite3.Connection) -> int:
+        return int(
+            conn.execute(
+                "SELECT COUNT(DISTINCT u.principal_id) FROM users u JOIN user_roles ur ON ur.principal_id = u.principal_id "
+                "JOIN roles r ON r.name = ur.role_name WHERE u.active = 1 AND r.can_admin = 1"
+            ).fetchone()[0]
+        )
+
+    def active_admin_count(self) -> int:
+        with closing(self._connect()) as conn:
+            return self._admin_count(conn)
+
+    def admin_role_names(self) -> list[str]:
+        with closing(self._connect()) as conn:
+            return [str(r[0]) for r in conn.execute("SELECT name FROM roles WHERE can_admin = 1 ORDER BY name")]
+
+    # ---- roles ----------------------------------------------------------------------------------------------------
+    def ensure_role(self, name: str, *, can_admin: bool = False) -> None:
+        with self._tx() as conn:
+            conn.execute("INSERT OR IGNORE INTO roles (name, can_admin) VALUES (?, ?)", (name, int(can_admin)))
+
+    def _role_in_use(self, conn: sqlite3.Connection, name: str) -> bool:
+        return conn.execute("SELECT 1 FROM user_roles WHERE role_name = ?", (name,)).fetchone() is not None
+
+    def delete_role(self, name: str) -> None:
+        with self._tx() as conn:
+            if self._role_in_use(conn, name):
+                raise AuthError("MSG-SEC-03", self.svc.get_message("MSG-SEC-03", role=name))
+            conn.execute("DELETE FROM roles WHERE name = ?", (name,))
+
+    def rename_role(self, old: str, new: str) -> None:
+        with self._tx() as conn:
+            if self._role_in_use(conn, old):
+                raise AuthError("MSG-SEC-03", self.svc.get_message("MSG-SEC-03", role=old))
+            conn.execute("UPDATE roles SET name = ? WHERE name = ?", (new, old))
+
+    # ---- accounts --------------------------------------------------------------------------------------------------
+    def create_user(
+        self,
+        principal_id: str,
+        password: str,
+        *,
+        roles: Iterable[str] = (),
+        must_change: bool | None = None,
+    ) -> None:
+        stored = hash_password(password, self.cfg, config_service=self.svc)
+        force = bool(self.cfg.get("auth.force_password_change_on_first_login")) if must_change is None else must_change
+        try:
+            with self._tx() as conn:
+                conn.execute(
+                    "INSERT INTO users (principal_id, password_hash, active, failed_attempts, locked_until, "
+                    "session_generation, must_change) VALUES (?, ?, 1, 0, 0, 1, ?)",
+                    (principal_id, stored, int(force)),
+                )
+                for role in roles:
+                    known = conn.execute("SELECT 1 FROM roles WHERE name = ?", (role,)).fetchone()
+                    if known is None:
+                        raise deny(self.svc)
+                    conn.execute("INSERT INTO user_roles (principal_id, role_name) VALUES (?, ?)", (principal_id, role))
+        except sqlite3.IntegrityError as exc:
+            raise AuthError("MSG-SEC-07", self.svc.get_message("MSG-SEC-07", principal_id=principal_id)) from exc
+        self._audit("user_created", principal_id, acl_epoch=self.acl_epoch())
+
+    def _verify_or_dummy(self, row: sqlite3.Row | None, password: str) -> bool:
+        if row is None:
+            if self._dummy_hash is None:
+                self._dummy_hash = hash_password(secrets.token_urlsafe(int(self.cfg.get("auth.min_password_length"))), self.cfg, config_service=self.svc)
+            verify_password(password, self._dummy_hash, self.cfg, config_service=self.svc)
+            return False
+        return verify_password(password, str(row["password_hash"]), self.cfg, config_service=self.svc)
+
+    def sign_in(self, principal_id: str, password: str) -> str:
+        """Return a session token or raise MSG-ACC-01 (wrong/unknown/disabled) / MSG-ACC-03 (locked)."""
+        if self.codec is None:
+            raise deny(self.svc)
+        now = self.clock()
+        failure = False
+        locked_minutes = 0
+        token = ""
+        newly_locked = False
+        with self._tx() as conn:
+            self._check_rollback(conn)
+            row = self._user(conn, principal_id)
+            if row is not None and row["active"] and float(row["locked_until"]) > now:
+                locked_minutes = int(math.ceil((float(row["locked_until"]) - now) / timedelta(minutes=1).total_seconds()))
+            elif self._verify_or_dummy(row, password) and row is not None and row["active"]:
+                conn.execute(
+                    "UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE principal_id = ?", (principal_id,)
+                )
+                token = self.codec.issue(principal_id, int(row["session_generation"]))
+            else:
+                failure = True
+                if row is not None and row["active"]:
+                    failed = int(row["failed_attempts"]) + 1
+                    if failed >= int(self.cfg.get("auth.lockout_after_failures")):
+                        until = now + timedelta(minutes=int(self.cfg.get("auth.lockout_duration_min"))).total_seconds()
+                        conn.execute(
+                            "UPDATE users SET failed_attempts = 0, locked_until = ? WHERE principal_id = ?",
+                            (until, principal_id),
+                        )
+                        newly_locked = True
+                    else:
+                        conn.execute("UPDATE users SET failed_attempts = ? WHERE principal_id = ?", (failed, principal_id))
+        if locked_minutes:
+            self._audit("login_failure", principal_id, reason="locked")
+            raise AuthError("MSG-ACC-03", self.svc.get_message("MSG-ACC-03", minutes=locked_minutes))
+        if failure:
+            self._audit("login_failure", principal_id)
+            if newly_locked:
+                self._audit("account_locked", principal_id)
+            raise deny(self.svc)
+        self._audit("login_success", principal_id)
+        return token
+
+    def validate(self, token: str) -> SessionClaims:
+        """Authoritative session check: signature, expiry, active user and current session generation."""
+        if self.codec is None:
+            raise deny(self.svc)
+        claims = self.codec.peek(token)
+        with closing(self._connect()) as conn:
+            self._check_rollback(conn)
+            row = self._user(conn, claims.principal_id)
+        revoked = AuthError("MSG-ACC-02", self.svc.get_message("MSG-ACC-02"))
+        if row is None or not row["active"]:
+            raise revoked
+        return self.codec.verify(token, current_generation=int(row["session_generation"]))
+
+    def _require_user(self, conn: sqlite3.Connection, principal_id: str) -> sqlite3.Row:
+        row = self._user(conn, principal_id)
+        if row is None:
+            raise deny(self.svc)
+        return row
+
+    def _guard_last_admin(self, conn: sqlite3.Connection, before: int) -> None:
+        if before > 0 and self._admin_count(conn) == 0:
+            raise AuthError("MSG-SEC-04", self.svc.get_message("MSG-SEC-04"))
+
+    def _revoke(self, principal_id: str, action: str, change: Callable[[sqlite3.Connection], None], kind: str) -> None:
+        """Atomic revocation: change + epoch/generation bump + ledger append + last-admin guard in one transaction."""
+        with self._tx() as conn:
+            self._check_rollback(conn)
+            self._require_user(conn, principal_id)
+            before = self._admin_count(conn)
+            change(conn)
+            epoch = self._epoch(conn) + 1
+            conn.execute("UPDATE meta SET value = ? WHERE key = ?", (epoch, _EPOCH_KEY))
+            conn.execute(
+                "UPDATE users SET session_generation = session_generation + 1 WHERE principal_id = ?", (principal_id,)
+            )
+            self._guard_last_admin(conn, before)
+            self._append_ledger(principal_id, action, epoch)
+        self._audit(kind, principal_id, acl_epoch=epoch)
+        self._audit("acl_revoked", principal_id, acl_epoch=epoch, action=action)
+
+    def disable_user(self, principal_id: str) -> None:
+        self._revoke(
+            principal_id,
+            "disable",
+            lambda c: c.execute("UPDATE users SET active = 0 WHERE principal_id = ?", (principal_id,)),
+            "user_disabled",
+        )
+
+    def delete_user(self, principal_id: str) -> None:
+        def _delete(conn: sqlite3.Connection) -> None:
+            conn.execute("DELETE FROM user_roles WHERE principal_id = ?", (principal_id,))
+            conn.execute("UPDATE users SET active = 0 WHERE principal_id = ?", (principal_id,))
+
+        self._revoke(principal_id, "delete", _delete, "user_deleted")
+        with self._tx() as conn:
+            conn.execute("DELETE FROM users WHERE principal_id = ?", (principal_id,))
+
+    def remove_role(self, principal_id: str, role: str) -> None:
+        def _remove(conn: sqlite3.Connection) -> None:
+            cur = conn.execute(
+                "DELETE FROM user_roles WHERE principal_id = ? AND role_name = ?", (principal_id, role)
+            )
+            if cur.rowcount == 0:
+                raise deny(self.svc)
+
+        self._revoke(principal_id, "role_revoke", _remove, "role_changed")
+
+    def revoke_policy(self, principal_id: str) -> None:
+        self._revoke(principal_id, "policy_revoke", lambda c: None, "role_changed")
+
+    def reset_password(self, principal_id: str, new_password: str) -> None:
+        """Admin reset: password floor enforced, lockout cleared, session generation and ACL epoch advance."""
+        check_new_password(new_password, self.cfg, self.svc)
+        stored = hash_password(new_password, self.cfg, config_service=self.svc)
+        self._set_password(principal_id, stored, bool(self.cfg.get("auth.force_password_change_on_first_login")))
+        self._audit("password_reset", principal_id, acl_epoch=self.acl_epoch())
+
+    def unlock_user(self, principal_id: str) -> None:
+        with self._tx() as conn:
+            self._require_user(conn, principal_id)
+            conn.execute("UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE principal_id = ?", (principal_id,))
+
+    def change_password(self, principal_id: str, old_password: str, new_password: str) -> None:
+        with closing(self._connect()) as conn:
+            row = self._user(conn, principal_id)
+        if row is None or not row["active"] or not verify_password(
+            old_password, str(row["password_hash"]), self.cfg, config_service=self.svc
+        ):
+            raise deny(self.svc)
+        stored = hash_password(new_password, self.cfg, config_service=self.svc)
+        self._set_password(principal_id, stored, False)
+        self._audit("password_reset", principal_id, acl_epoch=self.acl_epoch())
+
+    def _set_password(self, principal_id: str, stored: str, must_change: bool) -> None:
+        with self._tx() as conn:
+            self._check_rollback(conn)
+            self._require_user(conn, principal_id)
+            conn.execute(
+                "UPDATE users SET password_hash = ?, must_change = ?, failed_attempts = 0, locked_until = 0, "
+                "session_generation = session_generation + 1 WHERE principal_id = ?",
+                (stored, int(must_change), principal_id),
+            )
+            conn.execute("UPDATE meta SET value = value + 1 WHERE key = ?", (_EPOCH_KEY,))
+
+
+class BootstrapManager:
+    """One-time first-admin token (ACCESS_CONTRACT 5.1): owner-bound, expiring, single use, never shown to a browser."""
+
+    def __init__(
+        self,
+        store: AuthStore,
+        token_path: Path,
+        cfg: EngineConfig,
+        *,
+        config_service: ConfigService | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.store = store
+        self.token_path = Path(token_path)
+        self.cfg = cfg
+        self.svc = config_service or ConfigService()
+        self.clock = clock
+
+    def required(self) -> bool:
+        return self.store.user_count() == 0
+
+    def setup_message(self) -> str:
+        """MSG-ACC-05 text for the owner launcher (the wizard itself belongs to G8)."""
+        return self.svc.get_message("MSG-ACC-05", minutes=int(self.cfg.get("auth.bootstrap_token_ttl_min")))
+
+    def issue(self, owner_id: str) -> str:
+        """Create a fresh token file readable only by the owning OS user; refuses once any user exists."""
+        if not self.required():
+            raise deny(self.svc)
+        token = secrets.token_urlsafe(int(self.svc.engine_setting(_SECTION, "bootstrap_token_bytes")))
+        expires = self.clock() + timedelta(minutes=int(self.cfg.get("auth.bootstrap_token_ttl_min"))).total_seconds()
+        payload = json.dumps({"owner": owner_id, "token": token, "expires_at": expires})
+        fd = os.open(self.token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return token
+
+    def _load(self, owner_id: str) -> dict[str, Any]:
+        try:
+            doc = json.loads(self.token_path.read_text(encoding="utf-8"))
+            owner_ok = hmac.compare_digest(str(doc["owner"]).encode("utf-8"), str(owner_id).encode("utf-8"))
+            expired = float(doc["expires_at"]) < self.clock()
+            token = str(doc["token"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise deny(self.svc) from exc
+        if not owner_ok:
+            raise deny(self.svc)
+        if expired:
+            self.token_path.unlink(missing_ok=True)
+            raise deny(self.svc)
+        return {"token": token}
+
+    def reveal_to_launcher(self, owner_id: str) -> str:
+        """Only the owner launcher (matching OS user) gets the token; anyone else gets MSG-ACC-01 and zero bytes."""
+        return str(self._load(owner_id)["token"])
+
+    def create_first_admin(self, presented_token: str, owner_id: str, principal_id: str, password: str) -> None:
+        if not self.required():
+            raise deny(self.svc)
+        expected = str(self._load(owner_id)["token"])
+        if not hmac.compare_digest(str(presented_token).encode("utf-8"), expected.encode("utf-8")):
+            raise deny(self.svc)
+        self.store.create_user(principal_id, password, roles=self.store.admin_role_names()[:1], must_change=False)
+        self.token_path.unlink(missing_ok=True)

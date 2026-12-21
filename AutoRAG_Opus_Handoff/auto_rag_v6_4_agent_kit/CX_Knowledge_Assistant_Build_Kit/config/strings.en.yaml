@@ -505,3 +505,13 @@ messages:
   MSG-KRP-FILENAME: "The report file name '{name}' cannot be used. In the setting 'Knowledge report file name', type a plain file name such as knowledge_report.html, without folders."
   MSG-KRP-FAILED: "The knowledge report could not be built, so no file was written. Check the saved knowledge and the report settings, then try again."
   MSG-KRP-WRITE-FAILED: "The knowledge report file {name} could not be saved. Check that the folder exists and that you may write to it, then try again."
+  # ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit ----
+  MSG-ACC-02: "Your permissions changed during this session, so this view is no longer available. Please refresh or contact your administrator."
+  MSG-ACC-03: "This account is temporarily locked after too many failed sign-in attempts. Wait {minutes} minutes or ask an administrator to unlock it."
+  MSG-ACC-05: "Create the first administrator for this app. Use the one-time setup session from the owner launcher (valid for {minutes} minutes) and click Continue."
+  MSG-SEC-01: "The password is too short or not allowed. Check the setting {config_key} and choose a longer password."
+  MSG-SEC-02: "Local accounts need the strong password method. Check the setting {config_key}, then try again."
+  MSG-SEC-03: "The role {role} still has users or rules attached. Move them to another role first, then try again."
+  MSG-SEC-04: "This change would leave the app without an active administrator, so it was not made. Keep at least one active administrator."
+  MSG-SEC-05: "This question was cancelled before an answer was ready, so no answer is shown."
+  MSG-SEC-07: "The account {principal_id} already exists or cannot be created."

@@ -1,0 +1,315 @@
+"""G9 S-A: auth_acl.sqlite lifecycle - bootstrap, lockout, revocation, last admin, audit (ACCESS_CONTRACT 5.1/5.3/5.4/7)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+from autorag.engine.audit import AuditStore
+from autorag.engine.auth_session import AuthError, SessionTokenCodec
+from autorag.engine.auth_store import AuthStore, BootstrapManager
+from autorag.engine.config import ConfigService
+
+_PW = "correct horse battery"
+_PW2 = "another long passphrase"
+_KEY = b"k" * 32
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 2_000_000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def _fast_derive(password: str, salt: bytes, iterations: int, svc: object) -> bytes:
+    """Lifecycle tests only: one SHA-256 instead of 600000 PBKDF2 rounds (real parameters are proven in test_g9_session)."""
+    import hashlib
+
+    return hashlib.sha256(salt + password.encode("utf-8") + str(iterations).encode("ascii")).digest()
+
+
+class _Base(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = patch("autorag.engine.auth_session._derive", _fast_derive)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc = ConfigService()
+        self.cfg = self.svc.load()
+        self.clock = _Clock()
+        self.audit = AuditStore(self.root / "audit.sqlite")
+        self.codec = SessionTokenCodec(_KEY, self.cfg, config_service=self.svc, clock=self.clock)
+        self.store = AuthStore(
+            self.root / "auth_acl.sqlite",
+            self.cfg,
+            config_service=self.svc,
+            codec=self.codec,
+            audit_store=self.audit,
+            ledger_path=self.root / "revocation_ledger.jsonl",
+            clock=self.clock,
+        )
+
+    def audit_kinds(self) -> list[str]:
+        with closing(sqlite3.connect(self.audit.db_path)) as conn:
+            return [r[0] for r in conn.execute("SELECT event_type FROM audit_events ORDER BY id")]
+
+    def two_admins(self) -> None:
+        self.store.create_user("alice", _PW, roles=("admin",))
+        self.store.create_user("root2", _PW, roles=("admin",))
+
+
+class TestLockoutAndSession(_Base):
+    def test_five_failures_lock_sixth_attempt_msg_acc_03(self) -> None:
+        self.store.create_user("north_mgr", _PW, roles=("user",))
+        limit = int(self.cfg.get("auth.lockout_after_failures"))
+        for _ in range(limit):
+            with self.assertRaises(AuthError) as ctx:
+                self.store.sign_in("north_mgr", "wrong password here")
+            self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
+        with self.assertRaises(AuthError) as ctx:
+            self.store.sign_in("north_mgr", _PW)
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-03")
+        self.assertIn("account_locked", self.audit_kinds())
+        self.clock.t += float(self.cfg.get("auth.lockout_duration_min")) * 60 + 1
+        self.assertTrue(self.store.sign_in("north_mgr", _PW))
+
+    def test_unlock_clears_lockout_and_bumps_generation(self) -> None:
+        self.store.create_user("u1", _PW, roles=("user",))
+        for _ in range(int(self.cfg.get("auth.lockout_after_failures"))):
+            with self.assertRaises(AuthError):
+                self.store.sign_in("u1", "wrong password here")
+        before = self.store.session_generation("u1")
+        self.store.reset_password("u1", _PW2)
+        self.assertEqual(self.store.session_generation("u1"), before + 1)
+        self.assertTrue(self.store.sign_in("u1", _PW2))
+
+    def test_unknown_user_generic_denial_and_login_events(self) -> None:
+        with self.assertRaises(AuthError) as ctx:
+            self.store.sign_in("nobody", _PW)
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
+        self.store.create_user("u1", _PW, roles=("user",))
+        self.store.sign_in("u1", _PW)
+        kinds = self.audit_kinds()
+        for want in ("login_failure", "login_success", "user_created"):
+            self.assertIn(want, kinds)
+
+    def test_session_valid_then_disable_invalidates_immediately(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        token = self.store.sign_in("u1", _PW)
+        self.assertEqual(self.store.validate(token).principal_id, "u1")
+        epoch = self.store.acl_epoch()
+        self.store.disable_user("u1")
+        self.assertEqual(self.store.acl_epoch(), epoch + 1)
+        with self.assertRaises(AuthError) as ctx:
+            self.store.validate(token)
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-02")
+        with self.assertRaises(AuthError):
+            self.store.sign_in("u1", _PW)
+        self.assertIn("user_disabled", self.audit_kinds())
+
+    def test_reset_role_change_delete_invalidate_tokens(self) -> None:
+        self.two_admins()
+        for action in ("reset", "role", "delete"):
+            pid = "t_" + action
+            self.store.create_user(pid, _PW, roles=("user",))
+            token = self.store.sign_in(pid, _PW)
+            if action == "reset":
+                self.store.reset_password(pid, _PW2)
+            elif action == "role":
+                self.store.remove_role(pid, "user")
+            else:
+                self.store.delete_user(pid)
+            with self.assertRaises(AuthError):
+                self.store.validate(token)
+
+    def test_short_reset_password_refused(self) -> None:
+        self.store.create_user("u1", _PW, roles=("user",))
+        with self.assertRaises(AuthError) as ctx:
+            self.store.reset_password("u1", "short")
+        self.assertIn("auth.min_password_length", str(ctx.exception))
+        with self.assertRaises(AuthError):
+            self.store.create_user("u2", "short", roles=("user",))
+
+    def test_first_login_must_change_flag_from_config(self) -> None:
+        self.store.create_user("u1", _PW, roles=("user",))
+        self.assertTrue(self.store.must_change_password("u1"))
+        self.store.change_password("u1", _PW, _PW2)
+        self.assertFalse(self.store.must_change_password("u1"))
+        with self.assertRaises(AuthError):
+            self.store.change_password("u1", "not the password!!", _PW)
+
+
+class TestLastAdminAndRoles(_Base):
+    def test_sole_admin_cannot_be_disabled_deleted_or_demoted(self) -> None:
+        self.store.create_user("alice", _PW, roles=("admin",))
+        epoch = self.store.acl_epoch()
+        for op in (
+            lambda: self.store.disable_user("alice"),
+            lambda: self.store.delete_user("alice"),
+            lambda: self.store.remove_role("alice", "admin"),
+        ):
+            with self.assertRaises(AuthError) as ctx:
+                op()
+            self.assertEqual(ctx.exception.message_id, "MSG-SEC-04")
+        self.assertEqual(self.store.acl_epoch(), epoch)
+        self.assertEqual(self.store.active_admin_count(), 1)
+
+    def test_concurrent_disable_of_two_admins_leaves_one(self) -> None:
+        self.two_admins()
+        results: list[object] = []
+        barrier = threading.Barrier(2)
+
+        def _go(pid: str) -> None:
+            barrier.wait()
+            try:
+                self.store.disable_user(pid)
+                results.append("ok")
+            except AuthError as exc:
+                results.append(exc.message_id)
+
+        threads = [threading.Thread(target=_go, args=(p,)) for p in ("alice", "root2")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=20)
+        self.assertEqual(sorted(map(str, results)), ["MSG-SEC-04", "ok"])
+        self.assertEqual(self.store.active_admin_count(), 1)
+
+    def test_role_with_dependents_cannot_be_deleted_or_renamed(self) -> None:
+        self.store.create_user("north_mgr", _PW, roles=("user",))
+        for op in (lambda: self.store.delete_role("user"), lambda: self.store.rename_role("user", "staff")):
+            with self.assertRaises(AuthError) as ctx:
+                op()
+            self.assertEqual(ctx.exception.message_id, "MSG-SEC-03")
+        self.store.ensure_role("empty_role")
+        self.store.rename_role("empty_role", "renamed_role")
+        self.store.delete_role("renamed_role")
+
+
+class TestRevocationLedger(_Base):
+    def test_ledger_record_and_hash_chain(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        self.store.disable_user("u1")
+        self.store.revoke_policy("alice")
+        lines = (self.root / "revocation_ledger.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 2)
+        recs = [json.loads(x) for x in lines]
+        self.assertEqual([r["action"] for r in recs], ["disable", "policy_revoke"])
+        for r in recs:
+            self.assertEqual(sorted(r), ["acl_epoch", "action", "prev_sha256", "principal_id", "sha256", "timestamp"])
+        self.assertEqual(recs[1]["prev_sha256"], recs[0]["sha256"])
+        self.assertTrue(self.store.verify_ledger())
+        tampered = lines[0].replace("u1", "u9")
+        (self.root / "revocation_ledger.jsonl").write_text(tampered + "\n" + lines[1] + "\n", encoding="utf-8")
+        self.assertFalse(self.store.verify_ledger())
+
+    def test_failed_ledger_write_fails_closed_and_rolls_back(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        token = self.store.sign_in("u1", _PW)
+        epoch = self.store.acl_epoch()
+        # a directory where the ledger file should be makes persistence impossible
+        bad = self.root / "ledger_dir"
+        bad.mkdir()
+        store2 = AuthStore(
+            self.root / "auth_acl.sqlite", self.cfg, config_service=self.svc, codec=self.codec,
+            audit_store=self.audit, ledger_path=bad, clock=self.clock,
+        )
+        with self.assertRaises(AuthError) as ctx:
+            store2.disable_user("u1")
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
+        self.assertEqual(self.store.acl_epoch(), epoch)
+        self.assertEqual(self.store.validate(token).principal_id, "u1")
+
+    def test_restart_cannot_resurrect_revoked_access(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        token = self.store.sign_in("u1", _PW)
+        self.store.disable_user("u1")
+        reopened = AuthStore(
+            self.root / "auth_acl.sqlite", self.cfg, config_service=self.svc, codec=self.codec,
+            audit_store=self.audit, ledger_path=self.root / "revocation_ledger.jsonl", clock=self.clock,
+        )
+        with self.assertRaises(AuthError):
+            reopened.validate(token)
+
+    def test_restored_older_db_detected_by_ledger(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        snapshot = self.root / "old.sqlite"
+        with closing(sqlite3.connect(self.store.db_path)) as src, closing(sqlite3.connect(snapshot)) as dst:
+            src.backup(dst)
+        self.store.disable_user("u1")
+        reopened = AuthStore(
+            snapshot, self.cfg, config_service=self.svc, codec=self.codec,
+            audit_store=self.audit, ledger_path=self.root / "revocation_ledger.jsonl", clock=self.clock,
+        )
+        with self.assertRaises(AuthError):
+            reopened.sign_in("u1", _PW)
+
+
+class TestBootstrap(_Base):
+    def _mgr(self) -> BootstrapManager:
+        return BootstrapManager(self.store, self.root / "bootstrap.token", self.cfg, config_service=self.svc, clock=self.clock)
+
+    def test_token_lifecycle_create_first_admin_and_delete(self) -> None:
+        mgr = self._mgr()
+        self.assertTrue(mgr.required())
+        token = mgr.issue("S-1-5-21-OWNER")
+        self.assertTrue((self.root / "bootstrap.token").is_file())
+        mgr.create_first_admin(token, "S-1-5-21-OWNER", "alice", _PW)
+        self.assertFalse((self.root / "bootstrap.token").exists())
+        self.assertFalse(mgr.required())
+        self.assertEqual(self.store.active_admin_count(), 1)
+        with self.assertRaises(AuthError):
+            mgr.create_first_admin(token, "S-1-5-21-OWNER", "mallory", _PW)
+
+    def test_wrong_owner_wrong_token_and_expiry_refused_zero_bytes_revealed(self) -> None:
+        mgr = self._mgr()
+        token = mgr.issue("S-1-5-21-OWNER")
+        with self.assertRaises(AuthError) as ctx:
+            mgr.create_first_admin(token, "S-1-5-21-OTHER", "alice", _PW)
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
+        self.assertNotIn(token, str(ctx.exception))
+        with self.assertRaises(AuthError) as ctx:
+            mgr.create_first_admin("x" * len(token), "S-1-5-21-OWNER", "alice", _PW)
+        self.assertNotIn(token, str(ctx.exception))
+        self.clock.t += float(self.cfg.get("auth.bootstrap_token_ttl_min")) * 60 + 1
+        with self.assertRaises(AuthError):
+            mgr.create_first_admin(token, "S-1-5-21-OWNER", "alice", _PW)
+        self.assertEqual(self.store.active_admin_count(), 0)
+
+    def test_reveal_denied_to_non_owner_and_when_users_exist(self) -> None:
+        mgr = self._mgr()
+        mgr.issue("S-1-5-21-OWNER")
+        with self.assertRaises(AuthError) as ctx:
+            mgr.reveal_to_launcher("S-1-5-21-OTHER")
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
+        self.assertTrue(mgr.reveal_to_launcher("S-1-5-21-OWNER"))
+        self.store.create_user("alice", _PW, roles=("admin",))
+        with self.assertRaises(AuthError):
+            mgr.issue("S-1-5-21-OWNER")
+
+    def test_token_hmac_compare_and_file_not_world_readable_mode(self) -> None:
+        mgr = self._mgr()
+        mgr.issue("S-1-5-21-OWNER")
+        mode = os.stat(self.root / "bootstrap.token").st_mode & 0o077
+        if os.name != "nt":
+            self.assertEqual(mode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

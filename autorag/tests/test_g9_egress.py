@@ -1,0 +1,95 @@
+"""G9 S-A: egress guard refuses IPv4, IPv6 and UDP attempts (plan S-B row 'No network' - unit part)."""
+
+from __future__ import annotations
+
+import socket
+import unittest
+
+from autorag.engine.egress_guard import EgressBlockedError, SocketGuard
+from autorag.engine.model_adapter import build_offline_env
+
+
+def _udp_sink() -> tuple[socket.socket, int]:
+    sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sink.bind(("127.0.0.1", 0))
+    sink.settimeout(0.5)
+    return sink, int(sink.getsockname()[1])
+
+
+class TestG9Egress(unittest.TestCase):
+    def test_udp_sendto_to_non_allowlisted_target_is_blocked(self) -> None:
+        sink, port = _udp_sink()
+        try:
+            guard = SocketGuard(allowlist={("127.0.0.1", port + 1)})
+            with guard.intercept_sockets():
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cli:
+                    with self.assertRaises(EgressBlockedError):
+                        cli.sendto(b"x", ("127.0.0.1", port))
+            with self.assertRaises(socket.timeout):
+                sink.recvfrom(16)
+        finally:
+            sink.close()
+
+    def test_udp_sendto_allowlisted_loopback_passes_and_patch_is_removed(self) -> None:
+        sink, port = _udp_sink()
+        try:
+            orig = socket.socket.sendto
+            guard = SocketGuard(allowlist={("127.0.0.1", port)})
+            with guard.intercept_sockets():
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cli:
+                    cli.sendto(b"ok", ("127.0.0.1", port))
+            self.assertEqual(sink.recvfrom(16)[0], b"ok")
+            self.assertIs(socket.socket.sendto, orig)
+        finally:
+            sink.close()
+
+    def test_udp_ipv6_and_public_ipv4_blocked(self) -> None:
+        guard = SocketGuard(allowlist={("127.0.0.1", 1)})
+        with guard.intercept_sockets():
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as cli6:
+                with self.assertRaises(EgressBlockedError):
+                    cli6.sendto(b"x", ("2001:db8::1", 53, 0, 0))
+                with self.assertRaises(EgressBlockedError):
+                    cli6.sendto(b"x", ("::1", 53, 0, 0))
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cli4:
+                with self.assertRaises(EgressBlockedError):
+                    cli4.sendto(b"x", ("203.0.113.9", 53))
+                with self.assertRaises(EgressBlockedError):
+                    cli4.connect(("203.0.113.9", 53))
+
+    def test_tcp_ipv4_and_ipv6_connect_blocked_without_network_traffic(self) -> None:
+        guard = SocketGuard(allowlist={("127.0.0.1", 1)})
+        with guard.intercept_sockets():
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as c4:
+                with self.assertRaises(EgressBlockedError):
+                    c4.connect(("203.0.113.9", 443))
+                with self.assertRaises(EgressBlockedError):
+                    c4.connect_ex(("203.0.113.9", 443))
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as c6:
+                with self.assertRaises(EgressBlockedError):
+                    c6.connect(("2001:db8::1", 443, 0, 0))
+            with self.assertRaises(EgressBlockedError):
+                socket.create_connection(("203.0.113.9", 443), timeout=0.2)
+
+    def test_sendmsg_to_non_allowlisted_target_blocked(self) -> None:
+        if not hasattr(socket.socket, "sendmsg"):
+            self.skipTest("sendmsg not available on this platform")
+        sink, port = _udp_sink()
+        try:
+            guard = SocketGuard(allowlist={("127.0.0.1", port + 1)})
+            with guard.intercept_sockets():
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cli:
+                    with self.assertRaises(EgressBlockedError):
+                        cli.sendmsg([b"x"], [], 0, ("127.0.0.1", port))
+        finally:
+            sink.close()
+
+    def test_children_get_offline_env(self) -> None:
+        env = build_offline_env({"HTTPS_PROXY": "http://proxy.invalid:1", "PATH": "p"})
+        self.assertNotIn("HTTPS_PROXY", env)
+        self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+        self.assertEqual(env["NO_PROXY"], "*")
+
+
+if __name__ == "__main__":
+    unittest.main()

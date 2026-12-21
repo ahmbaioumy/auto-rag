@@ -135,9 +135,11 @@ class SocketGuard:
 
     @contextmanager
     def intercept_sockets(self) -> Iterator[None]:
-        """Monkey-patch socket.socket.connect / connect_ex to intercept real Python connections."""
+        """Monkey-patch socket.socket connect / connect_ex / sendto / sendmsg to intercept real Python traffic (TCP and UDP)."""
         orig_connect = socket.socket.connect
         orig_connect_ex = socket.socket.connect_ex
+        orig_sendto = socket.socket.sendto
+        orig_sendmsg = getattr(socket.socket, "sendmsg", None)
         guard = self
 
         def _guarded_connect(sock_self: socket.socket, address: Any) -> Any:
@@ -148,13 +150,28 @@ class SocketGuard:
             guard.check_target(address)
             return orig_connect_ex(sock_self, address)
 
+        def _guarded_sendto(sock_self: socket.socket, data: Any, *args: Any) -> Any:
+            guard.check_target(args[-1])
+            return orig_sendto(sock_self, data, *args)
+
+        def _guarded_sendmsg(sock_self: socket.socket, buffers: Any, *args: Any) -> Any:
+            if len(args) > 2:
+                guard.check_target(args[2])
+            return orig_sendmsg(sock_self, buffers, *args)  # type: ignore[misc]
+
         socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
         socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
+        socket.socket.sendto = _guarded_sendto  # type: ignore[method-assign]
+        if orig_sendmsg is not None:
+            socket.socket.sendmsg = _guarded_sendmsg  # type: ignore[method-assign]
         try:
             yield
         finally:
             socket.socket.connect = orig_connect  # type: ignore[method-assign]
             socket.socket.connect_ex = orig_connect_ex  # type: ignore[method-assign]
+            socket.socket.sendto = orig_sendto  # type: ignore[method-assign]
+            if orig_sendmsg is not None:
+                socket.socket.sendmsg = orig_sendmsg  # type: ignore[method-assign]
 
 
 class LoopbackForwarder:
