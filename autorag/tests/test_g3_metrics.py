@@ -1056,9 +1056,18 @@ class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
             "test_the_formulas_own_fallback_and_unknown_numerator_follow_standard_sql", "test_sum_over_sum_stays_allowed_and_correct",
         ):
             suite.addTest(TestNullGroupsAndRowRatios(name))
+        def _iter_cases(node: unittest.TestSuite | unittest.TestCase) -> list[unittest.TestCase]:
+            if isinstance(node, unittest.TestCase):
+                return [node]
+            out: list[unittest.TestCase] = []
+            for child in node:
+                out.extend(_iter_cases(child))
+            return out
+
         with mock.patch.object(mg, "plan_metric", metric), mock.patch.object(mg, "plan_resolved", resolved):
             result = unittest.TestResult()
-            suite.run(result)
+            for test_case in _iter_cases(suite):
+                test_case.run(result)
         self.assertEqual(result.failures + result.errors, [])
         allowed = [d for d in recorded if d.allowed and d.plan is not None]
         self.assertGreater(len(allowed), 40)

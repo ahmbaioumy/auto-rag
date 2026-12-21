@@ -107,6 +107,7 @@ class TestProofGates(unittest.TestCase):
         for name in proof._PARTS:
             ids = common.settings()["expected"]["checks"][name]
             body = {"part": name, "result": "PASS", "expected_check_ids": ids, "checks": [{"id": i, "passed": True} for i in ids],
+                    "offline": {"active": True, "standard_user": True, "ci_elevated": False},
                     "run_info": {"revision": revision, "within_cap": True, "command": "c"}}
             common.write_json(tmp / f"proof_part_{name}.json", body)
 
@@ -137,11 +138,66 @@ class TestProofGates(unittest.TestCase):
                 ids = common.settings()["expected"]["checks"][name]
                 stale = {**revision, "bound_file_sha256": "0" * 64}
                 body = {"part": name, "result": "PASS", "expected_check_ids": ids, "checks": [{"id": i, "passed": True} for i in ids],
+                        "offline": {"active": True, "standard_user": True, "ci_elevated": False},
                         "run_info": {"revision": stale, "within_cap": True, "command": "c"}}
                 common.write_json(Path(tmp) / f"proof_part_{name}.json", body)
             self.assertEqual(proof.run_all(Path(tmp)), 1)
             doc = json.loads((Path(tmp) / "proof_g3_knowledge.json").read_text(encoding="utf-8"))
         self.assertEqual({p["problem"] for p in doc["problems"]}, {"stale_revision"})
+
+    # CI_ELEVATED: GITHUB_ACTIONS must never let a gate pass.
+    def _guard_record(self, elevated_user: bool, ci: bool) -> dict:
+        env = {"GITHUB_ACTIONS": "true"} if ci else {}
+        with mock.patch.dict("os.environ", env, clear=False), mock.patch.object(common, "elevated", return_value=elevated_user):
+            if not ci:
+                import os
+                os.environ.pop("GITHUB_ACTIONS", None)
+            with common.offline_guard() as record:
+                return dict(record)
+
+    def test_elevated_without_ci_fails_the_offline_guard_check(self) -> None:
+        record = self._guard_record(True, False)
+        self.assertFalse(record["standard_user"])
+        self.assertFalse(record["ci_elevated"])
+        self.assertFalse(common.guard_ok(record))
+
+    def test_elevated_with_ci_is_recorded_as_ci_elevated_and_standard_user_false(self) -> None:
+        record = self._guard_record(True, True)
+        self.assertFalse(record["standard_user"])
+        self.assertTrue(record["ci_elevated"])
+        self.assertTrue(common.guard_ok(record))
+
+    def test_ci_flag_on_a_standard_user_is_not_ci_elevated(self) -> None:
+        record = self._guard_record(False, True)
+        self.assertTrue(record["standard_user"])
+        self.assertFalse(record["ci_elevated"])
+
+    def test_the_aggregate_rejects_a_ci_elevated_part_as_gate_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            revision = common.revision()
+            self._write_valid_parts(Path(tmp), revision)
+            self._write_valid_inventory(Path(tmp), revision)
+            path = Path(tmp) / "proof_part_metrics.json"
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc["offline"] = {"active": True, "standard_user": False, "ci_elevated": True}
+            common.write_json(path, doc)
+            self.assertEqual(proof.run_all(Path(tmp)), 1)
+            agg = json.loads((Path(tmp) / "proof_g3_knowledge.json").read_text(encoding="utf-8"))
+        self.assertEqual(agg["result"], "FAIL")
+        self.assertIn({"part": "metrics", "problem": "ci_elevated_not_gate_evidence"}, agg["problems"])
+
+    def test_the_aggregate_rejects_a_part_with_standard_user_false_even_without_the_ci_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            revision = common.revision()
+            self._write_valid_parts(Path(tmp), revision)
+            self._write_valid_inventory(Path(tmp), revision)
+            path = Path(tmp) / "proof_part_metrics.json"
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc["offline"] = {"active": True, "standard_user": False, "ci_elevated": False}
+            common.write_json(path, doc)
+            self.assertEqual(proof.run_all(Path(tmp)), 1)
+            agg = json.loads((Path(tmp) / "proof_g3_knowledge.json").read_text(encoding="utf-8"))
+        self.assertIn({"part": "metrics", "problem": "ci_elevated_not_gate_evidence"}, agg["problems"])
 
     def test_the_aggregate_refuses_a_missing_inventory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
