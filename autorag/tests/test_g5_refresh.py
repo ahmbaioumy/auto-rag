@@ -1349,3 +1349,167 @@ def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> Non
             keyring.delete_password(svc_name, user)
         except Exception:
             pass
+
+
+def _fixture_snapshot_file() -> Path:
+    from autorag.proofs import g3_proof_common
+
+    return g3_proof_common.FIXTURE_SNAPSHOT
+
+
+def _pack_store(tmp_path: Path, pack_name: str):
+    """Store whose first generation carries a pack-only hidden name (not in config)."""
+    import json as _json
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_q",))
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    item = km.KnowledgeItem(
+        item_id="ev-1", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
+        subject="pack", scope={"source_id": "src_q"}, content={"text": f"Customer {pack_name} owns queue"},
+        source=km.ItemSource(kind="sql", locator="src_q"), provenance=km.Provenance(item_sha256="c" * 64), version=1,
+    )
+    store.publish({
+        ks.ITEMS_FILE_NAME: [item],
+        "hidden_names.json": _json.dumps([pack_name]).encode("utf-8"),
+        "snapshot.json": _fixture_snapshot_file().read_bytes(),
+    })
+    return kr, store, acl, item, t0
+
+
+def test_pack_only_hidden_name_stays_masked_after_refresh(tmp_path: Path) -> None:
+    """F5 fix3: refresh carries hidden_names.json + snapshot.json forward; pack-only name stays masked."""
+    pack_name = "ZzPackOnlySecretName"
+    kr, store, acl, item, t0 = _pack_store(tmp_path, pack_name)
+    coord = kr.RefreshCoordinator(store)
+    new_item = item.model_copy(update={"item_id": "ev-2"})
+    pub = coord.publish([coord.build_capture("src_q", [new_item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-x")
+    assert pub.published
+    gdir = store.gen_dir(pub.generation)
+    assert (gdir / "hidden_names.json").is_file()
+    assert (gdir / "snapshot.json").is_file()
+    orch = kr.AnswerOrchestrator(store, acl)
+    r = orch.answer("Q?", "alice", source_ids=("src_q",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert r.allowed and pack_name not in r.answer
+    assert all(pack_name not in e for e in r.evidence_ids)
+
+
+def test_missing_hidden_names_file_refuses_incl_cache_hit(tmp_path: Path) -> None:
+    """F5 fix3: pack lists hidden_names.json but file is gone -> MSG-PRV-01 refusal, also on cache-hit path."""
+    pack_name = "ZzPackOnlySecretName"
+    kr, store, acl, item, t0 = _pack_store(tmp_path, pack_name)
+    coord = kr.RefreshCoordinator(store)
+    pub = coord.publish([coord.build_capture("src_q", [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-y")
+    orch = kr.AnswerOrchestrator(store, acl)
+    ok = orch.answer("Q?", "alice", source_ids=("src_q",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert ok.allowed
+    hit = orch.answer("Q?", "alice", source_ids=("src_q",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert hit.allowed and hit.from_cache
+    (store.gen_dir(pub.generation) / "hidden_names.json").unlink()
+    for _ in range(2):  # second call exercises the cache-hit path
+        res = orch.answer("Q?", "alice", source_ids=("src_q",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+        assert not res.allowed and res.message_id == "MSG-PRV-01"
+        assert res.answer == "" and res.evidence_ids == ()
+    orch2 = kr.AnswerOrchestrator(store, acl)
+    res2 = orch2.answer("Q?", "alice", source_ids=("src_q",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert not res2.allowed and res2.message_id == "MSG-PRV-01"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 'a :x b' AS c",
+        "SELECT 1 -- note :x here\n",
+        "SELECT 1 /* note :x */ AS c",
+        "SELECT 1 /* outer /* inner :x */ still :x */",
+        "SELECT [col :x] FROM t",
+        'SELECT "col :x" FROM t',
+        "SELECT 'it''s :x' AS c",
+        "SELECT [a]]:x] FROM t",
+    ],
+)
+def test_bind_named_params_leaves_literals_comments_brackets_unchanged(sql: str) -> None:
+    from autorag.engine.sql_connector import bind_named_params
+
+    assert bind_named_params(sql, {"x"}) == sql
+
+
+def test_bind_named_params_binds_code_text_only() -> None:
+    from autorag.engine.sql_connector import bind_named_params
+
+    out = bind_named_params("SELECT id FROM t WHERE a = :x AND b = ':x' -- :x\nAND c > :y AND d = :unknown", {"x", "y"})
+    assert out == "SELECT id FROM t WHERE a = %(x)s AND b = ':x' -- :x\nAND c > %(y)s AND d = :unknown"
+
+
+def test_sql_injection_value_returns_no_extra_rows_sqlexpress() -> None:
+    """Security: injection value " OR 1=1--" is data only; a ':v' inside a literal is not bound (live dummy DB)."""
+    import keyring
+    from autorag.engine import egress_guard as eg
+    from autorag.engine.sql_connector import ReadOnlySqlConnector
+    from autorag.proofs import prove_g5_refresh as pgr
+    live = pgr.live
+
+    base_svc = cfg_mod.ConfigService()
+    base_cfg = base_svc.load().to_dict()
+    base_cfg["sources"]["sql_server_enabled"] = True
+    base_cfg["sources"]["python_tds_enabled"] = True
+    base_cfg["sources"]["sql_driver"] = "python-tds"
+    base_cfg["network"]["allowed_hosts"] = ["127.0.0.1"]
+    built = base_svc._validate_and_build(
+        base_cfg,
+        unlocked_proof_keys=frozenset({"sources.sql_server_enabled", "sources.python_tds_enabled", "sources.sql_driver"}),
+    )
+
+    class _Svc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            return built
+
+    svc = _Svc()
+    settings = live._load_proof_settings(svc)
+    ro_user = str(settings["username"])
+    ro_pw = keyring.get_password(str(settings["keyring_service"]), ro_user)
+    if not ro_pw:
+        pytest.skip("Missing keyring credential for SQLEXPRESS dummy DB")
+    cafile = pgr._resolve_cafile(str(settings["tls_cafile"]))
+    host, port = str(settings["host"]), int(settings["port"])
+    db_name = "autorag_g5_bind_test"
+    tbl = "dbo.bind_facts"
+    drop = (
+        f"IF DB_ID(N'{db_name}') IS NOT NULL "
+        f"BEGIN ALTER DATABASE [{db_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{db_name}]; END;"
+    )
+    pgr._sqlcmd_exec(drop + f" CREATE DATABASE [{db_name}];")
+    try:
+        pgr._sqlcmd_exec(
+            f"CREATE TABLE {tbl} (id INT NOT NULL PRIMARY KEY, label NVARCHAR(200) NOT NULL); "
+            f"CREATE USER [{ro_user}] FOR LOGIN [{ro_user}]; ALTER ROLE [db_datareader] ADD MEMBER [{ro_user}]; "
+            f"GRANT SELECT ON {tbl} TO [{ro_user}]; "
+            f"INSERT INTO {tbl}(id, label) VALUES (1, N'alpha'); INSERT INTO {tbl}(id, label) VALUES (2, N'beta'); "
+            f"INSERT INTO {tbl}(id, label) VALUES (3, N'x :v');",
+            database=db_name,
+        )
+        guard = eg.EgressGuard.from_config(svc.load(), config_service=svc)
+        guard.allow_loopback_port(port)
+        with eg.LoopbackForwarder(host, port, config_service=svc, egress_guard=guard) as fwd:
+            guard.allow_loopback_port(fwd.listen_port)
+            conn = ReadOnlySqlConnector.for_sql_server(
+                host=fwd.listen_host, port=fwd.listen_port, database=db_name, username=ro_user, password=ro_pw,
+                allowed_tables=(tbl, "bind_facts"), tls_cafile=cafile,
+                expected_hostname=str(settings["expected_hostname"]), config_service=svc, egress_guard=guard,
+            )
+            try:
+                assert conn.test_connection().ok
+                evil = "' OR 1=1--"
+                assert conn.execute_query(f"SELECT id FROM {tbl} WHERE label = :v", {"v": evil}) == []
+                assert conn.execute_query(f"SELECT id FROM {tbl} WHERE label = :v", {"v": " OR 1=1--"}) == []
+                # ':v' inside the literal stays literal text: matches only the row whose label is exactly 'x :v'
+                rows = conn.execute_query(f"SELECT id FROM {tbl} WHERE label = 'x :v' AND id > :v", {"v": 0})
+                assert [r["id"] for r in rows] == [3]
+                rows = conn.execute_query(f"SELECT id FROM {tbl} WHERE label = 'x :v'", {"v": evil})
+                assert [r["id"] for r in rows] == [3]
+            finally:
+                conn.close()
+    finally:
+        pgr._sqlcmd_exec(drop)

@@ -22,6 +22,8 @@ from autorag.engine import refresh_contract as rc
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig, get_engine_setting, get_message
 
 _SNAPSHOTS_FILE_NAME = "source_snapshots.json"
+_DISCOVERY_SNAPSHOT_NAME = "snapshot.json"
+_HIDDEN_NAMES_NAME = "hidden_names.json"
 _RUN_FAILED = "failed"
 _DEFAULT_ACL_VERSION = "v0"
 _UNSET = object()
@@ -520,6 +522,10 @@ class RefreshCoordinator:
                 ks.ITEMS_FILE_NAME: merged_items,
                 _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
             }
+            for carried in (_DISCOVERY_SNAPSHOT_NAME, _HIDDEN_NAMES_NAME):
+                carried_bytes = read_active_file(carried)
+                if carried_bytes is not None:
+                    payload[carried] = carried_bytes
             return payload, new_marks
 
         cursors = [c.cursor for c in captures]
@@ -584,12 +590,13 @@ class AnswerOrchestrator:
         pack_names: set[str] = set()
         if reader is not None:
             gen_dir = reader._store.gen_dir(reader.gen_id)  # noqa: SLF001
-            snap_file = gen_dir / "snapshot.json"
-            if snap_file.exists():
-                snapshot = discovery.read_snapshot(reader.read_file("snapshot.json"))
-            hidden_file = gen_dir / "hidden_names.json"
-            if hidden_file.exists():
-                loaded_json = json.loads(reader.read_file("hidden_names.json").decode("utf-8"))
+            manifest = json.loads((gen_dir / ks.MANIFEST_NAME).read_text(encoding="utf-8"))
+            listed = set(manifest.get("files", {}))
+            # Fail closed: a file the manifest lists must exist and parse; missing -> refusal (MSG-PRV-01).
+            if _DISCOVERY_SNAPSHOT_NAME in listed or (gen_dir / _DISCOVERY_SNAPSHOT_NAME).exists():
+                snapshot = discovery.read_snapshot(reader.read_file(_DISCOVERY_SNAPSHOT_NAME))
+            if _HIDDEN_NAMES_NAME in listed or (gen_dir / _HIDDEN_NAMES_NAME).exists():
+                loaded_json = json.loads(reader.read_file(_HIDDEN_NAMES_NAME).decode("utf-8"))
                 if not isinstance(loaded_json, list):
                     raise ValueError(get_message("MSG-PRV-01"))
                 pack_names.update(str(n) for n in loaded_json if str(n).strip())
