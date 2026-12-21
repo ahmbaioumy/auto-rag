@@ -27,4 +27,4 @@ Durable project base for **Auto-RAG** — a 100% offline, domain-agnostic local 
 - **Inner Kit (`I`):** [CX_Knowledge_Assistant_Build_Kit](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/CLAUDE.md)
 - **Installed Project Skills (8):** `C:\Users\lenovo\Desktop\Auto_RAG\.claude\skills\`
 - **Kit Skills (23):** `CX_Knowledge_Assistant_Build_Kit\.claude\skills\`
-- **Product Code:** Not created yet; location decided in G0/G1 work order.
+- **Product Code:** `autorag\` (engine, proofs, tests) in this repo; G0–G2 closed, G3 engineering done, exit pending green CI.

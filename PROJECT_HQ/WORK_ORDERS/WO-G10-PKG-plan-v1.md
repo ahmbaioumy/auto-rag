@@ -16,7 +16,7 @@ Paths: R = autorag; W = PROJECT_HQ/WORK_ORDERS; K = AutoRAG_Opus_Handoff/auto_ra
 
 ## Scope and gate boundary
 IN: clean portable extraction/launch, complete artifact provenance, rollback, coordinated backup/restore, bundled guide, local incident support, standard-user uninstall and actual bounded owner-approved Stage 1 pilot.
-OUT: MSI/services/drivers, firewall/certificate/NTFS setup, shared-PC/RDP deployment, auto-updaters, telemetry upload, cloud support, production rollout and cosmetic packaging.
+Excluded from POC (post-POC): MSI/services/drivers, firewall/certificate/NTFS setup, shared-PC/RDP deployment, auto-updaters, telemetry upload, cloud support, production rollout and cosmetic packaging.
 DONE = G10 kit criteria + no wrong numbers + no data/privacy leaks + no security holes + offline-only + OWN-10 admin simplicity. Engineering readiness and human acceptance are separate records.
 Entry: integrated G3-G6 knowledge/answers/refresh/documents, G7 measured envelope, G8 UI/usability and G9 security/resource controls; plans or synthetic-only reports cannot substitute for completed prerequisite evidence.
 G6/G7 split remains intact: package only approved document/embedding/reranker artifacts and configuration; G7 eligibility controls reranker enablement, not mere artifact presence.
