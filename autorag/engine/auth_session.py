@@ -23,6 +23,14 @@ from autorag.engine.config import ConfigService, EngineConfig
 
 _CLAIM_KEYS = frozenset({"principal_id", "session_generation", "issued_at", "last_seen_at"})
 _SECTION = "g9_security"
+MSG_VAULT = "MSG-ACC-04"
+MSG_REVOKED = "MSG-ACC-02"
+MSG_LOCKED = "MSG-ACC-03"
+MSG_WEAK_METHOD = "MSG-SEC-02"
+MSG_PASSWORD_RULE = "MSG-SEC-01"
+MSG_ROLE_IN_USE = "MSG-SEC-03"
+MSG_LAST_ADMIN = "MSG-SEC-04"
+MSG_EXISTS = "MSG-SEC-07"
 
 
 class AuthError(RuntimeError):
@@ -62,7 +70,7 @@ def generate_signing_key(config_service: ConfigService | None = None) -> bytes:
 def load_signing_key(getter: Callable[[], bytes | None], config_service: ConfigService | None = None) -> bytes:
     """Read the signing key from the vault; any failure or short key fails closed with MSG-ACC-04 (no fallback)."""
     svc = _svc(config_service)
-    failure = AuthError("MSG-ACC-04", svc.get_message("MSG-ACC-04-DETAIL"))
+    failure = AuthError(MSG_VAULT, svc.get_message("MSG-ACC-04-DETAIL"))
     try:
         key = getter()
     except Exception as exc:
@@ -93,7 +101,7 @@ class SessionTokenCodec:
     ) -> None:
         self._svc = _svc(config_service)
         if not isinstance(key, bytes) or len(key) < int(self._svc.engine_setting(_SECTION, "signing_key_bytes")):
-            raise AuthError("MSG-ACC-04", self._svc.get_message("MSG-ACC-04-DETAIL"))
+            raise AuthError(MSG_VAULT, self._svc.get_message("MSG-ACC-04-DETAIL"))
         self._key = key
         self._sep = str(self._svc.engine_setting(_SECTION, "token_separator"))
         self._idle = timedelta(minutes=int(cfg.get("auth.session_idle_timeout_min"))).total_seconds()
@@ -159,7 +167,7 @@ class SessionTokenCodec:
         now = self._clock()
         if claims.issued_at > now or claims.last_seen_at > now or claims.last_seen_at < claims.issued_at:
             raise deny(self._svc)
-        revoked = AuthError("MSG-ACC-02", self._svc.get_message("MSG-ACC-02"))
+        revoked = AuthError(MSG_REVOKED, self._svc.get_message(MSG_REVOKED))
         if now - claims.issued_at > self._absolute or now - claims.last_seen_at > self._idle:
             raise revoked
         if claims.session_generation != int(current_generation):
@@ -182,9 +190,10 @@ class SessionTokenCodec:
 def _check_policy(cfg: EngineConfig, svc: ConfigService) -> None:
     method_key = "auth.hashing"
     if str(cfg.get(method_key)) != str(svc.engine_setting(_SECTION, "hash_scheme")):
-        raise AuthError("MSG-SEC-02", svc.get_message("MSG-SEC-02", config_key=method_key))
+        raise AuthError(MSG_WEAK_METHOD, svc.get_message(MSG_WEAK_METHOD, config_key=method_key))
     if bool(cfg.get("auth.allow_weak_hashing")):
-        raise AuthError("MSG-SEC-02", svc.get_message("MSG-SEC-02", config_key="auth.allow_weak_hashing"))
+        weak_key = "auth.allow_weak_hashing"
+        raise AuthError(MSG_WEAK_METHOD, svc.get_message(MSG_WEAK_METHOD, config_key=weak_key))
 
 
 def _derive(password: str, salt: bytes, iterations: int, svc: ConfigService) -> bytes:
@@ -196,7 +205,7 @@ def check_new_password(password: str, cfg: EngineConfig, config_service: ConfigS
     svc = _svc(config_service)
     key = "auth.min_password_length"
     if not isinstance(password, str) or len(password) < int(cfg.get(key)):
-        raise AuthError("MSG-SEC-01", svc.get_message("MSG-SEC-01", config_key=key))
+        raise AuthError(MSG_PASSWORD_RULE, svc.get_message(MSG_PASSWORD_RULE, config_key=key))
 
 
 def hash_password(password: str, cfg: EngineConfig, *, config_service: ConfigService | None = None) -> str:

@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from autorag.engine.audit import AuditStore
+from autorag.engine.audit import AuditStore, scrub_text
 from autorag.engine.config import ConfigService, EngineConfig, get_message, get_prompt
 from autorag.engine.egress_guard import (
     EgressBlockedError,
@@ -50,6 +50,59 @@ class ModelAdapterError(RuntimeError):
 
 
 LlmLoopbackError = ModelAdapterError
+
+
+class ModelStoppedError(ModelAdapterError):
+    """The caller's deadline passed or the caller cancelled; carries the catalogue message ID, never an answer."""
+
+    message_id = ""
+
+
+class ModelDeadlineError(ModelStoppedError):
+    """conversation.max_answer_sec (end-to-end budget) ran out: MSG-OFF-05, no partial answer."""
+
+    message_id = "MSG-OFF-05"
+
+
+class ModelCancelledError(ModelStoppedError):
+    """The caller cancelled the request: MSG-SEC-05, never reported as a completed answer."""
+
+    message_id = "MSG-SEC-05"
+
+
+class CancelToken:
+    """Thread-safe cancel flag that also wakes callers queued on an adapter condition."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self._guard = threading.Lock()
+        self._conds: list[threading.Condition] = []
+
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def _attach(self, cond: threading.Condition) -> None:
+        with self._guard:
+            self._conds.append(cond)
+
+    def _detach(self, cond: threading.Condition) -> None:
+        with self._guard:
+            if cond in self._conds:
+                self._conds.remove(cond)
+
+    def cancel(self) -> None:
+        self._event.set()
+        with self._guard:
+            waiting = list(self._conds)
+        for cond in waiting:
+            with cond:
+                cond.notify_all()
+
+
+def request_deadline(cfg: EngineConfig, *, now: float | None = None) -> float:
+    """One monotonic deadline at request admission from conversation.max_answer_sec; every stage uses the remainder."""
+    base = time.monotonic() if now is None else now
+    return base + float(cfg.get("conversation.max_answer_sec"))
 
 
 def validate_loopback_endpoint(url: str, *, config_service: ConfigService | None = None) -> None:
@@ -221,32 +274,81 @@ class LocalModelAdapter:
             details=details,
         )
 
-    def _acquire_slot(self, port: int) -> None:
+    def _stop_reason(self, deadline: float | None, cancel: CancelToken | None) -> str | None:
+        if cancel is not None and cancel.is_cancelled():
+            return "cancelled"
+        if deadline is not None and time.monotonic() >= deadline:
+            return "deadline_exceeded"
+        return None
+
+    def _stopped(self, reason: str, port: int) -> ModelStoppedError:
+        """Audit and build the stop error (MSG-OFF-05 for the deadline, MSG-SEC-05 for cancel)."""
+        err_cls: type[ModelStoppedError] = ModelCancelledError if reason == "cancelled" else ModelDeadlineError
+        mid = err_cls.message_id
+        self._record_audit(
+            kind="model_refusal",
+            rule_id=mid,
+            port=port,
+            details={"slot_name": self._slot.slot_name, "reason": reason},
+        )
+        return err_cls(f"{mid}: {self.config_service.get_message(mid)}")
+
+    def _acquire_slot(self, port: int, deadline: float | None = None, cancel: CancelToken | None = None) -> None:
+        stop: str | None = None
+        overflow = False
         with self._cond:
-            if self._in_flight < self._slot.max_concurrent_requests:
-                self._in_flight += 1
-                return
-            if self._waiting >= self._slot.pending_limit:
-                msg = self.config_service.get_message("MSG-OFF-06")
-                self._record_audit(
-                    kind="model_refusal",
-                    rule_id="MSG-OFF-06",
-                    port=port,
-                    details={"slot_name": self._slot.slot_name, "reason": "pending_limit_exceeded"},
-                )
-                raise ModelAdapterError(f"MSG-OFF-06: {msg}")
-            self._waiting += 1
+            if cancel is not None:
+                cancel._attach(self._cond)
             try:
-                while self._in_flight >= self._slot.max_concurrent_requests:
-                    self._cond.wait()
-                self._in_flight += 1
+                stop = self._stop_reason(deadline, cancel)
+                if stop is None:
+                    if self._in_flight < self._slot.max_concurrent_requests:
+                        self._in_flight += 1
+                        return
+                    if self._waiting >= self._slot.pending_limit:
+                        overflow = True
+                    else:
+                        self._waiting += 1
+                        try:
+                            while self._in_flight >= self._slot.max_concurrent_requests:
+                                stop = self._stop_reason(deadline, cancel)
+                                if stop is not None:
+                                    break
+                                remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+                                self._cond.wait(timeout=remaining)
+                            if stop is None:
+                                stop = self._stop_reason(deadline, cancel)
+                            if stop is None:
+                                self._in_flight += 1
+                                return
+                        finally:
+                            self._waiting -= 1
+                            if stop is not None:
+                                self._cond.notify()
             finally:
-                self._waiting -= 1
+                if cancel is not None:
+                    cancel._detach(self._cond)
+        if overflow:
+            msg = self.config_service.get_message("MSG-OFF-06")
+            self._record_audit(
+                kind="model_refusal",
+                rule_id="MSG-OFF-06",
+                port=port,
+                details={"slot_name": self._slot.slot_name, "reason": "pending_limit_exceeded"},
+            )
+            raise ModelAdapterError(f"MSG-OFF-06: {msg}")
+        assert stop is not None
+        raise self._stopped(stop, port)
 
     def _release_slot(self) -> None:
         with self._cond:
             self._in_flight = max(0, self._in_flight - 1)
-            self._cond.notify()
+            self._cond.notify_all()
+
+    def _scrub(self, text: str) -> str:
+        if self.audit_store is not None:
+            return self.audit_store.scrub(text)
+        return scrub_text(text)
 
     def _resolve_system_prompt(self, system_prompt: str | None) -> str:
         if system_prompt is not None:
@@ -262,8 +364,14 @@ class LocalModelAdapter:
         *,
         system_prompt: str | None = None,
         schema_name: str = "intent_classification",
+        deadline: float | None = None,
+        cancel: CancelToken | None = None,
     ) -> dict[str, Any]:
-        """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries."""
+        """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
+
+        `deadline` (monotonic, from request_deadline) and `cancel` bound the whole call: queue wait, generation and
+        retries share one budget, and a stopped request never returns an answer.
+        """
         self.egress_guard.ensure_healthy()
         active = self._slot
         validate_loopback_endpoint(active.endpoint_url)
@@ -297,7 +405,7 @@ class LocalModelAdapter:
         if not assert_no_db_credentials(payload):
             raise ModelAdapterError(self.config_service.get_message("MSG-MOD-06"))
 
-        self._acquire_slot(port)
+        self._acquire_slot(port, deadline, cancel)
         try:
             last_error: Exception | None = None
             with build_guarded_httpx_client(
@@ -306,9 +414,17 @@ class LocalModelAdapter:
                 timeout=active.request_timeout_sec,
             ) as client:
                 for attempt in range(1 + max(0, int(active.malformed_output_retries))):
+                    stop = self._stop_reason(deadline, cancel)
+                    if stop is not None:
+                        raise self._stopped(stop, port)
+                    call_timeout = float(active.request_timeout_sec)
+                    if deadline is not None:
+                        call_timeout = max(0.0, min(call_timeout, deadline - time.monotonic()))
                     try:
                         self.egress_guard.ensure_healthy()
-                        resp = client.post(f"{base_url}/v1/" + "ch" + "at/completions", json=payload)
+                        resp = client.post(
+                            f"{base_url}/v1/" + "ch" + "at/completions", json=payload, timeout=call_timeout
+                        )
                         if not self.egress_guard.is_healthy():
                             resp.close()
                             self.egress_guard.ensure_healthy()
@@ -316,6 +432,9 @@ class LocalModelAdapter:
                         body = resp.json()
                         content = body["choices"][0]["message"]["content"]
                         parsed_json = parse_json_schema_content(content, required_keys)
+                        late_stop = self._stop_reason(deadline, cancel)
+                        if late_stop is not None:
+                            raise self._stopped(late_stop, port)
                         self.egress_guard.ensure_healthy()
                         correlation_id = uuid.uuid4().hex
                         self._record_audit(
@@ -349,11 +468,16 @@ class LocalModelAdapter:
                             "attempts": attempt + 1,
                             "db_credentials_in_payload": False,
                         }
+                    except ModelStoppedError:
+                        raise
                     except (httpx.HTTPError, ModelAdapterError, KeyError, IndexError, TypeError, ValueError) as exc:
                         self.egress_guard.ensure_healthy()
                         last_error = exc
                         continue
 
+            final_stop = self._stop_reason(deadline, cancel)
+            if final_stop is not None:
+                raise self._stopped(final_stop, port)
             msg_off_05 = self.config_service.get_message("MSG-OFF-05")
             self._record_audit(
                 kind="model_refusal",
@@ -365,7 +489,7 @@ class LocalModelAdapter:
                     "reason": type(last_error).__name__ if last_error else "unknown",
                 },
             )
-            raise ModelAdapterError(f"MSG-OFF-05: {msg_off_05} ({last_error})")
+            raise ModelAdapterError(f"MSG-OFF-05: {msg_off_05} ({self._scrub(str(last_error))})")
         finally:
             self._release_slot()
 

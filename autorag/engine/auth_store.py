@@ -24,6 +24,11 @@ from typing import Any
 
 from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import (
+    MSG_EXISTS,
+    MSG_LAST_ADMIN,
+    MSG_LOCKED,
+    MSG_REVOKED,
+    MSG_ROLE_IN_USE,
     AuthError,
     SessionClaims,
     SessionTokenCodec,
@@ -38,6 +43,7 @@ _SECTION = "g9_security"
 _EPOCH_KEY = "acl_epoch"
 _SEEDED_KEY = "roles_seeded"
 _RULE_ID = "CORE-AUTH-01"
+_CAUSE_LOCKED = "locked"
 _LEDGER_FIELDS = ("principal_id", "action", "acl_epoch", "timestamp", "prev_sha256")
 
 
@@ -232,13 +238,13 @@ class AuthStore:
     def delete_role(self, name: str) -> None:
         with self._tx() as conn:
             if self._role_in_use(conn, name):
-                raise AuthError("MSG-SEC-03", self.svc.get_message("MSG-SEC-03", role=name))
+                raise AuthError(MSG_ROLE_IN_USE, self.svc.get_message(MSG_ROLE_IN_USE, role=name))
             conn.execute("DELETE FROM roles WHERE name = ?", (name,))
 
     def rename_role(self, old: str, new: str) -> None:
         with self._tx() as conn:
             if self._role_in_use(conn, old):
-                raise AuthError("MSG-SEC-03", self.svc.get_message("MSG-SEC-03", role=old))
+                raise AuthError(MSG_ROLE_IN_USE, self.svc.get_message(MSG_ROLE_IN_USE, role=old))
             conn.execute("UPDATE roles SET name = ? WHERE name = ?", (new, old))
 
     # ---- accounts --------------------------------------------------------------------------------------------------
@@ -265,7 +271,7 @@ class AuthStore:
                         raise deny(self.svc)
                     conn.execute("INSERT INTO user_roles (principal_id, role_name) VALUES (?, ?)", (principal_id, role))
         except sqlite3.IntegrityError as exc:
-            raise AuthError("MSG-SEC-07", self.svc.get_message("MSG-SEC-07", principal_id=principal_id)) from exc
+            raise AuthError(MSG_EXISTS, self.svc.get_message(MSG_EXISTS, principal_id=principal_id)) from exc
         self._audit("user_created", principal_id, acl_epoch=self.acl_epoch())
 
     def _verify_or_dummy(self, row: sqlite3.Row | None, password: str) -> bool:
@@ -309,8 +315,8 @@ class AuthStore:
                     else:
                         conn.execute("UPDATE users SET failed_attempts = ? WHERE principal_id = ?", (failed, principal_id))
         if locked_minutes:
-            self._audit("login_failure", principal_id, reason="locked")
-            raise AuthError("MSG-ACC-03", self.svc.get_message("MSG-ACC-03", minutes=locked_minutes))
+            self._audit("login_failure", principal_id, cause=_CAUSE_LOCKED)
+            raise AuthError(MSG_LOCKED, self.svc.get_message(MSG_LOCKED, minutes=locked_minutes))
         if failure:
             self._audit("login_failure", principal_id)
             if newly_locked:
@@ -327,7 +333,7 @@ class AuthStore:
         with closing(self._connect()) as conn:
             self._check_rollback(conn)
             row = self._user(conn, claims.principal_id)
-        revoked = AuthError("MSG-ACC-02", self.svc.get_message("MSG-ACC-02"))
+        revoked = AuthError(MSG_REVOKED, self.svc.get_message(MSG_REVOKED))
         if row is None or not row["active"]:
             raise revoked
         return self.codec.verify(token, current_generation=int(row["session_generation"]))
@@ -340,7 +346,7 @@ class AuthStore:
 
     def _guard_last_admin(self, conn: sqlite3.Connection, before: int) -> None:
         if before > 0 and self._admin_count(conn) == 0:
-            raise AuthError("MSG-SEC-04", self.svc.get_message("MSG-SEC-04"))
+            raise AuthError(MSG_LAST_ADMIN, self.svc.get_message(MSG_LAST_ADMIN))
 
     def _revoke(self, principal_id: str, action: str, change: Callable[[sqlite3.Connection], None], kind: str) -> None:
         """Atomic revocation: change + epoch/generation bump + ledger append + last-admin guard in one transaction."""

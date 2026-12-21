@@ -12,7 +12,7 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import structlog
 
@@ -71,12 +71,79 @@ _INLINE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+_PII_PATTERNS: list[tuple[str, re.Pattern[str]]] | None = None
+_PII_MASK: str = ""
+_NUMERIC_ID_CLASS = "digit_run"
+
+
+def _pii_patterns() -> tuple[list[tuple[str, re.Pattern[str]]], str]:
+    """Floor PII value patterns (email/phone/long digit runs/card) from g1_config.yaml, compiled once."""
+    global _PII_PATTERNS, _PII_MASK
+    if _PII_PATTERNS is None:
+        svc = ConfigService()
+        floor = svc.engine_setting("sensitive_floor", "value_patterns")
+        ids = svc.engine_setting("g9_security", "audit_pii_pattern_ids")
+        compiled = [(str(i), re.compile(str(floor[i]))) for i in ids]
+        compiled.append(("card", re.compile(str(svc.engine_setting("sensitive_floor", "card_pattern")))))
+        _PII_MASK = str(svc.engine_setting("discovery_catalog", "mask_token"))
+        _PII_PATTERNS = compiled
+    return _PII_PATTERNS, _PII_MASK
+
+
+def _mask_pii(text: str) -> str:
+    patterns, token = _pii_patterns()
+    for _cid, pat in patterns:
+        text = pat.sub(token, text)
+    return text
+
+
+def _mask_numeric_id(value: int | float) -> Any:
+    """Whole numbers that look like customer/phone IDs (long digit runs) are masked, not just text patterns."""
+    patterns, token = _pii_patterns()
+    text = str(value)
+    for cid, pat in patterns:
+        if cid == _NUMERIC_ID_CLASS and pat.fullmatch(text):
+            return token
+    return value
+
+
+def _known_pattern(known: Iterable[str]) -> re.Pattern[str] | None:
+    values = sorted({str(k) for k in known if str(k)}, key=len, reverse=True)
+    if not values:
+        return None
+    return re.compile(
+        "(?<![A-Za-z0-9])(?:" + "|".join(re.escape(v) for v in values) + ")(?![A-Za-z0-9])", re.IGNORECASE
+    )
+
+
+def scrub_text(text: str, known: Iterable[str] = ()) -> str:
+    """Redact secrets and PII patterns, then mask every registered known-sensitive value (hidden names, short IDs)."""
+    result = redact_string(text)
+    pat = _known_pattern(known)
+    if pat is not None:
+        result = pat.sub(_pii_patterns()[1], result)
+    return result
+
+
+def _mask_known_obj(obj: Any, known: frozenset[str], pat: re.Pattern[str] | None) -> Any:
+    token = _pii_patterns()[1]
+    if isinstance(obj, dict):
+        return {k: _mask_known_obj(v, known, pat) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_mask_known_obj(v, known, pat) for v in obj]
+    if isinstance(obj, str) and pat is not None:
+        return pat.sub(token, obj)
+    if isinstance(obj, (int, float)) and not isinstance(obj, bool) and str(obj) in known:
+        return token
+    return obj
+
+
 def redact_string(text: str) -> str:
-    """Strip inline credentials, API keys, bearer tokens, and connection-string passwords."""
+    """Strip inline credentials, API keys, bearer tokens, connection-string passwords and PII value patterns."""
     result = text
     for pattern, repl in _INLINE_PATTERNS:
         result = pattern.sub(repl, result)
-    return result
+    return _mask_pii(result)
 
 
 def redact_value(value: Any, *, key_name: str = "", log_sensitive_text: bool = False) -> Any:
@@ -100,6 +167,8 @@ def redact_value(value: Any, *, key_name: str = "", log_sensitive_text: bool = F
         return [redact_value(item, log_sensitive_text=log_sensitive_text) for item in value]
     if isinstance(value, str):
         return redact_string(value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _mask_numeric_id(value)
     return value
 
 
@@ -228,7 +297,16 @@ class AuditStore:
         self.db_path = Path(db_path)
         self.log_sensitive_text = log_sensitive_text
         self.busy_timeout_sec = busy_timeout_sec
+        self._known_sensitive: set[str] = set()
         self.ensure_schema()
+
+    def add_sensitive_values(self, values: Iterable[Any]) -> None:
+        """Register exact values (hidden table/document names, short customer IDs) that must never be written."""
+        self._known_sensitive.update(str(v) for v in values if str(v))
+
+    def scrub(self, text: str) -> str:
+        """Scrub free text (exception strings) with the same rules as audit details."""
+        return scrub_text(text, self._known_sensitive)
 
     def _connect(self) -> sqlite3.Connection:
         if self.busy_timeout_sec is None:
@@ -419,6 +497,9 @@ class AuditStore:
         )
         ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
         safe_details = redact_mapping(details or {}, log_sensitive_text=self.log_sensitive_text)
+        safe_details = _mask_known_obj(
+            safe_details, frozenset(self._known_sensitive), _known_pattern(self._known_sensitive)
+        )
         details_str = json.dumps(safe_details, sort_keys=True)
         row = conn.execute("SELECT event_hash FROM audit_events ORDER BY id DESC LIMIT 1").fetchone()
         prev_hash = str(row[0]) if row is not None else _GENESIS_HASH

@@ -64,6 +64,8 @@ g9_security:
   hash_digest: sha256
   hash_separator: "$"
   token_separator: "."
+  # Floor value-pattern ids (sensitive_floor.value_patterns) masked in every audit/log string and long-digit number.
+  audit_pii_pattern_ids: [email, phone_plus, phone_plain, digit_run]
   ledger_genesis: "0000000000000000000000000000000000000000000000000000000000000000"
 
 pack_validator:

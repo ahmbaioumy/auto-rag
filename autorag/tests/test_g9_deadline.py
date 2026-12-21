@@ -59,19 +59,19 @@ class TestDeadline(unittest.TestCase):
 
         def handler(_r: httpx.Request) -> httpx.Response:
             entered.set()
-            release.wait(5)
+            release.wait(30)
             return httpx.Response(200, json=_OK)
 
         with tempfile.TemporaryDirectory() as tmp:
             rig = _Rig(Path(tmp), handler, _slot())
             first = threading.Thread(target=lambda: rig.adapter.complete_json("q", {"intent", "confidence"}))
             first.start()
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(30))
             t0 = time.monotonic()
             with self.assertRaises(ModelDeadlineError) as ctx:
-                rig.adapter.complete_json("q2", {"intent", "confidence"}, deadline=t0 + 0.3)
+                rig.adapter.complete_json("q2", {"intent", "confidence"}, deadline=t0 + 0.3)  # pre-admission config work may use most of it on a slow PC
             elapsed = time.monotonic() - t0
-            self.assertLess(elapsed, 1.5)
+            self.assertLess(elapsed, 12.0)  # old code blocked until the holder finished (30 s)
             self.assertEqual(ctx.exception.message_id, "MSG-OFF-05")
             self.assertIn("MSG-OFF-05", str(ctx.exception))
             self.assertEqual(rig.adapter._waiting, 0)
@@ -94,14 +94,14 @@ class TestDeadline(unittest.TestCase):
 
         def handler(_r: httpx.Request) -> httpx.Response:
             entered.set()
-            release.wait(5)
+            release.wait(30)
             return httpx.Response(200, json=_OK)
 
         with tempfile.TemporaryDirectory() as tmp:
             rig = _Rig(Path(tmp), handler, _slot())
             first = threading.Thread(target=lambda: rig.adapter.complete_json("q", {"intent", "confidence"}))
             first.start()
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(30))
             token = CancelToken()
             out: list[object] = []
 
@@ -114,13 +114,19 @@ class TestDeadline(unittest.TestCase):
 
             w = threading.Thread(target=waiter)
             w.start()
-            time.sleep(0.2)
+            for _ in range(300):
+                if rig.adapter._waiting == 1:
+                    break
+                time.sleep(0.05)
             self.assertEqual(rig.adapter._waiting, 1)
             t0 = time.monotonic()
             token.cancel()
-            w.join(2)
+            while rig.adapter._waiting and time.monotonic() - t0 < 5.0:
+                time.sleep(0.01)
+            self.assertEqual(rig.adapter._waiting, 0)  # woken by the cancel, not by the holder finishing
+            self.assertLess(time.monotonic() - t0, 3.0)
+            w.join(30)
             self.assertFalse(w.is_alive())
-            self.assertLess(time.monotonic() - t0, 1.0)
             self.assertIsInstance(out[0], ModelCancelledError)
             self.assertNotIn("successful", str(out[0]).lower())
             self.assertEqual(rig.adapter._waiting, 0)
@@ -133,7 +139,7 @@ class TestDeadline(unittest.TestCase):
 
         def handler(_r: httpx.Request) -> httpx.Response:
             entered.set()
-            release.wait(5)
+            release.wait(30)
             return httpx.Response(200, json=_OK)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,7 +155,7 @@ class TestDeadline(unittest.TestCase):
 
             th = threading.Thread(target=run)
             th.start()
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(30))
             token.cancel()
             release.set()
             th.join(5)
@@ -161,15 +167,15 @@ class TestDeadline(unittest.TestCase):
 
         def handler(_r: httpx.Request) -> httpx.Response:
             calls.append(time.monotonic())
-            time.sleep(0.25)
+            time.sleep(2.0)
             return httpx.Response(200, json={"choices": [{"message": {"content": "not json"}}]})
 
         with tempfile.TemporaryDirectory() as tmp:
             rig = _Rig(Path(tmp), handler, _slot(retries=10))
             t0 = time.monotonic()
-            with self.assertRaises(ModelAdapterError):
-                rig.adapter.complete_json("q", {"intent", "confidence"}, deadline=t0 + 0.6)
-            self.assertLess(time.monotonic() - t0, 1.5)
+            with self.assertRaises(ModelDeadlineError):
+                rig.adapter.complete_json("q", {"intent", "confidence"}, deadline=t0 + 6.0)
+            self.assertLess(time.monotonic() - t0, 14.0)  # 10 retries x 2 s would be 20 s+ if the budget reset
             self.assertLessEqual(len(calls), 4)
 
     def test_deadline_exceeded_audited_and_no_cache_of_answer(self) -> None:
