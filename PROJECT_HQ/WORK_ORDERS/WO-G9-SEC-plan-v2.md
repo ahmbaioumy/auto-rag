@@ -16,7 +16,7 @@ Status: proposed plan; implementation requires the applicable PM stamp and separ
 ## Gate, scope and sequencing
 
 IN: local auth/session/bootstrap enforcement, record/document/column default deny, cache partition/invalidation, hostile content, bounded work/deadlines, overload recovery, offline behavior and hardware-bound capacity evidence.
-OUT: CSV bulk import and admin screens → G8; OD-06 off-box/share replication → post-POC/BACKLOG, not G10 POC scope. Local revocation durability and rollback protection remain mandatory.
+OUT: CSV bulk import and admin screens → G8; OD-06 off-box/share replication → not in G9; owned by G10; destination awaiting owner. Local revocation durability and rollback protection remain mandatory.
 S-A freezes and implements core auth_acl.sqlite/session/lockout/bootstrap controls and the existing adapter repair; coordinate shared-file ownership. It cannot claim integrated records/docs/columns acceptance.
 S-B requires G4+G5+G6 merged on master, exact SHAs recorded, and G7 timing/hardware harness available. Reuse that harness for saturation/recovery; do not build a second benchmark suite.
 Enumerate every active query/retrieval/model/citation/cache/export/refresh/admin/UI/API surface. Missing required engine behavior is HOLD; absent G8 screens are recorded as deferred, not passed.
@@ -50,7 +50,7 @@ Cover cold/warm caches, changed generation with unchanged watermarks, ACL/source
 | §5.1 no unauthenticated reveal | ACC-BOOT-022: unauthenticated loopback client and non-owning SID denied with MSG-ACC-01; zero bootstrap.token bytes. Verify OS access boundary and launcher handoff, not merely an application flag. |
 | §5.2 password policy | ACC-PWD-007: minimum length >=12, PBKDF2-SHA256 iterations >=600000, per-user random salt, compare_digest verification; reject weak/local hash settings and short create/reset passwords. |
 | §5.2 sql_table exclusion | ACC-SQLE-012: reject auth.method=sql_table at startup/save; app_users excluded from discovery, FTS/vector, model context and disclosures. |
-| §5.3 revocation lifecycle | Disable/delete/role-binding removal/policy revoke atomically advance ACL epoch and invalidate sessions; durable local revocation ledger; failed persistence fails closed; restart/rollback cannot resurrect access. OD-06 replication explicitly deferred. |
+| §5.3 revocation lifecycle | Disable/delete/role-binding removal/policy revoke atomically advance ACL epoch and invalidate sessions; durable local revocation ledger; failed persistence fails closed; restart/rollback cannot resurrect access. OD-06 replication: not in G9; owned by G10; destination awaiting owner. |
 | §5.3 lockout/reset | ACC-LOCK-010: five failures lock for configured 15 minutes; sixth attempt MSG-ACC-03; unlock/reset clears lockout appropriately, enforces password floor and increments session generation. |
 | §5.4 roles/last admin | ACC-ROLE-008: dependent role delete/rename blocked; BEGIN IMMEDIATE protects every admin-reducing mutation, including concurrent attempts to disable/demote/delete the sole admin. |
 | §5.5 sessions | Validate signed payload, authoritative principal/generation, configured 30-minute idle and 12-hour absolute limits; reset/disable/delete/role change invalidate tokens immediately; PM stdlib substitution preserves semantics. |
@@ -89,6 +89,10 @@ Preserve auth/session/lockout keys, locked local-auth/fail-closed/vault floors, 
 - F1: exact schema keys and end-to-end deadline; F2: explicit existing adapter wait/cancellation repair rather than duplicate admission code.
 - F3: §5/§7 one-to-one vectors including bootstrap SID, password/lockout, last admin, sql_table, vault and audit integrity; F4: phone/customer-ID canaries plus IPv6/UDP/child-env prevention.
 - F5: hard G4+G5+G6 merge prerequisite, four saturated tiers and mask/partial-revoke cache cases; PLAN-IMPROVEMENT: stdlib signed tokens, bounded core scope and G7 harness reuse.
-- Carry CSV/admin-screen completion to G8, including UI portions of ACC-ADMUI-020/ACC-SCOPE-021/ACC-BULK-023/ACC-MASK-024; engine security remains G9. BL-G5-04 startup/wake belongs to app-shell wiring; OD-06 replication is post-POC BACKLOG.
+- Carry CSV/admin-screen completion to G8, including UI portions of ACC-ADMUI-020/ACC-SCOPE-021/ACC-BULK-023/ACC-MASK-024; engine security remains G9. BL-G5-04 startup/wake belongs to app-shell wiring; OD-06 replication: not in G9; owned by G10; destination awaiting owner.
 - Exit: exact tested revision, surface inventory, fixture/oracle hashes, nonempty counts, auth/cache/admission traces, canary/egress results, real-model runs, hardware/timings/recovery, OWN-10/manual proof and review dispositions. Affected tests locally; full suite on authorized private Windows CI.
 - Authorization boundary: plan only; no implementation, kit edit, commit, push, CI submission or gate closure authorized here. Missing required evidence means HOLD; deferred UI/replication is not reported as tested.
+
+## Amendment 2026-12-22 (top PM ruling)
+
+OD-06 off-box/share replication wording changed in three places (OUT line, §5.3 revocation row, carry-over list) to: "not in G9; owned by G10; destination awaiting owner". No G9 build change.
