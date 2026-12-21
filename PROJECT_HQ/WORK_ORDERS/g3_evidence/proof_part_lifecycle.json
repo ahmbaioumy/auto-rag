@@ -95,7 +95,8 @@
         "rows_current": 452
       },
       "id": "report_coverage",
-      "passed": true
+      "passed": true,
+      "sanitized_occurrences": 168
     },
     {
       "gen1": {
@@ -278,12 +279,12 @@
     {
       "id": "crash_concurrent_readers",
       "observations": [
-        174,
-        177,
+        182,
         179,
-        175,
-        177,
-        176
+        180,
+        180,
+        180,
+        178
       ],
       "passed": true
     },
@@ -333,49 +334,49 @@
     {
       "id": "phase_timings_within_cap",
       "passed": true,
-      "total_seconds": 161.828
+      "total_seconds": 237.333
     }
   ],
   "data": {
     "crash_summary": [
       {
         "active": 1,
-        "observations": 174,
+        "observations": 182,
         "step": 1
       },
       {
         "active": 1,
-        "observations": 177,
+        "observations": 179,
         "step": 2
       },
       {
         "active": 1,
-        "observations": 179,
+        "observations": 180,
         "step": 3
       },
       {
         "active": 1,
-        "observations": 175,
+        "observations": 180,
         "step": 4
       },
       {
         "active": 2,
-        "observations": 177,
+        "observations": 180,
         "step": 5
       },
       {
         "active": 2,
-        "observations": 176,
+        "observations": 178,
         "step": 6
       }
     ],
     "determinism": {
       "gen1_items_sha256": "947700ac608d60d671f198e8bf56773eb80869e463c511d0e622ebfb118e0d9c",
       "gen1_manifest_sha256": "b65642fbce0496dd04493e39c3be76c981b8931d2c68ad00c05ce9f6f9f276a9",
-      "gen1_report_sha256": "0783a68d8e1850fd4d6a313fba857800250c0762a42e650471a76b88ddbbaade",
+      "gen1_report_sha256": "e7ef501057c6698a120bfd1a21b0d356837ee8b811ad2aff204e89da5829e8bf",
       "gen2_items_sha256": "99c4364863c2c348ba88fc61207d417942eb56726a88519ad25aa2baacce026b",
       "gen2_manifest_sha256": "724e59dcd495b110b3996c6ff0573e779aa61488956090445d7da02fe5dd295b",
-      "gen2_report_sha256": "9b6140a86f32e1c4de46e5bc4c3292ec772313754b49de32b70d18bf6c86953a"
+      "gen2_report_sha256": "76dd374435304db27d07c7dd5a706abd3cd90c59748e26d127e6c83ea866e161"
     },
     "import": {
       "gen1_items": 476,
@@ -501,33 +502,33 @@
   "run_info": {
     "cap_seconds": 540.0,
     "command": "python -m autorag.proofs.prove_g3_knowledge --part lifecycle",
-    "generated": "2026-12-19T12:21:12+00:00",
+    "generated": "2026-12-21T19:05:03+00:00",
     "phase_seconds": {
-      "crash_matrix": 111.842,
-      "import": 10.922,
-      "property_loop": 0.161,
-      "publish_and_answers": 4.504,
-      "reports": 15.245
+      "crash_matrix": 142.739,
+      "import": 13.984,
+      "property_loop": 0.21,
+      "publish_and_answers": 5.042,
+      "reports": 42.205
     },
     "python": "3.12.16",
     "revision": {
       "bound_file_sha256": {
         "autorag/engine/knowledge_model.py": "00e59aba6bfb46236d727722ef820d718bf576de0ae759917a79fa4e792835ea",
-        "autorag/engine/metric_guards.py": "9dc3e8ed5cbd5e1c31ae9a2a901a875da09a8c5e4241e44742ec8efd008da7b0",
+        "autorag/engine/metric_guards.py": "74f50d3c956edc6c271973c68c15ca5ea26bc073dedfe43145b5c2add6c63fe7",
         "autorag/proofs/g3_import_probe.py": "38a7728f44556366e2961945ed0e3ee521fe5f5be6ac1ee120bcd8f098e84b7b",
-        "autorag/proofs/g3_leakscan.py": "e7d5f78c3f7a235afb0c5dfdce4b86e6377cabc414867551844fe4e8fe1dab61",
+        "autorag/proofs/g3_leakscan.py": "2e5ddb0dc7353b03b073564a40a6601bdc9dbd7008027a565cb5e38cdc75527b",
         "autorag/proofs/g3_proof_child.py": "7e99b5491d613cf18d80cfbc341a9e25383272783c87f1983c55ce7ed1bc1474",
         "autorag/proofs/g3_proof_common.py": "44e8c19ced55ac4cb7e36120d333da6aec48a58d4bff301a12c9a464088eede2",
         "autorag/proofs/g3_proof_crash.py": "d474b14d67bc2e51fb2717a51f460bb28d70ba28f4d790fa91773700b4114ac6",
-        "autorag/proofs/g3_proof_lifecycle.py": "85c72abb543dd3497876fb8a6a61112fe9f281394a21daabfa3d241613d35beb",
-        "autorag/proofs/g3_proof_live.py": "7a380156daa583441df029902687c9a68d49a78897e841d8ab2b2445c6b58ba6",
-        "autorag/proofs/g3_proof_settings.yaml": "1294f52538c05fc76af4d6f3786b5e9d0b7af87f7cde7ebce5c5787a72f80580",
-        "autorag/proofs/prove_g3_knowledge.py": "899d5c6124257ba2b316b081f4ddffaa56dd52a5b9281c19341ca222a3661be1"
+        "autorag/proofs/g3_proof_lifecycle.py": "18750202915f22d10dc3eb9a83f03774bedea9671ece7aa12436a514735cfd48",
+        "autorag/proofs/g3_proof_live.py": "326d5519cdac07be478f9516cfc44441eca1546976602d8729c5eb7b36b531a9",
+        "autorag/proofs/g3_proof_settings.yaml": "a46cd66ce6cca80138e64876b38f33787f7579ccd82d328b7617efed07d58d53",
+        "autorag/proofs/prove_g3_knowledge.py": "9b58e74f2cc4d94f0ad6ccad446748228a6487fbc6f7ccaa5418fd01179927d9"
       },
-      "changed_tracked_files": 6,
-      "head": "f0e4a318fad25233703e18eeed742f608e8ceddf"
+      "changed_tracked_files": 9,
+      "head": "a7d8ed025acad1636294b75d505267382d58f9b7"
     },
-    "total_seconds": 162.006,
+    "total_seconds": 237.648,
     "within_cap": true
   }
 }

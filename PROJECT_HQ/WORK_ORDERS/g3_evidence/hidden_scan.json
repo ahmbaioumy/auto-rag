@@ -12,8 +12,7 @@
   "result": "PASS",
   "scan": {
     "clean": true,
-    "files_fixture_scoped": 2,
-    "files_scanned": 18,
+    "files_scanned": 19,
     "files_with_hits": 0,
     "first_hit_file": null,
     "hits_by_representation": {
@@ -24,10 +23,9 @@
       "raw": 0,
       "s5b": 0
     },
-    "names_checked": 22,
-    "names_checked_fixture_scope": 8
+    "names_checked": 22
   },
-  "scanned_scope": "every file under g3_evidence (names, raw text, decoded text, HTML text and attributes, JSON strings) and G3-EVIDENCE.md; the pack-rendered fixture reports are checked against the fixture's own hidden names (ordinary words of the definitions can equal a sensitive column of the separate live database)",
+  "scanned_scope": "every file under g3_evidence and G3-EVIDENCE.md, against the full fixture and live forbidden-name set using every detector",
   "selftest": {
     "all_planted_found": true,
     "clean_control_hits": 0,
