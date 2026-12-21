@@ -1,7 +1,7 @@
 # WO-G5-REFRESH — Gate Evidence (Gate Fix Round 4)
 
-- **Worktree / Branch / Code Commit:** `C:\Users\lenovo\Desktop\Auto_RAG-g5` · `g5-build` · `37399a8` (`wo-g5-fix4`)
-- **Prior Commits:** `e246f8e` (`wo-g5-evidence-4`), `58ff3d0` (`wo-g5-fix3`), `80dd13f` (`wo-g5-fix2`), `99cc12c` (`wo-g5-evidence-3`), `fe17b9a` (`wo-g5-evidence-2`), `0c47b1b` (`wo-g5-fix1`), `28764eb` (`wo-g5-s2`), `ba7280e` (`wo-g5-s1`)
+- **Worktree / Branch / Code Commit:** `C:\Users\lenovo\Desktop\Auto_RAG-g5` · `g5-build` · `d4d06d8` (`wo-g5-fix4c`, test-only; product code is as reviewed at `7f0b28e`, `wo-g5-fix4b`)
+- **Prior Commits:** `7f0b28e` (`wo-g5-fix4b`), `a659658` (`wo-g5-evidence-5`), `37399a8` (`wo-g5-fix4`), `e246f8e` (`wo-g5-evidence-4`), `58ff3d0` (`wo-g5-fix3`), `80dd13f` (`wo-g5-fix2`), `99cc12c` (`wo-g5-evidence-3`), `fe17b9a` (`wo-g5-evidence-2`), `0c47b1b` (`wo-g5-fix1`), `28764eb` (`wo-g5-s2`), `ba7280e` (`wo-g5-s1`)
 - **Kit Restamp:** `MANIFEST.sha256` = `28b30af7a285e7f3f7d68646dd1e8734f91bd1a6df9045524bdbc2694e58775c`, `AutoRAG_v6.4_Agent_Kit.zip` = `13328f9679c5ce7b05b7f50cff49e4b6527337468cf628ea14197d758e6e1bca` (`249` members)
 
 ## Database Roles & Boundary (No Credentials Stored)
@@ -21,20 +21,27 @@ Verbatim final line (exit code `0`):
 G5_REFRESH_PROOF_PASS sql_steps=7 freshness=6 acl_checks=3 completeness=4 crash_replays=3 scheduler_runs=3 leakscan=clean
 ```
 
+## Verify 4 and Current Test State
+
+- **Verify 4 (agy Neon) PASS** on `7f0b28e` (A, B, C closed; no gate-blocking issue): `PROJECT_HQ/WORK_ORDERS/run-G5-verify4/attempt-1/result.json` (main repo).
+- **`d4d06d8` (after verify4, test-only):** the customer-field refusal test now warms the cache before the hide-list is removed. With the refusal check temporarily disabled it failed (`1 failed`); restored it passed (`1 passed`). With the check disabled the leak came from a fresh answer, because the cache key includes a hidden-names digest.
+- **Counts below:** run on the `d4d06d8` tree, one file per call, all exit `0`.
+- **Load flakes (PC busy):** the proof failed once on the child-ready wait (`prove_g5_refresh.py:482`) and passed on the first rerun (BL-G5-06). Two earlier full runs of `test_g5_refresh.py` had child-process wait timeouts (`3 failed, 55 passed`; `1 failed, 57 passed`) before the clean `58 passed` run.
+
 ## Gate Fix Round 4
 
 - **A (Fail-closed by field classification):** `knowledge_refresh.py` (`_source_has_customer_fields`, `_resolve_hidden_names`) now loads `sensitive.build_policy` (`autorag/engine/sensitive.py` + `autorag/config/g1_config.yaml` `sensitive_floor` + `discovery.ColumnInfo.sensitive` / `knowledge_import.hidden_names`) and checks whether the answer's source has any field classified as customer/personal data. When `privacy.mask_customer_data` is ON and any customer/personal field is present, a missing, unreadable, or empty hide-list refuses `MSG-PRV-01` (including on the cache-hit path), whether or not `hidden_names.json` was listed in `manifest.json` before. A source with zero customer/personal fields may answer without a hide-list. Unreadable classification refuses `MSG-PRV-01`. Tests: `test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit`, `test_source_with_zero_customer_fields_no_hidelist_answers`, `test_classification_unreadable_refused`.
 - **B (Publish must not drop privacy files):** `knowledge_store.py` (`_read_active_file`) + `knowledge_refresh.py` (`_merge_under_lock`, `RefreshCoordinator.publish`) + `refresh_contract.py` (`PublicationResult.message_id`) fail closed when the active generation's `manifest.json` lists `hidden_names.json` or `snapshot.json` and the file is missing or unreadable: no new generation is published, prior generation stays active, `refresh_runs` records `failed`, and `PublicationResult` returns `published=False` with `message_id="MSG-PRV-01"`. Test: `test_publish_fails_closed_when_privacy_file_missing_from_active_gen`.
 - **C (`bind_named_params` literal `%` escaping):** `sql_connector.py` (`bind_named_params`) escapes literal `%` as `%%` in copied SQL segments so `pytds` dict formatting (`operation % params`) preserves `LIKE '%a%'`, modulo `%`, and literal `'%(v)s'`. Tests: `test_bind_named_params_escapes_percent_in_code_and_literals`, `test_bind_named_params_like_and_literal_percent_sqlexpress` (live SQLEXPRESS dummy DB).
 - **Affected suites & proof (all exit 0):**
-  - `test_g5_acl.py`: `9 passed in 30.69s`
-  - `test_g5_refresh.py`: `56 passed in 107.81s (0:01:47)`
-  - `test_sql_connector.py`: `18 passed, 5 subtests passed in 15.97s`
-  - `test_sql_guard.py`: `21 passed, 87 subtests passed in 60.28s (0:01:00)`
-  - `test_g3_store.py`: `129 passed, 56 subtests passed in 151.07s (0:02:31)`
-  - `test_literal_scan.py`: `4 passed in 2.78s`
-  - `test_config.py`: `32 passed in 21.57s`
-  - `test_check_kit.py`: `13 passed, 5 subtests passed in 0.31s`
+  - `test_g5_acl.py`: `9 passed in 36.06s`
+  - `test_g5_refresh.py`: `58 passed in 322.20s (0:05:22)`
+  - `test_sql_connector.py`: `18 passed, 5 subtests passed in 41.86s`
+  - `test_sql_guard.py`: `21 passed, 87 subtests passed in 108.22s (0:01:48)`
+  - `test_g3_store.py`: `129 passed, 56 subtests passed in 230.51s (0:03:50)`
+  - `test_literal_scan.py`: `4 passed in 3.60s`
+  - `test_config.py`: `32 passed in 32.25s`
+  - `test_check_kit.py`: `13 passed, 5 subtests passed in 0.71s`
   - `-m autorag.proofs.prove_g5_refresh`: `G5_REFRESH_PROOF_PASS sql_steps=7 freshness=6 acl_checks=3 completeness=4 crash_replays=3 scheduler_runs=3 leakscan=clean`
 - **No kit files changed:** no restamp required.
 
