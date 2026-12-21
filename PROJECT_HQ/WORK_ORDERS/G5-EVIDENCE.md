@@ -1,7 +1,7 @@
-# WO-G5-REFRESH — Gate Evidence (Gate Fix Round 2)
+# WO-G5-REFRESH — Gate Evidence (Gate Fix Round 3)
 
-- **Worktree / Branch / Code Commit:** `C:\Users\lenovo\Desktop\Auto_RAG-g5` · `g5-build` · `80dd13f` (`wo-g5-fix2`)
-- **Prior Commits:** `fe17b9a` (`wo-g5-evidence-2`), `0c47b1b` (`wo-g5-fix1`), `28764eb` (`wo-g5-s2`), `ba7280e` (`wo-g5-s1`)
+- **Worktree / Branch / Code Commit:** `C:\Users\lenovo\Desktop\Auto_RAG-g5` · `g5-build` · `58ff3d0` (`wo-g5-fix3`)
+- **Prior Commits:** `80dd13f` (`wo-g5-fix2`), `99cc12c` (`wo-g5-evidence-3`), `fe17b9a` (`wo-g5-evidence-2`), `0c47b1b` (`wo-g5-fix1`), `28764eb` (`wo-g5-s2`), `ba7280e` (`wo-g5-s1`)
 - **Kit Restamp:** `MANIFEST.sha256` = `28b30af7a285e7f3f7d68646dd1e8734f91bd1a6df9045524bdbc2694e58775c`, `AutoRAG_v6.4_Agent_Kit.zip` = `13328f9679c5ce7b05b7f50cff49e4b6527337468cf628ea14197d758e6e1bca` (`249` members)
 
 ## Database Roles & Boundary (No Credentials Stored)
@@ -20,6 +20,12 @@ Verbatim final line (exit code `0`):
 ```text
 G5_REFRESH_PROOF_PASS sql_steps=7 freshness=6 acl_checks=3 completeness=4 crash_replays=3 scheduler_runs=3 leakscan=clean
 ```
+
+## Gate Fix Round 3 Closure (F5 hide-list, SQL binding)
+
+- **F5 (OWN-17 fail-closed hide-list):** the refresh publish merge (`knowledge_refresh.py`, `_merge_under_lock`) now copies `snapshot.json` and `hidden_names.json` from the active generation into every new generation. `_resolve_hidden_names` refuses (`MSG-PRV-01`) when the generation manifest lists either file and it is missing or unreadable, on the miss and cache-hit paths. A generation with no hide-list file in its manifest has no pack names (unchanged behaviour). Tests: `test_pack_only_hidden_name_stays_masked_after_refresh`, `test_missing_hidden_names_file_refuses_incl_cache_hit` (both failed on `99cc12c`).
+- **SQL binding (security):** `sql_connector.bind_named_params` replaces the regex. It copies quoted literals, `"..."`/`[...]` identifiers, `--` and nested `/* */` comments byte for byte and rewrites `:name` only in code text; values are never put into SQL text. Tests: `test_bind_named_params_leaves_literals_comments_brackets_unchanged` (8 cases), `test_bind_named_params_binds_code_text_only`, `test_sql_injection_value_returns_no_extra_rows_sqlexpress` (live dummy DB, injection value `' OR 1=1--` returns no rows); all failed on `99cc12c`. The 125-row keyset paging test still passes.
+- **Affected suites (exit 0):** `test_g5_acl` 9 passed; `test_g5_refresh` 50 passed; `test_sql_connector` 18 passed; `test_sql_guard` 21 passed; `test_g3_store` 129 passed; `test_literal_scan` 4 passed; `test_config` 32 passed; `test_check_kit` 13 passed. No kit file changed, so no restamp.
 
 ## Gate Fix Round 2 Closure (F5, F6, OWN-10)
 
