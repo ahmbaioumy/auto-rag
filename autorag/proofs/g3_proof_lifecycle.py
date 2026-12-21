@@ -147,6 +147,7 @@ def changed_pack(tmp: Path) -> Path:
 
 def write_sanitized_fixture_reports(out_dir: Path, as_of: dt.date, svc: ConfigService) -> tuple[dict[int, Path], dict[int, list[km.KnowledgeItem]], int]:
     """Render gen1/gen2 prose from sanitized temporary pack copies; generation checks still use original imports."""
+    out_dir.mkdir(parents=True, exist_ok=True)
     replacements = common.settings()["report_sanitization"]["replacements"]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name:
         tmp = Path(name)

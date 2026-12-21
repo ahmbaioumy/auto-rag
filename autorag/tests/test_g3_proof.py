@@ -287,7 +287,6 @@ class TestHiddenNameScan(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out_dir = root / "reports"
-            out_dir.mkdir()
             reports, _items, changed = life.write_sanitized_fixture_reports(
                 out_dir, dt.date.fromisoformat(common.settings()["as_of"]), ConfigService())
             self.assertGreaterEqual(changed, 1)
