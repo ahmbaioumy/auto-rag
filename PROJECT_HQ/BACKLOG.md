@@ -13,3 +13,17 @@ Review findings outside the gate-blocking quality bar are tracked here with file
 | BL-G3-07 | G3 | Skills table: config-first asks for configuration-service reads, proofs load YAML directly | `PROJECT_HQ/WORK_ORDERS/run-G3-S6/REPORT.md` (Skills applied table) | S6 audit 1, GPT Sol, run-G3-S6-aud1e | open |
 | BL-G3-08 | G3 | Hidden-reference edge reconciliation compares a sorted multiset and only requires truthy hidden_refs; no independent per-edge hidden-reference correspondence | `autorag/proofs/g3_proof_live.py:96-99` | S6 verify, GPT Sol, run-G3-S6-verify | open |
 | BL-G3-09 | G3 | Inventory revision records creation time, not the revision the JUnit runs executed on (old JUnit files can be stamped current); extends BL-G3-04 | `autorag/proofs/prove_g3_knowledge.py:388-397,427` | S6 verify, GPT Sol, run-G3-S6-verify | open |
+| BL-G3-10 | G3 | Report sanitization uses narrow literal YAML replacements | `autorag/proofs/g3_proof_lifecycle.py:156` | S6 fix4 | open |
+| BL-G5-01 | G5 | Schedule validation accepts any five tokens as cron | `autorag/engine/config.py:94-101` (branch g5-build) | G5 review | open |
+| BL-G5-02 | G5 | Proof counters partly literal totals, not per-assertion | `autorag/proofs/prove_g5_refresh.py:350-363` (g5-build) | G5 review | open |
+| BL-G5-03 | G5 | G4 merge needs coordinated kit restamp (shared MSG-SEM-05, manifest/ZIP) | `WO-G4-QA-plan-v2.md:21,58` | G5 review | open |
+| BL-G5-04 | planned-app-shell | Application startup/wake must call the engine entrypoint run_startup_or_wake | `autorag/engine/refresh_scheduler.py` (g5-build) | G5 review | open |
+| BL-G5-05 | G5 | Test precision: F10 publish happens after retrieval; F16 accepts any ConnectorSecurityError | `autorag/tests/test_g5_refresh.py:872`; `autorag/proofs/prove_g5_refresh.py:317` (g5-build) | G5 review | open |
+| BL-PLAN-G8-01 | planned-G8 | Local thumbs up/down per answer | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
+| BL-PLAN-G8-02 | planned-G8 | One fixed plain-English source line per answer | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
+| BL-PLAN-G7-01 | planned-G7 | Always-on local timing/failure log | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
+| BL-PLAN-G7-02 | planned-G7 | Precision@k + MRR, report-only | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
+| BL-PLAN-G7-03 | planned-G7 | Hard latency+quality gate before the reranker can be enabled; confirm reranker size/licence offline | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
+| BL-PLAN-G7-04 | planned-G7 | Evidence-position test + ordering setting (best passage first, short list) | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
+| BL-PLAN-G7-05 | planned-G7 | Rule-based faithfulness scoring (no LLM judge; RAGAs only optional on Colab, synthetic data) | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
+| BL-PLAN-POSTG7-01 | planned-post-G7 | Example-based question routing | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
