@@ -1,0 +1,30 @@
+# G5 Refresh, Freshness, and Access Control — Manual & Glossary Draft (OWN-10)
+
+## Admin Manual Entries
+
+### Refresh & Freshness Settings (`refresh.*`)
+
+- **`refresh.mode`** (`scheduled` | `manual` | `freshness_triggered`, default `scheduled`, recommended `scheduled`): Controls how data refreshes are triggered. Leave on `scheduled` so each source updates on its own timetable; missed runs show a truthful stale state.
+- **`refresh.daily_time`** (24h `HH:MM`, default `02:00`, recommended `02:00`): Fallback daily start time used by any source without its own schedule.
+- **`refresh.sql_schedule`** (cron expression or `daily_time`, default `daily_time`, recommended `daily_time`): Default timetable for updating SQL database sources.
+- **`refresh.sql_max_age_hours`** (int `1..8760`, default `24`, recommended `24`): Maximum allowed age (in hours) for SQL source snapshots. Within this limit, historical snapshots are allowed and labelled with snapshot time and age; beyond this limit or when age is unknown, all answers from that source are blocked.
+- **`refresh.sql_retries`** (int `0..10`, default `3`, recommended `3`): Retry attempts for a failed SQL source refresh.
+- **`refresh.sql_retry_delay_min`** (int `1..240`, default `15`, recommended `15`): Minutes between SQL source refresh retries.
+- **`refresh.sql_stale_behavior`** (`fail_closed`, locked default `fail_closed`): Locked safety policy ensuring expired or unknown-age SQL data is never served as current and `latest` requests fail closed without live confirmation.
+- **`refresh.documents_schedule`**, **`refresh.documents_max_age_hours`**, **`refresh.documents_retries`**, **`refresh.documents_retry_delay_min`**, **`refresh.documents_stale_behavior`**: Equivalent refresh timetable, maximum age, retry, and locked `fail_closed` policy for document sources.
+- **`refresh.per_source_overrides`** (`list[source_refresh]`, default `[]`): Optional per-source overrides of `schedule`, `max_age_hours`, `retries`, `retry_delay_min`, and `stale_behavior` (`fail_closed` only). Rejects empty `source_id`, duplicate `source_id`, out-of-range numbers, invalid schedules, and unknown keys.
+- **`refresh.host_mode`** (`catch_up_on_wake` | `always_on_host`, default `catch_up_on_wake`, recommended `catch_up_on_wake`): `catch_up_on_wake` (default for `single_pc`) catches up missed runs at sign-in; `always_on_host` runs on schedule on an always-on host.
+- **`refresh.lease_ttl_sec`** (int `60..3600`, default `300`), **`refresh.heartbeat_interval_sec`** (int `10..300`, default `30`): Worker lease timeout and heartbeat interval.
+
+### Privacy & Language Guardrails
+
+- **`privacy.mask_customer_data`** (bool, default `true`, recommended `true`): Masks customer contact references in answers and evidence.
+- **English-Only Questions (`MSG-SEM-05`)**: Non-English questions are refused with `MSG-SEM-05`.
+
+## Glossary
+
+- **Completion Marker**: Explicit end-of-stream signal (`complete=True` with `next_cursor=None`) required before a paginated source capture can publish. Incomplete or over-limit captures never prune existing records or advance the source cursor.
+- **Source Cursor (`source_cursors`)**: Durable per-source cursor and watermark persisted in the same atomic SQLite transaction as generation publication and `refresh_runs` status.
+- **Freshness Decision Table**: Policy governing `latest` (requires live confirmation for the request; snapshot-only refused) and `historical` (allowed and labelled when `age_hours <= max_age_hours`; blocked when unknown or expired).
+- **Pre-Release ACL Re-Check**: Verification of the principal's current permissions and `acl_version` against the pinned request snapshot immediately before releasing an answer or writing to cache.
+- **Cache Identity**: Composite key `(question, principal_id, effective_role_scope, knowledge_generation, acl_version, source_watermarks)` isolating cached answers across principals, roles, generations, ACL epochs, and source watermarks.

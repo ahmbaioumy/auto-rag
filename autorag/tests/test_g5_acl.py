@@ -27,12 +27,13 @@ def _setup(tmp_path: Path):
     coord = kr.RefreshCoordinator(store)
     item = km.KnowledgeItem(
         item_id=SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0]["id"],
+        kind="definition",
         authority="data_evidence",
         trust_level="verified",
         owner="system",
         subject="synthetic queue",
         scope={"source_id": "src_queues"},
-        definition=SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0]["text"],
+        content={"text": SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0]["text"]},
         source=km.ItemSource(kind="sql", locator="src_queues"),
         provenance=km.Provenance(item_sha256="a" * 64),
         version=1,

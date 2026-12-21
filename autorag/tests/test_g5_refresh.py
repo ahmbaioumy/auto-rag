@@ -60,12 +60,13 @@ def _store_settings(root: Path) -> ks.StoreSettings:
 def _make_item(rec: dict[str, str], *, version: int = 1) -> km.KnowledgeItem:
     return km.KnowledgeItem(
         item_id=rec["id"],
+        kind="definition",
         authority="data_evidence",
         trust_level="verified",
         owner="system",
         subject="synthetic queue",
         scope={"source_id": rec["source_id"]},
-        definition=rec["text"],
+        content={"text": rec["text"]},
         source=km.ItemSource(kind="sql", locator=rec["source_id"]),
         provenance=km.Provenance(item_sha256="a" * 64),
         version=version,
@@ -342,22 +343,32 @@ def test_cursor_publication_run_status_crash_replay(tmp_path: Path) -> None:
     cap1 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True)
     coord.publish([cap1], "run-1")
 
-    # Spawn real child process that publishes with a kill-point or crash before/after commit, kill it, and recover
+    # Spawn real child process that pauses at step 4 (right before _commit_meta), kill it from outside, and recover
     repo_root = Path(__file__).resolve().parents[2]
-    script = (
-        "from pathlib import Path; import time; "
-        "from autorag.engine import knowledge_store as ks, knowledge_refresh as kr, knowledge_model as km; "
-        f"s = ks.KnowledgeStore(ks.StoreSettings({str(store_root)!r}, 2, 2, 10, 5, 3, 1)); "
-        "c = kr.RefreshCoordinator(s); "
-        "item = km.KnowledgeItem(item_id='syn-maple', authority='data_evidence', trust_level='verified', owner='system', "
-        "subject='q', scope={'source_id':'src_queues'}, definition='Queue Maple', "
-        "source=km.ItemSource(kind='sql', locator='src_queues'), provenance=km.Provenance(item_sha256='a'*64), version=1); "
-        "cap = c.build_capture('src_queues', [item], 'wm-2', 'c2', complete=True); "
-        "s._kill_after = 3; "
-        "c.publish([cap], 'run-2')"
-    )
+    ready_file = tmp_path / "ready.txt"
+    script = "\n".join([
+        "from pathlib import Path",
+        "import time",
+        "from autorag.engine import knowledge_store as ks, knowledge_refresh as kr, knowledge_model as km",
+        f"s = ks.KnowledgeStore(ks.StoreSettings({str(store_root)!r}, 2, 2, 10, 5, 3, 1))",
+        "def hold(step):",
+        "    if step == 4:",
+        f"        Path({str(ready_file)!r}).write_text('ready')",
+        "        time.sleep(30)",
+        "s.kill_hook = hold",
+        "c = kr.RefreshCoordinator(s)",
+        "item = km.KnowledgeItem(item_id='syn-maple', kind='definition', authority='data_evidence', trust_level='verified', owner='system', subject='q', scope={'source_id':'src_queues'}, content={'text': 'Queue Maple'}, source=km.ItemSource(kind='sql', locator='src_queues'), provenance=km.Provenance(item_sha256='a'*64), version=1)",
+        "cap = c.build_capture('src_queues', [item], 'wm-2', 'c2', complete=True)",
+        "c.publish([cap], 'run-2')",
+    ])
     proc = subprocess.Popen([sys.executable, "-B", "-c", script], cwd=repo_root)
-    proc.wait(timeout=15)
+    import time as _time
+    deadline = _time.monotonic() + 10.0
+    while not ready_file.exists() and _time.monotonic() < deadline:
+        _time.sleep(0.05)
+    assert ready_file.exists()
+    proc.kill()
+    proc.wait(timeout=10)
     assert proc.returncode != 0
 
     fresh = ks.KnowledgeStore(_store_settings(store_root))
@@ -415,7 +426,7 @@ def test_revoke_warm_cache_rollback_recovery(tmp_path: Path) -> None:
 
     assert orch.answer(EXPECTED_UPDATE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True).allowed
     acl.revoke("alice", ("src_queues",))
-    store.rollback(1)
+    store.rollback()
     store.recover()
     denied = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
     assert not denied.allowed and denied.evidence_ids == ()
@@ -477,5 +488,5 @@ def test_known_failure_classes_s1(tmp_path: Path) -> None:
     assert UNICODE_HIDDEN_NAMES[0] not in redacted
 
     # 4. Offline loopback check
-    assert egress_guard.is_loopback_target("127.0.0.1")
-    assert not egress_guard.is_loopback_target("example.com")
+    assert cfg_mod.is_loopback_server("127.0.0.1")
+    assert not cfg_mod.is_loopback_server("example.com")

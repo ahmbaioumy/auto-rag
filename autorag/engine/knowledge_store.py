@@ -73,6 +73,9 @@ _UNKNOWN = "unknown"
 _ORPHAN_TABLE_SQL = (
     "CREATE TABLE IF NOT EXISTS orphan_intents(gen_id INTEGER PRIMARY KEY, file_count INTEGER NOT NULL, recorded_at TEXT NOT NULL)"
 )
+_SOURCE_CURSORS_TABLE_SQL = (
+    "CREATE TABLE IF NOT EXISTS source_cursors(source_id TEXT PRIMARY KEY, cursor TEXT, watermark TEXT, updated_at TEXT NOT NULL, run_id TEXT NOT NULL)"
+)
 
 
 def _shown_id(item_id: str, hidden_names: Collection[str] | None) -> str:
@@ -367,6 +370,7 @@ class KnowledgeStore:
                 if found != str(SCHEMA_VERSION):
                     raise StoreRefusedError(_MSG_STORE_VERSION, store_version=found)
                 conn.execute(_ORPHAN_TABLE_SQL)
+                conn.execute(_SOURCE_CURSORS_TABLE_SQL)
                 return
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("CREATE TABLE IF NOT EXISTS store_info(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -393,6 +397,7 @@ class KnowledgeStore:
                 "saved_at TEXT NOT NULL, PRIMARY KEY(run_id, step))"
             )
             conn.execute(_ORPHAN_TABLE_SQL)
+            conn.execute(_SOURCE_CURSORS_TABLE_SQL)
             conn.execute("INSERT INTO store_info(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.execute("COMMIT")
@@ -419,6 +424,26 @@ class KnowledgeStore:
         with closing(self._conn()) as conn:
             rows = conn.execute("SELECT source_key, watermark FROM generation_watermarks WHERE gen_id = ?", (gen_id,)).fetchall()
         return {str(k): str(v) for k, v in rows}
+
+    @_store_boundary
+    @_busy_refused
+    def source_cursors(self) -> dict[str, tuple[str | None, str | None, str]]:
+        """Return {source_id: (cursor, watermark, run_id)} from the durable source_cursors table."""
+        with closing(self._conn()) as conn:
+            rows = conn.execute("SELECT source_id, cursor, watermark, run_id FROM source_cursors").fetchall()
+        return {str(sid): (cur, wm, str(rid)) for sid, cur, wm, rid in rows}
+
+    @_store_boundary
+    @_busy_refused
+    def record_refresh_run(self, run_id: str, state: str) -> None:
+        """Persist a refresh run status without modifying generation or source_cursors."""
+        with closing(self._conn()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT OR REPLACE INTO refresh_runs(run_id, started_at, state) VALUES (?, ?, ?)",
+                (run_id, _now_iso(), state),
+            )
+            conn.execute("COMMIT")
 
     @_store_boundary
     def staging_dirs(self) -> list[Path]:
@@ -753,6 +778,8 @@ class KnowledgeStore:
         watermarks: dict[str, str] | None = None,
         build_started_at: float | None = None,
         _carry: Callable[[list[km.KnowledgeItem]], list[km.KnowledgeItem]] | None = None,
+        source_cursors: list[Any] | tuple[Any, ...] | None = None,
+        run_id: str | None = None,
     ) -> PublishResult:
         result: PublishResult
         self._check_payload_names(list(payload))
@@ -770,7 +797,7 @@ class KnowledgeStore:
                 )
                 current_marks = self.watermarks(active)
                 same_marks = all(current_marks.get(k) == v for k, v in (watermarks or {}).items())
-                if same_items and same_marks and set(payload) == {ITEMS_FILE_NAME}:
+                if same_items and same_marks and set(payload) == {ITEMS_FILE_NAME} and source_cursors is None and run_id is None:
                     folder = self.gen_dir(active)
                     manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
                     self._audit("knowledge_publish_no_change", "KNW-PUBLISH-NO-CHANGE-01", gen_id=active)
@@ -819,6 +846,8 @@ class KnowledgeStore:
                         "file_count": len(files),
                         "dir_fsync": _SQL_OK if fsync_staging == _SQL_OK and fsync_root == _SQL_OK else _SQL_UNSUPPORTED,
                     },
+                    source_cursors=source_cursors,
+                    run_id=run_id,
                 )
                 lock.committed = True
                 recorded = True
@@ -872,12 +901,16 @@ class KnowledgeStore:
         watermarks: dict[str, str],
         lock: _HeldLock,
         audit_details: dict[str, Any] | None = None,
+        *,
+        source_cursors: list[Any] | tuple[Any, ...] | None = None,
+        run_id: str | None = None,
     ) -> None:
+        now_iso = _now_iso()
         with self._txn(lock) as conn:
             parent = conn.execute("SELECT gen_id FROM active_generation WHERE id = 1").fetchone()
             conn.execute(
                 "INSERT INTO generations(gen_id, manifest_sha256, committed_at, state) VALUES (?, ?, ?, ?)",
-                (gen_id, manifest_sha, _now_iso(), _COMMITTED),
+                (gen_id, manifest_sha, now_iso, _COMMITTED),
             )
             if parent is not None:
                 conn.execute(
@@ -889,6 +922,18 @@ class KnowledgeStore:
                 conn.execute(
                     "INSERT OR REPLACE INTO generation_watermarks(gen_id, source_key, watermark) VALUES (?, ?, ?)",
                     (gen_id, source_key, mark),
+                )
+            if source_cursors is not None and run_id is not None:
+                for cur in source_cursors:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO source_cursors(source_id, cursor, watermark, updated_at, run_id) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (cur.source_id, cur.cursor, cur.watermark, now_iso, run_id),
+                    )
+            if run_id is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO refresh_runs(run_id, started_at, state) VALUES (?, ?, ?)",
+                    (run_id, now_iso, "succeeded"),
                 )
             conn.execute("INSERT OR REPLACE INTO active_generation(id, gen_id) VALUES (1, ?)", (gen_id,))
             self._audit_in(conn, "knowledge_publish", "KNW-PUBLISH-01", **(audit_details or {"gen_id": gen_id}))

@@ -327,3 +327,10 @@ discovery_report:
     .rel-rejected .tag, .q-rejected .tag { background: #e3e3e3; }
     .hidden { color: #8a4b00; font-style: italic; }
     ul { margin: 4px 0 4px 20px; padding: 0; }
+
+refresh_capture:
+  default_max_pages: 100
+  default_max_records: 50000
+  seconds_per_hour: 3600.0
+  ascii_max_codepoint: 127
+  cron_field_count: 5

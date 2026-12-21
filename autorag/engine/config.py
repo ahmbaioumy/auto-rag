@@ -70,6 +70,38 @@ class SqlConnectionItem(BaseModel):
         return value
 
 
+class SourceRefreshItem(BaseModel):
+    """Typed validator for a single refresh.per_source_overrides[] entry (OWN-10, G5)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: StrictStr
+    schedule: Optional[StrictStr] = None
+    max_age_hours: Optional[StrictInt] = None
+    retries: Optional[StrictInt] = None
+    retry_delay_min: Optional[StrictInt] = None
+    stale_behavior: Optional[Literal["fail_closed"]] = None
+
+    @field_validator("source_id")
+    @classmethod
+    def _non_empty_source_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(get_message("MSG-CFG-24", setting_path=value))
+        return value
+
+    @field_validator("schedule")
+    @classmethod
+    def _valid_schedule(cls, value: str | None) -> str | None:
+        if value is not None:
+            stripped = value.strip()
+            cron_fields = int(get_engine_setting("refresh_capture", "cron_field_count"))
+            if not stripped:
+                raise ValueError(get_message("MSG-CFG-24", setting_path=value))
+            if stripped != "daily_time" and not _TIME_RE.match(stripped) and len(stripped.split()) != cron_fields:
+                raise ValueError(get_message("MSG-CFG-11", config_key="refresh.per_source_overrides.schedule", value=repr(value)))
+        return value
+
+
 def resolve_sql_connection_port(conn: dict[str, Any], cfg: EngineConfig) -> int:
     """Resolve per-connection port, falling back to sources.port when absent."""
     raw = conn.get("port")
@@ -486,6 +518,37 @@ class ConfigService:
             if not is_loopback_server(item.server) and not is_owner_sql_02_verified(self):
                 raise ConfigError(self.get_message("MSG-SQL-32", server=item.server))
 
+    def _validate_per_source_overrides(self, overrides: list[dict[str, Any]]) -> None:
+        refresh_schema = self._schema.get("refresh", {})
+        age_range = refresh_schema.get("sql_max_age_hours", {}).get("range")
+        ret_range = refresh_schema.get("sql_retries", {}).get("range")
+        delay_range = refresh_schema.get("sql_retry_delay_min", {}).get("range")
+        seen_sources: set[str] = set()
+        for idx, entry in enumerate(overrides):
+            setting_path = f"refresh.per_source_overrides[{idx}]"
+            if not isinstance(entry, dict):
+                raise ConfigError(self.get_message("MSG-CFG-24", setting_path=setting_path))
+            try:
+                item = SourceRefreshItem.model_validate(entry)
+            except ValidationError as exc:
+                first = exc.errors()[0]
+                loc = ".".join(str(p) for p in first.get("loc", ()))
+                key_path = f"{setting_path}.{loc}" if loc else setting_path
+                raise ConfigError(self.get_message("MSG-CFG-03", config_key=key_path, detail=str(first.get("msg")))) from exc
+            if item.source_id in seen_sources:
+                raise ConfigError(self.get_message("MSG-CFG-03", config_key=f"{setting_path}.source_id", detail=item.source_id))
+            seen_sources.add(item.source_id)
+            for field_name, val, bounds in (
+                ("max_age_hours", item.max_age_hours, age_range),
+                ("retries", item.retries, ret_range),
+                ("retry_delay_min", item.retry_delay_min, delay_range),
+            ):
+                if val is not None and isinstance(bounds, list) and len(bounds) == 2:
+                    if not (int(bounds[0]) <= val <= int(bounds[1])):
+                        raise ConfigError(
+                            self.get_message("MSG-CFG-03", config_key=f"{setting_path}.{field_name}", detail=f"{bounds[0]}..{bounds[1]}")
+                        )
+
     def _validate_and_build(
         self,
         merged: dict[str, Any],
@@ -591,6 +654,7 @@ class ConfigService:
             format_msg=self.get_message,
         )
         self._validate_sql_connections(cfg.get("sources.sql_connections"))
+        self._validate_per_source_overrides(cfg.get("refresh.per_source_overrides"))
         return cfg
 
     def load(self) -> EngineConfig:
