@@ -1,0 +1,11 @@
+# WO-G6-DOCS — PM Plan Stamp
+
+- PM: Opus PM, 2026-12-21. Authority: Opus PM approves plan v2 for build under `OWN-20`, Lean bar 2026-12-21 (`07_DECISIONS_LOG.md`).
+- Plan: `PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.md`, SHA-256 `722d0ee6033feb41dc7a619543de935e0c640ef4c866bde4eda557821df96ad5` (frozen; changes need a new version and a new stamp).
+- Tier: F (document ingestion, ACL-prefiltered hybrid retrieval, offline embeddings/reranker, gate exit). Quality bar: Lean bar (`07_DECISIONS_LOG.md`, 2026-12-21).
+- Review: plan author GPT Astra (`gpt-6-astra`). Plan challenge agy Gemini Neon (`run-G6G9-planchal`): v1 BREAKS → v2 (`run-G6G9-plan-v2`) → verify-only re-check (`run-G6G9-planverify`): HOLDS, all `GATE-BLOCKING` closed.
+- Builder lane & Rule A7: G6 builder lane GPT Luna (`A7` ok: GPT Astra planned, not Luna). S1 step 1 = `OWN-23` reuse scout + dependency/licence/size/offline review before any code; DB tests + commits by agy Hydrogen. Never review own work; result challenger must NOT be GPT Astra (planner) — use a Claude-family challenger.
+- Scope highlights: supported text-bearing DOCX/PDF/XLSX with exact spans/tables/Unicode/RTL; image-only PDFs refused truthfully (`documents.ocr_enabled=false`, `documents.extract_rules=false`, `retrieval.contextual_prefix=false`); ACL-prefiltered FTS5/vector hybrid retrieval with real offline ONNX embeddings (`retrieval.embedding_model_path`) and real offline reranker OFF/ON ablation (`retrieval.rerank_enabled=false` shipped/default until G7 hard gate); `OWN-10`/`19` compliance and `G6-MANUAL-DRAFT.md`.
+- Sequencing: S-A builds standalone ingestion/chunking/indexing modules and isolated tests/docs after S1 step 1 PM cap/closure approval. S-B starts only after G4 and G5 are merged to `master`, with exact SHAs and exported interfaces recorded.
+- Gate rules: zero internet runtime egress; bind `127.0.0.1`; standard-user `single_pc` (`OWN-19`); affected test modules locally, full suite on private Windows CI; back up kit edits to `_backup_before_G6/` and validate with `build_v64_bundle.py --check` only; never run `build_golden.py` or `run_core_harness.py`.
+- Approved to start: S-A (starting with S1 step 1 `OWN-23` scout); then S-B after G4+G5 are merged to `master`.

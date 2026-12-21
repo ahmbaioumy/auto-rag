@@ -28,3 +28,8 @@ Review findings outside the gate-blocking quality bar are tracked here with file
 | BL-PLAN-G7-05 | planned-G7 | Rule-based faithfulness scoring (no LLM judge; RAGAs only optional on Colab, synthetic data) | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
 | BL-PLAN-POSTG7-01 | planned-post-G7 | Example-based question routing | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
 | BL-G3-11 | G3 | Revision binding omits core dependencies (knowledge_store.py, knowledge_import.py, knowledge_resolve.py); extends BL-G3-04/09 | `autorag/proofs/g3_proof_common.py:41`; `autorag/proofs/prove_g3_knowledge.py:333` | G3 challenge 3, GPT Astra, run-G3-astra-challenge3 | open |
+| BL-G6-01 | post-POC | OCR for image-only PDFs (G6 refuses them truthfully; ocr_enabled=false) | `WO-G6-DOCS-plan-v2.md` | G6/G9 plan v2 stamp | open |
+| BL-G6-02 | post-POC | `documents.extract_rules` | `WO-G6-DOCS-plan-v2.md` | G6/G9 plan v2 stamp | open |
+| BL-G6-03 | post-POC | LLM-generated contextual prefixes (G6 uses deterministic structural metadata) | `WO-G6-DOCS-plan-v2.md` | G6/G9 plan v2 stamp | open |
+| BL-G9-01 | post-POC | OD-06 network-share backup replication (with OWN-15 shared modes) | `WO-G9-SEC-plan-v2.md` | G6/G9 plan v2 stamp | open |
+| BL-G5-06 | G5 | Proof child-ready 10 s wait flakes on a slow PC | `autorag/proofs/prove_g5_refresh.py:479-482` (g5-build) | G5 review | open |
