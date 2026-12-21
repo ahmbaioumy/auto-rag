@@ -1,6 +1,7 @@
 # G3-EVIDENCE: live proof of the knowledge layer (WO-G3-KNOW S6)
 
-Tested revision: HEAD `a7d8ed0` (`wo-g3-know-step-6-fix4`) plus the S6 working tree. Every proof part file records HEAD and the SHA-256 of each bound source file (`run_info.revision`); `--part all` refuses a part whose bound hashes differ from the files on disk. The S6 commit `wo-g3-know-step-6` contains exactly those bound files.
+Tested revision: HEAD `b60b59d` (`docs-hybrid-rule-and-plan-v1`; CI fix code commit `aa1a3b8`). Every proof part file records HEAD and the SHA-256 of each bound source file (`run_info.revision`); `--part all` refuses a part whose bound hashes differ from the files on disk.
+CI parts are never gate evidence (ci_elevated rule, aa1a3b8).
 Authority: `WO-G3-KNOW-S6-DESIGN.md` (scout design + the 10 plan-challenge amendments, PM-accepted 2026-12-19). Scope: synthetic fixture and the committed live G2 snapshot file; the proof opens no SQL Server connection (the guard refuses it and the proof records that it did).
 
 ## 1. Environment
@@ -10,11 +11,11 @@ Authority: `WO-G3-KNOW-S6-DESIGN.md` (scout design + the 10 plan-challenge amend
 
 ## 2. Proof commands (exact; each in the foreground, under the part cap of 540 s)
 ```text
-python -m autorag.proofs.prove_g3_knowledge --part metrics     -> PASS, 12 checks, 14 s
-python -m autorag.proofs.prove_g3_knowledge --part lifecycle   -> PASS, 27 checks, 238 s
-python -m autorag.proofs.prove_g3_knowledge --part live        -> PASS, 11 checks, 98 s
-python -m autorag.proofs.prove_g3_knowledge --part repeat      -> PASS, 9 checks, 209 s
-python -m autorag.proofs.prove_g3_knowledge --part inventory --run <label|exit|junit|command> ...   -> PASS, 15 suites, 2,677 test records (1,242 passed testcases + subtests; 13 skipped; skipped/failed cases never count toward coverage)
+python -m autorag.proofs.prove_g3_knowledge --part metrics     -> PASS, 12 checks, 19 s (18.84 s)
+python -m autorag.proofs.prove_g3_knowledge --part lifecycle   -> PASS, 27 checks, 237 s (236.926 s)
+python -m autorag.proofs.prove_g3_knowledge --part live        -> PASS, 11 checks, 73 s (73.37 s)
+python -m autorag.proofs.prove_g3_knowledge --part repeat      -> PASS, 9 checks, 116 s (116.455 s)
+python -m autorag.proofs.prove_g3_knowledge --part inventory --run <label|exit|junit|command> ...   -> PASS, 15 suites, 2,682 test records (1,247 passed testcases + subtests; 13 skipped; skipped/failed cases never count toward coverage)
 python -m autorag.proofs.prove_g3_knowledge --part all         -> PASS, no problems
 python -m autorag.proofs.prove_g3_knowledge --part finalize    -> PASS, 0 files with hits
 python -m autorag.proofs.prove_g3_knowledge --part verify      -> PASS, 17 listed, 0 mismatched
@@ -28,7 +29,7 @@ python -m autorag.proofs.prove_g3_knowledge --part final_scan  -> read-only, run
 - `knowledge_report_gen1.html`, `knowledge_report_gen2.html`, `knowledge_report_live_g2.html`: the rendered knowledge reports.
 - `test_inventory.json`: every pytest run (label, command, exit code, counts, junit file) and the tests that carry each amendment.
 - `hidden_scan.json`: the hidden-name scan attestation (counts only) and the planted-leak self-test.
-- `SHA256SUMS.txt`: checksums of every file above except itself. Its own SHA-256: `326e541a606d379449080f94f08bcf6e8108bd67ed992b589639010756e8a174`. This markdown file is scanned for hidden names but is not checksummed (it quotes the checksums: not circular).
+- `SHA256SUMS.txt`: checksums of every file above except itself. Its own SHA-256: `83b6a79a4c6eb31efae58c74273bc5393d3b364529eed45c86ff068aa960d7e7`. This markdown file is scanned for hidden names but is not checksummed (it quotes the checksums: not circular).
 - Permitted volatile fields: only the `run_info` block (generated time, seconds, revision). The `repeat` part rebuilds both generations and the live generation in separate roots and compares payload files, manifests and reports byte for byte; no further field is excluded.
 
 ## 4. Results in numbers
@@ -47,12 +48,12 @@ Full pytest in parts (all 44 test modules, including the SQL tests), oracle test
 - `sql_trio_other` was rerun outside the GPT sandbox (registry access denied there).
 
 ### Reused test results
-| Group | JUnit Path | Commit | Test Module SHA-256 at `a7d8ed0` |
+| Group | JUnit Path | Commit | Test Module SHA-256 at `b60b59d` |
 | :--- | :--- | :--- | :--- |
-| `proof` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence7/junit/test_g3_proof.xml` | `a7d8ed0 (fixed tree)` | `test_g3_proof.py`: `f481a0ca34de67a176650f4586ed4d0893105000b0a069723d4cb8cd78747840` |
+| `proof` | `C:/Users/lenovo/AppData/Local/Temp/g3-ev11/junit/test_g3_proof.xml` | `b60b59d (HEAD)` | `test_g3_proof.py`: `a3ab1f63cafba7c3aa3ca8242d60fa6eed90c5f1454cf2c43d39720e2a5eeb59` |
 | `definition` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/definition.xml` | `6ff0b3c` | `test_g3_definition.py`: `97a0a4002760a3cd827055f83f73af9ee3a41cb89c24a27f37a1b46e37f59075` |
-| `metrics_heavy` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/metrics_heavy.xml` | `6ff0b3c` | `test_g3_metrics.py`: `7cdc745f080a31be2a0081ea6faa821a2ca65b5a5c47bea6e9844dfa4c9aec12` |
-| `metrics_rest` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/metrics_rest.xml` | `6ff0b3c` | `test_g3_metrics.py`: `7cdc745f080a31be2a0081ea6faa821a2ca65b5a5c47bea6e9844dfa4c9aec12` |
+| `metrics_heavy` | `C:/Users/lenovo/AppData/Local/Temp/g3-ev11/junit/metrics_heavy.xml` | `b60b59d (HEAD)` | `test_g3_metrics.py`: `b46b71ee78aa63d10eaaf95df7dc321e12f06ce7204e70a26395523863d00698` |
+| `metrics_rest` | `C:/Users/lenovo/AppData/Local/Temp/g3-ev11/junit/metrics_rest.xml` | `b60b59d (HEAD)` | `test_g3_metrics.py`: `b46b71ee78aa63d10eaaf95df7dc321e12f06ce7204e70a26395523863d00698` |
 | `resolve_report` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/resolve_report.xml` | `6ff0b3c` | `test_g3_report.py`: `733d86638ec41fdb6c632149d29c55db4acd5c5965e2a5e777fbd7827482614d`<br>`test_g3_resolve.py`: `843356a15bef637ca1b6dd47025db010aabbc95e9fc5094ac04b060ca81666dd` |
 | `import_model` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/import_model.xml` | `6ff0b3c` | `test_g3_import.py`: `e58da11ccfc722c93aecc66118e832d5345c336935b09d644fe02bbd189302d6`<br>`test_g3_model.py`: `8a354bd4eda50bd550f4c9d20f6f368e90f5682c4a003abb3794d053d8eca5a7` |
 | `formula` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/formula.xml` | `6ff0b3c` | `test_g3_formula.py`: `e5b5c818895411391fa3be772da6cf4a5d5689dc7da1a98796b831474f250f12` |
@@ -61,6 +62,6 @@ Full pytest in parts (all 44 test modules, including the SQL tests), oracle test
 | `tsql_parity` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/tsql_parity.xml` | `6ff0b3c` | `test_g3_tsql_parity.py`: `47e780957f05b5f2b4b59708619c3ec3dbfc03052a0cce1c1a276608013b57d0` |
 | `g2_report` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence8/junit/g2_report.xml` | `6ff0b3c` | `test_g2_report.py`: `467be2309652dca578df6b03ff31126bd65758f730fb26a793c02e91a66842b6` |
 | `g2_other` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence8/junit/g2_other.xml` | `6ff0b3c` | `test_g2_catalog_golden.py`: `b59e91714a9cb21c1a00bed3b22f2e41f521455f34e685ac6f6b52f33ef48f11`<br>`test_g2_discovery.py`: `37083f998e790a763a68477a42914d74c45cc4f97c815c8ac2a51f8c01f93688`<br>`test_g2_fixture_static.py`: `27a54e0d41df37f8f964902f30887084df3e2d2bb1ca75128de893121ccd05c8`<br>`test_g2_join_evidence.py`: `4535b3aa191892b0a9aa748d01030ab6d8baadbb93d7f35d511a0c97a94034af`<br>`test_g2_sensitive.py`: `5c1d103409b6a2fccb740b6b6f7631a0e0ce137d8d8881f48f5dbfd69b63a49c` |
-| `other1` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence8/junit/other1.xml` | `6ff0b3c` | `test_c3_company_api.py`: `ebfd0269bad1f1fec558ea86a5d11c52bb6cb56e0f1c35cb99c642549fa9ef7f`<br>`test_check_kit.py`: `079872214a0e819d946aa6d2c41f467e8d3a84b5547246d0e433f869463f4680`<br>`test_ci_workflow.py`: `87523e4af08b4fa07fef16a48cf96d945c51afb02653a406e87d83f2d72c3966`<br>`test_config.py`: `f812e2efb2c74fa4e877b4fd7b3f6532bd40a46432eb6158aa32f16d1f3f145b`<br>`test_core_purity.py`: `4a8b3955c2a7bb791ec1976e372dd8f83019b1c4c265a159f8bc68742c54bedf`<br>`test_egress_and_audit.py`: `de6734234cd3c35c796edc1ff5958b167c587bb638313fb66930e21521ec980d`<br>`test_engine_import_guard.py`: `8b2528729a5a75c59c548e55c5825619c3028fb84a5ff5bbe68d075c4b402bc5`<br>`test_literal_scan.py`: `5c046efb7e8110fafb31e0567def00d137313b0505922e829bfb8299c3bdb4f8`<br>`test_live_sql_proof.py`: `d5e5db3b048a45184ae85c8ea563934638d1e5b3375a3ec241bbaebf7d000075`<br>`test_llm_loopback.py`: `70e8249b1ba5b3e7ce09893ccdf9a3f7f8fd91730e97719d2021c4897b6ad644` |
+| `other1` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence8/junit/other1.xml` | `6ff0b3c` | `test_c3_company_api.py`: `ebfd0269bad1f1fec558ea86a5d11c52bb6cb56e0f1c35cb99c642549fa9ef7f`<br>`test_check_kit.py`: `079872214a0e819d946aa6d2c41f467e8d3a84b5547246d0e433f869463f4680`<br>`test_ci_workflow.py`: `87523e4af08b4fa07fef16a48cf96d945c51afb02653a406e87d83f2d72c3966`<br>`test_config.py`: `f812e2efb2c74fa4e877b4fd7b3f6532bd40a46432eb6158aa32f16d1f3f145b`<br>`test_core_purity.py`: `4a8b3955c2a7bb791ec1976e372dd8f83019b1c4c265a159f8bc68742c54bedf`<br>`test_egress_and_audit.py`: `de6734234cd3c35c796edc1ff5958b167c587bb638313fb66930e21521ec980d`<br>`test_engine_import_guard.py`: `8b2528729a5a75d69c548e55c5825619c3028fb84a5ff5bbe68d075c4b402bc5`<br>`test_literal_scan.py`: `5c046efb7e8110fafb31e0567def00d137313b0505922e829bfb8299c3bdb4f8`<br>`test_live_sql_proof.py`: `d5e5db3b048a45184ae85c8ea563934638d1e5b3375a3ec241bbaebf7d000075`<br>`test_llm_loopback.py`: `70e8249b1ba5b3e7ce09893ccdf9a3f7f8fd91730e97719d2021c4897b6ad644` |
 | `other2` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence8/junit/other2.xml` | `6ff0b3c` | `test_manifest.py`: `c2ff1659fd0a6f819b3f1cb7eb6cdf84467ccf21830ded2be670a7bfa36af512`<br>`test_model_adapter.py`: `3bb1ba63c6e236f922cda6bea7c1affc9fe99b5b01d739f004627c1d3a1acfa9`<br>`test_native_tools.py`: `a966fb2ae5ed0f2172e88d49f581102c0ecb7b01beeb8ba7a895a8e084788871`<br>`test_off_fwd_016.py`: `50123b6126bccfdb8b0491099fe1be1cde058688a4ad8a6698ac98a87d6ff537`<br>`test_oi35_pytds_tls.py`: `4752b40bc21140295040df69325dffc8e51bf9ad543b09d30b1d33631a541560`<br>`test_pack_validator.py`: `cd24bc55aad214b10f6555d723199c8b5df4b9dbd80dec5417062a201b4033cc`<br>`test_pc_inventory.py`: `332cd957830433b63022795918edcd2497fac666330dae75c6c67e86252ae79f`<br>`test_proof_paths.py`: `6cd4f068bcb1483047c46dfaa8ff184923d1c7d2b89f7de04d039cf156ef9ec4`<br>`test_pub_feas_023.py`: `311a1467d19625600b49adaa934f29aa7e94b905a67ecc573782de90305c1f0d` |
 | `sql_trio_other` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence9/junit/sql_trio_other.xml` | `a7d8ed0 (HEAD)` | `test_sql_connector.py`: `73bf0b0c82309d122adfb74f00468e82b9e386828b08530590f3f3d00496cb59`<br>`test_sql_fixture_behavior.py`: `dd67dec9636000e28970bf6e93b12971f5e32d934ffea8f1ce759e508d0a1036`<br>`test_sql_fixture_static.py`: `d6354c041ea9f11f3ccc35bea10dbd01600e7c9c74ba8bdcd094a60290a22d5e`<br>`test_sql_guard.py`: `4a68d84e46e0d6f16139dbba59c97b17e417d272fc18955d0c2240db95c67616`<br>`test_tds_tls_getters.py`: `41cb8b7e1810142850d59e019314a25651357a75f700b825c4e2c2b68b873d90`<br>`test_vertical_slice.py`: `c804cd2a6bf1a611a95ad78238c7f12e120dabe7c0b2208340df8e5921c01c39`<br>`test_zero_egress.py`: `d739a9ef8685c204ddd319f595ef526afc65a0c53346c4cdb14d4c7027c01eba` |

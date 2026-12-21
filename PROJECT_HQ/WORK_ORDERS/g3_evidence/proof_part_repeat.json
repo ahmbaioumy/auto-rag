@@ -2,6 +2,7 @@
   "checks": [
     {
       "active": true,
+      "ci_elevated": false,
       "id": "offline_guards",
       "passed": true,
       "refused": {
@@ -52,7 +53,7 @@
     {
       "id": "phase_timings_within_cap",
       "passed": true,
-      "total_seconds": 207.57
+      "total_seconds": 115.797
     }
   ],
   "data": {
@@ -96,6 +97,7 @@
   "missing_check_ids": [],
   "offline": {
     "active": true,
+    "ci_elevated": false,
     "dependencies_unchanged": true,
     "dependency_inventory_after": {
       "count": 59,
@@ -118,13 +120,13 @@
   "run_info": {
     "cap_seconds": 540.0,
     "command": "python -m autorag.proofs.prove_g3_knowledge --part repeat",
-    "generated": "2026-12-21T19:10:34+00:00",
+    "generated": "2026-12-21T22:42:30+00:00",
     "phase_seconds": {
-      "fixture_rebuild": 97.206,
-      "import": 0.864,
-      "live_render": 97.535,
-      "load": 0.069,
-      "publish": 0.365
+      "fixture_rebuild": 53.984,
+      "import": 0.37,
+      "live_render": 56.614,
+      "load": 0.029,
+      "publish": 0.167
     },
     "python": "3.12.16",
     "revision": {
@@ -133,18 +135,18 @@
         "autorag/engine/metric_guards.py": "74f50d3c956edc6c271973c68c15ca5ea26bc073dedfe43145b5c2add6c63fe7",
         "autorag/proofs/g3_import_probe.py": "38a7728f44556366e2961945ed0e3ee521fe5f5be6ac1ee120bcd8f098e84b7b",
         "autorag/proofs/g3_leakscan.py": "2e5ddb0dc7353b03b073564a40a6601bdc9dbd7008027a565cb5e38cdc75527b",
-        "autorag/proofs/g3_proof_child.py": "7e99b5491d613cf18d80cfbc341a9e25383272783c87f1983c55ce7ed1bc1474",
-        "autorag/proofs/g3_proof_common.py": "44e8c19ced55ac4cb7e36120d333da6aec48a58d4bff301a12c9a464088eede2",
+        "autorag/proofs/g3_proof_child.py": "727a1ffe6400538e035ca9574ce427ad860d5a6a53725f7ba6752c017a544c97",
+        "autorag/proofs/g3_proof_common.py": "1acc92d6482b0b0819e1a336fba8874dbfc6ce6f11e05c33c4caebfdf6cd93d7",
         "autorag/proofs/g3_proof_crash.py": "d474b14d67bc2e51fb2717a51f460bb28d70ba28f4d790fa91773700b4114ac6",
         "autorag/proofs/g3_proof_lifecycle.py": "18750202915f22d10dc3eb9a83f03774bedea9671ece7aa12436a514735cfd48",
         "autorag/proofs/g3_proof_live.py": "326d5519cdac07be478f9516cfc44441eca1546976602d8729c5eb7b36b531a9",
         "autorag/proofs/g3_proof_settings.yaml": "a46cd66ce6cca80138e64876b38f33787f7579ccd82d328b7617efed07d58d53",
-        "autorag/proofs/prove_g3_knowledge.py": "9b58e74f2cc4d94f0ad6ccad446748228a6487fbc6f7ccaa5418fd01179927d9"
+        "autorag/proofs/prove_g3_knowledge.py": "99ae2696cd9b887fcd249e2cb0d83f3a17345cda5905f1b216c92d4366b91877"
       },
-      "changed_tracked_files": 9,
-      "head": "a7d8ed025acad1636294b75d505267382d58f9b7"
+      "changed_tracked_files": 4,
+      "head": "b60b59d2c7f7278196ec93f950d09af85ff7abd1"
     },
-    "total_seconds": 208.004,
+    "total_seconds": 115.976,
     "within_cap": true
   }
 }

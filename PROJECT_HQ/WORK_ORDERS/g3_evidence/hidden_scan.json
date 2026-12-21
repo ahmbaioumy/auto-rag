@@ -1,6 +1,7 @@
 {
   "guard": {
     "active": true,
+    "ci_elevated": false,
     "refused": {
       "connector": true,
       "discovery_scan": true,

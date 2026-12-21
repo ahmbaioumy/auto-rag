@@ -127,7 +127,7 @@
       "patterns": [
         "TestProofGates"
       ],
-      "tests_matched": 14
+      "tests_matched": 19
     }
   },
   "matched_test_names": {
@@ -309,11 +309,16 @@
       "TestProofGates::test_a_part_over_its_time_cap_fails_even_when_every_check_passed",
       "TestProofGates::test_all_expected_checks_passing_is_a_pass",
       "TestProofGates::test_an_empty_run_fails_the_part",
+      "TestProofGates::test_ci_flag_on_a_standard_user_is_not_ci_elevated",
+      "TestProofGates::test_elevated_with_ci_is_recorded_as_ci_elevated_and_standard_user_false",
+      "TestProofGates::test_elevated_without_ci_fails_the_offline_guard_check",
       "TestProofGates::test_every_part_has_a_non_empty_expected_inventory",
       "TestProofGates::test_the_aggregate_refuses_a_failing_inventory",
       "TestProofGates::test_the_aggregate_refuses_a_missing_inventory",
       "TestProofGates::test_the_aggregate_refuses_a_missing_part_file",
       "TestProofGates::test_the_aggregate_refuses_a_stale_part_file",
+      "TestProofGates::test_the_aggregate_rejects_a_ci_elevated_part_as_gate_evidence",
+      "TestProofGates::test_the_aggregate_rejects_a_part_with_standard_user_false_even_without_the_ci_flag",
       "TestProofGates::test_the_amendment_patterns_are_all_listed_and_non_empty",
       "TestProofGates::test_the_inventory_refuses_partial_amendment_group_match",
       "TestProofGates::test_the_inventory_refuses_skipped_only_coverage",
@@ -322,23 +327,23 @@
   },
   "result": "PASS",
   "run_info": {
-    "generated": "2026-12-21T17:09:46+00:00",
+    "generated": "2026-12-21T22:48:27+00:00",
     "revision": {
       "bound_file_sha256": {
         "autorag/engine/knowledge_model.py": "00e59aba6bfb46236d727722ef820d718bf576de0ae759917a79fa4e792835ea",
         "autorag/engine/metric_guards.py": "74f50d3c956edc6c271973c68c15ca5ea26bc073dedfe43145b5c2add6c63fe7",
         "autorag/proofs/g3_import_probe.py": "38a7728f44556366e2961945ed0e3ee521fe5f5be6ac1ee120bcd8f098e84b7b",
         "autorag/proofs/g3_leakscan.py": "2e5ddb0dc7353b03b073564a40a6601bdc9dbd7008027a565cb5e38cdc75527b",
-        "autorag/proofs/g3_proof_child.py": "7e99b5491d613cf18d80cfbc341a9e25383272783c87f1983c55ce7ed1bc1474",
-        "autorag/proofs/g3_proof_common.py": "44e8c19ced55ac4cb7e36120d333da6aec48a58d4bff301a12c9a464088eede2",
+        "autorag/proofs/g3_proof_child.py": "727a1ffe6400538e035ca9574ce427ad860d5a6a53725f7ba6752c017a544c97",
+        "autorag/proofs/g3_proof_common.py": "1acc92d6482b0b0819e1a336fba8874dbfc6ce6f11e05c33c4caebfdf6cd93d7",
         "autorag/proofs/g3_proof_crash.py": "d474b14d67bc2e51fb2717a51f460bb28d70ba28f4d790fa91773700b4114ac6",
         "autorag/proofs/g3_proof_lifecycle.py": "18750202915f22d10dc3eb9a83f03774bedea9671ece7aa12436a514735cfd48",
         "autorag/proofs/g3_proof_live.py": "326d5519cdac07be478f9516cfc44441eca1546976602d8729c5eb7b36b531a9",
         "autorag/proofs/g3_proof_settings.yaml": "a46cd66ce6cca80138e64876b38f33787f7579ccd82d328b7617efed07d58d53",
-        "autorag/proofs/prove_g3_knowledge.py": "9b58e74f2cc4d94f0ad6ccad446748228a6487fbc6f7ccaa5418fd01179927d9"
+        "autorag/proofs/prove_g3_knowledge.py": "99ae2696cd9b887fcd249e2cb0d83f3a17345cda5905f1b216c92d4366b91877"
       },
-      "changed_tracked_files": 8,
-      "head": "a7d8ed025acad1636294b75d505267382d58f9b7"
+      "changed_tracked_files": 5,
+      "head": "b60b59d2c7f7278196ec93f950d09af85ff7abd1"
     }
   },
   "suites": [
@@ -348,9 +353,9 @@
       "exit_code": 0,
       "failures": 0,
       "label": "proof",
-      "passed": 52,
+      "passed": 57,
       "skipped": 0,
-      "tests": 86
+      "tests": 91
     },
     {
       "command": "pytest autorag/tests/test_g3_definition.py",
