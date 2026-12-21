@@ -79,7 +79,7 @@ def reconcile_edges(doc: dict[str, Any], key: dict[str, Any], items: list[km.Kno
         subject = f"{edge['from_schema']}.{edge['from_table']}->{edge['to_schema']}.{edge['to_table']}"
         shape = (subject, edge["cardinality"], bool(edge["accepted"]), trust, usable)
         if refs:
-            expected_hidden.append(shape)
+            expected_hidden.append((subject, f"{edge['from_schema']}.{edge['from_table']}", f"{edge['to_schema']}.{edge['to_table']}", edge["cardinality"], bool(edge["accepted"]), trust, usable))
             continue
         stored = by_id.get(f"{_RELATION}:{edge['rel_id']}")
         if stored is None:
@@ -89,10 +89,14 @@ def reconcile_edges(doc: dict[str, Any], key: dict[str, Any], items: list[km.Kno
         expected_usable[stored.item_id] = usable
         got = (stored.subject, stored.content.get("cardinality"), stored.content.get("accepted"), stored.trust_level, stored.usable)
         ends = (stored.content.get("from"), stored.content.get("to")) == (f"{edge['from_schema']}.{edge['from_table']}", f"{edge['to_schema']}.{edge['to_table']}")
-        if got != shape or not ends:
+        cols = (stored.content.get("from_cols"), stored.content.get("to_cols")) == (list(edge["from_cols"]), list(edge["to_cols"]))
+        rel_id_ok = stored.content.get("rel_id") == edge["rel_id"]
+        if got != shape or not ends or not cols or not rel_id_ok:
             wrong.append("different")
-    stored_hidden = sorted((i.subject, i.content.get("cardinality"), i.content.get("accepted"), i.trust_level, i.usable) for i in relations if i.source and i.source.hidden_refs)
-    hidden_equal = sorted(expected_hidden) == stored_hidden
+    hidden_rels = [i for i in relations if i.source and i.source.hidden_refs]
+    stored_hidden = sorted((i.subject, i.content.get("from"), i.content.get("to"), i.content.get("cardinality"), i.content.get("accepted"), i.trust_level, i.usable) for i in hidden_rels)
+    hidden_clean = all(i.content.get("hidden_refs") and "from_cols" not in i.content and "to_cols" not in i.content and "rel_id" not in i.content for i in hidden_rels)
+    hidden_equal = sorted(expected_hidden) == stored_hidden and hidden_clean
     total_input = len(doc["relationships"]["edges"])
     labels: dict[str, int] = {}
     for i in relations:

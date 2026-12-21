@@ -85,15 +85,17 @@ def representations(rel_name: str, data: bytes) -> dict[str, str]:
     return out
 
 
-def scan_one(rel_name: str, data: bytes, names: Iterable[str]) -> dict[str, int]:
+def scan_one(rel_name: str, data: bytes, names: Iterable[str], *, filename_names: Iterable[str] | None = None) -> dict[str, int]:
     """Hits per representation for one file (0 everywhere = clean)."""
     named = [n for n in names if n]
     folded = [fold(n) for n in named]
+    fn_folded = [fold(n) for n in filename_names if n] if filename_names is not None else folded
     hits = {key: 0 for key in REPRESENTATIONS}
     reps = representations(rel_name, data)
     for key, text in reps.items():
         flat = fold(text)
-        if any(name in flat for name in folded):
+        target = fn_folded if key == "filename" else folded
+        if any(name in flat for name in target):
             hits[key] += 1
     detail = reps.get("html_text") or reps.get("json_strings") or reps["raw"]
     if km.redact_hidden(detail, named) != detail:
@@ -101,14 +103,15 @@ def scan_one(rel_name: str, data: bytes, names: Iterable[str]) -> dict[str, int]
     return hits
 
 
-def scan_files(files: Sequence[tuple[str, bytes]], names: Iterable[str]) -> dict[str, Any]:
+def scan_files(files: Sequence[tuple[str, bytes]], names: Iterable[str], *, filename_names: Iterable[str] | None = None) -> dict[str, Any]:
     """Counts only. `first_hit_file` is the 1-based number of the first file with a hit (never its name)."""
     names = list(names)
+    fn_names = list(filename_names) if filename_names is not None else None
     per_rep = {key: 0 for key in REPRESENTATIONS}
     first: int | None = None
     dirty = 0
     for number, (rel, data) in enumerate(files, start=1):
-        hits = scan_one(rel, data, names)
+        hits = scan_one(rel, data, names, filename_names=fn_names)
         if any(hits.values()):
             dirty += 1
             first = first or number

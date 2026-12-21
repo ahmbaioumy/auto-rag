@@ -103,8 +103,27 @@ class TestProofGates(unittest.TestCase):
         first.pop("run_info"), second.pop("run_info")
         self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
 
+    def _write_valid_parts(self, tmp: Path, revision: dict) -> None:
+        for name in proof._PARTS:
+            ids = common.settings()["expected"]["checks"][name]
+            body = {"part": name, "result": "PASS", "expected_check_ids": ids, "checks": [{"id": i, "passed": True} for i in ids],
+                    "run_info": {"revision": revision, "within_cap": True, "command": "c"}}
+            common.write_json(tmp / f"proof_part_{name}.json", body)
+
+    def _write_valid_inventory(self, tmp: Path, revision: dict) -> None:
+        want = common.settings()["amendment_tests"]
+        cov = {k: {"patterns": pats, "tests_matched": len(pats), "missing_patterns": []} for k, pats in want.items()}
+        inv = {
+            "suites": [{"label": "s", "command": "c", "exit_code": 0, "tests": 1, "passed": 1, "failures": 0, "errors": 0, "skipped": 0}],
+            "amendment_coverage": cov,
+            "run_info": {"generated": "2026-06-01T00:00:00+00:00", "revision": revision},
+            "result": "PASS",
+        }
+        common.write_json(tmp / "test_inventory.json", inv)
+
     def test_the_aggregate_refuses_a_missing_part_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
+            self._write_valid_inventory(Path(tmp), common.revision())
             self.assertEqual(proof.run_all(Path(tmp)), 1)
             doc = json.loads((Path(tmp) / "proof_g3_knowledge.json").read_text(encoding="utf-8"))
         self.assertEqual(doc["result"], "FAIL")
@@ -113,6 +132,7 @@ class TestProofGates(unittest.TestCase):
     def test_the_aggregate_refuses_a_stale_part_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             revision = common.revision()
+            self._write_valid_inventory(Path(tmp), revision)
             for name in proof._PARTS:
                 ids = common.settings()["expected"]["checks"][name]
                 stale = {**revision, "bound_file_sha256": "0" * 64}
@@ -122,6 +142,63 @@ class TestProofGates(unittest.TestCase):
             self.assertEqual(proof.run_all(Path(tmp)), 1)
             doc = json.loads((Path(tmp) / "proof_g3_knowledge.json").read_text(encoding="utf-8"))
         self.assertEqual({p["problem"] for p in doc["problems"]}, {"stale_revision"})
+
+    def test_the_aggregate_refuses_a_missing_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_valid_parts(Path(tmp), common.revision())
+            self.assertEqual(proof.run_all(Path(tmp)), 1)
+            doc = json.loads((Path(tmp) / "proof_g3_knowledge.json").read_text(encoding="utf-8"))
+        self.assertEqual(doc["result"], "FAIL")
+        self.assertEqual({p["problem"] for p in doc["problems"]}, {"inventory_file_missing"})
+
+    def test_the_aggregate_refuses_a_failing_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            revision = common.revision()
+            self._write_valid_parts(Path(tmp), revision)
+            self._write_valid_inventory(Path(tmp), revision)
+            inv = json.loads((Path(tmp) / "test_inventory.json").read_text(encoding="utf-8"))
+            inv["result"] = "FAIL"
+            common.write_json(Path(tmp) / "test_inventory.json", inv)
+            self.assertEqual(proof.run_all(Path(tmp)), 1)
+            doc = json.loads((Path(tmp) / "proof_g3_knowledge.json").read_text(encoding="utf-8"))
+        self.assertEqual(doc["result"], "FAIL")
+        self.assertIn("inventory_not_pass", {p["problem"] for p in doc["problems"]})
+
+    def test_the_inventory_refuses_skipped_only_coverage(self) -> None:
+        want = common.settings()["amendment_tests"]
+        cases = "".join(
+            f'<testcase classname="mod.{pat}" name="test_case"><skipped message="skip"/></testcase>'
+            for pats in want.values() for pat in pats
+        )
+        xml = f'<testsuite tests="{sum(len(v) for v in want.values())}" failures="0" errors="0" skipped="{sum(len(v) for v in want.values())}">{cases}</testsuite>'
+        with tempfile.TemporaryDirectory() as tmp:
+            junit = Path(tmp) / "junit.xml"
+            junit.write_text(xml, encoding="utf-8")
+            out_dir = Path(tmp) / "ev"
+            out_dir.mkdir()
+            self.assertEqual(proof.run_inventory(out_dir, [f"s|0|{junit}|pytest"]), 1)
+            inv = json.loads((out_dir / "test_inventory.json").read_text(encoding="utf-8"))
+        self.assertEqual(inv["result"], "FAIL")
+        self.assertTrue(all(v["tests_matched"] == 0 for v in inv["amendment_coverage"].values()))
+
+    def test_the_inventory_refuses_partial_amendment_group_match(self) -> None:
+        want = common.settings()["amendment_tests"]
+        multi_key = next(k for k, pats in want.items() if len(pats) > 1)
+        cases = []
+        for k, pats in want.items():
+            kept = pats[:1] if k == multi_key else pats
+            for pat in kept:
+                cases.append(f'<testcase classname="mod.{pat}" name="test_ok"/>')
+        xml = f'<testsuite tests="{len(cases)}" failures="0" errors="0" skipped="0">{"".join(cases)}</testsuite>'
+        with tempfile.TemporaryDirectory() as tmp:
+            junit = Path(tmp) / "junit.xml"
+            junit.write_text(xml, encoding="utf-8")
+            out_dir = Path(tmp) / "ev"
+            out_dir.mkdir()
+            self.assertEqual(proof.run_inventory(out_dir, [f"s|0|{junit}|pytest"]), 1)
+            inv = json.loads((out_dir / "test_inventory.json").read_text(encoding="utf-8"))
+        self.assertEqual(inv["result"], "FAIL")
+        self.assertEqual(inv["amendment_coverage"][multi_key]["missing_patterns"], want[multi_key][1:])
 
     def test_the_amendment_patterns_are_all_listed_and_non_empty(self) -> None:
         patterns = common.settings()["amendment_tests"]
@@ -172,24 +249,33 @@ class TestHiddenNameScan(unittest.TestCase):
             with self.subTest(rep=rep):
                 self.assertTrue(any(leak.scan_one(rel, data, [name]).values()))
 
-    def test_a_live_only_name_in_a_fixture_report_is_not_a_leak_but_it_is_one_anywhere_else(self) -> None:
-        planted = ("zqfixname", "zqlivename")
-        sets = ({leak.fold(planted[0])}, {leak.fold(planted[1])})
-        with tempfile.TemporaryDirectory() as tmp:
-            out_dir = Path(tmp) / "ev"
-            out_dir.mkdir()
-            md = Path(tmp) / "none.md"
-            with mock.patch.object(proof, "_name_sets", return_value=sets):
-                common.write_bytes(out_dir / "knowledge_report_gen1.html", f"<p>{planted[1]}</p>\n".encode())
-                scoped_only = proof.scan_evidence(out_dir, md)
-                common.write_bytes(out_dir / "knowledge_report_gen2.html", f"<p>{planted[0]}</p>\n".encode())
-                fixture_name_in_report = proof.scan_evidence(out_dir, md)
-                common.write_bytes(out_dir / "other.json", json.dumps({"k": planted[1]}).encode() + b"\n")
-                elsewhere = proof.scan_evidence(out_dir, md)
-        self.assertTrue(scoped_only["clean"])
-        self.assertFalse(fixture_name_in_report["clean"])  # the fixture's own hidden name is still caught inside a fixture report
-        self.assertFalse(elsewhere["clean"])  # and a live name is a leak in every other file
-        self.assertEqual(elsewhere["files_fixture_scoped"], 2)
+    def test_a_live_only_name_in_a_fixture_report_fails_unless_from_pack_inputs_and_prefix_lookalike_gets_full_scan(self) -> None:
+        planted = ("zqfixname", "zqlivename", "email")
+        sets = ({leak.fold(planted[0])}, {leak.fold(planted[1]), leak.fold(planted[2])})
+        md = Path("none.md")
+        with mock.patch.object(proof, "_name_sets", return_value=sets):
+            with tempfile.TemporaryDirectory() as tmp:
+                out_dir = Path(tmp) / "ev"
+                out_dir.mkdir()
+                common.write_bytes(out_dir / "knowledge_report_gen1.html", f"<p>{planted[2]}</p>\n".encode())
+                common.write_bytes(out_dir / "knowledge_report_gen2.html", f"<p>{planted[2]}</p>\n".encode())
+                pack_word_in_reports = proof.scan_evidence(out_dir, Path(tmp) / md)
+            for report_name in ("knowledge_report_gen1.html", "knowledge_report_gen2.html"):
+                with tempfile.TemporaryDirectory() as tmp:
+                    out_dir = Path(tmp) / "ev"
+                    out_dir.mkdir()
+                    common.write_bytes(out_dir / report_name, f"<p>{planted[1]}</p>\n".encode())
+                    live_leak_in_report = proof.scan_evidence(out_dir, Path(tmp) / md)
+                    self.assertFalse(live_leak_in_report["clean"], report_name)
+            with tempfile.TemporaryDirectory() as tmp:
+                out_dir = Path(tmp) / "ev"
+                out_dir.mkdir()
+                common.write_bytes(out_dir / "knowledge_report_gen_live.json", json.dumps({"k": planted[2]}).encode() + b"\n")
+                lookalike_pack_word = proof.scan_evidence(out_dir, Path(tmp) / md)
+                self.assertFalse(lookalike_pack_word["clean"])
+                self.assertEqual(lookalike_pack_word["files_fixture_scoped"], 0)
+        self.assertTrue(pack_word_in_reports["clean"])
+        self.assertEqual(pack_word_in_reports["files_fixture_scoped"], 2)
 
     def test_the_scan_result_carries_counts_never_names_or_paths(self) -> None:
         name = "zq_probe_secret_name"
@@ -423,6 +509,14 @@ class TestLiveLabelPreservation(unittest.TestCase):
         dropped = next(i for i in self.items if i.kind == "relationship" and not (i.source and i.source.hidden_refs))
         out = self._edges([i for i in self.items if i.item_id != dropped.item_id])
         self.assertGreaterEqual(out["per_edge"]["wrong_or_missing"], 1)
+
+    def test_differing_join_columns_are_caught(self) -> None:
+        target = next(i for i in self.items if i.kind == "relationship" and not (i.source and i.source.hidden_refs))
+        for field in ("from_cols", "to_cols"):
+            with self.subTest(field=field):
+                bad_content = {**target.content, field: ["wrong_col"]}
+                items = [i.model_copy(update={"content": bad_content}) if i.item_id == target.item_id else i for i in self.items]
+                self.assertGreaterEqual(self._edges(items)["per_edge"]["wrong_or_missing"], 1)
 
     def test_winners_stay_inside_the_independent_eligibility_set_with_positive_controls(self) -> None:
         rs = kr.ResolveSettings.from_config(self.built["svc"])

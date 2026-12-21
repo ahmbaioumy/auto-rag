@@ -342,9 +342,33 @@ def run_all(out_dir: Path) -> int:
             problems.append({"part": name, "problem": "over_time_cap"})
         parts[name] = {"result": doc["result"], "checks": len(ids), "expected_checks": len(doc["expected_check_ids"]), "missing": missing, "stale": stale,
                        "command": doc["run_info"]["command"], "within_cap": doc["run_info"]["within_cap"], "file": f"proof_part_{name}.json"}
+    inv_path = out_dir / "test_inventory.json"
+    want = common.settings().get("amendment_tests", {})
+    if not inv_path.exists():
+        problems.append({"part": "inventory", "problem": "inventory_file_missing"})
+        inv_info: dict[str, Any] = {"result": "MISSING"}
+    else:
+        inv = json.loads(inv_path.read_text(encoding="utf-8"))
+        inv_rev = inv.get("run_info", {}).get("revision", {})
+        inv_stale = inv_rev.get("bound_file_sha256") != revision["bound_file_sha256"] or inv_rev.get("head") != revision["head"]
+        cov = inv.get("amendment_coverage", {})
+        suites = inv.get("suites", [])
+        cov_ok = (
+            bool(want)
+            and bool(suites)
+            and all(s.get("exit_code") == 0 and s.get("failures") == 0 and s.get("errors") == 0 and s.get("passed", 0) > 0 for s in suites)
+            and all(k in cov and cov[k].get("tests_matched", 0) > 0 and cov[k].get("missing_patterns") == [] for k in want)
+        )
+        if inv.get("result") != "PASS":
+            problems.append({"part": "inventory", "problem": "inventory_not_pass"})
+        if inv_stale:
+            problems.append({"part": "inventory", "problem": "inventory_stale_revision"})
+        if not cov_ok:
+            problems.append({"part": "inventory", "problem": "inventory_incomplete_coverage"})
+        inv_info = {"result": inv.get("result", "MISSING"), "stale": inv_stale, "coverage_ok": cov_ok, "suites": len(suites), "file": "test_inventory.json"}
     result = "PASS" if not problems else "FAIL"
     aggregate = {
-        "proof": common.settings()["notes"]["aggregate_title"], "result": result, "problems": problems, "parts": parts,
+        "proof": common.settings()["notes"]["aggregate_title"], "result": result, "problems": problems, "parts": parts, "test_inventory": inv_info,
         "note": common.settings()["notes"]["g4_remaining"],
         "run_info": {"generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "revision": {"head": revision["head"]}},
     }
@@ -353,27 +377,57 @@ def run_all(out_dir: Path) -> int:
     return 0 if result == "PASS" else 1
 
 
+def _is_passed_testcase(node: ElementTree.Element) -> bool:
+    return node.find("skipped") is None and node.find("failure") is None and node.find("error") is None
+
+
 def run_inventory(out_dir: Path, runs: list[str]) -> int:
-    """Join pytest runs (label|exit code|junit xml path|command) into one inventory: the counts really executed, per suite."""
+    """Join pytest runs (label|exit code|junit xml path|command) into one inventory: only PASSED testcases count toward coverage."""
     rows = []
     for spec in runs:
         label, exit_code, junit, *rest = spec.split("|")
         command = "|".join(rest)
+        code = int(exit_code)
         root = ElementTree.parse(junit).getroot()
         suites = [root] if root.tag == "testsuite" else list(root)
         tests = sum(int(s.get("tests", 0)) for s in suites)
+        passed_names = sorted(
+            f"{c.get('classname', '').split('.')[-1]}::{c.get('name')}"
+            for s in suites for c in s.iter("testcase")
+            if code == 0 and _is_passed_testcase(c)
+        )
         rows.append({
-            "label": label, "command": command, "exit_code": int(exit_code), "tests": tests, "failures": sum(int(s.get("failures", 0)) for s in suites),
-            "errors": sum(int(s.get("errors", 0)) for s in suites), "skipped": sum(int(s.get("skipped", 0)) for s in suites),
-            "test_names": sorted(f"{c.get('classname', '').split('.')[-1]}::{c.get('name')}" for s in suites for c in s.iter("testcase")),
+            "label": label, "command": command, "exit_code": code, "tests": tests, "passed": len(passed_names),
+            "failures": sum(int(s.get("failures", 0)) for s in suites), "errors": sum(int(s.get("errors", 0)) for s in suites),
+            "skipped": sum(int(s.get("skipped", 0)) for s in suites), "passed_test_names": passed_names,
         })
     want = common.settings().get("amendment_tests", {})
-    names = [n for row in rows for n in row["test_names"]]
-    coverage = {key: {"patterns": pats, "matched": sorted({n for n in names if any(p in n for p in pats)})} for key, pats in want.items()}
-    ok = all(r["exit_code"] == 0 and r["failures"] == 0 and r["errors"] == 0 and r["tests"] > 0 for r in rows) and all(v["matched"] for v in coverage.values())
-    summary = [{k: v for k, v in r.items() if k != "test_names"} for r in rows]
-    common.write_json(out_dir / "test_inventory.json", {"suites": summary, "amendment_coverage": {k: {"patterns": v["patterns"], "tests_matched": len(v["matched"])} for k, v in coverage.items()},
-                                                          "matched_test_names": {k: v["matched"] for k, v in coverage.items()}, "result": "PASS" if ok else "FAIL"})
+    names = [n for row in rows for n in row["passed_test_names"]]
+    coverage = {
+        key: {
+            "patterns": pats,
+            "matched": sorted({n for n in names if any(p in n for p in pats)}),
+            "missing_patterns": [p for p in pats if not any(p in n for n in names)],
+        }
+        for key, pats in want.items()
+    }
+    ok = (
+        bool(rows)
+        and bool(want)
+        and all(r["exit_code"] == 0 and r["failures"] == 0 and r["errors"] == 0 and r["passed"] > 0 for r in rows)
+        and all(v["matched"] and not v["missing_patterns"] for v in coverage.values())
+    )
+    summary = [{k: v for k, v in r.items() if k != "passed_test_names"} for r in rows]
+    common.write_json(
+        out_dir / "test_inventory.json",
+        {
+            "suites": summary,
+            "amendment_coverage": {k: {"patterns": v["patterns"], "tests_matched": len(v["matched"]), "missing_patterns": v["missing_patterns"]} for k, v in coverage.items()},
+            "matched_test_names": {k: v["matched"] for k, v in coverage.items()},
+            "run_info": {"generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "revision": common.revision()},
+            "result": "PASS" if ok else "FAIL",
+        },
+    )
     _say(result="PASS" if ok else "FAIL", inventory_suites=len(rows), tests=sum(r["tests"] for r in rows))
     return 0 if ok else 1
 
@@ -397,22 +451,32 @@ def _all_names(tmp: Path) -> set[str]:
     return fixture | live
 
 
+def _pack_input_folded_text() -> str:
+    pack_files = [*common.PACK.rglob("*"), *common.wfm_pack().rglob("*"), common.DATED, common.FIELD_MAP]
+    return leak.fold("\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in pack_files if p.is_file()))
+
+
 def scan_evidence(out_dir: Path, evidence_md: Path) -> dict[str, Any]:
-    """Every file is scanned against every independent name, EXCEPT the pack-rendered fixture reports (settings: `fixture_scoped_prefixes`):
-    they render ordinary words of the neutral and WFM definitions, and a word that is also a sensitive column of the separate live
-    database is not a leak of the fixture's hidden objects; those reports are scanned against the fixture's own hidden names."""
+    """Every file is scanned against every independent name (including all file names), EXCEPT the exact pack-rendered fixture reports
+    (settings: `fixture_scoped_reports`): inside those two reports, generic words from the fixture pack's own inputs that happen to
+    equal a live-only hidden column are tolerated, while every fixture hidden name and every other live-only hidden name still fails."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         fixture, live = _name_sets(Path(tmp))
-    prefixes = tuple(common.settings()["fixture_scoped_prefixes"])
+    exact_reports = set(common.settings()["fixture_scoped_reports"])
+    all_names = fixture | live
+    pack_text = _pack_input_folded_text()
+    tolerated = {n for n in (live - fixture) if n in pack_text}
+    report_names = all_names - tolerated
     files = [(p.relative_to(out_dir).as_posix(), p.read_bytes()) for p in evidence_files(out_dir)]
     if evidence_md.exists():
         files.append((evidence_md.name, evidence_md.read_bytes()))
-    scoped = [f for f in files if f[0].startswith(prefixes)]
-    rest = [f for f in files if not f[0].startswith(prefixes)]
-    parts = [leak.scan_files(rest, fixture | live), leak.scan_files(scoped, fixture)]
+    scoped = [f for f in files if f[0] in exact_reports]
+    rest = [f for f in files if f[0] not in exact_reports]
+    parts = [leak.scan_files(rest, all_names), leak.scan_files(scoped, report_names, filename_names=all_names)]
     merged = {key: parts[0][key] + parts[1][key] for key in ("files_scanned", "files_with_hits")}
     merged["hits_by_representation"] = {k: parts[0]["hits_by_representation"][k] + parts[1]["hits_by_representation"][k] for k in leak.REPRESENTATIONS}
-    merged.update(names_checked=len(fixture | live), names_checked_fixture_scope=len(fixture), files_fixture_scoped=len(scoped), clean=all(p["clean"] for p in parts))
+    merged.update(names_checked=len(all_names), names_checked_fixture_scope=len(report_names), files_fixture_scoped=len(scoped),
+                  tolerated_pack_words=len(tolerated), clean=all(p["clean"] for p in parts))
     first = [p["first_hit_file"] for p in parts if p["first_hit_file"]]
     merged["first_hit_file"] = min(first) if first else None
     return merged
