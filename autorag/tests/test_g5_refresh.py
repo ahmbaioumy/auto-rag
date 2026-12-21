@@ -1718,3 +1718,90 @@ def test_bind_named_params_like_and_literal_percent_sqlexpress() -> None:
                 conn.close()
     finally:
         pgr._sqlcmd_exec(drop)
+
+
+def test_bind_named_params_bound_value_never_in_sql_text() -> None:
+    """C: bind_named_params emits %(lab)s placeholder only; bound values with % or %% never enter SQL text."""
+    from autorag.engine.sql_connector import bind_named_params
+
+    sql = "SELECT id FROM t WHERE label = :lab"
+    bound = bind_named_params(sql, {"lab"})
+    assert "%(lab)s" in bound
+    assert bound == "SELECT id FROM t WHERE label = %(lab)s"
+    for val in ("50%", "%%", "%(v)s", "%s", "a%b"):
+        assert val not in bound
+
+
+def test_bind_named_params_bound_percent_values_sqlexpress() -> None:
+    """C: bound values containing % or %% bind as data (never as format strings) on live SQLEXPRESS."""
+    import keyring
+    from autorag.engine import egress_guard as eg
+    from autorag.engine.sql_connector import ReadOnlySqlConnector
+    from autorag.proofs import prove_g5_refresh as pgr
+    live = pgr.live
+
+    base_svc = cfg_mod.ConfigService()
+    base_cfg = base_svc.load().to_dict()
+    base_cfg["sources"]["sql_server_enabled"] = True
+    base_cfg["sources"]["python_tds_enabled"] = True
+    base_cfg["sources"]["sql_driver"] = "python-tds"
+    base_cfg["network"]["allowed_hosts"] = ["127.0.0.1"]
+    built = base_svc._validate_and_build(
+        base_cfg,
+        unlocked_proof_keys=frozenset({"sources.sql_server_enabled", "sources.python_tds_enabled", "sources.sql_driver"}),
+    )
+
+    class _Svc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            return built
+
+    svc = _Svc()
+    settings = live._load_proof_settings(svc)
+    ro_user = str(settings["username"])
+    ro_pw = keyring.get_password(str(settings["keyring_service"]), ro_user)
+    if not ro_pw:
+        pytest.skip("Missing keyring credential for SQLEXPRESS dummy DB")
+    cafile = pgr._resolve_cafile(str(settings["tls_cafile"]))
+    host, port = str(settings["host"]), int(settings["port"])
+    db_name = "autorag_g5_bound_pct_test"
+    tbl = "dbo.bound_pct_facts"
+    labels = ["50%", "%%", "%(v)s", "%s", "a%b"]
+    drop = (
+        f"IF DB_ID(N'{db_name}') IS NOT NULL "
+        f"BEGIN ALTER DATABASE [{db_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{db_name}]; END;"
+    )
+    pgr._sqlcmd_exec(drop + f" CREATE DATABASE [{db_name}];")
+    try:
+        inserts = " ".join(
+            f"INSERT INTO {tbl}(id, label) VALUES ({idx}, N'{lab}');"
+            for idx, lab in enumerate(labels, start=1)
+        )
+        pgr._sqlcmd_exec(
+            f"CREATE TABLE {tbl} (id INT NOT NULL PRIMARY KEY, label NVARCHAR(200) NOT NULL); "
+            f"CREATE USER [{ro_user}] FOR LOGIN [{ro_user}]; ALTER ROLE [db_datareader] ADD MEMBER [{ro_user}]; "
+            f"GRANT SELECT ON {tbl} TO [{ro_user}]; "
+            + inserts,
+            database=db_name,
+        )
+        guard = eg.EgressGuard.from_config(svc.load(), config_service=svc)
+        guard.allow_loopback_port(port)
+        with eg.LoopbackForwarder(host, port, config_service=svc, egress_guard=guard) as fwd:
+            guard.allow_loopback_port(fwd.listen_port)
+            conn = ReadOnlySqlConnector.for_sql_server(
+                host=fwd.listen_host, port=fwd.listen_port, database=db_name, username=ro_user, password=ro_pw,
+                allowed_tables=(tbl, "bound_pct_facts"), tls_cafile=cafile,
+                expected_hostname=str(settings["expected_hostname"]), config_service=svc, egress_guard=guard,
+            )
+            try:
+                assert conn.test_connection().ok
+                for idx, lab in enumerate(labels, start=1):
+                    rows = conn.execute_query(f"SELECT id FROM {tbl} WHERE label = :lab", {"lab": lab})
+                    assert [r["id"] for r in rows] == [idx]
+                rows_50 = conn.execute_query(f"SELECT id FROM {tbl} WHERE label LIKE :pat ORDER BY id", {"pat": "50%"})
+                assert [r["id"] for r in rows_50] == [1]
+                rows_all = conn.execute_query(f"SELECT id FROM {tbl} WHERE label LIKE :pat ORDER BY id", {"pat": "%"})
+                assert [r["id"] for r in rows_all] == [1, 2, 3, 4, 5]
+            finally:
+                conn.close()
+    finally:
+        pgr._sqlcmd_exec(drop)
