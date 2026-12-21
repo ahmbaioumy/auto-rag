@@ -24,9 +24,49 @@ G5_REFRESH_PROOF_PASS sql_steps=7 freshness=6 acl_checks=3 completeness=4 crash_
 ## Verify 4 and Current Test State
 
 - **Verify 4 (agy Neon) PASS** on `7f0b28e` (A, B, C closed; no gate-blocking issue): `PROJECT_HQ/WORK_ORDERS/run-G5-verify4/attempt-1/result.json` (main repo).
-- **`d4d06d8` (after verify4, test-only):** the customer-field refusal test now warms the cache before the hide-list is removed. With the refusal check temporarily disabled it failed (`1 failed`); restored it passed (`1 passed`). With the check disabled the leak came from a fresh answer, because the cache key includes a hidden-names digest.
-- **Counts below:** run on the `d4d06d8` tree, one file per call, all exit `0`.
-- **Load flakes (PC busy):** the proof failed once on the child-ready wait (`prove_g5_refresh.py:482`) and passed on the first rerun (BL-G5-06). Two earlier full runs of `test_g5_refresh.py` had child-process wait timeouts (`3 failed, 55 passed`; `1 failed, 57 passed`) before the clean `58 passed` run.
+- **`d4d06d8` (after verify4, test-only):** the customer-field refusal test now warms the cache before the hide-list is removed. With the refusal check temporarily disabled it failed (`1 failed`); restored it passed (`1 passed`) (console output only; no log file was saved). With the check disabled the leak came from a fresh answer, because the cache key includes a hidden-names digest.
+- **Counts below:** run on the `d4d06d8` tree, one file per call, all exit `0`. Logs: `PROJECT_HQ/WORK_ORDERS/run-G5-evidence7/` (the Windows account name in temp paths is replaced by `<user>`).
+- **Load flakes (PC busy):** the proof failed once on the child-ready wait (`prove_g5_refresh.py:482`) and passed on the first rerun (BL-G5-06 in the `master` backlog; see Proof reruns). Two earlier full runs of `test_g5_refresh.py` had child-process wait timeouts (`3 failed, 55 passed`; `1 failed, 57 passed`; logs `test_g5_refresh_loaded_run1_failed.log`, `test_g5_refresh_loaded_run2_failed.log`) before the clean `58 passed` run.
+
+- **Value check (script):** `PROJECT_HQ/WORK_ORDERS/run-G5-evidence7/evidence_value_check.txt` lists each current value next to the file it was read from.
+
+## Proof reruns
+
+- **Ready-wait limit:** `10.0` seconds, hard-coded at `autorag/proofs/prove_g5_refresh.py:479` (`deadline = time.monotonic() + 10.0`); polled every `0.05` s (`:480-481`), asserted at `:482`.
+- **Run 1 failed** (slow child start-up). Full log: `PROJECT_HQ/WORK_ORDERS/run-G5-evidence7/proof_run1_failed.log`.
+
+```text
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "C:\Users\lenovo\Desktop\Auto_RAG-g5\autorag\proofs\prove_g5_refresh.py", line 632, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "C:\Users\lenovo\Desktop\Auto_RAG-g5\autorag\proofs\prove_g5_refresh.py", line 617, in main
+    report = run_proof(args.out)
+             ^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\lenovo\Desktop\Auto_RAG-g5\autorag\proofs\prove_g5_refresh.py", line 570, in run_proof
+    comp_crash_res = _run_completeness_and_crash(tmp_path)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\lenovo\Desktop\Auto_RAG-g5\autorag\proofs\prove_g5_refresh.py", line 482, in _run_completeness_and_crash
+    assert ready.exists()
+           ^^^^^^^^^^^^^^
+AssertionError
+```
+
+Late child, after the parent's temp store had been removed (error lines from the same log):
+
+```text
+FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\lenovo\\AppData\\Local\\Temp\\tmp7bdqay7b\\crash_store_4\\meta.commit.lock'
+autorag.engine.knowledge_store.StoreRefusedError: The saved knowledge could not finish this action, so nothing was changed. Try again; if it happens again, ask your support contact.
+sqlite3.OperationalError: unable to open database file
+```
+
+- **Run 2 passed** (`run-G5-evidence7/proof_run2_pass.log`):
+
+```text
+G5_REFRESH_PROOF_PASS sql_steps=7 freshness=6 acl_checks=3 completeness=4 crash_replays=3 scheduler_runs=3 leakscan=clean
+```
 
 ## Gate Fix Round 4
 
@@ -47,17 +87,23 @@ G5_REFRESH_PROOF_PASS sql_steps=7 freshness=6 acl_checks=3 completeness=4 crash_
 
 ## Gate Fix Round 3 Closure (F5 hide-list, SQL binding)
 
+> Earlier round (rev `58ff3d0`): counts and line numbers below are superseded by "Verify 4 and Current Test State" and the Round 4 counts.
+
 - **F5 (OWN-17 fail-closed hide-list):** the refresh publish merge (`knowledge_refresh.py`, `_merge_under_lock`) now copies `snapshot.json` and `hidden_names.json` from the active generation into every new generation. `_resolve_hidden_names` refuses (`MSG-PRV-01`) when the generation manifest lists either file and it is missing or unreadable, on the miss and cache-hit paths. A generation with no hide-list file in its manifest has no pack names (unchanged behaviour). Tests: `test_pack_only_hidden_name_stays_masked_after_refresh`, `test_missing_hidden_names_file_refuses_incl_cache_hit` (both failed on `99cc12c`).
 - **SQL binding (security):** `sql_connector.bind_named_params` replaces the regex. It copies quoted literals, `"..."`/`[...]` identifiers, `--` and nested `/* */` comments byte for byte and rewrites `:name` only in code text; values are never put into SQL text. Tests: `test_bind_named_params_leaves_literals_comments_brackets_unchanged` (8 cases), `test_bind_named_params_binds_code_text_only`, `test_sql_injection_value_returns_no_extra_rows_sqlexpress` (live dummy DB, injection value `' OR 1=1--` returns no rows); all failed on `99cc12c`. The 125-row keyset paging test still passes.
 - **Affected suites (exit 0):** `test_g5_acl` 9 passed; `test_g5_refresh` 50 passed; `test_sql_connector` 18 passed; `test_sql_guard` 21 passed; `test_g3_store` 129 passed; `test_literal_scan` 4 passed; `test_config` 32 passed; `test_check_kit` 13 passed. No kit file changed, so no restamp.
 
 ## Gate Fix Round 2 Closure (F5, F6, OWN-10)
 
+> Earlier round (rev `80dd13f`): line numbers below refer to that revision, not to the current files.
+
 - **F5 (Privacy / OWN-17 fail-closed):** `AnswerOrchestrator._resolve_hidden_names` (`knowledge_refresh.py:579`) always loads configured/pack hidden names when `privacy.mask_customer_data=true`, regardless of caller `hidden_names`, and refuses with `MSG-PRV-01` on any load failure (`knowledge_refresh.py:637`). `AnswerOrchestrator._mask_outputs` (`knowledge_refresh.py:743`) no longer short-circuits when `hidden_names` is empty. `test_masking_all_outputs_and_cache_policy_isolation` and `test_masking_load_failure_fails_closed` verify both masking-by-default and fail-closed refusal.
 - **F6 (SQL capture truncation):** `RefreshCoordinator.capture_sql_keyset` (`knowledge_refresh.py:362`) clamps `eff_page_size` to `sources.max_rows_per_query - lookahead_rows`, fails closed as `INCOMPLETE` if `max_uncapped_page < 1` or if `len(rows) >= connector_cap` without a lookahead row, and `TdsReadOnlyExecutor._execute` (`sql_connector.py:400`) binds `:param` placeholders for `pytds`. `test_sql_keyset_pagination_clamps_to_connector_cap_sqlexpress` verifies 125 rows on live SQLEXPRESS with `max_rows_per_query=100` and `default_sql_page_size=100` completes via 2-page keyset pagination.
 - **OWN-10 (Single source of truth for capture limits):** `refresh_capture.{default_max_pages,default_max_records,default_sql_page_size,lookahead_rows}` removed from `g1_config.yaml`, `default_sql_page_size` and `lookahead_rows` added to `config.schema.yaml`, `default.yaml`, and `G5-MANUAL-DRAFT.md`, and `RefreshCoordinator` reads all four limits at runtime from `ConfigService.load()`. Verified by `test_capture_limits_own10_schema_metadata`, `test_capture_limits_no_g1_config_duplicate`, and `test_capture_limits_admin_setting_controls_runtime`.
 
 ## Gate Fix Round 1 Coverage (F1–F17)
+
+> Earlier round (rev `0c47b1b`): later rounds supersede it where they differ.
 
 - **F1 (Empty/all-optional-blocked source selection):** `AclStore.check` denies empty `resource_ids`; `AnswerOrchestrator` refuses empty or all-optional-blocked sets without retrieval.
 - **F2 (Cache re-validation & binding):** `CacheIdentity` binds `mode`, `approved_sources`, `mask_enabled`, and `hidden_names_key`; cache hits re-validate current freshness for every contributing source.
@@ -79,11 +125,11 @@ G5_REFRESH_PROOF_PASS sql_steps=7 freshness=6 acl_checks=3 completeness=4 crash_
 
 ## Affected Tests & Kit Gates
 
-- **Combined affected suite (`test_g5_acl.py`, `test_g5_refresh.py`, `test_g3_store.py`, `test_literal_scan.py`, `test_config.py`, `test_check_kit.py`):** `225 passed in 375.23s (0:06:15)` (exit code `0`)
-- **Kit Gates:**
-  - `restamp_kit.py`: `RESTAMP_OK members=249 zip_sha256=13328f9679c5ce7b05b7f50cff49e4b6527337468cf628ea14197d758e6e1bca`
+- **Affected suites (tree `d4d06d8`, one file per call):** `284` tests passed across the 8 files listed under Gate Fix Round 4 (sum of the per-file logs; no combined run at this revision).
+- **Kit gates, run at `wo-g5-evidence-7` (read-only):**
   - `check_kit.py`: `KIT_CHECK_OK schema_keys=252 locked_keys=22 profiles=2 map_rows=115 doc_refs=415 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"`
   - `build_v64_bundle.py --check`: `V64_CHECK_OK members=249 local_links=99 sha256=13328f9679c5ce7b05b7f50cff49e4b6527337468cf628ea14197d758e6e1bca`
+- **Earlier round (rev `80dd13f`, last kit change; `restamp_kit.py` not rerun), superseded by the two lines above:** `RESTAMP_OK members=249 zip_sha256=13328f9679c5ce7b05b7f50cff49e4b6527337468cf628ea14197d758e6e1bca`; combined six-file run `225 passed in 375.23s (0:06:15)`.
 
 ## Offline Guard, Hidden-Name Scan & Dependencies
 
