@@ -57,6 +57,7 @@ _MSG_NOT_LISTED = "MSG-KNW-45"
 _MSG_UNREADABLE_ITEM = "MSG-KNW-51"
 _MSG_UNEXPECTED = "MSG-KNW-52"
 _MSG_POST_COMMIT = "MSG-KNW-55"
+_MSG_PRIVACY = "MSG-PRV-01"
 _STEP_LOCK = 1
 _STEP_STAGED = 2
 _STEP_MANIFEST = _STEP_STAGED + 1
@@ -824,7 +825,16 @@ class KnowledgeStore:
                 def _read_active_file(name: str) -> bytes | None:
                     if active_for_merge is None:
                         return None
-                    path = self.gen_dir(active_for_merge) / name
+                    gen_folder = self.gen_dir(active_for_merge)
+                    manifest_path = gen_folder / MANIFEST_NAME
+                    listed: dict[str, Any] = {}
+                    if manifest_path.is_file():
+                        listed = json.loads(manifest_path.read_text(encoding="utf-8")).get("files", {})
+                    path = gen_folder / name
+                    if name in listed:
+                        if not path.is_file():
+                            raise StoreRefusedError(_MSG_PRIVACY)
+                        return path.read_bytes()
                     return path.read_bytes() if path.is_file() else None
 
                 payload, watermarks = _merge(existing_items, existing_marks, _read_active_file)

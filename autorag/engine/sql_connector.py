@@ -312,7 +312,7 @@ def bind_named_params(sql: str, names: Collection[str]) -> str:
             end = i + 1
         else:
             end = i + 1
-        out.append(sql[i:end])
+        out.append(sql[i:end].replace("%", "%%"))
         i = end
     return "".join(out)
 

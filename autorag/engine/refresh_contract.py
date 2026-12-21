@@ -54,6 +54,7 @@ class PublicationResult:
     generation: int | None
     cursors: tuple[SourceCursor, ...]
     run_id: str
+    message_id: str | None = None
 
 
 @dataclass(frozen=True)

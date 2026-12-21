@@ -1513,3 +1513,208 @@ def test_sql_injection_value_returns_no_extra_rows_sqlexpress() -> None:
                 conn.close()
     finally:
         pgr._sqlcmd_exec(drop)
+
+
+def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_path: Path) -> None:
+    """A(1): New source with a customer/personal field and no (or empty) hide-list refuses MSG-PRV-01, incl cache-hit."""
+    import json as _json
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_cust",))
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    item = km.KnowledgeItem(
+        item_id="ev-cust-1",
+        kind="definition",
+        authority="data_evidence",
+        trust_level="verified",
+        owner="system",
+        subject="customer contact",
+        scope={"source_id": "src_cust", "column": "customer_email"},
+        content={"text": "Customer email is alice@example.com", "columns": ["customer_email", "order_id"]},
+        source=km.ItemSource(kind="sql", locator="src_cust"),
+        provenance=km.Provenance(item_sha256="d" * 64),
+        version=1,
+    )
+    coord = kr.RefreshCoordinator(store)
+    pub = coord.publish([coord.build_capture("src_cust", [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-cust-1")
+    assert pub.published
+    orch = kr.AnswerOrchestrator(store, acl)
+    for _ in range(2):
+        res = orch.answer("Q?", "alice", source_ids=("src_cust",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+        assert not res.allowed and res.message_id == "MSG-PRV-01"
+        assert res.answer == "" and res.evidence_ids == ()
+
+    # Empty hide-list [] also refuses MSG-PRV-01
+    (store.gen_dir(pub.generation) / "hidden_names.json").write_text(_json.dumps([]), encoding="utf-8")
+    orch_empty = kr.AnswerOrchestrator(store, acl)
+    res_empty = orch_empty.answer("Q?", "alice", source_ids=("src_cust",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert not res_empty.allowed and res_empty.message_id == "MSG-PRV-01"
+
+
+def test_source_with_zero_customer_fields_no_hidelist_answers(tmp_path: Path) -> None:
+    """A(2): Source with zero customer/personal fields and no hide-list is permitted to answer."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_clean",))
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    item = km.KnowledgeItem(
+        item_id="ev-clean-1",
+        kind="definition",
+        authority="data_evidence",
+        trust_level="verified",
+        owner="system",
+        subject="order count",
+        scope={"source_id": "src_clean", "column": "order_id"},
+        content={"text": "Total orders 42", "columns": ["order_id", "amount"]},
+        source=km.ItemSource(kind="sql", locator="src_clean"),
+        provenance=km.Provenance(item_sha256="e" * 64),
+        version=1,
+    )
+    coord = kr.RefreshCoordinator(store)
+    pub = coord.publish([coord.build_capture("src_clean", [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-clean-1")
+    assert pub.published
+    orch = kr.AnswerOrchestrator(store, acl)
+    res = orch.answer("Q?", "alice", source_ids=("src_clean",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert res.allowed and "42" in res.answer
+
+
+def test_classification_unreadable_refused(tmp_path: Path) -> None:
+    """A(3): When field classification itself cannot be loaded, answer refuses MSG-PRV-01."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_clean",))
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    item = km.KnowledgeItem(
+        item_id="ev-clean-2",
+        kind="definition",
+        authority="data_evidence",
+        trust_level="verified",
+        owner="system",
+        subject="order count",
+        scope={"source_id": "src_clean", "column": "order_id"},
+        content={"text": "Total orders 7"},
+        source=km.ItemSource(kind="sql", locator="src_clean"),
+        provenance=km.Provenance(item_sha256="f" * 64),
+        version=1,
+    )
+    coord = kr.RefreshCoordinator(store)
+    coord.publish([coord.build_capture("src_clean", [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-clean-2")
+
+    class _BrokenPolicySvc(cfg_mod.ConfigService):
+        def engine_setting(self, section: str, key: str):
+            if section == "sensitive_floor":
+                raise RuntimeError("classification floor unreadable")
+            return super().engine_setting(section, key)
+
+    orch = kr.AnswerOrchestrator(store, acl, config_service=_BrokenPolicySvc())
+    res = orch.answer("Q?", "alice", source_ids=("src_clean",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert not res.allowed and res.message_id == "MSG-PRV-01"
+    assert res.answer == "" and res.evidence_ids == ()
+
+
+def test_publish_fails_closed_when_privacy_file_missing_from_active_gen(tmp_path: Path) -> None:
+    """B: Deleting hidden_names.json from gen 1 -> publish fails closed (no gen 2, run failed with message_id, answers refuse)."""
+    pack_name = "ZzPackOnlySecretName"
+    kr, store, acl, item, t0 = _pack_store(tmp_path, pack_name)
+    assert store.active_generation() == 1
+    (store.gen_dir(1) / "hidden_names.json").unlink()
+
+    coord = kr.RefreshCoordinator(store)
+    new_item = item.model_copy(update={"item_id": "ev-2"})
+    pub = coord.publish([coord.build_capture("src_q", [new_item], "wm-2", "c2", complete=True, snapshot_at=t0)], "run-drop-1")
+    assert not pub.published
+    assert pub.generation == 1
+    assert pub.message_id == "MSG-PRV-01"
+    assert store.active_generation() == 1
+    assert not store.gen_dir(2).exists()
+    with store._conn() as conn:  # noqa: SLF001
+        row = conn.execute("SELECT state FROM refresh_runs WHERE run_id = ?", ("run-drop-1",)).fetchone()
+        assert row is not None and row[0] == "failed"
+
+    orch = kr.AnswerOrchestrator(store, acl)
+    res = orch.answer("Q?", "alice", source_ids=("src_q",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert not res.allowed and res.message_id == "MSG-PRV-01"
+    assert pack_name not in res.answer
+
+
+def test_bind_named_params_escapes_percent_in_code_and_literals() -> None:
+    """C: bind_named_params escapes literal % as %% so pytds dict formatting preserves LIKE '%a%', modulo, and '%(v)s'."""
+    from autorag.engine.sql_connector import bind_named_params
+
+    sql = "SELECT id FROM t WHERE label LIKE '%a%' AND (id % 2) = :m AND note = '%(v)s' AND id > :v"
+    bound = bind_named_params(sql, {"m", "v"})
+    assert bound == "SELECT id FROM t WHERE label LIKE '%%a%%' AND (id %% 2) = %(m)s AND note = '%%(v)s' AND id > %(v)s"
+    formatted = bound % {"m": "@P1", "v": "@P2"}
+    assert formatted == "SELECT id FROM t WHERE label LIKE '%a%' AND (id % 2) = @P1 AND note = '%(v)s' AND id > @P2"
+
+
+def test_bind_named_params_like_and_literal_percent_sqlexpress() -> None:
+    """C: LIKE '%a%' with a bound param returns the right rows and literal '%(v)s' stays unchanged on live SQLEXPRESS."""
+    import keyring
+    from autorag.engine import egress_guard as eg
+    from autorag.engine.sql_connector import ReadOnlySqlConnector
+    from autorag.proofs import prove_g5_refresh as pgr
+    live = pgr.live
+
+    base_svc = cfg_mod.ConfigService()
+    base_cfg = base_svc.load().to_dict()
+    base_cfg["sources"]["sql_server_enabled"] = True
+    base_cfg["sources"]["python_tds_enabled"] = True
+    base_cfg["sources"]["sql_driver"] = "python-tds"
+    base_cfg["network"]["allowed_hosts"] = ["127.0.0.1"]
+    built = base_svc._validate_and_build(
+        base_cfg,
+        unlocked_proof_keys=frozenset({"sources.sql_server_enabled", "sources.python_tds_enabled", "sources.sql_driver"}),
+    )
+
+    class _Svc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            return built
+
+    svc = _Svc()
+    settings = live._load_proof_settings(svc)
+    ro_user = str(settings["username"])
+    ro_pw = keyring.get_password(str(settings["keyring_service"]), ro_user)
+    if not ro_pw:
+        pytest.skip("Missing keyring credential for SQLEXPRESS dummy DB")
+    cafile = pgr._resolve_cafile(str(settings["tls_cafile"]))
+    host, port = str(settings["host"]), int(settings["port"])
+    db_name = "autorag_g5_pct_test"
+    tbl = "dbo.pct_facts"
+    drop = (
+        f"IF DB_ID(N'{db_name}') IS NOT NULL "
+        f"BEGIN ALTER DATABASE [{db_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{db_name}]; END;"
+    )
+    pgr._sqlcmd_exec(drop + f" CREATE DATABASE [{db_name}];")
+    try:
+        pgr._sqlcmd_exec(
+            f"CREATE TABLE {tbl} (id INT NOT NULL PRIMARY KEY, label NVARCHAR(200) NOT NULL); "
+            f"CREATE USER [{ro_user}] FOR LOGIN [{ro_user}]; ALTER ROLE [db_datareader] ADD MEMBER [{ro_user}]; "
+            f"GRANT SELECT ON {tbl} TO [{ro_user}]; "
+            f"INSERT INTO {tbl}(id, label) VALUES (1, N'alpha'); INSERT INTO {tbl}(id, label) VALUES (2, N'beta'); "
+            f"INSERT INTO {tbl}(id, label) VALUES (3, N'%(v)s');",
+            database=db_name,
+        )
+        guard = eg.EgressGuard.from_config(svc.load(), config_service=svc)
+        guard.allow_loopback_port(port)
+        with eg.LoopbackForwarder(host, port, config_service=svc, egress_guard=guard) as fwd:
+            guard.allow_loopback_port(fwd.listen_port)
+            conn = ReadOnlySqlConnector.for_sql_server(
+                host=fwd.listen_host, port=fwd.listen_port, database=db_name, username=ro_user, password=ro_pw,
+                allowed_tables=(tbl, "pct_facts"), tls_cafile=cafile,
+                expected_hostname=str(settings["expected_hostname"]), config_service=svc, egress_guard=guard,
+            )
+            try:
+                assert conn.test_connection().ok
+                rows_like = conn.execute_query(f"SELECT id FROM {tbl} WHERE label LIKE '%a%' AND id > :v ORDER BY id", {"v": 0})
+                assert [r["id"] for r in rows_like] == [1, 2]
+                rows_lit = conn.execute_query(f"SELECT id, label FROM {tbl} WHERE label = '%(v)s' AND id > :v", {"v": 0})
+                assert [(r["id"], r["label"]) for r in rows_lit] == [(3, "%(v)s")]
+            finally:
+                conn.close()
+    finally:
+        pgr._sqlcmd_exec(drop)

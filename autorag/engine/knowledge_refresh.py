@@ -19,6 +19,7 @@ from autorag.engine import knowledge_import as ki
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_store as ks
 from autorag.engine import refresh_contract as rc
+from autorag.engine import sensitive
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig, get_engine_setting, get_message
 
 _SNAPSHOTS_FILE_NAME = "source_snapshots.json"
@@ -26,6 +27,7 @@ _DISCOVERY_SNAPSHOT_NAME = "snapshot.json"
 _HIDDEN_NAMES_NAME = "hidden_names.json"
 _RUN_FAILED = "failed"
 _DEFAULT_ACL_VERSION = "v0"
+_MSG_PRIVACY = "MSG-PRV-01"
 _UNSET = object()
 
 
@@ -525,16 +527,27 @@ class RefreshCoordinator:
             for carried in (_DISCOVERY_SNAPSHOT_NAME, _HIDDEN_NAMES_NAME):
                 carried_bytes = read_active_file(carried)
                 if carried_bytes is not None:
+                    if carried == _HIDDEN_NAMES_NAME:
+                        loaded_names = json.loads(carried_bytes.decode("utf-8"))
+                        if not isinstance(loaded_names, list):
+                            raise ks.StoreRefusedError(_MSG_PRIVACY)
+                    else:
+                        discovery.read_snapshot(carried_bytes)
                     payload[carried] = carried_bytes
             return payload, new_marks
 
         cursors = [c.cursor for c in captures]
-        pub = self.store.publish(
-            {},
-            _merge=_merge_under_lock,
-            source_cursors=cursors,
-            run_id=run_id,
-        )
+        try:
+            pub = self.store.publish(
+                {},
+                _merge=_merge_under_lock,
+                source_cursors=cursors,
+                run_id=run_id,
+            )
+        except (ks.StoreRefusedError, OSError, ValueError) as exc:
+            self.store.record_refresh_run(run_id, _RUN_FAILED)
+            msg_id = exc.message_id if isinstance(exc, ks.StoreRefusedError) and exc.message_id else "MSG-PRV-01"
+            return rc.PublicationResult(False, self.store.active_generation(), (), run_id, message_id=msg_id)
         return rc.PublicationResult(True, pub.gen_id, tuple(cursors), run_id)
 
     def catch_up_missed_runs(
@@ -576,18 +589,75 @@ class AnswerOrchestrator:
         self._cache: dict[rc.CacheIdentity, AnswerResponse] = {}
         self._cache_lock = threading.Lock()
 
+    @staticmethod
+    def _source_has_customer_fields(
+        policy: sensitive.SensitivePolicy,
+        snapshot: discovery.Snapshot | None,
+        items: Sequence[km.KnowledgeItem],
+        source_ids: Collection[str],
+    ) -> bool:
+        if snapshot is not None:
+            for table in snapshot.tables:
+                for col in table.columns:
+                    if col.sensitive or policy.name_match(col.name):
+                        return True
+        target_sources = set(source_ids)
+        for item in items:
+            if target_sources and item.scope.get("source_id") not in target_sources:
+                continue
+            if not item.usable and item.unusable_reason == get_message(ki.MSG_HIDDEN):
+                return True
+            for key in ("field", "fields", "column", "columns", "measure", "dimension", "dimensions"):
+                val = item.scope.get(key)
+                if val and policy.name_match(str(val)):
+                    return True
+            content = item.content
+            if content.get("sensitive") is True or content.get("hidden_refs"):
+                return True
+            for key in ("field", "column", "measure_ref"):
+                val = content.get(key)
+                if val and policy.name_match(str(val)):
+                    return True
+            for key in ("fields", "columns", "dimensions", "keys"):
+                seq = content.get(key)
+                if isinstance(seq, (list, tuple)):
+                    for entry in seq:
+                        if isinstance(entry, Mapping):
+                            if entry.get("sensitive") is True:
+                                return True
+                            name = entry.get("name") or entry.get("column") or entry.get("field")
+                            if name and policy.name_match(str(name)):
+                                return True
+                        elif entry is not None and policy.name_match(str(entry)):
+                            return True
+            schema = content.get("schema")
+            if isinstance(schema, Mapping):
+                for col_name, col_meta in schema.items():
+                    if policy.name_match(str(col_name)):
+                        return True
+                    if isinstance(col_meta, Mapping) and col_meta.get("sensitive") is True:
+                        return True
+        return False
+
     def _resolve_hidden_names(
         self,
         cfg: EngineConfig,
         reader: ks.Reader | None,
         caller_hidden_names: Collection[str],
+        *,
+        items: Sequence[km.KnowledgeItem] = (),
+        source_ids: Collection[str] = (),
     ) -> frozenset[str]:
         caller_set = {str(n) for n in caller_hidden_names if str(n).strip()}
+        policy = sensitive.build_policy(cfg, self._config_service)
         if self._hidden_names_loader is not None:
             loaded = {str(n) for n in self._hidden_names_loader(cfg, reader) if str(n).strip()}
+            if self._source_has_customer_fields(policy, None, items, source_ids) and not loaded:
+                raise ValueError(get_message("MSG-PRV-01"))
             return frozenset(loaded | caller_set)
         snapshot: discovery.Snapshot | None = None
         pack_names: set[str] = set()
+        has_hide_list_file = False
         if reader is not None:
             gen_dir = reader._store.gen_dir(reader.gen_id)  # noqa: SLF001
             manifest = json.loads((gen_dir / ks.MANIFEST_NAME).read_text(encoding="utf-8"))
@@ -595,11 +665,16 @@ class AnswerOrchestrator:
             # Fail closed: a file the manifest lists must exist and parse; missing -> refusal (MSG-PRV-01).
             if _DISCOVERY_SNAPSHOT_NAME in listed or (gen_dir / _DISCOVERY_SNAPSHOT_NAME).exists():
                 snapshot = discovery.read_snapshot(reader.read_file(_DISCOVERY_SNAPSHOT_NAME))
-            if _HIDDEN_NAMES_NAME in listed or (gen_dir / _HIDDEN_NAMES_NAME).exists():
+            has_hide_list_file = _HIDDEN_NAMES_NAME in listed or (gen_dir / _HIDDEN_NAMES_NAME).exists()
+            if has_hide_list_file:
                 loaded_json = json.loads(reader.read_file(_HIDDEN_NAMES_NAME).decode("utf-8"))
                 if not isinstance(loaded_json, list):
                     raise ValueError(get_message("MSG-PRV-01"))
                 pack_names.update(str(n) for n in loaded_json if str(n).strip())
+        if self._source_has_customer_fields(policy, snapshot, items, source_ids) and (
+            not has_hide_list_file or not pack_names
+        ):
+            raise ValueError(get_message("MSG-PRV-01"))
         configured = set(ki.hidden_names(cfg, snapshot))
         return frozenset(configured | pack_names | caller_set)
 
@@ -668,7 +743,7 @@ class AnswerOrchestrator:
             cfg = self._config_service.load()
             mask_enabled = bool(cfg.get("privacy.mask_customer_data"))
             effective_hidden = (
-                self._resolve_hidden_names(cfg, reader, hidden_names)
+                self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
                 if mask_enabled
                 else frozenset(str(n) for n in hidden_names if str(n).strip())
             )
