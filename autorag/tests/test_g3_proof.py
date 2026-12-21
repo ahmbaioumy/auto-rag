@@ -249,115 +249,55 @@ class TestHiddenNameScan(unittest.TestCase):
             with self.subTest(rep=rep):
                 self.assertTrue(any(leak.scan_one(rel, data, [name]).values()))
 
-    def test_a_live_only_name_in_a_fixture_report_fails_unless_from_pack_inputs_and_prefix_lookalike_gets_full_scan(self) -> None:
-        planted = ("zqfixname", "zqlivename", "email")
-        sets = ({leak.fold(planted[0])}, {leak.fold(planted[1]), leak.fold(planted[2])})
-        legit = "Meaning: Channel: voice, chat, email, messaging, social, complaint, outbound"
+    def test_both_report_names_full_scan_all_planted_html_leaks_and_prefix_lookalike(self) -> None:
+        fixture_name, live_name = "zqfixname", "channel"
+        sets = ({fixture_name}, {live_name, "email", "phone"})
         md = Path("none.md")
+        report_names = ("knowledge_report_gen1.html", "knowledge_report_gen2.html")
+        payloads = (
+            ("split_span", b"<p>contact.ph<span>one</span></p>", "phone"),
+            ("after_table_name", b"<p>contact.<span>channel</span></p>", live_name),
+            ("bare_live_word", b"<p>email</p>", "email"),
+        )
         with mock.patch.object(proof, "_name_sets", return_value=sets):
-            with tempfile.TemporaryDirectory() as tmp:
-                out_dir = Path(tmp) / "ev"
-                out_dir.mkdir()
-                common.write_bytes(out_dir / "knowledge_report_gen1.html", f"<p>{legit}</p>\n".encode())
-                common.write_bytes(out_dir / "knowledge_report_gen2.html", f"<p>{legit}</p>\n".encode())
-                pack_word_in_reports = proof.scan_evidence(out_dir, Path(tmp) / md)
-            for report_name in ("knowledge_report_gen1.html", "knowledge_report_gen2.html"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    out_dir = Path(tmp) / "ev"
-                    out_dir.mkdir()
-                    common.write_bytes(out_dir / report_name, f"<p>{planted[1]}</p>\n".encode())
-                    live_leak_in_report = proof.scan_evidence(out_dir, Path(tmp) / md)
-                    self.assertFalse(live_leak_in_report["clean"], report_name)
-            with tempfile.TemporaryDirectory() as tmp:
-                out_dir = Path(tmp) / "ev"
-                out_dir.mkdir()
-                common.write_bytes(out_dir / "knowledge_report_gen_live.json", json.dumps({"k": planted[2]}).encode() + b"\n")
-                lookalike_pack_word = proof.scan_evidence(out_dir, Path(tmp) / md)
-                self.assertFalse(lookalike_pack_word["clean"])
-                self.assertEqual(lookalike_pack_word["files_fixture_scoped"], 0)
-        self.assertTrue(pack_word_in_reports["clean"])
-        self.assertEqual(pack_word_in_reports["files_fixture_scoped"], 2)
-
-    def test_exempt_reports_reject_qualified_identifier_leak(self) -> None:
-        sets = ({"zqfixname"}, {"phone", "email"})
-        md = Path("none.md")
-        with mock.patch.object(proof, "_name_sets", return_value=sets):
-            for report_name in common.settings()["fixture_scoped_reports"]:
-                with tempfile.TemporaryDirectory() as tmp:
-                    out_dir = Path(tmp) / "ev"
-                    out_dir.mkdir()
-                    common.write_bytes(out_dir / report_name, b"<p>contact.phone</p>\n")
-                    out = proof.scan_evidence(out_dir, Path(tmp) / md)
-                    self.assertFalse(out["clean"], report_name)
-                    self.assertEqual(out["files_scanned"], 1)
-                    self.assertEqual(out["files_fixture_scoped"], 1)
-                    self.assertEqual(out["files_with_hits"], 1)
-
-    def test_exempt_reports_reject_html_attribute_leak(self) -> None:
-        sets = ({"zqfixname"}, {"phone", "email"})
-        md = Path("none.md")
-        with mock.patch.object(proof, "_name_sets", return_value=sets):
-            for report_name in common.settings()["fixture_scoped_reports"]:
-                with tempfile.TemporaryDirectory() as tmp:
-                    out_dir = Path(tmp) / "ev"
-                    out_dir.mkdir()
-                    common.write_bytes(out_dir / report_name, b'<span data-column="contact.email"></span>\n')
-                    out = proof.scan_evidence(out_dir, Path(tmp) / md)
-                    self.assertFalse(out["clean"], report_name)
-                    self.assertEqual(out["files_scanned"], 1)
-                    self.assertEqual(out["files_fixture_scoped"], 1)
-                    self.assertEqual(out["files_with_hits"], 1)
-
-    def test_exempt_reports_reject_bare_word_not_in_pack_definitions(self) -> None:
-        sets = ({"zqfixname"}, {"phone", "email"})
-        md = Path("none.md")
-        with mock.patch.object(proof, "_name_sets", return_value=sets):
-            for report_name in common.settings()["fixture_scoped_reports"]:
-                with tempfile.TemporaryDirectory() as tmp:
-                    out_dir = Path(tmp) / "ev"
-                    out_dir.mkdir()
-                    common.write_bytes(out_dir / report_name, b"<p>email</p>\n")
-                    out = proof.scan_evidence(out_dir, Path(tmp) / md)
-                    self.assertFalse(out["clean"], report_name)
-                    self.assertEqual(out["files_scanned"], 1)
-                    self.assertEqual(out["files_fixture_scoped"], 1)
-                    self.assertEqual(out["files_with_hits"], 1)
-
-    def test_exempt_reports_reject_unrelated_pack_prose_substring(self) -> None:
-        sets = ({"zqfixname"}, {"phone"})
-        md = Path("none.md")
-        with mock.patch.object(proof, "_name_sets", return_value=sets):
-            for report_name in common.settings()["fixture_scoped_reports"]:
-                for payload in (b"<p>Telephone</p>\n", b"<p>phone</p>\n"):
-                    with tempfile.TemporaryDirectory() as tmp:
+            for report_name in report_names:
+                for label, payload, expected_name in payloads:
+                    with self.subTest(report=report_name, payload=label), tempfile.TemporaryDirectory() as tmp:
                         out_dir = Path(tmp) / "ev"
                         out_dir.mkdir()
                         common.write_bytes(out_dir / report_name, payload)
-                        out = proof.scan_evidence(out_dir, Path(tmp) / md)
-                        self.assertFalse(out["clean"], (report_name, payload))
-                        self.assertEqual(out["files_scanned"], 1)
-                        self.assertEqual(out["files_fixture_scoped"], 1)
-                        self.assertEqual(out["files_with_hits"], 1)
-
-    def test_exempt_reports_allow_legitimate_definition_prose_only(self) -> None:
-        sets = ({"zqfixname"}, {"phone", "email"})
-        legit = (
-            "<p>Meaning: Channel: voice, chat, email, messaging, social, complaint, outbound</p>\n"
-            "<p>Meaning: Productive time off the phone/chat queue on offline work: email, back office, callbacks, projects</p>\n"
-        ).encode()
-        md = Path("none.md")
-        with mock.patch.object(proof, "_name_sets", return_value=sets):
-            for report_name in common.settings()["fixture_scoped_reports"]:
-                with tempfile.TemporaryDirectory() as tmp:
+                        scanned = proof.scan_evidence(out_dir, Path(tmp) / md)
+                        direct = leak.scan_one(report_name, payload, sets[0] | sets[1])
+                        self.assertTrue(any(direct.values()), f"planted {expected_name} payload was not detected")
+                        self.assertFalse(scanned["clean"], report_name)
+                        self.assertEqual(scanned["files_scanned"], 1)
+                with self.subTest(report=report_name, payload="prefix_lookalike"), tempfile.TemporaryDirectory() as tmp:
                     out_dir = Path(tmp) / "ev"
                     out_dir.mkdir()
-                    common.write_bytes(out_dir / report_name, legit)
-                    out = proof.scan_evidence(out_dir, Path(tmp) / md)
-                    self.assertTrue(out["clean"], report_name)
-                    self.assertEqual(out["files_scanned"], 1)
-                    self.assertEqual(out["files_fixture_scoped"], 1)
-                    self.assertEqual(out["names_checked_fixture_scope"], 3)
+                    planted = b"{\"k\": \"email\"}"
+                    common.write_bytes(out_dir / "knowledge_report_gen_live.json", planted)
+                    scanned = proof.scan_evidence(out_dir, Path(tmp) / md)
+                    self.assertTrue(any(leak.scan_one("knowledge_report_gen_live.json", planted, sets[0] | sets[1]).values()))
+                    self.assertFalse(scanned["clean"])
 
+    def test_proof_report_generation_uses_nonvacuous_sanitized_fixture_copy(self) -> None:
+        from autorag.engine.config import ConfigService
+        import datetime as dt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "reports"
+            out_dir.mkdir()
+            reports, _items, changed = life.write_sanitized_fixture_reports(
+                out_dir, dt.date.fromisoformat(common.settings()["as_of"]), ConfigService())
+            self.assertGreaterEqual(changed, 1)
+            self.assertEqual(set(reports), {1, 2})
+            scan = proof.scan_evidence(out_dir, root / "missing-evidence.md")
+            self.assertEqual(scan["files_scanned"], 2)
+            fixture, live_names = proof._name_sets(root)
+            hits = sorted(name for path in reports.values() for name in fixture | live_names
+                          if any(leak.scan_one(path.name, path.read_bytes(), [name]).values()))
+            self.assertTrue(scan["clean"], {"scan": scan, "hits": hits})
     def test_the_scan_result_carries_counts_never_names_or_paths(self) -> None:
         name = "zq_probe_secret_name"
         out = leak.scan_files([("dir/leaky_path.txt", f"has {name} inside".encode())], [name])
