@@ -490,3 +490,86 @@ def test_known_failure_classes_s1(tmp_path: Path) -> None:
     # 4. Offline loopback check
     assert cfg_mod.is_loopback_server("127.0.0.1")
     assert not cfg_mod.is_loopback_server("example.com")
+
+
+def test_all_g5_message_ids_resolve_in_strings_en() -> None:
+    import re
+
+    svc = cfg_mod.ConfigService()
+    engine_dir = Path(__file__).parents[1] / "engine"
+    found_ids: set[str] = set()
+    for fname in ("knowledge_refresh.py", "refresh_scheduler.py"):
+        src = (engine_dir / fname).read_text(encoding="utf-8")
+        found_ids.update(re.findall(r'"(MSG-[A-Z0-9-]+)"', src))
+    assert {"MSG-SEM-05", "MSG-REF-01", "MSG-REF-02", "MSG-REF-03", "MSG-REF-04", "MSG-ACL-01", "MSG-ACL-02"} <= found_ids
+    for msg_id in sorted(found_ids):
+        text = svc.get_message(msg_id)
+        assert isinstance(text, str) and text.strip(), msg_id
+
+
+def test_scheduler_startup_wake_coalescing_and_restart(tmp_path: Path) -> None:
+    import json
+    import os
+    from autorag.engine import refresh_scheduler as rs
+
+    repo_root = Path(__file__).parents[2]
+    store_root = tmp_path / "store"
+    store = ks.KnowledgeStore(_store_settings(store_root))
+    coord = _kr().RefreshCoordinator(store)
+    sched = rs.RefreshScheduler(store, coord)
+
+    # Persist 3 missed runs for the same source before process restart.
+    t0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+    sched.register_schedule("src_sql", next_due_at=t0 - timedelta(hours=4))
+    for i in range(3):
+        sched.record_missed_run("src_sql", missed_at=t0 - timedelta(hours=3 - i))
+    assert sched.get_state("src_sql").missed_count == 3
+
+    env = {**os.environ, "PYTHONPATH": str(repo_root)}
+
+    # Process 1: startup/wake with unavailable credentials -> blocked, no publication.
+    out1 = tmp_path / "wake1.json"
+    p1 = subprocess.run(
+        [sys.executable, "-B", "-m", "autorag.proofs.g5_scheduler_cli",
+         "--store-root", str(store_root), "--source-id", "src_sql",
+         "--mode", "missing_credentials", "--out", str(out1)],
+        cwd=repo_root, env=env, capture_output=True, text=True, check=True,
+    )
+    assert p1.returncode == 0
+    r1 = json.loads(out1.read_text(encoding="utf-8"))
+    assert r1["host_mode"] == "catch_up_on_wake"
+    assert r1["deployment_mode"] == "single_pc"
+    assert r1["coalesced_sources"] == ["src_sql"]
+    assert r1["active_generation"] is None
+    assert r1["states"]["src_sql"]["status"] == "blocked"
+    assert r1["states"]["src_sql"]["last_error_id"] == "MSG-ACC-04"
+
+    # Process 2: fresh process startup/wake with valid run -> single coalesced catch-up, status ok, gen=1.
+    out2 = tmp_path / "wake2.json"
+    p2 = subprocess.run(
+        [sys.executable, "-B", "-m", "autorag.proofs.g5_scheduler_cli",
+         "--store-root", str(store_root), "--source-id", "src_sql",
+         "--mode", "ok", "--out", str(out2)],
+        cwd=repo_root, env=env, capture_output=True, text=True, check=True,
+    )
+    assert p2.returncode == 0
+    r2 = json.loads(out2.read_text(encoding="utf-8"))
+    assert r2["coalesced_sources"] == ["src_sql"]
+    assert r2["active_generation"] == 1
+    assert r2["states"]["src_sql"]["status"] == "ok"
+    assert r2["states"]["src_sql"]["missed_count"] == 0
+    assert r2["states"]["src_sql"]["last_error_id"] is None
+
+    # Process 3: subsequent restart -> state persisted as ok, no duplicate catch-up.
+    out3 = tmp_path / "wake3.json"
+    p3 = subprocess.run(
+        [sys.executable, "-B", "-m", "autorag.proofs.g5_scheduler_cli",
+         "--store-root", str(store_root), "--source-id", "src_sql",
+         "--mode", "ok", "--out", str(out3)],
+        cwd=repo_root, env=env, capture_output=True, text=True, check=True,
+    )
+    assert p3.returncode == 0
+    r3 = json.loads(out3.read_text(encoding="utf-8"))
+    assert r3["coalesced_sources"] == []
+    assert r3["active_generation"] == 1
+    assert r3["states"]["src_sql"]["status"] == "ok"
