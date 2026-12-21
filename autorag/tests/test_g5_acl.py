@@ -1,14 +1,148 @@
-"""Strict S0 red tests for G5 authorization ordering and cache safety."""
+"""Behavioral tests for G5 authorization ordering, cache identity, and in-flight re-check."""
 
-import pytest
+from __future__ import annotations
 
-from autorag.engine import refresh_contract
+import threading
+from pathlib import Path
+
+from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_store as ks
+from autorag.engine import refresh_contract as rc
+from autorag.tests.fixtures.g5.refresh_cases import SYNTHETIC_PRINCIPALS, SYNTHETIC_SOURCE_RECORDS
+from autorag.testsupport.g5_oracle import EXPECTED_INSERT, expected_acl_allowed, expected_cache_key
 
 
-@pytest.mark.parametrize("case", [
-    "authorization-before-retrieval", "authorization-before-cache-read", "acl-version-in-cache-key",
-    "revoke-with-warm-cache-denied", "answer-assembly-recheck", "changed-acl-prevents-cache-write",
-])
-@pytest.mark.xfail(strict=True, reason="S0 types define the handoff; G4 PolicyGate/G5 integration implements enforcement")
-def test_acl_behavior_red(case: str) -> None:
-    assert hasattr(refresh_contract, "PolicyGate"), f"missing ACL behavior: {case}"
+def _kr():
+    from autorag.engine import knowledge_refresh as kr
+
+    return kr
+
+
+def _setup(tmp_path: Path):
+    kr = _kr()
+    store = ks.KnowledgeStore(
+        ks.StoreSettings(str(tmp_path / "store"), 2, 2, 10, 5, 3, 1)
+    )
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    coord = kr.RefreshCoordinator(store)
+    item = km.KnowledgeItem(
+        item_id=SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0]["id"],
+        authority="data_evidence",
+        trust_level="verified",
+        owner="system",
+        subject="synthetic queue",
+        scope={"source_id": "src_queues"},
+        definition=SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0]["text"],
+        source=km.ItemSource(kind="sql", locator="src_queues"),
+        provenance=km.Provenance(item_sha256="a" * 64),
+        version=1,
+    )
+    cap = coord.build_capture("src_queues", [item], "wm-1", "c1", complete=True)
+    coord.publish([cap], "run-1")
+    orch = kr.AnswerOrchestrator(store, acl)
+    return kr, store, acl, coord, orch
+
+
+def test_authorization_before_retrieval(tmp_path: Path) -> None:
+    _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
+    trace: list[str] = []
+    ans = orch.answer(
+        EXPECTED_INSERT.question, "bob", source_ids=("src_queues",),
+        mode=rc.FreshnessMode.LATEST, live_confirmed=True, trace=trace,
+    )
+    assert not ans.allowed
+    assert trace == ["acl_check"]
+
+
+def test_authorization_before_cache_read(tmp_path: Path) -> None:
+    _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    warm = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    assert warm.allowed
+
+    trace: list[str] = []
+    denied = orch.answer(
+        EXPECTED_INSERT.question, "bob", source_ids=("src_queues",),
+        mode=rc.FreshnessMode.LATEST, live_confirmed=True, trace=trace,
+    )
+    assert not denied.allowed
+    assert trace == ["acl_check"]
+
+
+def test_acl_version_in_cache_key(tmp_path: Path) -> None:
+    _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    h1 = orch.prepare(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    v1 = h1.authorization.acl_version
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_policy",))
+    h2 = orch.prepare(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    assert h2.authorization.acl_version != v1
+    assert expected_cache_key(
+        h1.cache_identity.question, h1.cache_identity.principal_id,
+        h1.cache_identity.effective_role_scope, h1.cache_identity.knowledge_generation,
+        h1.cache_identity.acl_version, h1.cache_identity.source_watermarks,
+    ) != expected_cache_key(
+        h2.cache_identity.question, h2.cache_identity.principal_id,
+        h2.cache_identity.effective_role_scope, h2.cache_identity.knowledge_generation,
+        h2.cache_identity.acl_version, h2.cache_identity.source_watermarks,
+    )
+
+
+def test_revoke_with_warm_cache_denied(tmp_path: Path) -> None:
+    _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    assert orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True).allowed
+    acl.revoke("alice", ("src_queues",))
+    assert not expected_acl_allowed({}, {"alice": ("src_queues",)}, "alice", "src_queues")
+    denied = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    assert not denied.allowed and denied.evidence_ids == ()
+
+
+def test_answer_assembly_recheck(tmp_path: Path) -> None:
+    _kr_mod, _store, acl, coord, orch = _setup(tmp_path)
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    entered = threading.Event()
+    proceed = threading.Event()
+
+    def _on_before_release() -> None:
+        entered.set()
+        proceed.wait(timeout=5)
+
+    result_box: list[object] = []
+
+    def _worker() -> None:
+        result_box.append(
+            orch.answer(
+                EXPECTED_INSERT.question, "alice", source_ids=("src_queues",),
+                mode=rc.FreshnessMode.LATEST, live_confirmed=True,
+                on_before_release=_on_before_release,
+            )
+        )
+
+    t = threading.Thread(target=_worker)
+    t.start()
+    assert entered.wait(timeout=5)
+    # Real concurrent revoke + delete while request is in-flight!
+    acl.revoke("alice", ("src_queues",))
+    cap_del = coord.build_capture("src_queues", [], "wm-del", "c2", complete=True)
+    coord.publish([cap_del], "run-del")
+    proceed.set()
+    t.join(timeout=5)
+
+    ans = result_box[0]
+    assert not ans.allowed
+    assert ans.evidence_ids == ()
+    assert EXPECTED_INSERT.answer not in ans.answer
+    assert len(orch._cache) == 0
+
+
+def test_changed_acl_prevents_cache_write(tmp_path: Path) -> None:
+    _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    ans = orch.answer(
+        EXPECTED_INSERT.question, "alice", source_ids=("src_queues",),
+        mode=rc.FreshnessMode.LATEST, live_confirmed=True,
+        on_before_release=lambda: acl.revoke("alice", ("src_queues",)),
+    )
+    assert not ans.allowed
+    assert len(orch._cache) == 0
