@@ -659,15 +659,27 @@ def test_warm_mixed_cache_expiry_and_mode_isolation(tmp_path: Path) -> None:
 
 
 def test_masking_all_outputs_and_cache_policy_isolation(tmp_path: Path) -> None:
-    """F5: Masking applies to answer, evidence_ids, historical_label, and cache-hit paths; stricter policy never hits weaker cache."""
+    """F5: Masking applies to answer, evidence_ids, historical_label, and cache-hit paths; caller cannot disable masking by omission."""
     kr = _kr()
     store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
     acl = kr.AclStore(tmp_path / "acl.sqlite")
     hidden = UNICODE_HIDDEN_NAMES[0]
     src_id = f"src_{hidden}"
     acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], (src_id,))
+
+    base_svc = cfg_mod.ConfigService()
+    base_cfg = base_svc.load().to_dict()
+    base_cfg["auto_build"]["excluded_tables"] = [hidden]
+    built = base_svc._validate_and_build(
+        base_cfg, unlocked_proof_keys=frozenset({"sources.sql_server_enabled"})
+    )
+
+    class _MaskSvc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            return built
+
     coord = kr.RefreshCoordinator(store)
-    orch = kr.AnswerOrchestrator(store, acl)
+    orch = kr.AnswerOrchestrator(store, acl, config_service=_MaskSvc())
 
     t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
     item = km.KnowledgeItem(
@@ -685,11 +697,13 @@ def test_masking_all_outputs_and_cache_policy_isolation(tmp_path: Path) -> None:
     )
     coord.publish([coord.build_capture(src_id, [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-1")
 
-    # Warm with no hidden_names -> unredacted
+    # Calling with empty hidden_names=() while privacy.mask_customer_data=true MUST still mask configured hidden names
     r_weak = orch.answer("Q?", "alice", source_ids=(src_id,), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0, hidden_names=())
-    assert r_weak.allowed and hidden in r_weak.answer
+    assert r_weak.allowed and hidden not in r_weak.answer
+    assert all(hidden not in eid for eid in r_weak.evidence_ids)
+    assert r_weak.historical_label and hidden not in r_weak.historical_label
 
-    # Request with hidden_names -> must NOT hit weaker cache; must mask answer, evidence_ids, historical_label
+    # Request with broader hidden_names -> must NOT hit narrower cache; must mask all names across answer, evidence_ids, historical_label
     r_strict = orch.answer("Q?", "alice", source_ids=(src_id,), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0, hidden_names=UNICODE_HIDDEN_NAMES)
     assert r_strict.allowed and not r_strict.from_cache
     assert hidden not in r_strict.answer
@@ -702,6 +716,55 @@ def test_masking_all_outputs_and_cache_policy_isolation(tmp_path: Path) -> None:
     assert hidden not in r_hit.answer
     assert all(hidden not in eid for eid in r_hit.evidence_ids)
     assert r_hit.historical_label and hidden not in r_hit.historical_label
+
+
+def test_masking_load_failure_fails_closed(tmp_path: Path) -> None:
+    """F5 / OWN-17: When privacy.mask_customer_data=true and hide-list load fails, answer is REFUSED with MSG-PRV-01, never unmasked."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    hidden = UNICODE_HIDDEN_NAMES[0]
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    coord = kr.RefreshCoordinator(store)
+
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    item = km.KnowledgeItem(
+        item_id="ev-1",
+        kind="definition",
+        authority="data_evidence",
+        trust_level="verified",
+        owner="system",
+        subject="mask fail-closed test",
+        scope={"source_id": "src_queues"},
+        content={"text": f"Secret {hidden} data"},
+        source=km.ItemSource(kind="sql", locator="src_queues"),
+        provenance=km.Provenance(item_sha256="b" * 64),
+        version=1,
+    )
+    pub = coord.publish([coord.build_capture("src_queues", [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-1")
+    assert pub.published
+
+    # 1. Corrupt hidden_names.json in the published generation pack -> fail closed
+    (store.gen_dir(pub.generation) / "hidden_names.json").write_text("{not-valid-json", encoding="utf-8")
+    orch_corrupt = kr.AnswerOrchestrator(store, acl)
+    res_corrupt = orch_corrupt.answer("Q?", "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert not res_corrupt.allowed
+    assert res_corrupt.message_id == "MSG-PRV-01"
+    assert res_corrupt.answer == ""
+    assert res_corrupt.evidence_ids == ()
+    assert hidden not in res_corrupt.answer
+
+    # 2. ConfigService.load() failure -> fail closed
+    class _BrokenCfgSvc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            raise RuntimeError("config load boom")
+
+    orch_broken_cfg = kr.AnswerOrchestrator(store, acl, config_service=_BrokenCfgSvc())
+    res_cfg = orch_broken_cfg.answer("Q?", "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert not res_cfg.allowed
+    assert res_cfg.message_id == "MSG-PRV-01"
+    assert res_cfg.answer == ""
+    assert res_cfg.evidence_ids == ()
 
 
 def test_sql_keyset_pagination_above_cap_incomplete(tmp_path: Path) -> None:
@@ -1000,15 +1063,225 @@ def test_per_source_max_age_and_historical_label_includes_age(tmp_path: Path) ->
 
 
 def test_capture_limits_own10_schema_metadata() -> None:
-    """F17: Capture limits have OWN-10 schema metadata (default, recommended, help, range) in config.schema.yaml."""
+    """F17 / OWN-10: Capture limits have OWN-10 schema metadata (default, recommended, help, range) in config.schema.yaml."""
     svc = cfg_mod.ConfigService()
     schema = svc._schema
     rc_schema = schema.get("refresh_capture", {})
-    for key in ("default_max_pages", "default_max_records"):
+    for key in ("default_max_pages", "default_max_records", "default_sql_page_size", "lookahead_rows"):
         assert key in rc_schema, f"Missing {key} in config.schema.yaml refresh_capture"
         entry = rc_schema[key]
         for field in ("default", "recommended", "help", "range"):
             assert field in entry and entry[field] is not None, f"Missing {field} on refresh_capture.{key}"
+
+
+def test_capture_limits_no_g1_config_duplicate() -> None:
+    """OWN-10: Capture limits must exist only in kit settings (config.schema.yaml/default.yaml), never duplicated in g1_config.yaml."""
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[2]
+    g1_path = repo_root / "autorag" / "config" / "g1_config.yaml"
+    g1_data = yaml.safe_load(g1_path.read_text(encoding="utf-8")) or {}
+    rc_g1 = g1_data.get("refresh_capture") or {}
+    forbidden = ("default_max_pages", "default_max_records", "default_sql_page_size", "lookahead_rows")
+    found = [k for k in forbidden if k in rc_g1]
+    assert not found, f"Duplicate capture limit keys found in g1_config.yaml: {found}"
+
+
+def test_capture_limits_admin_setting_controls_runtime(tmp_path: Path) -> None:
+    """OWN-10: Changing admin refresh_capture.* settings changes RefreshCoordinator runtime capture limits."""
+    base_svc = cfg_mod.ConfigService()
+    base_cfg = base_svc.load().to_dict()
+    base_cfg["refresh_capture"]["default_max_pages"] = 2
+    base_cfg["refresh_capture"]["default_max_records"] = 3
+    base_cfg["refresh_capture"]["default_sql_page_size"] = 2
+    base_cfg["refresh_capture"]["lookahead_rows"] = 1
+    built = base_svc._validate_and_build(
+        base_cfg, unlocked_proof_keys=frozenset({"sources.sql_server_enabled"})
+    )
+
+    class _OverrideSvc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            return built
+
+    db_path = tmp_path / "own10.sqlite"
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, label TEXT NOT NULL, watermark TEXT NOT NULL)")
+        for idx in range(1, 5):
+            conn.execute("INSERT INTO facts(id, label, watermark) VALUES (?, ?, ?)", (idx, f"Fact {idx}", f"wm-{idx}"))
+        conn.commit()
+
+    svc = _OverrideSvc()
+    guard = egress_guard.EgressGuard.from_config(svc.load(), config_service=svc)
+    from autorag.engine.sql_connector import ReadOnlySqlConnector
+
+    conn = ReadOnlySqlConnector.for_sqlite(
+        db_path=db_path, allowed_tables=("facts",), config_service=svc, egress_guard=guard
+    )
+    assert conn.test_connection().ok
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, config_service=svc)
+
+    # 4 rows > default_max_records=3 -> must fail closed as INCOMPLETE using admin setting
+    cap = coord.capture_sql_keyset(
+        "src_sql", conn, table="facts", columns=("id", "label", "watermark"),
+        key_column="id",
+        row_to_item=lambda r: _make_item({"id": f"sql-{r['id']}", "source_id": "src_sql", "text": str(r["label"])}),
+        watermark_fn=lambda rows: str(rows[-1]["watermark"]) if rows else "wm-empty",
+    )
+    assert cap.completeness == rc.Completeness.INCOMPLETE
+    conn.close()
+
+
+def test_sql_keyset_pagination_connector_cap_unruled_truncation_incomplete(tmp_path: Path) -> None:
+    """F6: When lookahead cannot fit under sources.max_rows_per_query, read fails closed as INCOMPLETE (no publish/prune/watermark change)."""
+    from autorag.engine.sql_connector import ReadOnlySqlConnector
+
+    db_path = tmp_path / "cap.sqlite"
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, label TEXT NOT NULL, watermark TEXT NOT NULL)")
+        for idx in range(1, 6):
+            conn.execute("INSERT INTO facts(id, label, watermark) VALUES (?, ?, ?)", (idx, f"Fact {idx}", f"wm-{idx}"))
+        conn.commit()
+
+    base_svc = cfg_mod.ConfigService()
+    base_cfg = base_svc.load().to_dict()
+    base_cfg["sources"]["max_rows_per_query"] = 100
+    base_cfg["refresh_capture"]["lookahead_rows"] = 100
+    built = base_svc._validate_and_build(
+        base_cfg, unlocked_proof_keys=frozenset({"sources.sql_server_enabled"})
+    )
+
+    class _CapSvc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            return built
+
+    svc = _CapSvc()
+    guard = egress_guard.EgressGuard.from_config(svc.load(), config_service=svc)
+    conn = ReadOnlySqlConnector.for_sqlite(
+        db_path=db_path, allowed_tables=("facts",), config_service=svc, egress_guard=guard
+    )
+    assert conn.test_connection().ok
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, config_service=svc)
+    cap = coord.capture_sql_keyset(
+        "src_sql", conn, table="facts", columns=("id", "label", "watermark"),
+        key_column="id", page_size=100,
+        row_to_item=lambda r: _make_item({"id": f"sql-{r['id']}", "source_id": "src_sql", "text": str(r["label"])}),
+        watermark_fn=lambda rows: str(rows[-1]["watermark"]) if rows else "wm-empty",
+    )
+    assert cap.completeness == rc.Completeness.INCOMPLETE
+    pub = coord.publish([cap], "run-cap-fail")
+    assert not pub.published
+    assert store.active_generation() is None
+    conn.close()
+
+
+def test_sql_keyset_pagination_clamps_to_connector_cap_sqlexpress(tmp_path: Path) -> None:
+    """F6: Real SQLEXPRESS dummy DB with sources.max_rows_per_query=100, default page_size=100, and 125 rows -> COMPLETE with all 125 rows via paging."""
+    import keyring
+    from autorag.engine import egress_guard as eg
+    from autorag.engine.sql_connector import ReadOnlySqlConnector
+    from autorag.proofs import prove_g5_refresh as pgr
+    live = pgr.live
+
+    base_svc = cfg_mod.ConfigService()
+    base_cfg = base_svc.load().to_dict()
+    base_cfg["sources"]["sql_server_enabled"] = True
+    base_cfg["sources"]["python_tds_enabled"] = True
+    base_cfg["sources"]["sql_driver"] = "python-tds"
+    base_cfg["sources"]["max_rows_per_query"] = 100
+    base_cfg["refresh_capture"]["default_sql_page_size"] = 100
+    base_cfg["refresh_capture"]["lookahead_rows"] = 1
+    base_cfg["network"]["allowed_hosts"] = ["127.0.0.1"]
+    built = base_svc._validate_and_build(
+        base_cfg,
+        unlocked_proof_keys=frozenset(
+            {"sources.sql_server_enabled", "sources.python_tds_enabled", "sources.sql_driver"}
+        ),
+    )
+
+    class _SqlCapSvc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            return built
+
+    svc = _SqlCapSvc()
+    settings = live._load_proof_settings(svc)
+    ro_user = str(settings["username"])
+    ro_pw = keyring.get_password(str(settings["keyring_service"]), ro_user)
+    if not ro_pw:
+        pytest.skip("Missing keyring credential for SQLEXPRESS dummy DB")
+
+    cafile = pgr._resolve_cafile(str(settings["tls_cafile"]))
+    host, port = str(settings["host"]), int(settings["port"])
+    db_name = "autorag_g5_f6_cap_test"
+    tbl_name = "dbo.f6_cap_facts"
+
+    pgr._sqlcmd_exec(
+        f"IF DB_ID(N'{db_name}') IS NOT NULL "
+        f"BEGIN ALTER DATABASE [{db_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{db_name}]; END; "
+        f"CREATE DATABASE [{db_name}];"
+    )
+    try:
+        inserts = " ".join(
+            f"INSERT INTO {tbl_name}(id, label, watermark) VALUES ({i}, N'Row {i}', N'wm-{i}');"
+            for i in range(1, 126)
+        )
+        pgr._sqlcmd_exec(
+            f"CREATE TABLE {tbl_name} (id INT NOT NULL PRIMARY KEY, label NVARCHAR(200) NOT NULL, watermark NVARCHAR(64) NOT NULL); "
+            f"CREATE USER [{ro_user}] FOR LOGIN [{ro_user}]; "
+            f"ALTER ROLE [db_datareader] ADD MEMBER [{ro_user}]; "
+            f"GRANT SELECT ON {tbl_name} TO [{ro_user}]; "
+            + inserts,
+            database=db_name,
+        )
+        guard = eg.EgressGuard.from_config(svc.load(), config_service=svc)
+        guard.allow_loopback_port(port)
+        with eg.LoopbackForwarder(host, port, config_service=svc, egress_guard=guard) as fwd:
+            guard.allow_loopback_port(fwd.listen_port)
+            conn = ReadOnlySqlConnector.for_sql_server(
+                host=fwd.listen_host,
+                port=fwd.listen_port,
+                database=db_name,
+                username=ro_user,
+                password=ro_pw,
+                allowed_tables=(tbl_name, "f6_cap_facts"),
+                tls_cafile=cafile,
+                expected_hostname=str(settings["expected_hostname"]),
+                config_service=svc,
+                egress_guard=guard,
+            )
+            try:
+                assert conn.test_connection().ok
+                kr = _kr()
+                store = ks.KnowledgeStore(_store_settings(tmp_path / "sql_f6_store"))
+                coord = kr.RefreshCoordinator(store, config_service=svc)
+                cap = coord.capture_sql_keyset(
+                    "src_f6_sql",
+                    conn,
+                    table=tbl_name,
+                    columns=("id", "label", "watermark"),
+                    key_column="id",
+                    row_to_item=lambda r: _make_item({"id": f"sql-{r['id']}", "source_id": "src_f6_sql", "text": str(r["label"])}),
+                    watermark_fn=lambda rows: str(rows[-1]["watermark"]) if rows else "wm-empty",
+                )
+                assert cap.completeness == rc.Completeness.COMPLETE
+                assert len(cap.pages) == 2
+                total_captured = sum(len(p.records) for p in cap.pages)
+                assert total_captured == 125, f"Expected all 125 rows via paging, got {total_captured}"
+                pub = coord.publish([cap], "run-f6-125")
+                assert pub.published
+                assert store.watermarks(pub.generation)["src_f6_sql"] == "wm-125"
+                with store.reader() as reader:
+                    assert len(reader.read_items()) == 125
+            finally:
+                conn.close()
+    finally:
+        pgr._sqlcmd_exec(
+            f"IF DB_ID(N'{db_name}') IS NOT NULL "
+            f"BEGIN ALTER DATABASE [{db_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{db_name}]; END;"
+        )
 
 
 def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> None:

@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
+from autorag.engine import discovery
+from autorag.engine import knowledge_import as ki
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_store as ks
 from autorag.engine import refresh_contract as rc
@@ -239,8 +241,14 @@ class DefaultFreshnessPolicy:
 class RefreshCoordinator:
     """Coordinates paginated source capture, completeness checks, and atomic publication."""
 
-    def __init__(self, store: ks.KnowledgeStore) -> None:
+    def __init__(
+        self,
+        store: ks.KnowledgeStore,
+        *,
+        config_service: ConfigService | None = None,
+    ) -> None:
         self.store = store
+        self._config_service = config_service or ConfigService()
 
     def build_capture(
         self,
@@ -277,8 +285,9 @@ class RefreshCoordinator:
         max_records: int | None = None,
         snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
-        page_limit = int(max_pages) if max_pages is not None else int(get_engine_setting("refresh_capture", "default_max_pages"))
-        rec_limit = int(max_records) if max_records is not None else int(get_engine_setting("refresh_capture", "default_max_records"))
+        cfg = self._config_service.load()
+        page_limit = int(max_pages) if max_pages is not None else int(cfg.get("refresh_capture.default_max_pages"))
+        rec_limit = int(max_records) if max_records is not None else int(cfg.get("refresh_capture.default_max_records"))
         pages: list[rc.CapturedPage] = []
         total_records = 0
         cur = cursor
@@ -351,10 +360,24 @@ class RefreshCoordinator:
         snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
         """Capture a SQL table using keyset pagination with limit+1 truncation detection."""
-        eff_page_size = int(page_size) if page_size is not None else int(get_engine_setting("refresh_capture", "default_sql_page_size"))
-        lookahead = int(get_engine_setting("refresh_capture", "lookahead_rows"))
+        cfg = self._config_service.load()
+        eff_page_size = int(page_size) if page_size is not None else int(cfg.get("refresh_capture.default_sql_page_size"))
+        lookahead = int(cfg.get("refresh_capture.lookahead_rows"))
         if eff_page_size < lookahead:
             raise ConfigError(get_message("MSG-CFG-24", setting_path="refresh_capture.default_sql_page_size"))
+        conn_cfg = getattr(connector, "_config", None)
+        raw_cap = conn_cfg.get("sources.max_rows_per_query") if callable(getattr(conn_cfg, "get", None)) else cfg.get("sources.max_rows_per_query")
+        connector_cap = int(raw_cap)
+        max_uncapped_page = connector_cap - lookahead
+        if max_uncapped_page < 1:
+            return rc.SourceCapture(
+                source_id=source_id,
+                pages=(),
+                cursor=rc.SourceCursor(source_id=source_id, cursor=None, watermark=None),
+                completeness=rc.Completeness.INCOMPLETE,
+                snapshot_at=None,
+            )
+        eff_page_size = min(eff_page_size, max_uncapped_page)
         col_list = ", ".join(columns)
         all_rows: list[Mapping[str, Any]] = []
         fetch_limit = eff_page_size + lookahead
@@ -381,6 +404,13 @@ class RefreshCoordinator:
                 rows = connector.execute_query(sql, {"after_key": int(cur) if str(cur).isdigit() else cur})
 
             has_more = len(rows) > eff_page_size
+            if not has_more and len(rows) >= connector_cap:
+                return rc.CapturedPage(
+                    source_id=source_id,
+                    records=(),
+                    next_cursor=None,
+                    complete=False,
+                )
             page_rows = rows[:eff_page_size]
             all_rows.extend(page_rows)
             items = tuple(row_to_item(r) for r in page_rows)
@@ -446,8 +476,9 @@ class RefreshCoordinator:
         return True
 
     def publish(self, captures: Sequence[rc.SourceCapture], run_id: str) -> rc.PublicationResult:
-        page_limit = int(get_engine_setting("refresh_capture", "default_max_pages"))
-        rec_limit = int(get_engine_setting("refresh_capture", "default_max_records"))
+        cfg = self._config_service.load()
+        page_limit = int(cfg.get("refresh_capture.default_max_pages"))
+        rec_limit = int(cfg.get("refresh_capture.default_max_records"))
         if not captures or not all(self._validate_capture(c, max_pages=page_limit, max_records=rec_limit) for c in captures):
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             return rc.PublicationResult(False, self.store.active_generation(), (), run_id)
@@ -529,13 +560,41 @@ class AnswerOrchestrator:
         *,
         freshness_policy: DefaultFreshnessPolicy | None = None,
         config_service: ConfigService | None = None,
+        hidden_names_loader: Callable[[EngineConfig, ks.Reader | None], Collection[str]] | None = None,
     ) -> None:
         self.store = store
         self.acl = acl
         self.freshness_policy = freshness_policy or DefaultFreshnessPolicy()
         self._config_service = config_service or ConfigService()
+        self._hidden_names_loader = hidden_names_loader
         self._cache: dict[rc.CacheIdentity, AnswerResponse] = {}
         self._cache_lock = threading.Lock()
+
+    def _resolve_hidden_names(
+        self,
+        cfg: EngineConfig,
+        reader: ks.Reader | None,
+        caller_hidden_names: Collection[str],
+    ) -> frozenset[str]:
+        caller_set = {str(n) for n in caller_hidden_names if str(n).strip()}
+        if self._hidden_names_loader is not None:
+            loaded = {str(n) for n in self._hidden_names_loader(cfg, reader) if str(n).strip()}
+            return frozenset(loaded | caller_set)
+        snapshot: discovery.Snapshot | None = None
+        pack_names: set[str] = set()
+        if reader is not None:
+            gen_dir = reader._store.gen_dir(reader.gen_id)  # noqa: SLF001
+            snap_file = gen_dir / "snapshot.json"
+            if snap_file.exists():
+                snapshot = discovery.read_snapshot(reader.read_file("snapshot.json"))
+            hidden_file = gen_dir / "hidden_names.json"
+            if hidden_file.exists():
+                loaded_json = json.loads(reader.read_file("hidden_names.json").decode("utf-8"))
+                if not isinstance(loaded_json, list):
+                    raise ValueError(get_message("MSG-PRV-01"))
+                pack_names.update(str(n) for n in loaded_json if str(n).strip())
+        configured = set(ki.hidden_names(cfg, snapshot))
+        return frozenset(configured | pack_names | caller_set)
 
     def pin(self, generation: int | None) -> rc.GenerationPin:
         active = generation if generation is not None else (self.store.active_generation() or 0)
@@ -582,7 +641,7 @@ class AnswerOrchestrator:
         max_age_hours: float | None = None,
         hidden_names: Collection[str] = (),
         trace: list[str] | None = None,
-    ) -> tuple[rc.AnswerHandoff, list[km.KnowledgeItem], set[str], str | None, str | None, bool]:
+    ) -> tuple[rc.AnswerHandoff | None, list[km.KnowledgeItem], set[str], str | None, str | None, bool, frozenset[str]]:
         if trace is not None:
             trace.append("acl_check")
         auth = self.acl.check(principal_id, source_ids)
@@ -598,8 +657,17 @@ class AnswerOrchestrator:
             if i.scope.get("source_id")
         }
 
-        cfg = self._config_service.load()
-        mask_enabled = bool(cfg.get("privacy.mask_customer_data"))
+        try:
+            cfg = self._config_service.load()
+            mask_enabled = bool(cfg.get("privacy.mask_customer_data"))
+            effective_hidden = (
+                self._resolve_hidden_names(cfg, reader, hidden_names)
+                if mask_enabled
+                else frozenset(str(n) for n in hidden_names if str(n).strip())
+            )
+        except Exception:
+            return None, items, set(), None, "MSG-PRV-01", True, frozenset()
+
         eval_now = now or datetime.now(timezone.utc)
 
         freshness_pairs: list[tuple[str, rc.FreshnessResult]] = []
@@ -640,7 +708,7 @@ class AnswerOrchestrator:
             mode=mode.value,
             approved_sources=tuple(sorted(allowed_sources)),
             mask_enabled=mask_enabled,
-            hidden_names_key=_hidden_names_digest(mask_enabled, hidden_names),
+            hidden_names_key=_hidden_names_digest(mask_enabled, effective_hidden),
         )
         handoff = rc.AnswerHandoff(
             question=question,
@@ -652,7 +720,7 @@ class AnswerOrchestrator:
             freshness=tuple(freshness_pairs),
         )
         blocked_msg = req_refuse_msg or (any_refuse_msg if not allowed_sources else None)
-        return handoff, items, allowed_sources, hist_label, blocked_msg, mask_enabled
+        return handoff, items, allowed_sources, hist_label, blocked_msg, mask_enabled, effective_hidden
 
     def prepare(
         self,
@@ -670,7 +738,7 @@ class AnswerOrchestrator:
         active = self.store.active_generation()
         ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
         with ctx as reader:
-            handoff, _, _, _, _, _ = self._prepare_with_reader(
+            handoff, _, _, _, blocked_msg, _, _ = self._prepare_with_reader(
                 reader,
                 question,
                 principal_id,
@@ -682,6 +750,8 @@ class AnswerOrchestrator:
                 hidden_names=hidden_names,
                 trace=trace,
             )
+            if handoff is None:
+                raise RuntimeError(get_message(blocked_msg or "MSG-PRV-01"))
             return handoff
 
     def recheck_before_release(
@@ -708,7 +778,7 @@ class AnswerOrchestrator:
         mask_enabled: bool,
         hidden_names: Collection[str],
     ) -> tuple[str, tuple[str, ...], str | None]:
-        if not mask_enabled or not hidden_names:
+        if not mask_enabled:
             return answer_text, evidence_ids, hist_label
         masked_answer = redact_answer_text(answer_text, hidden_names)
         masked_ev = tuple(redact_answer_text(eid, hidden_names) for eid in evidence_ids)
@@ -736,7 +806,7 @@ class AnswerOrchestrator:
         active = self.store.active_generation()
         ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
         with ctx as reader:
-            handoff, pinned_items, allowed_sources, hist_label, blocked_msg, mask_enabled = self._prepare_with_reader(
+            handoff, pinned_items, allowed_sources, hist_label, blocked_msg, mask_enabled, effective_hidden = self._prepare_with_reader(
                 reader,
                 question,
                 principal_id,
@@ -748,6 +818,9 @@ class AnswerOrchestrator:
                 hidden_names=hidden_names,
                 trace=trace,
             )
+            if handoff is None:
+                return AnswerResponse(False, "", (), blocked_msg or "MSG-PRV-01", False, None, None)
+
             if not handoff.authorization.allowed:
                 return AnswerResponse(False, "", (), "MSG-ACL-01", False, None, handoff)
 
@@ -774,7 +847,7 @@ class AnswerOrchestrator:
                             cached.evidence_ids,
                             hist_label,
                             mask_enabled=mask_enabled,
-                            hidden_names=hidden_names,
+                            hidden_names=effective_hidden,
                         )
                         return AnswerResponse(cached.allowed, m_ans, m_ev, cached.message_id, True, m_hist, handoff)
 
@@ -799,7 +872,7 @@ class AnswerOrchestrator:
             ev_ids,
             hist_label,
             mask_enabled=mask_enabled,
-            hidden_names=hidden_names,
+            hidden_names=effective_hidden,
         )
         with self.acl.coordination_lock(), self._cache_lock:
             final_check = self.recheck_before_release(handoff, tuple(allowed_sources))

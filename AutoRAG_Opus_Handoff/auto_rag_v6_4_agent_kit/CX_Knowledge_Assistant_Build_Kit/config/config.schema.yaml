@@ -3118,3 +3118,29 @@ refresh_capture:
     recommended: 50000
     group: refresh_capture
     tier: Advanced
+  default_sql_page_size:
+    type: int
+    default: 100
+    range:
+    - 1
+    - 10000
+    screen: Refresh > Sources > Advanced
+    help: Default number of rows requested per keyset SQL page during refresh capture (clamped below sources.max_rows_per_query minus lookahead_rows so completion is never decided on a capped query).
+    admin_label: Default SQL capture page size
+    description: Default number of rows requested per keyset SQL page during a source refresh capture.
+    recommended: 100
+    group: refresh_capture
+    tier: Advanced
+  lookahead_rows:
+    type: int
+    default: 1
+    range:
+    - 1
+    - 100
+    screen: Refresh > Sources > Advanced
+    help: Number of extra lookahead rows requested beyond the page size to detect whether more rows exist without relying on a capped query result.
+    admin_label: SQL capture lookahead rows
+    description: Extra rows fetched per keyset SQL page beyond the page size to prove whether additional pages remain.
+    recommended: 1
+    group: refresh_capture
+    tier: Advanced

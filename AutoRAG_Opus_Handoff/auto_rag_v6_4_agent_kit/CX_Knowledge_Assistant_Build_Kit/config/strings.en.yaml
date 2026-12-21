@@ -512,3 +512,4 @@ messages:
   MSG-REF-04: "A scheduled refresh missed its window or could not complete, so the source remains stale and blocked until a refresh succeeds."
   MSG-ACL-01: "You do not have permission to access the data required for this question."
   MSG-ACL-02: "Your access permissions changed while this answer was being prepared, so the answer was blocked."
+  MSG-PRV-01: "Customer-data masking is required, but the hidden-names registry could not be loaded, so the answer was blocked."

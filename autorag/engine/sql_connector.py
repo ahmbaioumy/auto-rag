@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -397,7 +398,13 @@ class TdsReadOnlyExecutor:
             cur = conn.cursor()
             try:
                 if params:
-                    cur.execute(sql, dict(params))
+                    param_dict = dict(params)
+                    bound_sql = re.sub(
+                        r"(?<!['\"]):([A-Za-z_][A-Za-z0-9_]*)\b",
+                        lambda m: f"%({m.group(1)})s" if m.group(1) in param_dict else m.group(0),
+                        sql,
+                    )
+                    cur.execute(bound_sql, param_dict)
                 else:
                     cur.execute(sql)
                 fetched = cur.fetchmany(max_rows) if max_rows is not None else cur.fetchall()

@@ -17,6 +17,8 @@
 - **`refresh.lease_ttl_sec`** (int `60..3600`, default `300`), **`refresh.heartbeat_interval_sec`** (int `10..300`, default `30`): Worker lease timeout and heartbeat interval.
 - **`refresh_capture.default_max_pages`** (int `1..10000`, default `100`, recommended `100`): Maximum number of paginated source pages fetched during a single refresh capture before failing closed as incomplete.
 - **`refresh_capture.default_max_records`** (int `1..1000000`, default `50000`, recommended `50000`): Maximum number of records fetched during a single refresh capture before failing closed as incomplete.
+- **`refresh_capture.default_sql_page_size`** (int `1..10000`, default `100`, recommended `100`): Default number of rows requested per keyset SQL page during refresh capture (clamped below `sources.max_rows_per_query` minus `refresh_capture.lookahead_rows` so completion is never decided on a capped query).
+- **`refresh_capture.lookahead_rows`** (int `1..100`, default `1`, recommended `1`): Extra rows fetched per keyset SQL page beyond the page size to prove whether additional pages remain.
 
 ### Privacy & Language Guardrails
 
