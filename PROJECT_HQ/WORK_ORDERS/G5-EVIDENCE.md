@@ -1,8 +1,8 @@
-# WO-G5-REFRESH — Gate Evidence (Gate Fix Round 1)
+# WO-G5-REFRESH — Gate Evidence (Gate Fix Round 2)
 
-- **Worktree / Branch / Code Commit:** `C:\Users\lenovo\Desktop\Auto_RAG-g5` · `g5-build` · `0c47b1b` (`wo-g5-fix1`)
-- **Prior Commits:** `28764eb` (`wo-g5-s2`), `ba7280e` (`wo-g5-s1`)
-- **Kit Restamp:** `MANIFEST.sha256` = `d64ef1ca9f5637f5a3f0473c987905a0370b8639ca35f05f3606f54a14b799b`, `AutoRAG_v6.4_Agent_Kit.zip` = `4950d6ac767f4a157cb77fc07cbb090c88a46a2bfa2becb73913bdd980a2dd84` (`249` members)
+- **Worktree / Branch / Code Commit:** `C:\Users\lenovo\Desktop\Auto_RAG-g5` · `g5-build` · `80dd13f` (`wo-g5-fix2`)
+- **Prior Commits:** `fe17b9a` (`wo-g5-evidence-2`), `0c47b1b` (`wo-g5-fix1`), `28764eb` (`wo-g5-s2`), `ba7280e` (`wo-g5-s1`)
+- **Kit Restamp:** `MANIFEST.sha256` = `28b30af7a285e7f3f7d68646dd1e8734f91bd1a6df9045524bdbc2694e58775c`, `AutoRAG_v6.4_Agent_Kit.zip` = `13328f9679c5ce7b05b7f50cff49e4b6527337468cf628ea14197d758e6e1bca` (`249` members)
 
 ## Database Roles & Boundary (No Credentials Stored)
 
@@ -20,6 +20,12 @@ Verbatim final line (exit code `0`):
 ```text
 G5_REFRESH_PROOF_PASS sql_steps=7 freshness=6 acl_checks=3 completeness=4 crash_replays=3 scheduler_runs=3 leakscan=clean
 ```
+
+## Gate Fix Round 2 Closure (F5, F6, OWN-10)
+
+- **F5 (Privacy / OWN-17 fail-closed):** `AnswerOrchestrator._resolve_hidden_names` (`knowledge_refresh.py:579`) always loads configured/pack hidden names when `privacy.mask_customer_data=true`, regardless of caller `hidden_names`, and refuses with `MSG-PRV-01` on any load failure (`knowledge_refresh.py:637`). `AnswerOrchestrator._mask_outputs` (`knowledge_refresh.py:743`) no longer short-circuits when `hidden_names` is empty. `test_masking_all_outputs_and_cache_policy_isolation` and `test_masking_load_failure_fails_closed` verify both masking-by-default and fail-closed refusal.
+- **F6 (SQL capture truncation):** `RefreshCoordinator.capture_sql_keyset` (`knowledge_refresh.py:362`) clamps `eff_page_size` to `sources.max_rows_per_query - lookahead_rows`, fails closed as `INCOMPLETE` if `max_uncapped_page < 1` or if `len(rows) >= connector_cap` without a lookahead row, and `TdsReadOnlyExecutor._execute` (`sql_connector.py:400`) binds `:param` placeholders for `pytds`. `test_sql_keyset_pagination_clamps_to_connector_cap_sqlexpress` verifies 125 rows on live SQLEXPRESS with `max_rows_per_query=100` and `default_sql_page_size=100` completes via 2-page keyset pagination.
+- **OWN-10 (Single source of truth for capture limits):** `refresh_capture.{default_max_pages,default_max_records,default_sql_page_size,lookahead_rows}` removed from `g1_config.yaml`, `default_sql_page_size` and `lookahead_rows` added to `config.schema.yaml`, `default.yaml`, and `G5-MANUAL-DRAFT.md`, and `RefreshCoordinator` reads all four limits at runtime from `ConfigService.load()`. Verified by `test_capture_limits_own10_schema_metadata`, `test_capture_limits_no_g1_config_duplicate`, and `test_capture_limits_admin_setting_controls_runtime`.
 
 ## Gate Fix Round 1 Coverage (F1–F17)
 
@@ -43,13 +49,11 @@ G5_REFRESH_PROOF_PASS sql_steps=7 freshness=6 acl_checks=3 completeness=4 crash_
 
 ## Affected Tests & Kit Gates
 
-- **`test_g5_acl.py`, `test_g5_refresh.py`:** `42 passed in 108.80s (0:01:48)` (exit code `0`)
-- **`test_literal_scan.py`, `test_config.py`, `test_check_kit.py`:** `49 passed, 5 subtests passed in 49.87s` (exit code `0`)
-- **`test_g3_store.py`:** `129 passed, 56 subtests passed in 264.38s (0:04:24)` (exit code `0`)
+- **Combined affected suite (`test_g5_acl.py`, `test_g5_refresh.py`, `test_g3_store.py`, `test_literal_scan.py`, `test_config.py`, `test_check_kit.py`):** `225 passed in 375.23s (0:06:15)` (exit code `0`)
 - **Kit Gates:**
-  - `restamp_kit.py`: `RESTAMP_OK members=249 zip_sha256=4950d6ac767f4a157cb77fc07cbb090c88a46a2bfa2becb73913bdd980a2dd84`
-  - `check_kit.py`: `KIT_CHECK_OK schema_keys=250 locked_keys=22 profiles=2 map_rows=115 doc_refs=415 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"`
-  - `build_v64_bundle.py --check`: `V64_CHECK_OK members=249 local_links=99 sha256=4950d6ac767f4a157cb77fc07cbb090c88a46a2bfa2becb73913bdd980a2dd84`
+  - `restamp_kit.py`: `RESTAMP_OK members=249 zip_sha256=13328f9679c5ce7b05b7f50cff49e4b6527337468cf628ea14197d758e6e1bca`
+  - `check_kit.py`: `KIT_CHECK_OK schema_keys=252 locked_keys=22 profiles=2 map_rows=115 doc_refs=415 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"`
+  - `build_v64_bundle.py --check`: `V64_CHECK_OK members=249 local_links=99 sha256=13328f9679c5ce7b05b7f50cff49e4b6527337468cf628ea14197d758e6e1bca`
 
 ## Offline Guard, Hidden-Name Scan & Dependencies
 
