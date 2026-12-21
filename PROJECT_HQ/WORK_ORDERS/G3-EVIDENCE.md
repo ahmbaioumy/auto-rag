@@ -14,7 +14,7 @@ python -m autorag.proofs.prove_g3_knowledge --part metrics     -> PASS, 12 check
 python -m autorag.proofs.prove_g3_knowledge --part lifecycle   -> PASS, 27 checks, 238 s
 python -m autorag.proofs.prove_g3_knowledge --part live        -> PASS, 11 checks, 98 s
 python -m autorag.proofs.prove_g3_knowledge --part repeat      -> PASS, 9 checks, 209 s
-python -m autorag.proofs.prove_g3_knowledge --part inventory --run <label|exit|junit|command> ...   -> PASS, 15 suites, 2677 test records
+python -m autorag.proofs.prove_g3_knowledge --part inventory --run <label|exit|junit|command> ...   -> PASS, 15 suites, 2,677 test records (1,242 passed testcases + subtests; 13 skipped; skipped/failed cases never count toward coverage)
 python -m autorag.proofs.prove_g3_knowledge --part all         -> PASS, no problems
 python -m autorag.proofs.prove_g3_knowledge --part finalize    -> PASS, 0 files with hits
 python -m autorag.proofs.prove_g3_knowledge --part verify      -> PASS, 17 listed, 0 mismatched

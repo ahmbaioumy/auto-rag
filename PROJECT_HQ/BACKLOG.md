@@ -27,3 +27,4 @@ Review findings outside the gate-blocking quality bar are tracked here with file
 | BL-PLAN-G7-04 | planned-G7 | Evidence-position test + ordering setting (best passage first, short list) | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
 | BL-PLAN-G7-05 | planned-G7 | Rule-based faithfulness scoring (no LLM judge; RAGAs only optional on Colab, synthetic data) | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
 | BL-PLAN-POSTG7-01 | planned-post-G7 | Example-based question routing | `REVIEW-rag-paper-2026-12-21.md` | RAG research review 2026-12-21 | open |
+| BL-G3-11 | G3 | Revision binding omits core dependencies (knowledge_store.py, knowledge_import.py, knowledge_resolve.py); extends BL-G3-04/09 | `autorag/proofs/g3_proof_common.py:41`; `autorag/proofs/prove_g3_knowledge.py:333` | G3 challenge 3, GPT Astra, run-G3-astra-challenge3 | open |
