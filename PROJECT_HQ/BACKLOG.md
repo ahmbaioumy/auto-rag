@@ -31,9 +31,12 @@ Review findings outside the gate-blocking quality bar are tracked here with file
 | BL-G6-01 | post-POC | OCR for image-only PDFs (G6 refuses them truthfully; ocr_enabled=false) | `WO-G6-DOCS-plan-v2.md` | G6/G9 plan v2 stamp | open |
 | BL-G6-02 | post-POC | `documents.extract_rules` | `WO-G6-DOCS-plan-v2.md` | G6/G9 plan v2 stamp | open |
 | BL-G6-03 | post-POC | LLM-generated contextual prefixes (G6 uses deterministic structural metadata) | `WO-G6-DOCS-plan-v2.md` | G6/G9 plan v2 stamp | open |
-| BL-G9-01 | post-POC | OD-06 network-share backup replication (with OWN-15 shared modes) | `WO-G9-SEC-plan-v2.md` | G6/G9 plan v2 stamp | open |
+| BL-G9-01 | awaiting owner | OD-06 network-share backup replication (with OWN-15 shared modes) | `WO-G9-SEC-plan-v2.md` | G6/G9 plan v2 stamp | awaiting owner |
 | BL-G5-06 | G5 | Proof child-ready 10 s wait flakes on a slow PC | `autorag/proofs/prove_g5_refresh.py:479-482` (g5-build) | G5 review | open |
 | BL-G3-12 | G3 | `run_finalize` does not require `standard_user` | `autorag/proofs/prove_g3_knowledge.py:464-476` | G3 CI-fix audit, agy Neon, run-G3-cifix-aud1 | open |
 | BL-G3-13 | G3 | `"offline": null` in a part raises `AttributeError` (fails closed) | `autorag/proofs/g3_proof_common.py:91-94` | G3 CI-fix audit, agy Neon, run-G3-cifix-aud1 | open |
 | BL-G3-14 | G3 | `test_g3_proof` not in CI unittest list | `.github/workflows/g1-ci.yml:37-68` | G3 CI-fix audit, agy Neon, run-G3-cifix-aud1 | open |
 | BL-G3-15 | G3 | `test_c3_company_api.py:139-143` skips standard-user check on elevated CI | `autorag/tests/test_c3_company_api.py:139-143` | G3 CI-fix audit, agy Neon, run-G3-cifix-aud1 | open |
+| BL-G8-01 | post-POC | Chat uploads / Attach button | `WO-G8-UI-plan-v3.md` (OUT); `ACCESS_CONTRACT.md:145` | top PM, Dr.RAG audit 6 | open |
+| BL-G8-02 | post-POC | Charts (bundled Chart.js) | `WO-G8-UI-plan-v3.md` (OUT); `REUSE_MAP.md:28` | top PM, Dr.RAG audit 6 | open |
+| BL-G8-03 | post-POC | Full knowledge explorer (POC keeps the read-only summary) | `WO-G8-UI-plan-v3.md` (OUT); `ACCESS_CONTRACT.md:147` | top PM, Dr.RAG audit 6 | open |
