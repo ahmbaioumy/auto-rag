@@ -127,6 +127,157 @@ def scan_files(files: Sequence[tuple[str, bytes]], names: Iterable[str], *, file
     }
 
 
+class _TextSpanParser(HTMLParser):
+    """Collect visible HTML text node spans `(start, end, decoded_text)` with exact character offsets in `raw`."""
+
+    def __init__(self, raw: str, hidden_tags: frozenset[str]) -> None:
+        super().__init__(convert_charrefs=True)
+        self._raw = raw
+        self._hidden_tags = hidden_tags
+        self._line_starts = [0]
+        for line in raw.splitlines(keepends=True):
+            self._line_starts.append(self._line_starts[-1] + len(line))
+        self._tag_stack: list[str] = []
+        self._pending_start: int | None = None
+        self._pending_chunks: list[str] = []
+        self.spans: list[tuple[int, int, str]] = []
+
+    def _pos(self) -> int:
+        lineno, offset = self.getpos()
+        return self._line_starts[lineno - 1] + offset
+
+    def _flush(self, end: int | None = None) -> None:
+        if self._pending_start is not None:
+            stop = self._pos() if end is None else end
+            self.spans.append((self._pending_start, stop, "".join(self._pending_chunks)))
+            self._pending_start = None
+            self._pending_chunks = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._flush()
+        self._tag_stack.append(tag.lower())
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._flush()
+
+    def handle_endtag(self, tag: str) -> None:
+        self._flush()
+        lowered = tag.lower()
+        for idx in range(len(self._tag_stack) - 1, -1, -1):
+            if self._tag_stack[idx] == lowered:
+                del self._tag_stack[idx:]
+                break
+
+    def handle_comment(self, data: str) -> None:
+        self._flush()
+
+    def handle_decl(self, decl: str) -> None:
+        self._flush()
+
+    def handle_pi(self, data: str) -> None:
+        self._flush()
+
+    def handle_data(self, data: str) -> None:
+        if any(tag in self._hidden_tags for tag in self._tag_stack):
+            self._flush()
+            return
+        if self._pending_start is None:
+            self._pending_start = self._pos()
+        self._pending_chunks.append(data)
+
+    def close(self) -> None:
+        super().close()
+        self._flush(len(self._raw))
+
+
+def _has_qualified_hit(flat_text: str, name: str) -> bool:
+    return bool(re.search(rf"(?<=[.\[\]]){re.escape(name)}|{re.escape(name)}(?=[.\[\]])", flat_text))
+
+
+def scan_exempt_html_one(
+    rel_name: str,
+    data: bytes,
+    all_names: Iterable[str],
+    fixture_names_set: Iterable[str],
+    allowed_text_nodes: set[str],
+    hidden_tags: Iterable[str],
+) -> dict[str, int]:
+    """Scan an exempt HTML report against the FULL forbidden set with every detector.
+
+    A hit is allowed ONLY when it occurs inside a visible HTML text node (never an attribute, comment, or hidden tag),
+    is not a fixture-hidden name, is not a dot/bracket-qualified form, and the exact folded text node is an
+    independently established definition string from the pack's definition inputs.
+    """
+    all_list = [fold(n) for n in all_names if n]
+    fix_list = [fold(n) for n in fixture_names_set if n]
+    live_only_list = [n for n in all_list if n not in set(fix_list)]
+    hits = scan_one(rel_name, data, all_list, filename_names=all_list)
+    if hits["filename"] or not any(hits.values()):
+        return hits
+
+    raw = data.decode("utf-8", errors="replace")
+    parser = _TextSpanParser(raw, frozenset(t.lower() for t in hidden_tags))
+    parser.feed(raw)
+    parser.close()
+
+    allowed_spans: list[tuple[int, int]] = []
+    for start, end, text in parser.spans:
+        flat = fold(text)
+        decoded_flat = fold(_decode(text))
+        if not any(n in flat or n in decoded_flat for n in all_list) and km.redact_hidden(text, all_list) == text:
+            continue
+        if any(n in flat or n in decoded_flat for n in fix_list) or km.redact_hidden(text, fix_list) != text:
+            continue
+        if flat not in allowed_text_nodes:
+            continue
+        if any(_has_qualified_hit(flat, n) for n in live_only_list if n in flat):
+            continue
+        allowed_spans.append((start, end))
+
+    if not allowed_spans:
+        return hits
+
+    chunks: list[str] = []
+    cursor = 0
+    for start, end in allowed_spans:
+        chunks.append(raw[cursor:start])
+        chunks.append(" ")
+        cursor = end
+    chunks.append(raw[cursor:])
+    masked_raw = "".join(chunks)
+    return scan_one(rel_name, masked_raw.encode("utf-8"), all_list, filename_names=all_list)
+
+
+def scan_exempt_html_files(
+    files: Sequence[tuple[str, bytes]],
+    all_names: Iterable[str],
+    fixture_names_set: Iterable[str],
+    allowed_text_nodes: set[str],
+    hidden_tags: Iterable[str],
+) -> dict[str, Any]:
+    """Counts only, mirroring `scan_files` for exact-named exempt HTML reports."""
+    all_list = list(all_names)
+    fix_list = list(fixture_names_set)
+    per_rep = {key: 0 for key in REPRESENTATIONS}
+    first: int | None = None
+    dirty = 0
+    for number, (rel, data) in enumerate(files, start=1):
+        hits = scan_exempt_html_one(rel, data, all_list, fix_list, allowed_text_nodes, hidden_tags)
+        if any(hits.values()):
+            dirty += 1
+            first = first or number
+        for key, value in hits.items():
+            per_rep[key] += value
+    return {
+        "files_scanned": len(files),
+        "names_checked": len(all_list),
+        "files_with_hits": dirty,
+        "hits_by_representation": per_rep,
+        "first_hit_file": first,
+        "clean": dirty == 0,
+    }
+
+
 def selftest() -> dict[str, Any]:
     """Plant the probe name in every representation: each must be detected; a clean control must not be."""
     name = _PROBE

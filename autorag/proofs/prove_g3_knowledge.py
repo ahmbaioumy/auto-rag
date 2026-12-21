@@ -451,32 +451,101 @@ def _all_names(tmp: Path) -> set[str]:
     return fixture | live
 
 
-def _pack_input_folded_text() -> str:
-    pack_files = [*common.PACK.rglob("*"), *common.wfm_pack().rglob("*"), common.DATED, common.FIELD_MAP]
-    return leak.fold("\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in pack_files if p.is_file()))
+def _add_rendered_variants(out: set[str], value: Any, prefixes: list[str]) -> None:
+    if isinstance(value, str) and value.strip():
+        for prefix in prefixes:
+            out.add(leak.fold(f"{prefix}{value}"))
+
+
+def _collect_definition_nodes(doc: Any, cfg: dict[str, Any], out: set[str]) -> None:
+    if not isinstance(doc, dict):
+        return
+    prefixes = list(cfg["prefixes"])
+    prose_fields = list(cfg["prose_fields"])
+    id_keys = list(cfg["id_keys"])
+    formula_keys = list(cfg["formula_keys"])
+    variant_containers = list(cfg["variant_containers"])
+
+    for section in cfg["id_sections"]:
+        mapping = doc.get(section)
+        if not isinstance(mapping, dict):
+            continue
+        for key, entry in mapping.items():
+            _add_rendered_variants(out, str(key), prefixes)
+            if isinstance(entry, dict):
+                for field in prose_fields:
+                    _add_rendered_variants(out, entry.get(field), prefixes)
+
+    for section in cfg["kpi_sections"]:
+        rows = doc.get(section)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            for key in id_keys:
+                _add_rendered_variants(out, row.get(key), prefixes)
+            for field in prose_fields:
+                _add_rendered_variants(out, row.get(field), prefixes)
+            for key in formula_keys:
+                raw_formula = row.get(key)
+                if isinstance(raw_formula, str) and raw_formula.strip():
+                    for variant in (raw_formula, f'"{raw_formula}"', f'"({raw_formula})"'):
+                        _add_rendered_variants(out, variant, prefixes)
+            for container in variant_containers:
+                variants = row.get(container)
+                if isinstance(variants, dict):
+                    for vrow in variants.values():
+                        if isinstance(vrow, dict):
+                            for field in prose_fields:
+                                _add_rendered_variants(out, vrow.get(field), prefixes)
+
+
+def _pack_definition_text_nodes() -> set[str]:
+    """Folded exact visible definition strings read from parsed YAML definition inputs (never comments or research notes)."""
+    cfg = common.settings()["fixture_definition_prose"]
+    allowed_names = set(cfg["files"])
+    candidates = [
+        p
+        for root in (common.PACK, common.wfm_pack(), common.G3_DIR)
+        for p in root.iterdir()
+        if p.is_file() and p.name in allowed_names
+    ]
+    out: set[str] = set()
+    for path in candidates:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        _collect_definition_nodes(doc, cfg, out)
+    return out
 
 
 def scan_evidence(out_dir: Path, evidence_md: Path) -> dict[str, Any]:
-    """Every file is scanned against every independent name (including all file names), EXCEPT the exact pack-rendered fixture reports
-    (settings: `fixture_scoped_reports`): inside those two reports, generic words from the fixture pack's own inputs that happen to
-    equal a live-only hidden column are tolerated, while every fixture hidden name and every other live-only hidden name still fails."""
+    """Every file is scanned against every independent name (including all file names), with all detectors.
+
+    In the exact pack-rendered fixture reports (settings: `fixture_scoped_reports`), a hit is allowed ONLY when it is
+    inside a visible HTML text node (never an attribute, comment, or hidden tag), is not a fixture-hidden name, is not a
+    dot/bracket-qualified identifier, and the exact folded text node is an independently established definition string
+    from the pack's YAML definition inputs (never comments or research notes).
+    """
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         fixture, live = _name_sets(Path(tmp))
-    exact_reports = set(common.settings()["fixture_scoped_reports"])
+    cfg = common.settings()
+    exact_reports = set(cfg["fixture_scoped_reports"])
+    hidden_tags = list(cfg["fixture_definition_prose"]["hidden_html_tags"])
     all_names = fixture | live
-    pack_text = _pack_input_folded_text()
-    tolerated = {n for n in (live - fixture) if n in pack_text}
-    report_names = all_names - tolerated
+    allowed_nodes = _pack_definition_text_nodes()
     files = [(p.relative_to(out_dir).as_posix(), p.read_bytes()) for p in evidence_files(out_dir)]
     if evidence_md.exists():
         files.append((evidence_md.name, evidence_md.read_bytes()))
     scoped = [f for f in files if f[0] in exact_reports]
     rest = [f for f in files if f[0] not in exact_reports]
-    parts = [leak.scan_files(rest, all_names), leak.scan_files(scoped, report_names, filename_names=all_names)]
+    parts = [
+        leak.scan_files(rest, all_names),
+        leak.scan_exempt_html_files(scoped, all_names, fixture, allowed_nodes, hidden_tags),
+    ]
     merged = {key: parts[0][key] + parts[1][key] for key in ("files_scanned", "files_with_hits")}
     merged["hits_by_representation"] = {k: parts[0]["hits_by_representation"][k] + parts[1]["hits_by_representation"][k] for k in leak.REPRESENTATIONS}
-    merged.update(names_checked=len(all_names), names_checked_fixture_scope=len(report_names), files_fixture_scoped=len(scoped),
-                  tolerated_pack_words=len(tolerated), clean=all(p["clean"] for p in parts))
+    merged.update(names_checked=len(all_names), names_checked_fixture_scope=len(all_names), files_fixture_scoped=len(scoped),
+                  tolerated_pack_words=len(allowed_nodes), clean=all(p["clean"] for p in parts))
     first = [p["first_hit_file"] for p in parts if p["first_hit_file"]]
     merged["first_hit_file"] = min(first) if first else None
     return merged
