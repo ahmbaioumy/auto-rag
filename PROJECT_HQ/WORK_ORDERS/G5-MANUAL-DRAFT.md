@@ -15,6 +15,8 @@
 - **`refresh.per_source_overrides`** (`list[source_refresh]`, default `[]`): Optional per-source overrides of `schedule`, `max_age_hours`, `retries`, `retry_delay_min`, and `stale_behavior` (`fail_closed` only). Rejects empty `source_id`, duplicate `source_id`, out-of-range numbers, invalid schedules, and unknown keys.
 - **`refresh.host_mode`** (`catch_up_on_wake` | `always_on_host`, default `catch_up_on_wake`, recommended `catch_up_on_wake`): `catch_up_on_wake` (default for `single_pc`) catches up missed runs at sign-in; `always_on_host` runs on schedule on an always-on host.
 - **`refresh.lease_ttl_sec`** (int `60..3600`, default `300`), **`refresh.heartbeat_interval_sec`** (int `10..300`, default `30`): Worker lease timeout and heartbeat interval.
+- **`refresh_capture.default_max_pages`** (int `1..10000`, default `100`, recommended `100`): Maximum number of paginated source pages fetched during a single refresh capture before failing closed as incomplete.
+- **`refresh_capture.default_max_records`** (int `1..1000000`, default `50000`, recommended `50000`): Maximum number of records fetched during a single refresh capture before failing closed as incomplete.
 
 ### Privacy & Language Guardrails
 
@@ -25,6 +27,6 @@
 
 - **Completion Marker**: Explicit end-of-stream signal (`complete=True` with `next_cursor=None`) required before a paginated source capture can publish. Incomplete or over-limit captures never prune existing records or advance the source cursor.
 - **Source Cursor (`source_cursors`)**: Durable per-source cursor and watermark persisted in the same atomic SQLite transaction as generation publication and `refresh_runs` status.
-- **Freshness Decision Table**: Policy governing `latest` (requires live confirmation for the request; snapshot-only refused) and `historical` (allowed and labelled when `age_hours <= max_age_hours`; blocked when unknown or expired).
+- **Freshness Decision Table**: Policy governing `latest` (always refused with `MSG-REF-01` in POC per OD-05) and `historical` (allowed and labelled with snapshot time and age when `age_hours <= max_age_hours`; blocked when unknown or expired).
 - **Pre-Release ACL Re-Check**: Verification of the principal's current permissions and `acl_version` against the pinned request snapshot immediately before releasing an answer or writing to cache.
 - **Cache Identity**: Composite key `(question, principal_id, effective_role_scope, knowledge_generation, acl_version, source_watermarks)` isolating cached answers across principals, roles, generations, ACL epochs, and source watermarks.

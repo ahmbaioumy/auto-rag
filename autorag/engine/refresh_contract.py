@@ -45,6 +45,7 @@ class SourceCapture:
     pages: tuple[CapturedPage, ...]
     cursor: SourceCursor
     completeness: Completeness
+    snapshot_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,10 @@ class CacheIdentity:
     knowledge_generation: int
     acl_version: str
     source_watermarks: tuple[tuple[str, str], ...]
+    mode: str = "historical"
+    approved_sources: tuple[str, ...] = ()
+    mask_enabled: bool = True
+    hidden_names_key: str = ""
 
 
 @dataclass(frozen=True)

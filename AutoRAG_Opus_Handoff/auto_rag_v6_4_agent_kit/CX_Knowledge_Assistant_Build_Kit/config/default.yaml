@@ -1,6 +1,6 @@
 # =============================================================================
 # CX Knowledge Assistant - default configuration values
-# Generated in sync with config/config.schema.yaml (248 settings, 22 locked).
+# Generated in sync with config/config.schema.yaml (250 settings, 22 locked).
 # =============================================================================
 
 app:
@@ -346,3 +346,6 @@ verifier:
   percent_abs_tol: 0.0005
 discovery:
   output_dir: null
+refresh_capture:
+  default_max_pages: 100
+  default_max_records: 50000

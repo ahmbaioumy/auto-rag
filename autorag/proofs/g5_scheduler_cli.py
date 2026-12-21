@@ -1,4 +1,4 @@
-"""Child-process CLI for single_pc startup/wake scheduler restart tests and proof."""
+"""Child-process CLI for single_pc startup/wake scheduler tests and proof."""
 
 from __future__ import annotations
 
@@ -39,7 +39,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         store = ks.KnowledgeStore(settings)
         coord = kr.RefreshCoordinator(store)
-        sched = rs.RefreshScheduler(store, coord, config_service=svc)
 
         def _runner(src_id: str) -> rc.SourceCapture:
             if args.mode == "missing_credentials":
@@ -59,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return coord.build_capture(src_id, [item], f"wm-wake-{src_id}", f"cur-wake-{src_id}", complete=True)
 
-        res = sched.on_startup_or_wake(_runner)
+        res = rs.run_startup_or_wake(store_root, source_runner=_runner, config_service=svc)
         payload = {
             "host_mode": res.host_mode,
             "deployment_mode": res.deployment_mode,

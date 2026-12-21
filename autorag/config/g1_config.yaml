@@ -331,6 +331,8 @@ discovery_report:
 refresh_capture:
   default_max_pages: 100
   default_max_records: 50000
+  default_sql_page_size: 100
+  lookahead_rows: 1
   seconds_per_hour: 3600.0
   ascii_max_codepoint: 127
   cron_field_count: 5

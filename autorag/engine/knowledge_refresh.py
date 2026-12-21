@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 import threading
 import uuid
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Collection, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_store as ks
 from autorag.engine import refresh_contract as rc
-from autorag.engine.config import ConfigService, get_engine_setting
+from autorag.engine.config import ConfigError, ConfigService, EngineConfig, get_engine_setting, get_message
 
 _SNAPSHOTS_FILE_NAME = "source_snapshots.json"
 _RUN_FAILED = "failed"
 _DEFAULT_ACL_VERSION = "v0"
+_UNSET = object()
 
 
 @dataclass(frozen=True)
@@ -36,8 +39,19 @@ class AnswerResponse:
 
 
 def redact_answer_text(text: str, hidden_names: Collection[str]) -> str:
-    """Redact hidden names from rendered answer text using km.redact_hidden."""
-    return km.redact_hidden(text, hidden_names)
+    """Redact hidden names from rendered answer text using km.redact_hidden plus substring fallback."""
+    redacted = km.redact_hidden(text, hidden_names)
+    for raw_name in sorted((str(n).strip() for n in hidden_names if str(n).strip()), key=len, reverse=True):
+        if raw_name.casefold() in redacted.casefold():
+            redacted = re.sub(re.escape(raw_name), "(hidden field)", redacted, flags=re.IGNORECASE)
+    return redacted
+
+
+def _hidden_names_digest(mask_enabled: bool, hidden_names: Collection[str]) -> str:
+    if not mask_enabled or not hidden_names:
+        return ""
+    canonical = "\n".join(sorted(str(n) for n in hidden_names))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def is_english_question(question: str) -> bool:
@@ -55,8 +69,12 @@ class AclStore:
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._init_db()
+
+    def coordination_lock(self) -> threading.RLock:
+        """Return re-entrant lock coordinating ACL mutations with release/cache-commit."""
+        return self._lock
 
     def _conn(self) -> sqlite3.Connection:
         return sqlite3.connect(self.db_path, isolation_level=None)
@@ -127,6 +145,35 @@ class AclStore:
             conn.execute("COMMIT")
         return f"v{int(row[0])}" if row is not None else _DEFAULT_ACL_VERSION
 
+    def sync_from_records(self, records: Sequence[Mapping[str, Any]]) -> str:
+        """Apply authoritative ACL records (from an external ACL source) atomically."""
+        with self._lock, closing(self._conn()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for rec in records:
+                principal_id = str(rec["principal_id"])
+                role_name = str(rec.get("role_name") or "").strip()
+                resource_id = str(rec["resource_id"])
+                allowed = bool(rec.get("allowed"))
+                if role_name:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO acl_roles(principal_id, role_name) VALUES (?, ?)",
+                        (principal_id, role_name),
+                    )
+                if allowed:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO acl_grants(principal_id, resource_id) VALUES (?, ?)",
+                        (principal_id, resource_id),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM acl_grants WHERE principal_id = ? AND resource_id = ?",
+                        (principal_id, resource_id),
+                    )
+            self._bump_version(conn)
+            row = conn.execute("SELECT version FROM acl_meta WHERE id = 1").fetchone()
+            conn.execute("COMMIT")
+        return f"v{int(row[0])}" if row is not None else _DEFAULT_ACL_VERSION
+
     def check(self, principal_id: str, resource_ids: Sequence[str]) -> rc.AuthorizationSnapshot:
         with self._lock, closing(self._conn()) as conn:
             ver_row = conn.execute("SELECT version FROM acl_meta WHERE id = 1").fetchone()
@@ -141,10 +188,8 @@ class AclStore:
             ).fetchall()
         roles = tuple(str(r[0]) for r in role_rows)
         granted = {str(r[0]) for r in grant_rows}
-        if not resource_ids:
-            allowed = bool(granted)
-        else:
-            allowed = all(res_id in granted for res_id in resource_ids)
+        # F1: explicit authorized source set required; empty resource_ids is never authorized.
+        allowed = bool(resource_ids) and all(res_id in granted for res_id in resource_ids)
         return rc.AuthorizationSnapshot(
             principal_id=principal_id,
             effective_role_scope=roles,
@@ -153,8 +198,21 @@ class AclStore:
         )
 
 
+def sync_acl_from_sql(
+    connector: Any,
+    acl_store: AclStore,
+    *,
+    table: str = "dbo.g5_synthetic_acl",
+) -> str:
+    """Read authoritative ACL rows via ReadOnlySqlConnector and sync into AclStore."""
+    rows = connector.execute_query(
+        f"SELECT principal_id, role_name, resource_id, allowed FROM {table} ORDER BY principal_id, resource_id"
+    )
+    return acl_store.sync_from_records(rows)
+
+
 class DefaultFreshnessPolicy:
-    """Implements the frozen G5 freshness decision table."""
+    """Implements the frozen G5 freshness decision table (OD-05: latest always refused in POC)."""
 
     def evaluate(
         self,
@@ -162,8 +220,6 @@ class DefaultFreshnessPolicy:
         snapshot_at: datetime | None,
         now: datetime,
         max_age_hours: float,
-        *,
-        live_confirmed: bool = False,
     ) -> rc.FreshnessResult:
         sec_per_hour = float(get_engine_setting("refresh_capture", "seconds_per_hour"))
         age_hours: float | None = None
@@ -171,8 +227,6 @@ class DefaultFreshnessPolicy:
             age_hours = (now - snapshot_at).total_seconds() / sec_per_hour
 
         if mode == rc.FreshnessMode.LATEST:
-            if live_confirmed:
-                return rc.FreshnessResult(rc.FreshnessDecision.LIVE, snapshot_at, age_hours, None)
             return rc.FreshnessResult(rc.FreshnessDecision.REFUSE, snapshot_at, age_hours, "MSG-REF-01")
 
         if snapshot_at is None or age_hours is None:
@@ -187,7 +241,6 @@ class RefreshCoordinator:
 
     def __init__(self, store: ks.KnowledgeStore) -> None:
         self.store = store
-        self._snapshot_times: dict[str, datetime] = {}
 
     def build_capture(
         self,
@@ -197,10 +250,9 @@ class RefreshCoordinator:
         cursor: str | None,
         *,
         complete: bool = True,
-        snapshot_at: datetime | None = None,
+        snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
-        ts = snapshot_at or datetime.now(timezone.utc)
-        self._snapshot_times[source_id] = ts
+        ts: datetime | None = datetime.now(timezone.utc) if snapshot_at is _UNSET else snapshot_at  # type: ignore[assignment]
         page = rc.CapturedPage(
             source_id=source_id,
             records=tuple(items),
@@ -212,6 +264,7 @@ class RefreshCoordinator:
             pages=(page,),
             cursor=rc.SourceCursor(source_id=source_id, cursor=cursor, watermark=watermark),
             completeness=rc.Completeness.COMPLETE if complete else rc.Completeness.INCOMPLETE,
+            snapshot_at=ts,
         )
 
     def capture_paginated(
@@ -222,7 +275,7 @@ class RefreshCoordinator:
         *,
         max_pages: int | None = None,
         max_records: int | None = None,
-        snapshot_at: datetime | None = None,
+        snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
         page_limit = int(max_pages) if max_pages is not None else int(get_engine_setting("refresh_capture", "default_max_pages"))
         rec_limit = int(max_records) if max_records is not None else int(get_engine_setting("refresh_capture", "default_max_records"))
@@ -238,6 +291,7 @@ class RefreshCoordinator:
                     pages=tuple(pages),
                     cursor=rc.SourceCursor(source_id=source_id, cursor=cursor, watermark=None),
                     completeness=rc.Completeness.INCOMPLETE,
+                    snapshot_at=None,
                 )
             try:
                 page = fetch_page(cur)
@@ -247,6 +301,7 @@ class RefreshCoordinator:
                     pages=tuple(pages),
                     cursor=rc.SourceCursor(source_id=source_id, cursor=cursor, watermark=None),
                     completeness=rc.Completeness.INCOMPLETE,
+                    snapshot_at=None,
                 )
             pages.append(page)
             total_records += len(page.records)
@@ -256,6 +311,7 @@ class RefreshCoordinator:
                     pages=tuple(pages),
                     cursor=rc.SourceCursor(source_id=source_id, cursor=cursor, watermark=None),
                     completeness=rc.Completeness.INCOMPLETE,
+                    snapshot_at=None,
                 )
             if page.next_cursor is None:
                 if not page.complete:
@@ -264,68 +320,181 @@ class RefreshCoordinator:
                         pages=tuple(pages),
                         cursor=rc.SourceCursor(source_id=source_id, cursor=cursor, watermark=None),
                         completeness=rc.Completeness.INCOMPLETE,
+                        snapshot_at=None,
                     )
                 break
             last_cursor = page.next_cursor
             cur = page.next_cursor
 
-        ts = snapshot_at or datetime.now(timezone.utc)
-        self._snapshot_times[source_id] = ts
+        ts: datetime | None = datetime.now(timezone.utc) if snapshot_at is _UNSET else snapshot_at  # type: ignore[assignment]
         return rc.SourceCapture(
             source_id=source_id,
             pages=tuple(pages),
             cursor=rc.SourceCursor(source_id=source_id, cursor=last_cursor, watermark=last_cursor),
             completeness=rc.Completeness.COMPLETE,
+            snapshot_at=ts,
         )
 
-    def _read_existing_state(self) -> tuple[list[km.KnowledgeItem], dict[str, str], dict[str, str]]:
-        active = self.store.active_generation()
-        if active is None:
-            return [], {}, {}
-        marks = self.store.watermarks(active)
-        snapshots: dict[str, str] = {}
-        with self.store.reader() as reader:
-            items = reader.read_items()
-            try:
-                raw_snap = reader.read_file(_SNAPSHOTS_FILE_NAME)
-                loaded = json.loads(raw_snap.decode("utf-8"))
-                if isinstance(loaded, dict):
-                    snapshots = {str(k): str(v) for k, v in loaded.items()}
-            except Exception:
-                snapshots = {}
-        return items, marks, snapshots
+    def capture_sql_keyset(
+        self,
+        source_id: str,
+        connector: Any,
+        *,
+        table: str,
+        columns: Sequence[str],
+        key_column: str,
+        row_to_item: Callable[[Mapping[str, Any]], km.KnowledgeItem],
+        watermark_fn: Callable[[Sequence[Mapping[str, Any]]], str],
+        page_size: int | None = None,
+        max_pages: int | None = None,
+        max_records: int | None = None,
+        snapshot_at: datetime | None | object = _UNSET,
+    ) -> rc.SourceCapture:
+        """Capture a SQL table using keyset pagination with limit+1 truncation detection."""
+        eff_page_size = int(page_size) if page_size is not None else int(get_engine_setting("refresh_capture", "default_sql_page_size"))
+        lookahead = int(get_engine_setting("refresh_capture", "lookahead_rows"))
+        if eff_page_size < lookahead:
+            raise ConfigError(get_message("MSG-CFG-24", setting_path="refresh_capture.default_sql_page_size"))
+        col_list = ", ".join(columns)
+        all_rows: list[Mapping[str, Any]] = []
+        fetch_limit = eff_page_size + lookahead
+        dialect = getattr(connector, "_dialect", "sqlite")
+
+        def _fetch(cur: str | None) -> rc.CapturedPage:
+            if cur is None:
+                if dialect == "tsql":
+                    sql = f"SELECT TOP {fetch_limit} {col_list} FROM {table} ORDER BY {key_column}"
+                else:
+                    sql = f"SELECT {col_list} FROM {table} ORDER BY {key_column} LIMIT {fetch_limit}"
+                rows = connector.execute_query(sql)
+            else:
+                if dialect == "tsql":
+                    sql = (
+                        f"SELECT TOP {fetch_limit} {col_list} FROM {table} "
+                        f"WHERE {key_column} > :after_key ORDER BY {key_column}"
+                    )
+                else:
+                    sql = (
+                        f"SELECT {col_list} FROM {table} "
+                        f"WHERE {key_column} > :after_key ORDER BY {key_column} LIMIT {fetch_limit}"
+                    )
+                rows = connector.execute_query(sql, {"after_key": int(cur) if str(cur).isdigit() else cur})
+
+            has_more = len(rows) > eff_page_size
+            page_rows = rows[:eff_page_size]
+            all_rows.extend(page_rows)
+            items = tuple(row_to_item(r) for r in page_rows)
+            next_cur = str(page_rows[-1][key_column]) if has_more and page_rows else None
+            return rc.CapturedPage(
+                source_id=source_id,
+                records=items,
+                next_cursor=next_cur,
+                complete=not has_more,
+            )
+
+        cap = self.capture_paginated(
+            source_id,
+            _fetch,
+            max_pages=max_pages,
+            max_records=max_records,
+            snapshot_at=snapshot_at,
+        )
+        if cap.completeness != rc.Completeness.COMPLETE:
+            return cap
+        wm = watermark_fn(all_rows)
+        cur_val = f"cur-{len(all_rows)}-{wm}"
+        return rc.SourceCapture(
+            source_id=cap.source_id,
+            pages=cap.pages,
+            cursor=rc.SourceCursor(source_id=source_id, cursor=cur_val, watermark=wm),
+            completeness=rc.Completeness.COMPLETE,
+            snapshot_at=cap.snapshot_at,
+        )
+
+    @staticmethod
+    def _validate_capture(
+        cap: rc.SourceCapture,
+        *,
+        max_pages: int,
+        max_records: int,
+    ) -> bool:
+        if cap.completeness != rc.Completeness.COMPLETE:
+            return False
+        if cap.cursor.source_id != cap.source_id:
+            return False
+        if not cap.pages or len(cap.pages) > max_pages:
+            return False
+        total_records = 0
+        for idx, page in enumerate(cap.pages):
+            if page.source_id != cap.source_id:
+                return False
+            total_records += len(page.records)
+            if total_records > max_records:
+                return False
+            for rec in page.records:
+                if not isinstance(rec, km.KnowledgeItem):
+                    return False
+                if rec.scope.get("source_id") != cap.source_id:
+                    return False
+            is_last = idx == len(cap.pages) - 1
+            if not is_last:
+                if page.next_cursor is None or page.complete:
+                    return False
+            else:
+                if page.next_cursor is not None or not page.complete:
+                    return False
+        return True
 
     def publish(self, captures: Sequence[rc.SourceCapture], run_id: str) -> rc.PublicationResult:
-        if not captures or any(c.completeness != rc.Completeness.COMPLETE for c in captures):
+        page_limit = int(get_engine_setting("refresh_capture", "default_max_pages"))
+        rec_limit = int(get_engine_setting("refresh_capture", "default_max_records"))
+        if not captures or not all(self._validate_capture(c, max_pages=page_limit, max_records=rec_limit) for c in captures):
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             return rc.PublicationResult(False, self.store.active_generation(), (), run_id)
 
-        existing_items, existing_marks, existing_snaps = self._read_existing_state()
         updated_ids = {c.source_id for c in captures}
-        preserved = [i for i in existing_items if i.scope.get("source_id") not in updated_ids]
-
         new_items: list[km.KnowledgeItem] = []
-        new_marks = dict(existing_marks)
-        new_snaps = dict(existing_snaps)
         for cap in captures:
             for page in cap.pages:
                 for rec in page.records:
-                    if isinstance(rec, km.KnowledgeItem):
-                        new_items.append(rec)
-            if cap.cursor.watermark is not None:
-                new_marks[cap.source_id] = cap.cursor.watermark
-            snap_dt = self._snapshot_times.get(cap.source_id) or datetime.now(timezone.utc)
-            new_snaps[cap.source_id] = snap_dt.isoformat()
+                    assert isinstance(rec, km.KnowledgeItem)
+                    new_items.append(rec)
 
-        merged_items = preserved + new_items
-        payload: dict[str, list[km.KnowledgeItem] | bytes] = {
-            ks.ITEMS_FILE_NAME: merged_items,
-            _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
-        }
+        def _merge_under_lock(
+            existing_items: list[km.KnowledgeItem],
+            existing_marks: dict[str, str],
+            read_active_file: Callable[[str], bytes | None],
+        ) -> tuple[dict[str, list[km.KnowledgeItem] | bytes], dict[str, str]]:
+            preserved = [i for i in existing_items if i.scope.get("source_id") not in updated_ids]
+            new_marks = dict(existing_marks)
+            existing_snaps: dict[str, str] = {}
+            raw_snap = read_active_file(_SNAPSHOTS_FILE_NAME)
+            if raw_snap is not None:
+                try:
+                    loaded = json.loads(raw_snap.decode("utf-8"))
+                    if isinstance(loaded, dict):
+                        existing_snaps = {str(k): str(v) for k, v in loaded.items()}
+                except Exception:
+                    existing_snaps = {}
+            new_snaps = dict(existing_snaps)
+            for cap in captures:
+                if cap.cursor.watermark is not None:
+                    new_marks[cap.source_id] = cap.cursor.watermark
+                if cap.snapshot_at is not None:
+                    new_snaps[cap.source_id] = cap.snapshot_at.isoformat()
+                else:
+                    new_snaps.pop(cap.source_id, None)
+            merged_items = preserved + new_items
+            payload: dict[str, list[km.KnowledgeItem] | bytes] = {
+                ks.ITEMS_FILE_NAME: merged_items,
+                _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
+            }
+            return payload, new_marks
+
         cursors = [c.cursor for c in captures]
         pub = self.store.publish(
-            payload,
-            watermarks=new_marks,
+            {},
+            _merge=_merge_under_lock,
             source_cursors=cursors,
             run_id=run_id,
         )
@@ -372,47 +541,95 @@ class AnswerOrchestrator:
         active = generation if generation is not None else (self.store.active_generation() or 0)
         return rc.GenerationPin(generation=active, token=uuid.uuid4().hex)
 
-    def _read_snapshots(self) -> dict[str, datetime]:
-        if self.store.active_generation() is None:
+    @staticmethod
+    def _read_snapshots_from_reader(reader: ks.Reader | None) -> dict[str, datetime]:
+        if reader is None:
             return {}
-        with self.store.reader() as reader:
-            try:
-                raw = reader.read_file(_SNAPSHOTS_FILE_NAME)
-                loaded = json.loads(raw.decode("utf-8"))
-                return {str(k): datetime.fromisoformat(str(v)) for k, v in loaded.items()}
-            except Exception:
-                return {}
+        try:
+            raw = reader.read_file(_SNAPSHOTS_FILE_NAME)
+            loaded = json.loads(raw.decode("utf-8"))
+            return {str(k): datetime.fromisoformat(str(v)) for k, v in loaded.items() if v is not None}
+        except Exception:
+            return {}
 
-    def prepare(
+    @staticmethod
+    def _resolve_max_age_hours(
+        cfg: EngineConfig,
+        source_id: str,
+        *,
+        source_kind: str = "sql",
+    ) -> float:
+        overrides = cfg.get("refresh.per_source_overrides") or []
+        for entry in overrides:
+            if isinstance(entry, Mapping) and entry.get("source_id") == source_id:
+                val = entry.get("max_age_hours")
+                if val is not None:
+                    return float(val)
+        if source_kind == "documents":
+            return float(cfg.get("refresh.documents_max_age_hours"))
+        return float(cfg.get("refresh.sql_max_age_hours"))
+
+    def _prepare_with_reader(
         self,
+        reader: ks.Reader | None,
         question: str,
         principal_id: str,
         *,
         source_ids: Sequence[str] = (),
+        required_sources: Sequence[str] | None = None,
         mode: rc.FreshnessMode = rc.FreshnessMode.HISTORICAL,
         now: datetime | None = None,
         max_age_hours: float | None = None,
-        live_confirmed: bool = False,
+        hidden_names: Collection[str] = (),
         trace: list[str] | None = None,
-    ) -> rc.AnswerHandoff:
+    ) -> tuple[rc.AnswerHandoff, list[km.KnowledgeItem], set[str], str | None, str | None, bool]:
         if trace is not None:
             trace.append("acl_check")
         auth = self.acl.check(principal_id, source_ids)
-        pin = self.pin(None)
-        marks = self.store.watermarks(pin.generation) if pin.generation else {}
-        relevant_marks = tuple(sorted((k, v) for k, v in marks.items() if not source_ids or k in source_ids))
-        snaps = self._read_snapshots()
+        gen_id = reader.gen_id if reader is not None else 0
+        pin = rc.GenerationPin(generation=gen_id, token=uuid.uuid4().hex)
+        marks = self.store.watermarks(gen_id) if gen_id else {}
+        relevant_marks = tuple(sorted((k, v) for k, v in marks.items() if k in source_ids)) if source_ids else ()
+        snaps = self._read_snapshots_from_reader(reader)
+        items = reader.read_items() if reader is not None else []
+        source_kinds = {
+            str(i.scope.get("source_id")): i.source.kind
+            for i in items
+            if i.scope.get("source_id")
+        }
+
+        cfg = self._config_service.load()
+        mask_enabled = bool(cfg.get("privacy.mask_customer_data"))
         eval_now = now or datetime.now(timezone.utc)
-        age_limit = float(max_age_hours) if max_age_hours is not None else float(self._config_service.load().get("refresh.sql_max_age_hours"))
-        freshness_pairs = tuple(
-            (
-                src_id,
-                self.freshness_policy.evaluate(
-                    mode, snaps.get(src_id), eval_now, age_limit, live_confirmed=live_confirmed
-                ),
+
+        freshness_pairs: list[tuple[str, rc.FreshnessResult]] = []
+        for src_id in source_ids:
+            age_limit = (
+                float(max_age_hours)
+                if max_age_hours is not None
+                else self._resolve_max_age_hours(cfg, src_id, source_kind=source_kinds.get(src_id, "sql"))
             )
-            for src_id in source_ids
-        )
+            freshness_pairs.append(
+                (src_id, self.freshness_policy.evaluate(mode, snaps.get(src_id), eval_now, age_limit))
+            )
+
+        req_set = set(required_sources) if required_sources is not None else set(source_ids)
+        allowed_sources: set[str] = set()
+        hist_labels: list[str] = []
+        req_refuse_msg: str | None = None
+        any_refuse_msg: str | None = None
+        for src_id, fres in freshness_pairs:
+            if fres.decision == rc.FreshnessDecision.REFUSE:
+                if any_refuse_msg is None:
+                    any_refuse_msg = fres.message_id
+                if src_id in req_set and req_refuse_msg is None:
+                    req_refuse_msg = fres.message_id
+            else:
+                allowed_sources.add(src_id)
+                if fres.decision == rc.FreshnessDecision.HISTORICAL and fres.snapshot_at is not None and fres.age_hours is not None:
+                    hist_labels.append(f"{src_id}@{fres.snapshot_at.isoformat()} (age={fres.age_hours:.2f}h)")
+
+        hist_label = ", ".join(hist_labels) if hist_labels else None
         cache_id = rc.CacheIdentity(
             question=question,
             principal_id=principal_id,
@@ -420,16 +637,52 @@ class AnswerOrchestrator:
             knowledge_generation=pin.generation,
             acl_version=auth.acl_version,
             source_watermarks=relevant_marks,
+            mode=mode.value,
+            approved_sources=tuple(sorted(allowed_sources)),
+            mask_enabled=mask_enabled,
+            hidden_names_key=_hidden_names_digest(mask_enabled, hidden_names),
         )
-        return rc.AnswerHandoff(
+        handoff = rc.AnswerHandoff(
             question=question,
             principal_id=principal_id,
             authorization=auth,
             pin=pin,
             source_watermarks=relevant_marks,
             cache_identity=cache_id,
-            freshness=freshness_pairs,
+            freshness=tuple(freshness_pairs),
         )
+        blocked_msg = req_refuse_msg or (any_refuse_msg if not allowed_sources else None)
+        return handoff, items, allowed_sources, hist_label, blocked_msg, mask_enabled
+
+    def prepare(
+        self,
+        question: str,
+        principal_id: str,
+        *,
+        source_ids: Sequence[str] = (),
+        required_sources: Sequence[str] | None = None,
+        mode: rc.FreshnessMode = rc.FreshnessMode.HISTORICAL,
+        now: datetime | None = None,
+        max_age_hours: float | None = None,
+        hidden_names: Collection[str] = (),
+        trace: list[str] | None = None,
+    ) -> rc.AnswerHandoff:
+        active = self.store.active_generation()
+        ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
+        with ctx as reader:
+            handoff, _, _, _, _, _ = self._prepare_with_reader(
+                reader,
+                question,
+                principal_id,
+                source_ids=source_ids,
+                required_sources=required_sources,
+                mode=mode,
+                now=now,
+                max_age_hours=max_age_hours,
+                hidden_names=hidden_names,
+                trace=trace,
+            )
+            return handoff
 
     def recheck_before_release(
         self,
@@ -446,6 +699,22 @@ class AnswerOrchestrator:
             allowed=unchanged,
         )
 
+    @staticmethod
+    def _mask_outputs(
+        answer_text: str,
+        evidence_ids: tuple[str, ...],
+        hist_label: str | None,
+        *,
+        mask_enabled: bool,
+        hidden_names: Collection[str],
+    ) -> tuple[str, tuple[str, ...], str | None]:
+        if not mask_enabled or not hidden_names:
+            return answer_text, evidence_ids, hist_label
+        masked_answer = redact_answer_text(answer_text, hidden_names)
+        masked_ev = tuple(redact_answer_text(eid, hidden_names) for eid in evidence_ids)
+        masked_hist = redact_answer_text(hist_label, hidden_names) if hist_label is not None else None
+        return masked_answer, masked_ev, masked_hist
+
     def answer(
         self,
         question: str,
@@ -456,60 +725,62 @@ class AnswerOrchestrator:
         mode: rc.FreshnessMode = rc.FreshnessMode.HISTORICAL,
         now: datetime | None = None,
         max_age_hours: float | None = None,
-        live_confirmed: bool = False,
         hidden_names: Collection[str] = (),
         trace: list[str] | None = None,
         on_before_release: Callable[[], None] | None = None,
+        on_after_final_check: Callable[[], None] | None = None,
     ) -> AnswerResponse:
         if not is_english_question(question):
             return AnswerResponse(False, "", (), "MSG-SEM-05", False, None, None)
 
-        handoff = self.prepare(
-            question,
-            principal_id,
-            source_ids=source_ids,
-            mode=mode,
-            now=now,
-            max_age_hours=max_age_hours,
-            live_confirmed=live_confirmed,
-            trace=trace,
-        )
-        if not handoff.authorization.allowed:
-            return AnswerResponse(False, "", (), "MSG-ACL-01", False, None, handoff)
-
-        req_set = set(required_sources) if required_sources is not None else set(source_ids)
-        allowed_sources: set[str] = set()
-        hist_labels: list[str] = []
-        for src_id, fres in handoff.freshness:
-            if fres.decision == rc.FreshnessDecision.REFUSE:
-                if src_id in req_set:
-                    return AnswerResponse(False, "", (), fres.message_id, False, None, handoff)
-            else:
-                allowed_sources.add(src_id)
-                if fres.decision == rc.FreshnessDecision.HISTORICAL and fres.snapshot_at is not None:
-                    hist_labels.append(f"{src_id}@{fres.snapshot_at.isoformat()}")
-
-        if trace is not None:
-            trace.append("cache_lookup")
-        with self._cache_lock:
-            cached = self._cache.get(handoff.cache_identity)
-        if cached is not None:
-            recheck = self.recheck_before_release(handoff, tuple(allowed_sources))
-            if not recheck.allowed:
-                return AnswerResponse(False, "", (), "MSG-ACL-02", False, None, handoff)
-            return AnswerResponse(
-                cached.allowed, cached.answer, cached.evidence_ids, cached.message_id, True, cached.historical_label, handoff
+        active = self.store.active_generation()
+        ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
+        with ctx as reader:
+            handoff, pinned_items, allowed_sources, hist_label, blocked_msg, mask_enabled = self._prepare_with_reader(
+                reader,
+                question,
+                principal_id,
+                source_ids=source_ids,
+                required_sources=required_sources,
+                mode=mode,
+                now=now,
+                max_age_hours=max_age_hours,
+                hidden_names=hidden_names,
+                trace=trace,
             )
+            if not handoff.authorization.allowed:
+                return AnswerResponse(False, "", (), "MSG-ACL-01", False, None, handoff)
 
-        if trace is not None:
-            trace.append("retrieval")
-        items: list[km.KnowledgeItem] = []
-        if handoff.pin.generation:
-            with self.store.reader_for(handoff.pin.generation) as reader:
-                items = [
-                    i for i in reader.read_items()
-                    if not allowed_sources or i.scope.get("source_id") in allowed_sources
-                ]
+            if blocked_msg is not None or not allowed_sources:
+                return AnswerResponse(False, "", (), blocked_msg or "MSG-REF-03", False, None, handoff)
+
+            if trace is not None:
+                trace.append("cache_lookup")
+            with self._cache_lock:
+                cached = self._cache.get(handoff.cache_identity)
+            if cached is not None:
+                fresh_map = dict(handoff.freshness)
+                all_still_fresh = all(
+                    fresh_map.get(src) is not None and fresh_map[src].decision != rc.FreshnessDecision.REFUSE
+                    for src in handoff.cache_identity.approved_sources
+                )
+                if all_still_fresh:
+                    with self.acl.coordination_lock():
+                        recheck = self.recheck_before_release(handoff, tuple(allowed_sources))
+                        if not recheck.allowed:
+                            return AnswerResponse(False, "", (), "MSG-ACL-02", False, None, handoff)
+                        m_ans, m_ev, m_hist = self._mask_outputs(
+                            cached.answer,
+                            cached.evidence_ids,
+                            hist_label,
+                            mask_enabled=mask_enabled,
+                            hidden_names=hidden_names,
+                        )
+                        return AnswerResponse(cached.allowed, m_ans, m_ev, cached.message_id, True, m_hist, handoff)
+
+            if trace is not None:
+                trace.append("retrieval")
+            items = [i for i in pinned_items if i.scope.get("source_id") in allowed_sources]
 
         if on_before_release is not None:
             on_before_release()
@@ -518,12 +789,22 @@ class AnswerOrchestrator:
         if not recheck.allowed:
             return AnswerResponse(False, "", (), "MSG-ACL-02", False, None, handoff)
 
+        if on_after_final_check is not None:
+            on_after_final_check()
+
         rendered = "; ".join(str(i.content.get("text", "")) for i in items)
-        if hidden_names:
-            rendered = redact_answer_text(rendered, hidden_names)
         ev_ids = tuple(i.item_id for i in items)
-        hist_label = ", ".join(hist_labels) if hist_labels else None
-        resp = AnswerResponse(True, rendered, ev_ids, None, False, hist_label, handoff)
-        with self._cache_lock:
+        m_ans, m_ev, m_hist = self._mask_outputs(
+            rendered,
+            ev_ids,
+            hist_label,
+            mask_enabled=mask_enabled,
+            hidden_names=hidden_names,
+        )
+        with self.acl.coordination_lock(), self._cache_lock:
+            final_check = self.recheck_before_release(handoff, tuple(allowed_sources))
+            if not final_check.allowed:
+                return AnswerResponse(False, "", (), "MSG-ACL-02", False, None, handoff)
+            resp = AnswerResponse(True, m_ans, m_ev, None, False, m_hist, handoff)
             self._cache[handoff.cache_identity] = resp
-        return resp
+            return resp

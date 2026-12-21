@@ -3091,3 +3091,30 @@ discovery:
     recommended: null
     group: discovery
     tier: Advanced
+refresh_capture:
+  default_max_pages:
+    type: int
+    default: 100
+    range:
+    - 1
+    - 10000
+    screen: Refresh > Sources > Advanced
+    help: Maximum number of paginated source pages fetched during a single refresh capture before failing closed as incomplete.
+    admin_label: Max pages per source capture
+    description: Maximum number of pages fetched during a single source refresh capture. Captures exceeding this limit fail closed without publishing or pruning.
+    recommended: 100
+    group: refresh_capture
+    tier: Advanced
+  default_max_records:
+    type: int
+    default: 50000
+    range:
+    - 1
+    - 1000000
+    screen: Refresh > Sources > Advanced
+    help: Maximum number of records fetched during a single refresh capture before failing closed as incomplete.
+    admin_label: Max records per source capture
+    description: Maximum number of records fetched during a single source refresh capture. Captures exceeding this limit fail closed without publishing or pruning.
+    recommended: 50000
+    group: refresh_capture
+    tier: Advanced

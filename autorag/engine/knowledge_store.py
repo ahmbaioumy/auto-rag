@@ -393,6 +393,9 @@ class KnowledgeStore:
                 "CREATE TABLE IF NOT EXISTS refresh_runs(run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, state TEXT NOT NULL)"
             )
             conn.execute(
+                "CREATE TABLE IF NOT EXISTS refresh_run_generations(run_id TEXT PRIMARY KEY, gen_id INTEGER NOT NULL)"
+            )
+            conn.execute(
                 "CREATE TABLE IF NOT EXISTS refresh_checkpoints(run_id TEXT NOT NULL, step TEXT NOT NULL, "
                 "saved_at TEXT NOT NULL, PRIMARY KEY(run_id, step))"
             )
@@ -778,14 +781,54 @@ class KnowledgeStore:
         watermarks: dict[str, str] | None = None,
         build_started_at: float | None = None,
         _carry: Callable[[list[km.KnowledgeItem]], list[km.KnowledgeItem]] | None = None,
+        _merge: Callable[
+            [list[km.KnowledgeItem], dict[str, str], Callable[[str], bytes | None]],
+            tuple[dict[str, list[km.KnowledgeItem] | bytes], dict[str, str]],
+        ] | None = None,
         source_cursors: list[Any] | tuple[Any, ...] | None = None,
         run_id: str | None = None,
     ) -> PublishResult:
         result: PublishResult
-        self._check_payload_names(list(payload))
+        if _merge is None:
+            self._check_payload_names(list(payload))
         with self.commit_lock() as lock:
             self._kill_point(_STEP_LOCK)
             self._check_build_time(build_started_at)
+            if run_id is not None:
+                with closing(self._conn()) as conn:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS refresh_run_generations(run_id TEXT PRIMARY KEY, gen_id INTEGER NOT NULL)"
+                    )
+                    row = conn.execute(
+                        "SELECT r.state, g.gen_id FROM refresh_runs r "
+                        "LEFT JOIN refresh_run_generations g ON g.run_id = r.run_id "
+                        "WHERE r.run_id = ?",
+                        (run_id,),
+                    ).fetchone()
+                    if row is not None and str(row[0]) == "succeeded":
+                        existing_gen = int(row[1]) if row[1] is not None else self.active_generation()
+                        if existing_gen is not None:
+                            folder = self.gen_dir(existing_gen)
+                            manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
+                            self._audit("knowledge_publish_idempotent_replay", "KNW-PUBLISH-REPLAY-01", gen_id=existing_gen, run_id=run_id)
+                            return PublishResult(
+                                existing_gen,
+                                hashlib.sha256((folder / MANIFEST_NAME).read_bytes()).hexdigest(),
+                                sorted(manifest["files"]),
+                            )
+            if _merge is not None:
+                active_for_merge = self.active_generation()
+                existing_items = self._active_items()
+                existing_marks = self.watermarks(active_for_merge) if active_for_merge is not None else {}
+
+                def _read_active_file(name: str) -> bytes | None:
+                    if active_for_merge is None:
+                        return None
+                    path = self.gen_dir(active_for_merge) / name
+                    return path.read_bytes() if path.is_file() else None
+
+                payload, watermarks = _merge(existing_items, existing_marks, _read_active_file)
+                self._check_payload_names(list(payload))
             if _carry is not None:
                 payload = {**payload, ITEMS_FILE_NAME: _carry(self._active_items())}
             active = self.active_generation()
@@ -932,8 +975,15 @@ class KnowledgeStore:
                     )
             if run_id is not None:
                 conn.execute(
+                    "CREATE TABLE IF NOT EXISTS refresh_run_generations(run_id TEXT PRIMARY KEY, gen_id INTEGER NOT NULL)"
+                )
+                conn.execute(
                     "INSERT OR REPLACE INTO refresh_runs(run_id, started_at, state) VALUES (?, ?, ?)",
                     (run_id, now_iso, "succeeded"),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO refresh_run_generations(run_id, gen_id) VALUES (?, ?)",
+                    (run_id, gen_id),
                 )
             conn.execute("INSERT OR REPLACE INTO active_generation(id, gen_id) VALUES (1, ?)", (gen_id,))
             self._audit_in(conn, "knowledge_publish", "KNW-PUBLISH-01", **(audit_details or {"gen_id": gen_id}))

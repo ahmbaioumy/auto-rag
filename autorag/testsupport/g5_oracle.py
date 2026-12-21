@@ -21,11 +21,9 @@ def expected_freshness(
     mode: str,
     age_hours: float | None,
     max_age_hours: float,
-    *,
-    live_confirmed: bool = False,
 ) -> str:
     if mode == "latest":
-        return "live" if live_confirmed else "refuse"
+        return "refuse"
     if age_hours is None or age_hours < 0 or age_hours > max_age_hours:
         return "refuse"
     return "historical"
@@ -36,11 +34,13 @@ def expected_mixed_freshness(
     required_sources: tuple[str, ...],
 ) -> tuple[bool, tuple[str, ...]]:
     """Return (answer_allowed, contributing_sources) for a mixed-source request."""
+    if not source_decisions:
+        return False, ()
     for src in required_sources:
         if source_decisions.get(src, "refuse") == "refuse":
             return False, ()
     allowed_sources = tuple(
-        sorted(src for src, dec in source_decisions.items() if dec in ("live", "historical"))
+        sorted(src for src, dec in source_decisions.items() if dec == "historical")
     )
     return bool(allowed_sources), allowed_sources
 
@@ -52,6 +52,11 @@ def expected_cache_key(
     generation: int,
     acl_version: str,
     watermarks: tuple[tuple[str, str], ...],
+    *,
+    mode: str = "historical",
+    approved_sources: tuple[str, ...] = (),
+    mask_enabled: bool = True,
+    hidden_names_key: str = "",
 ) -> tuple[object, ...]:
     return (
         question,
@@ -60,7 +65,59 @@ def expected_cache_key(
         generation,
         acl_version,
         tuple(sorted(watermarks)),
+        mode,
+        tuple(sorted(approved_sources)),
+        bool(mask_enabled),
+        hidden_names_key,
     )
+
+
+def expected_max_age_for_source(
+    source_id: str,
+    overrides: list[dict[str, object]],
+    default_sql_max_age: float,
+    default_doc_max_age: float,
+    source_kind: str = "sql",
+) -> float:
+    for entry in overrides:
+        if entry.get("source_id") == source_id and entry.get("max_age_hours") is not None:
+            return float(entry["max_age_hours"])  # type: ignore[arg-type]
+    if source_kind == "documents":
+        return float(default_doc_max_age)
+    return float(default_sql_max_age)
+
+
+def expected_capture_valid(
+    pages: tuple[tuple[str, tuple[tuple[str, str], ...], str | None, bool], ...],
+    *,
+    source_id: str,
+    max_pages: int,
+    max_records: int,
+) -> bool:
+    """Independent oracle for whole-capture validation.
+
+    Each page is (page_source_id, ((rec_id, rec_source_id), ...), next_cursor, complete).
+    """
+    if not pages or len(pages) > max_pages:
+        return False
+    total = 0
+    for idx, (page_src, recs, next_cur, complete) in enumerate(pages):
+        if page_src != source_id:
+            return False
+        total += len(recs)
+        if total > max_records:
+            return False
+        for _rec_id, rec_src in recs:
+            if rec_src != source_id:
+                return False
+        is_last = idx == len(pages) - 1
+        if not is_last:
+            if next_cur is None or complete:
+                return False
+        else:
+            if next_cur is not None or not complete:
+                return False
+    return True
 
 
 def expected_completeness(

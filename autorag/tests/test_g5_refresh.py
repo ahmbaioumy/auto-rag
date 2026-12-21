@@ -84,7 +84,7 @@ def test_synthetic_oracle_cases_are_nonempty_and_independent() -> None:
     assert expected_freshness("historical", 4.0, 4.0) == "historical"
     assert expected_freshness("historical", 4.01, 4.0) == "refuse"
     assert expected_freshness("latest", 0.0, 4.0) == "refuse"
-    assert expected_freshness("latest", 0.0, 4.0, live_confirmed=True) == "live"
+    assert expected_freshness("latest", 0.0, 4.0) == "refuse"
 
 
 def test_contract_carries_complete_g4_handoff() -> None:
@@ -107,14 +107,14 @@ def test_changed_answer_through_source_path(tmp_path: Path) -> None:
     cap1 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True)
     pub1 = coord.publish([cap1], "run-1")
     assert pub1.published
-    ans1 = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    ans1 = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert ans1.allowed and EXPECTED_INSERT.answer in ans1.answer
     assert set(ans1.evidence_ids) == set(EXPECTED_INSERT.evidence_ids)
 
     cap2 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v2"][0])], "wm-2", "c2", complete=True)
     pub2 = coord.publish([cap2], "run-2")
     assert pub2.published and pub2.generation > pub1.generation
-    ans2 = orch.answer(EXPECTED_UPDATE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    ans2 = orch.answer(EXPECTED_UPDATE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert ans2.allowed and EXPECTED_UPDATE.answer in ans2.answer
     assert set(ans2.evidence_ids) == set(EXPECTED_UPDATE.evidence_ids)
 
@@ -130,8 +130,8 @@ def test_authorized_and_unauthorized_change(tmp_path: Path) -> None:
     cap = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True)
     coord.publish([cap], "run-1")
 
-    assert orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True).allowed
-    denied = orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    assert orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL).allowed
+    denied = orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert not denied.allowed
     assert denied.evidence_ids == ()
 
@@ -146,12 +146,12 @@ def test_delete_disappearance(tmp_path: Path) -> None:
 
     cap1 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True)
     coord.publish([cap1], "run-1")
-    assert orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True).evidence_ids == EXPECTED_INSERT.evidence_ids
+    assert orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL).evidence_ids == EXPECTED_INSERT.evidence_ids
 
     cap_empty = coord.build_capture("src_queues", [], "wm-del", "c2", complete=True)
     pub_del = coord.publish([cap_empty], "run-del")
     assert pub_del.published
-    ans_after = orch.answer(EXPECTED_DELETE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    ans_after = orch.answer(EXPECTED_DELETE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert ans_after.evidence_ids == EXPECTED_DELETE.evidence_ids
     assert EXPECTED_INSERT.answer not in ans_after.answer
 
@@ -166,11 +166,11 @@ def test_grant_and_revoke(tmp_path: Path) -> None:
     cap = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True)
     coord.publish([cap], "run-1")
 
-    assert not orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True).allowed
+    assert not orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL).allowed
     acl.grant("bob", SYNTHETIC_PRINCIPALS["bob"], ("src_queues",))
-    assert orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True).allowed
+    assert orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL).allowed
     acl.revoke("bob", ("src_queues",))
-    assert not orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True).allowed
+    assert not orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL).allowed
 
 
 def test_freshness_boundary_and_restart(tmp_path: Path) -> None:
@@ -199,7 +199,7 @@ def test_freshness_boundary_and_restart(tmp_path: Path) -> None:
         else:
             ans = orch.answer(
                 EXPECTED_INSERT.question, "alice", source_ids=("src_queues",),
-                mode=mode, now=t_now, max_age_hours=4.0, live_confirmed=False,
+                mode=mode, now=t_now, max_age_hours=4.0,
             )
             assert want == expected_freshness("latest" if mode == rc.FreshnessMode.LATEST else "historical", age, 4.0)
             if want == "refuse":
@@ -400,13 +400,13 @@ def test_warm_cache_knowledge_change(tmp_path: Path) -> None:
 
     cap1 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-same", "c1", complete=True)
     coord.publish([cap1], "run-1")
-    ans1 = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    ans1 = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert EXPECTED_INSERT.answer in ans1.answer
 
     # Knowledge changes while watermark stays identical -> generation changes -> cache key misses!
     cap2 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v2"][0])], "wm-same", "c2", complete=True)
     coord.publish([cap2], "run-2")
-    ans2 = orch.answer(EXPECTED_UPDATE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    ans2 = orch.answer(EXPECTED_UPDATE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert EXPECTED_UPDATE.answer in ans2.answer
     assert not ans2.from_cache
 
@@ -424,11 +424,11 @@ def test_revoke_warm_cache_rollback_recovery(tmp_path: Path) -> None:
     cap2 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v2"][0])], "wm-2", "c2", complete=True)
     coord.publish([cap2], "run-2")
 
-    assert orch.answer(EXPECTED_UPDATE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True).allowed
+    assert orch.answer(EXPECTED_UPDATE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL).allowed
     acl.revoke("alice", ("src_queues",))
     store.rollback()
     store.recover()
-    denied = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    denied = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert not denied.allowed and denied.evidence_ids == ()
 
 
@@ -440,7 +440,7 @@ def test_catch_up_invocation_and_coalescing(tmp_path: Path) -> None:
 
     def _run_fn(src_id: str) -> rc.SourceCapture:
         calls.append(src_id)
-        return coord.build_capture(src_id, [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True)
+        return coord.build_capture(src_id, [_make_item({**SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0], "source_id": src_id})], "wm-1", "c1", complete=True)
 
     res = coord.catch_up_missed_runs(["src_queues", "src_queues"], _run_fn)
     assert len(calls) == 1
@@ -480,7 +480,7 @@ def test_known_failure_classes_s1(tmp_path: Path) -> None:
     orch = kr.AnswerOrchestrator(store, acl)
     for q in NON_ENGLISH_QUESTIONS:
         assert not expected_is_english(q)
-        res = orch.answer(q, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+        res = orch.answer(q, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
         assert not res.allowed and res.message_id == "MSG-SEM-05"
 
     # 3. Unicode/names-as-data redaction
@@ -573,3 +573,506 @@ def test_scheduler_startup_wake_coalescing_and_restart(tmp_path: Path) -> None:
     assert r3["coalesced_sources"] == []
     assert r3["active_generation"] == 1
     assert r3["states"]["src_sql"]["status"] == "ok"
+
+
+def test_all_optional_blocked_contributes_nothing(tmp_path: Path) -> None:
+    """F1: All-optional-blocked contributes nothing (allowed=False, no retrieval)."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues", "src_policy"))
+    coord = kr.RefreshCoordinator(store)
+    orch = kr.AnswerOrchestrator(store, acl)
+
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    cap_a = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True, snapshot_at=t0 - timedelta(hours=10))
+    cap_b = coord.build_capture("src_policy", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_policy_v1"][0])], "wm-p1", "cp1", complete=True, snapshot_at=t0 - timedelta(hours=10))
+    coord.publish([cap_a, cap_b], "run-1")
+
+    trace: list[str] = []
+    ans = orch.answer(
+        "Q?", "alice",
+        source_ids=("src_queues", "src_policy"),
+        required_sources=(),
+        mode=rc.FreshnessMode.HISTORICAL,
+        now=t0,
+        max_age_hours=4.0,
+        trace=trace,
+    )
+    exp_ok, exp_srcs = expected_mixed_freshness({"src_queues": "refuse", "src_policy": "refuse"}, ())
+    assert ans.allowed is exp_ok and exp_srcs == ()
+    assert ans.evidence_ids == ()
+    assert ans.answer == ""
+    assert "retrieval" not in trace
+
+
+def test_warm_mixed_cache_expiry_and_mode_isolation(tmp_path: Path) -> None:
+    """F2 & F3: Warm mixed cache re-validates freshness on hit; mode change never reuses cache; LATEST always refused."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues", "src_policy"))
+    coord = kr.RefreshCoordinator(store)
+    orch = kr.AnswerOrchestrator(store, acl)
+
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    cap_a = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True, snapshot_at=t0)
+    cap_b = coord.build_capture("src_policy", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_policy_v1"][0])], "wm-p1", "cp1", complete=True, snapshot_at=t0 - timedelta(hours=3))
+    coord.publish([cap_a, cap_b], "run-1")
+
+    # Warm at t0 + 0.5h (both A and B within 4h)
+    warm = orch.answer(
+        "Mixed?", "alice",
+        source_ids=("src_queues", "src_policy"),
+        required_sources=("src_queues",),
+        mode=rc.FreshnessMode.HISTORICAL,
+        now=t0 + timedelta(minutes=30),
+        max_age_hours=4.0,
+    )
+    assert warm.allowed and not warm.from_cache
+    assert set(warm.evidence_ids) == {"syn-cedar", "syn-policy-1"}
+
+    # At t0 + 2h, B is 5h old (>4h) while A is 2h old -> B must NOT be served from cache!
+    later = orch.answer(
+        "Mixed?", "alice",
+        source_ids=("src_queues", "src_policy"),
+        required_sources=("src_queues",),
+        mode=rc.FreshnessMode.HISTORICAL,
+        now=t0 + timedelta(hours=2),
+        max_age_hours=4.0,
+    )
+    assert later.allowed
+    assert later.evidence_ids == ("syn-cedar",)
+    assert "Policy Alpha" not in later.answer
+
+    # F3: LATEST is ALWAYS refused with MSG-REF-01, even on warm cache
+    refused_latest = orch.answer(
+        "Mixed?", "alice",
+        source_ids=("src_queues",),
+        mode=rc.FreshnessMode.LATEST,
+        now=t0,
+        max_age_hours=4.0,
+    )
+    assert not refused_latest.allowed
+    assert refused_latest.message_id == "MSG-REF-01"
+    assert expected_freshness("latest", 0.0, 4.0) == "refuse"
+
+
+def test_masking_all_outputs_and_cache_policy_isolation(tmp_path: Path) -> None:
+    """F5: Masking applies to answer, evidence_ids, historical_label, and cache-hit paths; stricter policy never hits weaker cache."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    hidden = UNICODE_HIDDEN_NAMES[0]
+    src_id = f"src_{hidden}"
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], (src_id,))
+    coord = kr.RefreshCoordinator(store)
+    orch = kr.AnswerOrchestrator(store, acl)
+
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    item = km.KnowledgeItem(
+        item_id=f"ev-{hidden}",
+        kind="definition",
+        authority="data_evidence",
+        trust_level="verified",
+        owner="system",
+        subject="mask test",
+        scope={"source_id": src_id},
+        content={"text": f"Customer {hidden} owns queue"},
+        source=km.ItemSource(kind="sql", locator=src_id),
+        provenance=km.Provenance(item_sha256="a" * 64),
+        version=1,
+    )
+    coord.publish([coord.build_capture(src_id, [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-1")
+
+    # Warm with no hidden_names -> unredacted
+    r_weak = orch.answer("Q?", "alice", source_ids=(src_id,), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0, hidden_names=())
+    assert r_weak.allowed and hidden in r_weak.answer
+
+    # Request with hidden_names -> must NOT hit weaker cache; must mask answer, evidence_ids, historical_label
+    r_strict = orch.answer("Q?", "alice", source_ids=(src_id,), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0, hidden_names=UNICODE_HIDDEN_NAMES)
+    assert r_strict.allowed and not r_strict.from_cache
+    assert hidden not in r_strict.answer
+    assert all(hidden not in eid for eid in r_strict.evidence_ids)
+    assert r_strict.historical_label and hidden not in r_strict.historical_label
+
+    # Cache hit under same strict policy still masks all fields
+    r_hit = orch.answer("Q?", "alice", source_ids=(src_id,), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0, hidden_names=UNICODE_HIDDEN_NAMES)
+    assert r_hit.allowed and r_hit.from_cache
+    assert hidden not in r_hit.answer
+    assert all(hidden not in eid for eid in r_hit.evidence_ids)
+    assert r_hit.historical_label and hidden not in r_hit.historical_label
+
+
+def test_sql_keyset_pagination_above_cap_incomplete(tmp_path: Path) -> None:
+    """F6: Real SQLite dataset above max_records cap returns INCOMPLETE, preserves prior content & watermark."""
+    from autorag.engine.sql_connector import ReadOnlySqlConnector
+
+    db_path = tmp_path / "source.sqlite"
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, label TEXT NOT NULL, watermark TEXT NOT NULL)")
+        for idx in range(1, 4):
+            conn.execute("INSERT INTO facts(id, label, watermark) VALUES (?, ?, ?)", (idx, f"Fact {idx}", f"wm-{idx}"))
+        conn.commit()
+
+    svc = cfg_mod.ConfigService()
+    guard = egress_guard.EgressGuard.from_config(svc.load(), config_service=svc)
+    conn = ReadOnlySqlConnector.for_sqlite(
+        db_path=db_path, allowed_tables=("facts",), config_service=svc, egress_guard=guard
+    )
+    assert conn.test_connection().ok
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store)
+
+    # Initial valid capture (3 rows, cap=10)
+    cap1 = coord.capture_sql_keyset(
+        "src_sql", conn, table="facts", columns=("id", "label", "watermark"),
+        key_column="id", page_size=2, max_pages=5, max_records=10,
+        row_to_item=lambda r: _make_item({"id": f"sql-{r['id']}", "source_id": "src_sql", "text": str(r["label"])}),
+        watermark_fn=lambda rows: str(rows[-1]["watermark"]) if rows else "wm-empty",
+    )
+    assert cap1.completeness == rc.Completeness.COMPLETE
+    pub1 = coord.publish([cap1], "run-1")
+    assert pub1.published and store.watermarks(pub1.generation)["src_sql"] == "wm-3"
+
+    # Insert 5 more rows -> total 8 rows > max_records=5
+    with closing(sqlite3.connect(db_path)) as sconn:
+        for idx in range(4, 9):
+            sconn.execute("INSERT INTO facts(id, label, watermark) VALUES (?, ?, ?)", (idx, f"Fact {idx}", f"wm-{idx}"))
+        sconn.commit()
+
+    cap_over = coord.capture_sql_keyset(
+        "src_sql", conn, table="facts", columns=("id", "label", "watermark"),
+        key_column="id", page_size=2, max_pages=10, max_records=5,
+        row_to_item=lambda r: _make_item({"id": f"sql-{r['id']}", "source_id": "src_sql", "text": str(r["label"])}),
+        watermark_fn=lambda rows: str(rows[-1]["watermark"]) if rows else "wm-empty",
+    )
+    assert cap_over.completeness == rc.Completeness.INCOMPLETE
+    pub2 = coord.publish([cap_over], "run-2")
+    assert not pub2.published
+    assert store.active_generation() == pub1.generation
+    assert store.watermarks(pub1.generation)["src_sql"] == "wm-3"
+    with store.reader() as reader:
+        assert [i.item_id for i in reader.read_items()] == ["sql-1", "sql-2", "sql-3"]
+    conn.close()
+
+
+def test_capture_validation_rejects_invalid_captures(tmp_path: Path) -> None:
+    """F7: Whole-capture validation rejects empty pages, mismatched source_id, bad records, and contradictory markers."""
+    from autorag.testsupport.g5_oracle import expected_capture_valid
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store)
+    valid_item = _make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])
+    coord.publish([coord.build_capture("src_queues", [valid_item], "wm-1", "c1", complete=True)], "run-init")
+
+    # 1. Empty pages tuple
+    c_empty_pages = rc.SourceCapture("src_queues", (), rc.SourceCursor("src_queues", "c", "wm"), rc.Completeness.COMPLETE)
+    assert not expected_capture_valid((), source_id="src_queues", max_pages=10, max_records=10)
+    assert not coord.publish([c_empty_pages], "run-bad-1").published
+
+    # 2. Mismatched record source_id
+    other_item = _make_item(SYNTHETIC_SOURCE_RECORDS["src_policy_v1"][0])
+    c_mismatch = rc.SourceCapture(
+        "src_queues",
+        (rc.CapturedPage("src_queues", (other_item,), None, True),),
+        rc.SourceCursor("src_queues", "c", "wm"),
+        rc.Completeness.COMPLETE,
+    )
+    assert not coord.publish([c_mismatch], "run-bad-2").published
+
+    # 3. Contradictory terminal marker (next_cursor is not None on complete=True)
+    c_contra = rc.SourceCapture(
+        "src_queues",
+        (rc.CapturedPage("src_queues", (valid_item,), "still-more", True),),
+        rc.SourceCursor("src_queues", "c", "wm"),
+        rc.Completeness.COMPLETE,
+    )
+    assert not coord.publish([c_contra], "run-bad-3").published
+    assert store.active_generation() == 1
+
+
+def test_concurrent_source_refreshes_preserve_both_updates(tmp_path: Path) -> None:
+    """F8: Two real concurrent processes refreshing different sources preserve both updates."""
+    import os
+
+    repo_root = Path(__file__).parents[2]
+    store_root = tmp_path / "conc_store"
+    store = ks.KnowledgeStore(_store_settings(store_root))
+    coord = _kr().RefreshCoordinator(store)
+    coord.publish([coord.build_capture("src_init", [_make_item({"id": "init-1", "source_id": "src_init", "text": "Init"})], "wm-0", "c0", complete=True)], "run-0")
+
+    def _spawn(src_id: str, item_id: str, text: str, wm: str, run_id: str) -> subprocess.Popen[str]:
+        code = (
+            "from autorag.engine import knowledge_model as km, knowledge_refresh as kr, knowledge_store as ks; "
+            f"s = ks.KnowledgeStore(ks.StoreSettings(store_folder=r'{store_root}', commit_lock_wait_sec=10, rename_retry_count=5, rename_retry_wait_ms=20, process_time_tolerance_sec=5, versions_to_keep=5, max_build_hours=1)); "
+            "c = kr.RefreshCoordinator(s); "
+            f"it = km.KnowledgeItem(item_id='{item_id}', kind='definition', authority='data_evidence', trust_level='verified', owner='system', subject='s', scope={{'source_id': '{src_id}'}}, content={{'text': '{text}'}}, source=km.ItemSource(kind='sql', locator='{src_id}'), provenance=km.Provenance(item_sha256='a'*64), version=1); "
+            f"cap = c.build_capture('{src_id}', [it], '{wm}', 'cur-{wm}', complete=True); "
+            f"pub = c.publish([cap], '{run_id}'); "
+            "assert pub.published"
+        )
+        env = {**os.environ, "PYTHONPATH": str(repo_root)}
+        return subprocess.Popen([sys.executable, "-B", "-c", code], cwd=repo_root, env=env)
+
+    p1 = _spawn("src_a", "a-1", "Alpha", "wm-a", "run-a")
+    p2 = _spawn("src_b", "b-1", "Beta", "wm-b", "run-b")
+    assert p1.wait(timeout=15) == 0
+    assert p2.wait(timeout=15) == 0
+
+    fresh = ks.KnowledgeStore(_store_settings(store_root))
+    marks = fresh.watermarks(fresh.active_generation())
+    assert marks.get("src_a") == "wm-a"
+    assert marks.get("src_b") == "wm-b"
+    with fresh.reader() as reader:
+        ids = {i.item_id for i in reader.read_items()}
+    assert {"init-1", "a-1", "b-1"} <= ids
+
+
+def test_capture_snapshot_at_immutable_and_unknown_stays_unknown(tmp_path: Path) -> None:
+    """F9: Capture timestamp lives on SourceCapture; unknown snapshot_at stays unknown and is blocked."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    coord1 = kr.RefreshCoordinator(store)
+    coord2 = kr.RefreshCoordinator(store)
+
+    cap_unknown = coord1.build_capture(
+        "src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])],
+        "wm-1", "c1", complete=True, snapshot_at=None,
+    )
+    assert cap_unknown.snapshot_at is None
+    # Publishing via a different coordinator must NOT fabricate datetime.now()
+    pub = coord2.publish([cap_unknown], "run-unknown")
+    assert pub.published
+
+    orch = kr.AnswerOrchestrator(store, acl)
+    ans = orch.answer("Q?", "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
+    assert not ans.allowed
+    assert ans.message_id == "MSG-REF-02"
+
+
+def test_single_generation_pin_consistent_across_concurrent_publish(tmp_path: Path) -> None:
+    """F10: One real generation pin held for the whole request reads consistent content, timestamps, and watermarks."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    coord = kr.RefreshCoordinator(store)
+    orch = kr.AnswerOrchestrator(store, acl)
+
+    t_old = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    cap1 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True, snapshot_at=t_old)
+    coord.publish([cap1], "run-1")
+
+    def _publish_newer() -> None:
+        cap2 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v2"][0])], "wm-2", "c2", complete=True, snapshot_at=t_old + timedelta(hours=2))
+        coord.publish([cap2], "run-2")
+
+    # Publish gen 2 during the request after pin is acquired
+    ans = orch.answer(
+        "Q?", "alice", source_ids=("src_queues",),
+        mode=rc.FreshnessMode.HISTORICAL,
+        now=t_old + timedelta(hours=1),
+        max_age_hours=4.0,
+        on_before_release=_publish_newer,
+    )
+    assert ans.allowed
+    assert ans.handoff is not None
+    assert ans.handoff.pin.generation == 1
+    assert ans.handoff.source_watermarks == (("src_queues", "wm-1"),)
+    assert ans.evidence_ids == ("syn-cedar",)
+    assert t_old.isoformat() in (ans.historical_label or "")
+
+
+def test_replay_idempotent_kills_before_around_after_meta_commit(tmp_path: Path) -> None:
+    """F11: Real kills BEFORE (step 3), AROUND (step 4), and AFTER (step 5) meta commit; replay is idempotent."""
+    import os
+
+    repo_root = Path(__file__).parents[2]
+    env = {**os.environ, "PYTHONPATH": str(repo_root)}
+
+    for kill_step, expect_gen_before_replay in ((3, 1), (4, 1), (5, 2)):
+        sub_root = tmp_path / f"kill_step_{kill_step}"
+        s = ks.KnowledgeStore(_store_settings(sub_root))
+        c = _kr().RefreshCoordinator(s)
+        c.publish([c.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True)], "run-1")
+
+        ready = tmp_path / f"ready_{kill_step}.flag"
+        child_code = (
+            "import time; from pathlib import Path; "
+            "from autorag.engine import knowledge_model as km, knowledge_refresh as kr, knowledge_store as ks; "
+            f"s = ks.KnowledgeStore(ks.StoreSettings(store_folder=r'{sub_root}', commit_lock_wait_sec=2, rename_retry_count=2, rename_retry_wait_ms=10, process_time_tolerance_sec=5, versions_to_keep=3, max_build_hours=1)); "
+            "c = kr.RefreshCoordinator(s); "
+            "it = km.KnowledgeItem(item_id='syn-maple', kind='definition', authority='data_evidence', trust_level='verified', owner='system', subject='s', scope={'source_id': 'src_queues'}, content={'text': 'Queue Maple'}, source=km.ItemSource(kind='sql', locator='src_queues'), provenance=km.Provenance(item_sha256='a'*64), version=1); "
+            "cap = c.build_capture('src_queues', [it], 'wm-2', 'c2', complete=True); "
+            f"s.kill_hook = lambda step: (Path(r'{ready}').write_text('1'), time.sleep(60)) if step == {kill_step} else None; "
+            "c.publish([cap], 'run-2')"
+        )
+        proc = subprocess.Popen([sys.executable, "-B", "-c", child_code], cwd=repo_root, env=env)
+        deadline = __import__("time").monotonic() + 10.0
+        while __import__("time").monotonic() < deadline and not ready.exists():
+            __import__("time").sleep(0.05)
+        assert ready.exists()
+        proc.kill()
+        proc.wait(timeout=5.0)
+
+        fresh = ks.KnowledgeStore(_store_settings(sub_root))
+        fresh.recover()
+        assert fresh.active_generation() == expect_gen_before_replay
+
+        # Replay run-2 twice -> both must converge to generation 2, never creating gen 3!
+        fc = _kr().RefreshCoordinator(fresh)
+        cap2 = fc.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v2"][0])], "wm-2", "c2", complete=True)
+        r_a = fc.publish([cap2], "run-2")
+        r_b = fc.publish([cap2], "run-2")
+        assert r_a.published and r_a.generation == 2
+        assert r_b.published and r_b.generation == 2
+        assert fresh.active_generation() == 2
+        assert fresh.source_cursors()["src_queues"] == ("c2", "wm-2", "run-2")
+        with fresh.reader() as reader:
+            assert [i.item_id for i in reader.read_items()] == ["syn-maple"]
+
+
+def test_scheduler_persists_stale_before_invoking_runner(tmp_path: Path) -> None:
+    """F13: Scheduler persists stale status BEFORE invoking due runner, and keeps it until success."""
+    from autorag.engine import refresh_scheduler as rs
+
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = _kr().RefreshCoordinator(store)
+    sched = rs.RefreshScheduler(store, coord)
+    t0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+    sched.register_schedule("src_sql", next_due_at=t0 - timedelta(hours=1), status="ok")
+
+    observed_during_run: list[str] = []
+
+    def _runner(src_id: str) -> rc.SourceCapture:
+        st = sched.get_state(src_id)
+        assert st is not None
+        observed_during_run.append(st.status)
+        return coord.build_capture(src_id, [_make_item({**SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0], "source_id": src_id})], "wm-1", "c1", complete=True)
+
+    res = sched.on_startup_or_wake(_runner, now=t0)
+    assert observed_during_run == ["stale"]
+    assert res.states["src_sql"].status == "ok"
+
+
+def test_per_source_max_age_and_historical_label_includes_age(tmp_path: Path) -> None:
+    """F14: Per-source max_age_hours overrides apply at runtime; historical label includes snapshot time AND age."""
+    from autorag.testsupport.g5_oracle import expected_max_age_for_source
+
+    kr = _kr()
+    svc = cfg_mod.ConfigService()
+    base = svc.load().to_dict()
+    base["refresh"]["per_source_overrides"] = [{"source_id": "src_queues", "max_age_hours": 1}]
+    cfg = svc._validate_and_build(base)
+
+    # Use a temporary ConfigService subclass/wrapper returning our in-memory EngineConfig
+    class _CfgSvc(cfg_mod.ConfigService):
+        def load(self, overrides=None):  # type: ignore[override]
+            return cfg
+
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    coord = kr.RefreshCoordinator(store)
+    orch = kr.AnswerOrchestrator(store, acl, config_service=_CfgSvc())
+
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    coord.publish([coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-1")
+
+    exp_limit = expected_max_age_for_source("src_queues", base["refresh"]["per_source_overrides"], 24, 24)
+    assert exp_limit == 1.0
+
+    # At 0.5h -> allowed, label has both snapshot time and age
+    r_ok = orch.answer("Q?", "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL, now=t0 + timedelta(minutes=30))
+    assert r_ok.allowed and r_ok.historical_label is not None
+    assert t0.isoformat() in r_ok.historical_label
+    assert "0.5" in r_ok.historical_label or "0.50h" in r_ok.historical_label
+
+    # At 2h (>1h override, even though <24h sql_max_age_hours) -> blocked!
+    r_exp = orch.answer("Q?", "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL, now=t0 + timedelta(hours=2))
+    assert not r_exp.allowed and r_exp.message_id == "MSG-REF-03"
+
+
+def test_capture_limits_own10_schema_metadata() -> None:
+    """F17: Capture limits have OWN-10 schema metadata (default, recommended, help, range) in config.schema.yaml."""
+    svc = cfg_mod.ConfigService()
+    schema = svc._schema
+    rc_schema = schema.get("refresh_capture", {})
+    for key in ("default_max_pages", "default_max_records"):
+        assert key in rc_schema, f"Missing {key} in config.schema.yaml refresh_capture"
+        entry = rc_schema[key]
+        for field in ("default", "recommended", "help", "range"):
+            assert field in entry and entry[field] is not None, f"Missing {field} on refresh_capture.{key}"
+
+
+def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> None:
+    """F12: Production run_startup_or_wake entrypoint in fresh real process with real credential failure then recovery."""
+    import os
+    import keyring
+    from autorag.engine import refresh_scheduler as rs
+
+    repo_root = Path(__file__).parents[2]
+    store_root = tmp_path / "prod_wake_store"
+    db_path = tmp_path / "dummy_wake.sqlite"
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, label TEXT NOT NULL, watermark TEXT NOT NULL)")
+        conn.execute("INSERT INTO facts(id, label, watermark) VALUES (1, 'Wake Fact 1', 'wm-w1')")
+        conn.commit()
+
+    store = ks.KnowledgeStore(_store_settings(store_root))
+    coord = _kr().RefreshCoordinator(store)
+    sched = rs.RefreshScheduler(store, coord)
+    t0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+    sched.register_schedule("src_wake_sqlite", next_due_at=t0 - timedelta(hours=2))
+    sched.record_missed_run("src_wake_sqlite", missed_at=t0 - timedelta(hours=1))
+
+    svc_name = "AutoRAG:127.0.0.1:" + str(db_path)
+    user = "wake_dummy_user"
+    try:
+        keyring.delete_password(svc_name, user)
+    except Exception:
+        pass
+
+    env = {**os.environ, "PYTHONPATH": str(repo_root)}
+    child_script = "\n".join([
+        "import json",
+        "from autorag.engine import config as cfg_mod, egress_guard as eg, refresh_scheduler as rs",
+        "base_svc = cfg_mod.ConfigService()",
+        "base_cfg = base_svc.load().to_dict()",
+        f"base_cfg['sources']['sql_connections'] = [{{'id': 'src_wake_sqlite', 'dialect': 'sqlite', 'server': '127.0.0.1', 'database': r'{db_path}', 'username': '{user}'}}]",
+        "built = base_svc._validate_and_build(base_cfg)",
+        "class Svc(cfg_mod.ConfigService):",
+        "    def load(self, overrides=None): return built",
+        "svc = Svc()",
+        "g = eg.EgressGuard.from_config(svc.load(), config_service=svc)",
+        "with g.socket_guard.intercept_sockets():",
+        f"    res = rs.run_startup_or_wake(r'{store_root}', config_service=svc)",
+        f"    gen = rs.ks.KnowledgeStore(rs.ks.StoreSettings(r'{store_root}', 2, 2, 10, 5, 3, 1)).active_generation()",
+        "    print(json.dumps({'status': res.states['src_wake_sqlite'].status, 'err': res.states['src_wake_sqlite'].last_error_id, 'gen': gen}))",
+    ])
+
+    # 1. Missing keyring credential -> blocked with MSG-ACC-04
+    import json
+    p1 = subprocess.run([sys.executable, "-B", "-c", child_script], cwd=repo_root, env=env, capture_output=True, text=True)
+    assert p1.returncode == 0, p1.stderr
+    r1 = json.loads(p1.stdout.strip().splitlines()[-1])
+    assert r1["status"] == "blocked" and r1["err"] == "MSG-ACC-04" and r1["gen"] is None
+
+    # 2. Provide real credential -> recovery succeeds in fresh process
+    keyring.set_password(svc_name, user, "dummy-secret-pw")
+    try:
+        p2 = subprocess.run([sys.executable, "-B", "-c", child_script], cwd=repo_root, env=env, capture_output=True, text=True)
+        assert p2.returncode == 0, p2.stderr
+        r2 = json.loads(p2.stdout.strip().splitlines()[-1])
+        assert r2["status"] == "ok" and r2["err"] is None and r2["gen"] == 1
+    finally:
+        try:
+            keyring.delete_password(svc_name, user)
+        except Exception:
+            pass

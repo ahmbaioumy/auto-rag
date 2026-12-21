@@ -49,7 +49,7 @@ def test_authorization_before_retrieval(tmp_path: Path) -> None:
     trace: list[str] = []
     ans = orch.answer(
         EXPECTED_INSERT.question, "bob", source_ids=("src_queues",),
-        mode=rc.FreshnessMode.LATEST, live_confirmed=True, trace=trace,
+        mode=rc.FreshnessMode.HISTORICAL, trace=trace,
     )
     assert not ans.allowed
     assert trace == ["acl_check"]
@@ -58,13 +58,13 @@ def test_authorization_before_retrieval(tmp_path: Path) -> None:
 def test_authorization_before_cache_read(tmp_path: Path) -> None:
     _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
     acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
-    warm = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    warm = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert warm.allowed
 
     trace: list[str] = []
     denied = orch.answer(
         EXPECTED_INSERT.question, "bob", source_ids=("src_queues",),
-        mode=rc.FreshnessMode.LATEST, live_confirmed=True, trace=trace,
+        mode=rc.FreshnessMode.HISTORICAL, trace=trace,
     )
     assert not denied.allowed
     assert trace == ["acl_check"]
@@ -73,10 +73,10 @@ def test_authorization_before_cache_read(tmp_path: Path) -> None:
 def test_acl_version_in_cache_key(tmp_path: Path) -> None:
     _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
     acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
-    h1 = orch.prepare(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    h1 = orch.prepare(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     v1 = h1.authorization.acl_version
     acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_policy",))
-    h2 = orch.prepare(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    h2 = orch.prepare(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert h2.authorization.acl_version != v1
     assert expected_cache_key(
         h1.cache_identity.question, h1.cache_identity.principal_id,
@@ -92,10 +92,10 @@ def test_acl_version_in_cache_key(tmp_path: Path) -> None:
 def test_revoke_with_warm_cache_denied(tmp_path: Path) -> None:
     _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
     acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
-    assert orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True).allowed
+    assert orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL).allowed
     acl.revoke("alice", ("src_queues",))
     assert not expected_acl_allowed({}, {"alice": ("src_queues",)}, "alice", "src_queues")
-    denied = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.LATEST, live_confirmed=True)
+    denied = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert not denied.allowed and denied.evidence_ids == ()
 
 
@@ -115,7 +115,7 @@ def test_answer_assembly_recheck(tmp_path: Path) -> None:
         result_box.append(
             orch.answer(
                 EXPECTED_INSERT.question, "alice", source_ids=("src_queues",),
-                mode=rc.FreshnessMode.LATEST, live_confirmed=True,
+                mode=rc.FreshnessMode.HISTORICAL,
                 on_before_release=_on_before_release,
             )
         )
@@ -142,8 +142,76 @@ def test_changed_acl_prevents_cache_write(tmp_path: Path) -> None:
     acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
     ans = orch.answer(
         EXPECTED_INSERT.question, "alice", source_ids=("src_queues",),
-        mode=rc.FreshnessMode.LATEST, live_confirmed=True,
+        mode=rc.FreshnessMode.HISTORICAL,
         on_before_release=lambda: acl.revoke("alice", ("src_queues",)),
     )
     assert not ans.allowed
     assert len(orch._cache) == 0
+
+
+def test_empty_source_selection_contributes_nothing(tmp_path: Path) -> None:
+    _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    ans = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=(), mode=rc.FreshnessMode.HISTORICAL)
+    assert not ans.allowed
+    assert ans.message_id == "MSG-ACL-01"
+    assert ans.answer == ""
+    assert ans.evidence_ids == ()
+
+
+def test_post_check_revoke_race_window(tmp_path: Path) -> None:
+    """F4: Revoke occurring AFTER initial recheck_before_release is caught by release lock/compare-and-commit."""
+    _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_queues",))
+    entered = threading.Event()
+    proceed = threading.Event()
+
+    def _on_after_final_check() -> None:
+        entered.set()
+        proceed.wait(timeout=5)
+
+    box: list[object] = []
+
+    def _worker() -> None:
+        box.append(
+            orch.answer(
+                EXPECTED_INSERT.question, "alice", source_ids=("src_queues",),
+                mode=rc.FreshnessMode.HISTORICAL,
+                on_after_final_check=_on_after_final_check,
+            )
+        )
+
+    t = threading.Thread(target=_worker)
+    t.start()
+    assert entered.wait(timeout=5)
+    acl.revoke("alice", ("src_queues",))
+    proceed.set()
+    t.join(timeout=5)
+
+    ans = box[0]
+    assert not ans.allowed
+    assert ans.message_id == "MSG-ACL-02"
+    assert ans.evidence_ids == ()
+    assert len(orch._cache) == 0
+
+
+def test_acl_sync_from_records_revokes_warm_cache(tmp_path: Path) -> None:
+    """F16: Production ACL sync from source records updates AclStore and blocks warm cache."""
+    _kr_mod, _store, acl, _coord, orch = _setup(tmp_path)
+    acl.sync_from_records(
+        [
+            {"principal_id": "bob", "role_name": "role_guest", "resource_id": "src_queues", "allowed": True},
+        ]
+    )
+    warm1 = orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
+    assert warm1.allowed and not warm1.from_cache
+    warm2 = orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
+    assert warm2.allowed and warm2.from_cache
+
+    acl.sync_from_records(
+        [
+            {"principal_id": "bob", "role_name": "role_guest", "resource_id": "src_queues", "allowed": False},
+        ]
+    )
+    denied = orch.answer(EXPECTED_INSERT.question, "bob", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
+    assert not denied.allowed and denied.message_id == "MSG-ACL-01" and denied.evidence_ids == ()
