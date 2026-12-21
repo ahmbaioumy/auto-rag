@@ -446,21 +446,23 @@ documents:
   ocr_enabled:
     type: bool
     default: false
+    locked: true
     screen: Knowledge > Documents
-    help: Read scanned PDFs with the local text-recognition model. Slower.
+    help: Not available in this version. Scanned and image-only files are refused with a clear message. Text recognition (OCR) is planned for a later version.
     admin_label: Enable scanned PDF text recognition (OCR)
-    description: Read scanned PDFs with the local text-recognition model. Slower.
+    description: Not available in this version. Scanned and image-only files are refused with a clear message. Text recognition (OCR) is planned for a later version.
     recommended: false
     group: documents
     tier: Basic
   extract_rules:
     type: bool
-    default: true
+    default: false
+    locked: true
     screen: Knowledge > Documents
-    help: Turn policy text (targets, thresholds, exclusions) into candidate business rules that are checked against the data.
+    help: Not available in this version. Documents are searched and quoted but are not turned into business rules. Planned for a later version.
     admin_label: Extract policy rules from documents
-    description: Turn policy text (targets, thresholds, exclusions) into candidate business rules that are checked against the data.
-    recommended: true
+    description: Not available in this version. Documents are searched and quoted but are not turned into business rules. Planned for a later version.
+    recommended: false
     group: documents
     tier: Basic
   stale_source_alert_days:
@@ -2728,6 +2730,16 @@ retrieval:
     recommended: 60
     group: retrieval
     tier: Advanced
+  embedding_model_path:
+    type: path
+    default: models/embedding
+    screen: Settings > Model
+    help: Folder containing the approved offline embedding model; no download occurs.
+    admin_label: Local embedding model folder
+    description: Folder containing the approved offline embedding model; no download occurs. If the folder or its files are missing, meaning search is refused and keyword search is used alone.
+    recommended: models/embedding
+    group: retrieval
+    tier: Advanced
   rerank_enabled:
     type: bool
     default: false
@@ -2802,12 +2814,13 @@ retrieval:
     tier: Advanced
   contextual_prefix:
     type: bool
-    default: true
+    default: false
+    locked: true
     screen: Knowledge > Documents
-    help: Add a short sentence to each document piece saying where it comes from in its document. Improves search; uses the local model during the build.
+    help: Not available in this version. Each document piece already carries its title and heading path, added by fixed rules; no model-written sentence is added. Planned for a later version.
     admin_label: Add document context prefix to chunks
-    description: Add a short sentence to each document piece saying where it comes from in its document. Improves search; uses the local model during the build.
-    recommended: true
+    description: Not available in this version. Each document piece already carries its title and heading path, added by fixed rules; no model-written sentence is added. Planned for a later version.
+    recommended: false
     group: retrieval
     tier: Advanced
 privacy:

@@ -327,3 +327,22 @@ discovery_report:
     .rel-rejected .tag, .q-rejected .tag { background: #e3e3e3; }
     .hidden { color: #8a4b00; font-style: italic; }
     ul { margin: 4px 0 4px 20px; padding: 0; }
+
+# WO-G6-DOCS S1-A: document ingestion + keyword index (OWN-10: no operational literals in engine code).
+doc_ingest:
+  text_extensions: [".txt", ".md", ".markdown"]
+  image_extensions: [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"]
+  bytes_per_mb: 1048576
+  heading_pattern: "^(#{1,6})[ \\t]+(.+?)[ \\t]*#*[ \\t]*$"
+  word_pattern: "\\S+"
+  structure_separator: " > "
+  admin_role_name: "admin"
+  chunk_id_separator: ":"
+  path_separator: "/"
+doc_retrieval:
+  fts_table: doc_chunks_fts
+  chunk_table: doc_chunks
+  query_word_pattern: "\\w+"
+  tokenizer: "unicode61 remove_diacritics 2"
+  embedding_manifest_name: "manifest.json"
+  unsafe_path_pattern: "^(?:[A-Za-z][A-Za-z0-9+.-]*://|\\\\\\\\|//)"

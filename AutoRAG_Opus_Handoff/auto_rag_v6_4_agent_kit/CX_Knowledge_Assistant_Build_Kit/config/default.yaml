@@ -1,6 +1,6 @@
 # =============================================================================
 # CX Knowledge Assistant - default configuration values
-# Generated in sync with config/config.schema.yaml (248 settings, 22 locked).
+# Generated in sync with config/config.schema.yaml (249 settings, 25 locked).
 # =============================================================================
 
 app:
@@ -48,7 +48,7 @@ sources:
 documents:
   max_file_mb: 50
   ocr_enabled: false
-  extract_rules: true
+  extract_rules: false
   stale_source_alert_days: 90
   role_scope_from_folder: true
   authoritative_folder: null
@@ -306,13 +306,14 @@ retrieval:
   keyword_top_k: 50
   vector_top_k: 50
   fusion_k: 60
+  embedding_model_path: models/embedding
   rerank_enabled: false
   rerank_model_path: models/reranker
   final_top_k: 8
   context_tokens: 6000
   full_context_max_tokens: 8000
   inline_values_max: 10
-  contextual_prefix: true
+  contextual_prefix: false
 privacy:
   mask_customer_data: true
   log_customer_text: false
