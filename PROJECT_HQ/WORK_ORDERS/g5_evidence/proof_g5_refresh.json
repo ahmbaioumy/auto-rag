@@ -1,0 +1,120 @@
+{
+  "proof": "WO-G5-REFRESH",
+  "timestamp_utc": "2026-12-21T15:07:05.294113+00:00",
+  "offline_guard": "active_parent_and_children",
+  "privacy_mask_customer_data": true,
+  "sql_mutations": {
+    "passed": true,
+    "count": 6,
+    "outcomes": [
+      {
+        "step": "positive_before_mutation",
+        "expected": "Queue Cedar",
+        "observed": "Queue Cedar",
+        "evidence": [
+          "sql-1"
+        ],
+        "gen": 1
+      },
+      {
+        "step": "insert",
+        "expected": "Queue Cedar; Queue Birch",
+        "observed": "Queue Cedar; Queue Birch",
+        "evidence": [
+          "sql-1",
+          "sql-2"
+        ],
+        "gen": 2
+      },
+      {
+        "step": "update",
+        "expected": "Queue Maple; Queue Birch",
+        "observed": "Queue Maple; Queue Birch",
+        "evidence": [
+          "sql-1",
+          "sql-2"
+        ],
+        "gen": 3
+      },
+      {
+        "step": "delete",
+        "expected": "Queue Maple",
+        "observed": "Queue Maple",
+        "evidence": [
+          "sql-1"
+        ],
+        "gen": 4
+      },
+      {
+        "step": "grant",
+        "expected": "allowed:Queue Maple",
+        "observed": "allowed:Queue Maple",
+        "evidence": [
+          "sql-1"
+        ]
+      },
+      {
+        "step": "revoke",
+        "expected": "MSG-ACL-01 + sql_select_blocked",
+        "observed": "MSG-ACL-01 + sql_select_blocked=True",
+        "evidence": []
+      }
+    ],
+    "db": "AutoRAG_G5_Test",
+    "table": "dbo.g5_synthetic_facts"
+  },
+  "freshness_and_acl": {
+    "freshness_count": 6,
+    "acl_count": 3,
+    "cases": [
+      {
+        "case": "latest_live",
+        "allowed": true
+      },
+      {
+        "case": "latest_snapshot_only",
+        "allowed": false,
+        "message_id": "MSG-REF-01"
+      },
+      {
+        "case": "historical_exact_4h",
+        "allowed": true
+      },
+      {
+        "case": "historical_over_4h",
+        "allowed": false,
+        "message_id": "MSG-REF-03"
+      },
+      {
+        "case": "unknown_age",
+        "allowed": false,
+        "message_id": "MSG-REF-02"
+      },
+      {
+        "case": "mixed_source_optional_expired",
+        "allowed": true,
+        "evidence": [
+          "f-1"
+        ]
+      }
+    ],
+    "acl_checks": [
+      "acl_before_retrieval",
+      "inflight_concurrent_revoke_delete",
+      "msg_sem_05_and_unicode_mask"
+    ]
+  },
+  "completeness_and_crash": {
+    "completeness_count": 4,
+    "crash_replay_count": 1
+  },
+  "scheduler": {
+    "scheduler_count": 3,
+    "blocked_then_coalesced": true
+  },
+  "leakscan": {
+    "selftest_ok": true,
+    "scanned_files": 2,
+    "total_hits": 0
+  }
+}
