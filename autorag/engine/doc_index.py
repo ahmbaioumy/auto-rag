@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-from autorag.engine.config import ConfigService, _resolve_repo_path
+from autorag.engine.config import ConfigService, _resolve_repo_path, is_unsafe_local_path
 from autorag.engine.doc_ingest import Chunk, DocRefusal, refuse
 from autorag.engine.sensitive import normalize_digits
 
@@ -100,9 +100,14 @@ class DocIndex:
                     f"INSERT INTO {self._fts} (rowid, search_text) VALUES (?, ?)", (cur.lastrowid, ch.search_text)
                 )
 
-    def chunk_text(self, chunk_id: str) -> str:
-        row = self._conn.execute(f"SELECT text FROM {self._chunks} WHERE chunk_id = ?", (chunk_id,)).fetchone()
-        return str(row[0]) if row else ""
+    def chunk_text(self, chunk_id: str, principal: Principal) -> str:
+        """Text of one chunk. Unknown and restricted ids give the same refusal (no existence leak)."""
+        row = self._conn.execute(
+            f"SELECT text, allowed_roles, deny_roles, admin_only FROM {self._chunks} WHERE chunk_id = ?", (chunk_id,)
+        ).fetchone()
+        if row is None or not may_see(principal, json.loads(row[1]), json.loads(row[2]), bool(row[3])):
+            refuse(self._svc, "MSG-DOC-11")
+        return str(row[0])
 
     def _match_query(self, query: str) -> str:
         words = self._word_re.findall(normalize_digits(query))
@@ -159,9 +164,7 @@ class EmbeddingProvider(ABC):
 def load_embedding_provider(model_path: str | Path, svc: ConfigService | None = None) -> EmbeddingProvider:
     """Fail closed: unsafe path, missing/empty folder or missing manifest -> refusal. No engine exists yet -> refusal."""
     svc = svc or ConfigService()
-    unsafe = re.compile(str(_setting(svc, "unsafe_path_pattern")))
-    raw = model_path if isinstance(model_path, str) else model_path.as_posix()
-    if unsafe.match(raw) or unsafe.match(str(model_path)):
+    if is_unsafe_local_path(str(model_path), str(_setting(svc, "unsafe_path_pattern"))):
         refuse(svc, "MSG-DOC-08", path=str(model_path))
     folder = _resolve_repo_path(model_path)
     manifest = folder / str(_setting(svc, "embedding_manifest_name"))

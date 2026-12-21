@@ -339,10 +339,15 @@ doc_ingest:
   admin_role_name: "admin"
   chunk_id_separator: ":"
   path_separator: "/"
+  parent_segment: ".."
+  current_segment: "."
+  absolute_folder_pattern: "^(?:/|[A-Za-z][A-Za-z0-9+.-]*:)"
 doc_retrieval:
   fts_table: doc_chunks_fts
   chunk_table: doc_chunks
   query_word_pattern: "\\w+"
   tokenizer: "unicode61 remove_diacritics 2"
   embedding_manifest_name: "manifest.json"
-  unsafe_path_pattern: "^(?:[A-Za-z][A-Za-z0-9+.-]*://|\\\\\\\\|//)"
+  unsafe_path_pattern: "^(?:/{2}|[A-Za-z][A-Za-z0-9+.-]+:)"
+config_guards:
+  local_only_path_keys: ["retrieval.embedding_model_path"]

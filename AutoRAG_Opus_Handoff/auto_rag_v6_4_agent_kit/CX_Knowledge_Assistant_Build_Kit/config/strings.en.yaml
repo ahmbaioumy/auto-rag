@@ -514,3 +514,5 @@ messages:
   MSG-DOC-07: "Keyword search is unavailable: this computer's database engine has no full-text search. Nothing was searched. Ask your admin to check the app installation."
   MSG-DOC-08: "The embedding model folder '{path}' is not a safe local folder (web addresses and network paths are not allowed). Choose a folder on this computer."
   MSG-DOC-09: "Search by meaning is not available in this version: no embedding engine is installed. Keyword search still works."
+  MSG-DOC-10: "The folder '{folder}' is not inside the documents folder, so the document was not added."
+  MSG-DOC-11: "This document piece is not available to you."

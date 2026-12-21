@@ -163,7 +163,7 @@ class TestIndexRanking(unittest.TestCase):
             self.assertGreaterEqual(hits[0].score, hits[1].score)
             digits = idx.search("2024", user, limit=5)
             self.assertEqual([h.chunk_id.split(":")[0] for h in digits], ["four"])
-            self.assertIn("\u0662\u0660\u0662\u0664", idx.chunk_text(digits[0].chunk_id))
+            self.assertIn("\u0662\u0660\u0662\u0664", idx.chunk_text(digits[0].chunk_id, user))
             self.assertEqual(idx.search('invoice" OR ("', user, limit=5)[0].chunk_id.split(":")[0], "two")
             self.assertEqual(idx.search("   ", user, limit=5), [])
 
@@ -262,6 +262,197 @@ class TestRefusals(unittest.TestCase):
         _, cfg = _config(self.tmp)
         self.assertEqual(cfg.get("retrieval.embedding_model_path"), "models/embedding")
         self.assertFalse(cfg.get("documents.ocr_enabled"))
+
+
+_FILLER = " ".join(f"filler{i}" for i in range(126))
+_CARD = "4532 0151 1283 0366"
+
+
+class TestFix1Masking(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _index(self, svc, cfg, path, folder="p"):
+        idx = doc_index.DocIndex(":memory:", svc=svc)
+        self.addCleanup(idx.close)
+        chunks = doc_ingest.ingest_file(path, doc_id="d", folder=folder, config=cfg, svc=svc)
+        idx.add(chunks)
+        return idx, chunks
+
+    def test_title_and_headings_masked_in_structure_and_index(self) -> None:
+        svc, cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "p", "roles": ["r"]}]})
+        path = _write(self.tmp, "call_jane.doe@example.com.md", "# Ticket for bob.smith@example.com\n\nRefund approved.")
+        idx, chunks = self._index(svc, cfg, path)
+        for ch in chunks:
+            for field in (ch.structure, ch.search_text, ch.text):
+                self.assertNotIn("jane.doe", field)
+                self.assertNotIn("bob.smith", field)
+        user = doc_index.Principal(user="u", roles=frozenset({"r"}), is_admin=False)
+        self.assertEqual(idx.search("jane", user, limit=5), [])
+        self.assertEqual(idx.search("bob", user, limit=5), [])
+        self.assertTrue(idx.search("refund", user, limit=5))
+
+    def test_card_across_chunk_boundary_never_stored_or_indexed(self) -> None:
+        svc, cfg = _config(
+            self.tmp,
+            documents={"folder_scopes": [{"folder": "p", "roles": ["r"]}]},
+            retrieval={"chunk_max_tokens": 128, "chunk_overlap_tokens": 0},
+        )
+        path = _write(self.tmp, "c.md", f"{_FILLER} {_CARD} " + " ".join(f"tail{i}" for i in range(200)))
+        idx, chunks = self._index(svc, cfg, path)
+        self.assertGreaterEqual(len(chunks), 2)
+        for ch in chunks:
+            for field in (ch.text, ch.search_text, ch.structure):
+                for part in _CARD.split():
+                    self.assertNotIn(part, field)
+        user = doc_index.Principal(user="u", roles=frozenset({"r"}), is_admin=False)
+        for part in _CARD.split():
+            self.assertEqual(idx.search(part, user, limit=5), [])
+        for chunk_id in (c.chunk_id for c in chunks):
+            for part in _CARD.split():
+                self.assertNotIn(part, idx.chunk_text(chunk_id, user))
+
+    def test_offsets_refer_to_masked_text(self) -> None:
+        svc, cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "p", "roles": ["r"]}]})
+        path = _write(self.tmp, "o.md", "Mail jane.doe@example.com then proceed with the plan.")
+        chunks = doc_ingest.ingest_file(path, doc_id="d", folder="p", config=cfg, svc=svc)
+        masked = "".join(c.text for c in chunks)
+        self.assertEqual(chunks[0].start, 0)
+        self.assertEqual(chunks[-1].end, len(masked))
+
+
+class TestFix3UnsafePaths(unittest.TestCase):
+    FORMS = (
+        "/\\evilhost\\share\\model",
+        "\\/evilhost/share/model",
+        "//evilhost/share\\model",
+        "\\\\evilhost\\share\\model",
+        "\\\\?\\UNC\\evilhost\\share",
+        "\\\\.\\evilhost\\pipe",
+        "  \\\\evilhost\\share",
+        "file://evilhost/share",
+        "file:\\\\evilhost\\share",
+        "file:///evilhost/share",
+        "FILE:/evilhost/share",
+        "HTTPS://evilhost/model",
+        "https:\\evilhost\\model",
+    )
+
+    def test_rejected_before_any_filesystem_call(self) -> None:
+        import os
+        import pathlib
+
+        seen: list[str] = []
+        patches = []
+
+        def spy(orig):
+            def wrapper(self_or_path, *a, **k):
+                if "evilhost" in str(self_or_path).lower():
+                    seen.append(str(self_or_path))
+                    raise AssertionError("filesystem touched before rejection")
+                return orig(self_or_path, *a, **k)
+
+            return wrapper
+
+        for name in ("is_dir", "is_file", "exists", "stat", "resolve", "absolute"):
+            patches.append(mock.patch.object(pathlib.Path, name, spy(getattr(pathlib.Path, name))))
+        for name in ("isdir", "isfile", "exists"):
+            patches.append(mock.patch.object(os.path, name, spy(getattr(os.path, name))))
+        patches.append(mock.patch.object(os, "stat", spy(os.stat)))
+        svc = ConfigService()
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        for form in self.FORMS:
+            with self.subTest(form=form):
+                with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+                    doc_index.load_embedding_provider(form, svc)
+                self.assertEqual(ctx.exception.message_id, "MSG-DOC-08")
+        self.assertEqual(seen, [])
+
+    def test_safe_relative_and_drive_paths_not_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            for ok in (str(Path(t) / "x"), "models/embedding", "C:\\models\\embedding"):
+                with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+                    doc_index.load_embedding_provider(ok)
+                self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
+
+
+class TestFix4FolderNormalisation(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        scopes = [{"folder": "pub", "roles": ["analyst"]}, {"folder": "hr", "roles": ["hr"]}]
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": scopes, "authoritative_folder": "pub/official"})
+        self.path = _write(self.tmp, "a.md", "alpha beta")
+
+    def _ingest(self, folder: str):
+        return doc_ingest.ingest_file(self.path, doc_id="d", folder=folder, config=self.cfg, svc=self.svc)
+
+    def test_dotdot_resolves_to_real_folder_not_looser_parent(self) -> None:
+        ch = self._ingest("pub/../hr")[0]
+        self.assertEqual(ch.allowed_roles, ("hr",))
+        self.assertEqual(ch.folder, "hr")
+        self.assertFalse(self._ingest("pub/official/../unofficial")[0].authoritative)
+        self.assertTrue(self._ingest("./pub/./official/x")[0].authoritative)
+
+    def test_case_and_separators_normalised(self) -> None:
+        ch = self._ingest("PUB\\\\Sub//deep")[0]
+        self.assertEqual(ch.allowed_roles, ("analyst",))
+        self.assertEqual(ch.folder, "pub/sub/deep")
+
+    def test_escape_from_root_refused(self) -> None:
+        for bad in ("../hr", "pub/../../hr", "..", "/abs/pub", "C:/pub", "\\\\srv\\pub", "pub/../.."):
+            with self.subTest(folder=bad):
+                with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+                    self._ingest(bad)
+                self.assertEqual(ctx.exception.message_id, "MSG-DOC-10")
+
+
+class TestFix5ChunkTextAcl(unittest.TestCase):
+    def test_restricted_chunk_text_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            scopes = [{"folder": "pub", "roles": ["analyst"]}, {"folder": "hr", "roles": ["hr"]}]
+            svc, cfg = _config(tmp, documents={"folder_scopes": scopes})
+            idx = doc_index.DocIndex(":memory:", svc=svc)
+            self.addCleanup(idx.close)
+            hr = doc_ingest.ingest_file(_write(tmp, "h.md", "salary data"), doc_id="h", folder="hr", config=cfg, svc=svc)
+            idx.add(hr)
+            analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+            admin = doc_index.Principal(user="a", roles=frozenset(), is_admin=True)
+            hr_user = doc_index.Principal(user="h", roles=frozenset({"hr"}), is_admin=False)
+            for cid in (hr[0].chunk_id, "missing:0"):
+                with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+                    idx.chunk_text(cid, analyst)
+                self.assertEqual(ctx.exception.message_id, "MSG-DOC-11")
+            self.assertEqual(idx.chunk_text(hr[0].chunk_id, admin), "salary data")
+            self.assertEqual(idx.chunk_text(hr[0].chunk_id, hr_user), "salary data")
+
+
+class TestFix6ConfigPathValidation(unittest.TestCase):
+    BAD = ("\\\\srv\\share\\m", "//srv/share/m", "/\\srv\\share", "https://host/m", "file:///x", "\\\\?\\UNC\\srv\\s")
+
+    def test_load_rejects_unsafe_embedding_path(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            for bad in self.BAD:
+                with self.subTest(value=bad):
+                    with self.assertRaises(Exception) as ctx:
+                        _config(Path(t), retrieval={"embedding_model_path": bad})
+                    self.assertIn("embedding model folder", str(ctx.exception).lower())
+
+    def test_save_rejects_and_accepts_local(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            svc = ConfigService()
+            target = Path(t) / "cfg.yaml"
+            with self.assertRaises(Exception):
+                svc.save({"retrieval": {"embedding_model_path": "\\\\srv\\share"}}, target_path=target)
+            self.assertFalse(target.exists())
+            ok = svc.save({"retrieval": {"embedding_model_path": "models/other"}}, target_path=target)
+            self.assertEqual(ok.get("retrieval.embedding_model_path"), "models/other")
 
 
 class TestLiteralScanCoversNewFiles(unittest.TestCase):

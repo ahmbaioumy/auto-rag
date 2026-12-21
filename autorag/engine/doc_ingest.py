@@ -131,9 +131,32 @@ def chunk_text(
     return spans
 
 
-def _norm_folder(svc: ConfigService, folder: str) -> str:
+def normalise_folder(svc: ConfigService, folder: str) -> str:
+    """Relative, case-folded, "/"-separated folder with "." and ".." resolved. Anything outside the root is refused."""
     sep = str(_setting(svc, "path_separator"))
-    return folder.replace("\\", sep).strip(sep).casefold()
+    raw = folder.strip().replace("\\", sep)
+    if re.match(str(_setting(svc, "absolute_folder_pattern")), raw):
+        refuse(svc, "MSG-DOC-10", folder=folder)
+    parent, current = str(_setting(svc, "parent_segment")), str(_setting(svc, "current_segment"))
+    parts: list[str] = []
+    for segment in raw.split(sep):
+        name = segment.strip()
+        if not name or name == current:
+            continue
+        if name == parent:
+            if not parts:
+                refuse(svc, "MSG-DOC-10", folder=folder)
+            parts.pop()
+            continue
+        parts.append(name.casefold())
+    return sep.join(parts)
+
+
+def _try_normalise(svc: ConfigService, folder: str) -> str | None:
+    try:
+        return normalise_folder(svc, folder)
+    except DocRefusal:
+        return None
 
 
 def _under(svc: ConfigService, folder: str, parent: str) -> bool:
@@ -143,13 +166,15 @@ def _under(svc: ConfigService, folder: str, parent: str) -> bool:
 
 def resolve_acl(folder: str, config: EngineConfig, svc: ConfigService) -> tuple[tuple[str, ...], bool]:
     """(allowed_roles, admin_only). Nearest listed ancestor folder wins; an unlisted folder is admin-only."""
+    norm = normalise_folder(svc, folder)
     if not config.get("documents.role_scope_from_folder"):
         return (), True
-    norm = _norm_folder(svc, folder)
     nearest_chars = 0
     roles: tuple[str, ...] | None = None
     for scope in config.get("documents.folder_scopes") or []:
-        scope_folder = _norm_folder(svc, str(scope["folder"]))
+        scope_folder = _try_normalise(svc, str(scope["folder"]))
+        if scope_folder is None:  # a listed folder outside the root grants nothing (fail closed)
+            continue
         if _under(svc, norm, scope_folder) and (roles is None or len(scope_folder) > nearest_chars):
             nearest_chars = len(scope_folder)
             roles = tuple(str(r) for r in scope.get("roles", ()))
@@ -162,7 +187,8 @@ def _is_authoritative(folder: str, config: EngineConfig, svc: ConfigService) -> 
     root = config.get("documents.authoritative_folder")
     if not root:
         return False
-    return _under(svc, _norm_folder(svc, folder), _norm_folder(svc, str(root)))
+    root_norm = _try_normalise(svc, str(root))
+    return root_norm is not None and _under(svc, normalise_folder(svc, folder), root_norm)
 
 
 def read_supported_text(path: Path, *, config: EngineConfig, svc: ConfigService) -> tuple[str, str]:
@@ -195,24 +221,26 @@ def ingest_file(
 ) -> list[Chunk]:
     """Read, chunk, mask and attach ACL fields to every chunk. Nothing is stored here."""
     svc = svc or ConfigService()
+    folder = normalise_folder(svc, folder)
     text, digest = read_supported_text(Path(path), config=config, svc=svc)
+    title = Path(path).stem
+    if config.get("privacy.mask_customer_data"):
+        policy = policy or build_policy(config, svc)
+        text = policy.mask_text(text)  # mask the whole document first: no value can straddle a chunk edge
+        title = policy.mask_text(title)
     spans = chunk_text(
         text,
-        title=Path(path).stem,
+        title=title,
         max_tokens=int(config.get("retrieval.chunk_max_tokens")),
         overlap_tokens=int(config.get("retrieval.chunk_overlap_tokens")),
         svc=svc,
     )
-    if config.get("privacy.mask_customer_data"):
-        policy = policy or build_policy(config, svc)
-    else:
-        policy = None
     allowed, admin_only = resolve_acl(folder, config, svc)
     authoritative = _is_authoritative(folder, config, svc)
     joiner = str(_setting(svc, "chunk_id_separator"))
     chunks: list[Chunk] = []
     for span in spans:
-        stored = policy.mask_text(span.text) if policy is not None else span.text
+        stored = span.text
         chunks.append(
             Chunk(
                 chunk_id=f"{doc_id}{joiner}{span.ordinal}",

@@ -118,6 +118,11 @@ class EngineConfig(BaseModel):
         return self.model_dump()
 
 
+def is_unsafe_local_path(raw: str, pattern: str) -> bool:
+    """True for web, file:// and UNC/device paths in any slash mix; pure text check, never touches the disk."""
+    return re.match(pattern, raw.strip().replace("\\", "/")) is not None
+
+
 def _resolve_repo_path(raw_path: str | Path) -> Path:
     path = Path(raw_path)
     return path if path.is_absolute() else _REPO_ROOT / path
@@ -519,6 +524,11 @@ class ConfigService:
             ) from exc
 
         self._check_authority_order(cfg.get("knowledge.authority_order"))
+        unsafe_pattern = str(self.engine_setting("doc_retrieval", "unsafe_path_pattern"))
+        for dotted in self.engine_setting("config_guards", "local_only_path_keys"):
+            value = cfg.get(dotted)
+            if value and is_unsafe_local_path(str(value), unsafe_pattern):
+                raise ConfigError(self.get_message("MSG-DOC-08", path=str(value)))
 
         # 3. Enforce explicit safety floors (read from locked schema defaults) & feature gates.
         locked_mode = self.safety_floor("app.deployment_mode")
