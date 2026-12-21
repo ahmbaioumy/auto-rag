@@ -1,11 +1,16 @@
 {
   "proof": "WO-G5-REFRESH",
-  "timestamp_utc": "2026-12-21T15:07:05.294113+00:00",
-  "offline_guard": "active_parent_and_children",
+  "timestamp_utc": "2026-12-21T15:32:20.838135+00:00",
+  "offline_guard": {
+    "parent_full_lifetime": true,
+    "children_full_lifetime": true,
+    "observed_external_connect_blocked": true,
+    "test_harness_sqlcmd_note": "sqlcmd writer is a TEST HARNESS tool (not product code) and is not wrapped by product socket_guard."
+  },
   "privacy_mask_customer_data": true,
   "sql_mutations": {
     "passed": true,
-    "count": 6,
+    "asserted_steps": 7,
     "outcomes": [
       {
         "step": "positive_before_mutation",
@@ -46,39 +51,43 @@
         "gen": 4
       },
       {
-        "step": "grant",
+        "step": "sql_above_cap_incomplete",
+        "expected": "published=False",
+        "observed": "published=False",
+        "gen": 4
+      },
+      {
+        "step": "grant_and_warm_cache",
         "expected": "allowed:Queue Maple",
-        "observed": "allowed:Queue Maple",
+        "observed": "allowed:Queue Maple,warm=True",
         "evidence": [
           "sql-1"
         ]
       },
       {
-        "step": "revoke",
-        "expected": "MSG-ACL-01 + sql_select_blocked",
-        "observed": "MSG-ACL-01 + sql_select_blocked=True",
+        "step": "revoke_via_acl_refresh",
+        "expected": "MSG-ACL-01 + sql_permission_denied",
+        "observed": "MSG-ACL-01 + OperationalError",
         "evidence": []
       }
     ],
     "db": "AutoRAG_G5_Test",
-    "table": "dbo.g5_synthetic_facts"
+    "table": "dbo.g5_synthetic_facts",
+    "acl_table": "dbo.g5_synthetic_acl"
   },
   "freshness_and_acl": {
-    "freshness_count": 6,
-    "acl_count": 3,
+    "asserted_freshness": 6,
+    "asserted_acl": 3,
     "cases": [
       {
-        "case": "latest_live",
-        "allowed": true
-      },
-      {
-        "case": "latest_snapshot_only",
+        "case": "latest_always_refused_od05",
         "allowed": false,
         "message_id": "MSG-REF-01"
       },
       {
         "case": "historical_exact_4h",
-        "allowed": true
+        "allowed": true,
+        "label": "src_sql_live@2026-12-21T08:00:00+00:00 (age=4.00h)"
       },
       {
         "case": "historical_over_4h",
@@ -96,20 +105,25 @@
         "evidence": [
           "f-1"
         ]
+      },
+      {
+        "case": "empty_source_selection",
+        "allowed": false,
+        "message_id": "MSG-ACL-01"
       }
     ],
     "acl_checks": [
       "acl_before_retrieval",
-      "inflight_concurrent_revoke_delete",
+      "post_check_revoke_race",
       "msg_sem_05_and_unicode_mask"
     ]
   },
   "completeness_and_crash": {
-    "completeness_count": 4,
-    "crash_replay_count": 1
+    "asserted_completeness": 4,
+    "asserted_crash_replays": 3
   },
   "scheduler": {
-    "scheduler_count": 3,
+    "asserted_scheduler_runs": 3,
     "blocked_then_coalesced": true
   },
   "leakscan": {
