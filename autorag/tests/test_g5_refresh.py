@@ -1516,7 +1516,7 @@ def test_sql_injection_value_returns_no_extra_rows_sqlexpress() -> None:
 
 
 def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_path: Path) -> None:
-    """A(1): New source with a customer/personal field and no (or empty) hide-list refuses MSG-PRV-01, incl cache-hit."""
+    """A(1): New source with a customer/personal field and missing (or empty) hide-list refuses MSG-PRV-01, even with a warm cache."""
     import json as _json
 
     kr = _kr()
@@ -1524,6 +1524,7 @@ def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_p
     acl = kr.AclStore(tmp_path / "acl.sqlite")
     acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_cust",))
     t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    pack_only_name = "ZetaPackOnlyCust"
     item = km.KnowledgeItem(
         item_id="ev-cust-1",
         kind="definition",
@@ -1532,7 +1533,10 @@ def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_p
         owner="system",
         subject="customer contact",
         scope={"source_id": "src_cust", "column": "customer_email"},
-        content={"text": "Customer email is alice@example.com", "columns": ["customer_email", "order_id"]},
+        content={
+            "text": f"Customer {pack_only_name} email is alice@example.com",
+            "columns": ["customer_email", "order_id"],
+        },
         source=km.ItemSource(kind="sql", locator="src_cust"),
         provenance=km.Provenance(item_sha256="d" * 64),
         version=1,
@@ -1540,17 +1544,34 @@ def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_p
     coord = kr.RefreshCoordinator(store)
     pub = coord.publish([coord.build_capture("src_cust", [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-cust-1")
     assert pub.published
-    orch = kr.AnswerOrchestrator(store, acl)
-    for _ in range(2):
-        res = orch.answer("Q?", "alice", source_ids=("src_cust",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
-        assert not res.allowed and res.message_id == "MSG-PRV-01"
-        assert res.answer == "" and res.evidence_ids == ()
 
-    # Empty hide-list [] also refuses MSG-PRV-01
-    (store.gen_dir(pub.generation) / "hidden_names.json").write_text(_json.dumps([]), encoding="utf-8")
-    orch_empty = kr.AnswerOrchestrator(store, acl)
-    res_empty = orch_empty.answer("Q?", "alice", source_ids=("src_cust",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    hide_path = store.gen_dir(pub.generation) / "hidden_names.json"
+    # (1) Valid hide-list first so the orchestrator cache is genuinely warm.
+    hide_path.write_text(_json.dumps([pack_only_name]), encoding="utf-8")
+    orch = kr.AnswerOrchestrator(store, acl)
+    warm = orch.answer("Q?", "alice", source_ids=("src_cust",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert warm.allowed and not warm.from_cache
+    assert pack_only_name not in warm.answer
+    assert len(orch._cache) == 1
+
+    # (2) Remove hide-list for that generation via production path (no mocks).
+    hide_path.unlink()
+    assert not hide_path.exists()
+
+    # (3) Same question on the warm orchestrator MUST refuse MSG-PRV-01 before cache lookup.
+    res = orch.answer("Q?", "alice", source_ids=("src_cust",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
+    assert not res.allowed and res.message_id == "MSG-PRV-01"
+    assert not res.from_cache
+    assert res.answer == "" and res.evidence_ids == ()
+    assert pack_only_name not in res.answer and "alice@example.com" not in res.answer
+
+    # Empty hide-list [] on the same warm orchestrator also refuses MSG-PRV-01.
+    hide_path.write_text(_json.dumps([]), encoding="utf-8")
+    res_empty = orch.answer("Q?", "alice", source_ids=("src_cust",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
     assert not res_empty.allowed and res_empty.message_id == "MSG-PRV-01"
+    assert not res_empty.from_cache
+    assert res_empty.answer == "" and res_empty.evidence_ids == ()
+    assert pack_only_name not in res_empty.answer and "alice@example.com" not in res_empty.answer
 
 
 def test_source_with_zero_customer_fields_no_hidelist_answers(tmp_path: Path) -> None:
