@@ -141,6 +141,12 @@ class StoreCase(unittest.TestCase):
         self.settings = _settings(self.root)
         self.store = ks.KnowledgeStore(self.settings)
 
+    def use_product_lock_wait(self) -> None:
+        """For tests where live readers compete for the meta file: the product's own wait, not the short base one."""
+        wait_sec = int(ConfigService().load().get("knowledge.commit_lock_wait_sec"))
+        self.settings = replace(self.settings, commit_lock_wait_sec=wait_sec)
+        self.store = self.new_store()
+
     def new_store(self, settings: ks.StoreSettings | None = None, **kw: object) -> ks.KnowledgeStore:
         return ks.KnowledgeStore(settings or self.settings, **kw)  # type: ignore[arg-type]
 
@@ -276,13 +282,19 @@ class TestKillPointsKNWATOM001(StoreCase):
             _publish_multi(self.store, "two")
         self.store.kill_hook = None
 
-    def _reader_loop(self, stop: threading.Event, seen: list[set[str]], errors: list[str]) -> None:
+    def _reader_loop(
+        self, stop: threading.Event, seen: list[set[str]], errors: list[str],
+        publishing: threading.Event | None = None, during: list[set[str]] | None = None,
+    ) -> None:
         reader_store = self.new_store()
         while not stop.is_set():
+            overlaps = publishing is not None and publishing.is_set()  # sampled before the read starts
             try:
                 with reader_store.reader() as rd:
                     markers, hashes_ok = _generation_view(rd.read_file)
                     seen.append(markers)
+                    if overlaps and during is not None:
+                        during.append(markers)
                     if len(markers) != 1 or not hashes_ok:
                         errors.append(f"mixed {markers} hashes_ok={hashes_ok}")
             except Exception as exc:  # noqa: BLE001
@@ -290,10 +302,7 @@ class TestKillPointsKNWATOM001(StoreCase):
             time.sleep(0.001)
 
     def _run(self, step: int, readers: int = 1) -> ks.KnowledgeStore:
-        # A live reader competes for the meta file, so these runs use the product's own wait, not the short base one.
-        wait_sec = int(ConfigService().load().get("knowledge.commit_lock_wait_sec"))
-        self.settings = replace(self.settings, commit_lock_wait_sec=wait_sec)
-        self.store = self.new_store()
+        self.use_product_lock_wait()
         _publish_multi(self.store, "one")
         stop = threading.Event()
         seen: list[set[str]] = []
@@ -423,21 +432,31 @@ class TestKillPointsKNWATOM001(StoreCase):
             self.assertEqual(_generation_view(rd.read_file), ({"second"}, True))
 
     def test_a_reader_never_sees_a_mixed_generation_during_clean_publishes(self) -> None:
+        self.use_product_lock_wait()
         _publish_multi(self.store, "m0", 20)
         stop = threading.Event()
         seen: list[set[str]] = []
         errors: list[str] = []
-        thread = threading.Thread(target=self._reader_loop, args=(stop, seen, errors))
+        publishing = threading.Event()
+        during: list[set[str]] = []
+        thread = threading.Thread(target=self._reader_loop, args=(stop, seen, errors, publishing, during))
         thread.start()
         try:
+            # Publish only once the reader is live, else it can miss all three publishes on a loaded PC.
+            deadline = time.monotonic() + self.settings.commit_lock_wait_sec
+            while not seen and not errors and time.monotonic() < deadline:
+                time.sleep(0.01)
+            publishing.set()
             for n in range(1, 4):
                 _publish_multi(self.store, f"m{n}", 20)
+            publishing.clear()
         finally:
             stop.set()
             thread.join()
         self.assertEqual(errors, [])
         self.assertTrue(all(len(m) == 1 for m in seen))
         self.assertGreater(len(seen), 0)
+        self.assertGreater(len(during), 0)  # at least one read started while the publishes were running
 
     def _assert_previous_live(self, store: ks.KnowledgeStore) -> None:
         self.assertEqual(store.active_generation(), 1)
@@ -583,13 +602,16 @@ class TestStaleMarkers(StoreCase):
         barrier = self.base / "barrier"
         release = self.base / "release"
         code = (
-            "import sys, time\nfrom pathlib import Path\nfrom autorag.engine import knowledge_store as ks\n"
-            "from autorag.testsupport import g3_netguard\n"
+            "import sys, time\nfrom dataclasses import replace\nfrom pathlib import Path\nfrom autorag.engine import knowledge_store as ks\n"
+            "from autorag.engine.config import ConfigService\nfrom autorag.testsupport import g3_netguard\n"
             "root, barrier, release = sys.argv[1:4]\n"
             "s = ks.StoreSettings(store_folder=root, commit_lock_wait_sec=1, rename_retry_count=3, rename_retry_wait_ms=50,"
             " process_time_tolerance_sec=5, versions_to_keep=3, max_build_hours=6)\n"
             "with g3_netguard.sockets_blocked():\n"
-            "    store = ks.KnowledgeStore(s)\n"
+            # Both starters open the store at once and must succeed (product wait); only the lock race uses 1 s.
+            "    wait = int(ConfigService().load().get('knowledge.commit_lock_wait_sec'))\n"
+            "    store = ks.KnowledgeStore(replace(s, commit_lock_wait_sec=wait))\n"
+            "    store.settings = s\n"
             "    while not Path(barrier).exists():\n        time.sleep(0.005)\n"
             "    try:\n"
             "        with store.commit_lock():\n"
@@ -651,6 +673,7 @@ class TestPinsAndGC(StoreCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM reader_pins").fetchone()[0], 0)
 
     def test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned(self) -> None:
+        self.use_product_lock_wait()
         for n in range(1, 6):
             self.store.publish_items(_batch(f"g{n}"))
         store2 = self.new_store(settings=replace(self.settings, versions_to_keep=2))
@@ -1472,6 +1495,7 @@ class TestKernelLockR1(StoreCase):
         self.assertNotIn("knowledge_lock_takeover", self.kinds())
 
     def test_a_holder_killed_while_holding_never_blocks_the_next_starter(self) -> None:
+        self.use_product_lock_wait()
         proc = self._spawn_holder()
         proc.kill()
         proc.wait()
