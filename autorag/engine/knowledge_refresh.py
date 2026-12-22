@@ -1467,6 +1467,8 @@ class AnswerOrchestrator:
             )
             if handoff is None:
                 raise RuntimeError(get_message(blocked_msg or "MSG-PRV-01"))
+            if not handoff.authorization.allowed:
+                raise RuntimeError(get_message("MSG-ACL-01"))  # a denied caller gets no handoff
             return handoff
 
     def recheck_before_release(
@@ -1537,7 +1539,8 @@ class AnswerOrchestrator:
                 return AnswerResponse(False, "", (), blocked_msg or "MSG-PRV-01", False, None, None)
 
             if not handoff.authorization.allowed:
-                return AnswerResponse(False, "", (), "MSG-ACL-01", False, None, handoff)
+                # A denial carries no handoff data (no watermarks, freshness or generation): same for every source.
+                return AnswerResponse(False, "", (), "MSG-ACL-01", False, None, None)
 
             if blocked_msg is not None or not allowed_sources:
                 return AnswerResponse(False, "", (), blocked_msg or "MSG-REF-03", False, None, handoff)

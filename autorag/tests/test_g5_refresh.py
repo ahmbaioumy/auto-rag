@@ -2743,10 +2743,22 @@ def test_g5_unauthorized_user_with_privacy_failure_gets_plain_acl_denial(tmp_pat
     orch = kr.AnswerOrchestrator(store, acl)
     now = datetime.now(timezone.utc)
     assert _privacy_answer(orch, ("src_bad",), now).message_id == "MSG-PRV-01"  # authorized: privacy still fails closed
-    shape = lambda r: (r.allowed, r.answer, r.evidence_ids, r.message_id, r.from_cache, r.historical_label)  # noqa: E731
-    denied_bad = orch.answer("Q?", "bob", source_ids=("src_bad",), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0)
-    denied_ok = orch.answer("Q?", "bob", source_ids=("src_ok",), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0)
-    assert denied_bad.message_id == "MSG-ACL-01" and shape(denied_bad) == shape(denied_ok)
+    import dataclasses
+
+    def denied(source_id: str):
+        return orch.answer("Q?", "bob", source_ids=(source_id,), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0)
+
+    # privacy-failing source, clean source, unknown source: the WHOLE response is identical and carries no handoff data.
+    responses = [dataclasses.asdict(denied(s)) for s in ("src_bad", "src_ok", "src_unknown")]
+    assert responses[0] == responses[1] == responses[2]
+    assert responses[0]["message_id"] == "MSG-ACL-01" and responses[0]["handoff"] is None
+    serialized = json.dumps(responses[0], default=str)
+    for leaked in ("wm", "generation", "watermark", "freshness", "snapshot", "token", "src_bad", "src_ok"):
+        assert leaked not in serialized
+    # prepare() for a denied caller hands out no handoff either.
+    with pytest.raises(RuntimeError) as denial:
+        orch.prepare("Q?", "bob", source_ids=("src_bad",), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0)
+    assert str(denial.value) == cfg_mod.ConfigService().get_message("MSG-ACL-01")
 
 
 # ---- fix11 D/D+: a stored item has neither the VALUE nor the NAME of a hidden field, at every level ----
