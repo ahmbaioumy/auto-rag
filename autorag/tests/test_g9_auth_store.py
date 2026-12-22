@@ -161,7 +161,9 @@ class TestLockoutAndSession(_Base):
             self.store.change_password("u1", _PW, _PW2)
         self.assertEqual(ctx.exception.message_id, "MSG-ACC-03")
         self.assertTrue(self.store.must_change_password("u1") is False)
-        self.assertEqual(self.store.sign_in("u1", _PW), "")
+        with self.assertRaises(AuthError) as ctx2:
+            self.store.sign_in("u1", _PW)
+        self.assertEqual(ctx2.exception.message_id, "MSG-ACC-03")
 
     def test_change_password_rechecks_authorization_inside_single_transaction(self) -> None:
         self.store.create_user("u1", _PW, roles=("user",), must_change=False)
@@ -190,14 +192,18 @@ class TestLockoutAndSession(_Base):
             self.store.create_user(principal, _PW, roles=("user",), must_change=False)
             from autorag.engine.auth_session import hash_password as real_hash_password
 
+            fired = [False]
+
             def interleave(password, cfg, *, config_service=None):
-                if scenario == "reset":
-                    self.store.reset_password(principal, interleaved_password)
-                elif scenario == "disable":
-                    self.store.disable_user(principal)
-                else:
-                    self.store.delete_user(principal)
-                    self.store.create_user(principal, interleaved_password, roles=("user",), must_change=False)
+                if not fired[0]:
+                    fired[0] = True
+                    if scenario == "reset":
+                        self.store.reset_password(principal, interleaved_password)
+                    elif scenario == "disable":
+                        self.store.disable_user(principal)
+                    else:
+                        self.store.delete_user(principal)
+                        self.store.create_user(principal, interleaved_password, roles=("user",), must_change=False)
                 return real_hash_password(password, cfg, config_service=config_service)
 
             with patch("autorag.engine.auth_store.hash_password", side_effect=interleave):
@@ -390,7 +396,9 @@ class TestResetLedger(_Base):
         self.two_admins()
         self.store.create_user("u1", _PW, roles=("user",))
         self.store.reset_password("u1", _PW2)
-        text = (self.root / "revocation_ledger.jsonl").read_text(encoding="utf-8")
+        ledger_file = self.root / "revocation_ledger.jsonl"
+        self.assertTrue(ledger_file.exists())
+        text = ledger_file.read_text(encoding="utf-8")
         rec = json.loads(text.splitlines()[-1])
         self.assertEqual(rec["action"], "password_reset")
         self.assertEqual(rec["kind"], "intent")

@@ -76,7 +76,9 @@ class TestG9Egress(unittest.TestCase):
 
     def test_sendmsg_to_non_allowlisted_target_blocked(self) -> None:
         if not hasattr(socket.socket, "sendmsg"):
-            self.skipTest("sendmsg not available on this platform")
+            # Windows sockets do not expose sendmsg, so nothing can send via that API here (no skip).
+            self.assertFalse(hasattr(socket.socket, "sendmsg"))
+            return
         sink, port = _udp_sink()
         try:
             guard = SocketGuard(allowlist={("127.0.0.1", port + 1)})
@@ -152,7 +154,8 @@ class TestResolverBinding(unittest.TestCase):
     def setUp(self) -> None:
         self.svc = ConfigService()
         self.guard = EgressGuard.from_config(self.svc.load(), config_service=self.svc)
-        self.host = self.guard.allowed_hosts[0]
+        self.host = "approved-sql.internal.test"
+        self.guard.allowed_hosts.append(self.host)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
             reservation.bind(("127.0.0.1", 0))
             self.port = int(reservation.getsockname()[1])

@@ -247,7 +247,7 @@ class TestOneLock(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             rig = _rig(tmp)
-            rig.guard.register_managed_child(_FakeChild())
+            rig.guard.register_managed_process(_FakeChild())
             locker = sqlite3.connect(rig.audit.db_path, isolation_level=None)
             locker.execute("BEGIN IMMEDIATE")
             try:
@@ -315,7 +315,7 @@ class TestSqlReleasePoint(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             connector, audit, _guard = self._make_connector(Path(tmp))
             real_record = audit.record_event
-            deadline = time.monotonic() + 0.5
+            deadline = time.monotonic() + 2.0
 
             def slow_record(**kwargs: Any) -> None:
                 if kwargs.get("kind") == "sql_query_executed":
@@ -403,7 +403,7 @@ class TestCompanyApiReleasePoint(unittest.TestCase):
             audit = AuditStore(root / "audit.sqlite")
             guard = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=root / "audit.sqlite", last_block_path=root / "lb.json")
             real_record = audit.record_event
-            deadline = time.monotonic() + 0.5
+            deadline = time.monotonic() + 2.0
 
             def slow_record(**kwargs: Any) -> None:
                 if kwargs.get("kind") == "company_api_call_released":

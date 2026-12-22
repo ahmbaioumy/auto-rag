@@ -607,7 +607,9 @@ class AuthStore:
                 handle.flush()
                 os.fsync(handle.fileno())
         except OSError as exc:
-            if kind == _KIND_INTENT and not self._cut_to(size_before):
+            cut_ok = self._cut_to(size_before)
+            actual_size = self.ledger_path.stat().st_size if self.ledger_path.exists() else 0
+            if kind == _KIND_INTENT and not cut_ok and actual_size != size_before:
                 self._tl.intent = rec  # may be on disk: the abort path closes it with a signed record
             raise deny(self.svc) from exc
         self._fault("after_ledger_fsync")

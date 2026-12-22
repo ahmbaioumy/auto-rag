@@ -144,7 +144,7 @@ class TestMutations(unittest.TestCase):
             "reset not ledgered",
             ids,
             patch.object(AuthStore, "_append_intent", skip_reset),
-            expected={ids[0]: 'self.assertEqual(rec["action"], "password_reset")'},
+            expected={ids[0]: "self.assertTrue(ledger_file.exists())"},
         )
 
     # ---- 4 locked / must-change sessions --------------------------------------------------------------------------
@@ -198,12 +198,12 @@ class TestMutations(unittest.TestCase):
         self._mutant_dies("known values ignored", [known], patch("autorag.engine.audit._make_known", lambda values: None))
         self._mutant_dies("released object not masked", [real], patch.object(LocalModelAdapter, "_mask_final", lambda self, result: result))
 
-    # ---- 8 timing weaknesses (r08, queue overflow, test_05) ---------------------------------------------------------
+    # ---- 8 timing weaknesses (r08, queue overflow, total deadline) ------------------------------------------------
     def test_finding_8(self) -> None:
         r08 = f"{_MA}.TestModelAdapter.test_r08_halt_during_model_request_discards_response"
         queue = f"{_MA}.TestModelAdapter.test_queue_overflow_rejected_msg_off_06"
-        t05 = "autorag.tests.test_egress_and_audit.TestEgressAndAudit.test_05_own_pid_native_socket_halts_and_persists"
-        self._baseline_passes([r08, queue, t05])
+        trickle = "autorag.tests.test_g9_deadline.TestSingleReleasePoint.test_trickling_response_is_cut_at_the_total_deadline"
+        self._baseline_passes([r08, queue, trickle])
         self._mutant_dies("halt never requested", [r08], patch.object(EgressGuard, "halt", lambda self, **kw: None))
 
         original_swap = LocalModelAdapter.swap_slot
@@ -218,10 +218,11 @@ class TestMutations(unittest.TestCase):
             patch.object(LocalModelAdapter, "swap_slot", no_backlog),
             patch(f"{_MA}._EVENT_WAIT_SEC", 5.0),  # keeps the mutant run short; the baseline above used the real cap
         )
-        # test_05 waits for the child to exit with ONE named cap; a cap that is too small must break it (mechanism proof)
+        # Real timing mutant: disabling _stop_reason lets a trickling response run past the total deadline (no 1 ms child timeout).
         self._mutant_dies(
-            "child wait cap removed", [t05],
-            patch("autorag.tests.test_egress_and_audit._CHILD_EXIT_WAIT_SEC", 0.001),
+            "total deadline ignored", [trickle],
+            patch.object(LocalModelAdapter, "_stop_reason", lambda self, d, c: None),
+            expected={trickle: "ModelDeadlineError"},
         )
 
 

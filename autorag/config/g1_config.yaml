@@ -131,6 +131,7 @@ g9_security:
   recovery_backoff_max_sec: 300.0
   recovery_lock_timeout_sec: 10.0
   recovery_lock_poll_sec: 0.05
+  start_again_loss_statement: "Starting again permanently deletes all existing local accounts, roles, active sessions, revocation ledger history, and makes all previously protected data rows permanently unreadable under the new admin identity."
 
 pack_validator:
   formula_error_snippet_len: 25

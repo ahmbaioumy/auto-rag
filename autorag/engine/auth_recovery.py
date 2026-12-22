@@ -53,11 +53,10 @@ from autorag.engine.win_owner import current_owner_sid, path_owner_sid, restrict
 _PENDING_FINALIZE_PREFIX = "finalize:"
 _PENDING_CODE_ROTATED_PREFIX = "code_rotated:"
 
-START_AGAIN_LOSS_STATEMENT = (
-    "Starting again permanently deletes all existing local accounts, roles, active sessions, "
-    "revocation ledger history, and makes all previously protected data rows permanently unreadable "
-    "under the new admin identity."
-)
+def start_again_loss_statement(config_service: ConfigService | None = None) -> str:
+    """Return the configured loss disclosure shown before an empty-store reset (OWN-10)."""
+    svc = config_service or ConfigService()
+    return str(svc.engine_setting(_SECTION, "start_again_loss_statement"))
 
 
 def _create_owner_tmp(tmp_path: Path, data: bytes, svc: ConfigService) -> Path:
@@ -214,7 +213,7 @@ class RecoveryCodeStore:
             kind="recovery_code_failed",
             rule_id=_RULE_ID,
             pid=os.getpid(),
-            protocol="LOCAL",
+            protocol="SQLITE",
             remote_ip=str(self.svc.safety_floor("network.engine_host")),
             remote_port=int(self.svc.engine_setting("audit", "sentinel_no_port")),
             details={"action": "owner_recovery", "account": account_name, "attempts": attempts, "result": "denied"},
@@ -328,11 +327,11 @@ class OwnerRecoveryManager:
     def _ledger_max_gen_seq(self) -> int:
         if not self.store.ledger_path.exists():
             return 0
-        max_gen = 0
         try:
             raw = self.store.ledger_path.read_text(encoding="utf-8")
         except OSError:
             return 0
+        gens: list[int] = []
         for line in raw.splitlines():
             if not line.strip():
                 continue
@@ -341,9 +340,9 @@ class OwnerRecoveryManager:
             except ValueError:
                 continue
             val = rec.get("gen_seq")
-            if isinstance(val, int) and not isinstance(val, bool) and val > max_gen:
-                max_gen = val
-        return max_gen
+            if isinstance(val, int) and not isinstance(val, bool):
+                gens.append(val)
+        return max(gens, default=0)
 
     def _parse_pending(self, pending: str | None) -> tuple[str | None, str | None]:
         if not pending:
@@ -607,7 +606,7 @@ class OwnerRecoveryManager:
             self.vault.delete(f"{self._key_prefix}{old_ledger_id}")
 
         return {
-            "loss_statement": START_AGAIN_LOSS_STATEMENT,
+            "loss_statement": start_again_loss_statement(self.svc),
             "new_data_identity_id": new_data_id,
             "new_ledger_key_id": new_ledger_id,
             "new_recovery_code": new_code,

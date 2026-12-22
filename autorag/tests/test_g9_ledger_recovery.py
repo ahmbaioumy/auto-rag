@@ -240,7 +240,7 @@ class TestLedgerDamage(_Rec):
         self.ledger.write_bytes(self.ledger.read_bytes()[:-17])
         with patch.object(AuthStore, "_cut_to", return_value=False):
             with self.assertRaises(AuthError) as ctx:
-                self.reopen()
+                self.reopen().sign_in("alice", _PW)
         self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
         self.assertNotIn("ledger_tail_cut", self.audit_kinds())
 
@@ -249,7 +249,7 @@ class TestLedgerDamage(_Rec):
         self.ledger.write_bytes(self.ledger.read_bytes()[:-17])
         with patch("autorag.engine.auth_store.os.fsync", side_effect=OSError("simulated fsync failure")):
             with self.assertRaises(AuthError) as ctx:
-                self.reopen()
+                self.reopen().sign_in("alice", _PW)
         self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
         self.assertNotIn("ledger_tail_cut", self.audit_kinds())
 
@@ -360,8 +360,9 @@ class TestRedoAbort(_Rec):
         self.two_admins()
         self.store.create_user("u1", _PW, roles=("user",), must_change=False)
         self.store.create_user("u2", _PW, roles=("user",), must_change=False)
-        _AutoRollbackStore.state = {"rollback_once": True, "begin_count": 0}
+        _AutoRollbackStore.state = {"rollback_once": False, "begin_count": 0}
         rolling = self.reopen(cls=_AutoRollbackStore)
+        _AutoRollbackStore.state = {"rollback_once": True, "begin_count": 0}
         rolling._commit_wait_sec = 0.2
         rolling._commit_interval_sec = 0.05
         other = self.reopen()
@@ -398,8 +399,9 @@ class TestRedoAbort(_Rec):
     def test_abort_write_failure_refuses_all_writes_never_redoes_after_sec_13(self) -> None:
         self.two_admins()
         self.store.create_user("u1", _PW, roles=("user",), must_change=False)
-        _FlakyStore.commit_state = {"fails": None, "attempts": 0}
+        _FlakyStore.commit_state = {"fails": 0, "attempts": 0}
         flaky = self.reopen(cls=_FlakyStore)
+        _FlakyStore.commit_state = {"fails": None, "attempts": 0}
         flaky._commit_wait_sec = 0.1
         flaky._commit_interval_sec = 0.05
         real_append = flaky._append_ledger
@@ -427,8 +429,9 @@ class TestRedoAbort(_Rec):
     def test_failed_abort_entry_is_signed_and_chained(self) -> None:
         self.two_admins()
         self.store.create_user("u1", _PW, roles=("user",), must_change=False)
-        _FlakyStore.commit_state = {"fails": None, "attempts": 0}
+        _FlakyStore.commit_state = {"fails": 0, "attempts": 0}
         flaky = self.reopen(cls=_FlakyStore)
+        _FlakyStore.commit_state = {"fails": None, "attempts": 0}
         flaky._commit_wait_sec = 0.1
         flaky._commit_interval_sec = 0.05
         with self.assertRaises(AuthError) as ctx:

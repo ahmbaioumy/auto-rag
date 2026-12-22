@@ -576,7 +576,9 @@ class LocalModelAdapter:
                             if halted is None and stop_now is None:
                                 def _check_deadline_before_commit() -> None:
                                     if deadline is not None and time.monotonic() >= deadline:
-                                        raise self._stopped("deadline_exceeded", port)
+                                        # Raise directly without opening a second SQLite audit connection while
+                                        # record_event() still holds BEGIN IMMEDIATE (outer handler records discard).
+                                        raise ModelDeadlineError(self.config_service.get_message("MSG-OFF-05"))
 
                                 try:
                                     self._record_audit(  # status "ok" exists only for an answer that is really released

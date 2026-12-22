@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from autorag.engine.audit import AuditStore
-from autorag.engine.auth_recovery import START_AGAIN_LOSS_STATEMENT, OwnerRecoveryManager, RecoveryCodeStore
+from autorag.engine.auth_recovery import OwnerRecoveryManager, RecoveryCodeStore, start_again_loss_statement
 from autorag.engine.auth_session import AuthError, SessionTokenCodec
 from autorag.engine.auth_store import AuthStore, InMemoryVault
 from autorag.engine.config import ConfigService
@@ -173,6 +173,7 @@ class TestRecoveryCode(_RecoveryBase):
         self.assertNotEqual(new_code, self.initial_code)
         with self.assertRaises(AuthError):
             self.code_store.verify(self.initial_code)
+        self.clock.t = self.code_store.read_metadata()["next_allowed_at"] + 1.0
         self.assertTrue(self.code_store.verify(new_code))
 
     def test_lost_code_has_no_back_door(self) -> None:
@@ -329,7 +330,7 @@ class TestOwnerRecovery(_RecoveryBase):
         sealed = self.mgr.seal_protected("sensitive-row")
         self.assertEqual(self.mgr.unseal_protected(sealed), "sensitive-row")
         res = self.mgr.start_again(confirm_loss=True)
-        self.assertEqual(res["loss_statement"], START_AGAIN_LOSS_STATEMENT)
+        self.assertEqual(res["loss_statement"], start_again_loss_statement(self.svc))
         self.assertEqual(self.store.user_count(), 0)
         with self.assertRaises(AuthError) as ctx:
             self.mgr.unseal_protected(sealed)
@@ -427,6 +428,7 @@ class TestOwnerRecovery(_RecoveryBase):
         self.assertTrue(str(self.store.recovery_pending()).startswith("finalize:"))
         with self.assertRaises(AuthError):
             self.code_store.verify(self.initial_code)
+        self.clock.t = self.code_store.read_metadata()["next_allowed_at"] + 1.0
         self.mgr._fault_hook = None
         res = self.mgr.recover(captured[0], recovering_admin="alice", confirm_new_code=lambda _c: False)
         self.assertIsNone(res["new_recovery_code"])

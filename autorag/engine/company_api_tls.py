@@ -233,6 +233,15 @@ def send_company_api_request(
     guard.ensure_healthy()
     svc = config_service or ConfigService()
     if deadline is not None and time.monotonic() >= deadline:
+        audit_store.record_event(
+            kind="result_discarded_on_stop",
+            rule_id="OWN-14",
+            pid=os.getpid(),
+            protocol="HTTPS",
+            remote_ip=str(svc.safety_floor("network.engine_host")),
+            remote_port=int(svc.engine_setting("audit", "sentinel_no_port")),
+            details={"reason": "deadline_exceeded"},
+        )
         raise ModelDeadlineError(svc.get_message("MSG-OFF-05"))
     ensure_company_api_allowed(cfg, requested_source="company_model_api", config_service=svc)
 
