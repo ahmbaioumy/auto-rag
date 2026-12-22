@@ -118,6 +118,20 @@ def _make_item(item_id: str, source_id: str, text: str, *, version: int = 1) -> 
     )
 
 
+def _make_fact(item_id: str, source_id: str, text: str) -> km.KnowledgeItem:
+    """Hand-built item that is answered from: it carries its field and value, so classification judges real data."""
+    return _make_item(item_id, source_id, text).model_copy(update={"content": {"text": text, "row": {"fact": text}}})
+
+
+def _labels(*first: str) -> str:
+    """Expected answer in key order: the given rows 1..2, then the fixed rows 3..7."""
+    return "; ".join((*first, "Queue Elm", "Queue Fir", "Queue Oak", "Queue Pine", "Queue Ash"))
+
+
+def _ids(*first: int) -> tuple[str, ...]:
+    return tuple(f"sql-{i}" for i in (*first, 3, 4, 5, 6, 7))
+
+
 def _observe_and_publish(
     connector: ReadOnlySqlConnector,
     coord: kr.RefreshCoordinator,
@@ -179,7 +193,9 @@ def _run_sql_mutations(
             f"ALTER ROLE [db_datareader] ADD MEMBER [{ro_user}]; "
             f"GRANT SELECT ON {_DUMMY_TABLE} TO [{ro_user}]; "
             f"GRANT SELECT ON {_DUMMY_ACL_TABLE} TO [{ro_user}]; "
-            f"INSERT INTO {_DUMMY_TABLE}(id, label, watermark) VALUES (1, N'Queue Cedar', N'wm-1'); "
+            f"INSERT INTO {_DUMMY_TABLE}(id, label, watermark) VALUES "
+            "(1, N'Queue Cedar', N'101'), (3, N'Queue Elm', N'103'), (4, N'Queue Fir', N'104'), "
+            "(5, N'Queue Oak', N'105'), (6, N'Queue Pine', N'106'), (7, N'Queue Ash', N'107'); "
             f"INSERT INTO {_DUMMY_ACL_TABLE}(principal_id, role_name, resource_id, allowed) "
             f"VALUES (N'alice', N'role_analyst', N'{_SOURCE_ID}', 1), (N'bob', N'role_guest', N'{_SOURCE_ID}', 0);",
             database=_DUMMY_DB,
@@ -221,12 +237,12 @@ def _run_sql_mutations(
                     source_ids=(_SOURCE_ID,), mode=rc.FreshnessMode.HISTORICAL,
                 )
                 assert pub0.published and ans0.allowed and ans0.historical_label and "age=" in ans0.historical_label
-                assert ans0.answer == "Queue Cedar" and ans0.evidence_ids == ("sql-1",)
-                outcomes.append({"step": "positive_before_mutation", "expected": "Queue Cedar", "observed": ans0.answer, "evidence": list(ans0.evidence_ids), "gen": pub0.generation})
+                assert ans0.answer == _labels("Queue Cedar") and ans0.evidence_ids == _ids(1)
+                outcomes.append({"step": "positive_before_mutation", "expected": _labels("Queue Cedar"), "observed": ans0.answer, "evidence": list(ans0.evidence_ids), "gen": pub0.generation})
 
                 # 1. INSERT
                 _sqlcmd_exec(
-                    f"INSERT INTO {_DUMMY_TABLE}(id, label, watermark) VALUES (2, N'Queue Birch', N'wm-2');",
+                    f"INSERT INTO {_DUMMY_TABLE}(id, label, watermark) VALUES (2, N'Queue Birch', N'102');",
                     database=_DUMMY_DB,
                 )
                 pub1 = _observe_and_publish(conn, coord, "run-sql-1")
@@ -236,12 +252,12 @@ def _run_sql_mutations(
                 )
                 assert pub1.published and pub1.generation > pub0.generation
                 assert ans1.allowed and not ans1.from_cache
-                assert ans1.answer == "Queue Cedar; Queue Birch" and ans1.evidence_ids == ("sql-1", "sql-2")
-                outcomes.append({"step": "insert", "expected": "Queue Cedar; Queue Birch", "observed": ans1.answer, "evidence": list(ans1.evidence_ids), "gen": pub1.generation})
+                assert ans1.answer == _labels("Queue Cedar", "Queue Birch") and ans1.evidence_ids == _ids(1, 2)
+                outcomes.append({"step": "insert", "expected": _labels("Queue Cedar", "Queue Birch"), "observed": ans1.answer, "evidence": list(ans1.evidence_ids), "gen": pub1.generation})
 
                 # 2. UPDATE
                 _sqlcmd_exec(
-                    f"UPDATE {_DUMMY_TABLE} SET label = N'Queue Maple', watermark = N'wm-3' WHERE id = 1;",
+                    f"UPDATE {_DUMMY_TABLE} SET label = N'Queue Maple', watermark = N'201' WHERE id = 1;",
                     database=_DUMMY_DB,
                 )
                 pub2 = _observe_and_publish(conn, coord, "run-sql-2")
@@ -250,8 +266,8 @@ def _run_sql_mutations(
                     source_ids=(_SOURCE_ID,), mode=rc.FreshnessMode.HISTORICAL,
                 )
                 assert pub2.published and ans2.allowed and not ans2.from_cache
-                assert ans2.answer == "Queue Maple; Queue Birch" and ans2.evidence_ids == ("sql-1", "sql-2")
-                outcomes.append({"step": "update", "expected": "Queue Maple; Queue Birch", "observed": ans2.answer, "evidence": list(ans2.evidence_ids), "gen": pub2.generation})
+                assert ans2.answer == _labels("Queue Maple", "Queue Birch") and ans2.evidence_ids == _ids(1, 2)
+                outcomes.append({"step": "update", "expected": _labels("Queue Maple", "Queue Birch"), "observed": ans2.answer, "evidence": list(ans2.evidence_ids), "gen": pub2.generation})
 
                 # 3. DELETE
                 _sqlcmd_exec(
@@ -264,20 +280,20 @@ def _run_sql_mutations(
                     source_ids=(_SOURCE_ID,), mode=rc.FreshnessMode.HISTORICAL,
                 )
                 assert pub3.published and ans3.allowed and not ans3.from_cache
-                assert ans3.answer == "Queue Maple" and ans3.evidence_ids == ("sql-1",)
-                outcomes.append({"step": "delete", "expected": "Queue Maple", "observed": ans3.answer, "evidence": list(ans3.evidence_ids), "gen": pub3.generation})
+                assert ans3.answer == _labels("Queue Maple") and ans3.evidence_ids == _ids(1)
+                outcomes.append({"step": "delete", "expected": _labels("Queue Maple"), "observed": ans3.answer, "evidence": list(ans3.evidence_ids), "gen": pub3.generation})
 
                 # 4. F6: Live dataset above capture cap -> INCOMPLETE, no publication, no prune, watermark unchanged
                 _sqlcmd_exec(
                     f"INSERT INTO {_DUMMY_TABLE}(id, label, watermark) VALUES "
-                    "(10, N'Cap1', N'wm-cap'), (11, N'Cap2', N'wm-cap'), (12, N'Cap3', N'wm-cap'), "
-                    "(13, N'Cap4', N'wm-cap'), (14, N'Cap5', N'wm-cap');",
+                    "(10, N'Cap1', N'900'), (11, N'Cap2', N'900'), (12, N'Cap3', N'900'), "
+                    "(13, N'Cap4', N'900'), (14, N'Cap5', N'900');",
                     database=_DUMMY_DB,
                 )
-                pub_cap = _observe_and_publish(conn, coord, "run-sql-overcap", page_size=2, max_pages=10, max_records=4)
+                pub_cap = _observe_and_publish(conn, coord, "run-sql-overcap", page_size=2, max_pages=10, max_records=8)  # 6 rows + 5 = 11
                 assert not pub_cap.published
                 assert store.active_generation() == pub3.generation
-                assert store.watermarks(pub3.generation)[_SOURCE_ID] == "wm-3"
+                assert store.watermarks(pub3.generation)[_SOURCE_ID] == "201|103|104|105|106|107"
                 _sqlcmd_exec(f"DELETE FROM {_DUMMY_TABLE} WHERE id >= 10;", database=_DUMMY_DB)
                 outcomes.append({"step": "sql_above_cap_incomplete", "expected": "published=False", "observed": f"published={pub_cap.published}", "gen": store.active_generation()})
 
@@ -295,8 +311,8 @@ def _run_sql_mutations(
                     "What is the synthetic queue?", "bob",
                     source_ids=(_SOURCE_ID,), mode=rc.FreshnessMode.HISTORICAL,
                 )
-                assert ans4.allowed and ans4.answer == "Queue Maple" and ans4_warm.from_cache
-                outcomes.append({"step": "grant_and_warm_cache", "expected": "allowed:Queue Maple", "observed": f"allowed:{ans4.answer},warm={ans4_warm.from_cache}", "evidence": list(ans4.evidence_ids)})
+                assert ans4.allowed and ans4.answer == _labels("Queue Maple") and ans4_warm.from_cache
+                outcomes.append({"step": "grant_and_warm_cache", "expected": f"allowed:{_labels('Queue Maple')}", "observed": f"allowed:{ans4.answer},warm={ans4_warm.from_cache}", "evidence": list(ans4.evidence_ids)})
 
                 # 6. F16: REVOKE bob via synthetic ACL table + production refresh -> warm cache denied (MSG-ACL-01) + SQL DENY SELECT
                 _sqlcmd_exec(
@@ -343,8 +359,8 @@ def _run_freshness_and_acl(tmp_path: Path) -> dict[str, Any]:
     orch = kr.AnswerOrchestrator(store, acl)
 
     t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
-    cap_req = coord.build_capture(_SOURCE_ID, [_make_item("f-1", _SOURCE_ID, "Required fact")], "wm-r1", "cr1", complete=True, snapshot_at=t0)
-    cap_opt = coord.build_capture(_OPTIONAL_SOURCE_ID, [_make_item("f-2", _OPTIONAL_SOURCE_ID, "Optional fact")], "wm-o1", "co1", complete=True, snapshot_at=t0 - timedelta(hours=5))
+    cap_req = coord.build_capture(_SOURCE_ID, [_make_fact("f-1", _SOURCE_ID, "Required fact")], "wm-r1", "cr1", complete=True, snapshot_at=t0)
+    cap_opt = coord.build_capture(_OPTIONAL_SOURCE_ID, [_make_fact("f-2", _OPTIONAL_SOURCE_ID, "Optional fact")], "wm-o1", "co1", complete=True, snapshot_at=t0 - timedelta(hours=5))
     coord.publish([cap_req, cap_opt], "run-fresh-1")
 
     cases: list[dict[str, Any]] = []
