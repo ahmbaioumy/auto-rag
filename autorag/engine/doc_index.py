@@ -352,7 +352,7 @@ class DocIndex:
             (parent_id,),
         ).fetchall()
         if not piece_rows:
-            return str(prow[0])
+            refuse(self._svc, "MSG-DOC-11")
         visible = [
             str(r[0])
             for r in piece_rows

@@ -1260,5 +1260,34 @@ class TestFix1Item5AclNeverWidensStricterPiece(unittest.TestCase):
         self.assertNotIn("strict_word", idx.parent_text("doc1:s:0", analyst))
 
 
+class TestFix1Item6ParentTextNoPiecesRefuses(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]})
+
+    def test_parent_text_with_no_pieces_refuses_msg_doc_11(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        parent = doc_ingest.ParentPassage(
+            parent_id="orphan:s:0",
+            doc_id="orphan",
+            section_label="Sec",
+            ordinal=0,
+            text="should never be returned without pieces",
+            allowed_roles=("analyst",),
+            deny_roles=(),
+            admin_only=False,
+            authoritative=False,
+        )
+        cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=())
+        idx.add_passages_and_pieces(cut, gate=lambda c: c)
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+            idx.parent_text("orphan:s:0", analyst)
+        self.assertEqual(ctx.exception.message_id, "MSG-DOC-11")
+
+
 if __name__ == "__main__":
     unittest.main()
