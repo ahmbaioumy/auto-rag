@@ -40,6 +40,13 @@ _NUMBER_WORDS = re.compile(
     r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen"
     r"|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?|billions?|trillions?|dozens?"
     r"|half|quarter|third|double|triple|twice|thrice|couple|pair|none|nil|single)\b", re.IGNORECASE)
+# plain cardinals the verifier can bind exactly; every other word in _NUMBER_WORDS stays ambiguous and is refused
+_UNIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+               "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+_TEN_WORDS = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")  # value = (index + 2) * 10
+_CARDINAL_WORD = "|".join(_UNIT_WORDS + _TEN_WORDS + ("hundred", "thousand"))
+_CARDINAL = re.compile(rf"(?<![\w-])(?:{_CARDINAL_WORD})(?:[\s-]+(?:and[\s-]+)?(?:{_CARDINAL_WORD}))*(?![\w-])", re.IGNORECASE)
+_WORD_PERCENT = re.compile(r"\s*(?:%|percent\b)", re.IGNORECASE)
 _AFTER = re.compile(r"\s*([$\u20ac\u00a3]|[^\W\d_]+)")
 _BEFORE = re.compile(r"(?:([$\u20ac\u00a3])|\b(usd|eur|gbp|aed))\s*$", re.IGNORECASE)
 _MAGNITUDES = frozenset({"k", "m", "mn", "bn", "grand", "hundred", "thousand", "million", "billion"})
@@ -136,13 +143,10 @@ def render(claims: Sequence[ClaimRecord], settings: VerifierSettings) -> str:
     return "\n".join(f"{c.label or c.metric_id}: {_shown(c, settings)}" for c in claims)
 
 
-def _matches(token: str, claim: ClaimRecord, settings: VerifierSettings) -> bool:
+def _close(number: Decimal, percent: bool, claim: ClaimRecord, settings: VerifierSettings) -> bool:
     value = claim.raw_value
     if value is None:
         return False
-    text = token.lower().replace(",", "").strip()
-    percent = text.endswith("%") or text.endswith("percent")
-    number = Decimal(text.removesuffix("percent").removesuffix("%").strip())
     expected = Decimal(str(value))
     if claim.unit in _PERCENT_UNITS:
         return abs((number / _HUNDRED if percent else number) - expected) <= settings.percent_abs_tol
@@ -151,6 +155,61 @@ def _matches(token: str, claim: ClaimRecord, settings: VerifierSettings) -> bool
     if isinstance(value, int):
         return number == expected
     return abs(number - expected) <= settings.decimal_abs_tol
+
+
+def _matches(token: str, claim: ClaimRecord, settings: VerifierSettings) -> bool:
+    text = token.lower().replace(",", "").strip()
+    percent = text.endswith("%") or text.endswith("percent")
+    return _close(Decimal(text.removesuffix("percent").removesuffix("%").strip()), percent, claim, settings)
+
+
+def _cardinal(phrase: str) -> Decimal | None:
+    """The exact value of one plain English cardinal ("twenty-one", "one hundred and five"), or None when the words do not form
+    exactly one number (two numbers side by side, a misplaced "and", a scale word used twice)."""
+    total = current = Decimal(0)
+    last = ""  # "", unit, ten, hundred, thousand, and
+    for word in (w.casefold() for w in re.split(r"[\s-]+", phrase)):
+        if word == "and":
+            if last not in ("hundred", "thousand"):
+                return None
+            last = "and"
+        elif word in _UNIT_WORDS:
+            value = Decimal(_UNIT_WORDS.index(word))
+            if last in ("unit",) or (last == "ten" and not 0 < value < 10) or (value == 0 and last != ""):
+                return None
+            current, last = current + value, "unit"
+        elif word in _TEN_WORDS:
+            if last in ("unit", "ten"):
+                return None
+            current, last = current + (_TEN_WORDS.index(word) + 2) * 10, "ten"
+        elif word == "hundred":
+            if last == "" and current == 0:
+                current = Decimal(1)
+            elif last != "unit" or current >= 10:
+                return None
+            current, last = current * 100, "hundred"
+        else:
+            if total != 0 or last == "and" and current == 0:
+                return None
+            total, current, last = (current or Decimal(1)) * Decimal(10) ** 3, Decimal(0), "thousand"
+    return None if last == "and" else total + current
+
+
+def _word_numbers_ok(text: str, claim: ClaimRecord, settings: VerifierSettings) -> bool | None:
+    """None: no cardinal words. True: every one equals the claim and carries its unit. False: one does not, or is not exact."""
+    found = False
+    for match in _CARDINAL.finditer(text):
+        value = _cardinal(match.group(0))
+        if value is None:
+            return False
+        end = match.end()
+        percent = _WORD_PERCENT.match(text, end)
+        if percent:
+            end = percent.end()
+        if not _close(value, percent is not None, claim, settings) or not _unit_ok(text, match.start(), end, claim.unit):
+            return False
+        found = True
+    return True if found else None
 
 
 def _spans(text: str, needle: str) -> list[tuple[int, int]]:
@@ -199,12 +258,12 @@ def qualifiers_ok(text: str, *, period: tuple[str, str] | None, filters: Sequenc
     )
 
 
-def _unit_ok(text: str, match: re.Match[str], unit: str) -> bool:
+def _unit_ok(text: str, start: int, end: int, unit: str) -> bool:
     """The unit written beside a number must be the claim's unit."""
     unit = unit.casefold()
-    before = _BEFORE.search(text[: match.start()])
+    before = _BEFORE.search(text[:start])
     words = [before.group(1) or before.group(2)] if before else []
-    after = _AFTER.match(text, match.end())
+    after = _AFTER.match(text, end)
     if after:
         words.append(after.group(1))
     for word in (w.casefold() for w in words):
@@ -258,10 +317,15 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
             bare = _DATE.sub(" ", bare)
             for _, value in claim.filters:
                 bare = re.sub(rf"(?<![\w-]){re.escape(value)}(?![\w-])", " ", bare, flags=re.IGNORECASE)
-            if _NUMBER_WORDS.search(bare):
+            spelled = _word_numbers_ok(bare, claim, settings)
+            if spelled is False:
+                return False
+            seen = seen or spelled is True
+            # every other number word (half, dozen, hundreds, none, single ...) has no single exact value: refused
+            if _NUMBER_WORDS.search(_CARDINAL.sub(" ", bare)):
                 return False
             for match in _NUMBER.finditer(bare):
-                if not _matches(match.group(0), claim, settings) or not _unit_ok(bare, match, claim.unit):
+                if not _matches(match.group(0), claim, settings) or not _unit_ok(bare, match.start(), match.end(), claim.unit):
                     return False
                 seen = True
     # a claimed value that is nowhere in the draft was asserted some other way: refuse
