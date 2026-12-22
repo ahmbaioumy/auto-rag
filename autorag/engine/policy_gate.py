@@ -11,6 +11,7 @@ import dataclasses
 import enum
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Collection, Mapping, Protocol, Sequence
 
@@ -18,9 +19,11 @@ from sqlglot import exp
 
 from autorag.engine import knowledge_model as km
 from autorag.engine import refresh_contract as rc
+from autorag.engine.config import get_message
 from autorag.engine.sensitive import SensitivePolicy
 
 MSG_DENIED = "MSG-ACC-01"
+_HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
 _SEPARATOR = "/"
 _ACTIVE = "active"
 _SECRET, _CONTACT = "secret", "contact_data"
@@ -191,6 +194,21 @@ class PolicyGate:
             clauses.append(_case(either, ((either, 1), (exp.Not(this=either.copy()), 0)), 1, 0))
         return exp.and_(*clauses) if clauses else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
 
+    def mask_output(self, text: str, *, hidden_names: Collection[str] = ()) -> str:
+        """Text for any surface (answer, passage, label, filename, link): contact values and hidden names are replaced."""
+        if not self._mask:
+            return text
+        shown = self._sensitive.mask_text(text)
+        if not hidden_names:
+            return shown
+        shown = km.redact_hidden(shown, hidden_names)
+        # file names and links join words with _ or -, or nothing: match the name's words with any such gap (over-hiding is accepted)
+        for name in sorted(hidden_names, key=len, reverse=True):
+            words = [re.escape(w) for w in re.split(r"[\W_]+", name) if w]
+            if words:
+                shown = re.sub(r"[\W_]*".join(words), get_message(_HIDDEN_LABEL), shown, flags=re.IGNORECASE)
+        return shown
+
     def result_table(self, principal_id: str, table: str, rows: Sequence[Mapping[str, Any]],
                      *, hidden_names: Collection[str] = ()) -> list[dict[str, Any]]:
         """Rows as a code-rendered table may show them: unreadable columns dropped, customer data masked unless switched off."""
@@ -206,8 +224,10 @@ class PolicyGate:
                 if not self._allowed(state, principal, path, Surface.RESULT_TABLE):
                     continue
                 if self._mask and isinstance(value, str):
-                    value = self._sensitive.mask_value(value, whole=state.sensitivity.get(path) == _CONTACT)
-                    value = km.redact_hidden(value, hidden_names) if hidden_names else value
+                    if state.sensitivity.get(path) == _CONTACT:
+                        value = self._sensitive.mask_value(value, whole=True)
+                    else:
+                        value = self.mask_output(value, hidden_names=hidden_names)
                 elif self._mask and value is not None and state.sensitivity.get(path) == _CONTACT:
                     value = self._sensitive.mask_value(value, whole=True)
                 out[column] = value

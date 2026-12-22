@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 import sqlglot
 from sqlglot import exp
@@ -196,7 +196,11 @@ def normalized_formula_text(tree: dict[str, Any] | None) -> str:
 
 
 class _Walker:
-    def __init__(self, measures: frozenset[str], dimensions: frozenset[str], parameters: frozenset[str], allowed: frozenset[str]) -> None:
+    def __init__(
+        self, measures: frozenset[str], dimensions: frozenset[str], parameters: frozenset[str], allowed: frozenset[str],
+        values: Mapping[str, int | float] | None = None,
+    ) -> None:
+        self.values = dict(values or {})
         self.measures = measures
         self.dimensions = dimensions
         self.parameters = parameters
@@ -231,6 +235,9 @@ class _Walker:
                 raise _Refuse(REASON_DIMENSION_OUTSIDE_PREDICATE, name)
             self.refs.add(name)
             return {"t": "col", "n": name}
+        if name in self.parameters and name in self.values:
+            text = repr(self.values[name])
+            return {"t": "num", "v": text, "k": "dec" if any(mark in text for mark in _DECIMAL_MARKS) else "int"}
         if name in self.parameters:
             raise _Refuse(REASON_PARAMETER_REFERENCE, name)
         raise _Refuse(REASON_UNKNOWN_IDENTIFIER, name)
@@ -377,6 +384,7 @@ def check_formula(
     where: str | None = None,
     config: EngineConfig | None = None,
     parameters: Iterable[str] = (),
+    parameter_values: Mapping[str, int | float] | None = None,
 ) -> FormulaCheck:
     cfg = config or _default_config()
     use_dialect = dialect or cfg.get(_FN_DIALECT)
@@ -384,7 +392,7 @@ def check_formula(
         raise ValueError(get_message("MSG-KNW-20"))
     allowed = resolve_allowed_functions(cfg, None, allowed_functions if allowed_functions is not None else None)
     version = sqlglot.__version__
-    walker = _Walker(frozenset(measures), frozenset(dimensions), frozenset(parameters), allowed)
+    walker = _Walker(frozenset(measures), frozenset(dimensions), frozenset(parameters), allowed, parameter_values)
     subject: str | None = None
     try:
         if not text or not text.strip():

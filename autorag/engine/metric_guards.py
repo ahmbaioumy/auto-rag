@@ -171,6 +171,8 @@ class Request:
     filters: tuple[Filter, ...] = ()
     join_tables: tuple[str, ...] = ()  # tables a view or the planner joined without needing a column from them
     require_column_types: bool = False  # the answer path: an undeclared type is as unknown as an unrecognised one
+    parameters: tuple[tuple[str, int | float], ...] = ()  # declared pack parameters with validated numbers
+    row_filters: tuple[tuple[str, exp.Expression], ...] = ()  # (table, ACL row predicate over that table's columns)
 
 
 @dataclass(frozen=True)
@@ -319,10 +321,14 @@ def _base_type(declared: str) -> str:
     return declared.split("(", 1)[0].strip().lower()
 
 
+def is_integer_type(declared: str | None) -> bool:
+    return declared is not None and _base_type(declared) in _INTEGER_TYPES
+
+
 class _World:
     def __init__(self, model: Model) -> None:
         self.model = model
-        self.widen = frozenset(m.id for m in model.measures if m.column_type is not None and _base_type(m.column_type) in _INTEGER_TYPES)
+        self.widen = frozenset(m.id for m in model.measures if is_integer_type(m.column_type))
         self.names = _Names(model)
         self._aliases: dict[str, str] = {}
         self.tables = {t.name: t for t in model.tables}
@@ -673,6 +679,18 @@ def _check_column_types(world: _World, request: Request, ast: Any, where_ast: An
             raise _refuse(REASON_COLUMN_TYPE, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_NOT_METRIC))
 
 
+def _check_row_filter_reach(world: _World, request: Request, blocks: list[_Block], built: list[_Built]) -> None:
+    """A row predicate is applied to a block's own table only; a filtered table reached by a join would be read unfiltered: refuse."""
+    restricted = {name for name, _ in request.row_filters}
+    if not restricted:
+        return
+    for block, query in zip(blocks, built):
+        names = [f"g{n}" for n in range(len(request.group_by))]
+        read = {f"{t.db}.{t.name}" if t.db else t.name for t in query.blockwise(names).find_all(exp.Table)}
+        if (read & restricted) - {block.table}:
+            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_MIXED))
+
+
 def _finish(decision: Decision, hidden_names: Collection[str], *, message_done: bool = False) -> Decision:
     """The ONE exit every decision leaves through: every owner-visible text (message, notes, side ids) is redacted with the caller's
     hidden-name registry, whatever refusal built it and whatever parameter carried the name. `message_done` is for a message the
@@ -710,8 +728,10 @@ def _check_tables(model: Model, request: Request) -> None:
 def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     _check_period(request)
     _check_tables(world.model, request)
+    values = dict(request.parameters)
     check = fa.check_formula(
         request.formula, measures=world.measures, dimensions=world.dimensions, dialect=dialect, where=request.where,
+        parameters=values, parameter_values=values,
     )
     if not check.ok or check.ast is None:
         reason = REASON_UNKNOWN if check.reason == fa.REASON_UNKNOWN_IDENTIFIER else REASON_CANNOT
@@ -742,6 +762,7 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     blocks, terms = _blocks(world, request, lifted)
     where_ast = check.where_ast
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
+    _check_row_filter_reach(world, request, blocks, plan_blocks)
     notes = tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
     if len(blocks) == 1:
         select = plan_blocks[0].single(lifted)
@@ -821,6 +842,12 @@ class _Built:
             conditions.append(exp.EQ(this=scope.ref(item.dimension), expression=exp.Literal.string(item.value)))
         if self.where_ast is not None:
             conditions.append(_Compiler(scope.ref).sql(self.where_ast))
+        for name, predicate in self.request.row_filters:
+            if name == table.name:
+                own = predicate.copy()
+                for column in own.find_all(exp.Column):
+                    column.set("table", exp.to_identifier(self.world.alias_of(name)))
+                conditions.append(exp.Paren(this=own))
         return conditions
 
     def query(
