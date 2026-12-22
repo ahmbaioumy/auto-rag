@@ -37,6 +37,7 @@ from autorag.engine.auth_session import (
     hash_password,
     verify_password,
 )
+from autorag.engine.win_owner import current_owner_sid, restrict_to_owner
 from autorag.engine.config import ConfigService, EngineConfig
 
 _SECTION = "g9_security"
@@ -255,11 +256,14 @@ class AuthStore:
         *,
         roles: Iterable[str] = (),
         must_change: bool | None = None,
+        require_empty: bool = False,
     ) -> None:
         stored = hash_password(password, self.cfg, config_service=self.svc)
         force = bool(self.cfg.get("auth.force_password_change_on_first_login")) if must_change is None else must_change
         try:
             with self._tx() as conn:
+                if require_empty and int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]) > 0:
+                    raise deny(self.svc)
                 conn.execute(
                     "INSERT INTO users (principal_id, password_hash, active, failed_attempts, locked_until, "
                     "session_generation, must_change) VALUES (?, ?, 1, 0, 0, 1, ?)",
@@ -431,7 +435,11 @@ class AuthStore:
 
 
 class BootstrapManager:
-    """One-time first-admin token (ACCESS_CONTRACT 5.1): owner-bound, expiring, single use, never shown to a browser."""
+    """One-time first-admin token (ACCESS_CONTRACT 5.1): owner-bound, expiring, single use, never shown to a browser.
+
+    The owner is the OS user of the running process (SID read from the process token); callers cannot name an owner.
+    The token file gets an owner-only DACL and the DACL can be read back (`win_owner.read_acl`).
+    """
 
     def __init__(
         self,
@@ -441,12 +449,14 @@ class BootstrapManager:
         *,
         config_service: ConfigService | None = None,
         clock: Callable[[], float] = time.time,
+        sid_provider: Callable[[], str] | None = None,
     ) -> None:
         self.store = store
         self.token_path = Path(token_path)
         self.cfg = cfg
         self.svc = config_service or ConfigService()
         self.clock = clock
+        self._sid = sid_provider or (lambda: current_owner_sid(self.svc))
 
     def required(self) -> bool:
         return self.store.user_count() == 0
@@ -455,24 +465,26 @@ class BootstrapManager:
         """MSG-ACC-05 text for the owner launcher (the wizard itself belongs to G8)."""
         return self.svc.get_message("MSG-ACC-05", minutes=int(self.cfg.get("auth.bootstrap_token_ttl_min")))
 
-    def issue(self, owner_id: str) -> str:
+    def issue(self) -> str:
         """Create a fresh token file readable only by the owning OS user; refuses once any user exists."""
         if not self.required():
             raise deny(self.svc)
         token = secrets.token_urlsafe(int(self.svc.engine_setting(_SECTION, "bootstrap_token_bytes")))
         expires = self.clock() + timedelta(minutes=int(self.cfg.get("auth.bootstrap_token_ttl_min"))).total_seconds()
-        payload = json.dumps({"owner": owner_id, "token": token, "expires_at": expires})
+        payload = json.dumps({"owner": self._sid(), "token": token, "expires_at": expires})
         fd = os.open(self.token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        os.close(fd)
+        restrict_to_owner(self.token_path, self.svc)  # DACL first: the secret is written only after it is owner-only
+        with open(self.token_path, "w", encoding="utf-8") as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
         return token
 
-    def _load(self, owner_id: str) -> dict[str, Any]:
+    def _load(self) -> str:
         try:
             doc = json.loads(self.token_path.read_text(encoding="utf-8"))
-            owner_ok = hmac.compare_digest(str(doc["owner"]).encode("utf-8"), str(owner_id).encode("utf-8"))
+            owner_ok = hmac.compare_digest(str(doc["owner"]).encode("utf-8"), str(self._sid()).encode("utf-8"))
             expired = float(doc["expires_at"]) < self.clock()
             token = str(doc["token"])
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -482,17 +494,18 @@ class BootstrapManager:
         if expired:
             self.token_path.unlink(missing_ok=True)
             raise deny(self.svc)
-        return {"token": token}
+        return token
 
-    def reveal_to_launcher(self, owner_id: str) -> str:
-        """Only the owner launcher (matching OS user) gets the token; anyone else gets MSG-ACC-01 and zero bytes."""
-        return str(self._load(owner_id)["token"])
+    def reveal_to_launcher(self) -> str:
+        """Only the owner launcher (same OS user as the token) gets the token; anyone else gets MSG-ACC-01 and zero bytes."""
+        return self._load()
 
-    def create_first_admin(self, presented_token: str, owner_id: str, principal_id: str, password: str) -> None:
-        if not self.required():
-            raise deny(self.svc)
-        expected = str(self._load(owner_id)["token"])
+    def create_first_admin(self, presented_token: str, principal_id: str, password: str) -> None:
+        expected = self._load()
         if not hmac.compare_digest(str(presented_token).encode("utf-8"), expected.encode("utf-8")):
             raise deny(self.svc)
-        self.store.create_user(principal_id, password, roles=self.store.admin_role_names()[:1], must_change=False)
+        # emptiness is re-checked inside the creation transaction, so concurrent attempts create exactly one admin
+        self.store.create_user(
+            principal_id, password, roles=self.store.admin_role_names()[:1], must_change=False, require_empty=True
+        )
         self.token_path.unlink(missing_ok=True)

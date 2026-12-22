@@ -66,6 +66,21 @@ g9_security:
   token_separator: "."
   # Floor value-pattern ids (sensitive_floor.value_patterns) masked in every audit/log string and long-digit number.
   audit_pii_pattern_ids: [email, phone_plus, phone_plain, digit_run]
+  # Windows API protocol constants (token / ACL / security-descriptor calls), engine-internal.
+  win32:
+    token_query: 8
+    token_user_class: 1
+    se_file_object: 1
+    dacl_information: 4
+    protected_dacl_information: 2147483648
+    acl_revision: 2
+    file_all_access: 2032127
+    acl_size_information_class: 2
+    sd_dacl_protected_flag: 4096
+    acl_header_bytes: 8
+    ace_header_bytes: 8
+    dword_bytes: 4
+    ace_sid_offset: 8
   ledger_genesis: "0000000000000000000000000000000000000000000000000000000000000000"
 
 pack_validator:

@@ -261,54 +261,102 @@ class TestRevocationLedger(_Base):
             reopened.sign_in("u1", _PW)
 
 
+_OWNER = "S-1-5-21-111-222-333-1001"
+_OTHER = "S-1-5-21-111-222-333-1002"
+
+
 class TestBootstrap(_Base):
-    def _mgr(self) -> BootstrapManager:
-        return BootstrapManager(self.store, self.root / "bootstrap.token", self.cfg, config_service=self.svc, clock=self.clock)
+    def _mgr(self, sid: str | None = _OWNER) -> BootstrapManager:
+        provider = (lambda: sid) if sid is not None else None
+        return BootstrapManager(
+            self.store, self.root / "bootstrap.token", self.cfg, config_service=self.svc, clock=self.clock,
+            sid_provider=provider,
+        )
+
+    def test_owner_sid_comes_from_process_token_and_dacl_is_owner_only(self) -> None:
+        from autorag.engine.win_owner import current_owner_sid, read_acl
+
+        mgr = self._mgr(None)  # default provider = the process token
+        token = mgr.issue()
+        sid = current_owner_sid()
+        self.assertTrue(sid)
+        acl = read_acl(self.root / "bootstrap.token")
+        self.assertEqual(acl["sids"], [sid])
+        self.assertEqual(acl["entries"], 1)
+        self.assertTrue(acl["protected"])
+        self.assertEqual(json.loads((self.root / "bootstrap.token").read_text(encoding="utf-8"))["owner"], sid)
+        mgr.create_first_admin(token, "alice", _PW)
+        self.assertFalse((self.root / "bootstrap.token").exists())
+
+    def test_no_caller_supplied_owner_anywhere(self) -> None:
+        import inspect
+
+        for fn in (BootstrapManager.issue, BootstrapManager.reveal_to_launcher, BootstrapManager.create_first_admin):
+            self.assertNotIn("owner_id", inspect.signature(fn).parameters)
 
     def test_token_lifecycle_create_first_admin_and_delete(self) -> None:
         mgr = self._mgr()
         self.assertTrue(mgr.required())
-        token = mgr.issue("S-1-5-21-OWNER")
+        token = mgr.issue()
         self.assertTrue((self.root / "bootstrap.token").is_file())
-        mgr.create_first_admin(token, "S-1-5-21-OWNER", "alice", _PW)
+        mgr.create_first_admin(token, "alice", _PW)
         self.assertFalse((self.root / "bootstrap.token").exists())
         self.assertFalse(mgr.required())
         self.assertEqual(self.store.active_admin_count(), 1)
         with self.assertRaises(AuthError):
-            mgr.create_first_admin(token, "S-1-5-21-OWNER", "mallory", _PW)
+            mgr.create_first_admin(token, "mallory", _PW)
 
-    def test_wrong_owner_wrong_token_and_expiry_refused_zero_bytes_revealed(self) -> None:
+    def test_other_windows_user_denied_zero_bytes_revealed(self) -> None:
+        owner = self._mgr(_OWNER)
+        token = owner.issue()
+        other = self._mgr(_OTHER)
+        for call in (lambda: other.reveal_to_launcher(), lambda: other.create_first_admin(token, "alice", _PW)):
+            with self.assertRaises(AuthError) as ctx:
+                call()
+            self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
+            self.assertNotIn(token, str(ctx.exception))
+        self.assertEqual(self.store.active_admin_count(), 0)
+        self.assertTrue(owner.reveal_to_launcher())
+
+    def test_wrong_token_and_expiry_refused(self) -> None:
         mgr = self._mgr()
-        token = mgr.issue("S-1-5-21-OWNER")
+        token = mgr.issue()
         with self.assertRaises(AuthError) as ctx:
-            mgr.create_first_admin(token, "S-1-5-21-OTHER", "alice", _PW)
-        self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
-        self.assertNotIn(token, str(ctx.exception))
-        with self.assertRaises(AuthError) as ctx:
-            mgr.create_first_admin("x" * len(token), "S-1-5-21-OWNER", "alice", _PW)
+            mgr.create_first_admin("x" * len(token), "alice", _PW)
         self.assertNotIn(token, str(ctx.exception))
         self.clock.t += float(self.cfg.get("auth.bootstrap_token_ttl_min")) * 60 + 1
         with self.assertRaises(AuthError):
-            mgr.create_first_admin(token, "S-1-5-21-OWNER", "alice", _PW)
+            mgr.create_first_admin(token, "alice", _PW)
         self.assertEqual(self.store.active_admin_count(), 0)
 
-    def test_reveal_denied_to_non_owner_and_when_users_exist(self) -> None:
+    def test_concurrent_bootstrap_creates_exactly_one_admin(self) -> None:
         mgr = self._mgr()
-        mgr.issue("S-1-5-21-OWNER")
-        with self.assertRaises(AuthError) as ctx:
-            mgr.reveal_to_launcher("S-1-5-21-OTHER")
-        self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
-        self.assertTrue(mgr.reveal_to_launcher("S-1-5-21-OWNER"))
+        token = mgr.issue()
+        outcomes: list[str] = []
+        barrier = threading.Barrier(4)
+
+        def _go(name: str) -> None:
+            barrier.wait()
+            try:
+                mgr.create_first_admin(token, name, _PW)
+                outcomes.append("ok")
+            except AuthError as exc:
+                outcomes.append(exc.message_id)
+
+        threads = [threading.Thread(target=_go, args=("admin%d" % i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        self.assertEqual(outcomes.count("ok"), 1)
+        self.assertEqual(self.store.user_count(), 1)
+
+    def test_issue_refused_once_users_exist(self) -> None:
+        mgr = self._mgr()
+        mgr.issue()
         self.store.create_user("alice", _PW, roles=("admin",))
         with self.assertRaises(AuthError):
-            mgr.issue("S-1-5-21-OWNER")
-
-    def test_token_hmac_compare_and_file_not_world_readable_mode(self) -> None:
-        mgr = self._mgr()
-        mgr.issue("S-1-5-21-OWNER")
-        mode = os.stat(self.root / "bootstrap.token").st_mode & 0o077
-        if os.name != "nt":
-            self.assertEqual(mode, 0)
+            mgr.issue()
 
 
 if __name__ == "__main__":
