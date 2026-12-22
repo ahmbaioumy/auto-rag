@@ -106,7 +106,7 @@ class TestLockoutAndSession(_Base):
 
     def test_session_valid_then_disable_invalidates_immediately(self) -> None:
         self.two_admins()
-        self.store.create_user("u1", _PW, roles=("user",))
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
         token = self.store.sign_in("u1", _PW)
         self.assertEqual(self.store.validate(token).principal_id, "u1")
         epoch = self.store.acl_epoch()
@@ -123,7 +123,7 @@ class TestLockoutAndSession(_Base):
         self.two_admins()
         for action in ("reset", "role", "delete"):
             pid = "t_" + action
-            self.store.create_user(pid, _PW, roles=("user",))
+            self.store.create_user(pid, _PW, roles=("user",), must_change=False)
             token = self.store.sign_in(pid, _PW)
             if action == "reset":
                 self.store.reset_password(pid, _PW2)
@@ -218,7 +218,7 @@ class TestRevocationLedger(_Base):
 
     def test_failed_ledger_write_fails_closed_and_rolls_back(self) -> None:
         self.two_admins()
-        self.store.create_user("u1", _PW, roles=("user",))
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
         token = self.store.sign_in("u1", _PW)
         epoch = self.store.acl_epoch()
         # a directory where the ledger file should be makes persistence impossible
@@ -236,7 +236,7 @@ class TestRevocationLedger(_Base):
 
     def test_restart_cannot_resurrect_revoked_access(self) -> None:
         self.two_admins()
-        self.store.create_user("u1", _PW, roles=("user",))
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
         token = self.store.sign_in("u1", _PW)
         self.store.disable_user("u1")
         reopened = AuthStore(
@@ -274,12 +274,12 @@ class TestAccountIdentity(_Base):
 
     def test_deleted_then_recreated_principal_rejects_the_old_token(self) -> None:
         self.two_admins()
-        self.store.create_user("u1", _PW, roles=("user",))
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
         old_id = self.store.account_id("u1")
         old_token = self.store.sign_in("u1", _PW)
         old_generation = self.store.session_generation("u1")
         self.store.delete_user("u1")
-        self.store.create_user("u1", _PW, roles=("user",))
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
         self.assertNotEqual(self.store.account_id("u1"), old_id)
         self.assertGreater(self.store.session_generation("u1"), old_generation)
         with self.assertRaises(AuthError) as ctx:
@@ -347,6 +347,56 @@ class TestResetLedger(_Base):
         with self.assertRaises(AuthError) as ctx:
             old.validate(token)
         self.assertEqual(ctx.exception.message_id, "MSG-SEC-08")
+
+
+class TestRestrictedSessions(_Base):
+    def test_must_change_token_can_only_change_the_password(self) -> None:
+        self.store.create_user("u1", _PW, roles=("user",))
+        token = self.store.sign_in("u1", _PW)
+        with self.assertRaises(AuthError) as ctx:
+            self.store.validate(token)
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-09")
+        self.assertEqual(self.store.validate(token, for_password_change=True).principal_id, "u1")
+        self.store.change_password_with_token(token, _PW, _PW2)
+        with self.assertRaises(AuthError):  # old token died with the generation bump
+            self.store.validate(token, for_password_change=True)
+        fresh = self.store.sign_in("u1", _PW2)
+        self.assertEqual(self.store.validate(fresh).principal_id, "u1")
+
+    def test_change_with_token_still_needs_the_old_password(self) -> None:
+        self.store.create_user("u1", _PW, roles=("user",))
+        token = self.store.sign_in("u1", _PW)
+        with self.assertRaises(AuthError):
+            self.store.change_password_with_token(token, "not the password!!", _PW2)
+
+    def test_locked_account_session_is_refused_even_with_a_valid_token(self) -> None:
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
+        token = self.store.sign_in("u1", _PW)
+        self.assertEqual(self.store.validate(token).principal_id, "u1")
+        for _ in range(int(self.cfg.get("auth.lockout_after_failures"))):
+            with self.assertRaises(AuthError):
+                self.store.sign_in("u1", "wrong password here")
+        with self.assertRaises(AuthError) as ctx:
+            self.store.validate(token)
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-03")
+        self.clock.t += float(self.cfg.get("auth.lockout_duration_min")) * 60 + 1
+        self.assertEqual(self.store.validate(token).principal_id, "u1")
+
+    def test_validate_checks_deletion_and_generation_every_call(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
+        token = self.store.sign_in("u1", _PW)
+        for _ in range(3):
+            self.store.validate(token)
+        self.store.reset_password("u1", _PW2)
+        self.store.change_password("u1", _PW2, _PW)  # clears must_change after the reset
+        with self.assertRaises(AuthError):
+            self.store.validate(token)
+        token2 = self.store.sign_in("u1", _PW)
+        self.store.delete_user("u1")
+        with self.assertRaises(AuthError) as ctx:
+            self.store.validate(token2)
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-02")
 
 
 _OWNER = "S-1-5-21-111-222-333-1001"

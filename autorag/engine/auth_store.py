@@ -358,8 +358,11 @@ class AuthStore:
         self._audit("login_success", principal_id)
         return token
 
-    def validate(self, token: str) -> SessionClaims:
-        """Authoritative session check: signature, expiry, active user and current session generation."""
+    def validate(self, token: str, *, for_password_change: bool = False) -> SessionClaims:
+        """Authoritative session check on every call: signature, expiry, deletion, active, lock, first-login change, generation.
+
+        A user who must change the password gets a token that is accepted only with `for_password_change=True`.
+        """
         if self.codec is None:
             raise deny(self.svc)
         claims = self.codec.peek(token)
@@ -369,7 +372,19 @@ class AuthStore:
         revoked = AuthError(MSG_REVOKED, self.svc.get_message(MSG_REVOKED))
         if row is None or not row["active"]:
             raise revoked
-        return self.codec.verify(token, current_generation=int(row["session_generation"]))
+        verified = self.codec.verify(token, current_generation=int(row["session_generation"]))
+        now = self.clock()
+        if float(row["locked_until"]) > now:
+            minutes = int(math.ceil((float(row["locked_until"]) - now) / timedelta(minutes=1).total_seconds()))
+            raise AuthError(MSG_LOCKED, self.svc.get_message(MSG_LOCKED, minutes=minutes))
+        if row["must_change"] and not for_password_change:
+            raise AuthError(MSG_PASSWORD_CHANGE, self.svc.get_message(MSG_PASSWORD_CHANGE))
+        return verified
+
+    def change_password_with_token(self, token: str, old_password: str, new_password: str) -> None:
+        """The only action a first-login (must-change) token may perform."""
+        claims = self.validate(token, for_password_change=True)
+        self.change_password(claims.principal_id, old_password, new_password)
 
     def _require_user(self, conn: sqlite3.Connection, principal_id: str) -> sqlite3.Row:
         row = self._user(conn, principal_id)
