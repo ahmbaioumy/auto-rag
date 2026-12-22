@@ -850,5 +850,112 @@ class TestStep5QuestionLimit(unittest.TestCase):
         self.assertIn("SELECT", checked.upper())
 
 
+class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]})
+
+    def test_always_reread_atomic_swap_old_index_answers_until_complete(self) -> None:
+        db_path = self.tmp / "index.sqlite"
+        idx = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx.close)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+
+        old_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="legacy_term content"),),
+            text="legacy_term content",
+            raw_sha256="1" * 64,
+        )
+        old_cut = doc_ingest.cut_passages_and_pieces(old_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256)
+
+        new_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="fresh_term updated"),),
+            text="fresh_term updated",
+            raw_sha256="2" * 64,
+        )
+        _, cfg_64 = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]}, retrieval={"chunk_max_tokens": 64})
+        new_cut = doc_ingest.cut_passages_and_pieces(new_doc, doc_id="d1", folder="pub", config=cfg_64, svc=self.svc)
+
+        seen_during_build: list[str] = []
+
+        def _mid_build_query() -> None:
+            hits = idx.grouped_search("legacy_term", analyst, limit=5)
+            seen_during_build.extend(h.doc_id for h in hits)
+
+        idx.rebuild_index_atomic(
+            [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
+            config=cfg_64,
+            before_swap_hook=_mid_build_query,
+        )
+        self.assertEqual(seen_during_build, ["d1"])
+        self.assertEqual(idx.grouped_search("legacy_term", analyst, limit=5), [])
+        self.assertEqual([h.doc_id for h in idx.grouped_search("fresh_term", analyst, limit=5)], ["d1"])
+
+    def test_interrupted_swap_leaves_old_index_intact(self) -> None:
+        db_path = self.tmp / "index_fail.sqlite"
+        idx = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx.close)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+
+        old_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="stable_term content"),),
+            text="stable_term content",
+            raw_sha256="1" * 64,
+        )
+        old_cut = doc_ingest.cut_passages_and_pieces(old_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256)
+        old_fp = idx.index_status()["chunk_fingerprint"]
+
+        new_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="broken_term content"),),
+            text="broken_term content",
+            raw_sha256="2" * 64,
+        )
+        new_cut = doc_ingest.cut_passages_and_pieces(new_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+
+        def _abort() -> None:
+            raise RuntimeError("simulated crash before swap")
+
+        with self.assertRaises(RuntimeError):
+            idx.rebuild_index_atomic(
+                [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
+                config=self.cfg,
+                before_swap_hook=_abort,
+            )
+        self.assertEqual([h.doc_id for h in idx.grouped_search("stable_term", analyst, limit=5)], ["d1"])
+        self.assertEqual(idx.grouped_search("broken_term", analyst, limit=5), [])
+        self.assertEqual(idx.index_status()["chunk_fingerprint"], old_fp)
+
+    def test_mixed_size_incremental_add_rejected(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        doc1 = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="one two three"),),
+            text="one two three",
+            raw_sha256="1" * 64,
+        )
+        cut1 = doc_ingest.cut_passages_and_pieces(doc1, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(cut1, config=self.cfg, source_path=str(doc1.source_path), content_hash=doc1.raw_sha256)
+
+        _, cfg_64 = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]}, retrieval={"chunk_max_tokens": 64})
+        cut2 = doc_ingest.cut_passages_and_pieces(doc1, doc_id="d2", folder="pub", config=cfg_64, svc=self.svc)
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+            idx.add_passages_and_pieces(cut2, config=cfg_64, source_path=str(doc1.source_path), content_hash=doc1.raw_sha256)
+        self.assertEqual(ctx.exception.message_id, "MSG-DOC-06")
+
+
 if __name__ == "__main__":
     unittest.main()

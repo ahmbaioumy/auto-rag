@@ -7,14 +7,17 @@ abstract interface plus a refusal when the model folder is absent; no vectors ar
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
+import tempfile
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from autorag.engine.config import ConfigService, _REPO_ROOT
 from autorag.engine.path_allow import PathRejectedError, validate_path
@@ -82,6 +85,8 @@ class DocIndex:
         self._vectors_fts = str(_setting(self._svc, "vector_fts_table"))
         self._meta = str(_setting(self._svc, "meta_table"))
         self._pending = str(_setting(self._svc, "pending_table"))
+        self._sources = str(_setting(self._svc, "sources_table"))
+        self._db_path = str(path)
         self._word_re = re.compile(str(_setting(self._svc, "query_word_pattern")))
         self._conn = sqlite3.connect(str(path))
         tokenizer = str(_setting(self._svc, "tokenizer"))
@@ -114,6 +119,10 @@ class DocIndex:
         self._conn.execute(
             f"CREATE TABLE IF NOT EXISTS {self._pending} (doc_id TEXT PRIMARY KEY, source_path TEXT NOT NULL, "
             "content_hash TEXT NOT NULL, status TEXT NOT NULL)"
+        )
+        self._conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {self._sources} (doc_id TEXT PRIMARY KEY, source_path TEXT NOT NULL, "
+            "content_hash TEXT NOT NULL)"
         )
         self._conn.execute("CREATE TEMP TABLE IF NOT EXISTS allowed_ids (id INTEGER PRIMARY KEY)")
         self._conn.commit()
@@ -216,13 +225,27 @@ class DocIndex:
         mode_key = str(_setting(self._svc, "meta_mode_key"))
         hash_key = str(_setting(self._svc, "meta_model_hash_key"))
         notice_key = str(_setting(self._svc, "meta_notice_key"))
+        fp_key = str(_setting(self._svc, "meta_chunk_fingerprint_key"))
+        ver_key = str(_setting(self._svc, "meta_adapter_version_key"))
         pending_row = self._conn.execute(f"SELECT COUNT(*) FROM {self._pending}").fetchone()
         return {
             "mode": self._get_meta(mode_key),
             "model_hash": self._get_meta(hash_key),
             "pending_count": int(pending_row[0]) if pending_row else 0,
             "notice": self._get_meta(notice_key),
+            "chunk_fingerprint": self._get_meta(fp_key),
+            "adapter_version": self._get_meta(ver_key),
         }
+
+    def chunk_settings_fingerprint(self, config: EngineConfig, *, model_hash: str | None = None) -> str:
+        payload = {
+            "chunk_max_tokens": int(config.get("retrieval.chunk_max_tokens")),
+            "chunk_overlap_tokens": int(config.get("retrieval.chunk_overlap_tokens")),
+            "parent_max_words": int(config.get("retrieval.parent_max_words")),
+            "adapter_version": str(_setting(self._svc, "adapter_pad_fix_version")),
+            "model_hash": model_hash or "",
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
     def add_passages_and_pieces(
         self,
@@ -230,12 +253,23 @@ class DocIndex:
         *,
         vectors: Sequence[Sequence[float]] | None = None,
         model_hash: str | None = None,
+        config: EngineConfig | None = None,
+        source_path: str | None = None,
+        content_hash: str | None = None,
     ) -> None:
         mode_key = str(_setting(self._svc, "meta_mode_key"))
         hash_key = str(_setting(self._svc, "meta_model_hash_key"))
+        fp_key = str(_setting(self._svc, "meta_chunk_fingerprint_key"))
+        ver_key = str(_setting(self._svc, "meta_adapter_version_key"))
         existing_mode = self._get_meta(mode_key)
         if existing_mode is not None and existing_mode != cut.mode:
             refuse(self._svc, "MSG-DOC-09")
+        fp: str | None = None
+        if config is not None:
+            fp = self.chunk_settings_fingerprint(config, model_hash=model_hash)
+            existing_fp = self._get_meta(fp_key)
+            if existing_fp is not None and existing_fp != fp:
+                refuse(self._svc, "MSG-DOC-06")
         if vectors is not None and len(vectors) != len(cut.pieces):
             refuse(self._svc, "MSG-DOC-03", path="")
 
@@ -245,6 +279,15 @@ class DocIndex:
             self._set_meta(mode_key, cut.mode)
             if model_hash is not None:
                 self._set_meta(hash_key, model_hash)
+            if fp is not None:
+                self._set_meta(fp_key, fp)
+                self._set_meta(ver_key, str(_setting(self._svc, "adapter_pad_fix_version")))
+            if source_path is not None and content_hash is not None:
+                for doc_id in {p.doc_id for p in cut.parents}:
+                    self._conn.execute(
+                        f"INSERT OR REPLACE INTO {self._sources} (doc_id, source_path, content_hash) VALUES (?, ?, ?)",
+                        (doc_id, source_path, content_hash),
+                    )
             for parent in cut.parents:
                 self._conn.execute(
                     f"INSERT OR REPLACE INTO {self._parents} "
@@ -458,6 +501,76 @@ class DocIndex:
         if mode == tokens_mode and stored_hash == model_hash:
             return str(_setting(self._svc, "mode_change_catchup"))
         return str(_setting(self._svc, "mode_change_reread"))
+
+    def rebuild_index_atomic(
+        self,
+        items: Sequence[tuple[CutResult, Sequence[Sequence[float]] | None, str, str]],
+        *,
+        config: EngineConfig,
+        model_hash: str | None = None,
+        before_swap_hook: Callable[[], None] | None = None,
+    ) -> None:
+        """Build complete new index in a shadow DB so old index keeps answering until atomic swap."""
+        if self._db_path != ":memory:":
+            target = Path(self._db_path)
+            fd, tmp_name = tempfile.mkstemp(prefix=".idx_", suffix=".tmp", dir=str(target.parent))
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            shadow = DocIndex(tmp_path, svc=self._svc)
+            try:
+                for cut, vecs, src_path, c_hash in items:
+                    shadow.add_passages_and_pieces(
+                        cut,
+                        vectors=vecs,
+                        model_hash=model_hash,
+                        config=config,
+                        source_path=src_path,
+                        content_hash=c_hash,
+                    )
+                shadow.close()
+                if before_swap_hook is not None:
+                    before_swap_hook()
+                self._conn.close()
+                os.replace(tmp_path, target)
+                self._conn = sqlite3.connect(str(target))
+            except Exception:
+                try:
+                    shadow.close()
+                except Exception:
+                    pass
+                if tmp_path.exists():
+                    tmp_path.unlink()
+                raise
+            return
+
+        shadow = DocIndex(":memory:", svc=self._svc)
+        try:
+            for cut, vecs, src_path, c_hash in items:
+                shadow.add_passages_and_pieces(
+                    cut,
+                    vectors=vecs,
+                    model_hash=model_hash,
+                    config=config,
+                    source_path=src_path,
+                    content_hash=c_hash,
+                )
+            if before_swap_hook is not None:
+                before_swap_hook()
+            with self._conn:
+                for tbl in (self._parents, self._vectors, self._vectors_fts, self._meta, self._pending, self._sources):
+                    self._conn.execute(f"DELETE FROM {tbl}")
+                for tbl in (self._parents, self._vectors, self._meta, self._pending, self._sources):
+                    rows = shadow._conn.execute(f"SELECT * FROM {tbl}").fetchall()
+                    if rows:
+                        placeholders = ", ".join("?" for _ in rows[0])
+                        self._conn.executemany(f"INSERT INTO {tbl} VALUES ({placeholders})", rows)
+                fts_rows = shadow._conn.execute(f"SELECT rowid, search_text FROM {self._vectors_fts}").fetchall()
+                if fts_rows:
+                    self._conn.executemany(
+                        f"INSERT INTO {self._vectors_fts} (rowid, search_text) VALUES (?, ?)", fts_rows
+                    )
+        finally:
+            shadow.close()
 
 
 def rrf_fuse(rankings: Sequence[Sequence[str]], *, k: int) -> list[tuple[str, float]]:

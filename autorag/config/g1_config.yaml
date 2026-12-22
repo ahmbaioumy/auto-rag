@@ -363,9 +363,13 @@ doc_retrieval:
   vector_fts_table: doc_vectors_fts
   meta_table: doc_index_meta
   pending_table: doc_pending
+  sources_table: doc_sources
   meta_mode_key: "mode"
   meta_model_hash_key: "model_hash"
   meta_notice_key: "notice"
+  meta_chunk_fingerprint_key: "chunk_fingerprint"
+  meta_adapter_version_key: "adapter_version"
+  adapter_pad_fix_version: "onnx-tok-pad-v2"
   mode_change_catchup: "catchup"
   mode_change_reread: "full_reread"
   query_word_pattern: "\\w+"
