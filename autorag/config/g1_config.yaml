@@ -333,3 +333,4 @@ refresh_capture:
   ascii_max_codepoint: 127
   cron_field_count: 5
   hidden_salt_bytes: 16
+  hidden_salt_bytes_min: 16

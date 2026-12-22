@@ -444,6 +444,13 @@ class ConfigService:
         if got[-1] != names[-1]:
             raise ConfigError(self.get_message("MSG-KNW-10"))
 
+    def _validate_engine_floors(self) -> None:
+        """Fail closed: the per-generation salt must not be shorter than its floor (both are engine settings)."""
+        salt = self.engine_setting("refresh_capture", "hidden_salt_bytes")
+        floor = self.engine_setting("refresh_capture", "hidden_salt_bytes_min")
+        if isinstance(salt, bool) or not isinstance(salt, int) or isinstance(floor, bool) or not isinstance(floor, int) or salt < floor:
+            raise ConfigError(self.get_message("MSG-CFG-21", section="refresh_capture", key="hidden_salt_bytes"))
+
     def engine_setting(self, section: str, key: str) -> Any:
         """Return an operational engine setting from autorag/config/g1_config.yaml."""
         g1_cfg = load_proof_config(_G1_PATHS_CONFIG)
@@ -655,6 +662,7 @@ class ConfigService:
         )
         self._validate_sql_connections(cfg.get("sources.sql_connections"))
         self._validate_per_source_overrides(cfg.get("refresh.per_source_overrides"))
+        self._validate_engine_floors()
         return cfg
 
     def load(self) -> EngineConfig:

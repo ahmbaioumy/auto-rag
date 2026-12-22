@@ -72,6 +72,25 @@ class TestConfigService(unittest.TestCase):
             saved = self.service.save({"privacy": {"release_check_min_length": 4}}, target_path=target)
             self.assertEqual(saved.get("privacy.release_check_min_length"), 4)
 
+    def test_hidden_salt_bytes_floor_is_checked_at_load(self) -> None:
+        from unittest import mock
+
+        from autorag.engine import config as cfg_mod
+
+        original = cfg_mod._G1_PATHS_CONFIG.read_text(encoding="utf-8")
+        self.assertIn("  hidden_salt_bytes: 16\n", original)
+        with tempfile.TemporaryDirectory() as tmp:
+            for value, accepted in ((15, False), (16, True)):
+                path = Path(tmp) / f"g1_{value}.yaml"
+                path.write_text(original.replace("  hidden_salt_bytes: 16\n", f"  hidden_salt_bytes: {value}\n"), encoding="utf-8")
+                with mock.patch.object(cfg_mod, "_G1_PATHS_CONFIG", path):
+                    if accepted:
+                        self.assertIsInstance(ConfigService().load(), EngineConfig)
+                    else:
+                        with self.assertRaises(ConfigError) as ctx:
+                            ConfigService().load()
+                        self.assertIn("hidden_salt_bytes", str(ctx.exception))
+
     def test_rejects_wrong_type_save(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "cfg.yaml"
