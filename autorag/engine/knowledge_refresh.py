@@ -1284,6 +1284,7 @@ class AnswerOrchestrator:
         self._config_service = config_service or ConfigService()
         self._hidden_names_loader = hidden_names_loader
         self._cache: dict[rc.CacheIdentity, AnswerResponse] = {}
+        self._cache_items: dict[rc.CacheIdentity, tuple[str, ...]] = {}  # item ids behind each cached answer (admin record)
         self._cache_lock = threading.Lock()
 
     @staticmethod
@@ -1727,29 +1728,33 @@ class AnswerOrchestrator:
             return change()
 
     def _release(self, release: _Release, *, cached: AnswerResponse | None, items: Sequence[km.KnowledgeItem]) -> AnswerResponse:
-        """GATE OUT: ACL check, hide-list comparison, whole-object value check and hand-over under ONE lock.
+        """GATE OUT. The release point is defined ONCE, for fresh, cached and historical answers alike. Under ONE lock, in this order:
+        access check, emptied-item check, current hide list, whole-answer value check, admin audit row, cache write, and then
+        `return response` as the LAST statement inside the lock. A settings save (`ConfigService.save`, same lock) therefore waits
+        until the answer has left, and the next answer sees the new settings.
 
-        Fresh, cached and historical answers all pass here. Nothing slow runs inside the lock: it reads the settings file
-        and the hide list (no model, no SQL, no store write); the admin record is written after the lock is released."""
+        Inside the lock runs only a short local DB write (the audit row) plus file reads of settings and hide list: no model, no SQL
+        Server. If the audit row cannot be written the answer is refused (nothing is handed over unrecorded).
+        NAMED LIMIT: a settings file edited by hand (outside the app) between the check and the return is not covered by the lock;
+        the next answer reads the file fresh and is checked again."""
         handoff = release.handoff
-        if cached is None and any(i.unusable_reason == item_gate.EMPTIED for i in items):
-            # Nothing is left of an item after cleaning: refuse, never "allowed but empty".
-            self._audit_release_refused(_MSG_PRIVACY, release.source_ids)
-            return AnswerResponse(False, "", (), _MSG_PRIVACY, False, None, None)
         # Built before the lock from the prepare-time hide list; it is used only if the hide list is unchanged at the check.
         if cached is not None:
             text, evidence = cached.answer, cached.evidence_ids
+            item_ids = self._cache_items.get(handoff.cache_identity, ())
         else:
             text = "; ".join(t for t in (str(i.content.get("text", "")) for i in items) if t)
             evidence = tuple(f"{_EVIDENCE_PREFIX}{n}" for n, _ in enumerate(items, start=1))
+            item_ids = tuple(i.item_id for i in items)
         m_ans, m_ev, m_hist = self._mask_outputs(
             text, evidence, release.hist_label, mask_enabled=release.mask_enabled, hidden_names=release.effective_hidden
         )
-        outcome: str | None = None  # None = handed over
-        response: AnswerResponse | None = None
+        outcome: str | None = None
         with self.acl.coordination_lock(), self._cache_lock:
             if not self.recheck_before_release(handoff, tuple(release.allowed_sources)).allowed:
-                outcome = _MSG_ACL_CHANGED
+                outcome = _MSG_ACL_CHANGED  # access first: the same answer whatever else is wrong with the items
+            elif cached is None and any(i.unusable_reason == item_gate.EMPTIED for i in items):
+                outcome = _MSG_PRIVACY  # nothing is left of an item after cleaning: refuse, never "allowed but empty"
             else:
                 try:
                     cfg = self._config_service.load()
@@ -1771,24 +1776,29 @@ class AnswerOrchestrator:
                                 response = AnswerResponse(cached.allowed, m_ans, m_ev, cached.message_id, True, m_hist, handoff)
                             else:
                                 response = AnswerResponse(True, m_ans, m_ev, None, False, m_hist, handoff)
-                                self._cache[handoff.cache_identity] = response
-        if response is not None:
-            if cached is None:  # the admin record keeps what each neutral id stands for
-                self._audit_evidence_map(release.source_ids, response.evidence_ids, items)
-            return response
+                            if not self._audit_evidence_map(release.source_ids, response.evidence_ids, item_ids):
+                                outcome = _MSG_PRIVACY  # the admin record could not be written: nothing is handed over
+                            else:
+                                if cached is None:
+                                    self._cache[handoff.cache_identity] = response
+                                    self._cache_items[handoff.cache_identity] = item_ids
+                                return response
         if outcome == _MSG_ACL_CHANGED:
             return self._denied(_MSG_ACL_CHANGED, release.source_ids)
         self._audit_release_refused(outcome or _MSG_PRIVACY, release.source_ids)
         return AnswerResponse(False, "", (), outcome or _MSG_PRIVACY, False, None, None)
 
-    def _audit_evidence_map(self, source_ids: Sequence[str], evidence_ids: Sequence[str], items: Sequence[km.KnowledgeItem]) -> None:
+    def _audit_evidence_map(self, source_ids: Sequence[str], evidence_ids: Sequence[str], item_ids: Sequence[str]) -> bool:
+        """The admin record of what each neutral id stands for. False when it could not be written."""
         try:
             self.store._audit(  # noqa: SLF001
                 "answer_evidence_map", "PRV-EVIDENCE-01", source_ids=[str(s) for s in source_ids],
-                evidence={e: i.item_id for e, i in zip(evidence_ids, items)},
+                evidence=dict(zip(evidence_ids, item_ids)),
             )
-        except (OSError, sqlite3.Error, ks.StoreRefusedError) as exc:
+        except Exception as exc:
             _LOG.error("evidence_map_unrecorded err=%s", type(exc).__name__)
+            return False
+        return True
 
     def _audit_release_refused(self, message_id: str, source_ids: Sequence[str]) -> None:
         try:

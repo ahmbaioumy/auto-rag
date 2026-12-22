@@ -174,3 +174,81 @@ def test_settings_save_waits_for_the_release_lock(tmp_path: Path) -> None:
         assert not done.wait(0.5)  # blocked while a release could be in progress
     assert done.wait(30)
     worker.join(30)
+
+
+# ---- A1: the release point is defined once; the audit row and the cache write happen inside the lock ----
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_a_settings_save_started_during_the_audit_write_waits_for_the_answer(tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A1. On the old code the audit row was written AFTER the lock was released (and for a cached answer no row was written
+    at all): the save was not blocked -> fails at `assert not done.wait(0.5)` (cached: at `assert seen`)."""
+    import threading
+
+    service, store, orch = _settings_world(tmp_path)
+    if kind != "fresh":
+        assert _ask(orch, kind)[0].allowed
+        if kind == "historical":
+            orch._cache.clear()  # noqa: SLF001
+    real_audit = store._audit  # noqa: SLF001
+    seen: list[bool] = []
+    saved: list[threading.Thread] = []
+
+    def audit(kind_name: str, rule_id: str, **details):
+        if kind_name == "answer_evidence_map":
+            done = threading.Event()
+            worker = threading.Thread(target=lambda: (service.save({"auto_build": {"excluded_tables": ["label"]}}), done.set()))
+            worker.start()
+            saved.append(worker)
+            seen.append(not done.wait(0.5))  # the save must still be waiting while the row is written
+        return real_audit(kind_name, rule_id, **details)
+
+    monkeypatch.setattr(store, "_audit", audit)
+    res, _ = _ask(orch, kind)
+    assert seen and all(seen)
+    assert res.allowed
+    saved[0].join(30)
+    monkeypatch.undo()
+    nxt, _ = _ask(orch, kind)
+    assert not nxt.allowed or "Cedar" not in nxt.answer  # the next answer is refused or clean
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_an_answer_is_refused_when_its_audit_row_cannot_be_written(tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A1: nothing is handed over unrecorded (old code: handed over, error only logged)."""
+    _, store, orch = _settings_world(tmp_path)
+    if kind != "fresh":
+        assert _ask(orch, kind)[0].allowed
+        if kind == "historical":
+            orch._cache.clear()  # noqa: SLF001
+    real_audit = store._audit  # noqa: SLF001
+
+    def audit(kind_name: str, rule_id: str, **details):
+        if kind_name == "answer_evidence_map":
+            raise OSError("audit store unavailable")
+        return real_audit(kind_name, rule_id, **details)
+
+    monkeypatch.setattr(store, "_audit", audit)
+    res, _ = _ask(orch, kind)
+    assert not res.allowed and res.answer == "" and res.message_id == "MSG-PRV-01"
+
+
+def test_a_cached_answer_also_writes_an_evidence_map_row(tmp_path: Path) -> None:
+    _, store, orch = _settings_world(tmp_path)
+    first, _ = _ask(orch, "fresh")
+    second, _ = _ask(orch, "cached")
+    assert second.from_cache
+    rows = [e for e in store.audit_events() if e["kind"] == "answer_evidence_map"]
+    assert len(rows) == 2 and rows[0]["details"]["evidence"] == rows[1]["details"]["evidence"]
+    assert list(rows[1]["details"]["evidence"]) == list(first.evidence_ids)
+
+
+def test_an_emptied_item_for_a_revoked_user_gives_the_access_answer(tmp_path: Path) -> None:
+    """N3: access is checked before anything else. Old code: the emptied-item refusal (MSG-PRV-01) came first, so a user whose
+    access was just withdrawn got a different answer -> fails at message_id == 'MSG-ACL-02'."""
+    from autorag.tests.test_g5_refresh import _ready_world
+
+    store, orch, _ = _ready_world(tmp_path, {"text": "Cedar Desk", "row": {"owner": "Cedar Desk", "fact": "open"}}, column="fact", hidden=("owner",))
+    assert not _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc)).allowed  # sanity: emptied item alone refuses with PRV-01
+    res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc), on_after_final_check=lambda: orch.acl.revoke("alice", ("src_r",)))
+    assert not res.allowed and res.message_id == "MSG-ACL-02"
