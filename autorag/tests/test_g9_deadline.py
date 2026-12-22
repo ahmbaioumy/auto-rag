@@ -14,6 +14,7 @@ import httpx
 
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService
+from contextlib import closing
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.model_adapter import (
     CancelToken,
@@ -194,6 +195,107 @@ class TestDeadline(unittest.TestCase):
             rig = _Rig(Path(tmp), lambda r: httpx.Response(200, json=_OK), _slot())
             res = rig.adapter.complete_json("q", {"intent", "confidence"})
             self.assertEqual(res["parsed"]["intent"], "ok")
+
+
+class TestSingleReleasePoint(unittest.TestCase):
+    """The last stop/halt check and the release happen under one lock; a stopped answer is never returned."""
+
+    def _blocking_audit(self, rig: _Rig, in_audit: threading.Event, go: threading.Event) -> None:
+        real = rig.audit.record_event
+
+        def wrapper(**kwargs: Any) -> None:
+            if kwargs.get("kind") == "model_inference":
+                in_audit.set()
+                go.wait(60)
+            real(**kwargs)
+
+        rig.audit.record_event = wrapper  # type: ignore[method-assign]
+
+    def _events(self, rig: _Rig) -> list[tuple[str, str]]:
+        import sqlite3
+
+        with closing(sqlite3.connect(rig.audit.db_path)) as conn:
+            return [(r[0], r[1]) for r in conn.execute("SELECT event_type, details_json FROM audit_events ORDER BY id")]
+
+    def test_cancel_during_success_audit_never_returns_the_answer(self) -> None:
+        in_audit, go = threading.Event(), threading.Event()
+        with tempfile.TemporaryDirectory() as tmp:
+            rig = _Rig(Path(tmp), lambda r: httpx.Response(200, json=_OK), _slot())
+            self._blocking_audit(rig, in_audit, go)
+            token = CancelToken()
+            out: list[object] = []
+
+            def run() -> None:
+                try:
+                    out.append(rig.adapter.complete_json("q", {"intent", "confidence"}, cancel=token))
+                except Exception as exc:  # noqa: BLE001
+                    out.append(exc)
+
+            th = threading.Thread(target=run)
+            th.start()
+            self.assertTrue(in_audit.wait(60))
+            token.cancel()
+            go.set()
+            th.join(60)
+            self.assertIsInstance(out[0], ModelCancelledError)
+            kinds = [k for k, _d in self._events(rig)]
+            self.assertIn("result_discarded_on_stop", kinds)
+            detail = next(d for k, d in self._events(rig) if k == "result_discarded_on_stop")
+            self.assertIn("cancelled", detail)
+            self.assertEqual(rig.adapter._in_flight, 0)
+
+    def test_deadline_passing_during_success_audit_never_returns_the_answer(self) -> None:
+        in_audit, go = threading.Event(), threading.Event()
+        with tempfile.TemporaryDirectory() as tmp:
+            rig = _Rig(Path(tmp), lambda r: httpx.Response(200, json=_OK), _slot())
+            self._blocking_audit(rig, in_audit, go)
+            deadline = time.monotonic() + 25.0
+            out: list[object] = []
+
+            def run() -> None:
+                try:
+                    out.append(rig.adapter.complete_json("q", {"intent", "confidence"}, deadline=deadline))
+                except Exception as exc:  # noqa: BLE001
+                    out.append(exc)
+
+            th = threading.Thread(target=run)
+            th.start()
+            self.assertTrue(in_audit.wait(60), "audit was never reached (pre-admission work used the whole budget)")
+            while time.monotonic() < deadline:
+                time.sleep(0.05)
+            go.set()
+            th.join(60)
+            self.assertIsInstance(out[0], ModelDeadlineError)
+            self.assertIn("result_discarded_on_stop", [k for k, _d in self._events(rig)])
+
+    def test_cancel_cannot_interleave_with_the_release_check(self) -> None:
+        token = CancelToken()
+        started = threading.Event()
+        with token.hold_release() as cancelled_at_entry:
+            self.assertFalse(cancelled_at_entry)
+            th = threading.Thread(target=lambda: (started.set(), token.cancel()))
+            th.start()
+            self.assertTrue(started.wait(10))
+            time.sleep(0.2)
+            self.assertFalse(token.is_cancelled())  # cancel waits for the release decision
+        th.join(10)
+        self.assertTrue(token.is_cancelled())
+
+    def test_trickling_response_is_cut_at_the_total_deadline(self) -> None:
+        chunks_sent: list[int] = []
+
+        def slow_body() -> Any:
+            for i in range(120):
+                chunks_sent.append(i)
+                time.sleep(0.5)
+                yield b" "
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rig = _Rig(Path(tmp), lambda r: httpx.Response(200, content=slow_body()), _slot(retries=0, timeout=300.0))
+            t0 = time.monotonic()
+            with self.assertRaises(ModelDeadlineError):
+                rig.adapter.complete_json("q", {"intent", "confidence"}, deadline=t0 + 15.0)
+            self.assertLess(len(chunks_sent), 60)  # 120 chunks x 0.5 s = 60 s if the total budget were ignored
 
 
 if __name__ == "__main__":

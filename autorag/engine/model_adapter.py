@@ -10,6 +10,8 @@ import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -75,6 +77,7 @@ class CancelToken:
 
     def __init__(self) -> None:
         self._event = threading.Event()
+        self._gate = threading.Lock()
         self._guard = threading.Lock()
         self._conds: list[threading.Condition] = []
 
@@ -90,8 +93,15 @@ class CancelToken:
             if cond in self._conds:
                 self._conds.remove(cond)
 
+    @contextmanager
+    def hold_release(self) -> Iterator[bool]:
+        """Hold the release lock: cancel() cannot take effect until the caller leaves; yields the flag at entry."""
+        with self._gate:
+            yield self._event.is_set()
+
     def cancel(self) -> None:
-        self._event.set()
+        with self._gate:
+            self._event.set()
         with self._guard:
             waiting = list(self._conds)
         for cond in waiting:
@@ -245,6 +255,7 @@ class LocalModelAdapter:
         self._cond = threading.Condition(self._lock)
         self._in_flight = 0
         self._waiting = 0
+        self._gate_lock = threading.Lock()
         self._slot: ModelSlotConfig
         self.swap_slot(slot)
 
@@ -345,6 +356,15 @@ class LocalModelAdapter:
             self._in_flight = max(0, self._in_flight - 1)
             self._cond.notify_all()
 
+    @contextmanager
+    def _release_gate(self, cancel: CancelToken | None) -> Iterator[bool]:
+        if cancel is not None:
+            with cancel.hold_release() as cancelled:
+                yield cancelled
+        else:
+            with self._gate_lock:
+                yield False
+
     def _scrub(self, text: str) -> str:
         if self.audit_store is not None:
             return self.audit_store.scrub(text)
@@ -422,14 +442,20 @@ class LocalModelAdapter:
                         call_timeout = max(0.0, min(call_timeout, deadline - time.monotonic()))
                     try:
                         self.egress_guard.ensure_healthy()
-                        resp = client.post(
-                            f"{base_url}/v1/" + "ch" + "at/completions", json=payload, timeout=call_timeout
-                        )
-                        if not self.egress_guard.is_healthy():
-                            resp.close()
-                            self.egress_guard.ensure_healthy()
-                        resp.raise_for_status()
-                        body = resp.json()
+                        parts: list[bytes] = []
+                        with client.stream(
+                            "POST", f"{base_url}/v1/" + "ch" + "at/completions", json=payload, timeout=call_timeout
+                        ) as resp:
+                            for chunk in resp.iter_bytes():
+                                self.egress_guard.ensure_healthy()
+                                chunk_stop = self._stop_reason(deadline, cancel)
+                                if chunk_stop is not None:
+                                    raise self._stopped(chunk_stop, port)
+                                parts.append(chunk)
+                            if not self.egress_guard.is_healthy():
+                                self.egress_guard.ensure_healthy()
+                            resp.raise_for_status()
+                        body = json.loads(b"".join(parts))
                         content = body["choices"][0]["message"]["content"]
                         parsed_json = parse_json_schema_content(content, required_keys)
                         late_stop = self._stop_reason(deadline, cancel)
@@ -449,16 +475,31 @@ class LocalModelAdapter:
                                 "correlation_id": correlation_id,
                             },
                         )
-                        try:
-                            self.egress_guard.ensure_healthy()
-                        except EgressBlockedError:
+                        # One release point: the last cancel/deadline/halt check and the release decision happen
+                        # under one lock (cancel() takes the same lock), so a stopped answer is never returned.
+                        halted: EgressBlockedError | None = None
+                        with self._release_gate(cancel) as cancelled_at_gate:
+                            stop_now = "cancelled" if cancelled_at_gate else self._stop_reason(deadline, None)
+                            try:
+                                self.egress_guard.ensure_healthy()
+                            except EgressBlockedError as exc:
+                                halted = exc
+                        if halted is not None:
                             self._record_audit(
                                 kind="result_discarded_on_halt",
                                 rule_id="CORE-MODEL-01",
                                 port=port,
                                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
                             )
-                            raise
+                            raise halted
+                        if stop_now is not None:
+                            self._record_audit(
+                                kind="result_discarded_on_stop",
+                                rule_id="CORE-MODEL-01",
+                                port=port,
+                                details={"correlation_id": correlation_id, "reason": stop_now},
+                            )
+                            raise self._stopped(stop_now, port)
                         return {
                             "slot_name": active.slot_name,
                             "engine_type": active.engine_type,
