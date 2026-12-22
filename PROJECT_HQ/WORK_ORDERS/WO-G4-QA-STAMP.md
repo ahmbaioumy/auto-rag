@@ -9,3 +9,17 @@
 - Order with G5: G5 S0 freezes `G5-REFRESH-CONTRACT.md` + typed interface first; G4 S-A starts after that freeze; G4 reads/uses G5-owned modules only; strings/schema/config.py edits are sequenced.
 - Gate rules: zero internet; bind 127.0.0.1; zero admin (`OWN-19`); test harness writes only to the local dummy SQLEXPRESS DBs, app connector read-only, never company data (`OWNER-SQL-02` stays carried); affected test modules locally, full suite on CI; never run build_golden.py, run_core_harness.py, build_v64_bundle.py (without --check).
 - Approved to start: S-A after the G3 push and the G5 S0 contract freeze; then S-B.
+
+## Oracle freeze (2026-12-22)
+
+Sealed commit `0cc4780`, 51 questions. Hashes only; the files stay sealed.
+
+| File | SHA-256 |
+|---|---|
+| questions.json | `15258f6a93a794a7ecdb0146ed1f841940b22a8186e78d70adfdaa92ba8a972f` |
+| synthetic_rows.json | `6cef7be1abac7086a9859151b4e0e02ba4d3adc8aa6cc9497fe8f650ec250dd3` |
+| oracle.json | `ebffcaff4962c848147372c85ff89a230a71f1f686a02d501d2adde8b11300c5` |
+| traps.json | `f6a0f97831f013e4e7797843de2f43aa008238acad0195ab03c14752cf4c40ef` |
+| oracle_manifest.json | `5480a98006a997c0653996a2455c06eb12e1a490eaf6bf46e1118ac42b526918` |
+| COVERAGE.md | `a5dd37e19ec2541bc98aee1bd1ffbe452090013cf21e7702a09fca40e4385a66` |
+| DERIVATION.md | `b93aaa4e5dd16ef5f8b44fac096e5cf689fefa785ece4e8b494eca5a9f072b13` |
