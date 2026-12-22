@@ -51,7 +51,7 @@ def _make_guard_and_audit(tmp_dir: Path) -> tuple[ConfigService, EgressGuard, Au
 
 
 class TestModelAdapter(unittest.TestCase):
-    def test_f4_model_success_audit_halt_discards_result(self) -> None:
+    def test_f4_halt_before_the_release_decision_discards_result_and_writes_no_ok_status(self) -> None:
         from autorag.engine.egress_guard import EgressBlockedError
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -68,34 +68,15 @@ class TestModelAdapter(unittest.TestCase):
                     "content": '{"intent":"metric_query","confidence":"high"}'
                 }}]})),
             )
-            locker = sqlite3.connect(audit.db_path, timeout=0)
-            locker.execute("BEGIN IMMEDIATE")
-            entered = threading.Event()
-            result: list[object] = []
-            original_record = audit.record_event
+            real_mask = adapter._mask_final
 
-            def _signal_then_record(**kwargs: object) -> None:
-                entered.set()
-                original_record(**kwargs)
+            def _halt_then_mask(result: dict[str, object]) -> dict[str, object]:
+                guard.halt(reason="f4_halt_before_release")  # after the early checks, before the release decision
+                return real_mask(result)
 
-            def _complete() -> None:
-                try:
-                    result.append(adapter.complete_json("question", {"intent", "confidence"}))
-                except Exception as exc:
-                    result.append(exc)
-
-            with patch.object(audit, "record_event", side_effect=_signal_then_record):
-                worker = threading.Thread(target=_complete, daemon=True)
-                worker.start()
-                self.assertTrue(entered.wait(timeout=2.0))
-                time.sleep(0.1)
-                guard.state = "EGRESS_HALTED"
-                locker.rollback()
-                worker.join(timeout=3.0)
-            locker.close()
-            self.assertFalse(worker.is_alive())
-            self.assertEqual(len(result), 1)
-            self.assertIsInstance(result[0], EgressBlockedError)
+            adapter._mask_final = _halt_then_mask  # type: ignore[method-assign]
+            with self.assertRaises(EgressBlockedError):
+                adapter.complete_json("question", {"intent", "confidence"})
             self.assertTrue(audit.verify_chain())
             conn = sqlite3.connect(audit.db_path)
             try:
@@ -105,12 +86,10 @@ class TestModelAdapter(unittest.TestCase):
             finally:
                 conn.close()
             kinds = [r[0] for r in rows]
-            self.assertIn("model_inference", kinds)
+            self.assertNotIn("model_inference", kinds)  # status "ok" is written only for an answer that was released
             self.assertIn("result_discarded_on_halt", kinds)
-            inf_details = json.loads(next(r[1] for r in rows if r[0] == "model_inference"))
             comp_details = json.loads(next(r[1] for r in rows if r[0] == "result_discarded_on_halt"))
-            self.assertTrue(inf_details.get("correlation_id"))
-            self.assertEqual(comp_details.get("correlation_id"), inf_details.get("correlation_id"))
+            self.assertTrue(comp_details.get("correlation_id"))
             self.assertEqual(comp_details.get("reason"), "EGRESS_HALTED")
 
     def test_rejects_non_loopback_endpoint_off_host_007(self) -> None:

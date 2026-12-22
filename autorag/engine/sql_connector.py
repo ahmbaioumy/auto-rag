@@ -26,7 +26,7 @@ from autorag.engine.config import (
     is_loopback_server,
     is_owner_sql_02_verified,
 )
-from autorag.engine.egress_guard import EgressBlockedError, EgressGuard, LoopbackForwarder
+from autorag.engine.egress_guard import RELEASE_LOCK, EgressBlockedError, EgressGuard, LoopbackForwarder
 from autorag.engine.sql_guard import validate_and_bound_sql
 from autorag.engine.tds_tls import connect_tds_tls, get_tds_tls_protocol_version
 
@@ -826,7 +826,8 @@ class ReadOnlySqlConnector:
             },
         )
         try:
-            self._egress_guard.ensure_healthy()
+            with RELEASE_LOCK:  # the release check and halt() never interleave (same lock as the model answer release)
+                self._egress_guard.ensure_healthy()
         except EgressBlockedError:
             rows.clear()
             self._audit(

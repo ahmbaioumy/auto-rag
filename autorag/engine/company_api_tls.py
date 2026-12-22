@@ -17,6 +17,7 @@ import truststore
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.egress_guard import (
+    RELEASE_LOCK,
     EgressBlockedError,
     EgressGuard,
     build_guarded_httpx_client,
@@ -297,7 +298,9 @@ def send_company_api_request(
             headers={"Authorization": f"Bearer {api_key}"},
             json={"model": model_id, "context": context_text},
         )
-        if not guard.is_healthy():
+        with RELEASE_LOCK:  # the release check and halt() never interleave (same lock as the model answer release)
+            healthy = guard.is_healthy()
+        if not healthy:
             response.close()
             audit_store.record_event(
                 kind="result_discarded_on_halt",
