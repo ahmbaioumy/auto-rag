@@ -446,6 +446,70 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
             self.assertTrue(cfg_path.is_file())
             self.assertIsNotNone(saved.doc_worker)
 
+    def test_build_child_env_forces_pythonnousersite(self) -> None:
+        """Child env always sets PYTHONNOUSERSITE=1 regardless of caller env or case."""
+        env_default = acw._build_child_env(None)  # noqa: SLF001
+        self.assertEqual(env_default["PYTHONNOUSERSITE"], "1")
+        env_override = acw._build_child_env({"PYTHONNOUSERSITE": "0", "FOO": "bar"})  # noqa: SLF001
+        self.assertEqual(env_override["PYTHONNOUSERSITE"], "1")
+        self.assertEqual(env_override["FOO"], "bar")
+        env_lower = acw._build_child_env({"pythonnousersite": "0"})  # noqa: SLF001
+        self.assertEqual(env_lower["PYTHONNOUSERSITE"], "1")
+        self.assertNotIn("pythonnousersite", env_lower)
+
+    def test_child_cannot_import_planted_user_site_package(self) -> None:
+        """A planted package under APPDATA/Python/Python312/site-packages is NOT importable in the worker child."""
+        if os.name != "nt":
+            self.skipTest("Windows AppContainer test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            inputs = root / "inputs"
+            fake_appdata = root / "appdata"
+            pkg_dir = fake_appdata / "Python" / "Python312" / "site-packages" / "autorag_planted_pkg"
+            work.mkdir()
+            inputs.mkdir()
+            pkg_dir.mkdir(parents=True)
+            (pkg_dir / "__init__.py").write_text("PLANTED = True\n", encoding="utf-8")
+            script = inputs / "probe_user_site.py"
+            script.write_text(
+                "import json, os, site, sys\n"
+                "try:\n"
+                "    import autorag_planted_pkg\n"
+                "    imported = True\n"
+                "except ImportError:\n"
+                "    imported = False\n"
+                "sys.stdout.write(json.dumps({\n"
+                "    'imported': imported,\n"
+                "    'pythonnousersite': os.environ.get('PYTHONNOUSERSITE'),\n"
+                "    'enable_user_site': site.ENABLE_USER_SITE,\n"
+                "}) + '\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            child_env = dict(os.environ)
+            child_env["APPDATA"] = str(fake_appdata)
+            worker = acw.launch_worker(
+                executable=self.python_exe,
+                args=["-B", "-u", str(script)],
+                runtime_dirs=[self.python_exe.parent],
+                model_dirs=[],
+                input_dirs=[inputs, fake_appdata],
+                work_dir=work,
+                env=child_env,
+                svc=self.svc,
+            )
+            try:
+                reply = json.loads(worker.read_line(timeout_sec=15.0))
+                rc = worker.wait(timeout_sec=15.0)
+            finally:
+                worker.teardown()
+
+            self.assertEqual(rc, 0)
+            self.assertFalse(reply["imported"])
+            self.assertEqual(reply["pythonnousersite"], "1")
+            self.assertFalse(reply["enable_user_site"])
+
 
 if __name__ == "__main__":
     unittest.main()

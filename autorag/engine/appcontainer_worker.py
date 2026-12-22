@@ -498,6 +498,14 @@ def _quote_cmd(exe: Path, args: Sequence[str]) -> str:
     return subprocess.list2cmdline([str(exe), *args])
 
 
+def _build_child_env(env: dict[str, str] | None) -> dict[str, str]:
+    """Copy caller/current env and force PYTHONNOUSERSITE=1 so user-site packages never load."""
+    source = os.environ if env is None else env
+    child_env = {k: v for k, v in source.items() if k.upper() != "PYTHONNOUSERSITE"}
+    child_env["PYTHONNOUSERSITE"] = "1"
+    return child_env
+
+
 class AppContainerWorker:
     """Running zero-capability AppContainer worker connected over anonymous pipes."""
 
@@ -800,9 +808,8 @@ def launch_worker(
             | int(_setting(svc, "win32_create_no_window"))
             | int(_setting(svc, "win32_create_unicode_env"))
         )
-        env_block = None
-        if env is not None:
-            env_block = "".join(f"{k}={v}\0" for k, v in env.items()) + "\0"
+        child_env = _build_child_env(env)
+        env_block = "".join(f"{k}={v}\0" for k, v in child_env.items()) + "\0"
 
         kernel32.CreateProcessW.argtypes = [
             wintypes.LPCWSTR,

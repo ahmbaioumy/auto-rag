@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -226,12 +230,36 @@ class TestEmbeddingBoundary(unittest.TestCase):
             doc_index.load_embedding_provider(self.tmp / "emb")
         self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
 
-    def test_present_files_still_refused_no_engine(self) -> None:
+    def test_present_files_empty_manifest_refused_incomplete(self) -> None:
         emb = self.tmp / "emb"
         emb.mkdir()
         (emb / "manifest.json").write_text("{}", encoding="utf-8")
         with self.assertRaises(doc_ingest.DocRefusal) as ctx:
             doc_index.load_embedding_provider(emb)
+        self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
+
+    def test_present_files_still_refused_no_engine(self) -> None:
+        emb = self.tmp / "emb_no_engine"
+        emb.mkdir()
+        onnx_bytes = b"fake-onnx-model-bytes"
+        tok_bytes = b'{"model": {"type": "WordPiece"}}'
+        (emb / "model_qint8.onnx").write_bytes(onnx_bytes)
+        (emb / "tokenizer.json").write_bytes(tok_bytes)
+        pins = {
+            "model_qint8.onnx": hashlib.sha256(onnx_bytes).hexdigest(),
+            "tokenizer.json": hashlib.sha256(tok_bytes).hexdigest(),
+        }
+        manifest = {
+            "model_file": "model_qint8.onnx",
+            "tokenizer_file": "tokenizer.json",
+            "format": "onnx",
+            "dimension": 384,
+            "files": {name: {"sha256": digest, "size": len((emb / name).read_bytes())} for name, digest in pins.items()},
+        }
+        (emb / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with mock.patch.dict(sys.modules, {"onnxruntime": None}):
+            with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+                doc_index.load_embedding_provider(emb, expected_hashes=pins)
         self.assertEqual(ctx.exception.message_id, "MSG-DOC-09")
 
     def test_web_and_network_paths_rejected(self) -> None:
@@ -2329,10 +2357,18 @@ class TestFix2eRightsOffsetsTokenizerMinors(unittest.TestCase):
         idx = doc_index.DocIndex(":memory:", svc=self.svc)
         self.addCleanup(idx.close)
         idx.add_passages_and_pieces(cut)
+        parent_id = cut.parents[0].parent_id
         for role in ("hr", "finance", "analyst"):
             p = doc_index.Principal(user=role, roles=frozenset({role}), is_admin=False)
             self.assertEqual(idx.grouped_search("NOBODY_SECRET_ZZZ", p, limit=5), [])
-            self.assertNotIn("NOBODY_SECRET_ZZZ", idx.parent_text(cut.parents[0].parent_id, p))
+            if role == "hr":
+                pt = idx.parent_text(parent_id, p)
+                self.assertIn("a" * 20, pt)
+                self.assertNotIn("NOBODY_SECRET_ZZZ", pt)
+            else:
+                with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+                    idx.parent_text(parent_id, p)
+                self.assertEqual(ctx.exception.message_id, "MSG-DOC-11")
 
     def test_offsets_not_null_and_store_refuses_missing_or_out_of_range(self) -> None:
         idx = doc_index.DocIndex(":memory:", svc=self.svc)
@@ -2521,6 +2557,289 @@ class TestFix2eRightsOffsetsTokenizerMinors(unittest.TestCase):
         parent_selects = [q for q in sql_log if "FROM doc_parents" in q]
         self.assertEqual(len(parent_selects), 1)
         self.assertIn("WHERE parent_id IN", parent_selects[0])
+
+
+class _ConnSelectHookProxy:
+    """Thin proxy over sqlite3.Connection that runs a one-shot hook after a matching SELECT."""
+
+    def __init__(self, real_conn: sqlite3.Connection, trigger_substring: str, hook: object) -> None:
+        self._real = real_conn
+        self._trigger = trigger_substring
+        self._hook = hook
+        self._fired = False
+
+    def execute(self, sql: str, *args: object, **kwargs: object) -> sqlite3.Cursor:
+        cur = self._real.execute(sql, *args, **kwargs)
+        if not self._fired and self._trigger in sql:
+            self._fired = True
+            self._hook()  # type: ignore[operator]
+        return cur
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
+
+
+class TestFix2hReadTransactionsAndNoWrites(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(
+            self.tmp,
+            documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst", "hr"]}]},
+            retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 8},
+        )
+
+    def _make_cut(self, doc_id: str, text: str, *, raw_sha: str, roles: tuple[str, ...] = ("analyst",)):
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / f"{doc_id}.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text=text),),
+            text=text,
+            raw_sha256=raw_sha,
+        )
+        return doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc),
+            doc_id=doc_id,
+            folder="pub",
+            config=self.cfg,
+            svc=self.svc,
+        )
+
+    def _make_chunk(self, chunk_id: str, doc_id: str, text: str, roles: tuple[str, ...] = ("analyst",)):
+        return doc_ingest.Chunk(
+            chunk_id=chunk_id,
+            doc_id=doc_id,
+            ordinal=0,
+            start=0,
+            end=len(text),
+            text=text,
+            search_text=text,
+            structure="S",
+            content_hash="c" * 64,
+            folder="pub",
+            allowed_roles=roles,
+            deny_roles=(),
+            admin_only=False,
+            authoritative=False,
+        )
+
+    def test_no_open_transaction_after_every_public_read_refusal_and_error(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        idx.add([self._make_chunk("d0#c0", "d0", "alpha keyword body")])
+        cut = self._make_cut("d1", "alpha keyword passage", raw_sha="1" * 64)
+        idx.add_passages_and_pieces(cut, config=self.cfg, source_path="d1.md", content_hash="1" * 64)
+        parent_id = cut.parents[0].parent_id
+
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        outsider = doc_index.Principal(user="o", roles=frozenset({"guest"}), is_admin=False)
+
+        # Normal read paths
+        self.assertEqual(len(idx.search("alpha", analyst, limit=5)), 1)
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+        self.assertEqual(idx.search("alpha", outsider, limit=5), [])
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+        self.assertEqual(len(idx.grouped_search("alpha", analyst, limit=5)), 1)
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+        self.assertEqual(idx.grouped_search("alpha", outsider, limit=5), [])
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+        self.assertIn("alpha", idx.parent_text(parent_id, analyst))
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+        self.assertIn("alpha", idx.chunk_text("d0#c0", analyst))
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+        self.assertIsNotNone(idx.index_status())
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+        self.assertGreaterEqual(idx.current_change_seq(), 1)
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+        self.assertIsInstance(idx.reconcile_model_return("m1"), str)
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+
+        # Refusal paths
+        with self.assertRaises(doc_ingest.DocRefusal):
+            idx.parent_text(parent_id, outsider)
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+        with self.assertRaises(doc_ingest.DocRefusal):
+            idx.chunk_text("d0#c0", outsider)
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+        with self.assertRaises(doc_ingest.DocRefusal):
+            idx.grouped_search("alpha", analyst, limit=5, query_vector=[1.0, 0.0])
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+
+        # Error paths
+        class _BoomProvider(doc_index.EmbeddingProvider):
+            @property
+            def dimension(self) -> int:
+                return 2
+
+            def embed(self, texts):
+                raise RuntimeError("embed boom")
+
+        with mock.patch.object(idx, "_get_meta", return_value="tokens"):
+            with self.assertRaises(RuntimeError):
+                idx.grouped_search("alpha", analyst, limit=5, provider=_BoomProvider())
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+
+        with mock.patch.object(doc_index, "may_see", side_effect=RuntimeError("acl boom")):
+            with self.assertRaises(RuntimeError):
+                idx.parent_text(parent_id, analyst)
+        self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+
+    def test_question_rebuild_question_single_and_two_connections(self) -> None:
+        db_path = self.tmp / "qrq.sqlite"
+        idx_a = doc_index.DocIndex(db_path, svc=self.svc)
+        idx_b = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx_a.close)
+        self.addCleanup(idx_b.close)
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+
+        idx_a.add([self._make_chunk("c0", "dc", "chunkterm hello")])
+        cut_v1 = self._make_cut("d1", "oldterm alpha", raw_sha="1" * 64)
+        idx_a.add_passages_and_pieces(cut_v1, config=self.cfg, source_path="d1.md", content_hash="1" * 64)
+
+        # Single connection: question -> rebuild -> question
+        self.assertEqual(len(idx_a.search("chunkterm", analyst, limit=5)), 1)
+        self.assertEqual([h.doc_id for h in idx_a.grouped_search("oldterm", analyst, limit=5)], ["d1"])
+        cut_v2 = self._make_cut("d1", "midterm beta", raw_sha="2" * 64)
+        idx_a.rebuild_index_atomic(
+            [(cut_v2, None, "d1.md", "2" * 64)],
+            config=self.cfg,
+            start_seq=idx_a.current_change_seq(),
+        )
+        self.assertEqual(idx_a.grouped_search("oldterm", analyst, limit=5), [])
+        self.assertEqual([h.doc_id for h in idx_a.grouped_search("midterm", analyst, limit=5)], ["d1"])
+
+        # Two connections: question on A -> rebuild on B -> question on A
+        self.assertEqual(len(idx_a.search("chunkterm", analyst, limit=5)), 1)
+        self.assertEqual([h.doc_id for h in idx_a.grouped_search("midterm", analyst, limit=5)], ["d1"])
+        cut_v3 = self._make_cut("d1", "newterm gamma", raw_sha="3" * 64)
+        idx_b.rebuild_index_atomic(
+            [(cut_v3, None, "d1.md", "3" * 64)],
+            config=self.cfg,
+            start_seq=idx_b.current_change_seq(),
+        )
+        self.assertEqual(idx_a.grouped_search("midterm", analyst, limit=5), [])
+        self.assertEqual([h.doc_id for h in idx_a.grouped_search("newterm", analyst, limit=5)], ["d1"])
+
+    def test_delete_and_acl_change_on_conn_a_visible_on_conn_b(self) -> None:
+        db_path = self.tmp / "sync_ab.sqlite"
+        idx_a = doc_index.DocIndex(db_path, svc=self.svc)
+        idx_b = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx_a.close)
+        self.addCleanup(idx_b.close)
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        hr = doc_index.Principal(user="h", roles=frozenset({"hr"}), is_admin=False)
+
+        cut1 = self._make_cut("d1", "deltoken content", raw_sha="1" * 64)
+        cut2 = self._make_cut("d2", "acltoken content", raw_sha="2" * 64)
+        idx_a.add_passages_and_pieces(cut1, config=self.cfg, source_path="d1.md", content_hash="1" * 64)
+        idx_a.add_passages_and_pieces(cut2, config=self.cfg, source_path="d2.md", content_hash="2" * 64)
+
+        self.assertEqual([h.doc_id for h in idx_b.grouped_search("deltoken", analyst, limit=5)], ["d1"])
+        self.assertEqual([h.doc_id for h in idx_b.grouped_search("acltoken", analyst, limit=5)], ["d2"])
+
+        idx_a.delete_document("d1")
+        self.assertEqual(idx_b.grouped_search("deltoken", analyst, limit=5), [])
+
+        idx_a.update_document_acl("d2", allowed_roles=("hr",), deny_roles=(), admin_only=False)
+        self.assertEqual(idx_b.grouped_search("acltoken", analyst, limit=5), [])
+        self.assertEqual([h.doc_id for h in idx_b.grouped_search("acltoken", hr, limit=5)], ["d2"])
+
+    def test_swap_injected_between_selects_never_mixes_old_positions_with_new_text(self) -> None:
+        db_path = self.tmp / "swap_race.sqlite"
+        idx_reader = doc_index.DocIndex(db_path, svc=self.svc)
+        idx_writer = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx_reader.close)
+        self.addCleanup(idx_writer.close)
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+
+        old_text = "OLD_PUBLIC_AAA OLD_HIDDEN_BBB"
+        new_text = "NEW_HIDDEN_XXX NEW_PUBLIC_YYY"
+        parent_id = "race:s:0"
+
+        old_parent = doc_ingest.ParentPassage(
+            parent_id=parent_id, doc_id="race", section_label="S", ordinal=0,
+            text=old_text, allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        old_p0 = doc_ingest.PieceItem(
+            piece_id="race:s:0#p0", parent_id=parent_id, doc_id="race", ordinal=0,
+            text="OLD_PUBLIC_AAA", search_text="OLD_PUBLIC_AAA", structure="S", token_count=1,
+            allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            own_allowed_roles=("analyst",), start_offset=0, end_offset=14,
+        )
+        old_p1 = doc_ingest.PieceItem(
+            piece_id="race:s:0#p1", parent_id=parent_id, doc_id="race", ordinal=1,
+            text="OLD_HIDDEN_BBB", search_text="OLD_HIDDEN_BBB", structure="S", token_count=1,
+            allowed_roles=("hr",), deny_roles=(), admin_only=False, authoritative=False,
+            own_allowed_roles=("hr",), start_offset=15, end_offset=29,
+        )
+        old_cut = doc_ingest.CutResult(mode="words", parents=(old_parent,), pieces=(old_p0, old_p1), gated_sha256="a" * 64)
+
+        new_parent = doc_ingest.ParentPassage(
+            parent_id=parent_id, doc_id="race", section_label="S", ordinal=0,
+            text=new_text, allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        new_p0 = doc_ingest.PieceItem(
+            piece_id="race:s:0#p0", parent_id=parent_id, doc_id="race", ordinal=0,
+            text="NEW_HIDDEN_XXX", search_text="NEW_HIDDEN_XXX", structure="S", token_count=1,
+            allowed_roles=("hr",), deny_roles=(), admin_only=False, authoritative=False,
+            own_allowed_roles=("hr",), start_offset=0, end_offset=14,
+        )
+        new_p1 = doc_ingest.PieceItem(
+            piece_id="race:s:0#p1", parent_id=parent_id, doc_id="race", ordinal=1,
+            text="NEW_PUBLIC_YYY", search_text="NEW_PUBLIC_YYY", structure="S", token_count=1,
+            allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            own_allowed_roles=("analyst",), start_offset=15, end_offset=29,
+        )
+        new_cut = doc_ingest.CutResult(mode="words", parents=(new_parent,), pieces=(new_p0, new_p1), gated_sha256="b" * 64)
+
+        idx_writer.add_passages_and_pieces(old_cut, config=self.cfg, source_path="race.md", content_hash="a" * 64)
+
+        swap_errors: list[Exception] = []
+
+        def _inject_swap() -> None:
+            try:
+                idx_writer.rebuild_index_atomic(
+                    [(new_cut, None, "race.md", "b" * 64)],
+                    config=self.cfg,
+                    start_seq=idx_writer.current_change_seq(),
+                )
+            except sqlite3.OperationalError as exc:
+                swap_errors.append(exc)
+
+        real_conn = idx_reader._conn  # noqa: SLF001
+        idx_reader._conn = _ConnSelectHookProxy(real_conn, "FROM doc_parents", _inject_swap)  # type: ignore[assignment]  # noqa: SLF001
+        try:
+            text_seen = idx_reader.parent_text(parent_id, analyst)
+        finally:
+            idx_reader._conn = real_conn  # noqa: SLF001
+
+        self.assertFalse(idx_reader._conn.in_transaction)  # noqa: SLF001
+        self.assertEqual(text_seen, "OLD_PUBLIC_AAA")
+        self.assertNotIn("OLD_HIDDEN_BBB", text_seen)
+        self.assertNotIn("NEW_HIDDEN_XXX", text_seen)
+
+        # Same check for grouped_search: inject swap after reading doc_vectors, before reading doc_parents.
+        swap_errors.clear()
+        idx_reader._conn = _ConnSelectHookProxy(real_conn, "FROM doc_vectors", _inject_swap)  # type: ignore[assignment]  # noqa: SLF001
+        try:
+            hits = idx_reader.grouped_search("OLD_PUBLIC_AAA", analyst, limit=5)
+        finally:
+            idx_reader._conn = real_conn  # noqa: SLF001
+
+        self.assertFalse(idx_reader._conn.in_transaction)  # noqa: SLF001
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].text, "OLD_PUBLIC_AAA")
+        self.assertNotIn("NEW_HIDDEN_XXX", hits[0].text)
+        self.assertNotIn("OLD_HIDDEN_BBB", hits[0].text)
+
+        # After the read transaction ends, a rebuild on writer succeeds and reader sees new consistent state.
+        idx_writer.rebuild_index_atomic(
+            [(new_cut, None, "race.md", "b" * 64)],
+            config=self.cfg,
+            start_seq=idx_writer.current_change_seq(),
+        )
+        self.assertEqual(idx_reader.parent_text(parent_id, analyst), "NEW_PUBLIC_YYY")
 
 
 if __name__ == "__main__":

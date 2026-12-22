@@ -16,9 +16,10 @@ import re
 import sqlite3
 import tempfile
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 from autorag.engine.config import ConfigService, _REPO_ROOT
 from autorag.engine.path_allow import PathRejectedError, validate_path
@@ -223,11 +224,22 @@ class DocIndex:
             f"CREATE TABLE IF NOT EXISTS {self._change_log} "
             "(seq INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL, op TEXT NOT NULL, payload TEXT NOT NULL)"
         )
-        self._conn.execute("CREATE TEMP TABLE IF NOT EXISTS allowed_ids (id INTEGER PRIMARY KEY)")
         self._conn.commit()
 
     def close(self) -> None:
         self._conn.close()
+
+    @contextmanager
+    def _read_tx(self) -> Iterator[None]:
+        """Run all SELECTs of a read call in one explicit read transaction, always ended in finally."""
+        started = not self._conn.in_transaction
+        if started:
+            self._conn.execute("BEGIN")
+        try:
+            yield
+        finally:
+            if started and self._conn.in_transaction:
+                self._conn.rollback()
 
     def add(self, chunks: Sequence[Chunk]) -> None:
         with self._conn:
@@ -263,23 +275,23 @@ class DocIndex:
         match = self._match_query(query)
         if not match or limit < 1:
             return []
-        rows = self._conn.execute(
-            f"SELECT id, allowed_roles, deny_roles, admin_only FROM {self._chunks}"
-        ).fetchall()
-        allowed = [
-            (row[0],)
-            for row in rows
-            if may_see(principal, json.loads(row[1]), json.loads(row[2]), bool(row[3]))
-        ]
-        self._conn.execute("DELETE FROM temp.allowed_ids")
-        self._conn.executemany("INSERT INTO temp.allowed_ids (id) VALUES (?)", allowed)
-        found = self._conn.execute(
-            f"SELECT c.chunk_id, bm25({self._fts}) FROM {self._fts} JOIN {self._chunks} c ON c.id = {self._fts}.rowid "
-            f"WHERE {self._fts} MATCH ? AND {self._fts}.rowid IN (SELECT id FROM temp.allowed_ids) "
-            f"ORDER BY bm25({self._fts}), c.id LIMIT ?",
-            (match, limit),
-        ).fetchall()
-        self._conn.execute("DELETE FROM temp.allowed_ids")
+        with self._read_tx():
+            rows = self._conn.execute(
+                f"SELECT id, allowed_roles, deny_roles, admin_only FROM {self._chunks}"
+            ).fetchall()
+            allowed = [
+                int(row[0])
+                for row in rows
+                if may_see(principal, json.loads(row[1]), json.loads(row[2]), bool(row[3]))
+            ]
+            if not allowed:
+                return []
+            found = self._conn.execute(
+                f"SELECT c.chunk_id, bm25({self._fts}) FROM {self._fts} JOIN {self._chunks} c ON c.id = {self._fts}.rowid "
+                f"WHERE {self._fts} MATCH ? AND {self._fts}.rowid IN (SELECT value FROM json_each(?)) "
+                f"ORDER BY bm25({self._fts}), c.id LIMIT ?",
+                (match, json.dumps(allowed), limit),
+            ).fetchall()
         return [Hit(chunk_id=str(cid), score=-float(raw), rank=pos) for pos, (cid, raw) in enumerate(found, start=1)]
 
     def _validate_doc_query_length(
@@ -326,15 +338,16 @@ class DocIndex:
         notice_key = str(_setting(self._svc, "meta_notice_key"))
         fp_key = str(_setting(self._svc, "meta_chunk_fingerprint_key"))
         ver_key = str(_setting(self._svc, "meta_adapter_version_key"))
-        pending_row = self._conn.execute(f"SELECT COUNT(*) FROM {self._pending}").fetchone()
-        return {
-            "mode": self._get_meta(mode_key),
-            "model_hash": self._get_meta(hash_key),
-            "pending_count": int(pending_row[0]) if pending_row else 0,
-            "notice": self._get_meta(notice_key),
-            "chunk_fingerprint": self._get_meta(fp_key),
-            "adapter_version": self._get_meta(ver_key),
-        }
+        with self._read_tx():
+            pending_row = self._conn.execute(f"SELECT COUNT(*) FROM {self._pending}").fetchone()
+            return {
+                "mode": self._get_meta(mode_key),
+                "model_hash": self._get_meta(hash_key),
+                "pending_count": int(pending_row[0]) if pending_row else 0,
+                "notice": self._get_meta(notice_key),
+                "chunk_fingerprint": self._get_meta(fp_key),
+                "adapter_version": self._get_meta(ver_key),
+            }
 
     def chunk_settings_fingerprint(self, config: EngineConfig, *, model_hash: str | None = None) -> str:
         payload = {
@@ -465,18 +478,19 @@ class DocIndex:
         All pieces visible -> stored parent text unchanged.
         Partial visibility -> merged visible ranges minus hidden ranges (hidden piece wins), gaps marked.
         """
-        prow = self._conn.execute(
-            f"SELECT text, allowed_roles, deny_roles, admin_only FROM {self._parents} WHERE parent_id = ?",
-            (parent_id,),
-        ).fetchone()
-        if prow is None or not may_see(principal, json.loads(prow[1]), json.loads(prow[2]), bool(prow[3])):
-            refuse(self._svc, "MSG-DOC-11")
-        piece_rows = self._conn.execute(
-            f"SELECT text, allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, "
-            f"start_offset, end_offset "
-            f"FROM {self._vectors} WHERE parent_id = ? ORDER BY ordinal",
-            (parent_id,),
-        ).fetchall()
+        with self._read_tx():
+            prow = self._conn.execute(
+                f"SELECT text, allowed_roles, deny_roles, admin_only FROM {self._parents} WHERE parent_id = ?",
+                (parent_id,),
+            ).fetchone()
+            if prow is None or not may_see(principal, json.loads(prow[1]), json.loads(prow[2]), bool(prow[3])):
+                refuse(self._svc, "MSG-DOC-11")
+            piece_rows = self._conn.execute(
+                f"SELECT text, allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, "
+                f"start_offset, end_offset "
+                f"FROM {self._vectors} WHERE parent_id = ? ORDER BY ordinal",
+                (parent_id,),
+            ).fetchall()
         if not piece_rows:
             refuse(self._svc, "MSG-DOC-11")
         visible_spans: list[tuple[int, int]] = []
@@ -524,138 +538,135 @@ class DocIndex:
         if limit < 1:
             return []
         self._validate_doc_query_length(query, provider=provider, tokenizer=tokenizer)
-        mode = self._get_meta(str(_setting(self._svc, "meta_mode_key")))
-        words_mode = str(self._svc.engine_setting("doc_ingest", "index_mode_words"))
-        if (query_vector is not None or provider is not None) and mode == words_mode:
-            refuse(self._svc, "MSG-DOC-09")
+        with self._read_tx():
+            mode = self._get_meta(str(_setting(self._svc, "meta_mode_key")))
+            words_mode = str(self._svc.engine_setting("doc_ingest", "index_mode_words"))
+            if (query_vector is not None or provider is not None) and mode == words_mode:
+                refuse(self._svc, "MSG-DOC-09")
 
-        if query_vector is None and provider is not None:
-            query_vector = provider.embed([query])[0]
+            if query_vector is None and provider is not None:
+                query_vector = provider.embed([query])[0]
 
-        rows = self._conn.execute(
-            f"SELECT id, piece_id, parent_id, doc_id, text, vector_blob, dim, "
-            "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, "
-            f"start_offset, end_offset FROM {self._vectors}"
-        ).fetchall()
-        allowed_rows: list[tuple[int, str, str, str, Any, int, int, int]] = []
-        hidden_spans_by_parent: dict[str, list[tuple[int, int]]] = {}
-        for (
-            row_id,
-            piece_id,
-            parent_id,
-            doc_id,
-            _text,
-            vec_blob,
-            dim,
-            p_allowed,
-            p_deny,
-            p_admin,
-            own_allowed,
-            own_deny,
-            own_admin,
-            s_off,
-            e_off,
-        ) in rows:
-            span = (int(s_off), int(e_off))
-            if _piece_visible(principal, p_allowed, p_deny, p_admin, own_allowed, own_deny, own_admin):
-                allowed_rows.append((int(row_id), str(piece_id), str(parent_id), str(doc_id), vec_blob, int(dim), span[0], span[1]))
-            else:
-                hidden_spans_by_parent.setdefault(str(parent_id), []).append(span)
-        if not allowed_rows:
-            return []
-
-        allowed_by_id = {row_id: pid for row_id, pid, _par, _doc, _blob, _dim, _s, _e in allowed_rows}
-        allowed_by_pid = {pid: (par_id, doc_id, s_off, e_off) for _rid, pid, par_id, doc_id, _blob, _dim, s_off, e_off in allowed_rows}
-
-        rankings: list[list[str]] = []
-        match = self._match_query(query)
-        if match:
-            self._conn.execute("DELETE FROM temp.allowed_ids")
-            self._conn.executemany("INSERT INTO temp.allowed_ids (id) VALUES (?)", [(rid,) for rid in allowed_by_id])
-            kw_found = self._conn.execute(
-                f"SELECT v.piece_id FROM {self._vectors_fts} JOIN {self._vectors} v ON v.id = {self._vectors_fts}.rowid "
-                f"WHERE {self._vectors_fts} MATCH ? AND {self._vectors_fts}.rowid IN (SELECT id FROM temp.allowed_ids) "
-                f"ORDER BY bm25({self._vectors_fts}), v.id",
-                (match,),
+            rows = self._conn.execute(
+                f"SELECT id, piece_id, parent_id, doc_id, vector_blob, dim, "
+                "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, "
+                f"start_offset, end_offset FROM {self._vectors}"
             ).fetchall()
-            self._conn.execute("DELETE FROM temp.allowed_ids")
-            if kw_found:
-                rankings.append([str(r[0]) for r in kw_found])
+            allowed_rows: list[tuple[int, str, str, str, Any, int, int, int]] = []
+            hidden_spans_by_parent: dict[str, list[tuple[int, int]]] = {}
+            for (
+                row_id,
+                piece_id,
+                parent_id,
+                doc_id,
+                vec_blob,
+                dim,
+                p_allowed,
+                p_deny,
+                p_admin,
+                own_allowed,
+                own_deny,
+                own_admin,
+                s_off,
+                e_off,
+            ) in rows:
+                span = (int(s_off), int(e_off))
+                if _piece_visible(principal, p_allowed, p_deny, p_admin, own_allowed, own_deny, own_admin):
+                    allowed_rows.append((int(row_id), str(piece_id), str(parent_id), str(doc_id), vec_blob, int(dim), span[0], span[1]))
+                else:
+                    hidden_spans_by_parent.setdefault(str(parent_id), []).append(span)
+            if not allowed_rows:
+                return []
 
-        if query_vector is not None:
-            import numpy as np
+            allowed_by_id = {row_id: pid for row_id, pid, _par, _doc, _blob, _dim, _s, _e in allowed_rows}
+            allowed_by_pid = {pid: (par_id, doc_id, s_off, e_off) for _rid, pid, par_id, doc_id, _blob, _dim, s_off, e_off in allowed_rows}
 
-            q_vec = np.asarray(query_vector, dtype=np.float32)
-            scored_vecs: list[tuple[str, float]] = []
-            for _rid, pid, _par, _doc, vec_blob, dim, _s, _e in allowed_rows:
-                if dim <= 0 or dim != int(q_vec.shape[0]):
+            rankings: list[list[str]] = []
+            match = self._match_query(query)
+            if match:
+                kw_found = self._conn.execute(
+                    f"SELECT v.piece_id FROM {self._vectors_fts} JOIN {self._vectors} v ON v.id = {self._vectors_fts}.rowid "
+                    f"WHERE {self._vectors_fts} MATCH ? AND {self._vectors_fts}.rowid IN (SELECT value FROM json_each(?)) "
+                    f"ORDER BY bm25({self._vectors_fts}), v.id",
+                    (match, json.dumps(list(allowed_by_id))),
+                ).fetchall()
+                if kw_found:
+                    rankings.append([str(r[0]) for r in kw_found])
+
+            if query_vector is not None:
+                import numpy as np
+
+                q_vec = np.asarray(query_vector, dtype=np.float32)
+                scored_vecs: list[tuple[str, float]] = []
+                for _rid, pid, _par, _doc, vec_blob, dim, _s, _e in allowed_rows:
+                    if dim <= 0 or dim != int(q_vec.shape[0]):
+                        continue
+                    v_arr = np.frombuffer(vec_blob, dtype=np.float32)
+                    scored_vecs.append((pid, float(np.dot(q_vec, v_arr))))
+                scored_vecs.sort(key=lambda item: -item[1])
+                if scored_vecs:
+                    rankings.append([pid for pid, _ in scored_vecs])
+
+            if not rankings:
+                return []
+
+            fusion_k = int(self._svc.load().get("retrieval.fusion_k"))
+            fused = rrf_fuse(rankings, k=fusion_k)
+
+            grouped: dict[str, dict[str, Any]] = {}
+            for piece_id, score in fused:
+                pinfo = allowed_by_pid.get(piece_id)
+                if pinfo is None:
                     continue
-                v_arr = np.frombuffer(vec_blob, dtype=np.float32)
-                scored_vecs.append((pid, float(np.dot(q_vec, v_arr))))
-            scored_vecs.sort(key=lambda item: -item[1])
-            if scored_vecs:
-                rankings.append([pid for pid, _ in scored_vecs])
+                parent_id, doc_id, s_off, e_off = pinfo
+                if parent_id not in grouped:
+                    grouped[parent_id] = {
+                        "doc_id": doc_id,
+                        "score": score,
+                        "piece_ids": [],
+                        "spans": [],
+                    }
+                grouped[parent_id]["piece_ids"].append(piece_id)
+                grouped[parent_id]["spans"].append((s_off, e_off))
 
-        if not rankings:
-            return []
+            selected: list[tuple[str, dict[str, Any], list[tuple[int, int]], list[tuple[int, int]]]] = []
+            for pid, info in grouped.items():
+                hid_spans = hidden_spans_by_parent.get(pid, [])
+                ranges = _subtract_intervals(info["spans"], hid_spans) if hid_spans else _merge_intervals(info["spans"])
+                if not ranges:
+                    continue
+                selected.append((pid, info, ranges, hid_spans))
+                if len(selected) >= limit:
+                    break
+            if not selected:
+                return []
 
-        fusion_k = int(self._svc.load().get("retrieval.fusion_k"))
-        fused = rrf_fuse(rankings, k=fusion_k)
+            sel_pids = [pid for pid, _, _, _ in selected]
+            placeholders = ", ".join("?" for _ in sel_pids)
+            parent_meta_rows = self._conn.execute(
+                f"SELECT parent_id, doc_id, section_label, text FROM {self._parents} WHERE parent_id IN ({placeholders})",
+                sel_pids,
+            ).fetchall()
+            parent_meta = {str(r[0]): (str(r[1]), str(r[2]), str(r[3])) for r in parent_meta_rows}
+            gap_marker = str(_setting(self._svc, "hidden_gap_marker"))
 
-        grouped: dict[str, dict[str, Any]] = {}
-        for piece_id, score in fused:
-            pinfo = allowed_by_pid.get(piece_id)
-            if pinfo is None:
-                continue
-            parent_id, doc_id, s_off, e_off = pinfo
-            if parent_id not in grouped:
-                grouped[parent_id] = {
-                    "doc_id": doc_id,
-                    "score": score,
-                    "piece_ids": [],
-                    "spans": [],
-                }
-            grouped[parent_id]["piece_ids"].append(piece_id)
-            grouped[parent_id]["spans"].append((s_off, e_off))
-
-        selected: list[tuple[str, dict[str, Any], list[tuple[int, int]], list[tuple[int, int]]]] = []
-        for pid, info in grouped.items():
-            hid_spans = hidden_spans_by_parent.get(pid, [])
-            ranges = _subtract_intervals(info["spans"], hid_spans) if hid_spans else _merge_intervals(info["spans"])
-            if not ranges:
-                continue
-            selected.append((pid, info, ranges, hid_spans))
-            if len(selected) >= limit:
-                break
-        if not selected:
-            return []
-
-        sel_pids = [pid for pid, _, _, _ in selected]
-        placeholders = ", ".join("?" for _ in sel_pids)
-        parent_meta_rows = self._conn.execute(
-            f"SELECT parent_id, doc_id, section_label, text FROM {self._parents} WHERE parent_id IN ({placeholders})",
-            sel_pids,
-        ).fetchall()
-        parent_meta = {str(r[0]): (str(r[1]), str(r[2]), str(r[3])) for r in parent_meta_rows}
-        gap_marker = str(_setting(self._svc, "hidden_gap_marker"))
-
-        hits: list[ParentHit] = []
-        for pid, info, ranges, hid_spans in selected:
-            doc_id, sec_label, p_text = parent_meta[pid]
-            hit_text = _render_ranges(p_text, ranges, gap_marker, hidden_spans=hid_spans)
-            if not hit_text:
-                continue
-            hits.append(
-                ParentHit(
-                    parent_id=pid,
-                    doc_id=doc_id,
-                    section_label=sec_label,
-                    score=float(info["score"]),
-                    piece_ids=tuple(info["piece_ids"]),
-                    text=hit_text,
+            hits: list[ParentHit] = []
+            for pid, info, ranges, hid_spans in selected:
+                doc_id, sec_label, p_text = parent_meta[pid]
+                hit_text = _render_ranges(p_text, ranges, gap_marker, hidden_spans=hid_spans)
+                if not hit_text:
+                    continue
+                hits.append(
+                    ParentHit(
+                        parent_id=pid,
+                        doc_id=doc_id,
+                        section_label=sec_label,
+                        score=float(info["score"]),
+                        piece_ids=tuple(info["piece_ids"]),
+                        text=hit_text,
+                    )
                 )
-            )
-        return hits
+            return hits
 
     def _record_change_in_tx(self, doc_id: str, op: str, payload: dict[str, Any]) -> None:
         self._conn.execute(
@@ -747,9 +758,10 @@ class DocIndex:
             )
 
     def reconcile_model_return(self, model_hash: str) -> str:
-        mode = self._get_meta(str(_setting(self._svc, "meta_mode_key")))
-        tokens_mode = str(self._svc.engine_setting("doc_ingest", "index_mode_tokens"))
-        stored_hash = self._get_meta(str(_setting(self._svc, "meta_model_hash_key")))
+        with self._read_tx():
+            mode = self._get_meta(str(_setting(self._svc, "meta_mode_key")))
+            tokens_mode = str(self._svc.engine_setting("doc_ingest", "index_mode_tokens"))
+            stored_hash = self._get_meta(str(_setting(self._svc, "meta_model_hash_key")))
         if mode == tokens_mode and stored_hash == model_hash:
             return str(_setting(self._svc, "mode_change_catchup"))
         return str(_setting(self._svc, "mode_change_reread"))
