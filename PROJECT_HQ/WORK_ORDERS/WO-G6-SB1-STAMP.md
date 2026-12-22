@@ -9,3 +9,4 @@ Conditions: Phase A pure functions only until G5's item_gate is merged; a missin
 ---
 v3 (2026-12-22): top-PM rulings after Dr.RAG audit 20 applied (keyword mode a/b/c, retrieval.parent_max_words 350, no external evaluation material in the plan + the Desktop-folder rule, chunk range [32,2048] with the model cap as a status row). Neon v3 check PASS. Plan sha256: a371611ca344d31bc476024e813b706541ae7bcaf7ebbc6fdfb7d9f5d2af659d. Builder may start Phase A.
 Fix 1 (Dr.RAG audit 22 + PM, 2026-12-22): eb1e0df a57de4f d501bc6 95bbafd 0ce0758 9c6f127 + fix1b 01e2a9b. UNTESTED until the runner.
+Fix round 2 (Dr.RAG audit 23): 2ffad2a 915b1d2 79c1eac 949ec53 4125550 + plan-note 68fceca. UNTESTED until the runner.
