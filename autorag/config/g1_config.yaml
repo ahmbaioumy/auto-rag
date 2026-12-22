@@ -377,6 +377,7 @@ doc_retrieval:
   mode_change_reread: "full_reread"
   query_word_pattern: "\\w+"
   tokenizer: "unicode61 remove_diacritics 2"
+  hidden_gap_marker: "\n[...]\n"
   embedding_manifest_name: "manifest.json"
   unsafe_path_pattern: "^(?:/{2}|[A-Za-z][A-Za-z0-9+.-]+:)"
 path_allow:

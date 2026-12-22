@@ -9,10 +9,11 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import unicodedata
 import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, NoReturn
+from typing import Any, Callable, Mapping, NoReturn, Sequence
 
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.sensitive import SensitivePolicy, build_policy, normalize_digits
@@ -102,6 +103,15 @@ class ParentPassage:
 
 
 @dataclass(frozen=True)
+class PieceRightsSpan:
+    start: int
+    end: int
+    allowed_roles: tuple[str, ...] | None = None
+    deny_roles: tuple[str, ...] | None = None
+    admin_only: bool | None = None
+
+
+@dataclass(frozen=True)
 class PieceItem:
     piece_id: str
     parent_id: str
@@ -118,6 +128,8 @@ class PieceItem:
     own_allowed_roles: tuple[str, ...] | None = None
     own_deny_roles: tuple[str, ...] | None = None
     own_admin_only: bool | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
 
 
 @dataclass(frozen=True)
@@ -506,11 +518,260 @@ def extract_document(
     )
 
 
-def _split_words_into_parents(text: str, *, max_words: int) -> list[str]:
-    words = text.split()
-    if not words:
+def _is_extend_char(ch: str) -> bool:
+    code = ord(ch)
+    if unicodedata.category(ch) in ("Mn", "Mc", "Me"):
+        return True
+    if code in (0x200C, 0x200D, 0xFE0E, 0xFE0F):
+        return True
+    if 0x1F3FB <= code <= 0x1F3FF:
+        return True
+    if 0xE0020 <= code <= 0xE007F:
+        return True
+    return False
+
+
+def _is_regional_indicator(ch: str) -> bool:
+    code = ord(ch)
+    return 0x1F1E6 <= code <= 0x1F1FF
+
+
+def _is_grapheme_boundary(text: str, idx: int) -> bool:
+    if idx <= 0 or idx >= len(text):
+        return True
+    prev_ch = text[idx - 1]
+    curr_ch = text[idx]
+    if prev_ch == "\r" and curr_ch == "\n":
+        return False
+    if prev_ch == "\u200d":
+        return False
+    if _is_extend_char(curr_ch):
+        return False
+    if _is_regional_indicator(prev_ch) and _is_regional_indicator(curr_ch):
+        ri_count = 0
+        j = idx - 1
+        while j >= 0 and _is_regional_indicator(text[j]):
+            ri_count += 1
+            j -= 1
+        if ri_count % 2 == 1:
+            return False
+    return True
+
+
+def _snap_start_left(text: str, idx: int) -> int:
+    pos = max(0, min(idx, len(text)))
+    while pos > 0 and not _is_grapheme_boundary(text, pos):
+        pos -= 1
+    return pos
+
+
+def _snap_end_right(text: str, idx: int) -> int:
+    pos = max(0, min(idx, len(text)))
+    while pos < len(text) and not _is_grapheme_boundary(text, pos):
+        pos += 1
+    return pos
+
+
+def _snap_end_left(text: str, idx: int, min_idx: int) -> int:
+    pos = max(min_idx, min(idx, len(text)))
+    while pos > min_idx and not _is_grapheme_boundary(text, pos):
+        pos -= 1
+    return pos
+
+
+def _split_words_into_parents(text: str, *, max_words: int) -> list[tuple[int, int, str]]:
+    word_spans = [m.span() for m in re.finditer(r"\S+", text)]
+    if not word_spans:
         return []
-    return [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
+    out: list[tuple[int, int, str]] = []
+    for i in range(0, len(word_spans), max_words):
+        first = word_spans[i][0]
+        last = word_spans[min(i + max_words, len(word_spans)) - 1][1]
+        out.append((first, last, text[first:last]))
+    return out
+
+
+def _split_parent_by_rights(
+    p_len: int,
+    rights_spans: Sequence[PieceRightsSpan],
+) -> list[tuple[int, int, PieceRightsSpan | None, bool]]:
+    """Split [0, p_len) into rights-homogeneous segments.
+
+    Returns (start, end, own_rights_or_none, has_own_rights_neighbor).
+    When a segment has own rights or borders one, it is cut with overlap=0.
+    """
+    if not rights_spans:
+        return [(0, p_len, None, False)]
+    ordered = sorted(
+        (max(0, r.start), min(p_len, r.end), r)
+        for r in rights_spans
+        if max(0, r.start) < min(p_len, r.end)
+    )
+    if not ordered:
+        return [(0, p_len, None, False)]
+    raw_segs: list[tuple[int, int, PieceRightsSpan | None]] = []
+    cursor = 0
+    for rs, re_end, r_obj in ordered:
+        if rs > cursor:
+            raw_segs.append((cursor, rs, None))
+        if re_end > max(cursor, rs):
+            raw_segs.append((max(cursor, rs), re_end, r_obj))
+            cursor = re_end
+    if cursor < p_len:
+        raw_segs.append((cursor, p_len, None))
+    result: list[tuple[int, int, PieceRightsSpan | None, bool]] = []
+    for i, (s, e, r_obj) in enumerate(raw_segs):
+        has_own_neighbor = r_obj is not None
+        if i > 0 and raw_segs[i - 1][2] is not None:
+            has_own_neighbor = True
+        if i + 1 < len(raw_segs) and raw_segs[i + 1][2] is not None:
+            has_own_neighbor = True
+        result.append((s, e, r_obj, has_own_neighbor))
+    return result
+
+
+def _trim_slice_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    sub = text[start:end]
+    l_trim = len(sub) - len(sub.lstrip())
+    r_trim = len(sub) - len(sub.rstrip())
+    return start + l_trim, end - r_trim
+
+
+def _cut_segment_tokens(
+    p_text: str,
+    seg_start: int,
+    seg_end: int,
+    *,
+    cut_tok: Any,
+    body_budget: int,
+    piece_cap: int,
+    seg_overlap: int,
+) -> list[tuple[int, int, str, int]]:
+    seg_text = p_text[seg_start:seg_end]
+    if not seg_text.strip():
+        return []
+    enc = cut_tok.encode(seg_text, add_special_tokens=False)
+    spans = [(s, e) for s, e in enc.offsets if s < e]
+    if not spans:
+        cs, ce = _trim_slice_bounds(seg_text, 0, len(seg_text))
+        if cs >= ce:
+            return []
+        txt = seg_text[cs:ce]
+        full_len = len(cut_tok.encode(txt, add_special_tokens=True).ids)
+        return [(seg_start + cs, seg_start + ce, txt, full_len)]
+
+    out: list[tuple[int, int, str, int]] = []
+    start_i = 0
+    covered_end = 0
+    forced_start: int | None = None
+    while True:
+        if forced_start is not None:
+            pos = forced_start
+            forced_start = None
+            while pos < len(seg_text) and seg_text[pos].isspace():
+                pos += 1
+            if pos >= len(seg_text):
+                break
+            start_i = 0
+            while start_i < len(spans) and spans[start_i][1] <= pos:
+                start_i += 1
+            raw_start = pos
+        else:
+            if start_i >= len(spans):
+                if seg_text[covered_end:].strip():
+                    raw_start = covered_end
+                else:
+                    break
+            else:
+                raw_start = spans[start_i][0]
+                if covered_end == 0 and seg_text[:raw_start].strip():
+                    raw_start = 0
+                elif raw_start > covered_end and seg_text[covered_end:raw_start].strip():
+                    raw_start = covered_end
+
+        if start_i < len(spans):
+            end_i = min(start_i + body_budget, len(spans))
+            raw_end = spans[end_i - 1][1]
+        else:
+            end_i = len(spans)
+            raw_end = len(seg_text)
+        if end_i >= len(spans) and seg_text[raw_end:].strip():
+            raw_end = len(seg_text)
+
+        cs = _snap_start_left(seg_text, raw_start)
+        ce = _snap_end_right(seg_text, raw_end)
+        cs, ce = _trim_slice_bounds(seg_text, cs, ce)
+        if cs >= ce:
+            if end_i >= len(spans):
+                break
+            start_i = max(start_i + 1, end_i)
+            continue
+
+        piece_txt = seg_text[cs:ce]
+        full_len = len(cut_tok.encode(piece_txt, add_special_tokens=True).ids)
+        while full_len > piece_cap:
+            if end_i > start_i + 1:
+                end_i -= 1
+                cand_end = _snap_end_right(seg_text, spans[end_i - 1][1])
+                _, trimmed_end = _trim_slice_bounds(seg_text, cs, cand_end)
+                if trimmed_end <= cs:
+                    break
+                ce = trimmed_end
+                piece_txt = seg_text[cs:ce]
+                full_len = len(cut_tok.encode(piece_txt, add_special_tokens=True).ids)
+            else:
+                next_ce = _snap_end_left(seg_text, ce - 1, cs)
+                if next_ce <= cs:
+                    break
+                _, trimmed_end = _trim_slice_bounds(seg_text, cs, next_ce)
+                if trimmed_end <= cs:
+                    break
+                ce = trimmed_end
+                piece_txt = seg_text[cs:ce]
+                full_len = len(cut_tok.encode(piece_txt, add_special_tokens=True).ids)
+
+        out.append((seg_start + cs, seg_start + ce, piece_txt, full_len))
+        covered_end = max(covered_end, ce)
+        if ce >= len(seg_text) or not seg_text[ce:].strip():
+            break
+
+        if end_i == 0 or (end_i - 1 < len(spans) and ce < spans[end_i - 1][1]):
+            forced_start = ce
+        else:
+            next_i = end_i if seg_overlap == 0 else max(start_i + 1, end_i - seg_overlap)
+            if next_i >= len(spans) or next_i <= start_i:
+                forced_start = ce
+            else:
+                start_i = next_i
+                if spans[start_i][0] > ce and seg_text[ce : spans[start_i][0]].strip():
+                    forced_start = ce
+    return out
+
+
+def _cut_segment_words(
+    p_text: str,
+    seg_start: int,
+    seg_end: int,
+    *,
+    body_budget: int,
+    seg_overlap: int,
+) -> list[tuple[int, int, str, int]]:
+    seg_text = p_text[seg_start:seg_end]
+    word_spans = [m.span() for m in re.finditer(r"\S+", seg_text)]
+    if not word_spans:
+        return []
+    out: list[tuple[int, int, str, int]] = []
+    start_i = 0
+    while start_i < len(word_spans):
+        end_i = min(start_i + body_budget, len(word_spans))
+        cs = word_spans[start_i][0]
+        ce = word_spans[end_i - 1][1]
+        piece_txt = seg_text[cs:ce]
+        out.append((seg_start + cs, seg_start + ce, piece_txt, end_i - start_i))
+        if end_i >= len(word_spans):
+            break
+        start_i = end_i if seg_overlap == 0 else max(start_i + 1, end_i - seg_overlap)
+    return out
 
 
 def gate_extracted_document(
@@ -541,7 +802,11 @@ def gate_extracted_document(
 
 
 def _unbounded_tokenizer_copy(tokenizer: Any) -> Any:
-    """Return a separate tokenizer instance with no truncation and no padding."""
+    """Return an unbounded tokenizer, reusing it directly if already unbounded."""
+    if hasattr(tokenizer, "unbounded_tokenizer"):
+        return tokenizer.unbounded_tokenizer
+    if getattr(tokenizer, "truncation", None) is None and getattr(tokenizer, "padding", None) is None:
+        return tokenizer
     cut_tok = type(tokenizer).from_str(tokenizer.to_str())
     cut_tok.no_truncation()
     cut_tok.no_padding()
@@ -560,6 +825,7 @@ def cut_passages_and_pieces(
     allowed_roles: tuple[str, ...] | None = None,
     admin_only: bool | None = None,
     authoritative: bool | None = None,
+    section_piece_rights: Mapping[int, Sequence[PieceRightsSpan]] | None = None,
 ) -> CutResult:
     """Pure cutter: accepts ONLY a GatedDocument; splits sections into parents and pieces."""
     svc = svc or ConfigService()
@@ -603,8 +869,9 @@ def cut_passages_and_pieces(
 
     parent_ord = 0
     piece_ord = 0
-    for sec in doc.sections:
-        for p_text in _split_words_into_parents(sec.text, max_words=parent_max_words):
+    for sec_idx, sec in enumerate(doc.sections):
+        sec_rights = section_piece_rights.get(sec_idx, ()) if section_piece_rights else ()
+        for p_start, p_end, p_text in _split_words_into_parents(sec.text, max_words=parent_max_words):
             parent_id = f"{doc_id}{parent_sep}{parent_ord}"
             parents.append(
                 ParentPassage(
@@ -620,23 +887,39 @@ def cut_passages_and_pieces(
                 )
             )
             structure = f"{doc.source_name}{struct_sep}{sec.label}" if sec.label else doc.source_name
-            if cut_tok is not None:
-                enc = cut_tok.encode(p_text, add_special_tokens=False)
-                tok_ids = list(enc.ids)
-                start_i = 0
-                while start_i < len(tok_ids):
-                    win_ids = tok_ids[start_i : start_i + body_budget]
-                    if not win_ids:
-                        break
-                    piece_txt = str(cut_tok.decode(win_ids)).strip()
-                    if not piece_txt:
-                        start_i += len(win_ids)
-                        continue
-                    full_len = len(cut_tok.encode(piece_txt, add_special_tokens=True).ids)
-                    while full_len > piece_cap and len(win_ids) > 1:
-                        win_ids = win_ids[:-1]
-                        piece_txt = str(cut_tok.decode(win_ids)).strip()
-                        full_len = len(cut_tok.encode(piece_txt, add_special_tokens=True).ids)
+            rel_rights = [
+                PieceRightsSpan(
+                    start=r.start - p_start,
+                    end=r.end - p_start,
+                    allowed_roles=r.allowed_roles,
+                    deny_roles=r.deny_roles,
+                    admin_only=r.admin_only,
+                )
+                for r in sec_rights
+                if r.end > p_start and r.start < p_end
+            ]
+            segments = _split_parent_by_rights(len(p_text), rel_rights)
+            for seg_start, seg_end, own_rights, no_overlap in segments:
+                seg_overlap = 0 if no_overlap else overlap
+                if cut_tok is not None:
+                    slices = _cut_segment_tokens(
+                        p_text,
+                        seg_start,
+                        seg_end,
+                        cut_tok=cut_tok,
+                        body_budget=body_budget,
+                        piece_cap=piece_cap,
+                        seg_overlap=seg_overlap,
+                    )
+                else:
+                    slices = _cut_segment_words(
+                        p_text,
+                        seg_start,
+                        seg_end,
+                        body_budget=body_budget,
+                        seg_overlap=seg_overlap,
+                    )
+                for cs, ce, piece_txt, tok_count in slices:
                     pieces.append(
                         PieceItem(
                             piece_id=f"{parent_id}{piece_sep}{piece_ord}",
@@ -646,45 +929,19 @@ def cut_passages_and_pieces(
                             text=piece_txt,
                             search_text=normalize_digits(f"{structure}\n{piece_txt}"),
                             structure=structure,
-                            token_count=full_len,
+                            token_count=tok_count,
                             allowed_roles=allowed_roles,
                             deny_roles=deny_roles,
                             admin_only=admin_only,
                             authoritative=authoritative,
+                            own_allowed_roles=own_rights.allowed_roles if own_rights is not None else None,
+                            own_deny_roles=own_rights.deny_roles if own_rights is not None else None,
+                            own_admin_only=own_rights.admin_only if own_rights is not None else None,
+                            start_offset=cs,
+                            end_offset=ce,
                         )
                     )
                     piece_ord += 1
-                    if start_i + len(win_ids) >= len(tok_ids):
-                        break
-                    start_i += max(1, len(win_ids) - overlap)
-            else:
-                p_words = p_text.split()
-                start_i = 0
-                while start_i < len(p_words):
-                    win_words = p_words[start_i : start_i + body_budget]
-                    if not win_words:
-                        break
-                    piece_txt = " ".join(win_words)
-                    pieces.append(
-                        PieceItem(
-                            piece_id=f"{parent_id}{piece_sep}{piece_ord}",
-                            parent_id=parent_id,
-                            doc_id=doc_id,
-                            ordinal=piece_ord,
-                            text=piece_txt,
-                            search_text=normalize_digits(f"{structure}\n{piece_txt}"),
-                            structure=structure,
-                            token_count=len(win_words),
-                            allowed_roles=allowed_roles,
-                            deny_roles=deny_roles,
-                            admin_only=admin_only,
-                            authoritative=authoritative,
-                        )
-                    )
-                    piece_ord += 1
-                    if start_i + len(win_words) >= len(p_words):
-                        break
-                    start_i += max(1, len(win_words) - overlap)
             parent_ord += 1
 
     return CutResult(mode=mode, parents=tuple(parents), pieces=tuple(pieces), gated_sha256=doc.gated_sha256)
@@ -696,30 +953,36 @@ def embed_cut_result(
     provider: Any,
     svc: ConfigService | None = None,
 ) -> list[list[float]]:
-    """Embed ONLY piece texts from a gated CutResult; refuse any piece exceeding model limit."""
+    """Embed ONLY piece texts from a gated CutResult.
+
+    Providers that set ``checks_length_in_embed = True`` (such as OnnxEmbeddingAdapter)
+    perform the single authoritative length check inside ``embed()``; this wrapper only
+    checks length for providers that do not check inside ``embed()``.
+    """
     svc = svc or ConfigService()
     if not isinstance(cut, CutResult) or not cut.gated_sha256:
         refuse(svc, "MSG-DOC-12", reason=str(_setting(svc, "missing_gate_reason")))
     if not cut.pieces:
         return []
-    raw_cap = getattr(provider, "max_seq_length", None)
-    if isinstance(raw_cap, int) and not isinstance(raw_cap, bool) and raw_cap > 0:
-        tok = getattr(provider, "_tokenizer", None)
-        if tok is not None and hasattr(tok, "to_str"):
-            check_tok = _unbounded_tokenizer_copy(tok)
-            for piece in cut.pieces:
-                actual_tokens = len(check_tok.encode(piece.text, add_special_tokens=True).ids)
-                if actual_tokens > raw_cap:
-                    refuse(svc, "MSG-DOC-14", value=actual_tokens, model_cap=raw_cap)
-        elif hasattr(provider, "count_query_tokens"):
-            for piece in cut.pieces:
-                actual_tokens = int(provider.count_query_tokens(piece.text))
-                if actual_tokens > raw_cap:
-                    refuse(svc, "MSG-DOC-14", value=actual_tokens, model_cap=raw_cap)
-        else:
-            for piece in cut.pieces:
-                if piece.token_count > raw_cap:
-                    refuse(svc, "MSG-DOC-14", value=piece.token_count, model_cap=raw_cap)
+    if not bool(getattr(provider, "checks_length_in_embed", False)):
+        raw_cap = getattr(provider, "max_seq_length", None)
+        if isinstance(raw_cap, int) and not isinstance(raw_cap, bool) and raw_cap > 0:
+            tok = getattr(provider, "unbounded_tokenizer", None) or getattr(provider, "_tokenizer", None)
+            if tok is not None and hasattr(tok, "encode"):
+                check_tok = _unbounded_tokenizer_copy(tok)
+                for piece in cut.pieces:
+                    actual_tokens = len(check_tok.encode(piece.text, add_special_tokens=True).ids)
+                    if actual_tokens > raw_cap:
+                        refuse(svc, "MSG-DOC-14", value=actual_tokens, model_cap=raw_cap)
+            elif hasattr(provider, "count_query_tokens"):
+                for piece in cut.pieces:
+                    actual_tokens = int(provider.count_query_tokens(piece.text))
+                    if actual_tokens > raw_cap:
+                        refuse(svc, "MSG-DOC-14", value=actual_tokens, model_cap=raw_cap)
+            else:
+                for piece in cut.pieces:
+                    if piece.token_count > raw_cap:
+                        refuse(svc, "MSG-DOC-14", value=piece.token_count, model_cap=raw_cap)
     return provider.embed([p.text for p in cut.pieces])
 
 

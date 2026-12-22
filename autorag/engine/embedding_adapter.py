@@ -220,8 +220,18 @@ def create_ort_session(
     return ort_module.InferenceSession(str(model_path))
 
 
+def make_unbounded_tokenizer(tokenizer: Any) -> Any:
+    """Return a separate tokenizer instance with no truncation and no padding."""
+    unbounded = type(tokenizer).from_str(tokenizer.to_str())
+    unbounded.no_truncation()
+    unbounded.no_padding()
+    return unbounded
+
+
 class OnnxEmbeddingAdapter:
     """Offline ONNX Runtime + tokenizers (from_file only) + NumPy mean-pool embedding adapter."""
+
+    checks_length_in_embed: bool = True
 
     def __init__(
         self,
@@ -233,10 +243,16 @@ class OnnxEmbeddingAdapter:
         max_seq_length: int,
         norm_epsilon: float,
         svc: ConfigService,
+        unbounded_tokenizer: Any | None = None,
     ) -> None:
         self._artifacts = artifacts
         self._session = session
         self._tokenizer = tokenizer
+        self._unbounded_tokenizer = (
+            unbounded_tokenizer
+            if unbounded_tokenizer is not None
+            else make_unbounded_tokenizer(tokenizer)
+        )
         self._np = np_module
         self._max_seq_length = max_seq_length
         self._norm_epsilon = norm_epsilon
@@ -255,18 +271,19 @@ class OnnxEmbeddingAdapter:
     def artifacts(self) -> VerifiedModelArtifacts:
         return self._artifacts
 
+    @property
+    def unbounded_tokenizer(self) -> Any:
+        return self._unbounded_tokenizer
+
     def count_query_tokens(self, text: str) -> int:
-        return count_tokens_with_special(self._tokenizer, text)
+        return count_tokens_with_special(self._unbounded_tokenizer, text)
 
     def embed(self, texts: list[str] | tuple[str, ...]) -> list[list[float]]:
         if not texts:
             return []
         np = self._np
-        check_tok = type(self._tokenizer).from_str(self._tokenizer.to_str())
-        check_tok.no_truncation()
-        check_tok.no_padding()
         for txt in texts:
-            tok_len = len(check_tok.encode(txt, add_special_tokens=True).ids)
+            tok_len = len(self._unbounded_tokenizer.encode(txt, add_special_tokens=True).ids)
             if tok_len > self._max_seq_length:
                 refuse(self._svc, "MSG-DOC-14", value=tok_len, model_cap=self._max_seq_length)
         encodings = self._tokenizer.encode_batch(list(texts))
@@ -293,16 +310,12 @@ class OnnxEmbeddingAdapter:
 
 
 def count_tokens_with_special(tokenizer: Any, text: str) -> int:
-    """Count tokens including special tokens without truncating to max_length."""
+    """Count tokens including special tokens without toggling truncation on a shared tokenizer."""
     trunc = getattr(tokenizer, "truncation", None)
-    max_len = trunc.get("max_length") if isinstance(trunc, dict) else None
-    if max_len is not None:
-        tokenizer.no_truncation()
-    try:
-        return len(tokenizer.encode(text, add_special_tokens=True).ids)
-    finally:
-        if max_len is not None:
-            tokenizer.enable_truncation(max_length=int(max_len))
+    if isinstance(trunc, dict) and trunc.get("max_length") is not None:
+        unbounded = make_unbounded_tokenizer(tokenizer)
+        return len(unbounded.encode(text, add_special_tokens=True).ids)
+    return len(tokenizer.encode(text, add_special_tokens=True).ids)
 
 
 def _read_tokenizer_limits(
@@ -368,6 +381,9 @@ def load_onnx_adapter(
         tokenizer = Tokenizer.from_file(str(artifacts.tokenizer_file))
         tokenizer.enable_truncation(max_length=max_seq)
         tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
+        unbounded_tokenizer = Tokenizer.from_file(str(artifacts.tokenizer_file))
+        unbounded_tokenizer.no_truncation()
+        unbounded_tokenizer.no_padding()
         session = create_ort_session(ort, artifacts.model_file, providers=[provider_name])
     except Exception:
         refuse(svc, "MSG-DOC-03", path=str(artifacts.model_dir))
@@ -376,6 +392,7 @@ def load_onnx_adapter(
         artifacts=artifacts,
         session=session,
         tokenizer=tokenizer,
+        unbounded_tokenizer=unbounded_tokenizer,
         np_module=np,
         max_seq_length=max_seq,
         norm_epsilon=eps,
@@ -392,5 +409,6 @@ __all__ = [
     "count_tokens_with_special",
     "create_ort_session",
     "load_onnx_adapter",
+    "make_unbounded_tokenizer",
     "verify_model_manifest",
 ]

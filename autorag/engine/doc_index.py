@@ -84,6 +84,56 @@ def _piece_visible(
     return may_see(principal, eff_allowed, eff_deny, eff_admin)
 
 
+def _merge_intervals(spans: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    ordered = sorted((s, e) for s, e in spans if s < e)
+    if not ordered:
+        return []
+    merged = [ordered[0]]
+    for s, e in ordered[1:]:
+        ps, pe = merged[-1]
+        if s <= pe:
+            merged[-1] = (ps, max(pe, e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _subtract_intervals(
+    base_spans: Sequence[tuple[int, int]],
+    subtract_spans: Sequence[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    base = _merge_intervals(base_spans)
+    subs = _merge_intervals(subtract_spans)
+    if not base or not subs:
+        return base
+    out: list[tuple[int, int]] = []
+    for bs, be in base:
+        cur = bs
+        for hs, he in subs:
+            if he <= cur:
+                continue
+            if hs >= be:
+                break
+            if hs > cur:
+                out.append((cur, hs))
+            cur = max(cur, he)
+            if cur >= be:
+                break
+        if cur < be:
+            out.append((cur, be))
+    return out
+
+
+def _render_ranges(
+    parent_text: str,
+    ranges: Sequence[tuple[int, int]],
+    gap_marker: str,
+) -> str:
+    clipped = _merge_intervals([(max(0, s), min(len(parent_text), e)) for s, e in ranges if s < e])
+    parts = [parent_text[s:e] for s, e in clipped if s < e and parent_text[s:e]]
+    return gap_marker.join(parts)
+
+
 def _fts5_available() -> bool:
     try:
         with sqlite3.connect(":memory:") as conn:
@@ -133,7 +183,7 @@ class DocIndex:
             "vector_blob BLOB NOT NULL, dim INTEGER NOT NULL, "
             "allowed_roles TEXT NOT NULL, deny_roles TEXT NOT NULL, admin_only INTEGER NOT NULL, "
             "own_allowed_roles TEXT, own_deny_roles TEXT, own_admin_only INTEGER, "
-            "authoritative INTEGER NOT NULL)"
+            "authoritative INTEGER NOT NULL, start_offset INTEGER, end_offset INTEGER)"
         )
         self._conn.execute(
             f"CREATE VIRTUAL TABLE IF NOT EXISTS {self._vectors_fts} USING fts5(search_text, tokenize = '{tokenizer}')"
@@ -346,8 +396,9 @@ class DocIndex:
                 cur = self._conn.execute(
                     f"INSERT INTO {self._vectors} "
                     "(piece_id, parent_id, doc_id, ordinal, text, vector_blob, dim, "
-                    "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, authoritative) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, "
+                    "authoritative, start_offset, end_offset) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         piece.piece_id, piece.parent_id, piece.doc_id, piece.ordinal, piece.text,
                         sqlite3.Binary(blob), dim,
@@ -357,6 +408,8 @@ class DocIndex:
                         json.dumps(list(piece.own_deny_roles)) if piece.own_deny_roles is not None else None,
                         int(piece.own_admin_only) if piece.own_admin_only is not None else None,
                         int(piece.authoritative),
+                        piece.start_offset,
+                        piece.end_offset,
                     ),
                 )
                 self._conn.execute(
@@ -365,7 +418,11 @@ class DocIndex:
                 )
 
     def parent_text(self, parent_id: str, principal: Principal) -> str:
-        """Visible text for one parent passage, excluding any piece the principal cannot see."""
+        """Visible text for one parent passage.
+
+        All pieces visible -> stored parent text unchanged.
+        Partial visibility -> merged visible ranges minus hidden ranges (hidden piece wins), gaps marked.
+        """
         prow = self._conn.execute(
             f"SELECT text, allowed_roles, deny_roles, admin_only FROM {self._parents} WHERE parent_id = ?",
             (parent_id,),
@@ -373,20 +430,38 @@ class DocIndex:
         if prow is None or not may_see(principal, json.loads(prow[1]), json.loads(prow[2]), bool(prow[3])):
             refuse(self._svc, "MSG-DOC-11")
         piece_rows = self._conn.execute(
-            f"SELECT text, allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only "
+            f"SELECT text, allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, "
+            f"start_offset, end_offset "
             f"FROM {self._vectors} WHERE parent_id = ? ORDER BY ordinal",
             (parent_id,),
         ).fetchall()
         if not piece_rows:
             refuse(self._svc, "MSG-DOC-11")
-        visible = [
-            str(r[0])
-            for r in piece_rows
-            if _piece_visible(principal, r[1], r[2], r[3], r[4], r[5], r[6])
-        ]
-        if not visible:
+        visible_rows = []
+        hidden_rows = []
+        for r in piece_rows:
+            if _piece_visible(principal, r[1], r[2], r[3], r[4], r[5], r[6]):
+                visible_rows.append(r)
+            else:
+                hidden_rows.append(r)
+        if not visible_rows:
             refuse(self._svc, "MSG-DOC-11")
-        return "\n".join(visible)
+        parent_str = str(prow[0])
+        if not hidden_rows:
+            return parent_str
+        all_have_offsets = all(r[7] is not None and r[8] is not None for r in piece_rows)
+        if all_have_offsets:
+            vis_spans = [(int(r[7]), int(r[8])) for r in visible_rows]
+            hid_spans = [(int(r[7]), int(r[8])) for r in hidden_rows]
+            allowed_ranges = _subtract_intervals(vis_spans, hid_spans)
+            if not allowed_ranges:
+                refuse(self._svc, "MSG-DOC-11")
+            gap_marker = str(_setting(self._svc, "hidden_gap_marker"))
+            rendered = _render_ranges(parent_str, allowed_ranges, gap_marker)
+            if not rendered:
+                refuse(self._svc, "MSG-DOC-11")
+            return rendered
+        return "\n".join(str(r[0]) for r in visible_rows)
 
     def grouped_search(
         self,
@@ -411,14 +486,16 @@ class DocIndex:
 
         rows = self._conn.execute(
             f"SELECT id, piece_id, parent_id, doc_id, text, vector_blob, dim, "
-            "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only FROM "
-            f"{self._vectors}"
+            "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, "
+            f"start_offset, end_offset FROM {self._vectors}"
         ).fetchall()
-        allowed_rows = [
-            r
-            for r in rows
-            if _piece_visible(principal, r[7], r[8], r[9], r[10], r[11], r[12])
-        ]
+        allowed_rows = []
+        hidden_spans_by_parent: dict[str, list[tuple[int, int]]] = {}
+        for r in rows:
+            if _piece_visible(principal, r[7], r[8], r[9], r[10], r[11], r[12]):
+                allowed_rows.append(r)
+            elif r[13] is not None and r[14] is not None:
+                hidden_spans_by_parent.setdefault(str(r[2]), []).append((int(r[13]), int(r[14])))
         if not allowed_rows:
             return []
 
@@ -462,9 +539,10 @@ class DocIndex:
         fused = rrf_fuse(rankings, k=fusion_k)
 
         parent_meta_rows = self._conn.execute(
-            f"SELECT parent_id, doc_id, section_label FROM {self._parents}"
+            f"SELECT parent_id, doc_id, section_label, text FROM {self._parents}"
         ).fetchall()
-        parent_meta = {str(r[0]): (str(r[1]), str(r[2])) for r in parent_meta_rows}
+        parent_meta = {str(r[0]): (str(r[1]), str(r[2]), str(r[3])) for r in parent_meta_rows}
+        gap_marker = str(_setting(self._svc, "hidden_gap_marker"))
 
         grouped: dict[str, dict[str, Any]] = {}
         for piece_id, score in fused:
@@ -473,28 +551,44 @@ class DocIndex:
                 continue
             parent_id = str(prow[2])
             if parent_id not in grouped:
-                doc_id, sec_label = parent_meta.get(parent_id, (str(prow[3]), ""))
+                doc_id, sec_label, p_text = parent_meta.get(parent_id, (str(prow[3]), "", ""))
                 grouped[parent_id] = {
                     "doc_id": doc_id,
                     "section_label": sec_label,
+                    "parent_text": p_text,
                     "score": score,
                     "piece_ids": [],
                     "texts": [],
+                    "spans": [],
+                    "all_have_offsets": True,
                 }
             grouped[parent_id]["piece_ids"].append(piece_id)
             grouped[parent_id]["texts"].append(str(prow[4]))
+            if prow[13] is not None and prow[14] is not None:
+                grouped[parent_id]["spans"].append((int(prow[13]), int(prow[14])))
+            else:
+                grouped[parent_id]["all_have_offsets"] = False
 
-        hits = [
-            ParentHit(
-                parent_id=pid,
-                doc_id=str(info["doc_id"]),
-                section_label=str(info["section_label"]),
-                score=float(info["score"]),
-                piece_ids=tuple(info["piece_ids"]),
-                text="\n".join(info["texts"]),
+        hits: list[ParentHit] = []
+        for pid, info in grouped.items():
+            if info["all_have_offsets"] and info["spans"] and info["parent_text"]:
+                hid_spans = hidden_spans_by_parent.get(pid, [])
+                ranges = _subtract_intervals(info["spans"], hid_spans) if hid_spans else _merge_intervals(info["spans"])
+                hit_text = _render_ranges(str(info["parent_text"]), ranges, gap_marker)
+                if not hit_text:
+                    continue
+            else:
+                hit_text = "\n".join(info["texts"])
+            hits.append(
+                ParentHit(
+                    parent_id=pid,
+                    doc_id=str(info["doc_id"]),
+                    section_label=str(info["section_label"]),
+                    score=float(info["score"]),
+                    piece_ids=tuple(info["piece_ids"]),
+                    text=hit_text,
+                )
             )
-            for pid, info in grouped.items()
-        ]
         return hits[:limit]
 
     def _record_change_in_tx(self, doc_id: str, op: str, payload: dict[str, Any]) -> None:

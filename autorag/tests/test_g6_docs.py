@@ -1786,7 +1786,7 @@ class TestFix2cNoTruncationAndEmbedRefusal(unittest.TestCase):
 
     @staticmethod
     def _build_expanding_tokenizer(tmp: Path, words: list[str], *, max_length: int = 32):
-        from tokenizers import Tokenizer, decoders
+        from tokenizers import Tokenizer, normalizers
         from tokenizers.models import WordLevel
         from tokenizers.pre_tokenizers import Whitespace
         from tokenizers.processors import TemplateProcessing
@@ -1796,8 +1796,8 @@ class TestFix2cNoTruncationAndEmbedRefusal(unittest.TestCase):
             if w not in vocab:
                 vocab[w] = len(vocab)
         tok = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+        tok.normalizer = normalizers.Replace("multiword", "one two three four")
         tok.pre_tokenizer = Whitespace()
-        tok.decoder = decoders.Replace("multiword", "one two three four")
         tok.post_processor = TemplateProcessing(
             single="<s> $A </s>",
             pair="<s> $A </s> $B:1 </s>:1",
@@ -1851,7 +1851,7 @@ class TestFix2cNoTruncationAndEmbedRefusal(unittest.TestCase):
         for piece in cut.pieces:
             self.assertLessEqual(piece.token_count, 32)
         covered = {w for p in cut.pieces for w in p.text.split()}
-        expected = {"one", "two", "three", "four"} | set(tail_words)
+        expected = {"multiword"} | set(tail_words)
         self.assertEqual(expected - covered, set())
 
     def test_embedding_tokenizer_settings_unchanged_after_cut(self) -> None:
@@ -1946,6 +1946,292 @@ class TestFix2cNoTruncationAndEmbedRefusal(unittest.TestCase):
             adapter.embed([long_text])
         self.assertEqual(ctx_emb.exception.message_id, "MSG-DOC-14")
         self.assertEqual(session_calls, [])
+
+
+class TestFix2dOriginalTextParentAndSpeed(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(
+            self.tmp,
+            documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst", "hr"]}]},
+            retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 8},
+        )
+
+    def _load_real_pinned_tokenizer(self):
+        import os
+        from tokenizers import Tokenizer
+
+        cache = Path(
+            os.path.expandvars(
+                r"%LOCALAPPDATA%\Temp\g6-measure\models_cache\models--Qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx-Q\snapshots"
+            )
+        )
+        tok_path: Path | None = None
+        if cache.is_dir():
+            for snap in sorted(p for p in cache.iterdir() if p.is_dir()):
+                cand = snap / "tokenizer.json"
+                if cand.is_file():
+                    tok_path = cand
+                    break
+        if tok_path is None:
+            self.fail(f"Pinned tokenizer.json missing under {cache}")
+        return Tokenizer.from_file(str(tok_path))
+
+    def test_real_pinned_tokenizer_preserves_special_chars_exact_and_no_skip(self) -> None:
+        tok = self._load_real_pinned_tokenizer()
+        samples = ("10\u00b2", "\u00bd", "\u2460", "m\u00b2", "\u0661\u0662\u0663\u0664", "\U0001f680", "\ue000")
+        body = (
+            "Measurements include 10\u00b2 meters, \u00bd cup, item \u2460, area 25 m\u00b2, "
+            "Arabic digits \u0661\u0662\u0663\u0664, rocket \U0001f680, unknown \ue000, and cafe\u0301."
+        )
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "chars.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="Chars", text=body),),
+            text=body,
+            raw_sha256="1" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="dch", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc
+        )
+        parent = cut.parents[0]
+        for piece in cut.pieces:
+            self.assertIn(piece.text, parent.text)
+            self.assertEqual(parent.text[piece.start_offset : piece.end_offset], piece.text)
+        covered = set()
+        for piece in cut.pieces:
+            covered.update(range(piece.start_offset, piece.end_offset))
+        for i, ch in enumerate(parent.text):
+            if not ch.isspace():
+                self.assertIn(i, covered, f"Non-space char {ch!r} at index {i} missing from all pieces")
+
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0]] * len(cut.pieces), model_hash="m1")
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        pt = idx.parent_text(parent.parent_id, analyst)
+        hits = idx.grouped_search("Measurements", analyst, limit=5)
+        self.assertEqual(len(hits), 1)
+        all_hits_text = "\n".join(
+            h.text for h in idx.grouped_search("Measurements cup item area Arabic rocket unknown cafe", analyst, limit=5)
+        )
+        for token in (*samples, "cafe\u0301"):
+            self.assertIn(token, pt, f"{token!r} altered or lost in parent_text")
+            self.assertIn(token, all_hits_text, f"{token!r} altered or lost in search hit text")
+
+    def test_words_mode_preserves_line_breaks_and_spacing_exact(self) -> None:
+        body = "Line1\tCol2   spaced\n\nLine2\n10\u00b2  m\u00b2"
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "ws.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="WS", text=body),),
+            text=body,
+            raw_sha256="2" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="dws", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc
+        )
+        self.assertEqual(cut.mode, "words")
+        parent = cut.parents[0]
+        self.assertEqual(parent.text, body)
+        self.assertEqual(cut.pieces[0].text, body)
+        self.assertEqual(parent.text[cut.pieces[0].start_offset : cut.pieces[0].end_offset], cut.pieces[0].text)
+
+    def test_never_cuts_inside_combining_mark_or_emoji_sequence(self) -> None:
+        tok = self._load_real_pinned_tokenizer()
+        emoji_zwj = "\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466"
+        body = " ".join([f"w{i}" for i in range(18)] + [emoji_zwj, "cafe\u0301"] + [f"t{i}" for i in range(25)])
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "seq.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="Seq", text=body),),
+            text=body,
+            raw_sha256="3" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="dseq", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc
+        )
+        for piece in cut.pieces:
+            self.assertFalse(piece.text.startswith("\u0301"))
+            self.assertFalse(piece.text.startswith("\u200d"))
+            self.assertFalse(piece.text.endswith("\u200d"))
+            self.assertEqual(cut.parents[0].text[piece.start_offset : piece.end_offset], piece.text)
+        self.assertTrue(any(emoji_zwj in p.text for p in cut.pieces))
+        self.assertTrue(any("cafe\u0301" in p.text for p in cut.pieces))
+
+    def test_parent_text_all_visible_unchanged_and_partial_hidden_wins_overlap(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        parent_str = "open one two secret three four end"
+        # p0 overlaps "secret", p1 is hidden "secret three", p2 overlaps "three"
+        parent = doc_ingest.ParentPassage(
+            parent_id="ov:s:0",
+            doc_id="ov",
+            section_label="Overlap",
+            ordinal=0,
+            text=parent_str,
+            allowed_roles=("analyst", "hr"),
+            deny_roles=(),
+            admin_only=False,
+            authoritative=False,
+        )
+        p0 = doc_ingest.PieceItem(
+            piece_id="ov:s:0#p0", parent_id="ov:s:0", doc_id="ov", ordinal=0,
+            text=parent_str[0:19], search_text=parent_str[0:19], structure="Overlap", token_count=4,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=0, end_offset=19,
+        )
+        p1 = doc_ingest.PieceItem(
+            piece_id="ov:s:0#p1", parent_id="ov:s:0", doc_id="ov", ordinal=1,
+            text=parent_str[13:25], search_text=parent_str[13:25], structure="Overlap", token_count=2,
+            allowed_roles=("hr",), deny_roles=(), admin_only=False, authoritative=False,
+            own_allowed_roles=("hr",), start_offset=13, end_offset=25,
+        )
+        p2 = doc_ingest.PieceItem(
+            piece_id="ov:s:0#p2", parent_id="ov:s:0", doc_id="ov", ordinal=2,
+            text=parent_str[20:34], search_text=parent_str[20:34], structure="Overlap", token_count=3,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=20, end_offset=34,
+        )
+        cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p0, p1, p2), gated_sha256="g" * 64)
+        idx.add_passages_and_pieces(cut)
+
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        hr_user = doc_index.Principal(user="h", roles=frozenset({"hr"}), is_admin=False)
+
+        self.assertEqual(idx.parent_text("ov:s:0", hr_user), parent_str)
+        pt_analyst = idx.parent_text("ov:s:0", analyst)
+        self.assertIn("open one two", pt_analyst)
+        self.assertIn("four end", pt_analyst)
+        self.assertIn("[...]", pt_analyst)
+        self.assertNotIn("secret", pt_analyst)
+        self.assertNotIn("three", pt_analyst)
+
+        hits = idx.grouped_search("open", analyst, limit=5)
+        self.assertEqual(len(hits), 1)
+        self.assertNotIn("secret", hits[0].text)
+        self.assertNotIn("three", hits[0].text)
+
+    def test_own_rights_cut_without_overlap_prevents_keyword_and_meaning_leak(self) -> None:
+        tok = self._load_real_pinned_tokenizer()
+        prefix = "alpha beta gamma "
+        secret = "SECRET_OVERLAP_WORD"
+        suffix = " delta epsilon zeta"
+        body = prefix + secret + suffix
+        sec_rights = {
+            0: (
+                doc_ingest.PieceRightsSpan(
+                    start=len(prefix),
+                    end=len(prefix) + len(secret),
+                    allowed_roles=("hr",),
+                ),
+            )
+        }
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "rights.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="Rights", text=body),),
+            text=body,
+            raw_sha256="4" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc),
+            doc_id="dr",
+            folder="pub",
+            config=self.cfg,
+            tokenizer=tok,
+            section_piece_rights=sec_rights,
+            svc=self.svc,
+        )
+        for p in cut.pieces:
+            if p.own_allowed_roles is None:
+                self.assertNotIn(secret, p.text)
+                self.assertNotIn(secret, p.search_text)
+
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        vectors = [[1.0, 0.0] if p.own_allowed_roles is not None else [0.0, 1.0] for p in cut.pieces]
+        idx.add_passages_and_pieces(cut, vectors=vectors, model_hash="m1")
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        hr_user = doc_index.Principal(user="h", roles=frozenset({"hr"}), is_admin=False)
+
+        self.assertEqual(idx.grouped_search(secret, analyst, limit=5), [])
+        hidden_ids = {p.piece_id for p in cut.pieces if p.own_allowed_roles is not None}
+        meaning_hits = idx.grouped_search(secret, analyst, limit=5, query_vector=[1.0, 0.0])
+        for h in meaning_hits:
+            self.assertNotIn(secret, h.text)
+            self.assertTrue(hidden_ids.isdisjoint(h.piece_ids))
+        pt_analyst = idx.parent_text(cut.parents[0].parent_id, analyst)
+        self.assertNotIn(secret, pt_analyst)
+        self.assertIn("[...]", pt_analyst)
+        self.assertEqual(idx.parent_text(cut.parents[0].parent_id, hr_user), body)
+
+    def test_two_embed_calls_make_no_new_tokenizer_copy_and_no_truncation_toggle(self) -> None:
+        import numpy as np
+        from autorag.engine import embedding_adapter
+
+        words = ["hello", "world", "short", "text", "another"]
+        tok = TestStep4TokenizerCuttingVectorsAndAcl._build_word_tokenizer(self.tmp, words, max_length=32)
+
+        class _FakeInput:
+            name = "input_ids"
+
+        class _FakeSession:
+            def get_inputs(self):
+                return [_FakeInput()]
+
+            def run(self, _out, feeds):
+                batch = len(feeds["input_ids"])
+                return [[[1.0, 0.0]] for _ in range(batch)]
+
+        artifacts = embedding_adapter.VerifiedModelArtifacts(
+            model_dir=self.tmp,
+            model_file=self.tmp / "model.onnx",
+            tokenizer_file=self.tmp / "tok.json",
+            dimension=2,
+            model_format="onnx",
+            file_hashes={},
+        )
+        adapter = embedding_adapter.OnnxEmbeddingAdapter(
+            artifacts=artifacts,
+            session=_FakeSession(),
+            tokenizer=tok,
+            np_module=np,
+            max_seq_length=32,
+            norm_epsilon=1e-12,
+            svc=self.svc,
+        )
+        from_str_calls = 0
+        orig_from_str = type(tok).from_str
+
+        def _count_from_str(s: str):
+            nonlocal from_str_calls
+            from_str_calls += 1
+            return orig_from_str(s)
+
+        trunc_toggles: list[str] = []
+        orig_no_trunc = tok.no_truncation
+        orig_en_trunc = tok.enable_truncation
+
+        def _spy_no_trunc():
+            trunc_toggles.append("no_truncation")
+            return orig_no_trunc()
+
+        def _spy_en_trunc(*a, **kw):
+            trunc_toggles.append("enable_truncation")
+            return orig_en_trunc(*a, **kw)
+
+        with mock.patch.object(type(tok), "from_str", side_effect=_count_from_str), \
+             mock.patch.object(tok, "no_truncation", side_effect=_spy_no_trunc), \
+             mock.patch.object(tok, "enable_truncation", side_effect=_spy_en_trunc):
+            adapter.embed(["hello world"])
+            adapter.embed(["another short text"])
+            adapter.count_query_tokens("hello short")
+
+        self.assertEqual(from_str_calls, 0)
+        self.assertEqual(trunc_toggles, [])
 
 
 if __name__ == "__main__":
