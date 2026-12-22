@@ -23,10 +23,12 @@
 ### Privacy & Language Guardrails
 
 - **`privacy.mask_customer_data`** (bool, default `true`, recommended `true`): Masks customer contact references in answers and evidence.
+- **`privacy.release_check_min_length`** (int `1..12`, default `4`, recommended `4`, Settings > Privacy): Hidden fields are always removed from the text field by field. As a last check before release, the app also searches the answer for hidden values as whole words; values shorter than this many letters or digits are skipped, because small numbers and codes would block ordinary answers. Each skip is written to the admin record as "not release-checked: short/numeric" (source and field name, never the value). Lower it to check shorter values (more answers may be refused); raise it to skip longer ones (weaker last check).
 - **English-Only Questions (`MSG-SEM-05`)**: Non-English questions are refused with `MSG-SEM-05`.
 
 ## Glossary
 
+- **Release Check**: The last look at an answer before it is shown; refuses it if a value from a hidden field appears as a whole word.
 - **Completion Marker**: Explicit end-of-stream signal (`complete=True` with `next_cursor=None`) required before a paginated source capture can publish. Incomplete or over-limit captures never prune existing records or advance the source cursor.
 - **Source Cursor (`source_cursors`)**: Durable per-source cursor and watermark persisted in the same atomic SQLite transaction as generation publication and `refresh_runs` status.
 - **Freshness Decision Table**: Policy governing `latest` (always refused with `MSG-REF-01` in POC per OD-05) and `historical` (allowed and labelled with snapshot time and age when `age_hours <= max_age_hours`; blocked when unknown or expired).

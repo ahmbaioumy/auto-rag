@@ -2821,6 +2821,19 @@ privacy:
     recommended: true
     group: privacy
     tier: Basic
+  release_check_min_length:
+    type: int
+    default: 4
+    range:
+    - 1
+    - 12
+    screen: Settings > Privacy
+    help: Hidden values shorter than this many letters or digits are not searched for in answer text (short or numeric codes would block ordinary answers). Their fields are still removed, and each skip is recorded as "not release-checked".
+    admin_label: Shortest hidden value checked before release
+    description: The last check before an answer is released looks for hidden values as whole words. Values shorter than this length are skipped so that small numbers and codes do not block ordinary answers.
+    recommended: 4
+    group: privacy
+    tier: Advanced
   log_customer_text:
     type: bool
     default: false

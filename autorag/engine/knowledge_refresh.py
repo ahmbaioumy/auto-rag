@@ -317,7 +317,7 @@ _VALUE_KEYS = ("values", "value", "sample")
 
 
 def _split_ready_items(
-    source_id: str, items: Sequence[km.KnowledgeItem], hidden_names: Collection[str]
+    source_id: str, items: Sequence[km.KnowledgeItem], hidden_names: Collection[str], min_length: int
 ) -> tuple[list[km.KnowledgeItem], frozenset[str], list[tuple[str, Any]]]:
     """Remove hidden fields from ready-made items before they are stored.
 
@@ -373,7 +373,7 @@ def _split_ready_items(
 
     if not withheld:
         return list(items), selected, withheld
-    record = sensitive.hidden_value_record([value for _, value in withheld], secrets.token_hex(16))
+    record = sensitive.hidden_value_record([v for _, v in withheld], secrets.token_hex(16), min_length=min_length)
 
     def scrub(value: Any) -> Any:
         if isinstance(value, str):
@@ -861,7 +861,7 @@ class RefreshCoordinator:
 
     @staticmethod
     def _record_hidden(
-        row: dict[str, Any], captured: tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]
+        row: dict[str, Any], captured: tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]], min_length: int
     ) -> None:
         """Store with the generation which hide list built the text, and what it left out."""
         used, selected, withheld = captured
@@ -871,12 +871,20 @@ class RefreshCoordinator:
             n for n in names
             if km.normalize_hidden_name(n) in used or km.normalize_hidden_name(n) not in selected
         ]
-        row["hidden_values"] = sensitive.hidden_value_record([v for _, v in withheld], secrets.token_hex(16))
+        row["hidden_values"] = sensitive.hidden_value_record(
+            [v for _, v in withheld], secrets.token_hex(16), min_length=min_length
+        )
+        # Field names only, never a value.
+        row["release_check_skipped"] = sorted({
+            name for name, v in withheld
+            if v is not None and not isinstance(v, bool) and str(v).strip() and sensitive.is_below_release_check(v, min_length)
+        })
 
     def publish(self, captures: Sequence[rc.SourceCapture], run_id: str) -> rc.PublicationResult:
         cfg = self._config_service.load()
         page_limit = int(cfg.get("refresh_capture.default_max_pages"))
         rec_limit = int(cfg.get("refresh_capture.default_max_records"))
+        min_length = int(cfg.get("privacy.release_check_min_length"))
         if not captures or not all(self._validate_capture(c, max_pages=page_limit, max_records=rec_limit) for c in captures):
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             return rc.PublicationResult(False, self.store.active_generation(), (), run_id)
@@ -923,7 +931,7 @@ class RefreshCoordinator:
                 if source_id in self._capture_hidden:
                     captured[source_id] = self._capture_hidden[source_id]
                 else:
-                    own, selected, withheld = _split_ready_items(source_id, own, hide_now)
+                    own, selected, withheld = _split_ready_items(source_id, own, hide_now, min_length)
                     captured[source_id] = (hide_now, selected, withheld)
                 safe_items.extend(own)
             safe_items.extend(i for i in new_items if i.scope.get("source_id") not in updated_ids)
@@ -953,7 +961,7 @@ class RefreshCoordinator:
                 )
             )
             for source_id in updated_ids:
-                self._record_hidden(classification_rows[source_id], captured[source_id])
+                self._record_hidden(classification_rows[source_id], captured[source_id], min_length)
             payload: dict[str, list[km.KnowledgeItem] | bytes] = {
                 ks.ITEMS_FILE_NAME: merged_items,
                 _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
@@ -987,6 +995,12 @@ class RefreshCoordinator:
             with self.store.reader_for(pub.gen_id) as reader:
                 raw_classifications = json.loads(reader.read_file(_SOURCE_CLASSIFICATIONS_NAME).decode("utf-8"))
             for source_id, row in raw_classifications.items():
+                if source_id in updated_ids and row.get("release_check_skipped"):
+                    self.store._audit(
+                        "privacy_release_check_skipped", "PRV-RELEASE-01",
+                        source_id=source_id, reason="not release-checked: short/numeric",
+                        field_names=row["release_check_skipped"],
+                    )
                 if row.get("state") == "unknown":
                     self.store._audit(
                         "privacy_source_classification_refused", "PRV-CLASSIFY-01",

@@ -289,7 +289,12 @@ def _digest(salt: str, tokens: Sequence[str]) -> str:
     return hashlib.sha256((salt + " ".join(tokens)).encode("utf-8")).hexdigest()
 
 
-def hidden_value_record(values: Iterable[Any], salt: str) -> dict[str, Any]:
+def is_below_release_check(value: Any, min_length: int) -> bool:
+    """Short or short-numeric values are not searched for in answer text (they would block ordinary answers)."""
+    return len("".join(_word_tokens(value))) < min_length
+
+
+def hidden_value_record(values: Iterable[Any], salt: str, *, min_length: int) -> dict[str, Any]:
     """Salted digests of withheld values, safe to store with a generation (no value is written)."""
     digests: set[str] = set()
     lengths: set[int] = set()
@@ -297,7 +302,7 @@ def hidden_value_record(values: Iterable[Any], salt: str) -> dict[str, Any]:
         if value is None or isinstance(value, bool):
             continue
         tokens = _word_tokens(value)
-        if tokens:
+        if tokens and not is_below_release_check(value, min_length):
             lengths.add(len(tokens))
             digests.add(_digest(salt, tokens))
     return {"salt": salt, "lengths": sorted(lengths), "digests": sorted(digests)}
