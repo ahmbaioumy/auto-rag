@@ -1146,5 +1146,57 @@ class TestFix1Item3SwapWithOpenReader(unittest.TestCase):
         self.assertEqual(reader.grouped_search("bad_new_term", analyst, limit=5), [])
 
 
+class TestFix1Item4ChangesDuringRebuild(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst", "hr"]}]})
+
+    def test_changes_during_rebuild_applied_in_swap_tx_with_open_reader(self) -> None:
+        db_path = self.tmp / "live_changes.sqlite"
+        idx = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx.close)
+        reader = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(reader.close)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+        hr_user = doc_index.Principal(user="h", roles=frozenset({"hr"}), is_admin=False)
+
+        def _make_cut(did: str, txt: str):
+            doc = doc_ingest.ExtractedDocument(
+                source_path=self.tmp / f"{did}.md",
+                format_name="md",
+                sections=(doc_ingest.ExtractedSection(label="S", text=txt),),
+                text=txt,
+                raw_sha256="1" * 64,
+            )
+            return doc_ingest.cut_passages_and_pieces(doc, doc_id=did, folder="pub", config=self.cfg, svc=self.svc), doc
+
+        c1, d1 = _make_cut("d1", "doc_one_term")
+        c2, d2 = _make_cut("d2", "doc_two_term")
+        c3, d3 = _make_cut("d3", "doc_three_term")
+        idx.add_passages_and_pieces(c1, config=self.cfg, source_path=str(d1.source_path), content_hash=d1.raw_sha256, gate=lambda c: c)
+        idx.add_passages_and_pieces(c2, config=self.cfg, source_path=str(d2.source_path), content_hash=d2.raw_sha256, gate=lambda c: c)
+
+        def _mutate_during_rebuild() -> None:
+            idx.delete_document("d1")
+            idx.update_document_acl("d2", allowed_roles=("hr",), deny_roles=(), admin_only=False)
+            idx.add_passages_and_pieces(c3, config=self.cfg, source_path=str(d3.source_path), content_hash=d3.raw_sha256, gate=lambda c: c)
+
+        idx.rebuild_index_atomic(
+            [(c1, None, str(d1.source_path), d1.raw_sha256), (c2, None, str(d2.source_path), d2.raw_sha256)],
+            config=self.cfg,
+            gate=lambda c: c,
+            before_swap_hook=_mutate_during_rebuild,
+        )
+
+        # After swap, open reader sees all 3 post-rebuild mutations:
+        self.assertEqual(reader.grouped_search("doc_one_term", hr_user, limit=5), [])
+        self.assertEqual(reader.grouped_search("doc_two_term", analyst, limit=5), [])
+        self.assertEqual([h.doc_id for h in reader.grouped_search("doc_two_term", hr_user, limit=5)], ["d2"])
+        pending_ids = [r[0] for r in reader._conn.execute("SELECT doc_id FROM doc_pending").fetchall()]  # noqa: SLF001
+        self.assertIn("d3", pending_ids)
+
+
 if __name__ == "__main__":
     unittest.main()

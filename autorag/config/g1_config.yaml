@@ -364,6 +364,7 @@ doc_retrieval:
   meta_table: doc_index_meta
   pending_table: doc_pending
   sources_table: doc_sources
+  change_log_table: doc_change_log
   meta_mode_key: "mode"
   meta_model_hash_key: "model_hash"
   meta_notice_key: "notice"

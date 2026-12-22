@@ -86,6 +86,7 @@ class DocIndex:
         self._meta = str(_setting(self._svc, "meta_table"))
         self._pending = str(_setting(self._svc, "pending_table"))
         self._sources = str(_setting(self._svc, "sources_table"))
+        self._change_log = str(_setting(self._svc, "change_log_table"))
         self._db_path = str(path)
         self._word_re = re.compile(str(_setting(self._svc, "query_word_pattern")))
         self._conn = sqlite3.connect(str(path))
@@ -124,6 +125,10 @@ class DocIndex:
         self._conn.execute(
             f"CREATE TABLE IF NOT EXISTS {self._sources} (doc_id TEXT PRIMARY KEY, source_path TEXT NOT NULL, "
             "content_hash TEXT NOT NULL)"
+        )
+        self._conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {self._change_log} "
+            "(seq INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL, op TEXT NOT NULL, payload TEXT NOT NULL)"
         )
         self._conn.execute("CREATE TEMP TABLE IF NOT EXISTS allowed_ids (id INTEGER PRIMARY KEY)")
         self._conn.commit()
@@ -295,6 +300,11 @@ class DocIndex:
                         f"INSERT INTO {self._sources} (doc_id, source_path, content_hash) VALUES (?, ?, ?)",
                         (doc_id, source_path, content_hash),
                     )
+                    self._record_change_in_tx(
+                        doc_id,
+                        "upsert",
+                        {"source_path": source_path, "content_hash": content_hash},
+                    )
             for parent in cut.parents:
                 self._conn.execute(
                     f"INSERT INTO {self._parents} "
@@ -459,6 +469,16 @@ class DocIndex:
         ]
         return hits[:limit]
 
+    def _record_change_in_tx(self, doc_id: str, op: str, payload: dict[str, Any]) -> None:
+        self._conn.execute(
+            f"INSERT INTO {self._change_log} (doc_id, op, payload) VALUES (?, ?, ?)",
+            (doc_id, op, json.dumps(payload)),
+        )
+
+    def _max_change_seq(self) -> int:
+        row = self._conn.execute(f"SELECT COALESCE(MAX(seq), 0) FROM {self._change_log}").fetchone()
+        return int(row[0]) if row else 0
+
     def mark_model_unavailable(self, doc_id: str, *, source_path: str, content_hash: str) -> None:
         notice_key = str(_setting(self._svc, "meta_notice_key"))
         with self._conn:
@@ -468,6 +488,11 @@ class DocIndex:
                 (doc_id, source_path, content_hash, "MSG-DOC-03"),
             )
             self._set_meta(notice_key, "MSG-DOC-03")
+            self._record_change_in_tx(
+                doc_id,
+                "upsert",
+                {"source_path": source_path, "content_hash": content_hash},
+            )
 
     def _delete_document_rows_in_tx(self, doc_id: str) -> None:
         rowids = self._conn.execute(
@@ -483,8 +508,9 @@ class DocIndex:
     def delete_document(self, doc_id: str) -> None:
         with self._conn:
             self._delete_document_rows_in_tx(doc_id)
+            self._record_change_in_tx(doc_id, "delete", {})
 
-    def update_document_acl(
+    def _apply_acl_in_tx(
         self,
         doc_id: str,
         *,
@@ -495,14 +521,38 @@ class DocIndex:
         a_json = json.dumps(list(allowed_roles))
         d_json = json.dumps(list(deny_roles))
         adm = int(admin_only)
+        self._conn.execute(
+            f"UPDATE {self._parents} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE doc_id = ?",
+            (a_json, d_json, adm, doc_id),
+        )
+        self._conn.execute(
+            f"UPDATE {self._vectors} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE doc_id = ?",
+            (a_json, d_json, adm, doc_id),
+        )
+
+    def update_document_acl(
+        self,
+        doc_id: str,
+        *,
+        allowed_roles: Sequence[str],
+        deny_roles: Sequence[str],
+        admin_only: bool,
+    ) -> None:
         with self._conn:
-            self._conn.execute(
-                f"UPDATE {self._parents} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE doc_id = ?",
-                (a_json, d_json, adm, doc_id),
+            self._apply_acl_in_tx(
+                doc_id,
+                allowed_roles=allowed_roles,
+                deny_roles=deny_roles,
+                admin_only=admin_only,
             )
-            self._conn.execute(
-                f"UPDATE {self._vectors} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE doc_id = ?",
-                (a_json, d_json, adm, doc_id),
+            self._record_change_in_tx(
+                doc_id,
+                "acl",
+                {
+                    "allowed_roles": list(allowed_roles),
+                    "deny_roles": list(deny_roles),
+                    "admin_only": bool(admin_only),
+                },
             )
 
     def reconcile_model_return(self, model_hash: str) -> str:
@@ -513,8 +563,12 @@ class DocIndex:
             return str(_setting(self._svc, "mode_change_catchup"))
         return str(_setting(self._svc, "mode_change_reread"))
 
-    def _copy_from_shadow_in_tx(self, shadow: DocIndex) -> None:
+    def _copy_from_shadow_in_tx(self, shadow: DocIndex, *, start_seq: int = 0) -> None:
         with self._conn:
+            newer_changes = self._conn.execute(
+                f"SELECT doc_id, op, payload FROM {self._change_log} WHERE seq > ? ORDER BY seq ASC",
+                (start_seq,),
+            ).fetchall()
             for tbl in (self._parents, self._vectors, self._vectors_fts, self._meta, self._pending, self._sources):
                 self._conn.execute(f"DELETE FROM {tbl}")
             for tbl in (self._parents, self._vectors, self._meta, self._pending, self._sources):
@@ -527,6 +581,28 @@ class DocIndex:
                 self._conn.executemany(
                     f"INSERT INTO {self._vectors_fts} (rowid, search_text) VALUES (?, ?)", fts_rows
                 )
+            for doc_id, op, raw_payload in newer_changes:
+                payload = json.loads(raw_payload)
+                if op == "delete":
+                    self._delete_document_rows_in_tx(str(doc_id))
+                elif op == "acl":
+                    self._apply_acl_in_tx(
+                        str(doc_id),
+                        allowed_roles=payload.get("allowed_roles", ()),
+                        deny_roles=payload.get("deny_roles", ()),
+                        admin_only=bool(payload.get("admin_only", False)),
+                    )
+                elif op == "upsert":
+                    self._conn.execute(
+                        f"INSERT OR REPLACE INTO {self._pending} (doc_id, source_path, content_hash, status) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            str(doc_id),
+                            str(payload.get("source_path", "")),
+                            str(payload.get("content_hash", "")),
+                            "MSG-DOC-03",
+                        ),
+                    )
 
     def rebuild_index_atomic(
         self,
@@ -540,6 +616,7 @@ class DocIndex:
         """Build complete new index in a shadow DB and copy into live DB in ONE write transaction."""
         if gate is None or not callable(gate):
             refuse(self._svc, "MSG-DOC-12", reason=str(_setting(self._svc, "missing_gate_reason")))
+        start_seq = self._max_change_seq()
         tmp_path: Path | None = None
         if self._db_path != ":memory:":
             target = Path(self._db_path)
@@ -563,7 +640,7 @@ class DocIndex:
                 )
             if before_swap_hook is not None:
                 before_swap_hook()
-            self._copy_from_shadow_in_tx(shadow)
+            self._copy_from_shadow_in_tx(shadow, start_seq=start_seq)
         finally:
             try:
                 shadow.close()
