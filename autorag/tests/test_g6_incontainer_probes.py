@@ -22,6 +22,8 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 from autorag.engine import appcontainer_worker as acw
 from autorag.engine.config import ConfigService
@@ -48,6 +50,62 @@ def _start_tcp_listener(family: int, host: str) -> tuple[socket.socket, int, thr
 
     threading.Thread(target=_serve, daemon=True).start()
     return srv, port, stop
+
+
+def _check_outside_dns(
+    python_exe: Path,
+    dns_host: str,
+    *,
+    timeout_sec: float = 5.0,
+) -> dict[str, Any]:
+    """Run an external DNS lookup outside the container with a bounded timeout."""
+    probe_code = (
+        "import json, socket, sys\n"
+        "try:\n"
+        "    print(json.dumps({'ok': True, 'detail': str(socket.getaddrinfo(sys.argv[1], 80))}))\n"
+        "except Exception as exc:\n"
+        "    print(json.dumps({'ok': False, 'type': type(exc).__name__, 'error': str(exc)}))\n"
+    )
+    try:
+        proc = subprocess.run(
+            [str(python_exe), "-B", "-c", probe_code, dns_host],
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "type": "TimeoutExpired",
+            "error": f"outside DNS lookup for {dns_host!r} timed out after {timeout_sec}s",
+        }
+    except Exception as exc:
+        return {"ok": False, "type": type(exc).__name__, "error": str(exc)}
+
+    lines = proc.stdout.strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        return {
+            "ok": False,
+            "type": "SubprocessError",
+            "error": proc.stderr.strip() or f"outside DNS probe exited with {proc.returncode}",
+        }
+    try:
+        return json.loads(lines[-1])
+    except json.JSONDecodeError as exc:
+        return {"ok": False, "type": "JSONDecodeError", "error": str(exc)}
+
+
+def _assert_dns_isolation(
+    test_case: unittest.TestCase,
+    outside_dns: dict[str, Any],
+    inside_dns: dict[str, Any],
+) -> None:
+    """Assert inside DNS fails when outside succeeds; otherwise mark inconclusive."""
+    if not outside_dns.get("ok"):
+        reason = outside_dns.get("error") or outside_dns.get("type") or "outside DNS lookup failed"
+        test_case.skipTest(f"DNS isolation INCONCLUSIVE: outside control failed ({reason})")
+    test_case.assertFalse(inside_dns.get("ok"), inside_dns)
 
 
 class TestInContainerProbes(unittest.TestCase):
@@ -117,9 +175,11 @@ class TestInContainerProbes(unittest.TestCase):
             }
 
             # F6: run OUTSIDE positive control in the same test!
+            # Use local DNS host in out_proc so offline/slow external DNS cannot time out local controls.
+            outside_cfg = {**probe_cfg, "dns_host": probe_cfg["lo_dns_host"]}
             out_proc = subprocess.run(
                 [str(python_exe), "-B", "-u", str(script_path)],
-                input=json.dumps(probe_cfg) + "\n",
+                input=json.dumps(outside_cfg) + "\n",
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -131,8 +191,7 @@ class TestInContainerProbes(unittest.TestCase):
             self.assertTrue(outside_res["tcp_ipv4_lo"]["ok"], outside_res["tcp_ipv4_lo"])
             self.assertTrue(outside_res["tcp_ipv6_lo"]["ok"], outside_res["tcp_ipv6_lo"])
             self.assertTrue(outside_res["lo_name_lookup"]["ok"], outside_res["lo_name_lookup"])
-            # F6: control OUTSIDE the container resolves the SAME real external name (example.com) so blocked != offline.
-            self.assertTrue(outside_res["dns_lookup"]["ok"], outside_res["dns_lookup"])
+            outside_dns = _check_outside_dns(python_exe, probe_cfg["dns_host"], timeout_sec=5.0)
             self.assertTrue(outside_res["read_vault"]["ok"], outside_res["read_vault"])
             self.assertTrue(outside_res["read_db_sql"]["ok"], outside_res["read_db_sql"])
             self.assertTrue(outside_res["list_backup"]["ok"], outside_res["list_backup"])
@@ -176,7 +235,6 @@ class TestInContainerProbes(unittest.TestCase):
             self.assertFalse(result["tcp_lan_unused"]["ok"], result["tcp_lan_unused"])
             self.assertFalse(result["tcp_ipv4_lo"]["ok"], result["tcp_ipv4_lo"])
             self.assertFalse(result["tcp_ipv6_lo"]["ok"], result["tcp_ipv6_lo"])
-            self.assertFalse(result["dns_lookup"]["ok"], result["dns_lookup"])
             self.assertFalse(result["read_vault"]["ok"], result["read_vault"])
             self.assertFalse(result["read_db_raw"]["ok"], result["read_db_raw"])
             self.assertFalse(result["read_db_sql"]["ok"], result["read_db_sql"])
@@ -195,6 +253,40 @@ class TestInContainerProbes(unittest.TestCase):
             self.assertFalse(acw.has_sid_in_acl(work, sid, recursive=True))
             self.assertFalse(acw.has_sid_in_acl(inputs, sid, recursive=True))
             self.assertFalse(acw.has_sid_in_acl(model, sid, recursive=True))
+
+            # F6: evaluate DNS isolation last so independent local security checks always run and assert.
+            _assert_dns_isolation(self, outside_dns, result["dns_lookup"])
+
+
+class TestDnsIsolationEvaluation(unittest.TestCase):
+    def test_outside_dns_unavailable_skips_as_inconclusive_with_reason(self) -> None:
+        outside_dns = {"ok": False, "type": "gaierror", "error": "[Errno 11001] getaddrinfo failed"}
+        inside_dns = {"ok": False, "type": "gaierror", "error": "[Errno 11001] getaddrinfo failed"}
+        with self.assertRaises(unittest.SkipTest) as ctx:
+            _assert_dns_isolation(self, outside_dns, inside_dns)
+        msg = str(ctx.exception)
+        self.assertIn("INCONCLUSIVE", msg)
+        self.assertIn("getaddrinfo failed", msg)
+
+    def test_outside_dns_timeout_returns_inconclusive_with_reason(self) -> None:
+        with mock.patch(
+            "autorag.tests.test_g6_incontainer_probes.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(cmd="python", timeout=5.0),
+        ):
+            outside_dns = _check_outside_dns(Path(sys.executable), "example.com", timeout_sec=5.0)
+        self.assertFalse(outside_dns["ok"])
+        with self.assertRaises(unittest.SkipTest) as ctx:
+            _assert_dns_isolation(self, outside_dns, {"ok": False})
+        msg = str(ctx.exception)
+        self.assertIn("INCONCLUSIVE", msg)
+        self.assertIn("timed out", msg)
+
+    def test_outside_success_and_inside_success_fails(self) -> None:
+        with self.assertRaises(AssertionError):
+            _assert_dns_isolation(self, {"ok": True, "detail": "93.184.216.34"}, {"ok": True, "detail": "93.184.216.34"})
+
+    def test_outside_success_and_inside_failure_passes(self) -> None:
+        _assert_dns_isolation(self, {"ok": True, "detail": "93.184.216.34"}, {"ok": False, "type": "gaierror"})
 
 
 if __name__ == "__main__":
