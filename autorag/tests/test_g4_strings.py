@@ -12,6 +12,7 @@ _FIELDS = {
     "MSG-SEM-08-ADMIN": ("table", "column", "column_type"),
     "MSG-SEM-09": ("words",),
     "MSG-SEM-11": ("filters", "period"),
+    "MSG-SEM-14": ("period",),
 }
 
 

@@ -40,3 +40,4 @@ Review findings outside the gate-blocking quality bar are tracked here with file
 | BL-G8-01 | post-POC | Chat uploads / Attach button | `WO-G8-UI-plan-v3.md` (OUT); `ACCESS_CONTRACT.md:145` | top PM, Dr.RAG audit 6 | open |
 | BL-G8-02 | post-POC | Charts (bundled Chart.js) | `WO-G8-UI-plan-v3.md` (OUT); `REUSE_MAP.md:28` | top PM, Dr.RAG audit 6 | open |
 | BL-G8-03 | post-POC | Full knowledge explorer (POC keeps the read-only summary) | `WO-G8-UI-plan-v3.md` (OUT); `ACCESS_CONTRACT.md:147` | top PM, Dr.RAG audit 6 | open |
+| BL-G4-01 | G4 | Typing mistakes in a question ("billling") are refused naming the word; add spelling suggestions later | `autorag/engine/language.py` `unexplained_words`; `WO-G4-QA-plan-v2.md` | top PM ruling 2026-12-22 | open |

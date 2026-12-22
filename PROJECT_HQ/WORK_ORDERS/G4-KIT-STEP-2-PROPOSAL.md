@@ -77,3 +77,18 @@ because they tie to calendar logic and the measured language test.
 ## 7. Kit step checklist
 Backup (`_backup_before_G4/` rule), add `config/language.en.yaml`, add 5 strings, update MANIFEST, restamp with `build_v64_bundle.py --check`
 route only, `check_kit`, `check_agent_skills`, then run the G4 unit tests (PM order).
+
+---
+## APPLIED as kit step 2 (top PM approval, PM changes binding) - supersedes sections 2, 5 and 6 above
+- Backup before the edit: `_backup_before_G4_kitstep2/` (strings, MANIFEST, zip, zip sha256, KIT_FILE_MAP; ignored by git).
+- New kit file `config/language.en.yaml` now holds EVERY word list (also months, relative periods, weekdays, time units, currencies,
+  count nouns, qualifier/article/percent/joiner/assignment/describing words, the `is_english` word lists and marks). All words are quoted
+  (an unquoted `on`/`no` would be read as a truth value). Only the notation `q1`-`q4` and the unit ids (`percent`, `ratio`, `count`) stay in code.
+- Start check: `AnswerEngine.__init__` calls `language.load()`: missing file = MSG-CFG-14, wrong shape = MSG-CFG-15 / MSG-CFG-03; no fallback list.
+- Messages added to `strings.en.yaml` (texts as ruled): MSG-SEM-09 ({words}, at most `refusal_words.max_shown` words, each masked, cut to
+  `max_length`, escaped), MSG-SEM-10, MSG-SEM-11, MSG-SEM-12, MSG-SEM-13 and ONE extra id MSG-SEM-14 `"{period} (default)"` (needed so a default
+  period is never shown as "all dates"; text lives in the catalogue, not in code). The two refusal-text limits are in the language file, not code.
+- Counts: settings stay 251 (no setting was added; the earlier "251 -> 256" above counted messages by mistake). Messages +6. No doc states a message count.
+- `MANIFEST.sha256`, the bundle zip and its `.sha256`, and `KIT_FILE_MAP.md`/`INDEX.md` (new file row) are NOT restamped yet: they wait for TEST GO
+  (`restamp_kit.py`, `build_v64_bundle.py --check` only, `check_kit.py`, `check_agent_skills.py`).
+- Backlog: typing mistakes ("billling") are refused; spelling suggestions go to BACKLOG.
