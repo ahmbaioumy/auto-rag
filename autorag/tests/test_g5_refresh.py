@@ -40,6 +40,13 @@ from autorag.testsupport.g5_oracle import (
 )
 
 
+def _wm(raw: str) -> str:
+    """A ready-made capture without a declared watermark origin is stored hashed (origin unknown = may be hidden)."""
+    import hashlib
+
+    return "wm-h-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def _kr():
     from autorag.engine import knowledge_refresh as kr
 
@@ -294,7 +301,7 @@ def test_completeness_and_paging_failure(tmp_path: Path) -> None:
     ok_exp, _ = expected_completeness(((("syn-cedar",), True),), max_pages=5, max_records=10)
     assert ok_exp
     assert store.active_generation() == pub_init.generation
-    assert store.watermarks(pub_init.generation)["src_queues"] == "wm-1"
+    assert store.watermarks(pub_init.generation)["src_queues"] == _wm("wm-1")
 
 
 def test_complete_empty_source(tmp_path: Path) -> None:
@@ -333,7 +340,7 @@ def test_two_source_preservation(tmp_path: Path) -> None:
     want = expected_source_merge({"src_queues": ("syn-cedar",), "src_policy": ("syn-policy-1",)}, "src_queues", ("syn-maple",), complete=True)
     assert ids == {x for vals in want.values() for x in vals}
     marks = store.watermarks(pub2.generation)
-    assert marks["src_queues"] == "wm-a2" and marks["src_policy"] == "wm-b1"
+    assert marks["src_queues"] == _wm("wm-a2") and marks["src_policy"] == _wm("wm-b1")
 
 
 def test_cursor_publication_run_status_crash_replay(tmp_path: Path) -> None:
@@ -377,7 +384,7 @@ def test_cursor_publication_run_status_crash_replay(tmp_path: Path) -> None:
     assert fresh.active_generation() == 1
     with closing(sqlite3.connect(store_root / ks.META_FILE_NAME)) as conn:
         cur_row = conn.execute("SELECT cursor, watermark, run_id FROM source_cursors WHERE source_id='src_queues'").fetchone()
-        assert cur_row == ("c1", "wm-1", "run-1")
+        assert cur_row == ("c1", _wm("wm-1"), "run-1")
 
     # Replay run-2 cleanly in fresh process
     coord2 = kr.RefreshCoordinator(fresh)
@@ -387,7 +394,7 @@ def test_cursor_publication_run_status_crash_replay(tmp_path: Path) -> None:
     with closing(sqlite3.connect(store_root / ks.META_FILE_NAME)) as conn:
         cur_row2 = conn.execute("SELECT cursor, watermark, run_id FROM source_cursors WHERE source_id='src_queues'").fetchone()
         run_row2 = conn.execute("SELECT state FROM refresh_runs WHERE run_id='run-2'").fetchone()
-        assert cur_row2 == ("c2", "wm-2", "run-2")
+        assert cur_row2 == ("c2", _wm("wm-2"), "run-2")
         assert run_row2 == ("succeeded",)
 
 
@@ -889,8 +896,8 @@ def test_concurrent_source_refreshes_preserve_both_updates(tmp_path: Path) -> No
 
     fresh = ks.KnowledgeStore(_store_settings(store_root))
     marks = fresh.watermarks(fresh.active_generation())
-    assert marks.get("src_a") == "wm-a"
-    assert marks.get("src_b") == "wm-b"
+    assert marks.get("src_a") == _wm("wm-a")
+    assert marks.get("src_b") == _wm("wm-b")
     with fresh.reader() as reader:
         ids = {i.item_id for i in reader.read_items()}
     assert {"init-1", "a-1", "b-1"} <= ids
@@ -948,7 +955,7 @@ def test_single_generation_pin_consistent_across_concurrent_publish(tmp_path: Pa
     assert ans.allowed
     assert ans.handoff is not None
     assert ans.handoff.pin.generation == 1
-    assert ans.handoff.source_watermarks == (("src_queues", "wm-1"),)
+    assert ans.handoff.source_watermarks == (("src_queues", _wm("wm-1")),)
     assert ans.evidence_ids == ("syn-cedar",)
     assert t_old.isoformat() in (ans.historical_label or "")
 
@@ -997,7 +1004,7 @@ def test_replay_idempotent_kills_before_around_after_meta_commit(tmp_path: Path)
         assert r_a.published and r_a.generation == 2
         assert r_b.published and r_b.generation == 2
         assert fresh.active_generation() == 2
-        assert fresh.source_cursors()["src_queues"] == ("c2", "wm-2", "run-2")
+        assert fresh.source_cursors()["src_queues"] == ("c2", _wm("wm-2"), "run-2")
         with fresh.reader() as reader:
             assert [i.item_id for i in reader.read_items()] == ["syn-maple"]
 
@@ -2510,3 +2517,57 @@ def test_g5_capture_error_type_reaches_the_admin_record(tmp_path: Path) -> None:
     event = [e for e in store.audit_events() if e["kind"] == "source_capture_failed"][-1]
     assert event["details"]["source_id"] == "src_x" and event["details"]["error_type"] == "ValueError"
     assert "secret value" not in json.dumps(event["details"])
+
+
+# ---- fix10: release-check length is capped at 4, and a ready-made watermark never carries a hidden value ----
+
+
+def test_g5_hidden_four_digit_value_is_caught_at_default_length(tmp_path: Path) -> None:
+    content = {"text": "Order ref 4821 is open", "row": {"customer_id": "4821", "fact": "open"}}
+    store, orch, pub = _ready_world(tmp_path, content, column="fact", hidden=("customer_id",))
+    with store.reader_for(pub.generation) as reader:
+        assert "4821" not in json.dumps([i.model_dump(mode="json") for i in reader.read_items()])
+    res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
+    assert "4821" not in res.answer
+
+
+def test_g5_hidden_three_digit_value_is_skipped_and_recorded(tmp_path: Path) -> None:
+    """Named limit: a value shorter than the setting is protected only by removing the hidden field."""
+    content = {"text": "Order ref 482 is open", "row": {"customer_id": "482", "fact": "open"}}
+    store, _, pub = _ready_world(tmp_path, content, column="fact", hidden=("customer_id",))
+    with store.reader_for(pub.generation) as reader:
+        assert "customer_id" not in json.dumps([i.model_dump(mode="json") for i in reader.read_items()])
+    skipped = [e for e in store.audit_events() if e["kind"] == "privacy_release_check_skipped"]
+    assert skipped and skipped[-1]["details"]["field_names"] == ["customer_id"]
+
+
+def _watermark_world(tmp_path: Path, watermark: str, **kwargs):
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_w",))
+    loader = lambda cfg, reader: ("customer_ref",)  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    item = km.KnowledgeItem(
+        item_id="ev-w", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
+        subject="queues", scope={"source_id": "src_w", "column": "fact"},
+        content={"text": "Queue Elm", "row": {"fact": "Queue Elm"}},
+        source=km.ItemSource(kind="sql", locator="src_w"), provenance=km.Provenance(item_sha256="a" * 64), version=1,
+    )
+    pub = coord.publish([coord.build_capture("src_w", [item], watermark, "c1", complete=True, **kwargs)], "wm-run")
+    assert pub.published
+    return store, kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader), pub
+
+
+@pytest.mark.parametrize("kwargs", [{"watermark_fields": ("customer_ref",)}, {}], ids=["hidden-origin", "unknown-origin"])
+def test_g5_ready_made_watermark_from_hidden_or_unknown_field_never_leaves(tmp_path: Path, kwargs) -> None:
+    store, orch, pub = _watermark_world(tmp_path, "CUST-7731-AB", **kwargs)
+    assert "7731" not in store.watermarks(pub.generation)["src_w"]
+    res = _privacy_answer(orch, ("src_w",), datetime.now(timezone.utc))
+    shown = " ".join([res.answer or "", res.historical_label or "", *res.evidence_ids, repr(res.handoff)])
+    assert res.allowed and "7731" not in shown
+
+
+def test_g5_ready_made_watermark_from_declared_clean_field_is_kept(tmp_path: Path) -> None:
+    store, _, pub = _watermark_world(tmp_path, "wm-clean-1", watermark_fields=("updated_at",))
+    assert store.watermarks(pub.generation)["src_w"] == "wm-clean-1"

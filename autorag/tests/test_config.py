@@ -60,6 +60,18 @@ class TestConfigService(unittest.TestCase):
             self.assertIn("fiscal_year_start_month", str(ctx.exception))
             self.assertFalse(target.exists())
 
+    def test_release_check_min_length_hard_max_is_4(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            self.assertEqual(self.service.load().get("privacy.release_check_min_length"), 4)
+            for bad in (5, 12, 0):
+                with self.assertRaises(ConfigError) as ctx:
+                    self.service.save({"privacy": {"release_check_min_length": bad}}, target_path=target)
+                self.assertIn("release_check_min_length", str(ctx.exception))
+            self.assertFalse(target.exists())
+            saved = self.service.save({"privacy": {"release_check_min_length": 4}}, target_path=target)
+            self.assertEqual(saved.get("privacy.release_check_min_length"), 4)
+
     def test_rejects_wrong_type_save(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "cfg.yaml"
