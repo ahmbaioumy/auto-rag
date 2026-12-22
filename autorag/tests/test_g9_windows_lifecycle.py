@@ -11,10 +11,11 @@ import sqlite3
 import unittest
 from contextlib import closing
 from pathlib import Path
+import os
 
 from autorag.engine.auth_session import AuthError
 from autorag.engine.auth_store import AuthStore, BootstrapManager
-from autorag.engine.win_owner import current_owner_sid, read_acl
+from autorag.engine.win_owner import current_owner_sid, read_acl, restrict_to_owner
 from autorag.tests.test_g9_auth_store import _PW, _Base
 
 
@@ -84,6 +85,31 @@ class TestWindowsLifecycle(_Base):
         with self.assertRaises(AuthError) as ctx:
             other.reveal_to_launcher()
         self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
+
+
+class TestDataFolderAcl(_Base):
+    @unittest.skipUnless(os.name == "nt", "Windows DACL inspection requires Windows")
+    def test_only_expected_accounts_with_expected_type_and_rights(self) -> None:
+        from autorag.engine.win_owner import read_acl
+
+        data_dir = self.root / "data"
+        data_dir.mkdir()
+        secret_file = data_dir / "secret.bin"
+        secret_file.write_bytes(b"test secret")
+        restrict_to_owner(data_dir, self.svc)
+        restrict_to_owner(secret_file, self.svc)
+        owner_sid = current_owner_sid(self.svc)
+        win_cfg = self.svc.engine_setting("g9_security", "win32")
+        expected = [{
+            "sid": owner_sid,
+            "ace_type": int(win_cfg["access_allowed_ace_type"]),
+            "access_mask": int(win_cfg["file_all_access"]),
+        }]
+        for path in (data_dir, secret_file):
+            acl = read_acl(path, self.svc)
+            self.assertEqual(acl["aces"], expected)
+            self.assertEqual(acl["entries"], 1)
+            self.assertTrue(acl["protected"])
 
 
 if __name__ == "__main__":

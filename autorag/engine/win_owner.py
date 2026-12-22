@@ -120,7 +120,12 @@ def read_acl(path: Path, config_service: ConfigService | None = None) -> dict[st
     """Read back the DACL: allowed SIDs, entry count and whether inheritance is blocked."""
     if not _IS_WINDOWS:
         mode = os.stat(path).st_mode
-        return {"sids": [str(os.getuid())], "entries": 1, "protected": not (mode & (stat.S_IRWXG | stat.S_IRWXO))}  # type: ignore[attr-defined]
+        return {
+            "sids": [str(os.getuid())],
+            "entries": 1,
+            "protected": not (mode & (stat.S_IRWXG | stat.S_IRWXO)),
+            "aces": [{"sid": str(os.getuid()), "ace_type": None, "access_mask": None}],
+        }  # type: ignore[attr-defined]
     cfg = _w(config_service)
     advapi, kernel = _apis()
     dacl = ctypes.c_void_p()
@@ -137,15 +142,21 @@ def read_acl(path: Path, config_service: ConfigService | None = None) -> dict[st
         info = (wintypes.DWORD * 3)()
         advapi.GetAclInformation(dacl, info, ctypes.sizeof(info), cfg["acl_size_information_class"])
         sids: list[str] = []
+        aces: list[dict[str, Any]] = []
         for index in range(int(info[0])):
             ace = ctypes.c_void_p()
             advapi.GetAce(dacl, index, ctypes.byref(ace))
+            ace_type = int(ctypes.c_ubyte.from_address(ace.value).value)
+            access_mask = int(wintypes.DWORD.from_address(ace.value + cfg["ace_mask_offset"]).value)
             sid_ptr = ace.value + cfg["ace_sid_offset"]
-            sids.append(_sid_to_string(advapi, kernel, sid_ptr, cfg))
+            sid = _sid_to_string(advapi, kernel, sid_ptr, cfg)
+            sids.append(sid)
+            aces.append({"sid": sid, "ace_type": ace_type, "access_mask": access_mask})
         return {
             "sids": sids,
             "entries": int(info[0]),
             "protected": bool(control.value & cfg["sd_dacl_protected_flag"]),
+            "aces": aces,
         }
     finally:
         kernel.LocalFree(sd)

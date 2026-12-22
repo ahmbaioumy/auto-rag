@@ -89,6 +89,8 @@ g9_security:
     ace_header_bytes: 8
     dword_bytes: 4
     ace_sid_offset: 8
+    ace_mask_offset: 4
+    access_allowed_ace_type: 0
   # llama-server child: offline option of the pinned build (see `llama-server --help`), flags that download weights
   # and variable prefixes that can redirect it to a download source. Anything listed here is removed before launch.
   llama_offline_flag: "--offline"

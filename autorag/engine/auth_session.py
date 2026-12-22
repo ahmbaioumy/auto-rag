@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from autorag.engine.config import ConfigError, ConfigService, EngineConfig
+from autorag.engine.config import ConfigService, EngineConfig
 
 _CLAIM_KEYS = frozenset({"principal_id", "session_generation", "issued_at", "last_seen_at"})
 _SECTION = "g9_security"
@@ -55,13 +55,10 @@ def deny(config_service: ConfigService | None = None) -> AuthError:
     return AuthError("MSG-ACC-01", _svc(config_service).get_message("MSG-ACC-01"))
 
 
-def refuse(config_service: ConfigService | None, message_id: str, fallback_id: str, **kwargs: Any) -> AuthError:
-    """Refusal with a new catalogue id; until the kit catalogue carries it, the text of `fallback_id` is shown."""
+def refuse(config_service: ConfigService | None, message_id: str, **kwargs: Any) -> AuthError:
+    """Refusal with the catalogue text for its own message id; missing text fails closed as a configuration error."""
     svc = _svc(config_service)
-    try:
-        text = svc.get_message(message_id, **kwargs)
-    except ConfigError:
-        text = svc.get_message(fallback_id)
+    text = svc.get_message(message_id, **kwargs)
     return AuthError(message_id, text)
 
 

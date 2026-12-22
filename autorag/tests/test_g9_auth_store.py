@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import sqlite3
 import tempfile
 import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from autorag.engine.audit import AuditStore
@@ -149,6 +151,67 @@ class TestLockoutAndSession(_Base):
         self.assertFalse(self.store.must_change_password("u1"))
         with self.assertRaises(AuthError):
             self.store.change_password("u1", "not the password!!", _PW)
+
+    def test_change_password_refused_when_locked_out(self) -> None:
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
+        for _ in range(int(self.cfg.get("auth.lockout_after_failures"))):
+            with self.assertRaises(AuthError):
+                self.store.sign_in("u1", "wrong password here")
+        with self.assertRaises(AuthError) as ctx:
+            self.store.change_password("u1", _PW, _PW2)
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-03")
+        self.assertTrue(self.store.must_change_password("u1") is False)
+        self.assertEqual(self.store.sign_in("u1", _PW), "")
+
+    def test_change_password_rechecks_authorization_inside_single_transaction(self) -> None:
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
+        generation_before = self.store.session_generation("u1")
+
+        def disable_during_hash(password, cfg, *, config_service=None):
+            self.store.disable_user("u1")
+            from autorag.engine.auth_session import hash_password as real_hash_password
+
+            return real_hash_password(password, cfg, config_service=config_service)
+
+        with patch("autorag.engine.auth_store.hash_password", side_effect=disable_during_hash):
+            with self.assertRaises(AuthError):
+                self.store.change_password("u1", _PW, _PW2)
+        self.assertEqual(self.store.session_generation("u1"), generation_before)
+        self.assertTrue(self.store.sign_in("u1", _PW))
+
+    def test_interleaved_reset_disable_recreate_never_overwrites_change_password(self) -> None:
+        rng = random.Random(7307)
+        scenarios = ["reset", "disable", "recreate"]
+        rng.shuffle(scenarios)
+        for index, scenario in enumerate(scenarios):
+            principal = f"race_user_{index}"
+            interleaved_password = f"interleaved change phrase {rng.randrange(10000, 99999)}"
+            change_password = f"change request phrase {rng.randrange(10000, 99999)}"
+            self.store.create_user(principal, _PW, roles=("user",), must_change=False)
+            from autorag.engine.auth_session import hash_password as real_hash_password
+
+            def interleave(password, cfg, *, config_service=None):
+                if scenario == "reset":
+                    self.store.reset_password(principal, interleaved_password)
+                elif scenario == "disable":
+                    self.store.disable_user(principal)
+                else:
+                    self.store.delete_user(principal)
+                    self.store.create_user(principal, interleaved_password, roles=("user",), must_change=False)
+                return real_hash_password(password, cfg, config_service=config_service)
+
+            with patch("autorag.engine.auth_store.hash_password", side_effect=interleave):
+                with self.assertRaises(AuthError):
+                    self.store.change_password(principal, _PW, change_password)
+            with self.assertRaises(AuthError):
+                self.store.sign_in(principal, change_password)
+
+    def test_change_password_with_token_validates_inside_transaction(self) -> None:
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
+        stale = self.codec.issue("u1", self.store.session_generation("u1") - 1)
+        with patch.object(self.store, "validate", return_value=SimpleNamespace(principal_id="u1")):
+            with self.assertRaises(AuthError):
+                self.store.change_password_with_token(stale, _PW, _PW2)
 
 
 class TestLastAdminAndRoles(_Base):

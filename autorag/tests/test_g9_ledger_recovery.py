@@ -9,6 +9,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from autorag.engine.auth_session import AuthError, SessionTokenCodec
 from autorag.engine.auth_store import AuthStore
@@ -233,6 +234,24 @@ class TestLedgerDamage(_Rec):
         again = self.reopen()
         self.assertTrue(again.sign_in("alice", _PW))
         self.assertEqual(again.ledger_actions(), [("intent", "disable")])
+
+    def test_torn_tail_cut_failure_refuses(self) -> None:
+        self._two_entries()
+        self.ledger.write_bytes(self.ledger.read_bytes()[:-17])
+        with patch.object(AuthStore, "_cut_to", return_value=False):
+            with self.assertRaises(AuthError) as ctx:
+                self.reopen()
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
+        self.assertNotIn("ledger_tail_cut", self.audit_kinds())
+
+    def test_torn_tail_fsync_failure_refuses(self) -> None:
+        self._two_entries()
+        self.ledger.write_bytes(self.ledger.read_bytes()[:-17])
+        with patch("autorag.engine.auth_store.os.fsync", side_effect=OSError("simulated fsync failure")):
+            with self.assertRaises(AuthError) as ctx:
+                self.reopen()
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
+        self.assertNotIn("ledger_tail_cut", self.audit_kinds())
 
     def test_damage_in_the_middle_refuses_everything_and_changes_nothing(self) -> None:
         self._two_entries()

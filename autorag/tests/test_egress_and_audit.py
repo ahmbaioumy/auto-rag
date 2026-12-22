@@ -422,6 +422,24 @@ class TestEgressAndAudit(unittest.TestCase):
                 conn.commit()
             self.assertFalse(store.verify_chain())
 
+    def test_audit_details_keep_caller_key_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "audit.sqlite"
+            store = AuditStore(db_path, log_sensitive_text=False)
+            store.record_event(
+                kind="egress_blocked",
+                rule_id="OFF-NATIVE-015",
+                pid=1234,
+                protocol="TCP",
+                remote_ip="127.0.0.1",
+                remote_port=443,
+                details={"z_last": 1, "a_first": 2},
+            )
+            with closing(sqlite3.connect(db_path)) as conn:
+                details_json = str(conn.execute("SELECT details_json FROM audit_events").fetchone()[0])
+            self.assertEqual(details_json, '{"z_last": 1, "a_first": 2}')
+            self.assertTrue(store.verify_chain())
+
     def test_11_audit_whitelists_structured_fields_and_socket_refusal_audits(self) -> None:
         """F7: kind/rule_id/protocol/remote_ip reject free text; SocketGuard refusal writes audit row."""
         with tempfile.TemporaryDirectory() as tmp:

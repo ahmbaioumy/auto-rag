@@ -6,7 +6,8 @@ import socket
 import unittest
 from unittest import mock
 
-from autorag.engine.egress_guard import EgressBlockedError, SocketGuard
+from autorag.engine.egress_guard import EgressBlockedError, EgressGuard, LoopbackForwarder, SocketGuard
+from autorag.engine.config import ConfigService
 from autorag.engine.model_adapter import build_offline_env
 from autorag.testsupport.g3_netguard import NetworkBlockedError, sockets_blocked
 
@@ -145,6 +146,80 @@ class TestG9Egress(unittest.TestCase):
         self.assertNotIn("HTTPS_PROXY", env)
         self.assertEqual(env["HF_HUB_OFFLINE"], "1")
         self.assertEqual(env["NO_PROXY"], "*")
+
+
+class TestResolverBinding(unittest.TestCase):
+    def setUp(self) -> None:
+        self.svc = ConfigService()
+        self.guard = EgressGuard.from_config(self.svc.load(), config_service=self.svc)
+        self.host = self.guard.allowed_hosts[0]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            self.port = int(reservation.getsockname()[1])
+
+    @staticmethod
+    def _answer(address: str):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0))]
+
+    def test_approved_name_resolves_inside_intercept_sockets_without_resolver_argument_and_is_pinned_private(self) -> None:
+        import autorag.engine.egress_guard as egress_module
+
+        resolver = mock.Mock(return_value=self._answer("10.20.1.50"))
+        with mock.patch.object(egress_module, "_SYSTEM_RESOLVER", resolver, create=True):
+            with self.guard.socket_guard.intercept_sockets():
+                try:
+                    pinned = self.guard.resolve_host_ipv4(self.host, self.port, resolver=None)
+                except TypeError as exc:
+                    self.fail(f"None did not select the captured resolver: {exc}")
+        self.assertEqual(pinned, "10.20.1.50")
+        self.assertEqual(resolver.call_count, 1)
+        self.assertEqual(self.guard.pinned_hosts[(self.host, self.port)], pinned)
+
+    def test_unapproved_name_refused_and_system_resolver_never_called(self) -> None:
+        import autorag.engine.egress_guard as egress_module
+        import inspect
+
+        self.assertIsNone(inspect.signature(self.guard.resolve_host_ipv4).parameters["resolver"].default)
+        resolver = mock.Mock(return_value=self._answer("10.20.1.50"))
+        with mock.patch.object(egress_module, "_SYSTEM_RESOLVER", resolver, create=True):
+            with self.guard.socket_guard.intercept_sockets():
+                with self.assertRaises(EgressBlockedError):
+                    self.guard.resolve_host_ipv4("unapproved.example.invalid", self.port, resolver=None)
+        resolver.assert_not_called()
+
+    def test_approved_name_with_public_address_refused(self) -> None:
+        import autorag.engine.egress_guard as egress_module
+
+        resolver = mock.Mock(return_value=self._answer("8.8.8.8"))
+        with mock.patch.object(egress_module, "_SYSTEM_RESOLVER", resolver, create=True):
+            with self.guard.socket_guard.intercept_sockets():
+                try:
+                    with self.assertRaises(EgressBlockedError):
+                        self.guard.resolve_host_ipv4(self.host, self.port, resolver=None)
+                except TypeError as exc:
+                    self.fail(f"None did not select the captured resolver: {exc}")
+
+    def test_real_loopback_forwarder_connects_to_pinned_address_inside_intercept_sockets(self) -> None:
+        import autorag.engine.egress_guard as egress_module
+
+        resolver = mock.Mock(return_value=self._answer("127.0.0.1"))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            target_port = int(listener.getsockname()[1])
+            with mock.patch.object(egress_module, "_SYSTEM_RESOLVER", resolver, create=True):
+                try:
+                    pinned = self.guard.resolve_host_ipv4(self.host, target_port, resolver=None)
+                except TypeError as exc:
+                    self.fail(f"None did not select the captured resolver: {exc}")
+            with LoopbackForwarder(pinned, target_port) as forwarder:
+                self.guard.allow_loopback_port(forwarder.listen_port)
+                with self.guard.socket_guard.intercept_sockets():
+                    with socket.create_connection((forwarder.listen_host, forwarder.listen_port), timeout=2.0) as client:
+                        upstream, _ = listener.accept()
+                        with upstream:
+                            client.sendall(b"pinned-forwarder")
+                            self.assertEqual(upstream.recv(64), b"pinned-forwarder")
 
 
 if __name__ == "__main__":

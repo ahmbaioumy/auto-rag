@@ -156,7 +156,7 @@ class AuthStore:
             try:
                 conn.execute("BEGIN IMMEDIATE")
             except sqlite3.Error as exc:
-                raise refuse(self.svc, MSG_NOT_SAVED, "MSG-ACC-01") from exc
+                raise refuse(self.svc, MSG_NOT_SAVED) from exc
             self._tl.intent = None
             self._tl.audits = []
             try:
@@ -196,7 +196,7 @@ class AuthStore:
             conn.execute("ROLLBACK")
         except sqlite3.Error:
             pass
-        raise refuse(self.svc, MSG_NOT_SAVED, "MSG-ACC-01") from failure
+        raise refuse(self.svc, MSG_NOT_SAVED) from failure
 
     def _check_version(self, conn: sqlite3.Connection) -> None:
         """No migration code: a store without this app's version marker (older, newer or unmarked) is refused untouched."""
@@ -205,7 +205,7 @@ class AuthStore:
         except sqlite3.OperationalError:
             row = None
         if row is None or int(row[0]) != self._store_version:
-            raise refuse(self.svc, MSG_STORE_VERSION, "MSG-ACC-01")
+            raise refuse(self.svc, MSG_STORE_VERSION)
 
     def _init_schema(self) -> None:
         with self._tx(reconcile=False) as conn:
@@ -253,7 +253,7 @@ class AuthStore:
 
     # ---- signed revocation ledger ---------------------------------------------------------------------------------
     def _damaged(self, cause: BaseException | None = None) -> AuthError:
-        return refuse(self.svc, MSG_LEDGER_DAMAGED, MSG_ROLLBACK)
+        return refuse(self.svc, MSG_LEDGER_DAMAGED)
 
     def _mac_key(self) -> bytes:
         if self.codec is None:
@@ -270,7 +270,7 @@ class AuthStore:
 
     def _verify_record(self, rec: Any, prev: str) -> None:
         if not isinstance(rec, dict) or rec.get("store_version") != self._store_version:
-            raise refuse(self.svc, MSG_STORE_VERSION, "MSG-ACC-01")
+            raise refuse(self.svc, MSG_STORE_VERSION)
         if set(rec) != _LEDGER_KEYS or rec["prev_sha256"] != prev or rec["kind"] not in (_KIND_INTENT, _KIND_ABORTED):
             raise self._damaged()
         if not all(_is_int(rec[k]) for k in _INT_FIELDS) or not isinstance(rec["arg"], dict):
@@ -398,10 +398,7 @@ class AuthStore:
             with self.ledger_path.open("r+b") as handle:
                 handle.truncate(size)
                 handle.flush()
-                try:
-                    os.fsync(handle.fileno())
-                except OSError:
-                    pass
+                os.fsync(handle.fileno())
             return True
         except OSError:
             return False
@@ -452,7 +449,8 @@ class AuthStore:
         self._check_version(conn)
         records, torn = self._read_ledger()
         if torn is not None:  # chain up to the torn line is valid (checked by _read_ledger): cut it off
-            self._cut_to(torn)
+            if not self._cut_to(torn):
+                raise self._damaged()
             self._queue_audit("ledger_tail_cut", "", cut_at_byte=torn)
         if not records:
             return
@@ -685,8 +683,10 @@ class AuthStore:
 
     def change_password_with_token(self, token: str, old_password: str, new_password: str) -> None:
         """The only action a first-login (must-change) token may perform."""
-        claims = self.validate(token, for_password_change=True)
-        self.change_password(claims.principal_id, old_password, new_password)
+        if self.codec is None:
+            raise deny(self.svc)
+        claims = self.codec.peek(token)
+        self._change_password(claims.principal_id, old_password, new_password, token=token)
 
     def _require_user(self, conn: sqlite3.Connection, principal_id: str) -> sqlite3.Row:
         row = self._user(conn, principal_id)
@@ -764,15 +764,44 @@ class AuthStore:
             conn.execute("UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE principal_id = ?", (principal_id,))
 
     def change_password(self, principal_id: str, old_password: str, new_password: str) -> None:
-        with closing(self._connect()) as conn:
-            row = self._user(conn, principal_id)
-        if row is None or not row["active"] or not verify_password(
-            old_password, str(row["password_hash"]), self.cfg, config_service=self.svc
-        ):
+        self._change_password(principal_id, old_password, new_password)
+
+    def _change_password(
+        self, principal_id: str, old_password: str, new_password: str, *, token: str | None = None
+    ) -> None:
+        if self.codec is None:
             raise deny(self.svc)
-        stored = hash_password(new_password, self.cfg, config_service=self.svc)
-        self._set_password(principal_id, stored, False)
-        self._audit("password_reset", principal_id, acl_epoch=self.acl_epoch())
+        with self._tx() as conn:
+            row = self._user(conn, principal_id)
+            if row is None or not row["active"]:
+                raise deny(self.svc)
+            now = self.clock()
+            if float(row["locked_until"]) > now:
+                minutes = int(math.ceil((float(row["locked_until"]) - now) / timedelta(minutes=1).total_seconds()))
+                raise AuthError(MSG_LOCKED, self.svc.get_message(MSG_LOCKED, minutes=minutes))
+            if token is not None:
+                claims = self.codec.verify(token, current_generation=int(row["session_generation"]))
+                if claims.principal_id != principal_id:
+                    raise deny(self.svc)
+            if not verify_password(old_password, str(row["password_hash"]), self.cfg, config_service=self.svc):
+                raise deny(self.svc)
+            check_new_password(new_password, self.cfg, self.svc)
+            stored = hash_password(new_password, self.cfg, config_service=self.svc)
+            account_id = str(row["account_id"])
+            before_versions = (self._epoch(conn), self._generation_seq(conn))
+            generation = self._next_generation(conn)
+            cur = conn.execute(
+                "UPDATE users SET password_hash = ?, must_change = 0, failed_attempts = 0, locked_until = 0, "
+                "session_generation = ? WHERE principal_id = ? AND account_id = ? AND active = 1",
+                (stored, generation, principal_id, account_id),
+            )
+            if cur.rowcount != 1:
+                raise deny(self.svc)
+            conn.execute("UPDATE meta SET value = value + 1 WHERE key = ?", (_EPOCH_KEY,))
+            epoch = self._epoch(conn)
+            arg = {"sealed_hash": self._seal(account_id, _RESET_ACTION, epoch, stored), "must_change": False}
+            self._append_intent(conn, principal_id, account_id, _RESET_ACTION, before_versions, arg)
+        self._audit("password_reset", principal_id, acl_epoch=epoch)
 
     def _set_password(self, principal_id: str, stored: str, must_change: bool) -> None:
         if self.codec is None:

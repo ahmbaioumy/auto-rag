@@ -82,6 +82,7 @@ def _is_ipv6_literal(host: str) -> bool:
 
 
 MSG_NAME_LOOKUP = "MSG-SEC-10"
+_SYSTEM_RESOLVER = socket.getaddrinfo
 
 
 class SocketGuard:
@@ -714,7 +715,7 @@ class EgressGuard:
         hostname: str,
         port: int,
         *,
-        resolver: Callable[..., list[Any]] = socket.getaddrinfo,
+        resolver: Callable[..., list[Any]] | None = None,
     ) -> str:
         """Resolve hostname via IPv4 (AF_INET) only, reject public/IPv6 IPs, and pin literal."""
         clean_host = hostname.strip()
@@ -748,7 +749,8 @@ class EgressGuard:
             self.socket_guard.allowlist.add((str(ip_lit), int(port)))
             return str(ip_lit)
 
-        records = resolver(clean_host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
+        active_resolver = resolver if resolver is not None else _SYSTEM_RESOLVER
+        records = active_resolver(clean_host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
         if not records:
             raise EgressBlockedError(self._msg_off_01(dest))
 
@@ -775,15 +777,16 @@ class EgressGuard:
         hostname: str,
         port: int,
         *,
-        resolver: Callable[..., list[Any]] = socket.getaddrinfo,
+        resolver: Callable[..., list[Any]] | None = None,
     ) -> str:
         """Detect DNS rebinding (OFF-REBIND-012) if a hostname resolves to a different or public IP."""
         clean_host = hostname.strip()
+        active_resolver = resolver if resolver is not None else _SYSTEM_RESOLVER
         pinned = self.pinned_hosts.get((clean_host, port))
         if pinned is None:
-            return self.resolve_host_ipv4(clean_host, port, resolver=resolver)
+            return self.resolve_host_ipv4(clean_host, port, resolver=active_resolver)
 
-        records = resolver(clean_host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
+        records = active_resolver(clean_host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
         for rec in records:
             sockaddr = rec[4]
             candidate = str(sockaddr[0])
