@@ -1,0 +1,24 @@
+**MATCH — reverted copy SHA-256 equals target `cf2cc9b5…` (LF, first try).**
+
+Step 1 — copy + original SHA:
+```
+ORIG_SHA256 cfb983c775a44f9c8a5a2f700d762c3f18345ca29580ce1f394000a8c3db47fd
+SIZE 51482
+```
+
+Step 2 — note: `agy.log` is only the 148-line agy server log; it has **no edit payload / old→new text**. `result.json` finalMessage supplied the inserted blocks, but not the removed sentences. I recovered the exact pre-text5 old lines from `run-G6-v21-text4/final.txt` diff (the post-text4, Sol-reviewed state): restored L28 `psutil` citation (`requirements-ci.txt:40` combined form, `offline_manifest.json:276-280`), removed each appended `[v2.1-J]` A/B passage and the two delegated-networking bullets (L34, L96), and restored `**Zero calls = pass.**` + single positive-control sentence in both B lines.
+
+Step 3 — revert + SHA:
+```
+orig line count 219 bytes 51482
+new line count 217
+REVERTED LF SHA256 cf2cc9b597b857e3f3bbca806c762f289c03e001de4f7a3b6ddfbd0826a3a3ba
+MATCH
+REVERTED CRLF SHA256 af916c821c37e3cf6cf2eebf862ebfbc204afd809119d87643d76a09475e3299
+CRLF NO MATCH
+```
+Target: `cf2cc9b597b857e3f3bbca806c762f289c03e001de4f7a3b6ddfbd0826a3a3ba` — **matched with LF**; CRLF tried, no match. Step 4 not needed (hash matched). Final cleanup:
+```
+DELETED g6undo
+ORIG_UNCHANGED cfb983c775a44f9c8a5a2f700d762c3f18345ca29580ce1f394000a8c3db47fd
+```

@@ -46,9 +46,9 @@
   "proof": "G3 knowledge S6 (aggregate of the parts)",
   "result": "PASS",
   "run_info": {
-    "generated": "2026-12-21T19:10:50+00:00",
+    "generated": "2026-12-21T22:48:32+00:00",
     "revision": {
-      "head": "a7d8ed025acad1636294b75d505267382d58f9b7"
+      "head": "b60b59d2c7f7278196ec93f950d09af85ff7abd1"
     }
   },
   "test_inventory": {

@@ -1,0 +1,103 @@
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [15208, 9896, 9796]
+[load] 13:07:29 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #1 PASS 32.7s barrier_hold=0.86 publish_commit_meta=0.33 publish_minus_hold=2.19 reader_pin=0.66 reader_unpin=0.62
+[load] 13:07:44 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #1 PASS 14.6s publish_commit_meta=0.95 publish_minus_hold=1.11 reader_pin=0.11 reader_unpin=0.23
+[load] 13:08:04 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #1 PASS 19.8s 
+[load] 13:08:25 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #2 PASS 21.4s barrier_hold=4.50 publish_commit_meta=0.28 publish_minus_hold=4.45 reader_pin=0.59 reader_unpin=0.61
+[load] 13:08:51 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #2 PASS 26.0s publish_commit_meta=0.08 publish_minus_hold=0.47 reader_pin=0.19 reader_unpin=0.03
+[load] load stopped; still alive: []
+[load] remaining 55
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [18768, 28032, 4596]
+[load] 13:09:26 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #2 PASS 26.6s 
+[load] 13:09:35 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #3 PASS 9.4s barrier_hold=0.55 publish_commit_meta=0.09 publish_minus_hold=2.00 reader_pin=0.16 reader_unpin=0.06
+[load] 13:10:26 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #3 PASS 50.9s publish_commit_meta=0.02 publish_minus_hold=0.50 reader_pin=0.05 reader_unpin=0.19
+[load] 13:10:50 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #3 PASS 24.0s 
+[load] load stopped; still alive: []
+[load] remaining 51
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [7328, 29892, 28992]
+[load] 13:12:45 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #4 PASS 93.6s barrier_hold=9.42 publish_commit_meta=0.92 publish_minus_hold=4.67 reader_pin=1.14 reader_unpin=0.44
+[load] load stopped; still alive: []
+[load] remaining 50
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [26804, 30624, 9392]
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [8832, 28704, 2472]
+[load] 13:17:41 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #4 PASS 38.4s publish_commit_meta=0.06 publish_minus_hold=0.48 reader_pin=0.05 reader_unpin=0.05
+[load] 13:18:29 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #4 PASS 47.8s 
+[load] 13:18:45 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #5 PASS 16.3s barrier_hold=1.09 publish_commit_meta=0.06 publish_minus_hold=2.03 reader_pin=0.41 reader_unpin=0.11
+[load] load stopped; still alive: []
+[load] remaining 47
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [6612, 28824, 7776]
+[load] 13:20:14 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #5 PASS 56.9s publish_commit_meta=0.05 publish_minus_hold=0.30 reader_pin=0.19 reader_unpin=0.05
+[load] 13:20:45 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #5 PASS 30.8s 
+[load] load stopped; still alive: []
+[load] remaining 45
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [16896, 30444, 30388]
+[load] 13:21:41 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #6 PASS 29.9s barrier_hold=0.12 publish_commit_meta=0.20 publish_minus_hold=6.12 reader_pin=3.12 reader_unpin=1.23
+[load] 13:21:56 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #6 PASS 14.7s publish_commit_meta=0.03 publish_minus_hold=0.31 reader_pin=0.14 reader_unpin=0.03
+[load] 13:22:12 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #6 PASS 16.7s 
+[load] 13:22:23 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #7 PASS 10.6s barrier_hold=0.31 publish_commit_meta=0.09 publish_minus_hold=1.44 reader_pin=0.17 reader_unpin=0.09
+[load] 13:22:32 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #7 PASS 9.2s publish_commit_meta=0.02 publish_minus_hold=0.25 reader_pin=0.03 reader_unpin=0.03
+[load] 13:23:24 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #7 PASS 51.5s 
+[load] load stopped; still alive: []
+[load] remaining 39
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [5004, 28860, 24212]
+[load] 13:23:59 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #8 PASS 26.1s barrier_hold=1.73 publish_commit_meta=0.45 publish_minus_hold=1.86 reader_pin=0.39 reader_unpin=1.05
+[load] 13:24:24 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #8 PASS 24.6s publish_commit_meta=0.03 publish_minus_hold=0.73 reader_pin=0.03 reader_unpin=0.08
+[load] 13:24:43 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #8 PASS 19.8s 
+[load] 13:25:11 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #9 PASS 27.9s barrier_hold=1.41 publish_commit_meta=0.17 publish_minus_hold=4.23 reader_pin=0.61 reader_unpin=0.70
+[load] 13:25:40 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #9 PASS 28.7s publish_commit_meta=0.53 publish_minus_hold=1.62 reader_pin=0.75 reader_unpin=1.44
+[load] load stopped; still alive: []
+[load] remaining 34
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [30068, 28816, 13128]
+[load] 13:26:14 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #9 PASS 23.1s 
+[load] 13:26:24 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #10 PASS 9.9s barrier_hold=0.14 publish_commit_meta=0.03 publish_minus_hold=1.97 reader_pin=0.47 reader_unpin=0.22
+[load] 13:26:50 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #10 PASS 26.1s publish_commit_meta=0.20 publish_minus_hold=2.64 reader_pin=1.48 reader_unpin=0.16
+[load] 13:27:17 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #10 PASS 26.2s 
+[load] 13:27:25 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #11 PASS 7.9s barrier_hold=0.06 publish_commit_meta=0.08 publish_minus_hold=1.33 reader_pin=0.27 reader_unpin=0.12
+[load] 13:27:31 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #11 PASS 6.6s publish_commit_meta=0.02 publish_minus_hold=0.17 reader_pin=0.05 reader_unpin=0.05
+[load] 13:27:52 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #11 PASS 20.3s 
+[load] load stopped; still alive: []
+[load] remaining 27
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [25792, 21208, 18352]
+[load] 13:28:24 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #12 PASS 25.7s barrier_hold=6.09 publish_commit_meta=0.48 publish_minus_hold=3.62 reader_pin=1.62 reader_unpin=1.36
+[load] 13:28:48 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #12 PASS 23.6s publish_commit_meta=0.14 publish_minus_hold=0.88 reader_pin=0.05 reader_unpin=0.08
+[load] 13:29:21 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #12 PASS 32.8s 
+[load] 13:29:30 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #13 PASS 8.9s barrier_hold=1.38 publish_commit_meta=0.05 publish_minus_hold=1.31 reader_pin=0.12 reader_unpin=0.25
+[load] 13:29:53 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #13 PASS 23.2s publish_commit_meta=0.09 publish_minus_hold=0.86 reader_pin=0.20 reader_unpin=0.20
+[load] load stopped; still alive: []
+[load] remaining 22
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [26960, 30472, 30532]
+[load] 13:30:40 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #13 PASS 38.4s 
+[load] 13:30:54 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #14 PASS 13.4s barrier_hold=0.20 publish_commit_meta=0.19 publish_minus_hold=1.77 reader_pin=0.19 reader_unpin=0.12
+[load] 13:31:10 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #14 PASS 16.4s publish_commit_meta=0.03 publish_minus_hold=0.38 reader_pin=0.05 reader_unpin=0.12
+[load] 13:31:37 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #14 PASS 27.2s 
+[load] 13:31:48 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #15 PASS 10.9s barrier_hold=0.92 publish_commit_meta=0.05 publish_minus_hold=1.67 reader_pin=0.19 reader_unpin=0.22
+[load] load stopped; still alive: []
+[load] remaining 17
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [10072, 3772, 3712]
+[load] 13:32:17 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #15 PASS 15.9s publish_commit_meta=0.03 publish_minus_hold=0.22 reader_pin=0.02 reader_unpin=0.05
+[load] 13:32:33 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #15 PASS 15.7s 
+[load] 13:32:49 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #16 PASS 16.8s barrier_hold=1.75 publish_commit_meta=0.05 publish_minus_hold=3.19 reader_pin=1.22 reader_unpin=0.27
+[load] 13:33:01 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #16 PASS 11.1s publish_commit_meta=0.02 publish_minus_hold=0.17 reader_pin=0.02 reader_unpin=0.03
+[load] 13:33:23 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #16 PASS 22.8s 
+[load] 13:33:34 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #17 PASS 11.0s barrier_hold=2.47 publish_commit_meta=0.09 publish_minus_hold=2.05 reader_pin=0.75 reader_unpin=0.30
+[load] 13:33:44 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #17 PASS 10.0s publish_commit_meta=0.03 publish_minus_hold=0.41 reader_pin=0.03 reader_unpin=0.03
+[load] 13:34:13 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #17 PASS 28.9s 
+[load] load stopped; still alive: []
+[load] remaining 9
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [21208, 16812, 20704]
+[load] 13:34:38 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #18 PASS 12.8s barrier_hold=0.53 publish_commit_meta=0.06 publish_minus_hold=1.66 reader_pin=0.12 reader_unpin=0.19
+[load] 13:34:52 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #18 PASS 14.4s publish_commit_meta=0.03 publish_minus_hold=0.17 reader_pin=0.02 reader_unpin=0.02
+[load] 13:35:14 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #18 PASS 21.6s 
+[load] 13:35:34 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #19 PASS 20.2s barrier_hold=1.06 publish_commit_meta=0.09 publish_minus_hold=2.27 reader_pin=0.28 reader_unpin=0.09
+[load] 13:35:42 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #19 PASS 8.2s publish_commit_meta=0.03 publish_minus_hold=0.19 reader_pin=0.03 reader_unpin=0.03
+[load] 13:35:59 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #19 PASS 16.4s 
+[load] 13:36:06 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #20 PASS 7.7s barrier_hold=0.06 publish_commit_meta=0.14 publish_minus_hold=1.97 reader_pin=0.70 reader_unpin=0.22
+[load] 13:36:21 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #20 PASS 14.2s publish_commit_meta=0.08 publish_minus_hold=0.36 reader_pin=0.05 reader_unpin=0.12
+[load] 13:36:32 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #20 PASS 11.5s 
+[load] load stopped; still alive: []
+[load] remaining 0
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [30592, 29276, 27080]
+[load] load stopped; still alive: []
+[load] remaining 0
+[load] sha256 eaef00ee72591d4b load 2 cpu + 1 fsync, below-normal, PIDs [22316, 29484, 2576]
+[load] load stopped; still alive: []
+[load] remaining 0

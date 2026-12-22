@@ -1,0 +1,213 @@
+{
+ "sha256": "eaef00ee72591d4b66dbf55a82629d8d3aa5251b55bc911fe3349ce0cba8fe7a",
+ "failed": null,
+ "tests": {
+  "once:TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes": {
+   "pass": 1,
+   "runs": 1,
+   "max": {
+    "publish_commit_meta": 0.09,
+    "publish_minus_hold": 1.2,
+    "barrier_hold": 0.05,
+    "reader_pin": 0.16,
+    "reader_unpin": 0.09
+   }
+  },
+  "once:TestKillPointsKNWATOM001.test_kill_2_after_files_written_into_staging": {
+   "pass": 1,
+   "runs": 1,
+   "max": {
+    "publish_commit_meta": 0.0,
+    "publish_minus_hold": 1.14,
+    "barrier_hold": 0.0,
+    "reader_pin": 0.17,
+    "reader_unpin": 0.14,
+    "recover_total": 0.34
+   }
+  },
+  "once:TestKillPointsKNWATOM001.test_kill_3_after_manifest_written_inside_staging": {
+   "pass": 1,
+   "runs": 1,
+   "max": {
+    "publish_commit_meta": 0.0,
+    "publish_minus_hold": 1.28,
+    "barrier_hold": 0.0,
+    "reader_pin": 6.73,
+    "reader_unpin": 0.31,
+    "recover_total": 0.83
+   }
+  },
+  "once:TestKillPointsKNWATOM001.test_kill_4_with_a_reader_running": {
+   "pass": 1,
+   "runs": 1,
+   "max": {
+    "publish_commit_meta": 0.05,
+    "publish_minus_hold": 1.48,
+    "barrier_hold": 0.0,
+    "reader_pin": 0.14,
+    "reader_unpin": 0.08,
+    "recover_total": 0.14
+   }
+  },
+  "once:TestKillPointsKNWATOM001.test_kill_5_after_the_meta_transaction_new_generation_is_active": {
+   "pass": 1,
+   "runs": 1,
+   "max": {
+    "publish_commit_meta": 0.05,
+    "publish_minus_hold": 0.59,
+    "barrier_hold": 0.0,
+    "reader_pin": 0.17,
+    "reader_unpin": 0.08,
+    "recover_total": 0.14
+   }
+  },
+  "once:TestKillPointsKNWATOM001.test_kill_5_recovery_succeeds_with_8_readers_at_the_product_lock_wait": {
+   "pass": 1,
+   "runs": 1,
+   "max": {
+    "publish_commit_meta": 0.16,
+    "publish_minus_hold": 8.95,
+    "barrier_hold": 0.0,
+    "reader_pin": 2.73,
+    "reader_unpin": 0.31,
+    "recover_total": 0.25
+   }
+  },
+  "once:TestKillPointsKNWATOM001.test_kill_6_after_release_no_lock_remains": {
+   "pass": 1,
+   "runs": 1,
+   "max": {
+    "publish_commit_meta": 0.02,
+    "publish_minus_hold": 0.94,
+    "barrier_hold": 0.0,
+    "reader_pin": 0.17,
+    "reader_unpin": 0.06,
+    "recover_total": 0.16
+   }
+  },
+  "once:TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned": {
+   "pass": 1,
+   "runs": 1,
+   "max": {
+    "publish_commit_meta": 0.03,
+    "publish_minus_hold": 0.77,
+    "reader_pin": 0.02,
+    "reader_unpin": 0.06
+   }
+  },
+  "once:TestKernelLockR1.test_a_holder_killed_while_holding_never_blocks_the_next_starter": {
+   "pass": 1,
+   "runs": 1,
+   "max": {}
+  },
+  "once:TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it": {
+   "pass": 1,
+   "runs": 1,
+   "max": {}
+  },
+  "TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes": {
+   "pass": 20,
+   "runs": 20,
+   "max": {
+    "publish_commit_meta": 0.92,
+    "publish_minus_hold": 6.12,
+    "barrier_hold": 9.42,
+    "reader_pin": 3.12,
+    "reader_unpin": 1.36
+   }
+  },
+  "TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned": {
+   "pass": 20,
+   "runs": 20,
+   "max": {
+    "publish_commit_meta": 0.95,
+    "publish_minus_hold": 2.64,
+    "reader_pin": 1.48,
+    "reader_unpin": 1.44
+   }
+  },
+  "TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it": {
+   "pass": 20,
+   "runs": 20,
+   "max": {}
+  }
+ },
+ "mutations": {
+  "M1 OS lock acquire no-op": {
+   "caught_by": [
+    "TestStaleMarkers.test_a_live_lock_makes_the_second_starter_wait_then_refuse_with_the_message",
+    "TestKernelLockR1.test_many_threads_never_hold_the_lock_together"
+   ],
+   "undoes": "_os_lock does nothing, so a second holder gets the lock while the first still holds it",
+   "tests": {
+    "TestStaleMarkers.test_a_live_lock_makes_the_second_starter_wait_then_refuse_with_the_message": {
+     "verdict": "CAUGHT",
+     "expected": "must not hold a live lock",
+     "matched_line": "self.fail(\"must not hold a live lock\")",
+     "assertion": "AssertionError: must not hold a live lock"
+    },
+    "TestKernelLockR1.test_many_threads_never_hold_the_lock_together": {
+     "verdict": "CAUGHT",
+     "expected": "(state[\"max\"], state[\"entries\"]), (1, 20)",
+     "matched_line": "self.assertEqual((state[\"max\"], state[\"entries\"]), (1, 20))",
+     "assertion": "AssertionError: Tuples differ: (4, 20) != (1, 20)"
+    }
+   }
+  },
+  "M2 pin skipped": {
+   "caught_by": [
+    "TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned"
+   ],
+   "undoes": "_pin leaves no reader_pins row, so GC cannot see the reader",
+   "tests": {
+    "TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned": {
+     "verdict": "CAUGHT",
+     "expected": "self.assertEqual(sorted(deleted), [2, 3])",
+     "matched_line": "self.assertEqual(sorted(deleted), [2, 3])",
+     "assertion": "AssertionError: Lists differ: [1, 2, 3] != [2, 3]"
+    },
+    "TestPinsAndGC.test_gc_002_pinned_old_generation_survives_rollback_and_gc_until_released": {
+     "verdict": "PASSED (not caught)",
+     "expected": "self.assertTrue(store.gen_dir(2).is_dir())",
+     "matched_line": "",
+     "assertion": ""
+    }
+   }
+  },
+  "M3 early unpin": {
+   "caught_by": [
+    "TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned"
+   ],
+   "undoes": "_release_pin drops the pin before the reader body instead of after it",
+   "tests": {
+    "TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned": {
+     "verdict": "CAUGHT",
+     "expected": "self.assertEqual(sorted(deleted), [2, 3])",
+     "matched_line": "self.assertEqual(sorted(deleted), [2, 3])",
+     "assertion": "AssertionError: Lists differ: [1, 2, 3] != [2, 3]"
+    },
+    "TestPinsAndGC.test_gc_002_pinned_old_generation_survives_rollback_and_gc_until_released": {
+     "verdict": "PASSED (not caught)",
+     "expected": "self.assertTrue(store.gen_dir(2).is_dir())",
+     "matched_line": "",
+     "assertion": ""
+    }
+   }
+  },
+  "M4 reader takes its generation anew mid-read": {
+   "caught_by": [
+    "TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes"
+   ],
+   "undoes": "read_file leaves the pinned generation after the manifest",
+   "tests": {
+    "TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes": {
+     "verdict": "CAUGHT",
+     "expected": "hashes_ok=False",
+     "matched_line": "AssertionError: Lists differ: [\"mixed {'m1'} hashes_ok=False\", \"mixed {'[209 chars]lse\"] != []",
+     "assertion": "AssertionError: Lists differ: [\"mixed {'m1'} hashes_ok=False\", \"mixed {'[209 chars]lse\"] != []"
+    }
+   }
+  }
+ },
+ "info_active_pointer_reader": "SURVIVED"
+}

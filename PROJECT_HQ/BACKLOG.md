@@ -31,6 +31,18 @@ Review findings outside the gate-blocking quality bar are tracked here with file
 | BL-G6-01 | post-POC | OCR for image-only PDFs (G6 refuses them truthfully; ocr_enabled=false) | `WO-G6-DOCS-plan-v2.md` | G6/G9 plan v2 stamp | open |
 | BL-G6-02 | post-POC | `documents.extract_rules` | `WO-G6-DOCS-plan-v2.md` | G6/G9 plan v2 stamp | open |
 | BL-G6-03 | post-POC | LLM-generated contextual prefixes (G6 uses deterministic structural metadata) | `WO-G6-DOCS-plan-v2.md` | G6/G9 plan v2 stamp | open |
-| BL-G9-01 | post-POC | OD-06 network-share backup replication (with OWN-15 shared modes) | `WO-G9-SEC-plan-v2.md` | G6/G9 plan v2 stamp | open |
+| BL-G9-01 | G10 | OD-06 network-share backup replication (pilot PC writable company network folder approved 2026-12-22; real folder tested by a standard user before the pilot; stays OPEN in G10-ENG until then) | `WO-G10-PKG-STAMP.md`; `07_DECISIONS_LOG.md` | Owner decision 2026-12-22 (updates G6/G9 plan v2 stamp) | open |
 | BL-G5-06 | G5 | Proof child-ready 10 s wait flakes on a slow PC | `autorag/proofs/prove_g5_refresh.py:479-482` (g5-build) | G5 review | open |
 | BL-G9-02 | G9 / S1-N | HOLD-G9-7-NATIVE-CHILD (OPEN, not closed): preventive blocking of the native llama-server child's own network traffic; today detect-then-stop only. Bound to S1-N (AppContainer, job limit 1). | `autorag/engine/model_adapter.py` (build_llama_command); `autorag/tests/test_g9_llama_child.py` | G9 fix round 2, finding 7 | open |
+| BL-G3-12 | G3 | `run_finalize` does not require `standard_user` | `autorag/proofs/prove_g3_knowledge.py:464-476` | G3 CI-fix audit, agy Neon, run-G3-cifix-aud1 | open |
+| BL-G3-13 | G3 | `"offline": null` in a part raises `AttributeError` (fails closed) | `autorag/proofs/g3_proof_common.py:91-94` | G3 CI-fix audit, agy Neon, run-G3-cifix-aud1 | open |
+| BL-G3-14 | G3 | `test_g3_proof` not in CI unittest list | `.github/workflows/g1-ci.yml:37-68` | G3 CI-fix audit, agy Neon, run-G3-cifix-aud1 | open |
+| BL-G3-15 | G3 | `test_c3_company_api.py:139-143` skips standard-user check on elevated CI | `autorag/tests/test_c3_company_api.py:139-143` | G3 CI-fix audit, agy Neon, run-G3-cifix-aud1 | open |
+| BL-G8-01 | post-POC | Chat uploads / Attach button | `WO-G8-UI-plan-v3.md` (OUT); `ACCESS_CONTRACT.md:145` | top PM, Dr.RAG audit 6 | open |
+| BL-G8-02 | post-POC | Charts (bundled Chart.js) | `WO-G8-UI-plan-v3.md` (OUT); `REUSE_MAP.md:28` | top PM, Dr.RAG audit 6 | open |
+| BL-G8-03 | post-POC | Full knowledge explorer (POC keeps the read-only summary) | `WO-G8-UI-plan-v3.md` (OUT); `ACCESS_CONTRACT.md:147` | top PM, Dr.RAG audit 6 | open |
+| BL-G9-02 | G8/G10 | 5 wrong passwords end the session: note for G8 UI and G10 manual (session-end behaviour) | G9 rulings, top PM 2026-12-22 | top PM | open |
+| BL-G4-01 | G4 | Later G4 test ideas after the oracle freeze go to builder tests or this list; no more oracle rounds unless one shows a wrong expected answer | G4 freeze rule, top PM 2026-12-22 | top PM | open |
+| BL-G5-07 | G5 | If the "refused after hide: auto re-refresh once" rule is large, ship the admin message "refresh again" only and keep the auto re-refresh here | G5 rulings, top PM 2026-12-22 | top PM | open |
+| BL-G5-08 | G5 | Named limits (not blocking): exit items 2, 6, 8 of the G5 limits ruling; free-text documents are a named limit owned by G9 | G5 limits, top PM 2026-12-22 | top PM | open |
+| BL-G9-03 | G9 | Named limit in the manual: whoever can change the app's files under the Windows login can get round recovery (swap the hash file); recommend app data under a Windows login ordinary users do not share | G9 round 3 recovery, Dr.RAG audit 16 | top PM | open |
