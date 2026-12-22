@@ -1,0 +1,545 @@
+name: Gate Branch CI (Portable Tests)
+
+on:
+  push:
+    branches:
+      - 'ci/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONNOUSERSITE: "1"
+
+jobs:
+  plan:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.build-matrix.outputs.matrix }}
+      has_jobs: ${{ steps.build-matrix.outputs.has_jobs }}
+    steps:
+      - name: Record job start time
+        shell: pwsh
+        run: |
+          $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install hash-pinned binary dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if (Test-Path -LiteralPath "autorag/requirements-nodeps.txt" -PathType Leaf) {
+            python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          }
+
+      - name: Build balanced matrix (fail-closed deny list + split collect check)
+        id: build-matrix
+        shell: pwsh
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+          PIP_NO_INDEX: "1"
+          NO_PROXY: "*"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repoRoot = [System.IO.Path]::GetFullPath((Get-Location).Path).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+
+          function Normalize-RepoPath([string]$raw) {
+            $cleaned = ($raw -replace '\\', '/').Trim()
+            if (-not $cleaned) { return $null }
+            $full = [System.IO.Path]::GetFullPath((Join-Path $repoRoot $cleaned))
+            if (-not $full.StartsWith($repoRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+              throw "Path escapes repository root: '$raw'"
+            }
+            $rel = $full.Substring($repoRoot.Length) -replace '\\', '/'
+            return $rel
+          }
+
+          function Read-RequiredPathList([string]$filePath, [bool]$allowSpecialAll) {
+            if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+              throw "FAIL-CLOSED: Required list file missing: '$filePath'"
+            }
+            $items = [System.Collections.Generic.List[string]]::new()
+            foreach ($rawLine in (Get-Content -LiteralPath $filePath)) {
+              $line = ($rawLine -replace '#.*$', '').Trim()
+              if (-not $line) { continue }
+              if ($allowSpecialAll -and $line -ceq 'ALL') {
+                $items.Add('ALL')
+                continue
+              }
+              # Support node-id syntax only in ci/files.txt? Reject non-file targets here.
+              $rel = Normalize-RepoPath $line
+              if (-not $rel) { continue }
+              $items.Add($rel)
+            }
+            return $items
+          }
+
+          # 1. Fail-closed deny list (ci/pc_only.txt)
+          $denyRaw = Read-RequiredPathList "ci/pc_only.txt" $false
+          $denySet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($d in $denyRaw) {
+            $dFull = Join-Path $repoRoot $d
+            if ((Test-Path -LiteralPath $dFull) -and -not (Test-Path -LiteralPath $dFull -PathType Leaf)) {
+              throw "FAIL-CLOSED: Directory entry is not allowed in ci/pc_only.txt: '$d'"
+            }
+            [void]$denySet.Add($d)
+          }
+
+          # 2. Input list (ci/files.txt)
+          $listed = Read-RequiredPathList "ci/files.txt" $true
+          if ($listed.Count -eq 0) {
+            throw "FAIL-CLOSED: ci/files.txt has no entries"
+          }
+
+          if ($listed -contains 'ALL') {
+            $candidates = Get-ChildItem -Path "autorag/tests" -Filter "test_*.py" -File |
+              Sort-Object Name |
+              ForEach-Object { Normalize-RepoPath ("autorag/tests/" + $_.Name) }
+          } else {
+            $candidates = $listed | Select-Object -Unique | Sort-Object
+          }
+
+          $selected = [System.Collections.Generic.List[string]]::new()
+          $leftOut = [System.Collections.Generic.List[string]]::new()
+          $isAll = $listed -contains 'ALL'
+          foreach ($p in $candidates) {
+            $full = Join-Path $repoRoot $p
+            if (Test-Path -LiteralPath $full -PathType Container) {
+              throw "FAIL-CLOSED: Directory entry refused in ci/files.txt: '$p' (list files explicitly or use ALL)"
+            }
+            if ($denySet.Contains($p)) {
+              Write-Host "NOT RUN (ci/pc_only.txt): $p"
+              $leftOut.Add($p)
+              if (-not $isAll) { throw "FAIL-CLOSED: Explicitly listed file is in ci/pc_only.txt: '$p'" }
+              continue
+            }
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+              throw "FAIL-CLOSED: Listed file missing: '$p'"
+            }
+            $selected.Add($p)
+          }
+
+          if ($selected.Count -eq 0) {
+            throw "FAIL-CLOSED: No runnable test files selected."
+          }
+
+          function Collect-NodeIds([string[]]$targets) {
+            $out = & python -m pytest --collect-only -q -- @targets 2>&1
+            $rc = $LASTEXITCODE
+            if ($rc -ne 0 -and $rc -ne 5) {
+              $out | ForEach-Object { Write-Host $_ }
+              throw "pytest --collect-only failed (exit=$rc) for: $($targets -join ', ')"
+            }
+            if ($rc -eq 5) { throw "FAIL-CLOSED: Zero tests collected for: $($targets -join ', ')" }
+            $ids = [System.Collections.Generic.List[string]]::new()
+            foreach ($line in $out) {
+              $s = "$line".Trim()
+              if ($s -match '^[A-Za-z0-9_./\\-]+::') {
+                $ids.Add(($s -replace '\\', '/'))
+              }
+            }
+            return $ids
+          }
+
+          $selectedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($s in $selected) { [void]$selectedSet.Add($s) }
+
+          $jobs = [System.Collections.Generic.List[object]]::new()
+          $claimed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+          function Add-JobIfAny([string]$id, [string]$kind, [string[]]$targets, [double]$estMin) {
+            if (-not $targets -or $targets.Count -eq 0) { return }
+            $jobs.Add([ordered]@{
+              id = $id
+              kind = $kind
+              targets = @($targets)
+              est_min = [math]::Round($estMin, 2)
+            })
+          }
+
+          # 3. Split long files by class and verify collected node-id completeness
+          $splitSpecs = @(
+            @{
+              file = "autorag/tests/test_g3_metrics.py"
+              parts = @(
+                @{ id = "g3-metrics-a"; kind = "portable"; est = 5.73; classes = @("TestNullGroupsAndRowRatios", "TestDerivedTablesHaveUniqueColumns") },
+                @{ id = "g3-metrics-seeded"; kind = "seeded-generated"; est = 1.19; classes = @("TestSeededFormulaTreesAreRefusedOrEqualTheReference") },
+                @{ id = "g3-metrics-b"; kind = "portable"; est = 2.61; remainder = $true }
+              )
+            },
+            @{
+              file = "autorag/tests/test_g3_definition.py"
+              parts = @(
+                @{ id = "g3-def-a"; kind = "portable"; est = 5.55; classes = @("TestClashMessageKeepsDistinctDefinitionsDistinct", "TestClashDescribesEveryDistinctDefinition") },
+                @{ id = "g3-def-b"; kind = "portable"; est = 3.96; remainder = $true }
+              )
+            }
+          )
+
+          foreach ($spec in $splitSpecs) {
+            $f = $spec.file
+            if (-not $selectedSet.Contains($f)) { continue }
+            [void]$claimed.Add($f)
+
+            $fullIds = Collect-NodeIds @($f)
+            $fullSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($nid in $fullIds) { [void]$fullSet.Add($nid) }
+
+            $allClasses = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($nid in $fullIds) {
+              $parts = $nid -split '::'
+              if ($parts.Count -ge 2) { [void]$allClasses.Add($parts[1]) }
+            }
+
+            $assignedClasses = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            $partIdTotal = [System.Collections.Generic.List[string]]::new()
+
+            foreach ($part in $spec.parts) {
+              if ($part.remainder) {
+                $remTargets = @($allClasses | Where-Object { -not $assignedClasses.Contains($_) } | Sort-Object | ForEach-Object { "${f}::$_" })
+                if ($remTargets.Count -gt 0) {
+                  $remIds = Collect-NodeIds $remTargets
+                  $partIdTotal.AddRange($remIds)
+                  Add-JobIfAny $part.id $part.kind $remTargets $part.est
+                }
+              } else {
+                $classTargets = @($part.classes | Where-Object { $allClasses.Contains($_) } | ForEach-Object { [void]$assignedClasses.Add($_); "${f}::$_" })
+                if ($classTargets.Count -gt 0) {
+                  $partIds = Collect-NodeIds $classTargets
+                  $partIdTotal.AddRange($partIds)
+                  Add-JobIfAny $part.id $part.kind $classTargets $part.est
+                }
+              }
+            }
+
+            # Exact coverage check: sum(collected split ids) == full-file collect-only ids
+            $partSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($nid in $partIdTotal) { [void]$partSet.Add($nid) }
+
+            if ($partIdTotal.Count -ne $fullIds.Count -or $partSet.Count -ne $fullSet.Count) {
+              $missing = @($fullSet | Where-Object { -not $partSet.Contains($_) })
+              $extra = @($partSet | Where-Object { -not $fullSet.Contains($_) })
+              throw "SPLIT CHECK FAILED for $f: full=$($fullIds.Count), parts_sum=$($partIdTotal.Count), unique_parts=$($partSet.Count), missing=$($missing.Count), extra=$($extra.Count)"
+            }
+            Write-Host "SPLIT CHECK OK: $f full=$($fullIds.Count) == parts_sum=$($partIdTotal.Count)"
+          }
+
+          # 4. Fixed <=6.5 min jobs for known portable / signal / mutation suites
+          $fixedJobs = @(
+            @{ id = "g3-store"; kind = "portable"; est = 4.90; files = @("autorag/tests/test_g3_store.py") },
+            @{ id = "g3-report"; kind = "portable"; est = 4.56; files = @("autorag/tests/test_g3_report.py") },
+            @{ id = "g3-tsql-parity"; kind = "portable"; est = 3.67; files = @("autorag/tests/test_g3_tsql_parity.py") },
+            @{ id = "g3-import-proof"; kind = "portable"; est = 6.06; files = @("autorag/tests/test_g3_import.py", "autorag/tests/test_g3_proof.py", "autorag/tests/test_g3_formula.py") },
+            @{ id = "g3-misc-g4"; kind = "portable"; est = 6.35; files = @(
+              "autorag/tests/test_g4_engine.py", "autorag/tests/test_g3_resolve.py", "autorag/tests/test_g4_acl.py",
+              "autorag/tests/test_g4_verifier.py", "autorag/tests/test_g4_router.py", "autorag/tests/test_g4_sql.py",
+              "autorag/tests/test_g4_kpis.py", "autorag/tests/test_g4_strings.py", "autorag/tests/test_g4_language.py",
+              "autorag/tests/test_g3_model.py", "autorag/tests/test_g3_fixture.py", "autorag/tests/test_g3_oracle.py"
+            ) },
+            @{ id = "g5-core"; kind = "portable"; est = 4.30; files = @(
+              "autorag/tests/test_g5_gate_out.py", "autorag/tests/test_g5_gate_in.py", "autorag/tests/test_config.py",
+              "autorag/tests/test_egress_and_audit.py", "autorag/tests/test_g5_acl.py", "autorag/tests/test_g5_marks.py",
+              "autorag/tests/test_g5_static.py"
+            ) },
+            @{ id = "g6-g1-core"; kind = "portable"; est = 4.09; files = @(
+              "autorag/tests/test_g6_docs.py", "autorag/tests/test_c3_company_api.py", "autorag/tests/test_model_adapter.py",
+              "autorag/tests/test_g6_hash_verify.py", "autorag/tests/test_g6_path_allow.py", "autorag/tests/test_g6_telemetry_off.py",
+              "autorag/tests/test_literal_scan.py", "autorag/tests/test_manifest.py", "autorag/tests/test_g6_adapter_counters.py",
+              "autorag/tests/test_ci_workflow.py", "autorag/tests/test_g6_installed_size.py", "autorag/tests/test_g6_supporting_evidence.py"
+            ) },
+            @{ id = "g9-core"; kind = "portable"; est = 5.60; files = @(
+              "autorag/tests/test_g9_recovery.py", "autorag/tests/test_g9_auth_store.py", "autorag/tests/test_g9_session.py",
+              "autorag/tests/test_g9_ledger_recovery.py", "autorag/tests/test_g9_answer_boundary.py", "autorag/tests/test_g9_restamp_members.py",
+              "autorag/tests/test_g9_canary.py", "autorag/tests/test_g9_literal.py", "autorag/tests/test_g9_egress.py",
+              "autorag/tests/test_g9_messages.py"
+            ) },
+            @{ id = "g5-refresh-signal"; kind = "signal"; est = 5.86; files = @("autorag/tests/test_g5_refresh.py") },
+            @{ id = "g9-timing-signal"; kind = "signal"; est = 3.64; files = @(
+              "autorag/tests/test_g9_crash_order.py", "autorag/tests/test_g9_release_boundary.py", "autorag/tests/test_g9_deadline.py"
+            ) },
+            @{ id = "g9-mutations"; kind = "mutation-proof"; est = 3.71; files = @("autorag/tests/test_g9_fix1_mutations.py") }
+          )
+
+          foreach ($fj in $fixedJobs) {
+            $present = @($fj.files | Where-Object { $selectedSet.Contains($_) })
+            if ($present.Count -gt 0) {
+              foreach ($pf in $present) { [void]$claimed.Add($pf) }
+              Add-JobIfAny $fj.id $fj.kind $present $fj.est
+            }
+          }
+
+          # 5. Unmapped files: isolate mutation proofs, old-code proofs, seeded generated tests, and 20x replay tests
+          $other = [System.Collections.Generic.List[string]]::new()
+          foreach ($f in $selected) {
+            if ($claimed.Contains($f)) { continue }
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($f).ToLowerInvariant()
+            if ($name -match 'mutation') {
+              Add-JobIfAny ($name -replace '^test_', '') "mutation-proof" @($f) 0.0
+            } elseif ($name -match 'old_?code') {
+              Add-JobIfAny ($name -replace '^test_', '') "old-code-proof" @($f) 0.0
+            } elseif ($name -match 'seeded') {
+              Add-JobIfAny ($name -replace '^test_', '') "seeded-generated" @($f) 0.0
+            } elseif ($name -match '20x|replay') {
+              Add-JobIfAny ($name -replace '^test_', '') "replay-20x" @($f) 0.0
+            } else {
+              $other.Add($f)
+            }
+          }
+
+          if ($other.Count -gt 0) {
+            Add-JobIfAny "other-portable" "portable" $other.ToArray() 0.0
+          }
+
+          $matrixObj = @{ include = $jobs }
+          $matrixJson = $matrixObj | ConvertTo-Json -Depth 5 -Compress
+          Write-Host "Planned $($jobs.Count) job(s) (max-parallel=15):"
+          foreach ($j in $jobs) {
+            Write-Host "  - $($j.id) [$($j.kind)] est=$($j.est_min)m targets=$($j.targets.Count)"
+          }
+
+          "has_jobs=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "matrix=$matrixJson" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Record rounded-up minutes for plan
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:JOB_START_EPOCH -and ($env:JOB_START_EPOCH -match '^\d+$')) {
+            $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            $elapsedSec = [math]::Max(0, $now - [int64]$env:JOB_START_EPOCH)
+            $billedMin = [int][math]::Ceiling([math]::Max(1, $elapsedSec) / 60.0)
+            Write-Host "MINUTES: job=plan elapsed_s=$elapsedSec rounded_up_minutes=$billedMin"
+            @(
+              "| Job | Kind | Elapsed (s) | Rounded-up minutes |"
+              "| --- | --- | ---: | ---: |"
+              "| plan | planner | $elapsedSec | $billedMin |"
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            Write-Host "MINUTES: job=plan start epoch unavailable (skipped/cancelled before start)"
+          }
+
+  gate-tests:
+    needs: [plan]
+    if: needs.plan.outputs.has_jobs == 'true'
+    name: ${{ matrix.id }} (${{ matrix.kind }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+
+    steps:
+      - name: Record job start time
+        shell: pwsh
+        run: |
+          $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install hash-pinned binary dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if (Test-Path -LiteralPath "autorag/requirements-nodeps.txt" -PathType Leaf) {
+            python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          }
+
+      - name: Run ${{ matrix.id }} [${{ matrix.kind }}] (log + summary only, no artifact upload)
+        shell: pwsh
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+          PIP_NO_INDEX: "1"
+          NO_PROXY: "*"
+          JOB_ID: ${{ matrix.id }}
+          JOB_KIND: ${{ matrix.kind }}
+          JOB_TARGETS_JSON: ${{ toJSON(matrix.targets) }}
+        run: |
+          $jobId = $env:JOB_ID
+          $jobKind = $env:JOB_KIND
+          $targets = @($env:JOB_TARGETS_JSON | ConvertFrom-Json)
+
+          $outDir = Join-Path $env:RUNNER_TEMP "junit-$jobId"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $summaryMd = [System.Collections.Generic.List[string]]::new()
+          $tag = if ($jobKind -eq "signal") { " **(SIGNAL — early signal only; never raise time limit)**" } else { "" }
+          $summaryMd.Add("### $jobId [$jobKind]$tag")
+          $summaryMd.Add("")
+          $summaryMd.Add("| Target | Tests | Passed | Skipped (NOT RUN) | Failures | Errors | Time (s) | Exit |")
+          $summaryMd.Add("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+
+          $skippedItems = [System.Collections.Generic.List[string]]::new()
+          $failedTargets = [System.Collections.Generic.List[string]]::new()
+          $totalTests = 0; $totalSkipped = 0; $totalFailures = 0; $totalErrors = 0
+          $allowedSkipsTotal = 0
+          $targetSkippedItems = [System.Collections.Generic.List[string]]::new()
+          $idx = 0
+
+          foreach ($target in $targets) {
+            $targetSkippedItems.Clear()
+            $idx++
+            $xmlPath = Join-Path $outDir "t$idx.xml"
+            Write-Host "=== PYTEST [$jobKind]: $target ==="
+            python -m pytest -q -rs -p no:cacheprovider --junitxml="$xmlPath" -- "$target"
+            $rc = $LASTEXITCODE
+
+            $tests = 0; $skipped = 0; $failures = 0; $errors = 0; $elapsed = 0.0
+            if (Test-Path -LiteralPath $xmlPath -PathType Leaf) {
+              try {
+                [xml]$doc = Get-Content -LiteralPath $xmlPath -Raw
+                foreach ($ts in $doc.SelectNodes('//testsuite')) {
+                  $tests += [int]($ts.GetAttribute('tests') -as [int])
+                  $skipped += [int]($ts.GetAttribute('skipped') -as [int])
+                  $failures += [int]($ts.GetAttribute('failures') -as [int])
+                  $errors += [int]($ts.GetAttribute('errors') -as [int])
+                  $tVal = 0.0
+                  [void][double]::TryParse($ts.GetAttribute('time'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$tVal)
+                  $elapsed += $tVal
+                }
+                foreach ($tc in $doc.SelectNodes('//testcase')) {
+                  $cn = $tc.GetAttribute('classname')
+                  $tn = $tc.GetAttribute('name')
+                  $skNode = $tc.SelectSingleNode('skipped')
+                  if ($null -ne $skNode) {
+                    $reason = $skNode.GetAttribute('message')
+                    if (-not $reason) { $reason = ($skNode.InnerText -replace '\s+', ' ').Trim() }
+                    if (-not $reason) { $reason = "(no reason given)" }
+                    Write-Host "SKIPPED (NOT RUN): $target :: $cn.$tn -- $reason"
+                    $skipRow = "$target`t$reason"
+                    $skippedItems.Add($skipRow)
+                    $targetSkippedItems.Add($skipRow)
+                  }
+                  $failNode = $tc.SelectSingleNode('failure')
+                  if ($null -ne $failNode) {
+                    Write-Host "FAILURE: $target :: $cn.$tn -- $($failNode.GetAttribute('message'))"
+                  }
+                  $errNode = $tc.SelectSingleNode('error')
+                  if ($null -ne $errNode) {
+                    Write-Host "ERROR: $target :: $cn.$tn -- $($errNode.GetAttribute('message'))"
+                  }
+                }
+              } catch {
+                Write-Host "ERROR: Failed to parse JUnit XML for $target : $($_.Exception.Message)"
+                $errors++
+              }
+            } else {
+              Write-Host "WARNING: JUnit XML not produced for $target (exit=$rc)"
+            }
+
+            $passed = $tests - $skipped - $failures - $errors
+            $totalTests += $tests
+            $totalSkipped += $skipped
+            $totalFailures += $failures
+            $totalErrors += $errors
+            $elapsedStr = "{0:F2}" -f $elapsed
+            Write-Host "COUNTS: $target tests=$tests passed=$passed skipped=$skipped failures=$failures errors=$errors time=${elapsedStr}s exit=$rc"
+            $summaryMd.Add("| ``$target`` | $tests | $passed | $skipped | $failures | $errors | $elapsedStr | $rc |")
+
+            $allowedSkips = 0
+            $skipAllowPath = Join-Path (Get-Location).Path 'ci/allowed_skips.txt'
+            foreach ($skipItem in $targetSkippedItems) {
+              $skipParts = $skipItem -split "`t", 2
+              $skipFile = ($skipParts[0] -split '::', 2)[0]
+              $skipReason = if ($skipParts.Count -gt 1) { $skipParts[1] } else { '(no reason given)' }
+              $allowed = $false
+              if (Test-Path -LiteralPath $skipAllowPath -PathType Leaf) {
+                foreach ($allowLine in Get-Content -LiteralPath $skipAllowPath) {
+                  if ($allowLine -ceq "$skipFile`t$skipReason") { $allowed = $true; break }
+                }
+              }
+              if ($allowed) { $allowedSkips++ } else { $failedTargets.Add("Skipped test without exact allowance: $skipFile -- $skipReason") }
+            }
+            $allowedSkipsTotal += $allowedSkips
+            Write-Host "ALLOWED SKIPS: $allowedSkips"
+            if ($tests -eq 0 -or $rc -ne 0 -or $failures -gt 0 -or $errors -gt 0) {
+              $failedTargets.Add("$target (exit=$rc, failures=$failures, errors=$errors)")
+            }
+            # Every target needs at least 1 PASSED test: allowed skips alone are not a green result.
+            if ($tests -gt 0 -and $passed -lt 1) {
+              $failedTargets.Add("$target has no passed test (all $tests skipped or failed); a file whose tests can only skip on GitHub belongs in ci/pc_only.txt")
+            }
+          }
+
+          $totalPassed = $totalTests - $totalSkipped - $totalFailures - $totalErrors
+          $summaryMd.Add("")
+          $summaryMd.Add("**$jobId totals:** tests=$totalTests, passed=$totalPassed, skipped=$totalSkipped (NOT RUN), failures=$totalFailures, errors=$totalErrors, allowed_skips=$allowedSkipsTotal")
+          if ($skippedItems.Count -gt 0) {
+            $summaryMd.Add("")
+            $summaryMd.Add("#### Skipped tests in $jobId")
+            foreach ($skipItem in $skippedItems) { $summaryMd.Add("- $skipItem") }
+          }
+          $summaryMd | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          if ($failedTargets.Count -gt 0) {
+            Write-Host "FAILED TARGETS in ${jobId}:"
+            $failedTargets | ForEach-Object { Write-Host "  $_" }
+            exit 1
+          }
+
+      - name: Record rounded-up minutes for ${{ matrix.id }}
+        if: always()
+        shell: pwsh
+        env:
+          JOB_ID: ${{ matrix.id }}
+          JOB_KIND: ${{ matrix.kind }}
+        run: |
+          if ($env:JOB_START_EPOCH -and ($env:JOB_START_EPOCH -match '^\d+$')) {
+            $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            $elapsedSec = [math]::Max(0, $now - [int64]$env:JOB_START_EPOCH)
+            $billedMin = [int][math]::Ceiling([math]::Max(1, $elapsedSec) / 60.0)
+            Write-Host "MINUTES: job=$($env:JOB_ID) kind=$($env:JOB_KIND) elapsed_s=$elapsedSec rounded_up_minutes=$billedMin"
+            @(
+              ""
+              "| Job | Kind | Elapsed (s) | Rounded-up minutes |"
+              "| --- | --- | ---: | ---: |"
+              "| $($env:JOB_ID) | $($env:JOB_KIND) | $elapsedSec | $billedMin |"
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            Write-Host "MINUTES: job=$($env:JOB_ID) start epoch unavailable (skipped/cancelled before start)"
+          }
+
+  gate-result:
+    needs: [plan, gate-tests]
+    if: always()
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required jobs
+        shell: pwsh
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          TESTS_RESULT: ${{ needs.gate-tests.result }}
+        run: |
+          Write-Host "plan result: $($env:PLAN_RESULT)"
+          Write-Host "gate-tests result: $($env:TESTS_RESULT)"
+          Write-Host "See the job summaries for test and skip details."
+          if ($env:PLAN_RESULT -cne 'success' -or $env:TESTS_RESULT -cne 'success') {
+            Write-Error "Gate failed: plan=$($env:PLAN_RESULT) gate-tests=$($env:TESTS_RESULT)"
+            exit 1
+          }

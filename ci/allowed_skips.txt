@@ -1,0 +1,3 @@
+# Exact <repo-relative-file><TAB><skip reason> entries expected on GitHub runners.
+autorag/tests/test_g3_tsql_parity.py	LIVE_SQL_NOT_CONFIGURED: the live SQL fixture state file or its keyring credential is missing (CI); the local run is the acceptance run
+autorag/tests/test_live_sql_proof.py	LIVE_SQL_NOT_CONFIGURED (set AUTORAG_LIVE_SQL=1 when live fixture is active)

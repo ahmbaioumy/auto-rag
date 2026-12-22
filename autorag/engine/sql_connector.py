@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -268,6 +269,54 @@ class SqliteSqlAlchemyExecutor:
         self._engine.dispose()
 
 
+def bind_named_params(sql: str, names: Collection[str]) -> str:
+    """Rewrite `:name` to pytds `%(name)s` ONLY in code text.
+
+    Quoted string literals ('..'), quoted identifiers (".." and [..]), `--` and `/* */` comments are copied
+    byte for byte, so a placeholder-looking text inside them is never bound. Values are never put into the text.
+    """
+    out: list[str] = []
+    i, n = 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"', "["):
+            close = "]" if ch == "[" else ch
+            j = i + 1
+            while j < n:
+                if sql[j] == close:
+                    if j + 1 < n and sql[j + 1] == close:
+                        j += 2
+                        continue
+                    break
+                j += 1
+            end = min(j + 1, n)
+        elif ch == "-" and sql.startswith("--", i):
+            nl_at = sql.find("\n", i)
+            end = n if nl_at < 0 else nl_at
+        elif ch == "/" and sql.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if sql.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif sql.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            end = j
+        elif ch == ":" and (i == 0 or sql[i - 1] != ":") and not sql.startswith("::", i):
+            m = re.match(r"[A-Za-z_][A-Za-z0-9_]*\b", sql[i + 1 :])
+            if m and m.group(0) in names:
+                out.append(f"%({m.group(0)})s")
+                i += 1 + m.end()
+                continue
+            end = i + 1
+        else:
+            end = i + 1
+        out.append(sql[i:end].replace("%", "%%"))
+        i = end
+    return "".join(out)
+
+
 class TdsReadOnlyExecutor:
     """Internal read-only SQL Server executor using python-tds over connect_tds_tls + LoopbackForwarder."""
 
@@ -397,7 +446,9 @@ class TdsReadOnlyExecutor:
             cur = conn.cursor()
             try:
                 if params:
-                    cur.execute(sql, dict(params))
+                    param_dict = dict(params)
+                    bound_sql = bind_named_params(sql, param_dict)
+                    cur.execute(bound_sql, param_dict)
                 else:
                     cur.execute(sql)
                 fetched = cur.fetchmany(max_rows) if max_rows is not None else cur.fetchall()
