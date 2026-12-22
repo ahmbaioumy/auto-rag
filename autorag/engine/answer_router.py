@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
 from autorag.engine import metric_builder as mb
+from autorag.engine.config import EngineConfig
 
 METRIC, IDENTIFIER, TEXT, MIXED, REFUSAL = "metric", "identifier", "text", "mixed", "refusal"
 MSG_NOT_ENGLISH = "MSG-SEM-05"
@@ -18,12 +19,36 @@ MSG_UNKNOWN_PARAMETER = "MSG-SEM-07"
 _QUOTED = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d|\u00ab[^\u00bb]*\u00bb')
 _ASSIGNMENT = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*([^\s,?]+)")
 _LATIN = "LATIN"
+# Function words only (grammar, not business terms). A Latin-script question is refused when foreign ones outnumber English ones.
+_ENGLISH_WORDS = frozenset({
+    "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "is", "are", "was", "were", "be", "do", "does", "did", "what",
+    "which", "who", "how", "when", "where", "why", "many", "much", "for", "from", "by", "with", "per", "my", "our", "me", "we",
+    "you", "it", "its", "this", "that", "these", "those", "there", "has", "have", "had", "show", "give", "list", "count", "tell",
+    "can", "will", "all", "any", "most", "each",
+})
+_FOREIGN_WORDS = frozenset({
+    # French
+    "le", "la", "les", "des", "du", "de", "d", "l", "qu", "un", "une", "est", "sont", "avec", "pour", "dans", "sur", "combien",
+    "quel", "quelle", "quels", "quelles", "nous", "avons", "moi", "et", "au", "aux", "ce", "cette",
+    # Spanish
+    "el", "los", "las", "del", "es", "que", "por", "para", "con", "cu\u00e1l", "cu\u00e1nto", "cu\u00e1ntos", "cu\u00e1ntas", "hubo", "y", "una",
+    # German
+    "der", "die", "das", "den", "ist", "wie", "viele", "gab", "und", "ein", "eine", "mit", "im", "welche",
+    # Italian, Portuguese, Dutch
+    "il", "gli", "che", "sono", "di", "quante", "quanti", "abbiamo", "o", "os", "qual", "\u00e9", "em", "hoeveel", "waren", "er",
+    "het", "een",
+})
+_INVERTED = ("\u00bf", "\u00a1")
 
 
 @dataclass(frozen=True)
 class RouterSettings:
     text_cue_words: tuple[str, ...]
     exclusion_words: tuple[str, ...]
+
+    @classmethod
+    def from_config(cls, config: EngineConfig) -> "RouterSettings":
+        return cls(tuple(config.get("answer.text_cue_words")), tuple(config.get("answer.exclusion_words")))
 
 
 @dataclass(frozen=True)
@@ -36,11 +61,17 @@ class Route:
     refused_name: str | None = None  # for the admin record
 
 
-def _is_english(question: str) -> bool:
-    """Outside quoted names, most letters must be Latin. This rejects other scripts, not other Latin-script languages."""
-    letters = [ch for ch in _QUOTED.sub(" ", question) if ch.isalpha()]
-    foreign = [ch for ch in letters if not unicodedata.name(ch, "").startswith(_LATIN)]
-    return len(foreign) <= len(letters) - len(foreign)
+def is_english(question: str) -> bool:
+    """Outside quoted names: most letters are Latin, and foreign function words do not outnumber English ones. Capitalised words
+    after the first are read as names. A foreign phrase with no function word at all is not detected."""
+    text = _QUOTED.sub(" ", question)
+    letters = [ch for ch in text if ch.isalpha()]
+    other = [ch for ch in letters if not unicodedata.name(ch, "").startswith(_LATIN)]
+    if len(other) > len(letters) - len(other) or any(mark in text for mark in _INVERTED):
+        return False
+    words = re.findall(r"[^\W\d_]+", text)
+    seen = [w.casefold() for n, w in enumerate(words) if n == 0 or not w[0].isupper()]
+    return sum(w in _FOREIGN_WORDS for w in seen) <= sum(w in _ENGLISH_WORDS for w in seen)
 
 
 def _words(words: Sequence[str]) -> str:
@@ -98,7 +129,7 @@ def _parameters(question: str, declared: Mapping[str, object]) -> tuple[dict[str
 
 def route(question: str, *, metrics: Sequence[mb.MetricSpec], parameters: Mapping[str, object], identifiers: Sequence[str],
           settings: RouterSettings) -> Route:
-    if not _is_english(question):
+    if not is_english(question):
         return Route(REFUSAL, message_id=MSG_NOT_ENGLISH)
     values, refused = _parameters(question, parameters)
     if refused is not None:

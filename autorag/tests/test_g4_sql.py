@@ -105,5 +105,29 @@ class UnicodeFilterTests(unittest.TestCase):
         self.assertNotIn("N'", out.sql("sqlite"))
 
 
+class CompletenessTests(unittest.TestCase):
+    def _decide(self, kinds: tuple[str, str], formula: str) -> mg.Decision:
+        model = mg.Model(
+            tables=(mg.Table("a", ("id",), completeness=kinds[0]), mg.Table("b", ("id",), completeness=kinds[1])),
+            measures=(mg.Measure("x", "a", "x"), mg.Measure("y", "a", "y"), mg.Measure("z", "b", "z")),
+            dimensions=(), links=(),
+        )
+        return mg.plan_metric(model, mg.Request(metric="m", formula=formula))
+
+    def test_a_total_over_a_sample_is_refused_even_when_scaled(self) -> None:
+        for formula in ("SUM(x)", "SUM(x) / 3600", "SUM(x) * 100", "SUM(x) + SUM(x) / SUM(y)"):
+            out = self._decide(("sample", "sample"), formula)
+            self.assertEqual((out.allowed, out.message_id), (False, "MSG-SEM-03"), formula)
+
+    def test_a_rate_inside_one_sample_is_labelled(self) -> None:
+        for formula in ("SUM(x) / SUM(y)", "100 * SUM(x) / SUM(y)", "1 - SUM(x) / SUM(y)", "AVG(x)"):
+            out = self._decide(("sample", "sample"), formula)
+            self.assertEqual((out.allowed, "sample" in out.notes), (True, True), formula)
+
+    def test_sample_and_complete_facts_are_never_combined(self) -> None:
+        out = self._decide(("complete", "sample"), "SUM(x) / SUM(z)")
+        self.assertEqual((out.allowed, out.message_id), (False, "MSG-SEM-03"))
+
+
 if __name__ == "__main__":
     unittest.main()

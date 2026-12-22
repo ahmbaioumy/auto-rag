@@ -1,0 +1,403 @@
+"""G4 S-B: the answer engine end to end, and one test per protection (each goes red when its protection is removed).
+
+Real knowledge store, read-only SQL connector, audit store and egress guard on temporary files. The G5 answer entrypoint is a test
+double because G4 has only the G5 types (G5 SEAM). Message ids are asserted; texts come from the kit catalogue.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import json
+import sqlite3
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+from autorag.engine import answer_engine as ae
+from autorag.engine import answer_router as ar
+from autorag.engine import answer_verifier as av
+from autorag.engine import knowledge_model as km
+from autorag.engine import metric_builder as mb
+from autorag.engine import metric_guards as mg
+from autorag.engine import policy_gate as pg
+from autorag.engine import refresh_contract as rc
+from autorag.engine.audit import AuditStore
+from autorag.engine.config import ConfigService
+from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.sensitive import build_policy
+from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.testsupport import g3_netguard
+
+_GUARD = None
+_WORDS = ar.RouterSettings(("guide", "definition", "document", "quote", "policy", "evidence"), ("excluding", "except", "without", "not"))
+_IGNORE = ("the", "what", "does", "say", "give", "and", "its", "from", "for", "is", "a", "of")
+_PERIOD = (dt.date(2026, 12, 1), dt.date(2027, 1, 1))
+
+
+def setUpModule() -> None:
+    global _GUARD
+    _GUARD = g3_netguard.sockets_blocked()
+    _GUARD.__enter__()
+
+
+def tearDownModule() -> None:
+    _GUARD.__exit__(None, None, None)
+
+
+def _doc(item_id: str, subject: str, text: str, resource: str, **more: object) -> km.KnowledgeItem:
+    base: dict[str, object] = dict(
+        item_id=item_id, kind="measure", subject=subject, authority="installed_pack", owner="system", trust_level="verified",
+        source=km.ItemSource(kind="pack", locator="packs/p.yaml"), provenance=km.Provenance(item_sha256="0" * 64),
+        content={"text": text, "resource": resource},
+    )
+    base.update(more)
+    return km.KnowledgeItem(**base)  # type: ignore[arg-type]
+
+
+class Policy:
+    def __init__(self) -> None:
+        rules = tuple(pg.Rule("analyst", r, pg.Effect.ALLOW) for r in ("src/obs", "docs"))
+        self.state = pg.PolicyState(1, {"ann": pg.Principal("ann", roles=("analyst",)), "eve": pg.Principal("eve")}, rules, (), {})
+        self.log: list[str] = []
+
+    def snapshot(self) -> pg.PolicyState:
+        self.log.append("authorize")
+        return self.state
+
+    def change(self, **more: object) -> None:
+        self.state = dataclasses.replace(self.state, **more)
+
+
+class Entrypoint:
+    """G5 SEAM test double."""
+
+    def __init__(self, gate: pg.PolicyGate, store: KnowledgeStore) -> None:
+        self.gate, self.store = gate, store
+        self.decision = rc.FreshnessDecision.HISTORICAL
+
+    def prepare(self, question: str, principal_id: str) -> rc.AnswerHandoff:
+        auth = self.gate.check(principal_id, ("src/obs",))
+        generation = self.store.active_generation()
+        marks = (("src", "w1"),)
+        identity = rc.CacheIdentity(question, principal_id, auth.effective_role_scope, generation, auth.acl_version, marks)
+        fresh = (("src", rc.FreshnessResult(self.decision, None, None, None)),)
+        return rc.AnswerHandoff(question, principal_id, auth, rc.GenerationPin(generation, "t"), marks, identity, fresh)
+
+    def recheck_before_release(self, handoff: rc.AnswerHandoff) -> rc.AuthorizationSnapshot:
+        return self.gate.check(handoff.principal_id, ("src/obs",))
+
+
+class World:
+    def __init__(self, case: unittest.TestCase, *, completeness: str = "complete", kind: str = "int", items: list | None = None) -> None:
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        case.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        service = ConfigService()
+        config = service.load()
+        db = root / "facts.sqlite"
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE obs (row_id TEXT, day TEXT, team TEXT, answered INTEGER, talk INTEGER, points INTEGER, possible INTEGER)")
+        conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         [("R1", "2026-12-02", "Tier1", 10, 900, 80, 100), ("R2", "2026-12-03", "Tier2", 5, 330, 46, 50)])
+        conn.commit()
+        conn.close()
+        self.policy = Policy()
+        self.audit = AuditStore(root / "audit.sqlite")
+        self.egress = EgressGuard.from_config(config, config_service=service, audit_db_path=root / "egress.sqlite",
+                                              last_block_path=root / "block.json")
+        self.connector = ReadOnlySqlConnector.for_sqlite(db, allowed_tables=("obs",), config_service=service, audit_store=self.audit,
+                                                         egress_guard=self.egress)
+        case.addCleanup(self.connector.close)
+        self.connector.test_connection()
+        settings = dataclasses.replace(StoreSettings.from_config(service), store_folder=str(root / "store"))
+        self.store = KnowledgeStore(settings)
+        self.store.publish_items(items if items is not None else [
+            _doc("D-17", "aht", "AHT is talk time per answered contact.", "docs/kpi/D-17"),
+            _doc("D-18", "quality", "Quality score is points divided by possible points.", "docs/quality/D-18"),
+        ])
+        self.gate = pg.PolicyGate(self.policy, sensitive=build_policy(config, service),
+                                  mask_customer_data=config.get("privacy.mask_customer_data"))
+        self.entry = Entrypoint(self.gate, self.store)
+        columns = ("answered", "talk", "points", "possible")
+        model = mg.Model(
+            tables=(mg.Table("obs", ("row_id",), time_column="day", time_unit="day", label="observation", completeness=completeness),),
+            measures=tuple(mg.Measure(n, "obs", n, column_type=kind) for n in columns),
+            dimensions=(mg.Dimension("team", "obs", "team", column_type="nvarchar"),), links=(), time_units=("day",),
+        )
+        metrics = (mb.MetricSpec("AHT", "v", "talk / answered", None, ("AHT",), "seconds"),
+                   mb.MetricSpec("QA", "v", "points / possible", None, ("QA score",), "percent"),
+                   mb.MetricSpec("ANSWERED", "v", "SUM(answered)", None, ("answered contacts",), "contacts"))
+        catalogue = ae.Catalogue(metrics=metrics, model=model, parameters={"concurrency": 1}, pack_id="p", pack_version="1", source_id="src")
+        self.cache = pg.AnswerCache()
+        self.engine = ae.AnswerEngine(
+            gate=self.gate, cache=self.cache, entrypoint=self.entry, store=self.store, connector=self.connector, egress=self.egress,
+            audit=self.audit, config=config, catalogue=catalogue, router=_WORDS, search_ignore_words=_IGNORE,
+        )
+        self.sql: list[str] = []
+        real = self.connector.execute_query
+
+        def spy(sql: str, *args: object) -> list:
+            self.policy.log.append("query")
+            self.sql.append(sql)
+            return real(sql, *args)
+
+        self.connector.execute_query = spy  # type: ignore[method-assign]
+
+    def ask(self, question: str, **more: object) -> ae.Answer:
+        return self.engine.answer(question, "ann", **more)
+
+    def events(self) -> list[dict]:
+        conn = sqlite3.connect(self.audit.db_path)
+        try:
+            return [{"kind": k, **json.loads(d)} for k, d in conn.execute("SELECT kind, details_json FROM audit_events ORDER BY id")]
+        finally:
+            conn.close()
+
+
+class EndToEndTests(unittest.TestCase):
+    def test_metric_text_identifier_and_mixed_paths(self) -> None:
+        world = World(self)
+        self.assertEqual(world.ask("What is AHT?").text, "AHT: 82.000")  # (900+330) / 15
+        self.assertEqual(world.ask("What is QA score?").text, "QA: 84.00%")  # 126 / 150
+        text = world.ask("Quote the quality definition")
+        self.assertEqual((text.kind, text.evidence), (ar.TEXT, ("D-18",)))
+        self.assertIn("[D-18]", text.text)
+        identifier = world.ask("Return the guide for D-17")
+        self.assertEqual((identifier.kind, identifier.evidence), (ar.IDENTIFIER, ("D-17",)))
+        mixed = world.ask("Give AHT and quote its definition")
+        self.assertEqual(mixed.kind, ar.MIXED)
+        self.assertTrue(mixed.text.startswith("AHT: 82.000"))
+        self.assertIn("D-17", mixed.evidence)
+
+    def test_authorize_comes_before_query_and_again_after(self) -> None:
+        world = World(self)
+        world.policy.log.clear()
+        self.assertIsNone(world.ask("What is AHT?").message_id)
+        log = world.policy.log
+        self.assertLess(log.index("authorize"), log.index("query"))
+        self.assertIn("authorize", log[log.index("query") + 1:])
+
+    def test_denied_principal_runs_no_query_and_sees_no_passage(self) -> None:
+        world = World(self)
+        for question in ("What is AHT?", "Quote the quality definition"):
+            out = world.engine.answer(question, "eve")
+            self.assertEqual((out.text, out.message_id in ("MSG-ACC-01", "MSG-KNW-01")), ("", True), question)
+        self.assertEqual(world.sql, [])
+
+    def test_permission_change_during_the_query_releases_nothing(self) -> None:
+        world = World(self)
+        real = world.connector.execute_query
+
+        def revoke(sql: str, *args: object) -> list:
+            rows = real(sql, *args)
+            world.policy.change(acl_epoch=2)
+            return rows
+
+        world.connector.execute_query = revoke  # type: ignore[method-assign]
+        out = world.ask("What is AHT?")
+        self.assertEqual((out.text, out.message_id, len(world.cache)), ("", "MSG-ACC-02", 0))
+
+    def test_the_entrypoint_recheck_can_withhold_the_answer(self) -> None:
+        world = World(self)
+        world.entry.recheck_before_release = lambda handoff: dataclasses.replace(  # type: ignore[method-assign]
+            handoff.authorization, acl_version="changed")
+        out = world.ask("What is AHT?")
+        self.assertEqual((out.text, out.message_id, len(world.cache)), ("", "MSG-ACC-02", 0))
+
+    def test_an_expired_definition_is_not_served_from_cache_the_next_day(self) -> None:
+        world = World(self, items=[_doc("D-18", "quality", "Quality score is points over possible.", "docs/quality/D-18",
+                                        effective_to=dt.date(2026, 12, 1))])
+        world.engine._today = lambda: dt.date(2026, 11, 30)
+        self.assertEqual(world.ask("Quote the quality definition").evidence, ("D-18",))
+        world.engine._today = lambda: dt.date(2026, 12, 5)
+        self.assertEqual(world.ask("Quote the quality definition").text, "")
+
+    def test_row_rule_limits_the_number(self) -> None:
+        world = World(self)
+        world.policy.change(row_rules=(pg.RowRule("analyst", "src/obs", pg.Effect.ALLOW, (pg.Condition("team", ("Tier1",)),)),))
+        self.assertEqual(world.ask("What is AHT?").text, "AHT: 90.000")
+
+    def test_wrong_model_draft_is_withheld(self) -> None:
+        world = World(self)
+        out = world.ask("What is AHT?", draft=lambda rendered, claims, passages: "AHT: 83")
+        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"))
+
+    def test_period_and_filter_are_applied_and_cached_apart(self) -> None:
+        world = World(self)
+        tier1 = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),))
+        tier2 = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier2"),))
+        both = world.ask("What is AHT?", period=_PERIOD)
+        self.assertEqual((tier1.text, tier2.text, both.text), ("AHT: 90.000", "AHT: 66.000", "AHT: 82.000"))
+
+    def test_a_qualifier_the_query_does_not_apply_is_refused(self) -> None:
+        world = World(self)
+        for question in ("What is AHT for Tier1?", "What was AHT last month?", "What is AHT in November?", "What is AHT on 2026-12-02?"):
+            out = world.ask(question)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
+        self.assertEqual(world.sql, [])
+
+    def test_sample_total_is_refused_and_a_sample_rate_is_labelled(self) -> None:
+        world = World(self, completeness="sample")
+        out = world.ask("Give answered contacts")
+        self.assertEqual((out.text, out.message_id, world.sql), ("", "MSG-SEM-03", []))
+        rate = world.ask("What is AHT?")
+        self.assertEqual(rate.labels, ("sample",))
+
+    def test_unknown_column_type_gives_an_admin_record_without_values(self) -> None:
+        world = World(self, kind="vendor_scalar")
+        out = world.ask("What is AHT?")
+        self.assertEqual((out.message_id, world.sql), ("MSG-SEM-08", []))
+        self.assertEqual(out.admin_record, {"message_id": "MSG-SEM-08-ADMIN", "table": "obs", "column": "answered", "column_type": "vendor_scalar"})
+        self.assertEqual(world.events()[-1]["admin_record"], out.admin_record)
+        self.assertIn("obs.answered", out.admin_message)
+        self.assertNotIn("answered", out.message)
+        self.assertTrue(out.message)
+
+    def test_unknown_parameter_gives_an_admin_record_without_values(self) -> None:
+        world = World(self)
+        out = world.ask("Calculate AHT using special_concurrency=7731")
+        self.assertEqual(out.message_id, "MSG-SEM-07")
+        self.assertEqual(out.admin_record, {"message_id": "MSG-SEM-07-ADMIN", "parameter_name": "special_concurrency",
+                                            "pack_id": "p", "pack_version": "1"})
+        self.assertNotIn("7731", json.dumps(world.events()))
+        self.assertIn("special_concurrency", out.admin_message)
+        self.assertNotIn("7731", out.message + out.admin_message)
+        self.assertTrue(out.message)
+
+    def test_router_words_come_from_the_settings(self) -> None:
+        config = ConfigService().load()
+        words = ar.RouterSettings.from_config(config)
+        self.assertEqual((words.text_cue_words, words.exclusion_words),
+                         (tuple(config.get("answer.text_cue_words")), tuple(config.get("answer.exclusion_words"))))
+        world = World(self)
+        world.engine = ae.AnswerEngine(
+            gate=world.gate, cache=world.cache, entrypoint=world.entry, store=world.store, connector=world.connector,
+            egress=world.egress, audit=world.audit, config=config, catalogue=world.engine._catalogue,
+        )
+        self.assertEqual(world.ask("Quote the quality definition").evidence, ("D-18",))
+
+    def test_latest_question_bypasses_the_cache(self) -> None:
+        world = World(self)
+        world.entry.decision = rc.FreshnessDecision.LIVE
+        world.ask("What is the latest AHT?")
+        world.ask("What is the latest AHT?")
+        self.assertEqual((len(world.sql), len(world.cache)), (2, 0))
+
+    def test_current_data_words_bypass_the_cache_without_a_live_flag(self) -> None:
+        world = World(self)
+        world.ask("What is the current AHT?")
+        world.ask("What is the current AHT?")
+        self.assertEqual(len(world.sql), 2)
+
+    def test_repeat_question_is_served_from_cache_after_authorization(self) -> None:
+        world = World(self)
+        first, second = world.ask("What is AHT?"), world.ask("What is AHT?")
+        self.assertEqual((first.text, len(world.sql)), (second.text, 1))
+
+    def test_stale_source_releases_nothing(self) -> None:
+        world = World(self)
+        world.entry.decision = rc.FreshnessDecision.REFUSE
+        self.assertEqual(world.ask("What is AHT?").text, "")
+        self.assertEqual(world.sql, [])
+
+    def test_halted_egress_guard_releases_nothing(self) -> None:
+        world = World(self)
+        world.egress.is_healthy = lambda: False  # type: ignore[method-assign]
+        with self.assertRaises(RuntimeError):
+            world.ask("What is AHT?")
+        self.assertEqual(world.sql, [])
+
+    def test_every_outcome_is_audited(self) -> None:
+        world = World(self)
+        world.ask("What is AHT?")
+        world.engine.answer("What is AHT?", "eve")
+        kinds = [e["kind"] for e in world.events()]
+        self.assertIn("answer_released", kinds)
+        self.assertIn("answer_refused", kinds)
+
+    def test_conflicting_sources_are_refused_by_the_resolver(self) -> None:
+        world = World(self, items=[
+            _doc("C-1", "retention", "Retention is thirty days.", "docs/p/C-1"),
+            _doc("C-2", "retention", "Retention is ninety days.", "docs/p/C-2", content={"text": "Retention is ninety days.", "resource": "docs/p/C-2", "unit": "days"}),
+        ])
+        out = world.ask("What retention period applies?")
+        self.assertEqual((out.message_id, out.evidence), ("MSG-KNW-05", ()))
+
+
+def _claim(value: object = 4, unit: str = "count", **more: object) -> av.ClaimRecord:
+    return av.ClaimRecord("c", "m", value, unit, **more)
+
+
+def _verify(draft: str, claim: av.ClaimRecord, **more: object) -> bool:
+    service = ConfigService()
+    config = service.load()
+    return av.verify(draft, [claim], settings=av.VerifierSettings.from_config(config), sensitive=build_policy(config, service), **more).ok
+
+
+class AssertionTests(unittest.TestCase):
+    def test_unit_per_assertion(self) -> None:
+        seconds = _claim(Decimal("82"), "seconds")
+        self.assertTrue(_verify("82 seconds", seconds))
+        for draft in ("82 minutes", "82 hours", "82k seconds", "82 thousand", "$82"):
+            self.assertFalse(_verify(draft, seconds), draft)
+        self.assertFalse(_verify("4 calls", _claim(4, "tickets")))
+        self.assertTrue(_verify("4 tickets", _claim(4, "tickets")))
+
+    def test_period_per_assertion(self) -> None:
+        claim = _claim(period=("2026-12-01", "2027-01-01"))
+        self.assertTrue(_verify("4 in December", claim))
+        self.assertTrue(_verify("4 from 2026-12-01 to 2026-12-31", claim))
+        for draft in ("4 in November", "4 last month", "4 today", "4 on 2026-11-30", "4 in Q3"):
+            self.assertFalse(_verify(draft, claim), draft)
+        self.assertFalse(_verify("4 in December", _claim()))
+
+    def test_filter_per_assertion(self) -> None:
+        claim = _claim(filters=(("team", "Tier1"),))
+        self.assertTrue(_verify("4 tickets for Tier1", claim, known_values=("Tier1", "Tier2")))
+        for draft in ("4 tickets for Tier2", "4 tickets for Tier9", "4 tickets, team=Tier2"):
+            self.assertFalse(_verify(draft, claim, known_values=("Tier1", "Tier2")), draft)
+
+    def test_numbers_written_as_words(self) -> None:
+        claim = _claim()
+        for draft in ("4, or five", "4 and twenty-one more", "4 of a dozen", "4, half of all", "4 (\u00bd)", "4 hundred", "none of the 4"):
+            self.assertFalse(_verify(draft, claim), draft)
+        service = ConfigService()
+        config = service.load()
+        out = av.verify("There are five.", [], settings=av.VerifierSettings.from_config(config), sensitive=build_policy(config, service))
+        self.assertFalse(out.ok)
+
+
+# Own evaluation set (written by the builder, so the measured rates are optimistic).
+_ENGLISH = (
+    "What is AHT?", "Total sales?", "Give AHT and QA score", "Show calls for the La Liga queue", "What is the CSAT for Jose Garcia?",
+    "How many tickets did the Des Moines team close?", "What does the Et Cetera policy say?", "AHT per agent for WhatsApp",
+    "List the top drivers of repeat contact", "Is the service level on target?", "What is absenteeism?", "Average wait time by channel",
+    "Quote the definition of adherence", "Which queue has the most abandons?", "Compare occupancy and utilisation",
+    "What is the SLA for Sans Souci hotel?", "Count open cases for Van Der Berg", "Show me the retention policy", "Calls offered yesterday",
+    "What is first contact resolution?",
+)
+_FOREIGN = (
+    "Quelle est la dur\u00e9e moyenne de traitement ?", "Combien d'appels avons-nous re\u00e7us ?", "Donnez-moi le score de qualit\u00e9",
+    "Quel est le taux d'abandon par canal ?", "Montrez les appels de la semaine", "\u00bfCu\u00e1l es el tiempo medio de atenci\u00f3n?",
+    "\u00bfCu\u00e1ntas llamadas hubo ayer?", "Muestra las ventas por equipo", "Dame el promedio de AHT", "Cu\u00e1l es la tasa de abandono",
+    "Wie hoch ist die durchschnittliche Bearbeitungszeit?", "Wie viele Anrufe gab es gestern?", "Qual \u00e9 o tempo m\u00e9dio de atendimento?",
+    "Quante chiamate abbiamo ricevuto?", "Hoeveel gesprekken waren er gisteren?", "Ventas totales", "AHT moyen", "Nombre d'appels",
+    "Liste des tickets ouverts", "Mostrar el nivel de servicio",
+)
+
+
+class LanguageTests(unittest.TestCase):
+    def test_measured_error_rates_on_the_own_word_list(self) -> None:
+        refused_english = [q for q in _ENGLISH if not ar.is_english(q)]
+        accepted_foreign = [q for q in _FOREIGN if ar.is_english(q)]
+        print(f"\nLANG english_refused={len(refused_english)}/{len(_ENGLISH)} {refused_english}")
+        print(f"LANG foreign_accepted={len(accepted_foreign)}/{len(_FOREIGN)} {accepted_foreign}".encode("ascii", "replace").decode())
+        self.assertEqual(refused_english, [])
+        self.assertLessEqual(len(accepted_foreign), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

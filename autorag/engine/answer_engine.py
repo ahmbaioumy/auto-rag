@@ -1,0 +1,281 @@
+"""G4 answer engine: authorize, retrieve / query, verify, recheck, release. Every outcome is audited.
+
+G5 SEAM: the `AnswerEntrypoint` (generation pin, watermarks, freshness) is consumed through the G5 types only; its
+implementation is wired after the G5 merge. Refusals carry catalogue ids; admin records name things and types, never values.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Collection, Mapping, Sequence
+
+from autorag.engine import answer_router as ar
+from autorag.engine import answer_verifier as av
+from autorag.engine import knowledge_resolve as kr
+from autorag.engine import metric_builder as mb
+from autorag.engine import metric_guards as mg
+from autorag.engine import policy_gate as pg
+from autorag.engine import refresh_contract as rc
+from autorag.engine import text_route as tr
+from autorag.engine.audit import AuditStore
+from autorag.engine.config import ConfigService, EngineConfig, get_message
+from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.knowledge_store import KnowledgeStore
+from autorag.engine.sensitive import build_policy
+from autorag.engine.sql_connector import ReadOnlySqlConnector
+
+MSG_NOTHING_FOUND = "MSG-KNW-01"
+_ADMIN_PARAMETER = "MSG-SEM-07-ADMIN"
+_ADMIN_TYPE = "MSG-SEM-08-ADMIN"
+# refusal ids whose catalogue text takes no field
+_PLAIN = frozenset({"MSG-ACC-01", "MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08"})
+_RELEASED, _REFUSED = "answer_released", "answer_refused"
+_AUDIT_RULE = "CORE-MIX-01"
+# Q26b: questions that ask for the newest data. A grouping word asks for a breakdown the engine does not apply here.
+_LATEST = re.compile(r"\b(?:latest|current|currently|now|newest|live|today)\b", re.IGNORECASE)
+_GROUPED = re.compile(r"\b(?:by|per|each)\s+(?!cent\b)\w+", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Catalogue:
+    metrics: tuple[mb.MetricSpec, ...]
+    model: mg.Model
+    parameters: Mapping[str, object]
+    pack_id: str
+    pack_version: str
+    source_id: str
+    dimension_values: tuple[str, ...] = ()  # known member names, so an unapplied filter in a question is noticed
+    hidden_names: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Answer:
+    kind: str
+    text: str = ""
+    message_id: str | None = None
+    message: str = ""  # the catalogue text shown to the user
+    evidence: tuple[str, ...] = ()
+    labels: tuple[str, ...] = ()
+    admin_record: Mapping[str, str] = field(default_factory=dict)
+    admin_message: str = ""  # the catalogue text of the admin record
+
+
+class _Stop(Exception):
+    def __init__(self, answer: Answer) -> None:
+        super().__init__(answer.message_id)
+        self.answer = answer
+
+
+class _Items:
+    def __init__(self, items: Sequence[Any]) -> None:
+        self._items = list(items)
+
+    def read_items(self) -> list[Any]:
+        return list(self._items)
+
+
+Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
+
+
+class AnswerEngine:
+    def __init__(self, *, gate: pg.PolicyGate, cache: pg.AnswerCache, entrypoint: rc.AnswerEntrypoint, store: KnowledgeStore,
+                 connector: ReadOnlySqlConnector, egress: EgressGuard, audit: AuditStore, config: EngineConfig,
+                 catalogue: Catalogue, router: ar.RouterSettings | None = None, search_ignore_words: Collection[str] | None = None,
+                 today: Callable[[], _dt.date] = _dt.date.today, clock: Callable[[], float] = time.monotonic) -> None:
+        self._gate, self._cache, self._entry = gate, cache, entrypoint
+        self._store, self._connector, self._egress, self._audit = store, connector, egress, audit
+        self._config, self._catalogue = config, catalogue
+        self._router = router or ar.RouterSettings.from_config(config)
+        self._ignore = tuple(config.get("answer.search_ignore_words") if search_ignore_words is None else search_ignore_words)
+        self._today, self._clock = today, clock
+        service = ConfigService()
+        self._sensitive = build_policy(config, service)
+        self._resolve = kr.ResolveSettings.from_config(service)
+        self._port = int(service.engine_setting("audit", "sentinel_no_port"))
+
+    def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
+               filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None) -> Answer:
+        self._egress.ensure_healthy()
+        try:
+            out = self._answer(question, principal_id, period, filters, draft)
+        except _Stop as stop:
+            out = stop.answer
+        out = self._worded(out)
+        self._record(principal_id, out)
+        return out
+
+    @staticmethod
+    def _worded(out: Answer) -> Answer:
+        if not out.message and out.message_id in _PLAIN:
+            out = replace(out, message=get_message(out.message_id))
+        if out.admin_record:
+            fields = {k: v for k, v in out.admin_record.items() if k != "message_id"}
+            out = replace(out, admin_message=get_message(out.admin_record["message_id"], **fields))
+        return out
+
+    # ---- steps -------------------------------------------------------------------
+
+    def _route(self, question: str, identifiers: Sequence[str]) -> ar.Route:
+        cat = self._catalogue
+        route = ar.route(question, metrics=cat.metrics, parameters=cat.parameters, identifiers=identifiers, settings=self._router)
+        if route.kind != ar.REFUSAL:
+            return route
+        record: dict[str, str] = {}
+        if route.refused_name is not None:
+            record = {"message_id": _ADMIN_PARAMETER, "parameter_name": route.refused_name, "pack_id": cat.pack_id,
+                      "pack_version": cat.pack_version}
+        raise _Stop(Answer(ar.REFUSAL, message_id=route.message_id, admin_record=record))
+
+    def _answer(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
+                filters: tuple[mg.Filter, ...], draft: Draft | None) -> Answer:
+        self._route(question, ())  # language and parameter refusals need no read at all
+        span = (period[0].isoformat(), period[1].isoformat()) if period else None
+        applied = {f.dimension: f.value for f in filters}
+        # G5 SEAM: authorize first; the handoff carries the principal, the pinned generation and the cache identity. The key also
+        # holds period, filters and today's date (a definition can expire overnight).
+        keyed = json.dumps([question, span, applied, self._today().isoformat()], ensure_ascii=False, sort_keys=True)
+        handoff = self._entry.prepare(keyed, principal_id)
+        with self._store.reader_for(handoff.pin.generation) as reader:
+            items = reader.read_items()
+        passages, items = self._permitted_passages(items, principal_id)
+        route = self._route(question, [p.passage_id for p in passages])
+        builds = self._plans(route, question, principal_id, period, span, filters, applied)
+        found = self._passages(route, question, principal_id, passages, items)
+        resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
+        if not resources or not self._gate.check(principal_id, resources).allowed:
+            raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED if builds else MSG_NOTHING_FOUND))
+        latest = _LATEST.search(question) is not None
+        bypasses = self._config.get("conversation.latest_bypasses_cache")
+        if draft is None:
+            hit = pg.cached(self._gate, self._cache, handoff, resources, latest=latest, latest_bypasses=bypasses)
+            if hit is not None:
+                self._recheck(route, handoff)
+                return hit
+        stale = self._stale(handoff)
+        if stale is not None:
+            raise _Stop(Answer(route.kind, message_id=stale))
+        claims = self._claims(builds, span, applied)
+        out = self._verified(route, claims, builds, found, draft)
+        self._recheck(route, handoff)
+        if draft is not None:  # a model-worded answer is never stored
+            latest, bypasses = True, True
+        released = pg.release(self._gate, self._cache, handoff, resources, out, latest=latest, latest_bypasses=bypasses)
+        self._egress.ensure_healthy()
+        if released.message_id is not None:
+            raise _Stop(Answer(route.kind, message_id=released.message_id))
+        return released.response
+
+    def _recheck(self, route: ar.Route, handoff: rc.AnswerHandoff) -> None:
+        """G5 SEAM: the entrypoint's pre-release recheck. Any change since authorization releases nothing."""
+        now, before = self._entry.recheck_before_release(handoff), handoff.authorization
+        if not now.allowed or (now.acl_version, now.effective_role_scope) != (before.acl_version, before.effective_role_scope):
+            raise _Stop(Answer(route.kind, message_id=pg.MSG_CHANGED))
+
+    @staticmethod
+    def _stale(handoff: rc.AnswerHandoff) -> str | None:
+        """Freshness decisions are G5's; a refused or missing one stops before any data is read."""
+        if not handoff.freshness or any(r.decision is rc.FreshnessDecision.REFUSE for _, r in handoff.freshness):
+            return next((r.message_id for _, r in handoff.freshness if r.message_id), pg.MSG_DENIED)
+        return None
+
+    def _permitted_passages(self, items: Sequence[Any], principal_id: str) -> tuple[list[tr.Passage], list[Any]]:
+        """Saved items with text and an access path, permission filtered before anything looks at their words."""
+        usable = [i for i in items if i.content.get("text") and i.content.get("resource")]
+        allowed = set(self._gate.permitted(principal_id, [str(i.content["resource"]) for i in usable], surface=pg.Surface.INDEX))
+        kept = [i for i in usable if i.content["resource"] in allowed]
+        return [tr.Passage(i.item_id, str(i.content["resource"]), str(i.content["text"])) for i in kept], kept
+
+    def _passages(self, route: ar.Route, question: str, principal_id: str, passages: Sequence[tr.Passage],
+                  items: Sequence[Any]) -> list[tr.Passage]:
+        if route.kind == ar.METRIC:
+            return []
+        hidden = self._catalogue.hidden_names
+        reader, winners = _Items(items), set()
+        for item in items:
+            out = kr.resolve(item.subject, dict(item.scope), self._today(), reader, self._resolve)
+            if out.status == kr.STATUS_RESOLVED:
+                winners.update(out.winner_ids)
+            elif re.search(rf"(?<!\w){re.escape(item.subject)}(?!\w)", question, re.IGNORECASE):
+                words = self._gate.mask_output(kr.render_message(out, hidden_names=hidden), hidden_names=hidden)
+                raise _Stop(Answer(route.kind, message_id=out.message_id, message=words))
+        current = [p for p in passages if p.passage_id in winners]
+        if route.identifiers:
+            found = tr.lookup(route.identifiers, current, self._gate, principal_id, hidden_names=hidden)
+        else:
+            found = tr.search(question, current, self._gate, principal_id, ignore_words=self._ignore,
+                              limit=self._config.get("retrieval.final_top_k"), hidden_names=hidden)
+        if not found:
+            raise _Stop(Answer(route.kind, message_id=MSG_NOTHING_FOUND))
+        return found
+
+    def _plans(self, route: ar.Route, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
+               span: tuple[str, str] | None, filters: tuple[mg.Filter, ...],
+               applied: Mapping[str, str]) -> list[tuple[mb.MetricSpec, mb.Built]]:
+        """Plan every asked measure before any data is read. A period or filter the question states but the plan would not
+        apply is refused, never silently dropped."""
+        if not route.metrics:
+            return []
+        cat = self._catalogue
+        specs = [m for m in cat.metrics if m.metric_id in route.metrics]
+        names = [alias for m in specs for alias in m.aliases]
+        if _GROUPED.search(question) or not av.qualifiers_ok(
+            question, period=span, filters=tuple(applied.items()), known_values=cat.dimension_values, names=names,
+        ):
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+        source = cat.source_id
+        builds = []
+        for spec in sorted(specs, key=lambda m: route.metrics.index(m.metric_id)):
+            built = mb.build(
+                spec, cat.model, declared=cat.parameters, overrides=route.parameters, period=period, filters=filters,
+                source_id=source, row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"),
+            )
+            if not built.decision.allowed:
+                details = dict(built.decision.details)
+                if built.decision.message_id == mg.MSG_UNKNOWN_TYPE:
+                    details = {"message_id": _ADMIN_TYPE, **details}
+                raise _Stop(Answer(route.kind, message_id=built.decision.message_id, message=built.decision.message,
+                                   admin_record=details))
+            builds.append((spec, built))
+        return builds
+
+    def _claims(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], span: tuple[str, str] | None,
+                applied: Mapping[str, str]) -> list[av.ClaimRecord]:
+        claims: list[av.ClaimRecord] = []
+        for spec, built in builds:
+            rows = self._connector.execute_query(built.decision.sql(self._connector.dialect))
+            claims += av.bind(rows, metric_id=spec.metric_id, unit=spec.unit, filters=applied, period=span,
+                              certificate_id=built.certificate["certificate_id"])
+        return claims
+
+    def _verified(self, route: ar.Route, claims: list[av.ClaimRecord], builds: Sequence[tuple[mb.MetricSpec, mb.Built]],
+                  found: Sequence[tr.Passage], draft: Draft | None) -> Answer:
+        settings = av.VerifierSettings.from_config(self._config)
+        parts = [av.render(claims, settings)] if claims else []
+        parts += [f"{p.text} [{p.passage_id}]" for p in found]
+        rendered = "\n".join(parts)
+        text = draft(rendered, claims, found) if draft else rendered
+        outcome = av.verify(
+            text, claims, settings=settings, sensitive=self._sensitive, clock=self._clock,
+            citations=[av.Citation(p.passage_id, p.text) for p in found], sources={p.passage_id: p.text for p in found},
+            restricted_values=self._catalogue.hidden_names, known_values=self._catalogue.dimension_values,
+        )
+        if not outcome.ok:
+            raise _Stop(Answer(route.kind, message_id=outcome.message_id))
+        labels = tuple(dict.fromkeys(note for _, built in builds for note in built.decision.notes))
+        evidence = tuple(p.passage_id for p in found) + tuple(c.plan_certificate_id for c in claims)
+        return replace(Answer(route.kind), text=text, evidence=evidence, labels=labels)
+
+    def _record(self, principal_id: str, out: Answer) -> None:
+        """An audit failure raises, so nothing is returned unrecorded."""
+        self._audit.record_event(
+            kind=_REFUSED if out.message_id else _RELEASED, rule_id=_AUDIT_RULE, pid=os.getpid(),
+            protocol="SQLITE" if self._connector.dialect == "sqlite" else "TDS",
+            remote_ip=str(self._config.get("network.engine_host")), remote_port=self._port,
+            details={"principal": principal_id, "route": out.kind, "message_id": out.message_id,
+                     "admin_record": dict(out.admin_record), "evidence_count": len(out.evidence)},
+        )

@@ -220,6 +220,14 @@ class CacheAndReleaseTests(unittest.TestCase):
         self.assertEqual(pg.release(self.gate, self.cache, live, (_TABLE,), "A").response, "A")
         self.assertEqual(len(self.cache), 0)
 
+    def test_latest_bypass_follows_the_setting(self) -> None:
+        handoff = _handoff(self.gate, "ann", (_TABLE,))
+        pg.release(self.gate, self.cache, handoff, (_TABLE,), "A", latest=True)
+        self.assertEqual(len(self.cache), 0)
+        pg.release(self.gate, self.cache, handoff, (_TABLE,), "A", latest=True, latest_bypasses=False)
+        self.assertEqual(pg.cached(self.gate, self.cache, handoff, (_TABLE,), latest=True, latest_bypasses=False), "A")
+        self.assertIsNone(pg.cached(self.gate, self.cache, handoff, (_TABLE,), latest=True))
+
     def test_missing_freshness_fails_closed(self) -> None:
         handoff = dataclasses.replace(_handoff(self.gate, "ann", (_TABLE,)), freshness=())
         self.assertIsNone(pg.release(self.gate, self.cache, handoff, (_TABLE,), "A").response)

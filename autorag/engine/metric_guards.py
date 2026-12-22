@@ -81,6 +81,10 @@ _INTEGER_TYPES = frozenset({"int", "integer", "bigint", "smallint", "tinyint", "
 _NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "numeric", "money", "smallmoney"}
 _OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier"})
 _SUMMING = frozenset({"SUM", "AVG"})
+_COMPLETE, _SAMPLE = "complete", "sample"
+MSG_INCOMPLETE = "MSG-SEM-03"
+MSG_UNKNOWN_TYPE = "MSG-SEM-08"
+REASON_COMPLETENESS = "incompatible_completeness"
 _TSQL_NAMES = frozenset({"tsql", "mssql"})
 _END_MARK = "# end:"
 _QUOTE_PAIRS = frozenset({("[", "]"), ("\"", "\""), ("`", "`")})
@@ -111,6 +115,7 @@ class Table:
     time_column: str | None = None
     time_unit: str | None = None
     label: str = ""
+    completeness: str = _COMPLETE  # "complete" or "sample" (SEMANTIC_CONTRACT fact declaration, R7)
 
 
 @dataclass(frozen=True)
@@ -185,6 +190,7 @@ class Decision:
     columns: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     side_ids: tuple[str, ...] = ()
+    details: tuple[tuple[str, str], ...] = ()  # message fields or admin record: names and types, never values
 
     def sql(self, dialect: str) -> str:
         if self.plan is None:
@@ -676,7 +682,38 @@ def _check_column_types(world: _World, request: Request, ast: Any, where_ast: An
         kind = _base_type(item.column_type or "")
         allowed = _NUMERIC_TYPES if name in summed and name in world.measures else _NUMERIC_TYPES | _OTHER_TYPES
         if kind not in allowed:
-            raise _refuse(REASON_COLUMN_TYPE, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_NOT_METRIC))
+            record = (("table", item.table), ("column", item.column), ("column_type", item.column_type or ""))
+            raise _Refusal(Decision(False, MSG_UNKNOWN_TYPE, get_message(MSG_UNKNOWN_TYPE), REASON_COLUMN_TYPE, details=record))
+
+
+def _is_rate(node: Any) -> bool:
+    """Every summed or counted value sits over a column denominator (or is averaged): a total divided by a constant is a total."""
+    if not _names(node):
+        return True
+    tag = node.get("t")
+    if tag == "div" and _names(node["a"][1]):
+        return True
+    if tag == "fn" and node.get("n") == "AVG":
+        return True
+    if tag == "col" or _is_aggregate(node) or "a" not in node:
+        return False
+    return _is_rate(node["a"][0]) if tag == "div" else all(_is_rate(child) for child in node["a"] if isinstance(child, dict))
+
+
+def _check_completeness(world: _World, request: Request, blocks: list[_Block], ast: Any) -> tuple[str, ...]:
+    """R7: sample and complete facts are never combined, and a sample is never presented as a total; a rate inside one
+    sample is allowed and labelled."""
+    tables = [b.table for b in blocks]
+    kinds = {world.tables[t].completeness for t in tables}
+    if kinds == {_COMPLETE}:
+        return ()
+    if kinds == {_SAMPLE} and _is_rate(ast):
+        return (_SAMPLE,)
+    names = [n for n in _names(ast) if n in world.measures]
+    fields = (("metric_a", request.metric), ("metric_b", names[-1] if names else request.metric),
+              ("table_a", tables[0]), ("table_b", tables[-1]))
+    message = get_message(MSG_INCOMPLETE, **dict(fields))
+    raise _Refusal(Decision(False, MSG_INCOMPLETE, message, REASON_COMPLETENESS, details=fields))
 
 
 def _check_row_filter_reach(world: _World, request: Request, blocks: list[_Block], built: list[_Built]) -> None:
@@ -760,10 +797,11 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     lifted = _lift(check.ast, world, request.metric, request.group_by)
     _check_column_types(world, request, lifted, check.where_ast)
     blocks, terms = _blocks(world, request, lifted)
+    completeness = _check_completeness(world, request, blocks, check.ast)
     where_ast = check.where_ast
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
     _check_row_filter_reach(world, request, blocks, plan_blocks)
-    notes = tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
+    notes = completeness + tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
     if len(blocks) == 1:
         select = plan_blocks[0].single(lifted)
         return Decision(True, plan=_quote_reserved(select), columns=(*request.group_by, VALUE_COLUMN), notes=notes)

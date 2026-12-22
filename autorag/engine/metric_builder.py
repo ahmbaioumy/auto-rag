@@ -6,7 +6,7 @@ import datetime as _dt
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Collection, Mapping
 
 from sqlglot import exp
@@ -24,6 +24,7 @@ class MetricSpec:
     formula: str
     where: str | None
     aliases: tuple[str, ...]
+    unit: str = ""
 
 
 @dataclass(frozen=True)
@@ -44,14 +45,13 @@ def load_metrics(pack: Mapping[str, Any]) -> tuple[MetricSpec, ...]:
         name = re.sub(r"\s*\([^)]*\)", "", str(kpi.get("name", ""))).strip()
         spoken = kpi["id"].replace("_", " ")
         aliases = tuple({a.casefold(): a for a in (kpi["id"], spoken, name) if a}.values())
-        specs.append(MetricSpec(kpi["id"], variant, variants[variant]["formula"], kpi.get("where"), aliases))
+        specs.append(MetricSpec(kpi["id"], variant, variants[variant]["formula"], kpi.get("where"), aliases, str(kpi.get("unit", ""))))
     # an alias shared by several metrics names none of them
     owners: dict[str, int] = {}
     for spec in specs:
         for alias in spec.aliases:
             owners[alias.casefold()] = owners.get(alias.casefold(), 0) + 1
-    return tuple(MetricSpec(s.metric_id, s.variant, s.formula, s.where, tuple(a for a in s.aliases if owners[a.casefold()] == 1))
-                 for s in specs)
+    return tuple(replace(s, aliases=tuple(a for a in s.aliases if owners[a.casefold()] == 1)) for s in specs)
 
 
 def load_parameters(pack: Mapping[str, Any]) -> dict[str, object]:

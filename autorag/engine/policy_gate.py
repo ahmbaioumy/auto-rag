@@ -23,7 +23,7 @@ from autorag.engine.config import get_message
 from autorag.engine.sensitive import SensitivePolicy
 
 MSG_DENIED = "MSG-ACC-01"
-MSG_CHANGED = "MSG-ACC-02"  # permissions changed in flight; its catalogue text is part of the pending kit strings step
+MSG_CHANGED = "MSG-ACC-02"  # permissions changed in flight
 _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
 _SEPARATOR = "/"
 _ACTIVE = "active"
@@ -297,22 +297,29 @@ def _is_live(handoff: rc.AnswerHandoff) -> bool:
     return any(result.decision is rc.FreshnessDecision.LIVE for _, result in handoff.freshness)
 
 
+def _bypass(handoff: rc.AnswerHandoff, latest: bool, latest_bypasses: bool) -> bool:
+    """Q26b (`conversation.latest_bypasses_cache`): latest / current questions and live-confirmed data skip the cache."""
+    return latest_bypasses and (latest or _is_live(handoff))
+
+
 def cached(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], *,
-           surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None) -> Any:
-    """Authorise first, then read (ACCESS_CONTRACT section 3). Live ("latest") answers bypass the cache."""
+           surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None, latest: bool = False,
+           latest_bypasses: bool = True) -> Any:
+    """Authorise first, then read (ACCESS_CONTRACT section 3)."""
     refused = _refusal(gate, handoff, resource_ids, surface, used_sources)
     cache.evict_stale(gate.epoch())
-    if refused is not None or _is_live(handoff):
+    if refused is not None or _bypass(handoff, latest, latest_bypasses):
         return None
     return cache.get(handoff.cache_identity, gate.epoch())
 
 
 def release(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], response: Any, *,
-            surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None) -> Released:
+            surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None, latest: bool = False,
+            latest_bypasses: bool = True) -> Released:
     """The recheck before release: a changed permission, epoch or freshness discards the response and writes no cache entry."""
     refused = _refusal(gate, handoff, resource_ids, surface, used_sources)
     if refused is not None:
         return refused
-    if not _is_live(handoff):
+    if not _bypass(handoff, latest, latest_bypasses):
         cache.put(handoff.cache_identity, response)
     return Released(response)
