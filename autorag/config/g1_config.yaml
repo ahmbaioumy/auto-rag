@@ -491,6 +491,11 @@ appcontainer_worker:
   win32_pipe_read_sleep_ms: 10
   win32_icacls_timeout_sec: 60.0
   win32_resume_failed: 4294967295
+  child_env_allowlist:
+    - "SYSTEMROOT"
+    - "WINDIR"
+    - "TEMP"
+    - "TMP"
   errors:
     sid_to_string: "ConvertSidToStringSidW failed"
     derive_sid: "DeriveAppContainerSidFromAppContainerName failed"

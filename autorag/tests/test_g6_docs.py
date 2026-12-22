@@ -2841,6 +2841,145 @@ class TestFix2hReadTransactionsAndNoWrites(unittest.TestCase):
         )
         self.assertEqual(idx_reader.parent_text(parent_id, analyst), "NEW_PUBLIC_YYY")
 
+    def test_grouped_search_releases_tx_during_embed_and_sees_concurrent_delete(self) -> None:
+        db_path = self.tmp / "embed_no_tx.sqlite"
+        idx_reader = doc_index.DocIndex(db_path, svc=self.svc)
+        idx_writer = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx_reader.close)
+        self.addCleanup(idx_writer.close)
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+
+        def _make_tok_cut(doc_id: str, text: str, sha: str) -> doc_ingest.CutResult:
+            par = doc_ingest.ParentPassage(
+                parent_id=f"{doc_id}:s:0", doc_id=doc_id, section_label="S", ordinal=0,
+                text=text, allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            )
+            pc = doc_ingest.PieceItem(
+                piece_id=f"{doc_id}:s:0#p0", parent_id=f"{doc_id}:s:0", doc_id=doc_id, ordinal=0,
+                text=text, search_text=text, structure="S", token_count=2,
+                allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+                start_offset=0, end_offset=len(text),
+            )
+            return doc_ingest.CutResult(mode="tokens", parents=(par,), pieces=(pc,), gated_sha256=sha)
+
+        idx_writer.add_passages_and_pieces(_make_tok_cut("d1", "alpha vanished", "1" * 64), vectors=[[1.0, 0.0]], model_hash="m1")
+        idx_writer.add_passages_and_pieces(_make_tok_cut("d2", "alpha kept", "2" * 64), vectors=[[1.0, 0.0]], model_hash="m1")
+
+        seen: dict[str, object] = {"in_tx": None, "deleted": False, "calls": 0}
+
+        class _HookProvider(doc_index.EmbeddingProvider):
+            model_hash = "m1"
+
+            @property
+            def dimension(self) -> int:
+                return 2
+
+            def embed(self, texts):
+                seen["calls"] = int(seen["calls"]) + 1
+                seen["in_tx"] = idx_reader._conn.in_transaction  # noqa: SLF001
+                idx_writer.delete_document("d1")
+                seen["deleted"] = True
+                return [[1.0, 0.0] for _ in texts]
+
+        hits = idx_reader.grouped_search("alpha", analyst, limit=5, provider=_HookProvider())
+        self.assertEqual(seen["calls"], 1)
+        self.assertFalse(seen["in_tx"])
+        self.assertTrue(seen["deleted"])
+        self.assertEqual([h.doc_id for h in hits], ["d2"])
+
+    def test_grouped_search_retries_once_on_model_hash_change_then_refuses_msg_doc_16(self) -> None:
+        db_path = self.tmp / "embed_hash_race.sqlite"
+        idx_reader = doc_index.DocIndex(db_path, svc=self.svc)
+        idx_writer = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx_reader.close)
+        self.addCleanup(idx_writer.close)
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+
+        def _make_tok_cut(doc_id: str, text: str, sha: str) -> doc_ingest.CutResult:
+            par = doc_ingest.ParentPassage(
+                parent_id=f"{doc_id}:s:0", doc_id=doc_id, section_label="S", ordinal=0,
+                text=text, allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            )
+            pc = doc_ingest.PieceItem(
+                piece_id=f"{doc_id}:s:0#p0", parent_id=f"{doc_id}:s:0", doc_id=doc_id, ordinal=0,
+                text=text, search_text=text, structure="S", token_count=2,
+                allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+                start_offset=0, end_offset=len(text),
+            )
+            return doc_ingest.CutResult(mode="tokens", parents=(par,), pieces=(pc,), gated_sha256=sha)
+
+        idx_writer.add_passages_and_pieces(_make_tok_cut("d1", "gamma policy", "1" * 64), vectors=[[1.0, 0.0]], model_hash="m1")
+
+        # 1) Provider whose model_hash differs from index refuses before embedding (never compares two models).
+        mismatch_calls = {"n": 0}
+
+        class _MismatchProvider(doc_index.EmbeddingProvider):
+            model_hash = "m_other"
+
+            @property
+            def dimension(self) -> int:
+                return 2
+
+            def embed(self, texts):
+                mismatch_calls["n"] += 1
+                return [[1.0, 0.0] for _ in texts]
+
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx_mismatch:
+            idx_reader.grouped_search("gamma", analyst, limit=5, provider=_MismatchProvider())
+        self.assertEqual(ctx_mismatch.exception.message_id, "MSG-DOC-16")
+        self.assertEqual(mismatch_calls["n"], 0)
+
+        # 2) Model hash changes once during first embed -> retries once with current model and succeeds.
+        retry_calls = {"n": 0}
+
+        class _FlipOnceProvider(doc_index.EmbeddingProvider):
+            model_hash = "m1"
+
+            @property
+            def dimension(self) -> int:
+                return 2
+
+            def embed(self, texts):
+                retry_calls["n"] += 1
+                if retry_calls["n"] == 1:
+                    idx_writer.add_passages_and_pieces(
+                        _make_tok_cut("d1", "gamma policy", "2" * 64),
+                        vectors=[[1.0, 0.0]],
+                        model_hash="m2",
+                    )
+                    self.model_hash = "m2"
+                return [[1.0, 0.0] for _ in texts]
+
+        hits = idx_reader.grouped_search("gamma", analyst, limit=5, provider=_FlipOnceProvider())
+        self.assertEqual(retry_calls["n"], 2)
+        self.assertEqual([h.doc_id for h in hits], ["d1"])
+
+        # 3) Model hash changes during BOTH embeds -> refuses with MSG-DOC-16.
+        churn_calls = {"n": 0}
+
+        class _AlwaysFlipProvider(doc_index.EmbeddingProvider):
+            model_hash = "m2"
+
+            @property
+            def dimension(self) -> int:
+                return 2
+
+            def embed(self, texts):
+                churn_calls["n"] += 1
+                new_h = f"m_churn_{churn_calls['n']}"
+                idx_writer.add_passages_and_pieces(
+                    _make_tok_cut("d1", "gamma policy", "3" * 64),
+                    vectors=[[1.0, 0.0]],
+                    model_hash=new_h,
+                )
+                self.model_hash = new_h
+                return [[1.0, 0.0] for _ in texts]
+
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx_churn:
+            idx_reader.grouped_search("gamma", analyst, limit=5, provider=_AlwaysFlipProvider())
+        self.assertEqual(ctx_churn.exception.message_id, "MSG-DOC-16")
+        self.assertEqual(churn_calls["n"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

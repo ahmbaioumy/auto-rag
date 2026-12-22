@@ -538,15 +538,68 @@ class DocIndex:
         if limit < 1:
             return []
         self._validate_doc_query_length(query, provider=provider, tokenizer=tokenizer)
+        mode_key = str(_setting(self._svc, "meta_mode_key"))
+        hash_key = str(_setting(self._svc, "meta_model_hash_key"))
+        words_mode = str(self._svc.engine_setting("doc_ingest", "index_mode_words"))
+        raw_provider_hash = getattr(provider, "model_hash", None) if provider is not None else None
+        provider_hash = str(raw_provider_hash) if raw_provider_hash is not None else None
+
+        if query_vector is None and provider is not None:
+            for attempt in range(2):
+                with self._read_tx():
+                    pre_mode = self._get_meta(mode_key)
+                    pre_hash = self._get_meta(hash_key)
+                if pre_mode == words_mode:
+                    refuse(self._svc, "MSG-DOC-09")
+                if provider_hash is not None and pre_hash is not None and provider_hash != pre_hash:
+                    refuse(self._svc, "MSG-DOC-16")
+
+                # Embed strictly outside any DB transaction so concurrent writers are never blocked.
+                embedded_vec = provider.embed([query])[0]
+
+                with self._read_tx():
+                    cur_mode = self._get_meta(mode_key)
+                    cur_hash = self._get_meta(hash_key)
+                    if cur_mode != pre_mode or cur_hash != pre_hash:
+                        pass  # Exit tx cleanly before retrying once or refusing.
+                    elif cur_mode == words_mode:
+                        refuse(self._svc, "MSG-DOC-09")
+                    elif provider_hash is not None and cur_hash is not None and provider_hash != cur_hash:
+                        refuse(self._svc, "MSG-DOC-16")
+                    else:
+                        return self._grouped_search_in_tx(
+                            query, principal, limit=limit, query_vector=embedded_vec
+                        )
+                if attempt == 0:
+                    raw_provider_hash = getattr(provider, "model_hash", None)
+                    provider_hash = str(raw_provider_hash) if raw_provider_hash is not None else None
+                    continue
+                refuse(self._svc, "MSG-DOC-16")
+
         with self._read_tx():
-            mode = self._get_meta(str(_setting(self._svc, "meta_mode_key")))
-            words_mode = str(self._svc.engine_setting("doc_ingest", "index_mode_words"))
+            mode = self._get_meta(mode_key)
+            stored_hash = self._get_meta(hash_key)
             if (query_vector is not None or provider is not None) and mode == words_mode:
                 refuse(self._svc, "MSG-DOC-09")
+            if (
+                query_vector is not None
+                and provider_hash is not None
+                and stored_hash is not None
+                and provider_hash != stored_hash
+            ):
+                refuse(self._svc, "MSG-DOC-16")
+            return self._grouped_search_in_tx(
+                query, principal, limit=limit, query_vector=query_vector
+            )
 
-            if query_vector is None and provider is not None:
-                query_vector = provider.embed([query])[0]
-
+    def _grouped_search_in_tx(
+        self,
+        query: str,
+        principal: Principal,
+        *,
+        limit: int,
+        query_vector: Sequence[float] | None,
+    ) -> list[ParentHit]:
             rows = self._conn.execute(
                 f"SELECT id, piece_id, parent_id, doc_id, vector_blob, dim, "
                 "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, "

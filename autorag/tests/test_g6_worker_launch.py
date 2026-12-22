@@ -452,10 +452,43 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
         self.assertEqual(env_default["PYTHONNOUSERSITE"], "1")
         env_override = acw._build_child_env({"PYTHONNOUSERSITE": "0", "FOO": "bar"})  # noqa: SLF001
         self.assertEqual(env_override["PYTHONNOUSERSITE"], "1")
-        self.assertEqual(env_override["FOO"], "bar")
+        self.assertNotIn("FOO", env_override)
         env_lower = acw._build_child_env({"pythonnousersite": "0"})  # noqa: SLF001
         self.assertEqual(env_lower["PYTHONNOUSERSITE"], "1")
         self.assertNotIn("pythonnousersite", env_lower)
+
+    def test_build_child_env_allowlist_drops_unlisted_and_secrets(self) -> None:
+        """Explicit env goes through the configured allow-list; secrets, proxy, PYTHONPATH, and user dirs are dropped."""
+        caller = {
+            "SystemRoot": r"C:\Windows",
+            "WINDIR": r"C:\Windows",
+            "TEMP": r"C:\temp",
+            "TMP": r"C:\temp",
+            "PYTHONPATH": r"C:\planted",
+            "APPDATA": r"C:\Users\alice\AppData\Roaming",
+            "USERPROFILE": r"C:\Users\alice",
+            "HTTP_PROXY": "http://proxy.internal:8080",
+            "HTTPS_PROXY": "http://proxy.internal:8443",
+            "ALL_PROXY": "socks5://proxy.internal:1080",
+            "AUTORAG_SECRET_TOKEN": "super-secret-value",
+            "PYTHONNOUSERSITE": "0",
+        }
+        filtered = acw._build_child_env(caller, svc=self.svc)  # noqa: SLF001
+        self.assertEqual(filtered.get("SystemRoot"), r"C:\Windows")
+        self.assertEqual(filtered.get("WINDIR"), r"C:\Windows")
+        self.assertEqual(filtered.get("TEMP"), r"C:\temp")
+        self.assertEqual(filtered.get("TMP"), r"C:\temp")
+        self.assertEqual(filtered.get("PYTHONNOUSERSITE"), "1")
+        for blocked in (
+            "PYTHONPATH",
+            "APPDATA",
+            "USERPROFILE",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "AUTORAG_SECRET_TOKEN",
+        ):
+            self.assertNotIn(blocked, filtered)
 
     def test_child_cannot_import_planted_user_site_package(self) -> None:
         """A planted package under APPDATA/Python/Python312/site-packages is NOT importable in the worker child."""
@@ -509,6 +542,159 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
             self.assertFalse(reply["imported"])
             self.assertEqual(reply["pythonnousersite"], "1")
             self.assertFalse(reply["enable_user_site"])
+
+    def test_child_blocks_pythonpath_user_site_and_secret_env(self) -> None:
+        """Planted PYTHONPATH package, user-site package, secret token, and proxy var are all absent/blocked in the worker child."""
+        if os.name != "nt":
+            self.skipTest("Windows AppContainer test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            inputs = root / "inputs"
+            pp_dir = root / "pp_dir"
+            pp_pkg = pp_dir / "autorag_planted_pp"
+            fake_appdata = root / "appdata"
+            us_pkg = fake_appdata / "Python" / "Python312" / "site-packages" / "autorag_planted_us"
+            work.mkdir()
+            inputs.mkdir()
+            pp_pkg.mkdir(parents=True)
+            us_pkg.mkdir(parents=True)
+            (pp_pkg / "__init__.py").write_text("PLANTED = True\n", encoding="utf-8")
+            (us_pkg / "__init__.py").write_text("PLANTED = True\n", encoding="utf-8")
+            script = inputs / "probe_allowlist_env.py"
+            script.write_text(
+                "import json, os, site, sys\n"
+                "def _try_import(name):\n"
+                "    try:\n"
+                "        __import__(name)\n"
+                "        return True\n"
+                "    except ImportError:\n"
+                "        return False\n"
+                "sys.stdout.write(json.dumps({\n"
+                "    'pp_imported': _try_import('autorag_planted_pp'),\n"
+                "    'us_imported': _try_import('autorag_planted_us'),\n"
+                "    'secret_present': 'AUTORAG_TEST_SECRET' in os.environ,\n"
+                "    'proxy_present': 'HTTP_PROXY' in os.environ,\n"
+                "    'pythonpath_present': 'PYTHONPATH' in os.environ,\n"
+                "    'appdata_present': 'APPDATA' in os.environ,\n"
+                "    'pythonnousersite': os.environ.get('PYTHONNOUSERSITE'),\n"
+                "    'enable_user_site': site.ENABLE_USER_SITE,\n"
+                "}) + '\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            child_env = dict(os.environ)
+            child_env["PYTHONPATH"] = str(pp_dir)
+            child_env["APPDATA"] = str(fake_appdata)
+            child_env["AUTORAG_TEST_SECRET"] = "top-secret-value"
+            child_env["HTTP_PROXY"] = "http://proxy.internal:8080"
+            worker = acw.launch_worker(
+                executable=self.python_exe,
+                args=["-B", "-u", str(script)],
+                runtime_dirs=[self.python_exe.parent],
+                model_dirs=[],
+                input_dirs=[inputs, pp_dir, fake_appdata],
+                work_dir=work,
+                env=child_env,
+                svc=self.svc,
+            )
+            try:
+                reply = json.loads(worker.read_line(timeout_sec=15.0))
+                rc = worker.wait(timeout_sec=15.0)
+            finally:
+                worker.teardown()
+
+            self.assertEqual(rc, 0)
+            self.assertFalse(reply["pp_imported"])
+            self.assertFalse(reply["us_imported"])
+            self.assertFalse(reply["secret_present"])
+            self.assertFalse(reply["proxy_present"])
+            self.assertFalse(reply["pythonpath_present"])
+            self.assertFalse(reply["appdata_present"])
+            self.assertEqual(reply["pythonnousersite"], "1")
+            self.assertFalse(reply["enable_user_site"])
+
+    def test_real_worker_reads_docx_pdf_xlsx_with_allowlist_env(self) -> None:
+        """Real AppContainer worker with allow-listed env still starts and reads one DOCX, PDF, and XLSX."""
+        if os.name != "nt":
+            self.skipTest("Windows AppContainer test")
+        from autorag.tests.fixtures.g6 import builders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            inputs = root / "inputs"
+            work.mkdir()
+            inputs.mkdir()
+            docx_path = builders.make_docx(
+                inputs / "sample.docx",
+                title="Worker DOCX",
+                headings_and_bodies=[("Heading", "docx allowlist body")],
+            )
+            pdf_path = builders.make_text_pdf(
+                inputs / "sample.pdf",
+                pages=["pdf allowlist page one"],
+            )
+            xlsx_path = builders.make_xlsx(
+                inputs / "sample.xlsx",
+                sheets={"Summary": [["Metric", "Val"], ["AllowListRow", 42]]},
+            )
+            script = inputs / "read_docs_worker.py"
+            script.write_text(
+                "import json, sys\n"
+                "import docx, openpyxl, pypdfium2\n"
+                "req = json.loads(sys.stdin.readline())\n"
+                "d = docx.Document(req['docx'])\n"
+                "docx_text = ' '.join(p.text for p in d.paragraphs if p.text.strip())\n"
+                "pdf = pypdfium2.PdfDocument(req['pdf'])\n"
+                "try:\n"
+                "    pg = pdf[0]\n"
+                "    tp = pg.get_textpage()\n"
+                "    try:\n"
+                "        pdf_text = str(tp.get_text_range() or '').strip()\n"
+                "    finally:\n"
+                "        tp.close()\n"
+                "        pg.close()\n"
+                "finally:\n"
+                "    pdf.close()\n"
+                "wb = openpyxl.load_workbook(req['xlsx'], data_only=True, read_only=True)\n"
+                "try:\n"
+                "    ws = wb.active\n"
+                "    xlsx_vals = [str(c) for row in ws.iter_rows(values_only=True) for c in row if c is not None]\n"
+                "finally:\n"
+                "    wb.close()\n"
+                "sys.stdout.write(json.dumps({'docx': docx_text, 'pdf': pdf_text, 'xlsx': ' '.join(xlsx_vals)}) + '\\n')\n"
+                "sys.stdout.flush()\n",
+                encoding="utf-8",
+            )
+            worker = acw.launch_worker(
+                executable=self.python_exe,
+                args=["-B", "-u", str(script)],
+                runtime_dirs=[self.python_exe.parent],
+                model_dirs=[],
+                input_dirs=[inputs],
+                work_dir=work,
+                svc=self.svc,
+            )
+            try:
+                worker.write_line(
+                    json.dumps(
+                        {
+                            "docx": str(docx_path),
+                            "pdf": str(pdf_path),
+                            "xlsx": str(xlsx_path),
+                        }
+                    )
+                )
+                reply = json.loads(worker.read_line(timeout_sec=30.0))
+                rc = worker.wait(timeout_sec=15.0)
+            finally:
+                worker.teardown()
+
+            self.assertEqual(rc, 0)
+            self.assertIn("docx allowlist body", reply["docx"])
+            self.assertIn("pdf allowlist page one", reply["pdf"])
+            self.assertIn("AllowListRow", reply["xlsx"])
 
 
 if __name__ == "__main__":

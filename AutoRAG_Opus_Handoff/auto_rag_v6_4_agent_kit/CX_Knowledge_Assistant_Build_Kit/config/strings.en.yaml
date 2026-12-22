@@ -521,3 +521,4 @@ messages:
   MSG-DOC-13: "Your document search question is too long ({words} words; maximum is {max_words} words). Shorten the question and try again."
   MSG-DOC-14: "The document piece size ({value} tokens) exceeds the installed embedding model limit ({model_cap} tokens). Choose {model_cap} or fewer tokens."
   MSG-DOC-15: "This document could not be saved safely, so it was not added. Please read it in again. If this happens again, contact your administrator."
+  MSG-DOC-16: "The search index changed or uses a different model, so your question was not answered by meaning. Please try again or ask your admin to rebuild the index."

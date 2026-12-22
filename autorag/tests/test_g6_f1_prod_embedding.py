@@ -9,11 +9,14 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from autorag.engine import doc_index, embedding_adapter
 from autorag.engine.config import ConfigService
 from autorag.engine.doc_ingest import DocRefusal
 from autorag.tests.g6_tokenizer_fixture import ONNX_CI_SKIP_REASON, is_ci, pinned_tokenizer_path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def _sha256_file(path: Path) -> str:
