@@ -27,24 +27,83 @@ from autorag.engine.doc_ingest import DocRefusal, refuse
 
 
 _PENDING_CLEANUP_LOCK = threading.Lock()
-_PENDING_CLEANUP_FAILURES: list[dict[str, str]] = []
+_PENDING_CLEANUP_FAILURES: list[dict[str, Any]] = []
 
 
-def get_pending_cleanup_failures() -> list[dict[str, str]]:
-    """Return copies of recorded ACL/profile cleanup failures blocking relaunch."""
+def get_pending_cleanup_failures() -> list[dict[str, Any]]:
+    """Return copies of recorded ACL/profile cleanup failures pending retry."""
     with _PENDING_CLEANUP_LOCK:
-        return [dict(item) for item in _PENDING_CLEANUP_FAILURES]
+        return [
+            {k: v for k, v in item.items() if k != "grant"}
+            for item in _PENDING_CLEANUP_FAILURES
+        ]
 
 
 def clear_pending_cleanup_failures() -> None:
-    """Clear recorded cleanup failures once an admin/audit step verifies clean ACLs."""
+    """Clear recorded cleanup failures once verified clean."""
     with _PENDING_CLEANUP_LOCK:
         _PENDING_CLEANUP_FAILURES.clear()
 
 
-def _record_cleanup_failure(kind: str, target: str, detail: str) -> None:
+def _record_cleanup_failure(
+    kind: str,
+    target: str,
+    detail: str,
+    *,
+    grant: AclGrant | None = None,
+    profile_name: str | None = None,
+) -> None:
     with _PENDING_CLEANUP_LOCK:
-        _PENDING_CLEANUP_FAILURES.append({"kind": kind, "target": target, "detail": detail})
+        entry: dict[str, Any] = {"kind": kind, "target": target, "detail": detail}
+        if grant is not None:
+            entry["grant"] = grant
+        if profile_name is not None:
+            entry["profile_name"] = profile_name
+        _PENDING_CLEANUP_FAILURES.append(entry)
+
+
+def _retry_pending_cleanups(
+    *,
+    icacls_exe: str,
+    icacls_timeout: float,
+) -> list[dict[str, Any]]:
+    """Attempt to clean up all recorded leftover grants/profiles before a new launch.
+
+    Returns the entries that still failed after retry (and keeps them recorded).
+    """
+    with _PENDING_CLEANUP_LOCK:
+        snapshot = list(_PENDING_CLEANUP_FAILURES)
+        _PENDING_CLEANUP_FAILURES.clear()
+
+    still_failed: list[dict[str, Any]] = []
+    for item in snapshot:
+        kind = str(item.get("kind", ""))
+        target = str(item.get("target", ""))
+        grant: AclGrant | None = item.get("grant")
+        profile_name: str | None = item.get("profile_name")
+        try:
+            if kind in ("revoke", "remaining_sid", "acl_check") and grant is not None:
+                ok = _revoke_acl(grant, icacls_exe=icacls_exe, timeout_sec=icacls_timeout)
+                rem = has_sid_in_acl(
+                    grant.path, grant.sid_str, icacls_exe=icacls_exe, recursive=grant.is_dir
+                )
+                if not ok or rem:
+                    still_failed.append({**item, "detail": f"retry_failed ok={ok} rem={rem}"})
+            elif kind == "profile_delete" and profile_name:
+                hr = _delete_profile(profile_name)
+                if hr != 0:
+                    still_failed.append({**item, "detail": f"retry_hresult={hr}"})
+            else:
+                still_failed.append(item)
+        except Exception as exc:
+            still_failed.append({**item, "detail": f"retry_exc={type(exc).__name__}: {exc}"})
+
+    with _PENDING_CLEANUP_LOCK:
+        _PENDING_CLEANUP_FAILURES.extend(still_failed)
+    return [
+        {k: v for k, v in item.items() if k != "grant"}
+        for item in still_failed
+    ]
 
 
 def _revoke_grants_best_effort(
@@ -66,22 +125,22 @@ def _revoke_grants_best_effort(
             else:
                 msg = f"revoke_rc_nonzero:{grant.path}"
                 errors.append({"kind": "revoke", "target": str(grant.path), "detail": msg})
-                _record_cleanup_failure("revoke", str(grant.path), msg)
+                _record_cleanup_failure("revoke", str(grant.path), msg, grant=grant)
         except Exception as exc:
             msg = f"{type(exc).__name__}: {exc}"
             errors.append({"kind": "revoke", "target": str(grant.path), "detail": msg})
-            _record_cleanup_failure("revoke", str(grant.path), msg)
+            _record_cleanup_failure("revoke", str(grant.path), msg, grant=grant)
         if check_remaining:
             try:
                 if has_sid_in_acl(
                     grant.path, sid_str, icacls_exe=icacls_exe, recursive=grant.is_dir
                 ):
                     remaining.append(str(grant.path))
-                    _record_cleanup_failure("remaining_sid", str(grant.path), sid_str)
+                    _record_cleanup_failure("remaining_sid", str(grant.path), sid_str, grant=grant)
             except Exception as exc:
                 msg = f"{type(exc).__name__}: {exc}"
                 errors.append({"kind": "acl_check", "target": str(grant.path), "detail": msg})
-                _record_cleanup_failure("acl_check", str(grant.path), msg)
+                _record_cleanup_failure("acl_check", str(grant.path), msg, grant=grant)
     return revoked, remaining, errors
 
 
@@ -92,12 +151,12 @@ def _delete_profile_safe(profile_name: str) -> tuple[int, list[dict[str, str]]]:
     except Exception as exc:
         msg = f"{type(exc).__name__}: {exc}"
         errors.append({"kind": "profile_delete", "target": profile_name, "detail": msg})
-        _record_cleanup_failure("profile_delete", profile_name, msg)
+        _record_cleanup_failure("profile_delete", profile_name, msg, profile_name=profile_name)
         return -1, errors
     if hr != 0:
         msg = f"hresult={hr}"
         errors.append({"kind": "profile_delete", "target": profile_name, "detail": msg})
-        _record_cleanup_failure("profile_delete", profile_name, msg)
+        _record_cleanup_failure("profile_delete", profile_name, msg, profile_name=profile_name)
     return hr, errors
 
 
@@ -589,18 +648,20 @@ def launch_worker(
     svc = svc or ConfigService()
     if os.name != "nt":
         refuse(svc, "MSG-DOC-12", reason=_err(svc, "unsupported_os"))
-    pending = get_pending_cleanup_failures()
-    if pending:
-        targets = ",".join(item["target"] for item in pending)
-        refuse(svc, "MSG-DOC-12", reason=f"pending_cleanup_failures:{targets}")
+    cfg = svc.load()
+    icacls_exe = str(_setting(svc, "icacls_exe"))
+    icacls_timeout = float(_setting(svc, "icacls_timeout_sec", cfg=cfg))
+    # Attempt to clean up any recorded leftovers before starting a new worker; block only if retry fails.
+    if get_pending_cleanup_failures():
+        still_pending = _retry_pending_cleanups(icacls_exe=icacls_exe, icacls_timeout=icacls_timeout)
+        if still_pending:
+            targets = ",".join(str(item["target"]) for item in still_pending)
+            refuse(svc, "MSG-DOC-12", reason=f"pending_cleanup_failures:{targets}")
 
     prof = profile_name or f"{_setting(svc, 'profile_prefix')}{uuid.uuid4().hex}"
     display_name = str(_setting(svc, "display_name"))
     description = str(_setting(svc, "description"))
     already_exists_hr = int(_setting(svc, "win32_hresult_already_exists"))
-    icacls_exe = str(_setting(svc, "icacls_exe"))
-    cfg = svc.load()
-    icacls_timeout = float(_setting(svc, "icacls_timeout_sec", cfg=cfg))
     buf_bytes = int(_setting(svc, "pipe_buffer_bytes", cfg=cfg))
     inherit_flag = int(_setting(svc, "win32_handle_flag_inherit"))
     attr_count = int(_setting(svc, "win32_attribute_count"))

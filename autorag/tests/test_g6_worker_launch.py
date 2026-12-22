@@ -212,19 +212,55 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
             self.assertEqual(deleted_profiles, ["AutoRAG.G6.Worker.test-f3"])
             self.assertFalse(wk._torn_down)
 
-            # Relaunch must be blocked while pending cleanup failures remain.
-            with self.assertRaises(DocRefusal) as ctx:
-                acw.launch_worker(
-                    executable=self.python_exe,
-                    args=["-B", "-c", "pass"],
-                    runtime_dirs=[p1],
-                    model_dirs=[],
-                    input_dirs=[],
-                    work_dir=p3,
-                    svc=self.svc,
-                )
-            self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
-            self.assertIn("pending_cleanup_failures", str(ctx.exception))
+            # Next start MUST retry leftover cleanup; if retry still fails, block with MSG-DOC-12.
+            retry_calls: list[Path] = []
+            def _retry_fail(grant, **_kw):
+                retry_calls.append(grant.path)
+                return False
+
+            with (
+                mock.patch.object(acw, "_revoke_acl", side_effect=_retry_fail),
+                mock.patch.object(acw, "has_sid_in_acl", return_value=True),
+            ):
+                with self.assertRaises(DocRefusal) as ctx:
+                    acw.launch_worker(
+                        executable=self.python_exe,
+                        args=["-B", "-c", "pass"],
+                        runtime_dirs=[p1],
+                        model_dirs=[],
+                        input_dirs=[],
+                        work_dir=p3,
+                        svc=self.svc,
+                    )
+                self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
+                self.assertIn("pending_cleanup_failures", str(ctx.exception))
+            self.assertEqual(retry_calls, [p3])
+            self.assertEqual(len(acw.get_pending_cleanup_failures()), 1)
+
+            # Once retry succeeds, leftovers are cleared and launch proceeds past the cleanup guard.
+            cleared_calls: list[Path] = []
+            def _retry_ok(grant, **_kw):
+                cleared_calls.append(grant.path)
+                return True
+
+            with (
+                mock.patch.object(acw, "_revoke_acl", side_effect=_retry_ok),
+                mock.patch.object(acw, "has_sid_in_acl", return_value=False),
+                mock.patch.object(acw, "_create_or_derive_profile", side_effect=OSError("stop_after_cleanup")),
+            ):
+                with self.assertRaises(DocRefusal) as ctx2:
+                    acw.launch_worker(
+                        executable=self.python_exe,
+                        args=["-B", "-c", "pass"],
+                        runtime_dirs=[p1],
+                        model_dirs=[],
+                        input_dirs=[],
+                        work_dir=p3,
+                        svc=self.svc,
+                    )
+                self.assertIn("stop_after_cleanup", str(ctx2.exception))
+            self.assertEqual(cleared_calls, [p3])
+            self.assertEqual(acw.get_pending_cleanup_failures(), [])
 
     def test_doc_worker_saved_settings_change_runtime_values(self) -> None:
         """F4: persisted doc_worker.* values from ConfigService must drive runtime behavior (not g1_config.yaml)."""
