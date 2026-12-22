@@ -73,7 +73,12 @@ class WideningTests(unittest.TestCase):
         self.addCleanup(conn.close)
         conn.execute("CREATE TABLE facts (row_id INTEGER, talk INTEGER, calls INTEGER, team TEXT)")
         conn.executemany("INSERT INTO facts VALUES (?, ?, 1, 'a')", [(1, 2147483640), (2, 100)])
-        self.assertEqual(conn.execute(_plan("int", "SUM(talk)").sql("sqlite")).fetchone()[0], 2147483740)
+        plan = _plan("int", "SUM(talk)")
+        self.assertEqual(conn.execute(plan.sql("sqlite")).fetchone()[0], 2147483740)
+        # SQLite integers are 64-bit, so the value alone can not fail without the cast (finding 9): the SQL Server text must widen
+        # before it sums; the live T-SQL overflow case is a separate item (finding 8)
+        self.assertIn("SUM(CAST(facts.talk AS BIGINT))", plan.sql("tsql"))
+        self.assertNotIn("SUM(facts.talk)", plan.sql("tsql"))
 
     def test_unknown_or_unsummable_type_builds_no_sql(self) -> None:
         for kind in ("unregistered_vendor_scalar", "nvarchar", "date", ""):

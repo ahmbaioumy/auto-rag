@@ -90,9 +90,14 @@ class Entrypoint:
         return self.gate.check(handoff.principal_id, ("src/obs",))
 
 
+_TODAY = dt.date(2026, 12, 22)
+_HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
+
+
 class World:
     def __init__(self, case: unittest.TestCase, *, completeness: str = "complete", kind: str = "int", items: list | None = None,
-                 values: tuple[str, ...] = ("Tier1", "Tier2"), glossary: tuple[str, ...] = ()) -> None:
+                 values: tuple[str, ...] = ("Tier1", "Tier2"), glossary: tuple[str, ...] = (), rows: tuple[tuple, ...] = (),
+                 mask: object = None, hidden: tuple[str, ...] = ()) -> None:
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         case.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -102,7 +107,7 @@ class World:
         conn = sqlite3.connect(db)
         conn.execute("CREATE TABLE obs (row_id TEXT, day TEXT, team TEXT, answered INTEGER, talk INTEGER, points INTEGER, possible INTEGER)")
         conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?, ?)",
-                         [("R1", "2026-12-02", "Tier1", 10, 900, 80, 100), ("R2", "2026-12-03", "Tier2", 5, 330, 46, 50)])
+                         [("R1", "2026-12-02", "Tier1", 10, 900, 80, 100), ("R2", "2026-12-03", "Tier2", 5, 330, 46, 50), *rows])
         conn.commit()
         conn.close()
         self.policy = Policy()
@@ -120,7 +125,7 @@ class World:
             _doc("D-18", "quality", "Quality score is points divided by possible points.", "docs/quality/D-18"),
         ])
         self.gate = pg.PolicyGate(self.policy, sensitive=build_policy(config, service),
-                                  mask_customer_data=config.get("privacy.mask_customer_data"))
+                                  mask_customer_data=config.get("privacy.mask_customer_data") if mask is None else mask)
         self.entry = Entrypoint(self.gate, self.store)
         columns = ("answered", "talk", "points", "possible")
         model = mg.Model(
@@ -128,15 +133,16 @@ class World:
             measures=tuple(mg.Measure(n, "obs", n, column_type=kind) for n in columns),
             dimensions=(mg.Dimension("team", "obs", "team", column_type="nvarchar"),), links=(), time_units=("day",),
         )
-        metrics = (mb.MetricSpec("AHT", "v", "talk / answered", None, ("AHT",), "seconds"),
-                   mb.MetricSpec("QA", "v", "points / possible", None, ("QA score",), "percent"),
-                   mb.MetricSpec("ANSWERED", "v", "SUM(answered)", None, ("answered contacts",), "contacts"))
+        metrics = (mb.MetricSpec("AHT", "v", "talk / answered", None, ("AHT",), "seconds", "Average handle time"),
+                   mb.MetricSpec("QA", "v", "points / possible", None, ("QA score",), "percent", "QA score"),
+                   mb.MetricSpec("ANSWERED", "v", "SUM(answered)", None, ("answered contacts",), "contacts", "Answered contacts"))
         catalogue = ae.Catalogue(metrics=metrics, model=model, parameters={"concurrency": 1}, pack_id="p", pack_version="1", source_id="src",
-                                   dimension_values=values, glossary_terms=glossary)
+                                   dimension_values=values, glossary_terms=glossary, hidden_names=hidden,
+                                   members=tuple(("team", v) for v in values))
         self.cache = pg.AnswerCache()
         self.engine = ae.AnswerEngine(
             gate=self.gate, cache=self.cache, entrypoint=self.entry, store=self.store, connector=self.connector, egress=self.egress,
-            audit=self.audit, config=config, catalogue=catalogue, router=_WORDS, search_ignore_words=_IGNORE,
+            audit=self.audit, config=config, catalogue=catalogue, router=_WORDS, search_ignore_words=_IGNORE, today=lambda: _TODAY,
         )
         self.sql: list[str] = []
         real = self.connector.execute_query
@@ -162,8 +168,8 @@ class World:
 class EndToEndTests(unittest.TestCase):
     def test_metric_text_identifier_and_mixed_paths(self) -> None:
         world = World(self)
-        self.assertEqual(world.ask("What is AHT?").text, "AHT: 82.000")  # (900+330) / 15
-        self.assertEqual(world.ask("What is QA score?").text, "QA: 84.00%")  # 126 / 150
+        self.assertEqual(world.ask("What is AHT?").text, "Average handle time: 82.00 seconds")  # (900+330) / 15
+        self.assertEqual(world.ask("What is QA score?").text, "QA score: 84.00%")  # 126 / 150
         text = world.ask("Quote the quality definition")
         self.assertEqual((text.kind, text.evidence), (ar.TEXT, ("D-18",)))
         self.assertIn("[D-18]", text.text)
@@ -171,7 +177,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((identifier.kind, identifier.evidence), (ar.IDENTIFIER, ("D-17",)))
         mixed = world.ask("Give AHT and quote its definition")
         self.assertEqual(mixed.kind, ar.MIXED)
-        self.assertTrue(mixed.text.startswith("AHT: 82.000"))
+        self.assertTrue(mixed.text.startswith("Average handle time: 82.00 seconds"))
         self.assertIn("D-17", mixed.evidence)
 
     def test_authorize_comes_before_query_and_again_after(self) -> None:
@@ -186,7 +192,7 @@ class EndToEndTests(unittest.TestCase):
         world = World(self)
         for question in ("What is AHT?", "Quote the quality definition"):
             out = world.engine.answer(question, "eve")
-            self.assertEqual((out.text, out.message_id in ("MSG-ACC-01", "MSG-KNW-01")), ("", True), question)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-ACC-01" if question == "What is AHT?" else "MSG-KNW-01"), question)
         self.assertEqual(world.sql, [])
 
     def test_permission_change_during_the_query_releases_nothing(self) -> None:
@@ -215,12 +221,22 @@ class EndToEndTests(unittest.TestCase):
         world.engine._today = lambda: dt.date(2026, 11, 30)
         self.assertEqual(world.ask("Quote the quality definition").evidence, ("D-18",))
         world.engine._today = lambda: dt.date(2026, 12, 5)
-        self.assertEqual(world.ask("Quote the quality definition").text, "")
+        expired = world.ask("Quote the quality definition")
+        self.assertEqual((expired.text, expired.evidence), ("", ()))
+        self.assertIsNotNone(expired.message_id)
 
     def test_row_rule_limits_the_number(self) -> None:
         world = World(self)
         world.policy.change(row_rules=(pg.RowRule("analyst", "src/obs", pg.Effect.ALLOW, (pg.Condition("team", ("Tier1",)),)),))
-        self.assertEqual(world.ask("What is AHT?").text, "AHT: 90.000")
+        out = world.ask("What is AHT?")
+        self.assertEqual(out.text, "Average handle time: 90.00 seconds")
+        # finding 13: the scope line says the number is limited to the rows this user may see, not "Filters used: none" alone
+        self.assertTrue(out.row_limited)
+        self.assertTrue(out.scope.endswith(get_message("MSG-SEM-16")), out.scope)
+        world.policy.change(row_rules=())
+        free = world.ask("What is QA score?")
+        self.assertFalse(free.row_limited)
+        self.assertNotIn(get_message("MSG-SEM-16"), free.scope)
 
     def test_wrong_model_draft_is_withheld(self) -> None:
         world = World(self)
@@ -228,23 +244,69 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"))
 
     def test_period_and_filter_are_applied_and_cached_apart(self) -> None:
-        world = World(self)
-        tier1 = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),))
-        tier2 = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier2"),))
-        both = world.ask("What is AHT?", period=_PERIOD)
-        self.assertEqual((tier1.text, tier2.text, both.text), ("AHT: 90.000", "AHT: 66.000", "AHT: 82.000"))
+        # a November row (Tier1, 5 answered, 1000 talk) lies outside December: it changes the all-dates number, not December's
+        world = World(self, rows=(("R3", "2026-11-15", "Tier1", 5, 1000, 0, 10),))
+        tier1 = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),))  # (900 + 1000) / (10 + 5)
+        tier2 = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier2"),))  # 330 / 5
+        december = world.ask("What is AHT?", period=_PERIOD)  # (900 + 330) / 15
+        every = world.ask("What is AHT?")  # (900 + 330 + 1000) / 20
+        self.assertEqual((tier1.text, tier2.text, december.text, every.text),
+                         ("Average handle time: 126.67 seconds", "Average handle time: 66.00 seconds",
+                          "Average handle time: 82.00 seconds", "Average handle time: 111.50 seconds"))
+        self.assertEqual((len(world.sql), len(world.cache)), (4, 4))  # four different questions: four queries, four entries
 
     def test_a_qualifier_the_query_does_not_apply_is_refused(self) -> None:
         world = World(self)
-        for question in ("What is AHT for Tier1?", "What was AHT last month?", "What is AHT in November?", "What is AHT on 2026-12-02?"):
-            out = world.ask(question)
+        cases = (("What is AHT for Tier1?", {"filters": (mg.Filter("team", "Tier2"),)}), ("What was AHT last month?", {}),
+                 ("What is AHT in November?", {"period": _PERIOD}), ("What is AHT on 2026-12-02?", {"period": _PERIOD}))
+        for question, more in cases:  # the question states one filter or period, the call another: refused, never one of them
+            out = world.ask(question, **more)
             self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
         self.assertEqual(world.sql, [])
+
+    def test_a_period_or_filter_written_in_the_question_is_applied(self) -> None:
+        """Finding 5: the real app passes only the question text, so the engine reads its period and filter itself."""
+        world = World(self, rows=(("R3", "2026-11-15", "Tier1", 5, 1000, 0, 10),))
+        cases = (
+            ("What was AHT in December 2026?", "Average handle time: 82.00 seconds", ("2026-12-01", "2027-01-01"), ()),
+            ("What was AHT in November 2026?", "Average handle time: 200.00 seconds", ("2026-11-01", "2026-12-01"), ()),
+            ("What was AHT in December?", "Average handle time: 82.00 seconds", ("2026-12-01", "2027-01-01"), ()),  # today 2026-12-22
+            ("What was AHT on 2026-12-02?", "Average handle time: 90.00 seconds", ("2026-12-02", "2026-12-03"), ()),
+            ("What was AHT between 2026-12-01 and 2026-12-31?", "Average handle time: 82.00 seconds", ("2026-12-01", "2027-01-01"), ()),
+            ("What was AHT in 2026?", "Average handle time: 111.50 seconds", ("2026-01-01", "2027-01-01"), ()),
+            ("What is AHT for Tier1?", "Average handle time: 126.67 seconds", None, (("team", "Tier1"),)),
+            ("What was AHT for Tier1 in December 2026?", "Average handle time: 90.00 seconds", ("2026-12-01", "2027-01-01"),
+             (("team", "Tier1"),)),
+        )
+        for question, text, period, filters in cases:
+            out = world.ask(question)
+            self.assertEqual((out.message_id, out.text, out.period, out.filters), (None, text, period, filters), question)
+        self.assertEqual(world.ask("What is AHT for Tier1 and Tier2?").message_id, ae.MSG_BREAKDOWN)
+        self.assertEqual(world.ask("What was AHT in November and December?").message_id, "MSG-SEM-01")
+        self.assertEqual(world.ask("What is AHT excluding Tier1?").message_id, "MSG-SEM-01")
+        world.engine._today = lambda: dt.date(2027, 1, 5)  # "December" is the December that has passed most recently
+        self.assertEqual(world.ask("What was AHT in December?").period, ("2026-12-01", "2027-01-01"))
+
+    def test_no_data_is_said_never_shown_as_a_blank_number(self) -> None:
+        """Finding 12: an empty period gives a NULL total; the answer says there is no data and states its scope."""
+        world = World(self)
+        out = world.ask("What was AHT in November 2026?")
+        self.assertEqual((out.text, out.message_id, out.message), ("", "MSG-SEM-15", get_message("MSG-SEM-15")))
+        self.assertEqual(out.period, ("2026-11-01", "2026-12-01"))
+        self.assertIn("2026-11-01 - 2026-11-30", out.scope)
+        self.assertEqual(len(world.cache), 0)
+        world.engine._today = lambda: dt.date(2026, 11, 30)  # "December" now means December 2025: no rows
+        self.assertEqual(world.ask("What was AHT in December?").message_id, "MSG-SEM-15")
+        self.assertEqual([e["kind"] for e in world.events()][-1], "answer_refused")
 
     def test_sample_total_is_refused_and_a_sample_rate_is_labelled(self) -> None:
         world = World(self, completeness="sample")
         out = world.ask("Give answered contacts")
         self.assertEqual((out.text, out.message_id, world.sql), ("", "MSG-SEM-03", []))
+        self.assertTrue(out.message)
+        self.assertEqual(out.admin_record, {})  # finding 1: no admin record without its own admin message id (was a KeyError)
+        last = world.events()[-1]
+        self.assertEqual((last["kind"], last["message_id"]), ("answer_refused", "MSG-SEM-03"))
         rate = world.ask("What is AHT?")
         self.assertEqual(rate.labels, ("sample",))
 
@@ -302,7 +364,8 @@ class EndToEndTests(unittest.TestCase):
     def test_stale_source_releases_nothing(self) -> None:
         world = World(self)
         world.entry.decision = rc.FreshnessDecision.REFUSE
-        self.assertEqual(world.ask("What is AHT?").text, "")
+        stale = world.ask("What is AHT?")
+        self.assertEqual((stale.text, stale.message_id), ("", "MSG-ACC-01"))  # a refused freshness with no own id is the plain denial
         self.assertEqual(world.sql, [])
 
     def test_halted_egress_guard_releases_nothing(self) -> None:
@@ -317,13 +380,13 @@ class EndToEndTests(unittest.TestCase):
         out = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier9"),))
         self.assertEqual((out.text, out.message_id, world.sql), ("", "MSG-SEM-01", []))
         self.assertEqual(world.ask("What is AHT?", filters=(mg.Filter("team", "tier1"),)).message_id, "MSG-SEM-01")  # exact spelling only
-        self.assertEqual(world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),)).text, "AHT: 90.000")
+        self.assertEqual(world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),)).text, "Average handle time: 90.00 seconds")
 
     def test_a_catalogue_without_values_refuses_every_filter(self) -> None:
         world = World(self, values=())
         out = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),))
         self.assertEqual((out.text, out.message_id, world.sql), ("", "MSG-SEM-01", []))
-        self.assertEqual(world.ask("What is AHT?").text, "AHT: 82.000")  # no filter asked: answered
+        self.assertEqual(world.ask("What is AHT?").text, "Average handle time: 82.00 seconds")  # no filter asked: answered
 
     def test_a_breakdown_question_is_refused_not_answered_as_a_total(self) -> None:
         world = World(self)
@@ -334,7 +397,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(world.sql, [])
         # "one group at a time" really works: the same question for one listed value (a filter) is answered
         one = world.ask("What is AHT for Tier1?", filters=(mg.Filter("team", "Tier1"),))
-        self.assertEqual((one.message_id, one.text), (None, "AHT: 90.000"))
+        self.assertEqual((one.message_id, one.text), (None, "Average handle time: 90.00 seconds"))
         self.assertNotEqual(world.ask("What is QA score per cent?").message_id, ae.MSG_BREAKDOWN)  # "per cent" is a percentage, not a breakdown
 
     def test_a_word_nothing_explains_is_refused_naming_it(self) -> None:
@@ -389,12 +452,12 @@ class EndToEndTests(unittest.TestCase):
 
     def test_clean_questions_are_still_answered(self) -> None:
         world = World(self)
-        for question, text in (("What is AHT?", "AHT: 82.000"), ("Give answered contacts", "ANSWERED: 15"),
-                               ("what is the aht", "AHT: 82.000"), ("Tell me AHT, please", "AHT: 82.000")):
+        for question, text in (("What is AHT?", "Average handle time: 82.00 seconds"), ("Give answered contacts", "Answered contacts: 15 contacts"),
+                               ("what is the aht", "Average handle time: 82.00 seconds"), ("Tell me AHT, please", "Average handle time: 82.00 seconds")):
             out = world.ask(question)
             self.assertEqual((out.message_id, out.text), (None, text), question)
         december = world.ask("What was AHT in December?", period=_PERIOD)  # a month the query applied is explained
-        self.assertEqual((december.message_id, december.text), (None, "AHT: 82.000"))
+        self.assertEqual((december.message_id, december.text), (None, "Average handle time: 82.00 seconds"))
         both = world.ask("Give AHT and QA score")
         self.assertIsNone(both.message_id)
 
@@ -403,7 +466,7 @@ class EndToEndTests(unittest.TestCase):
         without = World(self).ask(asked, filters=(mg.Filter("team", "Tier1"),))
         self.assertEqual((without.message_id, "queue" in without.message.casefold()), (ae.MSG_UNKNOWN_WORD, True))
         withterm = World(self, glossary=("queue",)).ask(asked, filters=(mg.Filter("team", "Tier1"),))
-        self.assertEqual((withterm.message_id, withterm.text), (None, "AHT: 90.000"))
+        self.assertEqual((withterm.message_id, withterm.text), (None, "Average handle time: 90.00 seconds"))
 
     def test_every_data_answer_states_its_filters_and_period(self) -> None:
         world = World(self)
@@ -451,6 +514,108 @@ class EndToEndTests(unittest.TestCase):
         ])
         out = world.ask("What retention period applies?")
         self.assertEqual((out.message_id, out.evidence), ("MSG-KNW-05", ()))
+
+    # ---- finding 2 / BL-G5-14: unusable items are left out, counted, never named --------------------------------------------
+
+    def test_unusable_items_are_left_out_and_counted(self) -> None:
+        world = World(self, items=[
+            _doc("D-18", "quality", "Quality score is points divided by possible points.", "docs/quality/D-18"),
+            _doc("U-1", "quality rules", "Quality score secret note.", "docs/quality/U-1", unusable_reason="MSG-PRV-01"),
+            _doc("U-2", "quality notes", "Quality score hidden value.", "docs/quality/U-2", usable=False, unusable_reason="emptied_by_gate"),
+            _doc("U-3", "quality extra", "", "docs/quality/U-3", usable=False, unusable_reason="emptied_by_gate"),
+        ])
+        out = world.ask("Quote the quality definition")
+        self.assertEqual((out.message_id, out.evidence), (None, ("D-18",)))
+        released = [e for e in world.events() if e["kind"] == "answer_released"][-1]
+        self.assertEqual(released.get("left_out"), 3)
+        for name in ("U-1", "U-2", "U-3", "secret note", "hidden value"):
+            self.assertNotIn(name, json.dumps(world.events()) + out.text)
+
+    def test_only_unusable_items_means_nothing_found(self) -> None:
+        world = World(self, items=[
+            _doc("U-1", "quality", "Quality score secret note.", "docs/quality/U-1", unusable_reason="MSG-PRV-01"),
+        ])
+        out = world.ask("Quote the quality definition")
+        self.assertEqual((out.text, out.message_id, out.evidence), ("", "MSG-KNW-01", ()))
+        self.assertEqual(world.events()[-1].get("left_out"), 1)
+
+    def test_generated_no_unusable_item_is_ever_used(self) -> None:
+        """Fixed seeds: random usable / unusable mixes; the answer cites exactly the usable ones and counts the rest."""
+        import random
+
+        for seed in range(12):
+            rng = random.Random(seed)
+            items, usable = [], []
+            for n in range(6):
+                kind = rng.choice(("ok", "ok", "reason", "flag"))
+                more: dict[str, object] = {}
+                if kind == "reason":
+                    more = {"unusable_reason": rng.choice(("MSG-PRV-01", "emptied_by_gate"))}
+                elif kind == "flag":
+                    more = {"usable": False, "unusable_reason": "emptied_by_gate"}
+                else:
+                    usable.append(f"Q-{n}")
+                items.append(_doc(f"Q-{n}", f"topic{n}", f"Queue rules item {n}.", f"docs/kpi/Q-{n}", **more))
+            world = World(self, items=items)
+            out = world.ask("Quote the queue rules")
+            if usable:
+                self.assertEqual((out.message_id, sorted(out.evidence)), (None, sorted(usable)), seed)
+            else:
+                self.assertEqual((out.message_id, out.evidence), ("MSG-KNW-01", ()), seed)
+            self.assertEqual(world.events()[-1].get("left_out"), 6 - len(usable), seed)
+            for item in items:
+                if item.item_id not in usable:
+                    self.assertNotIn(item.item_id, json.dumps(world.events()) + out.text, seed)
+
+    # ---- finding 17: the mask setting is read per answer and is part of the cache key ----------------------------------------
+
+    def test_mask_setting_is_read_per_answer_and_keys_the_cache(self) -> None:
+        state = {"mask": True}
+        world = World(self, mask=lambda: state["mask"])
+        first = world.ask("What is AHT?")
+        state["mask"] = False
+        second = world.ask("What is AHT?")
+        self.assertEqual((first.text, second.text), ("Average handle time: 82.00 seconds",) * 2)
+        self.assertEqual((len(world.sql), len(world.cache)), (2, 2))  # not served from the entry made under the other setting
+        self.assertFalse(world.gate.masking())
+        state["mask"] = True
+        self.assertTrue(world.gate.masking())
+
+    # ---- finding 18: hidden names never reach a refusal text or the audit log ------------------------------------------------
+
+    def test_hidden_names_are_not_echoed_or_audited(self) -> None:
+        world = World(self, hidden=("Cora Nilsen",))
+        label = get_message(_HIDDEN_LABEL)
+        unknown = world.ask("what is aht for cora?")
+        self.assertEqual(unknown.message_id, ae.MSG_UNKNOWN_WORD)
+        self.assertIn(label, unknown.message)
+        parameter = world.ask("Calculate AHT using cora_nilsen=5")
+        self.assertEqual(parameter.message_id, "MSG-SEM-07")
+        self.assertEqual(parameter.admin_record["parameter_name"], label)
+        everything = json.dumps(world.events()) + unknown.message + parameter.message + parameter.admin_message
+        for word in ("cora", "nilsen"):
+            self.assertNotIn(word, everything.casefold())
+
+    def test_generated_hidden_names_never_leak(self) -> None:
+        import random
+
+        syllables = ("ka", "lo", "mi", "ra", "ten", "vos", "zu", "bel", "dor", "fen")
+        for seed in range(10):
+            rng = random.Random(1000 + seed)
+            first = "".join(rng.choice(syllables) for _ in range(2)).capitalize()
+            last = "".join(rng.choice(syllables) for _ in range(3)).capitalize()
+            world = World(self, hidden=(f"{first} {last}",))
+            questions = (f"what is aht for {first.lower()}?", f"what is aht for {last.lower()} {first.lower()}?",
+                         f"Calculate AHT using {first.lower()}_{last.lower()}=3", f"what is aht for {last.upper()}")
+            texts = []
+            for question in questions:
+                out = world.ask(question)
+                self.assertIsNotNone(out.message_id, question)
+                texts += [out.message, out.admin_message, out.text, json.dumps(dict(out.admin_record))]
+            texts.append(json.dumps(world.events()))
+            joined = " ".join(texts).casefold()
+            for word in (first.casefold(), last.casefold()):
+                self.assertNotIn(word, joined, (seed, word))
 
 
 def _claim(value: object = 4, unit: str = "count", **more: object) -> av.ClaimRecord:
@@ -548,7 +713,14 @@ class LanguageTests(unittest.TestCase):
         print(f"\nLANG english_refused={len(refused_english)}/{len(_ENGLISH)} {refused_english}")
         print(f"LANG foreign_accepted={len(accepted_foreign)}/{len(_FOREIGN)} {accepted_foreign}".encode("ascii", "replace").decode())
         self.assertEqual(refused_english, [])
-        self.assertLessEqual(len(accepted_foreign), 2)
+        self.assertEqual(accepted_foreign, [])  # 100% refusal (gate bar); content-word-only phrases: BACKLOG BL-G4-02
+
+    def test_every_foreign_question_is_refused_by_the_engine(self) -> None:
+        world = World(self)
+        for question in _FOREIGN:
+            out = world.ask(question)
+            self.assertEqual(out.text, "", question.encode("ascii", "replace"))
+            self.assertIsNotNone(out.message_id, question.encode("ascii", "replace"))
 
 
 if __name__ == "__main__":

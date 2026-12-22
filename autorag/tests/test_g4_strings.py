@@ -19,7 +19,7 @@ _FIELDS = {
 class G4MessageTests(unittest.TestCase):
     def test_every_new_id_has_a_text_with_its_fields(self) -> None:
         service = ConfigService()
-        for message_id in ("MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08", "MSG-SEM-10", "MSG-SEM-12", "MSG-SEM-13", *_FIELDS):
+        for message_id in ("MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08", "MSG-SEM-10", "MSG-SEM-12", "MSG-SEM-13", "MSG-SEM-15", "MSG-SEM-16", *_FIELDS):
             values = {name: f"<{name}>" for name in _FIELDS.get(message_id, ())}
             text = service.get_message(message_id, **values)
             self.assertNotEqual(text, message_id)
@@ -35,7 +35,8 @@ class G4MessageTests(unittest.TestCase):
 
     def test_the_router_settings_have_defaults(self) -> None:
         config = ConfigService().load()
-        for key in ("answer.text_cue_words", "answer.exclusion_words", "answer.search_ignore_words"):
+        for key in ("answer.text_cue_words", "answer.exclusion_words", "answer.search_ignore_words", "answer.metric_ids",
+                    "retrieval.text_match_share", "verifier.display_decimals", "verifier.display_percent_decimals"):
             self.assertTrue(config.get(key), key)
 
 

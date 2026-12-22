@@ -6,6 +6,7 @@ not asserted here: the kit strings edit is pending, so only the message ids are 
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import sqlite3
 import unittest
@@ -151,6 +152,44 @@ class LeakCitationTimeoutTests(unittest.TestCase):
             ticks = iter((0.0, (limit + extra) / 1000))
             out = _verify("4", [_claim(4)], clock=lambda: next(ticks))
             self.assertEqual((out.ok, out.message_id), (ok, None if ok else "MSG-SEM-02"))
+
+class RenderTests(unittest.TestCase):
+    """Findings 14 and 15: half-up rounding to the configured places, the measure's name and its unit beside the number."""
+
+    def setUp(self) -> None:
+        self.settings = av.VerifierSettings.from_config(ConfigService().load())
+
+    def _one(self, value: object, unit: str, label: str = "Handle", **more: object) -> str:
+        settings = dataclasses.replace(self.settings, **more) if more else self.settings
+        return av.render([av.ClaimRecord("c", "m", value, unit, label=label)], settings)
+
+    def test_display_places_come_from_the_settings(self) -> None:
+        config = ConfigService().load()
+        self.assertEqual((self.settings.display_decimals, self.settings.display_percent_decimals),
+                         (config.get("verifier.display_decimals"), config.get("verifier.display_percent_decimals")))
+
+    def test_ties_round_half_up(self) -> None:
+        self.assertEqual(self._one(Decimal("0.84125"), "percent", "Share"), "Share: 84.13%")  # half-even would give 84.12%
+        self.assertEqual(self._one(Decimal("82.125"), "seconds"), "Handle: 82.13 seconds")  # half-even would give 82.12
+        self.assertEqual(self._one(Decimal("82.124"), "seconds"), "Handle: 82.12 seconds")
+        self.assertEqual(self._one(Decimal("2.5"), "score", "Effort", display_decimals=0), "Effort: 3")  # half-even would give 2
+        self.assertEqual(self._one(Decimal("0.125"), "percent", "Share", display_percent_decimals=0), "Share: 13%")
+
+    def test_name_and_unit_are_shown(self) -> None:
+        self.assertEqual(self._one(Decimal("82"), "seconds", "Average handle time"), "Average handle time: 82.00 seconds")
+        self.assertEqual(self._one(15, "contacts", "Answered contacts"), "Answered contacts: 15 contacts")
+        self.assertEqual(self._one(Decimal("4.5"), "score", "Customer effort score"), "Customer effort score: 4.50")
+        self.assertEqual(self._one(Decimal("0.69"), "percent", "Utilisation"), "Utilisation: 69.00%")
+
+    def test_bind_carries_the_name(self) -> None:
+        claims = av.bind([{"value": 3}], metric_id="m", unit="count", label="Open cases")
+        self.assertEqual(claims[0].label, "Open cases")
+
+    def test_rounded_ties_still_verify(self) -> None:
+        for value, unit in ((Decimal("0.84125"), "percent"), (Decimal("82.125"), "seconds"), (Decimal("1") / Decimal("3"), "ratio")):
+            claims = [av.ClaimRecord("c", "m", value, unit, label="Share")]
+            self.assertTrue(_verify(av.render(claims, self.settings), claims).ok, (value, unit))
+
 
 
 if __name__ == "__main__":

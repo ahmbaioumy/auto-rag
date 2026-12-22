@@ -6,10 +6,12 @@ by the test because the three router settings are not yet in the kit schema.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import sqlite3
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import yaml
@@ -34,15 +36,17 @@ _WORDS = ar.RouterSettings(
 _IGNORE = ("the", "what", "does", "say", "give", "and", "its", "from", "for", "is", "a", "of", "approved")
 _GUARD = None
 _DOC: dict = {}
+_IDS: tuple = ()
 _ROWS: dict = {}
 
 
 def setUpModule() -> None:
-    global _GUARD, _DOC, _ROWS
+    global _GUARD, _DOC, _ROWS, _IDS
     _GUARD = g3_netguard.sockets_blocked()
     _GUARD.__enter__()
     _DOC = yaml.safe_load(_PACK.read_text(encoding="utf-8"))
     _ROWS = json.loads((_FIXTURES / "synthetic_rows.json").read_text(encoding="utf-8"))
+    _IDS = tuple(ConfigService().load().get("answer.metric_ids"))
 
 
 def tearDownModule() -> None:
@@ -60,7 +64,7 @@ def _question(start: str) -> str:
 
 
 def _route(question: str, identifiers: tuple[str, ...] = ("D-17", "D-18")) -> ar.Route:
-    return ar.route(question, metrics=mb.load_metrics(_DOC), parameters=mb.load_parameters(_DOC), identifiers=identifiers, settings=_WORDS)
+    return ar.route(question, metrics=mb.load_metrics(_DOC, _IDS), parameters=mb.load_parameters(_DOC), identifiers=identifiers, settings=_WORDS)
 
 
 class RouteTests(unittest.TestCase):
@@ -85,7 +89,8 @@ class RouteTests(unittest.TestCase):
 
     def test_an_alias_shared_by_two_metrics_names_neither(self) -> None:
         variants = {"active_variant": "v", "formula_variants": {"v": {"formula": "SUM(answered)"}}}
-        specs = mb.load_metrics({"kpis": [{"id": "A_ONE", "name": "Shared name", **variants}, {"id": "B_TWO", "name": "shared name", **variants}]})
+        specs = mb.load_metrics({"kpis": [{"id": "A_ONE", "name": "Shared name", **variants}, {"id": "B_TWO", "name": "shared name", **variants}]},
+                                 ("A_ONE", "B_TWO"))
         self.assertEqual([s.aliases for s in specs], [("A_ONE", "A ONE"), ("B_TWO", "B TWO")])
 
     def test_pack_metrics_are_found_by_name_and_id(self) -> None:
@@ -125,6 +130,19 @@ class RouteTests(unittest.TestCase):
             out = _route(question)
             self.assertEqual((out.kind, out.message_id), (ar.REFUSAL, "MSG-SEM-07"), question)
 
+    def test_only_the_configured_metrics_are_loaded(self) -> None:
+        """Finding 11: the pack has 12 KPIs with formula variants; only the 8 in `answer.metric_ids` are answered."""
+        wanted = ("AHT", "UTILISATION", "CES", "QA_SCORE", "IVR_CONTAINMENT", "ABSENTEEISM", "ADHERENCE", "RPC_RATE")
+        self.assertEqual(_IDS, wanted)
+        specs = mb.load_metrics(_DOC, _IDS)
+        self.assertEqual(tuple(s.metric_id for s in specs), wanted)
+        self.assertEqual(sum(1 for k in _DOC["kpis"] if k.get("formula_variants")), 12)  # the other four stay unanswered
+        self.assertEqual(_route("What is CSAT?").metrics, ())
+        self.assertEqual({s.metric_id: s.name for s in specs}["IVR_CONTAINMENT"], "IVR containment")
+        self.assertIn("handle time", {s.metric_id: s.aliases for s in specs}["AHT"])  # pack glossary synonyms are aliases
+        with self.assertRaises(ValueError):
+            mb.load_metrics(_DOC, ("AHT", "NOT_A_KPI"))
+
 
 _COLUMNS = ("answered", "talk_time", "hold_time", "acw_time", "qa_points_earned", "qa_points_possible")
 
@@ -148,7 +166,7 @@ def _db(days: tuple[str, ...] = ()) -> sqlite3.Connection:
 
 
 def _spec(metric_id: str) -> mb.MetricSpec:
-    return next(m for m in mb.load_metrics(_DOC) if m.metric_id == metric_id)
+    return next(m for m in mb.load_metrics(_DOC, _IDS) if m.metric_id == metric_id)
 
 
 def _value(built: mb.Built, conn: sqlite3.Connection) -> object:
@@ -227,6 +245,30 @@ class BuilderTests(unittest.TestCase):
         built = mb.build(mb.MetricSpec("C", "v", "SUM(answered)", None, ()), model)
         self.assertEqual((built.decision.allowed, built.decision.reason), (False, mg.REASON_COLUMN_TYPE))
 
+    def test_certificate_is_derived_from_the_request_not_read_back_from_the_plan(self) -> None:
+        """Finding 10: a planner that drops the period or reads another measure is not certified."""
+        real = mg.plan_metric
+        period = (dt.date(2026, 12, 1), dt.date(2027, 1, 1))
+        bugs = {
+            "dropped period": lambda model, request, **kw: real(model, dataclasses.replace(request, period=None), **kw),
+            "other measure": lambda model, request, **kw: real(
+                model, dataclasses.replace(request, formula="SUM(qa_points_earned) / SUM(answered)"), **kw),
+            "dropped row filter": lambda model, request, **kw: real(model, dataclasses.replace(request, row_filters=()), **kw),
+            "dropped filter": lambda model, request, **kw: real(model, dataclasses.replace(request, filters=()), **kw),
+        }
+        only_first = pg.RowRule("analyst", "src/obs", pg.Effect.ALLOW, (pg.Condition("row_id", ("R1",)),))
+        gate = _gate((only_first,))
+        for name, bug in bugs.items():
+            with mock.patch.object(mb.mg, "plan_metric", bug):
+                built = mb.build(_spec("QA_SCORE"), _model(), period=period, filters=(mg.Filter("queue", "q"),), source_id="src",
+                                 row_filter=lambda t: gate.row_filter("ann", "src/" + t))
+            self.assertEqual((built.decision.allowed, built.decision.plan), (False, None), name)
+        good = mb.build(_spec("QA_SCORE"), _model(), period=period, filters=(mg.Filter("queue", "q"),), source_id="src",
+                        row_filter=lambda t: gate.row_filter("ann", "src/" + t))
+        self.assertTrue(good.decision.allowed, good.decision.reason)
+        self.assertTrue(good.row_limited)
+        self.assertFalse(mb.build(_spec("QA_SCORE"), _model()).row_limited)
+
 
 class _Policy:
     def __init__(self, state: pg.PolicyState) -> None:
@@ -282,6 +324,29 @@ class MixedScopeTests(unittest.TestCase):
         passages = [tr.Passage(f"K-{n}", f"docs/kpi/K-{n}", "the queue report") for n in (1, 2, 3)]
         self.assertEqual(tr.search("the", passages, _gate(), "ann", ignore_words=("the",), limit=5), [])
         self.assertEqual(len(tr.search("queue", passages, _gate(), "ann", ignore_words=(), limit=2)), 2)
+
+    def test_only_passages_with_the_most_search_words_are_quoted(self) -> None:
+        """Finding 19: one shared word is not enough when a passage holds every search word."""
+        passages = [tr.Passage("K-1", "docs/kpi/K-1", "The guide index"), tr.Passage("K-2", "docs/kpi/K-2", "AHT guide: talk plus hold"),
+                    tr.Passage("K-3", "docs/kpi/K-3", "Quality guide"), tr.Passage("K-4", "docs/kpi/K-4", "AHT target")]
+        found = tr.search("AHT guide", passages, _gate(), "ann", ignore_words=(), limit=5)
+        self.assertEqual([p.passage_id for p in found], ["K-2"])
+        half = tr.search("AHT guide", passages, _gate(), "ann", ignore_words=(), limit=5, share=0.5)
+        self.assertEqual(sorted(p.passage_id for p in half), ["K-1", "K-2", "K-3", "K-4"])
+
+    def test_generated_quoted_passages_hold_the_most_search_words(self) -> None:
+        import random
+
+        words = ("queue", "agent", "shift", "break", "rota", "skill", "site", "team")
+        for seed in range(15):
+            rng = random.Random(seed)
+            passages = [tr.Passage(f"G-{n}", f"docs/kpi/G-{n}", " ".join(rng.sample(words, rng.randint(1, 4)))) for n in range(8)]
+            asked = rng.sample(words, 3)
+            found = tr.search(" ".join(asked), passages, _gate(), "ann", ignore_words=(), limit=8)
+            coverage = {p.passage_id: len(set(asked) & set(p.text.split())) for p in passages}
+            best = max(coverage.values())
+            expected = sorted(pid for pid, c in coverage.items() if c == best and c > 0)
+            self.assertEqual(sorted(p.passage_id for p in found), expected, seed)
 
     def test_a_row_restricted_table_reached_by_a_join_is_refused(self) -> None:
         base = _model()

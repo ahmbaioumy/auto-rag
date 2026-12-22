@@ -103,6 +103,44 @@ class DecisionTests(unittest.TestCase):
         self.assertIn("cora@example.test", str(_gate(source, masked=False).result_table("ann", _TABLE, rows)))
         self.assertEqual(_gate(source).result_table("bob", _TABLE, rows), [])
 
+    def test_d26_tag_on_a_table_or_schema_covers_its_columns(self) -> None:
+        """Finding 16: the most restrictive tag on the resource or any ancestor applies."""
+        for tagged in (_TABLE, "src/dbo"):
+            gate = _gate(Source(sensitivity={tagged: "secret"}))
+            for surface in pg.Surface:
+                self.assertFalse(gate.check("ann", (_TABLE + "/amount",), surface=surface).allowed, (tagged, surface))
+        contact = _gate(Source(sensitivity={_TABLE: "contact_data"}))
+        self.assertTrue(contact.check("ann", (_TABLE + "/who",), surface=pg.Surface.RESULT_TABLE).allowed)
+        self.assertFalse(contact.check("ann", (_TABLE + "/who",), surface=pg.Surface.CONTEXT).allowed)
+        unknown = _gate(Source(sensitivity={"src": "new_tag"}))
+        self.assertFalse(unknown.check("ann", (_TABLE + "/x",), surface=pg.Surface.RESULT_TABLE).allowed)
+        rows = [{"who": "Cora Nilsen", "cases": 1}]
+        self.assertNotIn("Cora Nilsen", str(contact.result_table("ann", _TABLE, rows)))
+
+    def test_generated_inherited_secret_never_readable(self) -> None:
+        import random
+
+        for seed in range(20):
+            rng = random.Random(seed)
+            depth = rng.randint(1, 4)
+            parts = ["src"] + [f"p{rng.randint(0, 9)}" for _ in range(depth)]
+            column = "/".join(parts + ["col"])
+            ancestor = "/".join(parts[: rng.randint(1, len(parts))])
+            gate = _gate(Source(rules=(pg.Rule("analyst", "src", _ALLOW),), sensitivity={ancestor: "secret"}))
+            for surface in pg.Surface:
+                self.assertFalse(gate.check("ann", (column,), surface=surface).allowed, (seed, ancestor, column))
+
+    def test_mask_flag_may_be_read_per_call(self) -> None:
+        source = Source(sensitivity={_TABLE + "/email": "contact_data"})
+        state = {"mask": False}
+        service = ConfigService()
+        gate = pg.PolicyGate(source, sensitive=build_policy(service.load(), service), mask_customer_data=lambda: state["mask"])
+        rows = [{"email": "cora@example.test"}]
+        self.assertIn("cora@example.test", str(gate.result_table("ann", _TABLE, rows)))
+        state["mask"] = True
+        self.assertNotIn("cora@example.test", str(gate.result_table("ann", _TABLE, rows)))
+        self.assertTrue(gate.masking())
+
 
 class RowRuleTests(unittest.TestCase):
     def _ids(self, *row_rules: pg.RowRule, principal: str = "ann") -> list[int]:
@@ -211,7 +249,8 @@ class CacheAndReleaseTests(unittest.TestCase):
     def test_forged_identity_is_refused(self) -> None:
         handoff = _handoff(self.gate, "ann", (_TABLE,))
         forged = dataclasses.replace(handoff, cache_identity=dataclasses.replace(handoff.cache_identity, principal_id="bob"))
-        self.assertIsNone(pg.release(self.gate, self.cache, forged, (_TABLE,), "A").response)
+        refused = pg.release(self.gate, self.cache, forged, (_TABLE,), "A")
+        self.assertEqual((refused.response, refused.message_id, len(self.cache)), (None, "MSG-ACC-01", 0))
 
     def test_freshness_refusal_and_live_answers(self) -> None:
         stale = _handoff(self.gate, "ann", (_TABLE,), decision=rc.FreshnessDecision.REFUSE)
