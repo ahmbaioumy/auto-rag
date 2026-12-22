@@ -1,0 +1,58 @@
+**Dependency evidence VERDICT: fail. v2.1 VERDICT: fail. Stamp-ready: no.**
+
+Read-only re-check completed using direct file reads. No commands, scripts, installs, edits, or delegated work were executed. The supplied 00:45Z usage reading was fresh at entry; its forecast leaves both windows above 20%.
+
+All **35 wheel hashes** independently match the corrected manifest, which records **35/35 matching PyPI publisher hashes**. All **six model-file hashes** also match. This closes artifact-integrity corrections; it does not establish runtime approval.
+
+Evidence links below use **P** for the plan and **D** for dependency documents.
+
+| Original dependency finding | Status | Evidence and remaining issue |
+|---|---|---|
+| 1. Invalid openpyxl/packaging hashes | **CLOSED** | Correct full hashes and publisher matches: [manifest:369](C:/Users/lenovo/Desktop/Auto_RAG-g6/PROJECT_HQ/WORK_ORDERS/run-G6-depfix/g6_wheel_manifest.json:369), [manifest:386](C:/Users/lenovo/Desktop/Auto_RAG-g6/PROJECT_HQ/WORK_ORDERS/run-G6-depfix/g6_wheel_manifest.json:386). |
+| 2. Forbidden declared network closure | **CLOSED as revised policy** | [P:15](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:15) explicitly replaces the criterion, states why, and requires compensating tests. [P:16](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:16) records the `tokenizers --no-deps` exception and prohibits vendoring hub clients. Runtime compliance remains finding 3. |
+| 3. No-fetch/telemetry proof | **OPEN** | Required tests are specified at [P:81](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:81) and [P:104](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:104); supplied reports contain no executed adapter proof. The proposed native observation method also has the coverage defect below. |
+| 4. Portable VC++ runtime | **OPEN** | Four required DLLs and app-local policy are documented: [D:35](C:/Users/lenovo/Desktop/Auto_RAG-g6/PROJECT_HQ/WORK_ORDERS/run-G6-depfix/vcpp_dll_audit.md:35), [D:49](C:/Users/lenovo/Desktop/Auto_RAG-g6/PROJECT_HQ/WORK_ORDERS/run-G6-depfix/vcpp_dll_audit.md:49). Official desktop VC143 source, versions, hashes and reported signatures exist at [source:12](C:/Users/lenovo/Desktop/Auto_RAG-g6/PROJECT_HQ/WORK_ORDERS/run-G6-depfix/vcpp_redist_source.md:12). No loaded-path or clean-image proof exists; [source:34](C:/Users/lenovo/Desktop/Auto_RAG-g6/PROJECT_HQ/WORK_ORDERS/run-G6-depfix/vcpp_redist_source.md:34) summarizes terms without the required exact licence clause. |
+| 5. Bundled licence shipping disposition | **OPEN for completion** | Licence identification is substantially repaired: iconv **1.19 / LGPL-2.1**, NumPy **GPL-3.0-or-later WITH GCC-exception-3.1**, complete PDFium notice inventory. No artifact has an “unknown” licence classification. However, tokenizers/model notice additions remain explicitly outstanding at [table:98](C:/Users/lenovo/Desktop/Auto_RAG-g6/PROJECT_HQ/WORK_ORDERS/run-G6-depfix/licence_table.md:98), and iconv shipping action remains at [table:96](C:/Users/lenovo/Desktop/Auto_RAG-g6/PROJECT_HQ/WORK_ORDERS/run-G6-depfix/licence_table.md:96). The unavailable GCC compiler version is accurately disclosed, not a resolved version. |
+| 6. Footprint/RAM budget | **OPEN** | Numeric ceilings are now explicit—**350 MB added disk / 1 GB extra peak RAM with GGUF loaded**—at [P:19](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:19). Installed footprint and native peak measurements remain unexecuted in [depfix2 result:27](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/run-G6-depfix2/attempt-1/result.json:27). |
+
+All seven original **plan-edit requests are CLOSED as document edits**:
+
+| Requested edit | Status | File:line |
+|---|---|---|
+| Shared path ALLOW validator and failing-first cases | **CLOSED** | [P:70](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:70), [P:82](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:82) |
+| Explicit path inventory/classification | **CLOSED** | [P:83](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:83): 14 existing keys plus canonical key; only `backup.folder` LAN-allowed under OD-06; document folders local-only |
+| Duplicate embedding-setting resolution | **CLOSED** | [P:143](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:143) |
+| Explicit calibration selection/HOLD rule | **CLOSED** | [P:115](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:115) |
+| Injection-test S-B1/S-B2 sequencing | **CLOSED** | [P:134](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:134) |
+| Remove hub fallback; freeze closure/caps | **CLOSED** | [P:102](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:102); reranker explicitly outside S-B1 |
+| G4 citation-review owner/session | **CLOSED** | [P:48](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:48) |
+
+**Remaining plan blockers and exact required text**
+
+1. **The standard-user method is specified, but its claimed proof strength is unsupported.** At [P:25](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/WO-G6-DOCS-plan-v2.1.md:25), socket-table polling can miss connections between samples and does not establish that no datagrams were sent. A trap observes traffic directed to it. Catching one native connection does not establish complete native-send coverage.
+
+   Required text:
+
+   > Socket-table polling and the local trap are supporting observations and cannot alone establish zero-send. Before a zero-send PASS, demonstrate standard-user observation or enforcement coverage for native short-lived TCP connections, UDP sends and name resolution across the monitored process tree. Record blind spots, monitor failures and positive-control results. Missing coverage or an inaccessible process yields HOLD. No administrator rights are permitted.
+
+2. **`psutil` is newly required but absent from the selected 12-wheel manifest.**
+
+   Required text:
+
+   > Classify psutil explicitly as a proof-only dependency or a shipped dependency. Pin its version, Windows wheel, publisher hash, licence, native runtime requirements and footprint in the corresponding approved manifest before use.
+
+3. **Privileged proof suggestions survive in the older report.** [depfix2 result:27](C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/run-G6-depfix2/attempt-1/result.json:27) still proposes “ETW or firewall log.” Those options must not remain executable instructions. Pktmon capture likewise must not become a fallback.
+
+   Required text:
+
+   > The depfix2 ETW/firewall-log suggestion is superseded. Administrator-dependent ETW capture, firewall logging/configuration and pktmon capture are forbidden under OWN-19. All native watchdog and proof operations must succeed under an ordinary standard-user token without elevation.
+
+**RUN REQUESTS — not executed**
+
+- Execute the exception tests: hub/hf_xet absent, local tokenizer loading succeeds, `from_pretrained` fails closed without sending; assert telemetry disabling precedes the first `InferenceSession`.
+- Execute cold/warm real-adapter and missing/tampered/incompatible-artifact tests with the corrected standard-user proof coverage.
+- Complete shipping notices and record the exact Microsoft redistribution clause. Prove app-local DLL loading separately for Python and llama-server; DLL presence beside Python does not resolve llama-server’s missing **MSVCP140, VCRUNTIME140 and VCRUNTIME140_1**.
+- Measure installed added bytes and native extra peak RAM alongside GGUF. The earlier ZIP-member total plus six model files is **375,774,911 bytes before added CRT/notices**; this is a warning against assuming the disk cap passes, not an installed-footprint measurement.
+- Keep reranker OFF/interface-only in S-B1; select and audit its artifact before S-B2.
+
+The inspected plan now has **197 content lines**, consistent with depfix3’s report; “195 lines” describes the earlier revision.
