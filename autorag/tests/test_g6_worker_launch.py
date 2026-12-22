@@ -550,10 +550,13 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
         fake_k32.CreateProcessW.return_value = False
         fake_k32.GetLastError.return_value = 203
 
+        real_cfg = self.svc.load()  # load BEFORE kernel32 is mocked: path_allow calls GetDriveTypeW on it
+
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "work"
             work.mkdir()
             with (
+                mock.patch.object(self.svc, "load", return_value=real_cfg),
                 mock.patch.object(acw, "_create_or_derive_profile", return_value=(None, "S-1-15-2-99")),
                 mock.patch.object(
                     acw,
