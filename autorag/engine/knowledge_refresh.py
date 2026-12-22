@@ -424,7 +424,7 @@ def _split_ready_items(
     withheld: list[tuple[str, Any]] = []
     out: list[km.KnowledgeItem] = []
     for item in items:
-        if sensitive.has_hidden_table_form(item.content, hidden_names) or sensitive.has_hidden_table_form(item.scope, hidden_names):
+        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names, selected | frozenset(item.grain.keys)):
             raise item_gate.GateRefused(item_gate.MSG_REFUSED)
         about = sensitive.about_hidden_field(item.content, item.scope, hidden_names)
         keep_text = sensitive.is_definition_source(item.source)

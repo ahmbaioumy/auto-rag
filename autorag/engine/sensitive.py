@@ -417,13 +417,17 @@ def _describes_hidden(value: Mapping[Any, Any], hidden: frozenset[str]) -> bool:
     return _hidden_name_of(value, hidden) is not None
 
 
+def _is_scalar(value: Any) -> bool:
+    return not isinstance(value, (Mapping, list, tuple))
+
+
 def _collect(
     value: Any, taken: Taken | None, name: str, hidden: frozenset[str], words: Words, technical_here: frozenset[str] = frozenset()
 ) -> None:
     """THE one collecting function. Everything below `value` belongs to the hidden field `name` and is its VALUE: every scalar and
     every mapping KEY, at any depth, also under text / row / where / meaning / schema ... Exceptions:
-      - key TEXT that is a listed word (not a value);
-      - the content of unit / grain / variant / direction (short fixed words; removed with the entry);
+      - key TEXT that is a listed word or a known field name (`words.known`);
+      - a single scalar under unit / grain / variant / direction (short fixed words; dicts/lists under them are collected);
       - the content of name / column / field / measure / dimension when it is a field name we know (`words.known`);
       - `technical_here` (type, nullable, ...): only the keys of a hidden field's entry in the top-level schema block."""
     if taken is None:
@@ -431,11 +435,11 @@ def _collect(
     if isinstance(value, Mapping):
         for key, inner in value.items():
             text = str(key)
-            if text in technical_here or text in words.fixed:
+            if text in technical_here or (text in words.fixed and _is_scalar(inner)):
                 continue
             if text in _NAME_KEYS and isinstance(inner, str) and hidden_key(inner.strip()) in (words.known | hidden):
                 continue
-            if text not in words.key_text_free and hidden_key(text) not in hidden and not isinstance(key, bool):
+            if text not in words.key_text_free and hidden_key(text) not in (words.known | hidden) and not isinstance(key, bool):
                 taken.append((name, key))
             _collect(inner, taken, name, hidden, words)
     elif isinstance(value, (list, tuple)):
@@ -459,33 +463,83 @@ def _is_name_list(value: Any) -> bool:
     return isinstance(value, (list, tuple)) and bool(value) and all(isinstance(v, str) for v in value)
 
 
-def _is_list_of_lists(value: Any) -> bool:
-    return isinstance(value, (list, tuple)) and bool(value) and all(isinstance(v, (list, tuple)) for v in value)
+def _is_known_field(value: Any, known: frozenset[str]) -> bool:
+    return isinstance(value, str) and hidden_key(value.strip()) in known
 
 
-def has_hidden_table_form(value: Any, hidden_names: Collection[str]) -> bool:
-    """True when any mapping holds both a list of names containing a hidden name and a list of lists (table form).
+def _names_hidden(node: Any, hidden: frozenset[str]) -> bool:
+    if isinstance(node, str):
+        return hidden_key(node.strip()) in hidden
+    if isinstance(node, Mapping):
+        if any(hidden_key(str(k).strip()) in hidden for k in node):
+            return True
+        if _hidden_name_of(node, hidden) is not None:
+            return True
+        return any(_names_hidden(v, hidden) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(_names_hidden(v, hidden) for v in node)
+    return False
 
-    Nothing is guessed by position: callers refuse the item with MSG-PRV-01 (Rule 3, top PM 2026-12-22)."""
+
+def _has_data_list_of_lists(node: Any, known: frozenset[str]) -> bool:
+    if isinstance(node, Mapping):
+        return any(_has_data_list_of_lists(v, known) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        if (
+            node
+            and all(isinstance(row, (list, tuple)) for row in node)
+            and any(not _is_known_field(el, known) for row in node for el in row)
+        ):
+            return True
+        return any(_has_data_list_of_lists(v, known) for v in node)
+    return False
+
+
+def _has_flat_parallel_list(node: Any, hidden: frozenset[str], known: frozenset[str]) -> bool:
+    if isinstance(node, Mapping):
+        vals = list(node.values())
+        name_lists = [
+            v for v in vals
+            if _is_name_list(v) and any(hidden_key(s.strip()) in hidden for s in v)
+        ]
+        for nl in name_lists:
+            length = len(nl)
+            for other in vals:
+                if other is nl:
+                    continue
+                if (
+                    isinstance(other, (list, tuple))
+                    and len(other) == length
+                    and not all(isinstance(el, (list, tuple)) for el in other)
+                    and any(not _is_known_field(el, known) for el in other)
+                ):
+                    return True
+        return any(_has_flat_parallel_list(v, hidden, known) for v in vals)
+    if isinstance(node, (list, tuple)):
+        return any(_has_flat_parallel_list(v, hidden, known) for v in node)
+    return False
+
+
+def has_hidden_table_form(
+    content: Mapping[Any, Any],
+    scope: Mapping[Any, Any],
+    hidden_names: Collection[str],
+    known_fields: Collection[str] = (),
+) -> bool:
+    """True when an item has an unsafe table form (Rule 2 + Rule 3, top PM 2026-12-22, Dr.RAG audit 30):
+    - a hidden field is named anywhere (string, key, or name entry) in `content` or `scope`, AND either `content` or `scope`
+      contains anywhere a list of lists with at least one element that is not a known field name; OR
+    - any mapping holds a list of names containing a hidden name plus another flat list of the same length holding anything
+      other than known field names.
+    Nothing is guessed by position: callers refuse the item with MSG-PRV-01."""
     hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
     if not hidden:
         return False
-
-    def _scan(node: Any) -> bool:
-        if isinstance(node, Mapping):
-            vals = list(node.values())
-            names_has_hidden = any(
-                _is_name_list(v) and any(hidden_key(s.strip()) in hidden for s in v) for v in vals
-            )
-            has_rows = any(_is_list_of_lists(v) for v in vals)
-            if names_has_hidden and has_rows:
-                return True
-            return any(_scan(v) for v in vals)
-        if isinstance(node, (list, tuple)):
-            return any(_scan(v) for v in node)
-        return False
-
-    return _scan(value)
+    known = frozenset(hidden_key(str(n).strip()) for n in known_fields if str(n).strip()) | hidden
+    both = (content, scope)
+    if _names_hidden(both, hidden) and _has_data_list_of_lists(both, known):
+        return True
+    return _has_flat_parallel_list(both, hidden, known)
 
 
 def about_hidden_field(
@@ -535,7 +589,7 @@ def _clean_hidden(
                         _collect({key: inner}, taken, named, hidden, words)
                         continue
                 else:
-                    if str(key) not in words.fixed:
+                    if str(key) not in words.fixed or not _is_scalar(inner):
                         _collect({key: inner}, taken, named, hidden, words)
                     continue
             new_key = key

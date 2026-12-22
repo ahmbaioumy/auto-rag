@@ -284,7 +284,7 @@ def _check_app_formats(item: km.KnowledgeItem, cleaner: _Cleaner) -> None:
 
 def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cleaner) -> km.KnowledgeItem:
     _check_app_formats(item, cleaner)
-    if sensitive.has_hidden_table_form(item.content, cleaner.names) or sensitive.has_hidden_table_form(item.scope, cleaner.names):
+    if sensitive.has_hidden_table_form(item.content, item.scope, cleaner.names, item.grain.keys):
         raise GateRefused(MSG_REFUSED)
     about = sensitive.about_hidden_field(item.content, item.scope, cleaner.names)
     keep_text = sensitive.is_definition_source(item.source)

@@ -573,8 +573,31 @@ def _through_the_gates(content: dict, scope: dict, plant: str | None, *, source_
     return item, out
 
 
+def test_fixed_word_dict_or_list_content_is_collected_but_scalar_is_skipped() -> None:
+    """Fix19b Rule 1: under unit/grain/variant/direction, only a single scalar is skipped; dicts and lists are collected."""
+    for nested in ({"top": "Cedar99"}, ["Cedar99"]):
+        _, out = _through_the_gates(
+            {"text": "Queue open", "customer_id": {"unit": nested}}, {"source_id": "src_r"}, "Cedar99"
+        )
+        shown = json.dumps(out.model_dump(mode="json"), default=str).casefold()
+        assert "cedar99" not in shown and "customer_id" not in shown
+    _, out_scalar = _through_the_gates(
+        {"text": "Per day", "customer_id": {"unit": "day"}}, {"source_id": "src_r"}, None
+    )
+    assert out_scalar.content.get("text") == "Per day"
+
+
+def test_known_field_name_as_key_in_collect_is_not_a_value() -> None:
+    """Fix19b Rule 4: key text that is a known field name (words.known) is no value; 'status' stays allowed, 'open' is recorded."""
+    content = {"text": "Queue status open", "row": {"status": "ok", "fact": "x"}, "customer_id": {"row": {"status": "open"}}}
+    _, out = _through_the_gates(content, {"source_id": "src_r"}, "open")
+    text = str(out.content.get("text", ""))
+    assert "status" in text and "open" not in text.casefold()
+    assert "customer_id" not in json.dumps(out.model_dump(mode="json"), default=str).casefold()
+
+
 def test_table_form_with_hidden_name_is_refused_with_msg_prv_01() -> None:
-    """Rule 3: if a list of names contains a hidden name and the same object holds a list of lists, refuse with MSG-PRV-01."""
+    """Rule 2/3: if a hidden field is named anywhere and a list of lists holds a non-field element, refuse with MSG-PRV-01."""
     content = {"text": "Queue open", "columns": ["fact", "customer_id"], "rows": [["open", "CedarDesk99"]]}
     with pytest.raises(item_gate.GateRefused) as refused:
         _through_the_gates(content, {"source_id": "src_r"}, None)
@@ -582,16 +605,75 @@ def test_table_form_with_hidden_name_is_refused_with_msg_prv_01() -> None:
 
 
 def test_table_form_with_only_visible_names_stays_unchanged() -> None:
-    """Rule 3 opposite: table form with only visible names passes unchanged."""
+    """Rule 2/3 opposite: table form with only visible names passes unchanged."""
     content = {"text": "Queue open", "columns": ["fact", "status"], "rows": [["open", "ok"]]}
     item, out = _through_the_gates(content, {"source_id": "src_r"}, None)
     assert out.content == item.content and out.usable
 
 
+def test_table_form_names_as_entries_with_hidden_name_is_refused() -> None:
+    """Fix19b Rule 2/3: names as entries (dicts) with a hidden name + list of lists with non-field values -> MSG-PRV-01."""
+    content = {"columns": [{"name": "customer_id"}, {"name": "fact"}], "rows": [["Cedar", "open"]]}
+    with pytest.raises(item_gate.GateRefused) as refused:
+        _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_table_form_names_as_entries_with_only_visible_names_stays_unchanged() -> None:
+    """Fix19b Rule 2/3 visible twin: names as entries with only visible names stay unchanged."""
+    content = {"columns": [{"name": "status"}, {"name": "fact"}], "rows": [["ok", "open"]]}
+    item, out = _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert out.content == item.content and out.usable
+
+
+def test_table_form_names_in_scope_with_rows_in_content_is_refused() -> None:
+    """Fix19b Rule 2/3: hidden name in scope + list of lists with non-field values in content -> MSG-PRV-01."""
+    content = {"text": "Queue open", "rows": [["Cedar", "open"]]}
+    with pytest.raises(item_gate.GateRefused) as refused:
+        _through_the_gates(content, {"source_id": "src_r", "column": "customer_id"}, None)
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_table_form_names_in_scope_with_only_visible_names_stays_unchanged() -> None:
+    """Fix19b Rule 2/3 visible twin: visible column in scope + list of lists in content stay unchanged."""
+    content = {"text": "Queue open", "rows": [["ok", "open"]]}
+    item, out = _through_the_gates(content, {"source_id": "src_r", "column": "fact"}, None)
+    assert out.content == item.content and out.usable
+
+
+def test_table_form_flat_parallel_list_with_hidden_name_is_refused() -> None:
+    """Fix19b Rule 3: list of names containing a hidden name + same-length flat list with non-field value -> MSG-PRV-01."""
+    content = {"columns": ["customer_id", "fact"], "values": ["Cedar", "open"]}
+    with pytest.raises(item_gate.GateRefused) as refused:
+        _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_table_form_flat_parallel_list_with_only_visible_names_stays_unchanged() -> None:
+    """Fix19b Rule 3 visible twin: flat parallel lists with only visible names stay unchanged."""
+    content = {"columns": ["status", "fact"], "values": ["ok", "open"]}
+    item, out = _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert out.content == item.content and out.usable
+
+
+def test_discovery_key_list_of_known_field_names_still_passes() -> None:
+    """Fix19b Rule 2 exception: pure known-field key lists (as written by discovery at knowledge_import.py:329) still pass."""
+    kr = _kr()
+    item = _plain_item().model_copy(update={
+        "grain": km.Grain(keys=["order_id", "line_id"]),
+        "scope": {"source_id": "src_r", "note": "customer_id"},
+        "content": {"keys": [["order_id", "line_id"]]},
+    })
+    [split], _, withheld = kr._split_ready_items([item], frozenset(_HIDDEN))
+    record = sensitive.hidden_value_record([v for _, v in withheld], "gen-salt", min_length=4)
+    [out] = item_gate.gate_in([split], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=record)
+    assert out.content == {"keys": [["order_id", "line_id"]]} and out.usable
+
+
 def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
-    """Fix18b/18c/19 generated test: seeds 0..299 (plain `random.Random(seed)`), depth up to 4, 17 shapes of a hidden field (0..11 from
-    fix18b/18c, plus 12: technical keys in a nested entry, 13: entry inside a list, 14: value ONLY in top-level text/row/meaning on sql
-    (nowhere stored, unusable MSG-PRV-01), 15: value ONLY in top-level text/row/meaning on pack (only cleaned), 16: table form refused)."""
+    """Fix18b/18c/19/19b generated test: seeds 0..299 (plain `random.Random(seed)`), depth up to 4, 21 shapes of a hidden field
+    (0..16 from fix18b/18c/19, plus 17: dict/list under words.fixed, 18: table form with names as entries, 19: hidden name in scope
+    with rows in content, 20: flat parallel list)."""
     import random
 
     failures = []
@@ -601,7 +683,7 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
         root = {"text": f"Call {plant}", "extra": _rand_tree(rng, 4), "other": _rand_tree(rng, 3)}
         scope = {"source_id": "src_r"}
         node = rng.choice(_dict_nodes(root))
-        shape = seed % 17
+        shape = seed % 21
         source_kind = "sql"
         top_key = None
         if shape == 0:
@@ -639,9 +721,18 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
             source_kind = "pack"
             top_key = rng.choice(["text", "row", "meaning"])
             root = {"name": "customer_id", top_key: f"customer_id {plant}"}
-        else:  # shape == 16: table form -> refused with MSG-PRV-01
+        elif shape == 16:  # table form -> refused with MSG-PRV-01
             node["tbl"] = {"columns": ["fact", "customer_id"], "rows": [["open", plant]]}
-        if shape == 16:
+        elif shape == 17:  # fix19b Rule 1: dict or list under words.fixed is collected
+            node["customer_id"] = {"unit": rng.choice([{"top": plant}, [plant]])}
+        elif shape == 18:  # fix19b Rule 2/3: table form with names as entries -> refused with MSG-PRV-01
+            node["tbl"] = {"columns": [{"name": "customer_id"}, {"name": "fact"}], "rows": [[plant, "open"]]}
+        elif shape == 19:  # fix19b Rule 2/3: hidden name in scope + rows in content -> refused with MSG-PRV-01
+            scope["column"] = "customer_id"
+            node["rows"] = [[plant, "open"]]
+        else:  # shape == 20: fix19b Rule 3: flat parallel list -> refused with MSG-PRV-01
+            node["tbl"] = {"columns": ["customer_id", "fact"], "values": [plant, "open"]}
+        if shape in (16, 18, 19, 20):
             try:
                 _through_the_gates(root, scope, plant, source_kind=source_kind)
             except item_gate.GateRefused as refused:
@@ -650,7 +741,12 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
             else:
                 failures.append((seed, shape))
             continue
-        _, out = _through_the_gates(root, scope, None if shape == 15 else plant, source_kind=source_kind)
+        try:
+            _, out = _through_the_gates(root, scope, None if shape == 15 else plant, source_kind=source_kind)
+        except item_gate.GateRefused as refused:
+            if shape == 15 or refused.message_id != "MSG-PRV-01":
+                failures.append((seed, shape))
+            continue
         shown = json.dumps(out.model_dump(mode="json"), default=str).casefold()
         if shape == 15:
             kept_val = str(out.content.get(top_key or "", ""))

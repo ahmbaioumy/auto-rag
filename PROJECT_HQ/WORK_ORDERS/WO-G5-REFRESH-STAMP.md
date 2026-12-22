@@ -21,3 +21,10 @@
   - `autorag/tests/test_g5_refresh.py:2837` (`test_g5_item_scoped_to_a_hidden_field_loses_the_name_but_stays`):
     - old: `{"text": "Value for customer_id", "row": {"fact": "x"}}`, asserts `parsed[0]["content"]["text"] == "Value for (hidden field)"` and `_assert_hidden_absent(parsed, names=("customer_id",), values=())`
     - new: `{"text": "Most frequent: CedarDesk99", "row": {"fact": "CedarDesk99"}}`, asserts `not parsed[0]["usable"] and parsed[0]["unusable_reason"] == "MSG-PRV-01"`, `parsed[0]["content"] == {}`, `_assert_hidden_absent(parsed, names=("customer_id",), values=("CedarDesk99",))`, and `not res.allowed and res.message_id == "MSG-PRV-01"`. Added twin `test_g5_pack_item_scoped_to_a_hidden_field_stays_and_answers_placeholder` with `source_kind="pack"` asserting it stays usable and answers `"Value for (hidden field)"`.
+
+## Fix 19b rulings (top PM 2026-12-22, Dr.RAG audit 30)
+- Commit: `wo-g5-fix19b-UNTESTED` (on top of `29a8bd9` / `5c70b98`).
+- Rule 1: `words.fixed` (`unit`/`grain`/`variant`/`direction`) skipped only when its value is a single scalar (`_is_scalar`); dicts/lists under them are collected in both `_collect` and the top-level `not in words.fixed` branch.
+- Rule 2/3: `has_hidden_table_form(content, scope, hidden_names, known_fields)` refuses with `MSG-PRV-01` when (a) a hidden field is named anywhere in content or scope AND a list of lists appears anywhere with at least one element that is not a known field name (pure field-name key lists like `knowledge_import.py:329` stay allowed), OR (b) any mapping holds a list of names containing a hidden name plus another flat list of the same length holding anything other than known field names.
+- Rule 4: `_collect` treats mapping key text in `words.known` as no value (same as `hidden`).
+- Rule 5: `BL-G5-14` added to `PROJECT_HQ/BACKLOG.md` (owner G4, must before the G4 merge).
