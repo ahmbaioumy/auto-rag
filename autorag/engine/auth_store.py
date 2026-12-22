@@ -66,6 +66,10 @@ _EPOCH_KEY = "acl_epoch"
 _SEEDED_KEY = "roles_seeded"
 _GEN_KEY = "gen_seq"
 _VERSION_KEY = "store_version"
+_RECOVERY_PENDING_KEY = "recovery_pending"
+_RECOVERY_AUDIT_PENDING_KEY = "recovery_audit_pending"
+_LAST_RECOVERY_AT_KEY = "last_recovery_at"
+_DATA_IDENTITY_KEY = "data_identity_id"
 _RULE_ID = "CORE-AUTH-01"
 _CAUSE_LOCKED = "locked"
 _RESET_ACTION = "password_reset"
@@ -342,9 +346,10 @@ class AuthStore:
             conn.execute("CREATE TABLE IF NOT EXISTS roles (name TEXT PRIMARY KEY, can_admin INTEGER NOT NULL)")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS user_roles (principal_id TEXT NOT NULL, role_name TEXT NOT NULL, "
-                "PRIMARY KEY (principal_id, role_name))"
+                "untrusted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (principal_id, role_name))"
             )
             conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+            conn.execute("CREATE TABLE IF NOT EXISTS meta_text (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, 0)", (_EPOCH_KEY,))
             conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, 0)", (_GEN_KEY,))
             conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", (_VERSION_KEY, self._store_version))
@@ -691,6 +696,10 @@ class AuthStore:
 
     def _consistent_read_only(self, conn: sqlite3.Connection) -> bool:
         self._check_version(conn)
+        if self._get_meta_text(conn, _RECOVERY_PENDING_KEY):
+            return False
+        if self._get_meta_text(conn, _RECOVERY_AUDIT_PENDING_KEY):
+            return False
         with self._abort_lock:
             if self._unclosed_abort is not None:
                 return False
@@ -712,6 +721,9 @@ class AuthStore:
     def _reconcile(self, conn: sqlite3.Connection) -> None:
         """Called right after BEGIN IMMEDIATE: DB and ledger must agree, or exactly one valid entry is finished."""
         self._check_version(conn)
+        if self._get_meta_text(conn, _RECOVERY_PENDING_KEY):
+            raise self._damaged()
+        self._flush_recovery_audit_pending(conn)
         self._close_unclosed_abort_or_refuse()
         records, torn = self._read_ledger(allow_handover_promote=True)
         if torn is not None:  # chain up to the torn line is valid (checked by _read_ledger): cut it off
@@ -807,11 +819,121 @@ class AuthStore:
             return int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
 
     @staticmethod
+    def _get_meta_text(conn: sqlite3.Connection, key: str) -> str | None:
+        try:
+            row = conn.execute("SELECT value FROM meta_text WHERE key = ?", (key,)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return str(row[0]) if row is not None else None
+
+    @staticmethod
+    def _set_meta_text(conn: sqlite3.Connection, key: str, value: str) -> None:
+        conn.execute(
+            "INSERT INTO meta_text (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    @staticmethod
+    def _del_meta_text(conn: sqlite3.Connection, key: str) -> None:
+        try:
+            conn.execute("DELETE FROM meta_text WHERE key = ?", (key,))
+        except sqlite3.OperationalError:
+            pass
+
+    def _flush_recovery_audit_pending(self, conn: sqlite3.Connection) -> None:
+        """Flush meta_text.recovery_audit_pending to AuditStore and clear it only after AuditStore commits."""
+        raw = self._get_meta_text(conn, _RECOVERY_AUDIT_PENDING_KEY)
+        if not raw:
+            return
+        if self.audit_store is None:
+            return
+        try:
+            details = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(details, dict):
+            return
+        self.audit_store.record_event(
+            kind="owner_recovery",
+            rule_id=_RULE_ID,
+            pid=os.getpid(),
+            protocol="SQLITE",
+            remote_ip=str(self.svc.safety_floor("network.engine_host")),
+            remote_port=int(self.svc.engine_setting("audit", "sentinel_no_port")),
+            details=details,
+        )
+        self._del_meta_text(conn, _RECOVERY_AUDIT_PENDING_KEY)
+
+    def flush_recovery_audit_pending(self) -> None:
+        """Public helper called at the end of Step 6 recovery to flush the pending audit row."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._flush_recovery_audit_pending(conn)
+                conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+
+    def recovery_pending(self) -> str | None:
+        with closing(self._connect()) as conn:
+            return self._get_meta_text(conn, _RECOVERY_PENDING_KEY)
+
+    def last_recovery_at(self) -> str | None:
+        with closing(self._connect()) as conn:
+            return self._get_meta_text(conn, _LAST_RECOVERY_AT_KEY)
+
+    def data_identity_id(self) -> str | None:
+        with closing(self._connect()) as conn:
+            return self._get_meta_text(conn, _DATA_IDENTITY_KEY)
+
+    def untrusted_rights(self) -> list[tuple[str, str]]:
+        """Return (principal_id, role_name) pairs currently marked untrusted/disabled after recovery."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT principal_id, role_name FROM user_roles WHERE untrusted = 1 ORDER BY principal_id, role_name"
+            ).fetchall()
+            return [(str(r[0]), str(r[1])) for r in rows]
+
+    def trusted_roles(self, principal_id: str) -> list[str]:
+        """Return only trusted (enabled) role names for ``principal_id``."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT role_name FROM user_roles WHERE principal_id = ? AND untrusted = 0 ORDER BY role_name",
+                (principal_id,),
+            ).fetchall()
+            return [str(r[0]) for r in rows]
+
+    def confirm_right(self, admin_token: str, principal_id: str, role_name: str) -> None:
+        """Re-enable one untrusted right after recovery; caller must hold a valid token for a trusted active admin."""
+        claims = self.validate(admin_token)
+        with self._tx() as conn:
+            is_trusted_admin = conn.execute(
+                "SELECT 1 FROM users u JOIN user_roles ur ON ur.principal_id = u.principal_id "
+                "JOIN roles r ON r.name = ur.role_name "
+                "WHERE u.principal_id = ? AND u.active = 1 AND ur.untrusted = 0 AND r.can_admin = 1",
+                (claims.principal_id,),
+            ).fetchone()
+            if is_trusted_admin is None:
+                raise deny(self.svc)
+            cur = conn.execute(
+                "UPDATE user_roles SET untrusted = 0 WHERE principal_id = ? AND role_name = ? AND untrusted = 1",
+                (principal_id, role_name),
+            )
+            if cur.rowcount != 1:
+                raise deny(self.svc)
+        self._audit("right_confirmed", principal_id, confirmed_by=claims.principal_id, role=role_name)
+
+    @staticmethod
     def _admin_count(conn: sqlite3.Connection) -> int:
         return int(
             conn.execute(
                 "SELECT COUNT(DISTINCT u.principal_id) FROM users u JOIN user_roles ur ON ur.principal_id = u.principal_id "
-                "JOIN roles r ON r.name = ur.role_name WHERE u.active = 1 AND r.can_admin = 1"
+                "JOIN roles r ON r.name = ur.role_name WHERE u.active = 1 AND r.can_admin = 1 AND ur.untrusted = 0"
             ).fetchone()[0]
         )
 
