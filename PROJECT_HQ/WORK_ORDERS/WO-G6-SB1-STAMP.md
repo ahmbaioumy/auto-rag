@@ -13,3 +13,4 @@ Fix round 2 (Dr.RAG audit 23): 2ffad2a 915b1d2 79c1eac 949ec53 4125550 + plan-no
 Fix 2b (Dr.RAG audit 24 + PM, 2026-12-22): 155163c. UNTESTED until the runner.
 Fix 2c (OWN-21 round 2 review, 2026-12-22): 53fb16e. UNTESTED until the runner.
 Fix 2d (Dr.RAG audit 25 + top PM, 2026-12-22): 1aba8e8. UNTESTED until the runner.
+Fix 2e (Dr.RAG audit 26 + top PM, 2026-12-22): 6f4ccfa. UNTESTED until the runner.
