@@ -35,6 +35,7 @@ from autorag.proofs.prove_g1_model_swap import parse_args as parse_swap_args
 # Event waits only: these are safety caps for a hung test, never the thing the test measures. A slow or busy PC must
 # not turn "the event has not happened yet" into a pass or a failure (WO-G9 fix round 1, finding 8).
 _EVENT_WAIT_SEC = 180.0
+_QUEUE_WAIT_SEC = 180.0  # polling for "t2 is queued" only; the G9 mutation test shortens just this one
 
 
 def _make_guard_and_audit(tmp_dir: Path) -> tuple[ConfigService, EgressGuard, AuditStore]:
@@ -260,7 +261,7 @@ class TestModelAdapter(unittest.TestCase):
                 started.append(t2)
                 t2.start()
                 # Wait for the event "t2 is queued" (not a fixed sleep): saturation is then certain
-                deadline = time.monotonic() + _EVENT_WAIT_SEC
+                deadline = time.monotonic() + _QUEUE_WAIT_SEC
                 while adapter._waiting < 1 and time.monotonic() < deadline:
                     time.sleep(0.01)
                 self.assertEqual(adapter._waiting, 1)

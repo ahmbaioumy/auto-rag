@@ -14,3 +14,5 @@ Fix 2 note (2026-12-23, torn-tail cut fsync failure across process restart): wit
 Fix 2c note (2026-12-23, test only): test_finding_8 expectation for the "total deadline ignored" mutant changed from "ModelDeadlineError" to "not less than 25"; the mutant always ends in a late ModelDeadlineError (model_adapter.py:584/606 raw clock) so the killing assert is the chunk-count one in test_g9_deadline.py:232.
 
 Fix 2d note (2026-12-23, test only): test_queue_overflow_rejected_msg_off_06 and two parked-thread tests in test_g9_release_boundary.py now release and join their threads in a finally (no assert weakened, engine unchanged); the "no pending backlog" mutant expects "0 != 1".
+
+Fix 2e note (2026-12-23, test only): the queue test polls with its own _QUEUE_WAIT_SEC (180.0); the "no pending backlog" mutant shortens only that, so waiting for the first request to start (entered) keeps its full wait.
