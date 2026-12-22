@@ -60,60 +60,90 @@ class TestAdapterCounterHelpers(unittest.TestCase):
     def test_classify_target_positive_requires_measured_outside_burst_and_quiet_inside(self) -> None:
         data = self._make_target_fixture(outside_ucast=2010, inside_ucast=12, noise_ucast=20)
         res = acp.classify_target_result(data, expected_count=2000)
-        self.assertEqual(res["status"], "OBSERVED_SUPPRESSED")
+        self.assertEqual(res["status"], "proven blocked")
         self.assertEqual(res["wording"], "no packets seen leaving the adapter")
         self.assertEqual(res["reasons"], [])
 
-    def test_classify_target_weak_outside_burst_returns_hold(self) -> None:
-        # Even for a non-172.22 IP, missing outside burst MUST return HOLD.
+    def test_classify_target_weak_outside_burst_returns_inconclusive(self) -> None:
+        # Even for a non-172.22 IP, missing outside burst MUST return inconclusive.
         data = self._make_target_fixture(outside_ucast=15, inside_ucast=5, noise_ucast=20)
         res = acp.classify_target_result(data, expected_count=2000)
-        self.assertEqual(res["status"], "HOLD")
-        self.assertIn("not proven", res["wording"])
+        self.assertEqual(res["status"], "inconclusive")
+        self.assertIn("not confirmed on this PC", res["wording"])
         self.assertTrue(any(r.startswith("weak_outside_") for r in res["reasons"]))
 
-    def test_classify_target_high_inside_delta_returns_hold(self) -> None:
+    def test_classify_target_high_inside_delta_returns_not_blocked(self) -> None:
         data = self._make_target_fixture(outside_ucast=2005, inside_ucast=500, noise_ucast=20)
         res = acp.classify_target_result(data, expected_count=2000)
-        self.assertEqual(res["status"], "HOLD")
+        self.assertEqual(res["status"], "not blocked")
+        self.assertIn("not blocked", res["wording"])
         self.assertTrue(any(r.startswith("high_inside_") for r in res["reasons"]))
 
-    def test_classify_target_counter_wrap_returns_hold(self) -> None:
+    def test_classify_target_counter_wrap_returns_inconclusive(self) -> None:
         data = self._make_target_fixture(outside_ucast=2005, inside_ucast=5, noise_ucast=20, wrap=True)
         res = acp.classify_target_result(data, expected_count=2000)
-        self.assertEqual(res["status"], "HOLD")
+        self.assertEqual(res["status"], "inconclusive")
+        self.assertIn("not confirmed on this PC", res["wording"])
         self.assertTrue(any(r.startswith("wrap_") for r in res["reasons"]))
 
-    def test_classify_target_sol_noisy_baseline_counterexample_returns_not_proven(self) -> None:
-        # Sol's counterexample: expected 2000, noise 2500, outside 2000, inside 2000 -> must NOT be proven.
+    def test_classify_target_sol_noisy_baseline_counterexample_returns_inconclusive(self) -> None:
+        # Sol's counterexample: expected 2000, noise 2500, outside 2000, inside 2000 -> inconclusive.
         data = self._make_target_fixture(outside_ucast=2000, inside_ucast=2000, noise_ucast=2500)
         res = acp.classify_target_result(data, expected_count=2000)
-        self.assertEqual(res["status"], "HOLD")
-        self.assertIn("not proven", res["wording"])
+        self.assertEqual(res["status"], "inconclusive")
+        self.assertIn("not confirmed on this PC", res["wording"])
         self.assertTrue(any(r.startswith("noisy_baseline:") for r in res["reasons"]))
 
-    def test_classify_target_noise_reset_flag_returns_not_proven(self) -> None:
+    def test_classify_target_noise_reset_flag_returns_inconclusive(self) -> None:
         data = self._make_target_fixture(outside_ucast=2010, inside_ucast=12, noise_ucast=20, noise_wrap=True)
         res = acp.classify_target_result(data, expected_count=2000)
-        self.assertEqual(res["status"], "HOLD")
-        self.assertIn("not proven", res["wording"])
+        self.assertEqual(res["status"], "inconclusive")
+        self.assertIn("not confirmed on this PC", res["wording"])
         self.assertIn("wrap_noise_r1", res["reasons"])
 
         data_tr = self._make_target_fixture(
             outside_ucast=2010, inside_ucast=12, noise_ucast=20, noise_transport_wrap=True
         )
         res_tr = acp.classify_target_result(data_tr, expected_count=2000)
-        self.assertEqual(res_tr["status"], "HOLD")
-        self.assertIn("not proven", res_tr["wording"])
+        self.assertEqual(res_tr["status"], "inconclusive")
+        self.assertIn("not confirmed on this PC", res_tr["wording"])
         self.assertIn("wrap_noise_r1", res_tr["reasons"])
 
-    def test_classify_target_outside_must_rise_above_noise_returns_not_proven(self) -> None:
+    def test_classify_target_outside_must_rise_above_noise_returns_inconclusive(self) -> None:
         # Outside 1650 passes 0.8*2000=1600 alone, but 1650 - 450 = 1200 < 1600 above its own noise.
         data = self._make_target_fixture(outside_ucast=1650, inside_ucast=20, noise_ucast=450)
         res = acp.classify_target_result(data, expected_count=2000)
-        self.assertEqual(res["status"], "HOLD")
-        self.assertIn("not proven", res["wording"])
+        self.assertEqual(res["status"], "inconclusive")
+        self.assertIn("not confirmed on this PC", res["wording"])
         self.assertTrue(any(r.startswith("weak_outside_above_noise_") for r in res["reasons"]))
+
+    def test_measure_target_with_retries_recovers_with_more_packets_and_caps_at_3(self) -> None:
+        seen_counts: list[int] = []
+
+        def _fake_measure_recover(count: int) -> dict:
+            seen_counts.append(count)
+            if len(seen_counts) == 1:
+                # Too noisy for 2000 packets
+                return self._make_target_fixture(outside_ucast=count, inside_ucast=20, noise_ucast=1000)
+            # With higher packet count (>= 5000), burst rises clearly above noise 1000
+            return self._make_target_fixture(outside_ucast=count + 1000, inside_ucast=20, noise_ucast=1000)
+
+        res = acp.measure_target_with_retries(_fake_measure_recover, base_count=2000, max_attempts=3)
+        self.assertEqual(res["attempts"], 2)
+        self.assertGreater(seen_counts[1], seen_counts[0])
+        self.assertEqual(res["verdict"]["status"], "proven blocked")
+
+        seen_fail: list[int] = []
+
+        def _fake_measure_always_noisy(count: int) -> dict:
+            seen_fail.append(count)
+            return self._make_target_fixture(outside_ucast=count, inside_ucast=count, noise_ucast=count)
+
+        res_fail = acp.measure_target_with_retries(_fake_measure_always_noisy, base_count=2000, max_attempts=3)
+        self.assertEqual(res_fail["attempts"], 3)
+        self.assertEqual(len(seen_fail), 3)
+        self.assertEqual(res_fail["verdict"]["status"], "inconclusive")
+        self.assertIn("not confirmed on this PC", res_fail["verdict"]["wording"])
 
 
 if __name__ == "__main__":

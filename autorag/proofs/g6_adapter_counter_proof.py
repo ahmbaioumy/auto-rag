@@ -413,11 +413,11 @@ def classify_target_result(
     inside_margin_ratio: float = 0.05,
     max_inside_ratio: float = 0.25,
 ) -> dict[str, Any]:
-    """Derive target wording strictly from measured outside/inside counter evidence."""
+    """Classify target result into 'proven blocked', 'not blocked', or 'inconclusive'."""
     if expected_count <= 0:
         return {
-            "status": "HOLD",
-            "wording": "not proven (HOLD — invalid expected_count)",
+            "status": "inconclusive",
+            "wording": "not confirmed on this PC (inconclusive: invalid_expected_count)",
             "reasons": ["invalid_expected_count"],
         }
     modes = ("udp", "icmp", "tcp")
@@ -428,19 +428,20 @@ def classify_target_result(
     noise_runs = target_data.get("noise", [])
     if not noise_runs:
         return {
-            "status": "HOLD",
-            "wording": "not proven (HOLD — missing noise baseline)",
+            "status": "inconclusive",
+            "wording": "not confirmed on this PC (inconclusive: missing_noise)",
             "reasons": ["missing_noise"],
         }
-    reasons: list[str] = []
+    inconclusive_reasons: list[str] = []
+    not_blocked_reasons: list[str] = []
     for idx, run in enumerate(noise_runs, 1):
         ad = run["adapter_delta"]
         if ad.get("wrap_or_reset") or run.get("transport_wrap_or_reset"):
-            reasons.append(f"wrap_noise_r{idx}")
+            inconclusive_reasons.append(f"wrap_noise_r{idx}")
 
     noise_max = max(int(r["adapter_delta"]["OutUcastPkts"]) for r in noise_runs)
     if noise_max > max_noise:
-        reasons.append(f"noisy_baseline:{noise_max}>{int(max_noise)}")
+        inconclusive_reasons.append(f"noisy_baseline:{noise_max}>{int(max_noise)}")
 
     min_outside_above_noise = noise_max + min_outside
     inside_limit = min(noise_max + inside_margin, max_inside_burst)
@@ -449,38 +450,80 @@ def classify_target_result(
         out_runs = target_data.get("outside", {}).get(mode, [])
         in_runs = target_data.get("inside", {}).get(mode, [])
         if not out_runs:
-            reasons.append(f"missing_outside_{mode}")
+            inconclusive_reasons.append(f"missing_outside_{mode}")
         if not in_runs:
-            reasons.append(f"missing_inside_{mode}")
+            inconclusive_reasons.append(f"missing_inside_{mode}")
         for idx, run in enumerate(out_runs, 1):
             ad = run["adapter_delta"]
             if ad.get("wrap_or_reset") or run.get("transport_wrap_or_reset"):
-                reasons.append(f"wrap_outside_{mode}_r{idx}")
+                inconclusive_reasons.append(f"wrap_outside_{mode}_r{idx}")
             out_pkts = int(ad["OutUcastPkts"])
             if out_pkts < min_outside:
-                reasons.append(f"weak_outside_{mode}_r{idx}:{out_pkts}<{int(min_outside)}")
+                inconclusive_reasons.append(f"weak_outside_{mode}_r{idx}:{out_pkts}<{int(min_outside)}")
             elif out_pkts < min_outside_above_noise:
-                reasons.append(
+                inconclusive_reasons.append(
                     f"weak_outside_above_noise_{mode}_r{idx}:{out_pkts}<{int(min_outside_above_noise)}"
                 )
         for idx, run in enumerate(in_runs, 1):
             ad = run["adapter_delta"]
             if ad.get("wrap_or_reset") or run.get("transport_wrap_or_reset"):
-                reasons.append(f"wrap_inside_{mode}_r{idx}")
+                inconclusive_reasons.append(f"wrap_inside_{mode}_r{idx}")
             in_pkts = int(ad["OutUcastPkts"])
             if in_pkts > inside_limit:
-                reasons.append(f"high_inside_{mode}_r{idx}:{in_pkts}>{int(inside_limit)}")
+                not_blocked_reasons.append(f"high_inside_{mode}_r{idx}:{in_pkts}>{int(inside_limit)}")
 
-    if reasons:
+    if inconclusive_reasons:
+        all_reasons = inconclusive_reasons + not_blocked_reasons
         return {
-            "status": "HOLD",
-            "wording": f"not proven — blocked by Windows design, not observed (HOLD: {', '.join(reasons)})",
-            "reasons": reasons,
+            "status": "inconclusive",
+            "wording": f"not confirmed on this PC (inconclusive: {', '.join(all_reasons)})",
+            "reasons": all_reasons,
+        }
+    if not_blocked_reasons:
+        return {
+            "status": "not blocked",
+            "wording": f"inside packets seen leaving the adapter (not blocked: {', '.join(not_blocked_reasons)})",
+            "reasons": not_blocked_reasons,
         }
     return {
-        "status": "OBSERVED_SUPPRESSED",
+        "status": "proven blocked",
         "wording": "no packets seen leaving the adapter",
         "reasons": [],
+    }
+
+
+def measure_target_with_retries(
+    measure_fn: Any,
+    *,
+    base_count: int,
+    max_attempts: int = 3,
+) -> dict[str, Any]:
+    """Measure a target and retry with higher packet counts (at most 3 times) if inconclusive."""
+    attempt_count = base_count
+    history: list[dict[str, Any]] = []
+    target_data: dict[str, Any] = {}
+    verdict: dict[str, Any] = {}
+    for attempt in range(1, max_attempts + 1):
+        target_data = measure_fn(attempt_count)
+        verdict = classify_target_result(target_data, expected_count=attempt_count)
+        history.append(
+            {
+                "attempt": attempt,
+                "expected_count": attempt_count,
+                "status": verdict["status"],
+                "reasons": verdict["reasons"],
+            }
+        )
+        if verdict["status"] != "inconclusive":
+            break
+        noise_runs = target_data.get("noise", [])
+        noise_max = max((int(r["adapter_delta"]["OutUcastPkts"]) for r in noise_runs), default=0)
+        attempt_count = max(attempt_count * 2, noise_max * 5)
+    return {
+        "target_data": target_data,
+        "verdict": verdict,
+        "attempts": len(history),
+        "attempt_history": history,
     }
 
 
@@ -667,12 +710,93 @@ def run_proof(
         finally:
             report["teardown"] = worker.teardown()
 
-    # Classify strictly from measured per-target evidence (never by IP prefix).
+    # Classify strictly from measured per-target evidence (never by IP prefix);
+    # retry inconclusive targets with higher packet counts (at most 3 attempts total).
+    def _measure_single_target(target: str, attempt_count: int) -> dict[str, Any]:
+        tgt_if = routes[target]
+        with tempfile.TemporaryDirectory() as retry_tmp:
+            r_root = Path(retry_tmp)
+            r_work = r_root / "work"
+            r_inputs = r_root / "inputs"
+            r_work.mkdir()
+            r_inputs.mkdir()
+            r_script = r_inputs / "sender.py"
+            r_script.write_text(_SENDER_SCRIPT.lstrip(), encoding="utf-8")
+            n_runs = [
+                _run_outside(
+                    r_script,
+                    {"mode": "noise", "target": target, "count": 0, "payload_bytes": 0, "sleep_sec": 1.0},
+                    tgt_if,
+                    all_indices,
+                )
+                for _ in range(runs)
+            ]
+            o_by_mode: dict[str, list[dict[str, Any]]] = {
+                m: [
+                    _run_outside(
+                        r_script,
+                        {"mode": m, "target": target, "count": attempt_count, "payload_bytes": payload_bytes},
+                        tgt_if,
+                        all_indices,
+                    )
+                    for _ in range(runs)
+                ]
+                for m in ("udp", "icmp", "tcp")
+            }
+            i_by_mode: dict[str, list[dict[str, Any]]] = {"udp": [], "icmp": [], "tcp": []}
+            rw = acw.launch_worker(
+                executable=python_exe,
+                args=["-B", "-u", str(r_script)],
+                runtime_dirs=[python_exe.parent],
+                model_dirs=[],
+                input_dirs=[r_inputs],
+                work_dir=r_work,
+                active_process_limit=1,
+                svc=svc,
+            )
+            try:
+                for m in ("udp", "icmp", "tcp"):
+                    cmds = [
+                        {"mode": m, "target": target, "count": attempt_count, "payload_bytes": payload_bytes}
+                        for _ in range(runs)
+                    ]
+                    i_by_mode[m] = _run_inside_batch(rw, cmds, tgt_if, all_indices)
+                rw.write_line(json.dumps({"action": "quit"}))
+                rw.read_line(timeout_sec=15.0)
+                rw.wait(timeout_sec=15.0)
+            finally:
+                rw.teardown()
+        return {
+            "route_if_index": tgt_if,
+            "noise": n_runs,
+            "outside": o_by_mode,
+            "inside": i_by_mode,
+        }
+
     for target in targets:
-        verdict = classify_target_result(report["targets"][target], expected_count=count)
+        initial_data = report["targets"][target]
+        initial_verdict = classify_target_result(initial_data, expected_count=count)
+        if initial_verdict["status"] != "inconclusive":
+            report["targets"][target]["status"] = initial_verdict["status"]
+            report["targets"][target]["wording"] = initial_verdict["wording"]
+            report["targets"][target]["classification_reasons"] = initial_verdict["reasons"]
+            report["targets"][target]["attempts"] = 1
+            continue
+
+        noise_max = max((int(r["adapter_delta"]["OutUcastPkts"]) for r in initial_data.get("noise", [])), default=0)
+        next_count = max(count * 2, noise_max * 5)
+        retried = measure_target_with_retries(
+            lambda c, t=target: _measure_single_target(t, c),
+            base_count=next_count,
+            max_attempts=2,
+        )
+        final_data = retried["target_data"]
+        verdict = retried["verdict"]
+        report["targets"][target].update(final_data)
         report["targets"][target]["status"] = verdict["status"]
         report["targets"][target]["wording"] = verdict["wording"]
         report["targets"][target]["classification_reasons"] = verdict["reasons"]
+        report["targets"][target]["attempts"] = 1 + retried["attempts"]
 
     return report
 
@@ -695,7 +819,8 @@ def main(argv: list[str] | None = None) -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"adapter": rep["adapter"], "teardown": rep["teardown"]}, indent=2))
-    return 0
+    all_proven = all(t.get("status") == "proven blocked" for t in rep.get("targets", {}).values())
+    return 0 if all_proven else 1
 
 
 if __name__ == "__main__":
