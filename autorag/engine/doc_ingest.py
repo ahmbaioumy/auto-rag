@@ -10,9 +10,9 @@ import hashlib
 import io
 import re
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, Callable, NoReturn
 
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.sensitive import SensitivePolicy, build_policy, normalize_digits
@@ -79,6 +79,16 @@ class ExtractedDocument:
 
 
 @dataclass(frozen=True)
+class GatedDocument:
+    source_name: str
+    format_name: str
+    sections: tuple[ExtractedSection, ...]
+    text: str
+    raw_sha256: str
+    gated_sha256: str
+
+
+@dataclass(frozen=True)
 class ParentPassage:
     parent_id: str
     doc_id: str
@@ -112,6 +122,7 @@ class CutResult:
     mode: str
     parents: tuple[ParentPassage, ...]
     pieces: tuple[PieceItem, ...]
+    gated_sha256: str = ""
 
 
 def chunk_text(
@@ -499,8 +510,35 @@ def _split_words_into_parents(text: str, *, max_words: int) -> list[str]:
     return [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
 
 
-def cut_passages_and_pieces(
+def gate_extracted_document(
     doc: ExtractedDocument,
+    *,
+    gate: Callable[[str], str],
+    svc: ConfigService | None = None,
+) -> GatedDocument:
+    """Gate extracted document (file name, section labels, and text) before any cutting."""
+    svc = svc or ConfigService()
+    if not isinstance(doc, ExtractedDocument) or gate is None or not callable(gate):
+        refuse(svc, "MSG-DOC-12", reason=str(_setting(svc, "missing_gate_reason")))
+    gated_name = str(gate(doc.source_path.stem))
+    gated_sections = tuple(
+        replace(sec, label=str(gate(sec.label)), text=str(gate(sec.text)))
+        for sec in doc.sections
+    )
+    joined = "\n\n".join(s.text for s in gated_sections if s.text)
+    gated_sha = hashlib.sha256(joined.encode("utf-8")).hexdigest()
+    return GatedDocument(
+        source_name=gated_name,
+        format_name=doc.format_name,
+        sections=gated_sections,
+        text=joined,
+        raw_sha256=doc.raw_sha256,
+        gated_sha256=gated_sha,
+    )
+
+
+def cut_passages_and_pieces(
+    doc: GatedDocument,
     *,
     doc_id: str,
     folder: str,
@@ -512,8 +550,10 @@ def cut_passages_and_pieces(
     admin_only: bool | None = None,
     authoritative: bool | None = None,
 ) -> CutResult:
-    """Pure cutter: splits each section into <= parent_max_words parents and <= chunk_max_tokens pieces."""
+    """Pure cutter: accepts ONLY a GatedDocument; splits sections into parents and pieces."""
     svc = svc or ConfigService()
+    if not isinstance(doc, GatedDocument) or not doc.gated_sha256:
+        refuse(svc, "MSG-DOC-12", reason=str(_setting(svc, "missing_gate_reason")))
     norm_folder = normalise_folder(svc, folder)
     if allowed_roles is None or admin_only is None:
         resolved_allowed, resolved_admin = resolve_acl(norm_folder, config, svc)
@@ -566,7 +606,7 @@ def cut_passages_and_pieces(
                     authoritative=authoritative,
                 )
             )
-            structure = f"{doc.source_path.stem}{struct_sep}{sec.label}" if sec.label else doc.source_path.stem
+            structure = f"{doc.source_name}{struct_sep}{sec.label}" if sec.label else doc.source_name
             if tokenizer is not None:
                 enc = tokenizer.encode(p_text, add_special_tokens=False)
                 tok_ids = list(enc.ids)
@@ -631,7 +671,22 @@ def cut_passages_and_pieces(
                         break
             parent_ord += 1
 
-    return CutResult(mode=mode, parents=tuple(parents), pieces=tuple(pieces))
+    return CutResult(mode=mode, parents=tuple(parents), pieces=tuple(pieces), gated_sha256=doc.gated_sha256)
+
+
+def embed_cut_result(
+    cut: CutResult,
+    *,
+    provider: Any,
+    svc: ConfigService | None = None,
+) -> list[list[float]]:
+    """Embed ONLY piece texts from a gated CutResult."""
+    svc = svc or ConfigService()
+    if not isinstance(cut, CutResult) or not cut.gated_sha256:
+        refuse(svc, "MSG-DOC-12", reason=str(_setting(svc, "missing_gate_reason")))
+    if not cut.pieces:
+        return []
+    return provider.embed([p.text for p in cut.pieces])
 
 
 def ingest_file(

@@ -351,6 +351,7 @@ doc_ingest:
   max_heading_prefix_tokens: 16
   index_mode_tokens: "tokens"
   index_mode_words: "words"
+  missing_gate_reason: "missing_item_gate"
   path_separator: "/"
   parent_segment: ".."
   current_segment: "."

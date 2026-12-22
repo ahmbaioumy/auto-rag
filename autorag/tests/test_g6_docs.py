@@ -44,19 +44,13 @@ class _RecordingGate:
         self.secret = secret
         self.seen_texts: list[str] = []
 
-    def _scrub(self, text: str) -> str:
+    def __call__(self, text: str) -> str:
         self.seen_texts.append(text)
         return text.replace(self.secret, "[hidden]")
 
-    def __call__(self, cut: doc_ingest.CutResult) -> doc_ingest.CutResult:
-        from dataclasses import replace
 
-        parents = tuple(replace(p, text=self._scrub(p.text)) for p in cut.parents)
-        pieces = tuple(
-            replace(pc, text=self._scrub(pc.text), search_text=self._scrub(pc.search_text))
-            for pc in cut.pieces
-        )
-        return doc_ingest.CutResult(mode=cut.mode, parents=parents, pieces=pieces)
+def _gate_doc(doc: doc_ingest.ExtractedDocument, *, svc: ConfigService, secret: str = "__PLANTED_SECRET__") -> doc_ingest.GatedDocument:
+    return doc_ingest.gate_extracted_document(doc, gate=_RecordingGate(secret=secret), svc=svc)
 
 
 class TestChunker(unittest.TestCase):
@@ -619,7 +613,7 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
             raw_sha256="a" * 64,
         )
         cut = doc_ingest.cut_passages_and_pieces(
-            doc, doc_id="d1", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc
+            _gate_doc(doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc
         )
         self.assertEqual(cut.mode, "tokens")
         self.assertGreaterEqual(len(cut.pieces), 3)
@@ -642,7 +636,7 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
             raw_sha256="b" * 64,
         )
         cut = doc_ingest.cut_passages_and_pieces(
-            doc, doc_id="d2", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc
+            _gate_doc(doc, svc=self.svc), doc_id="d2", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc
         )
         self.assertEqual(len(cut.parents), 3)  # 1 from Sheet1 (120w), 2 from Sheet2 (350w + 70w)
         self.assertEqual(cut.parents[0].section_label, "Sheet1")
@@ -670,11 +664,11 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
             text="quarterly revenue growth summary",
             raw_sha256="c" * 64,
         )
-        cut = doc_ingest.cut_passages_and_pieces(doc, doc_id="dk", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc)
+        cut = doc_ingest.cut_passages_and_pieces(_gate_doc(doc, svc=self.svc), doc_id="dk", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc)
         self.assertEqual(cut.mode, "words")
         idx = doc_index.DocIndex(":memory:", svc=self.svc)
         self.addCleanup(idx.close)
-        idx.add_passages_and_pieces(cut, gate=_RecordingGate())
+        idx.add_passages_and_pieces(cut)
         self.assertEqual(idx.index_status()["mode"], "words")
 
         analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
@@ -698,8 +692,8 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
                 text=txt,
                 raw_sha256="d" * 64,
             )
-            cut = doc_ingest.cut_passages_and_pieces(doc, doc_id=did, folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
-            idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0]] * len(cut.pieces), model_hash="mhash1", gate=_RecordingGate())
+            cut = doc_ingest.cut_passages_and_pieces(_gate_doc(doc, svc=self.svc), doc_id=did, folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
+            idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0]] * len(cut.pieces), model_hash="mhash1")
 
         # Model goes missing/damaged: keep index & keyword search, queue new doc, apply delete & ACL immediately
         idx.mark_model_unavailable("d3", source_path=str(self.tmp / "d3.md"), content_hash="e" * 64)
@@ -725,17 +719,18 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
             text="alpha beta",
             raw_sha256="a" * 64,
         )
-        cut_words = doc_ingest.cut_passages_and_pieces(doc, doc_id="d1", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc)
-        cut_tokens = doc_ingest.cut_passages_and_pieces(doc, doc_id="d2", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
-        idx_a.add_passages_and_pieces(cut_words, gate=_RecordingGate())
+        gdoc = _gate_doc(doc, svc=self.svc)
+        cut_words = doc_ingest.cut_passages_and_pieces(gdoc, doc_id="d1", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc)
+        cut_tokens = doc_ingest.cut_passages_and_pieces(gdoc, doc_id="d2", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
+        idx_a.add_passages_and_pieces(cut_words)
         # Never allow mixing modes in one index
         with self.assertRaises(doc_ingest.DocRefusal):
-            idx_a.add_passages_and_pieces(cut_tokens, vectors=[[1.0, 0.0]], model_hash="mhash1", gate=_RecordingGate())
+            idx_a.add_passages_and_pieces(cut_tokens, vectors=[[1.0, 0.0]], model_hash="mhash1")
         self.assertEqual(idx_a.reconcile_model_return("mhash1"), "full_reread")
 
         idx_b = doc_index.DocIndex(":memory:", svc=self.svc)
         self.addCleanup(idx_b.close)
-        idx_b.add_passages_and_pieces(cut_tokens, vectors=[[1.0, 0.0]], model_hash="mhash1", gate=_RecordingGate())
+        idx_b.add_passages_and_pieces(cut_tokens, vectors=[[1.0, 0.0]], model_hash="mhash1")
         self.assertEqual(idx_b.reconcile_model_return("mhash1"), "catchup")
         self.assertEqual(idx_b.reconcile_model_return("mhash2"), "full_reread")
 
@@ -759,10 +754,10 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
             text="budget salary bonus",
             raw_sha256="2" * 64,
         )
-        c_pub = doc_ingest.cut_passages_and_pieces(pub_doc, doc_id="dp", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
-        c_hr = doc_ingest.cut_passages_and_pieces(hr_doc, doc_id="dh", folder="hr", config=self.cfg, tokenizer=tok, svc=self.svc)
-        idx.add_passages_and_pieces(c_pub, vectors=[[0.9, 0.1]] * len(c_pub.pieces), model_hash="m1", gate=_RecordingGate())
-        idx.add_passages_and_pieces(c_hr, vectors=[[1.0, 0.0]] * len(c_hr.pieces), model_hash="m1", gate=_RecordingGate())
+        c_pub = doc_ingest.cut_passages_and_pieces(_gate_doc(pub_doc, svc=self.svc), doc_id="dp", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
+        c_hr = doc_ingest.cut_passages_and_pieces(_gate_doc(hr_doc, svc=self.svc), doc_id="dh", folder="hr", config=self.cfg, tokenizer=tok, svc=self.svc)
+        idx.add_passages_and_pieces(c_pub, vectors=[[0.9, 0.1]] * len(c_pub.pieces), model_hash="m1")
+        idx.add_passages_and_pieces(c_hr, vectors=[[1.0, 0.0]] * len(c_hr.pieces), model_hash="m1")
 
         analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
         hits = idx.grouped_search("budget", analyst, limit=5, query_vector=[1.0, 0.0])
@@ -814,8 +809,8 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
             admin_only=False,
             authoritative=False,
         )
-        cut = doc_ingest.CutResult(mode="tokens", parents=(parent,), pieces=(p_pub, p_hr))
-        idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0], [1.0, 0.0]], model_hash="m1", gate=_RecordingGate())
+        cut = doc_ingest.CutResult(mode="tokens", parents=(parent,), pieces=(p_pub, p_hr), gated_sha256="g" * 64)
+        idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0], [1.0, 0.0]], model_hash="m1")
 
         analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
         intern = doc_index.Principal(user="i", roles=frozenset({"analyst", "intern"}), is_admin=False)
@@ -850,8 +845,8 @@ class TestStep5QuestionLimit(unittest.TestCase):
             text="q0 q1",
             raw_sha256="a" * 64,
         )
-        cut = doc_ingest.cut_passages_and_pieces(doc, doc_id="d1", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
-        idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0]] * len(cut.pieces), model_hash="m1", gate=_RecordingGate())
+        cut = doc_ingest.cut_passages_and_pieces(_gate_doc(doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
+        idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0]] * len(cut.pieces), model_hash="m1")
 
         analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
         long_q = " ".join(words)
@@ -892,8 +887,8 @@ class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
             text="legacy_term content",
             raw_sha256="1" * 64,
         )
-        old_cut = doc_ingest.cut_passages_and_pieces(old_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
-        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256, gate=_RecordingGate())
+        old_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(old_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256)
 
         new_doc = doc_ingest.ExtractedDocument(
             source_path=self.tmp / "a.md",
@@ -903,7 +898,7 @@ class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
             raw_sha256="2" * 64,
         )
         _, cfg_64 = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]}, retrieval={"chunk_max_tokens": 64})
-        new_cut = doc_ingest.cut_passages_and_pieces(new_doc, doc_id="d1", folder="pub", config=cfg_64, svc=self.svc)
+        new_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(new_doc, svc=self.svc), doc_id="d1", folder="pub", config=cfg_64, svc=self.svc)
 
         seen_during_build: list[str] = []
 
@@ -916,7 +911,6 @@ class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
             [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
             config=cfg_64,
             start_seq=start_seq,
-            gate=_RecordingGate(),
             before_swap_hook=_mid_build_query,
         )
         self.assertEqual(seen_during_build, ["d1"])
@@ -936,8 +930,8 @@ class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
             text="stable_term content",
             raw_sha256="1" * 64,
         )
-        old_cut = doc_ingest.cut_passages_and_pieces(old_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
-        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256, gate=_RecordingGate())
+        old_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(old_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256)
         old_fp = idx.index_status()["chunk_fingerprint"]
 
         new_doc = doc_ingest.ExtractedDocument(
@@ -947,7 +941,7 @@ class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
             text="broken_term content",
             raw_sha256="2" * 64,
         )
-        new_cut = doc_ingest.cut_passages_and_pieces(new_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        new_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(new_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
 
         def _abort() -> None:
             raise RuntimeError("simulated crash before swap")
@@ -958,7 +952,6 @@ class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
                 [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
                 config=self.cfg,
                 start_seq=start_seq,
-                gate=_RecordingGate(),
                 before_swap_hook=_abort,
             )
         self.assertEqual([h.doc_id for h in idx.grouped_search("stable_term", analyst, limit=5)], ["d1"])
@@ -975,100 +968,101 @@ class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
             text="one two three",
             raw_sha256="1" * 64,
         )
-        cut1 = doc_ingest.cut_passages_and_pieces(doc1, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
-        idx.add_passages_and_pieces(cut1, config=self.cfg, source_path=str(doc1.source_path), content_hash=doc1.raw_sha256, gate=_RecordingGate())
+        cut1 = doc_ingest.cut_passages_and_pieces(_gate_doc(doc1, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(cut1, config=self.cfg, source_path=str(doc1.source_path), content_hash=doc1.raw_sha256)
 
         _, cfg_64 = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]}, retrieval={"chunk_max_tokens": 64})
-        cut2 = doc_ingest.cut_passages_and_pieces(doc1, doc_id="d2", folder="pub", config=cfg_64, svc=self.svc)
+        cut2 = doc_ingest.cut_passages_and_pieces(_gate_doc(doc1, svc=self.svc), doc_id="d2", folder="pub", config=cfg_64, svc=self.svc)
         with self.assertRaises(doc_ingest.DocRefusal) as ctx:
-            idx.add_passages_and_pieces(cut2, config=cfg_64, source_path=str(doc1.source_path), content_hash=doc1.raw_sha256, gate=_RecordingGate())
+            idx.add_passages_and_pieces(cut2, config=cfg_64, source_path=str(doc1.source_path), content_hash=doc1.raw_sha256)
         self.assertEqual(ctx.exception.message_id, "MSG-DOC-06")
 
 
-class TestFix1Item1GateRequired(unittest.TestCase):
+class TestFix2Item3GateBeforeCutting(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
         self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]})
 
-    def test_add_passages_and_pieces_requires_gate_and_refuses_none_storing_zero_rows(self) -> None:
-        idx = doc_index.DocIndex(":memory:", svc=self.svc)
-        self.addCleanup(idx.close)
+    def test_raw_str_or_ungated_extracted_doc_into_cutter_refused(self) -> None:
         doc = doc_ingest.ExtractedDocument(
             source_path=self.tmp / "a.md",
             format_name="md",
-            sections=(doc_ingest.ExtractedSection(label="S", text="sensitive text"),),
-            text="sensitive text",
+            sections=(doc_ingest.ExtractedSection(label="S", text="raw text"),),
+            text="raw text",
             raw_sha256="1" * 64,
         )
-        cut = doc_ingest.cut_passages_and_pieces(doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
-        with self.assertRaises(TypeError):
-            idx.add_passages_and_pieces(cut)  # type: ignore[call-arg]
+        for bad in ("raw string", doc):
+            with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+                doc_ingest.cut_passages_and_pieces(bad, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)  # type: ignore[arg-type]
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
+
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx_none:
+            doc_ingest.gate_extracted_document(doc, gate=None, svc=self.svc)  # type: ignore[arg-type]
+        self.assertEqual(ctx_none.exception.message_id, "MSG-DOC-12")
+
+    def test_ungated_cut_result_into_store_refused_zero_rows(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        parent = doc_ingest.ParentPassage(
+            parent_id="d1:s:0", doc_id="d1", section_label="S", ordinal=0,
+            text="ungated text", allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        piece = doc_ingest.PieceItem(
+            piece_id="d1:s:0#p0", parent_id="d1:s:0", doc_id="d1", ordinal=0,
+            text="ungated text", search_text="ungated text", structure="S", token_count=2,
+            allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        ungated_cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(piece,))
         with self.assertRaises(doc_ingest.DocRefusal) as ctx:
-            idx.add_passages_and_pieces(cut, gate=None)
+            idx.add_passages_and_pieces(ungated_cut)
         self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
         self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_parents").fetchone()[0], 0)  # noqa: SLF001
         self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors").fetchone()[0], 0)  # noqa: SLF001
 
-    def test_rebuild_index_atomic_requires_gate_and_refuses_none_storing_zero_rows(self) -> None:
-        idx = doc_index.DocIndex(":memory:", svc=self.svc)
-        self.addCleanup(idx.close)
+    def test_planted_secret_across_piece_and_parent_borders_stored_nowhere_and_embed_sees_cleaned(self) -> None:
+        # Plant a multi-word secret straddling piece border (around word 128) and parent border (around word 350)
+        secret_piece = "SECRET_PIECE_A SECRET_PIECE_B"
+        secret_parent = "SECRET_PARENT_A SECRET_PARENT_B"
+        words = [f"w{i}" for i in range(127)] + secret_piece.split() + [f"m{i}" for i in range(220)] + secret_parent.split() + ["tail"]
+        raw_text = " ".join(words)
         doc = doc_ingest.ExtractedDocument(
-            source_path=self.tmp / "a.md",
+            source_path=self.tmp / f"{secret_piece}.md",
             format_name="md",
-            sections=(doc_ingest.ExtractedSection(label="S", text="sensitive text"),),
-            text="sensitive text",
+            sections=(doc_ingest.ExtractedSection(label=f"Sec_{secret_parent}", text=raw_text),),
+            text=raw_text,
             raw_sha256="1" * 64,
         )
-        cut = doc_ingest.cut_passages_and_pieces(doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
-        with self.assertRaises(TypeError):
-            idx.rebuild_index_atomic([(cut, None, str(doc.source_path), doc.raw_sha256)], config=self.cfg)  # type: ignore[call-arg]
-        with self.assertRaises(doc_ingest.DocRefusal) as ctx:
-            idx.rebuild_index_atomic(
-                [(cut, None, str(doc.source_path), doc.raw_sha256)],
-                config=self.cfg,
-                start_seq=idx.current_change_seq(),
-                gate=None,
-            )
-        self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
-        self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_parents").fetchone()[0], 0)  # noqa: SLF001
-        self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors").fetchone()[0], 0)  # noqa: SLF001
 
-    def test_recording_gate_transforms_every_stored_parent_piece_and_fts_row(self) -> None:
-        secret = "TOPSECRET_VALUE"
-        for use_rebuild in (False, True):
-            with self.subTest(rebuild=use_rebuild):
-                idx = doc_index.DocIndex(":memory:", svc=self.svc)
-                self.addCleanup(idx.close)
-                gate = _RecordingGate(secret=secret)
-                doc = doc_ingest.ExtractedDocument(
-                    source_path=self.tmp / "sec.md",
-                    format_name="md",
-                    sections=(doc_ingest.ExtractedSection(label="S", text=f"visible {secret} data"),),
-                    text=f"visible {secret} data",
-                    raw_sha256="1" * 64,
-                )
-                cut = doc_ingest.cut_passages_and_pieces(doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
-                if use_rebuild:
-                    idx.rebuild_index_atomic(
-                        [(cut, None, str(doc.source_path), doc.raw_sha256)],
-                        config=self.cfg,
-                        start_seq=idx.current_change_seq(),
-                        gate=gate,
-                    )
-                else:
-                    idx.add_passages_and_pieces(cut, config=self.cfg, source_path=str(doc.source_path), content_hash=doc.raw_sha256, gate=gate)
+        def _scrub_both(s: str) -> str:
+            return s.replace(secret_piece, "[hidden]").replace(secret_parent, "[hidden]")
 
-                self.assertGreaterEqual(len(gate.seen_texts), 3)
-                parent_hits = idx._conn.execute("SELECT COUNT(*) FROM doc_parents WHERE text LIKE ?", (f"%{secret}%",)).fetchone()[0]  # noqa: SLF001
-                piece_hits = idx._conn.execute("SELECT COUNT(*) FROM doc_vectors WHERE text LIKE ?", (f"%{secret}%",)).fetchone()[0]  # noqa: SLF001
-                fts_hits = idx._conn.execute("SELECT COUNT(*) FROM doc_vectors_fts WHERE search_text MATCH ?", (secret,)).fetchone()[0]  # noqa: SLF001
-                self.assertEqual(parent_hits, 0)
-                self.assertEqual(piece_hits, 0)
-                self.assertEqual(fts_hits, 0)
-                analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
-                self.assertIn("[hidden]", idx.parent_text("d1:s:0", analyst))
+        gdoc = doc_ingest.gate_extracted_document(doc, gate=_scrub_both, svc=self.svc)
+        cut = doc_ingest.cut_passages_and_pieces(gdoc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+
+        embedded_texts: list[str] = []
+
+        class _RecordingProvider:
+            dimension = 2
+
+            def embed(self, texts):
+                embedded_texts.extend(texts)
+                return [[1.0, 0.0] for _ in texts]
+
+        vecs = doc_ingest.embed_cut_result(cut, provider=_RecordingProvider(), svc=self.svc)
+        self.assertEqual(len(embedded_texts), len(cut.pieces))
+        for txt in embedded_texts:
+            self.assertNotIn("SECRET_PIECE_A", txt)
+            self.assertNotIn("SECRET_PARENT_A", txt)
+
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut, vectors=vecs, model_hash="m1", config=self.cfg, source_path=str(doc.source_path), content_hash=doc.raw_sha256)
+        for token in ("SECRET_PIECE_A", "SECRET_PIECE_B", "SECRET_PARENT_A", "SECRET_PARENT_B"):
+            self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_parents WHERE text LIKE ?", (f"%{token}%",)).fetchone()[0], 0)  # noqa: SLF001
+            self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors WHERE text LIKE ?", (f"%{token}%",)).fetchone()[0], 0)  # noqa: SLF001
+            self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors_fts WHERE search_text MATCH ?", (token,)).fetchone()[0], 0)  # noqa: SLF001
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
@@ -1094,9 +1088,9 @@ class TestFix1Item1GateRequired(unittest.TestCase):
             text=long_text,
             raw_sha256="1" * 64,
         )
-        long_cut = doc_ingest.cut_passages_and_pieces(long_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        long_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(long_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
         self.assertGreater(len(long_cut.pieces), 1)
-        idx.add_passages_and_pieces(long_cut, config=self.cfg, source_path=str(long_doc.source_path), content_hash=long_doc.raw_sha256, gate=_RecordingGate())
+        idx.add_passages_and_pieces(long_cut, config=self.cfg, source_path=str(long_doc.source_path), content_hash=long_doc.raw_sha256)
         self.assertEqual(len(idx.grouped_search("vanished_keyword", analyst, limit=5)), 1)
 
         short_doc = doc_ingest.ExtractedDocument(
@@ -1106,9 +1100,9 @@ class TestFix1Item1GateRequired(unittest.TestCase):
             text="kept_keyword only",
             raw_sha256="2" * 64,
         )
-        short_cut = doc_ingest.cut_passages_and_pieces(short_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        short_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(short_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
         self.assertEqual(len(short_cut.pieces), 1)
-        idx.add_passages_and_pieces(short_cut, config=self.cfg, source_path=str(short_doc.source_path), content_hash=short_doc.raw_sha256, gate=_RecordingGate())
+        idx.add_passages_and_pieces(short_cut, config=self.cfg, source_path=str(short_doc.source_path), content_hash=short_doc.raw_sha256)
 
         self.assertEqual(idx.grouped_search("vanished_keyword", analyst, limit=5), [])
         self.assertEqual(len(idx.grouped_search("kept_keyword", analyst, limit=5)), 1)
@@ -1144,8 +1138,8 @@ class TestFix1Item3SwapWithOpenReader(unittest.TestCase):
             text="old_reader_term",
             raw_sha256="1" * 64,
         )
-        old_cut = doc_ingest.cut_passages_and_pieces(old_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
-        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256, gate=_RecordingGate())
+        old_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(old_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256)
 
         new_doc = doc_ingest.ExtractedDocument(
             source_path=self.tmp / "a.md",
@@ -1154,7 +1148,7 @@ class TestFix1Item3SwapWithOpenReader(unittest.TestCase):
             text="new_reader_term",
             raw_sha256="2" * 64,
         )
-        new_cut = doc_ingest.cut_passages_and_pieces(new_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        new_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(new_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
 
         seen_by_reader: list[str] = []
 
@@ -1165,7 +1159,6 @@ class TestFix1Item3SwapWithOpenReader(unittest.TestCase):
             [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
             config=self.cfg,
             start_seq=idx.current_change_seq(),
-            gate=_RecordingGate(),
             before_swap_hook=_check_reader,
         )
         self.assertEqual(seen_by_reader, ["d1"])
@@ -1187,8 +1180,8 @@ class TestFix1Item3SwapWithOpenReader(unittest.TestCase):
             text="keep_old_term",
             raw_sha256="1" * 64,
         )
-        old_cut = doc_ingest.cut_passages_and_pieces(old_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
-        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256, gate=_RecordingGate())
+        old_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(old_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256)
 
         new_doc = doc_ingest.ExtractedDocument(
             source_path=self.tmp / "a.md",
@@ -1197,7 +1190,7 @@ class TestFix1Item3SwapWithOpenReader(unittest.TestCase):
             text="bad_new_term",
             raw_sha256="2" * 64,
         )
-        new_cut = doc_ingest.cut_passages_and_pieces(new_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        new_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(new_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
 
         def _abort_in_hook() -> None:
             raise RuntimeError("injected swap error")
@@ -1207,7 +1200,6 @@ class TestFix1Item3SwapWithOpenReader(unittest.TestCase):
                 [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
                 config=self.cfg,
                 start_seq=idx.current_change_seq(),
-                gate=_RecordingGate(),
                 before_swap_hook=_abort_in_hook,
             )
         self.assertEqual([h.doc_id for h in reader.grouped_search("keep_old_term", analyst, limit=5)], ["d1"])
@@ -1238,25 +1230,24 @@ class TestFix1Item4ChangesDuringRebuild(unittest.TestCase):
                 text=txt,
                 raw_sha256="1" * 64,
             )
-            return doc_ingest.cut_passages_and_pieces(doc, doc_id=did, folder="pub", config=self.cfg, svc=self.svc), doc
+            return doc_ingest.cut_passages_and_pieces(_gate_doc(doc, svc=self.svc), doc_id=did, folder="pub", config=self.cfg, svc=self.svc), doc
 
         c1, d1 = _make_cut("d1", "doc_one_term")
         c2, d2 = _make_cut("d2", "doc_two_term")
         c3, d3 = _make_cut("d3", "doc_three_term")
-        idx.add_passages_and_pieces(c1, config=self.cfg, source_path=str(d1.source_path), content_hash=d1.raw_sha256, gate=_RecordingGate())
-        idx.add_passages_and_pieces(c2, config=self.cfg, source_path=str(d2.source_path), content_hash=d2.raw_sha256, gate=_RecordingGate())
+        idx.add_passages_and_pieces(c1, config=self.cfg, source_path=str(d1.source_path), content_hash=d1.raw_sha256)
+        idx.add_passages_and_pieces(c2, config=self.cfg, source_path=str(d2.source_path), content_hash=d2.raw_sha256)
 
         def _mutate_during_rebuild() -> None:
             idx.delete_document("d1")
             idx.update_document_acl("d2", allowed_roles=("hr",), deny_roles=(), admin_only=False)
-            idx.add_passages_and_pieces(c3, config=self.cfg, source_path=str(d3.source_path), content_hash=d3.raw_sha256, gate=_RecordingGate())
+            idx.add_passages_and_pieces(c3, config=self.cfg, source_path=str(d3.source_path), content_hash=d3.raw_sha256)
 
         start_seq = idx.current_change_seq()
         idx.rebuild_index_atomic(
             [(c1, None, str(d1.source_path), d1.raw_sha256), (c2, None, str(d2.source_path), d2.raw_sha256)],
             config=self.cfg,
             start_seq=start_seq,
-            gate=_RecordingGate(),
             before_swap_hook=_mutate_during_rebuild,
         )
 
@@ -1317,8 +1308,8 @@ class TestFix1Item5AclNeverWidensStricterPiece(unittest.TestCase):
             admin_only=True,
             authoritative=False,
         )
-        cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p_open, p_strict))
-        idx.add_passages_and_pieces(cut, gate=_RecordingGate())
+        cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p_open, p_strict), gated_sha256="g" * 64)
+        idx.add_passages_and_pieces(cut)
 
         # Attempt to widen doc1 to ("analyst", "hr"), no deny_roles, admin_only=False
         idx.update_document_acl("doc1", allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False)
@@ -1340,7 +1331,7 @@ class TestFix1Item5AclNeverWidensStricterPiece(unittest.TestCase):
             raw_sha256="1" * 64,
         )
         cut = doc_ingest.cut_passages_and_pieces(
-            doc,
+            _gate_doc(doc, svc=self.svc),
             doc_id="dw",
             folder="pub",
             config=self.cfg,
@@ -1348,7 +1339,7 @@ class TestFix1Item5AclNeverWidensStricterPiece(unittest.TestCase):
             admin_only=False,
             svc=self.svc,
         )
-        idx.add_passages_and_pieces(cut, gate=_RecordingGate())
+        idx.add_passages_and_pieces(cut)
 
         hr_user = doc_index.Principal(user="h", roles=frozenset({"hr"}), is_admin=False)
         self.assertEqual(idx.grouped_search("shared_policy_word", hr_user, limit=5), [])
@@ -1378,8 +1369,8 @@ class TestFix1Item6ParentTextNoPiecesRefuses(unittest.TestCase):
             admin_only=False,
             authoritative=False,
         )
-        cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=())
-        idx.add_passages_and_pieces(cut, gate=_RecordingGate())
+        cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(), gated_sha256="g" * 64)
+        idx.add_passages_and_pieces(cut)
         analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
         with self.assertRaises(doc_ingest.DocRefusal) as ctx:
             idx.parent_text("orphan:s:0", analyst)
@@ -1440,8 +1431,8 @@ class TestFix2Item1OwnRightsColumns(unittest.TestCase):
             admin_only=own_admin,
             authoritative=False,
         )
-        cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p_open, p_secret))
-        idx.add_passages_and_pieces(cut, gate=_RecordingGate())
+        cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p_open, p_secret), gated_sha256="g" * 64)
+        idx.add_passages_and_pieces(cut)
 
     def test_narrow_then_widen_never_opens_piece_with_own_allowed_roles(self) -> None:
         idx = doc_index.DocIndex(":memory:", svc=self.svc)
@@ -1497,8 +1488,8 @@ class TestFix2Item2RebuildSeqAndUpsert(unittest.TestCase):
             text="old_vanished_word kept",
             raw_sha256="1" * 64,
         )
-        old_cut = doc_ingest.cut_passages_and_pieces(old_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
-        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256, gate=_RecordingGate())
+        old_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(old_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256)
 
         start_seq = idx.current_change_seq()
         new_doc = doc_ingest.ExtractedDocument(
@@ -1508,16 +1499,15 @@ class TestFix2Item2RebuildSeqAndUpsert(unittest.TestCase):
             text="fresh_word only",
             raw_sha256="2" * 64,
         )
-        new_cut = doc_ingest.cut_passages_and_pieces(new_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        new_cut = doc_ingest.cut_passages_and_pieces(_gate_doc(new_doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
 
         def _upsert_during_rebuild() -> None:
-            idx.add_passages_and_pieces(new_cut, config=self.cfg, source_path=str(new_doc.source_path), content_hash=new_doc.raw_sha256, gate=_RecordingGate())
+            idx.add_passages_and_pieces(new_cut, config=self.cfg, source_path=str(new_doc.source_path), content_hash=new_doc.raw_sha256)
 
         idx.rebuild_index_atomic(
             [(old_cut, None, str(old_doc.source_path), old_doc.raw_sha256)],
             config=self.cfg,
             start_seq=start_seq,
-            gate=_RecordingGate(),
             before_swap_hook=_upsert_during_rebuild,
         )
         self.assertEqual(idx.grouped_search("old_vanished_word", analyst, limit=5), [])
@@ -1542,8 +1532,8 @@ class TestFix2Item2RebuildSeqAndUpsert(unittest.TestCase):
             text="stable_old_word",
             raw_sha256="1" * 64,
         )
-        cut = doc_ingest.cut_passages_and_pieces(doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
-        idx.add_passages_and_pieces(cut, config=self.cfg, source_path=str(doc.source_path), content_hash=doc.raw_sha256, gate=_RecordingGate())
+        cut = doc_ingest.cut_passages_and_pieces(_gate_doc(doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(cut, config=self.cfg, source_path=str(doc.source_path), content_hash=doc.raw_sha256)
         start_seq = idx.current_change_seq()
 
         def _hold_write_lock() -> None:
@@ -1554,7 +1544,6 @@ class TestFix2Item2RebuildSeqAndUpsert(unittest.TestCase):
                 [(cut, None, str(doc.source_path), doc.raw_sha256)],
                 config=self.cfg,
                 start_seq=start_seq,
-                gate=_RecordingGate(),
                 before_swap_hook=_hold_write_lock,
             )
         writer2.rollback()

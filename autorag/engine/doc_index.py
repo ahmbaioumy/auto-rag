@@ -259,16 +259,14 @@ class DocIndex:
         self,
         cut: CutResult,
         *,
-        gate: Callable[[CutResult], CutResult],
         vectors: Sequence[Sequence[float]] | None = None,
         model_hash: str | None = None,
         config: EngineConfig | None = None,
         source_path: str | None = None,
         content_hash: str | None = None,
     ) -> None:
-        if gate is None or not callable(gate):
-            refuse(self._svc, "MSG-DOC-12", reason=str(_setting(self._svc, "missing_gate_reason")))
-        cut = gate(cut)
+        if not isinstance(cut, CutResult) or not cut.gated_sha256:
+            refuse(self._svc, "MSG-DOC-12", reason=str(self._svc.engine_setting("doc_ingest", "missing_gate_reason")))
         mode_key = str(_setting(self._svc, "meta_mode_key"))
         hash_key = str(_setting(self._svc, "meta_model_hash_key"))
         fp_key = str(_setting(self._svc, "meta_chunk_fingerprint_key"))
@@ -628,13 +626,11 @@ class DocIndex:
         *,
         config: EngineConfig,
         start_seq: int,
-        gate: Callable[[CutResult], CutResult],
         model_hash: str | None = None,
         before_swap_hook: Callable[[], None] | None = None,
     ) -> None:
         """Build complete new index in a shadow DB and copy into live DB in ONE write transaction."""
-        if gate is None or not callable(gate):
-            refuse(self._svc, "MSG-DOC-12", reason=str(_setting(self._svc, "missing_gate_reason")))
+        start_seq = int(start_seq)
         tmp_path: Path | None = None
         if self._db_path != ":memory:":
             target = Path(self._db_path)
@@ -649,7 +645,6 @@ class DocIndex:
             for cut, vecs, src_path, c_hash in items:
                 shadow.add_passages_and_pieces(
                     cut,
-                    gate=gate,
                     vectors=vecs,
                     model_hash=model_hash,
                     config=config,
