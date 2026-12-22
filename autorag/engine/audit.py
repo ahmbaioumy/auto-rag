@@ -230,12 +230,33 @@ def _mask_released(value: Any, known: _Known | None) -> Any:
     return value
 
 
-def mask_released(value: Any, known_values: Iterable[Any] = ()) -> Any:
+def _mask_enabled(config: Any | None, config_service: Any | None = None) -> bool:
+    """Return True unless privacy.mask_customer_data (from config) is explicitly False."""
+    if config is None:
+        return True
+    from autorag.engine.config import ConfigService
+
+    svc = config_service or ConfigService()
+    mask_key = str(svc.engine_setting("discovery_catalog", "mask_config_key"))
+    value = config.get(mask_key)
+    return True if value is None else bool(value)
+
+
+def mask_released(
+    value: Any,
+    known_values: Iterable[Any] = (),
+    *,
+    config: Any | None = None,
+    config_service: Any | None = None,
+) -> Any:
     """Deep-mask an object that is about to be released to a user: keys and every nested string/number.
 
     Same PII/secret/known-value rules as the audit redactor but WITHOUT blanking whole fields by their key name, so a
-    legitimate answer field keeps its content (and ordinary numbers stay unchanged).
+    legitimate answer field keeps its content (and ordinary numbers stay unchanged). Honours privacy.mask_customer_data
+    (default true) when ``config`` is supplied.
     """
+    if not _mask_enabled(config, config_service):
+        return value
     return _mask_released(value, _make_known(known_values))
 
 
@@ -369,9 +390,15 @@ class AuditStore:
         """Register exact values (hidden table/document names, short customer IDs) that must never be written."""
         self._known_sensitive.update(str(v) for v in values if str(v))
 
-    def mask_released(self, value: Any) -> Any:
+    def mask_released(
+        self,
+        value: Any,
+        *,
+        config: Any | None = None,
+        config_service: Any | None = None,
+    ) -> Any:
         """Mask an answer object right before release (registered hidden names and short IDs included)."""
-        return mask_released(value, self._known_sensitive)
+        return mask_released(value, self._known_sensitive, config=config, config_service=config_service)
 
     def scrub(self, text: str) -> str:
         """Scrub free text (exception strings) with the same rules as audit details."""

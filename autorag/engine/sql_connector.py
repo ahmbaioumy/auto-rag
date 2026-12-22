@@ -18,6 +18,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import NullPool
 
+from autorag.engine import audit as _audit_mod
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import (
     ConfigService,
@@ -836,7 +837,8 @@ class ReadOnlySqlConnector:
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
             raise
-        return rows
+        known = self._audit_store._known_sensitive if self._audit_store is not None else ()  # noqa: SLF001
+        return _audit_mod.mask_released(rows, known, config=self._config, config_service=self._config_service)
 
     def close(self) -> None:
         """Close the underlying executor."""

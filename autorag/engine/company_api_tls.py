@@ -14,6 +14,7 @@ import httpx
 import keyring
 import truststore
 
+from autorag.engine import audit as _audit_mod
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.egress_guard import (
@@ -312,7 +313,7 @@ def send_company_api_request(
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
             guard.ensure_healthy()
-        return {
+        payload = {
             "status_code": response.status_code,
             "destination_host": host,
             "model_id": model_id,
@@ -320,3 +321,9 @@ def send_company_api_request(
             "context_bytes": context_bytes,
             "c3_closure_status": C3_CLOSURE_STATUS,
         }
+        return _audit_mod.mask_released(
+            payload,
+            audit_store._known_sensitive,  # noqa: SLF001
+            config=cfg,
+            config_service=svc,
+        )
