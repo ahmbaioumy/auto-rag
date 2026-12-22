@@ -217,6 +217,8 @@ class TestMutations(unittest.TestCase):
             "no pending backlog", [queue],
             patch.object(LocalModelAdapter, "swap_slot", no_backlog),
             patch(f"{_MA}._EVENT_WAIT_SEC", 5.0),  # keeps the mutant run short; the baseline above used the real cap
+            # pending_limit=0 rejects the 2nd request at once (model_adapter.py:407), so _waiting never reaches 1: test_model_adapter.py:261 always fails
+            expected={queue: "0 != 1"},
         )
         # Real timing mutant: disabling _stop_reason lets a trickling response run past the total deadline (no 1 ms child timeout).
         self._mutant_dies(

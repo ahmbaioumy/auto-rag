@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 import tempfile
+import sys
 import threading
 import time
 import unittest
@@ -248,28 +249,40 @@ class TestModelAdapter(unittest.TestCase):
                 except Exception as exc:
                     errors.append(exc)
 
-            t1 = threading.Thread(target=_worker)
-            t1.start()
-            self.assertTrue(entered.wait(timeout=_EVENT_WAIT_SEC))
+            started: list[threading.Thread] = []
+            try:
+                t1 = threading.Thread(target=_worker)
+                started.append(t1)
+                t1.start()
+                self.assertTrue(entered.wait(timeout=_EVENT_WAIT_SEC))
 
-            t2 = threading.Thread(target=_worker)
-            t2.start()
-            # Wait for the event "t2 is queued" (not a fixed sleep): saturation is then certain
-            deadline = time.monotonic() + _EVENT_WAIT_SEC
-            while adapter._waiting < 1 and time.monotonic() < deadline:
-                time.sleep(0.01)
-            self.assertEqual(adapter._waiting, 1)
+                t2 = threading.Thread(target=_worker)
+                started.append(t2)
+                t2.start()
+                # Wait for the event "t2 is queued" (not a fixed sleep): saturation is then certain
+                deadline = time.monotonic() + _EVENT_WAIT_SEC
+                while adapter._waiting < 1 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(adapter._waiting, 1)
 
-            # 3rd request must be rejected immediately with MSG-OFF-06
-            with self.assertRaises(ModelAdapterError) as ctx:
-                adapter.complete_json("overflow", {"intent", "confidence"})
-            self.assertIn("MSG-OFF-06", str(ctx.exception))
+                # 3rd request must be rejected immediately with MSG-OFF-06
+                with self.assertRaises(ModelAdapterError) as ctx:
+                    adapter.complete_json("overflow", {"intent", "confidence"})
+                self.assertIn("MSG-OFF-06", str(ctx.exception))
 
-            release.set()
-            t1.join(timeout=3.0)
-            t2.join(timeout=3.0)
-            self.assertEqual(len(errors), 0, f"Unexpected worker errors: {errors}")
-            self.assertEqual(len(results), 2)
+                release.set()
+                t1.join(timeout=3.0)
+                t2.join(timeout=3.0)
+                self.assertEqual(len(errors), 0, f"Unexpected worker errors: {errors}")
+                self.assertEqual(len(results), 2)
+            finally:
+                # Whatever failed above: let the blocked request go and stop every thread before the temp dir (audit.sqlite) is removed.
+                release.set()
+                for th in started:
+                    th.join(timeout=10.0)
+                still_alive = [th.name for th in started if th.is_alive()]
+                if still_alive and sys.exc_info()[0] is None:  # never hide an assertion that is already failing
+                    raise AssertionError(f"worker threads still alive after release: {still_alive}")
 
     def test_timeout_handling_raises_model_adapter_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

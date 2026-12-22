@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import sys
 import threading
 import time
 import unittest
@@ -83,6 +84,16 @@ def _run(rig: _Rig, out: list[object], **kwargs: Any) -> threading.Thread:
     return th
 
 
+def _stop_threads(go: threading.Event, threads: list[threading.Thread]) -> None:
+    """Clean-up for a test that may fail early: release the parked thread, join all (bounded), never hide a failing assert."""
+    go.set()
+    for t in threads:
+        t.join(10)
+    alive = [t.name for t in threads if t.is_alive()]
+    if alive and sys.exc_info()[0] is None:
+        raise AssertionError(f"threads still alive after release: {alive}")
+
+
 def _rig(tmp: str) -> _Rig:
     return _Rig(Path(tmp), lambda r: httpx.Response(200, json=_OK), _slot())
 
@@ -156,16 +167,19 @@ class TestStopInsideTheDecision(unittest.TestCase):
             cancel_returned = threading.Event()
             canceller = threading.Thread(target=lambda: (token.cancel(), cancel_returned.set()))
             canceller.start()
-            self.assertFalse(cancel_returned.wait(0.5))  # blocked behind the release decision
-            go.set()
-            th.join(60)
-            canceller.join(60)
-            self.assertTrue(cancel_returned.is_set())
-            self.assertIsInstance(out[0], dict)  # decision completed first: already released
-            self.assertEqual(out[0]["parsed"]["intent"], "ok")
-            self.assertEqual(_ok_count(rig), 1)
-            self.assertNotIn("result_discarded_on_stop", _kinds(rig))
-            self.assertTrue(token.is_cancelled())
+            try:
+                self.assertFalse(cancel_returned.wait(0.5))  # blocked behind the release decision
+                go.set()
+                th.join(60)
+                canceller.join(60)
+                self.assertTrue(cancel_returned.is_set())
+                self.assertIsInstance(out[0], dict)  # decision completed first: already released
+                self.assertEqual(out[0]["parsed"]["intent"], "ok")
+                self.assertEqual(_ok_count(rig), 1)
+                self.assertNotIn("result_discarded_on_stop", _kinds(rig))
+                self.assertTrue(token.is_cancelled())
+            finally:
+                _stop_threads(go, [th, canceller])  # a failed assert must not leave the parked thread holding RELEASE_LOCK
 
     def test_halt_waits_for_the_decision_and_nothing_new_is_released_afterwards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -179,18 +193,21 @@ class TestStopInsideTheDecision(unittest.TestCase):
             halt_returned = threading.Event()
             halter = threading.Thread(target=lambda: (rig.guard.halt(reason="test"), halt_returned.set()))
             halter.start()
-            self.assertFalse(halt_returned.wait(0.5))  # blocked behind the release decision
-            go.set()
-            th.join(60)
-            halter.join(60)
-            self.assertTrue(halt_returned.is_set())
-            self.assertIsInstance(out[0], dict)  # that answer was already out when halt took effect
-            self.assertEqual(_ok_count(rig), 1)
-            before = len(calls)
-            with self.assertRaises(EgressBlockedError):  # after halt returned: nothing new is released
-                rig.adapter.complete_json("q2", _KEYS)
-            self.assertEqual(len(calls), before)
-            self.assertEqual(_ok_count(rig), 1)
+            try:
+                self.assertFalse(halt_returned.wait(0.5))  # blocked behind the release decision
+                go.set()
+                th.join(60)
+                halter.join(60)
+                self.assertTrue(halt_returned.is_set())
+                self.assertIsInstance(out[0], dict)  # that answer was already out when halt took effect
+                self.assertEqual(_ok_count(rig), 1)
+                before = len(calls)
+                with self.assertRaises(EgressBlockedError):  # after halt returned: nothing new is released
+                    rig.adapter.complete_json("q2", _KEYS)
+                self.assertEqual(len(calls), before)
+                self.assertEqual(_ok_count(rig), 1)
+            finally:
+                _stop_threads(go, [th, halter])  # a failed assert must not leave the parked thread holding RELEASE_LOCK
 
     def test_deadline_passing_inside_the_decision_does_not_recall_the_answer(self) -> None:
         # Reversed in G9 round 3 row 8: deadline passing inside the decision / during the success audit MUST refuse.
