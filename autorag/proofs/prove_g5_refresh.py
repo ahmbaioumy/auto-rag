@@ -476,12 +476,15 @@ def _run_completeness_and_crash(tmp_path: Path) -> dict[str, Any]:
             "    c.publish([cap], 'run-2')",
         ])
         proc = subprocess.Popen([sys.executable, "-B", "-c", child_code], cwd=_REPO_ROOT, env=env)
-        deadline = time.monotonic() + 10.0
-        while time.monotonic() < deadline and not ready.exists():
-            time.sleep(0.05)
-        assert ready.exists()
-        proc.kill()
-        proc.wait(timeout=5.0)
+        try:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not ready.exists():
+                time.sleep(0.05)
+            assert ready.exists()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5.0)
         assert not psutil.pid_exists(proc.pid)
 
         rec_code = "\n".join([
@@ -538,6 +541,8 @@ def _run_scheduler_proof(tmp_path: Path) -> dict[str, Any]:
 
 
 def run_proof(out_path: Path = _DEFAULT_OUT) -> dict[str, Any]:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.unlink(missing_ok=True)
     svc = ConfigService(proof_override_path=live._PROOF_OVERRIDE_PATH)
     cfg = svc.load()
     assert cfg.get("privacy.mask_customer_data") is True

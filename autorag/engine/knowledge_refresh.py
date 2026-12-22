@@ -590,54 +590,83 @@ class AnswerOrchestrator:
         self._cache_lock = threading.Lock()
 
     @staticmethod
-    def _source_has_customer_fields(
+    def _source_customer_classification(
         policy: sensitive.SensitivePolicy,
         snapshot: discovery.Snapshot | None,
         items: Sequence[km.KnowledgeItem],
         source_ids: Collection[str],
-    ) -> bool:
-        if snapshot is not None:
-            for table in snapshot.tables:
-                for col in table.columns:
-                    if col.sensitive or policy.name_match(col.name):
-                        return True
-        target_sources = set(source_ids)
+        covered_source_ids: Collection[str] = (),
+    ) -> dict[str, tuple[str, frozenset[str]]]:
+        """Classify each requested source as has-fields, clean, or unknown.
+
+        A discovery snapshot has no source identifier in its schema, so it can
+        prove coverage only for a single-source request. Incomplete discovery
+        is unknown; a caller or loader cannot turn it into clean.
+        """
+        targets = {str(src) for src in source_ids if str(src).strip()}
+        if not targets:
+            return {}
+        detected: dict[str, set[str]] = {src: set() for src in targets}
         for item in items:
-            if target_sources and item.scope.get("source_id") not in target_sources:
+            src = str(item.scope.get("source_id") or "")
+            if src not in targets:
                 continue
             if not item.usable and item.unusable_reason == get_message(ki.MSG_HIDDEN):
-                return True
+                detected[src].add(str(item.scope.get("column") or item.subject or ""))
             for key in ("field", "fields", "column", "columns", "measure", "dimension", "dimensions"):
                 val = item.scope.get(key)
                 if val and policy.name_match(str(val)):
-                    return True
+                    detected[src].add(str(val))
             content = item.content
             if content.get("sensitive") is True or content.get("hidden_refs"):
-                return True
+                detected[src].update(str(v) for v in content.get("hidden_refs", ()) if v)
             for key in ("field", "column", "measure_ref"):
                 val = content.get(key)
                 if val and policy.name_match(str(val)):
-                    return True
+                    detected[src].add(str(val))
             for key in ("fields", "columns", "dimensions", "keys"):
                 seq = content.get(key)
                 if isinstance(seq, (list, tuple)):
                     for entry in seq:
                         if isinstance(entry, Mapping):
                             if entry.get("sensitive") is True:
-                                return True
+                                detected[src].add(str(entry.get("name") or entry.get("column") or entry.get("field") or ""))
                             name = entry.get("name") or entry.get("column") or entry.get("field")
                             if name and policy.name_match(str(name)):
-                                return True
+                                detected[src].add(str(name))
                         elif entry is not None and policy.name_match(str(entry)):
-                            return True
+                            detected[src].add(str(entry))
             schema = content.get("schema")
             if isinstance(schema, Mapping):
                 for col_name, col_meta in schema.items():
                     if policy.name_match(str(col_name)):
-                        return True
+                        detected[src].add(str(col_name))
                     if isinstance(col_meta, Mapping) and col_meta.get("sensitive") is True:
-                        return True
-        return False
+                        detected[src].add(str(col_name))
+
+        snapshot_valid = False
+        snapshot_fields: set[str] = set()
+        covered = {str(src) for src in covered_source_ids}
+        blocking_spots = {"not_checked", "limit_reached", "scan_possibly_incomplete", "catalog_query_denied"}
+        if snapshot is not None and len(targets) == 1 and covered == targets and not any(
+            spot.reason_id in blocking_spots for spot in snapshot.blind_spots
+        ):
+            cols = [col for table in snapshot.tables for col in table.columns]
+            snapshot_valid = bool(cols) and all(col.checked and not col.unreadable for col in cols)
+            snapshot_fields = {
+                str(col.name) for col in cols if col.sensitive or policy.name_match(col.name)
+            }
+        result: dict[str, tuple[str, frozenset[str]]] = {}
+        for src in targets:
+            fields = set(detected[src])
+            if snapshot_valid:
+                fields.update(snapshot_fields)
+                result[src] = ("has" if fields else "clean", frozenset(fields))
+            elif fields:
+                result[src] = ("has", frozenset(fields))
+            else:
+                result[src] = ("unknown", frozenset())
+        return result
 
     def _resolve_hidden_names(
         self,
@@ -650,33 +679,45 @@ class AnswerOrchestrator:
     ) -> frozenset[str]:
         caller_set = {str(n) for n in caller_hidden_names if str(n).strip()}
         policy = sensitive.build_policy(cfg, self._config_service)
-        if self._hidden_names_loader is not None:
-            loaded = {str(n) for n in self._hidden_names_loader(cfg, reader) if str(n).strip()}
-            if self._source_has_customer_fields(policy, None, items, source_ids) and not loaded:
-                raise ValueError(get_message("MSG-PRV-01"))
-            return frozenset(loaded | caller_set)
         snapshot: discovery.Snapshot | None = None
+        covered_source_ids: set[str] = set()
         pack_names: set[str] = set()
-        has_hide_list_file = False
         if reader is not None:
             gen_dir = reader._store.gen_dir(reader.gen_id)  # noqa: SLF001
             manifest = json.loads((gen_dir / ks.MANIFEST_NAME).read_text(encoding="utf-8"))
             listed = set(manifest.get("files", {}))
-            # Fail closed: a file the manifest lists must exist and parse; missing -> refusal (MSG-PRV-01).
             if _DISCOVERY_SNAPSHOT_NAME in listed or (gen_dir / _DISCOVERY_SNAPSHOT_NAME).exists():
                 snapshot = discovery.read_snapshot(reader.read_file(_DISCOVERY_SNAPSHOT_NAME))
+            if _SNAPSHOTS_FILE_NAME in listed or (gen_dir / _SNAPSHOTS_FILE_NAME).exists():
+                try:
+                    raw_sources = json.loads(reader.read_file(_SNAPSHOTS_FILE_NAME).decode("utf-8"))
+                    if isinstance(raw_sources, dict):
+                        covered_source_ids = {str(src) for src in raw_sources if raw_sources[src] is not None}
+                except Exception:
+                    covered_source_ids = set()
             has_hide_list_file = _HIDDEN_NAMES_NAME in listed or (gen_dir / _HIDDEN_NAMES_NAME).exists()
             if has_hide_list_file:
                 loaded_json = json.loads(reader.read_file(_HIDDEN_NAMES_NAME).decode("utf-8"))
                 if not isinstance(loaded_json, list):
                     raise ValueError(get_message("MSG-PRV-01"))
                 pack_names.update(str(n) for n in loaded_json if str(n).strip())
-        if self._source_has_customer_fields(policy, snapshot, items, source_ids) and (
-            not has_hide_list_file or not pack_names
-        ):
-            raise ValueError(get_message("MSG-PRV-01"))
+        if self._hidden_names_loader is not None:
+            loaded = {str(n) for n in self._hidden_names_loader(cfg, reader) if str(n).strip()}
+            classifications = self._source_customer_classification(policy, snapshot, items, source_ids, covered_source_ids)
+            effective = loaded | caller_set
+            if not classifications or any(status == "unknown" or (status == "has" and not fields) or
+                   (status == "has" and not all(any(km.normalize_hidden_name(n) == km.normalize_hidden_name(f) for n in effective) for f in fields))
+                   for status, fields in classifications.values()):
+                raise ValueError(get_message("MSG-PRV-01"))
+            return frozenset(effective)
+        classifications = self._source_customer_classification(policy, snapshot, items, source_ids, covered_source_ids)
         configured = set(ki.hidden_names(cfg, snapshot))
-        return frozenset(configured | pack_names | caller_set)
+        effective = configured | pack_names | caller_set
+        if not classifications or any(status == "unknown" or (status == "has" and (not fields or not all(
+            any(km.normalize_hidden_name(n) == km.normalize_hidden_name(f) for n in effective) for f in fields
+        ))) for status, fields in classifications.values()):
+            raise ValueError(get_message("MSG-PRV-01"))
+        return frozenset(effective)
 
     def pin(self, generation: int | None) -> rc.GenerationPin:
         active = generation if generation is not None else (self.store.active_generation() or 0)

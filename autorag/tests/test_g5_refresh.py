@@ -1515,6 +1515,176 @@ def test_sql_injection_value_returns_no_extra_rows_sqlexpress() -> None:
         pgr._sqlcmd_exec(drop)
 
 
+def _real_privacy_snapshot(tmp_path: Path, columns: tuple[str, ...] = ("order_id", "total")):
+    """Run the product discovery scanner against a real synthetic SQLite source."""
+    from autorag.tests.test_g2_discovery import _cfg, _mini_world, _sqlite_scan
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    declarations = ", ".join(f'"{name}" TEXT' for name in columns)
+    world = _mini_world(tmp_path, [f"CREATE TABLE orders ({declarations})"])
+    return _sqlite_scan(world, _cfg())
+
+
+def _privacy_world(
+    tmp_path: Path,
+    source_items: dict[str, tuple[str, ...]],
+    *,
+    snapshot=None,
+    hidden_names: tuple[str, ...] = (),
+    loader_names: tuple[str, ...] | None = None,
+):
+    import json
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    sources = tuple(source_items)
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], sources)
+    now = datetime(2026, 12, 21, 8, tzinfo=timezone.utc)
+    coord = kr.RefreshCoordinator(store)
+    captures = []
+    index = 0
+    for source_id, columns in source_items.items():
+        items = []
+        for column in columns:
+            index += 1
+            items.append(km.KnowledgeItem(
+                item_id=f"ev-{index}", kind="definition", authority="data_evidence", trust_level="verified",
+                owner="system", subject="synthetic field", scope={"source_id": source_id, "column": column},
+                content={"text": f"Value for {column}"}, source=km.ItemSource(kind="sql", locator=source_id),
+                provenance=km.Provenance(item_sha256=f"{index:x}" * 64), version=1,
+            ))
+        captures.append(coord.build_capture(source_id, items, f"wm-{source_id}", f"c-{source_id}", complete=True, snapshot_at=now))
+    published = coord.publish(captures, "privacy-run")
+    assert published.published
+    gen_dir = store.gen_dir(published.generation)
+    if snapshot is not None:
+        (gen_dir / "snapshot.json").write_text(snapshot.model_dump_json(), encoding="utf-8")
+    (gen_dir / "hidden_names.json").write_text(json.dumps(list(hidden_names)), encoding="utf-8")
+    loader_values = list(loader_names) if loader_names is not None else None
+    loader = (lambda cfg, reader: tuple(loader_values)) if loader_values is not None else None
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+    return kr, store, orch, now, loader_values
+
+
+def _privacy_answer(orch, source_ids: tuple[str, ...], now: datetime, **kwargs):
+    return orch.answer("Q?", "alice", source_ids=source_ids, mode=rc.FreshnessMode.HISTORICAL,
+                       now=now, max_age_hours=4.0, **kwargs)
+
+
+def test_g5_astra_unclassified_free_text_refuses_empty_output(tmp_path: Path) -> None:
+    """Astra regression: an unclassified free-text source never releases its values."""
+    kr, store, orch, now, _ = _privacy_world(tmp_path, {"src_cust": ()})
+    item = km.KnowledgeItem(
+        item_id="astra-customer", kind="definition", authority="data_evidence", trust_level="verified",
+        owner="system", subject="customer contact", scope={"source_id": "src_cust"},
+        content={"text": "Customer ZetaPackOnlyCust email is alice@example.com"},
+        source=km.ItemSource(kind="sql", locator="src_cust"),
+        provenance=km.Provenance(item_sha256="d" * 64), version=1,
+    )
+    coord = kr.RefreshCoordinator(store)
+    cap = coord.build_capture("src_cust", [item], "wm-c", "c-c", complete=True, snapshot_at=now)
+    assert coord.publish([cap], "astra-run").published
+    res = _privacy_answer(orch, ("src_cust",), now)
+    assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+
+
+@pytest.mark.parametrize("snapshot_state", ["absent", "unchecked", "unreadable", "partial"])
+def test_g5_unknown_discovery_states_refuse(tmp_path: Path, snapshot_state: str) -> None:
+    snapshot = _real_privacy_snapshot(tmp_path / "scan") if snapshot_state != "absent" else None
+    if snapshot_state == "unchecked":
+        snapshot.tables[0].columns[0].checked = False
+    elif snapshot_state == "unreadable":
+        snapshot.tables[0].columns[0].unreadable = True
+    elif snapshot_state == "partial":
+        _, _, orch, now, _ = _privacy_world(tmp_path / "world", {"src_a": (), "src_b": ()}, snapshot=snapshot)
+        res = _privacy_answer(orch, ("src_a", "src_b"), now)
+        assert not res.allowed and res.message_id == "MSG-PRV-01" and not res.answer and not res.evidence_ids
+        return
+    _, _, orch, now, _ = _privacy_world(tmp_path / "world", {"src_b": ()}, snapshot=snapshot)
+    res = _privacy_answer(orch, ("src_b",), now)
+    assert not res.allowed and res.message_id == "MSG-PRV-01" and not res.answer and not res.evidence_ids
+
+
+@pytest.mark.parametrize("path", ["file", "loader"])
+def test_g5_empty_loader_or_file_hide_list_refuses_customer_source(tmp_path: Path, path: str) -> None:
+    _, _, orch, now, _ = _privacy_world(
+        tmp_path, {"src_cust": ("customer_email",)}, loader_names=() if path == "loader" else None
+    )
+    res = _privacy_answer(orch, ("src_cust",), now)
+    assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+
+
+@pytest.mark.parametrize("path", ["file", "loader"])
+def test_g5_customer_fields_require_complete_hide_list(tmp_path: Path, path: str) -> None:
+    _, _, orch, now, _ = _privacy_world(
+        tmp_path, {"src_cust": ("customer_email", "email_address")}, hidden_names=("customer_email",),
+        loader_names=("customer_email",) if path == "loader" else None,
+    )
+    res = _privacy_answer(orch, ("src_cust",), now)
+    assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+
+
+@pytest.mark.parametrize("path", ["file", "loader"])
+def test_g5_source_coverage_is_per_source(tmp_path: Path, path: str) -> None:
+    _, _, orch, now, _ = _privacy_world(
+        tmp_path, {"src_a": ("customer_email",), "src_b": ()}, hidden_names=("customer_email",),
+        loader_names=("customer_email",) if path == "loader" else None,
+    )
+    for sources in (("src_b",), ("src_a", "src_b")):
+        res = _privacy_answer(orch, sources, now)
+        assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+
+
+@pytest.mark.parametrize("path", ["file", "loader"])
+def test_g5_fully_covered_customer_source_still_answers(tmp_path: Path, path: str) -> None:
+    _, _, orch, now, _ = _privacy_world(
+        tmp_path, {"src_cust": ("customer_email",)}, hidden_names=("customer_email",),
+        loader_names=("customer_email",) if path == "loader" else None,
+    )
+    res = _privacy_answer(orch, ("src_cust",), now)
+    assert res.allowed and res.answer == "Value for (hidden field)"
+
+
+@pytest.mark.parametrize("path", ["file", "loader"])
+def test_g5_real_discovery_clean_source_answers(tmp_path: Path, path: str) -> None:
+    """A normal product discovery scan supplies the clean proof used by refresh."""
+    snapshot = _real_privacy_snapshot(tmp_path / "scan")
+    assert snapshot.tables and all(c.checked and not c.unreadable for t in snapshot.tables for c in t.columns)
+    _, _, orch, now, _ = _privacy_world(
+        tmp_path / "world", {"src_clean": ()}, snapshot=snapshot, loader_names=() if path == "loader" else None
+    )
+    res = _privacy_answer(orch, ("src_clean",), now)
+    assert res.allowed and res.answer == ""
+
+
+@pytest.mark.parametrize("path", ["file", "loader"])
+def test_g5_classification_is_rechecked_on_warm_cache(tmp_path: Path, path: str) -> None:
+    _, store, orch, now, loader_values = _privacy_world(
+        tmp_path, {"src_cust": ("customer_email",)}, hidden_names=("customer_email",),
+        loader_names=("customer_email",) if path == "loader" else None,
+    )
+    first = _privacy_answer(orch, ("src_cust",), now)
+    assert first.allowed and not first.from_cache
+    if path == "loader":
+        assert loader_values is not None
+        loader_values.clear()
+    else:
+        (store.gen_dir(first.handoff.pin.generation) / "hidden_names.json").write_text("[]", encoding="utf-8")
+    second = _privacy_answer(orch, ("src_cust",), now)
+    assert not second.allowed and second.message_id == "MSG-PRV-01" and second.answer == "" and second.evidence_ids == ()
+
+
+def test_g5_empty_source_set_is_unknown_and_refuses(tmp_path: Path) -> None:
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    orch = kr.AnswerOrchestrator(store, acl)
+    res = _privacy_answer(orch, (), datetime(2026, 12, 21, 8, tzinfo=timezone.utc))
+    assert not res.allowed and res.message_id == "MSG-PRV-01" and not res.answer and not res.evidence_ids
+
+
 def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_path: Path) -> None:
     """A(1): New source with a customer/personal field and missing (or empty) hide-list refuses MSG-PRV-01, even with a warm cache."""
     import json as _json
