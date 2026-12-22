@@ -27,6 +27,8 @@ from autorag.engine.auth_session import (
     MSG_EXISTS,
     MSG_LAST_ADMIN,
     MSG_LOCKED,
+    MSG_PASSWORD_CHANGE,
+    MSG_ROLLBACK,
     MSG_REVOKED,
     MSG_ROLE_IN_USE,
     AuthError,
@@ -46,7 +48,8 @@ _SEEDED_KEY = "roles_seeded"
 _GEN_KEY = "gen_seq"
 _RULE_ID = "CORE-AUTH-01"
 _CAUSE_LOCKED = "locked"
-_LEDGER_FIELDS = ("principal_id", "action", "acl_epoch", "timestamp", "prev_sha256")
+_RESET_ACTION = "password_reset"
+_LEDGER_FIELDS = ("principal_id", "account_id", "action", "acl_epoch", "gen_seq", "timestamp", "prev_sha256")
 
 
 class AuthStore:
@@ -160,14 +163,16 @@ class AuthStore:
             prev = str(rec["sha256"])
         return True
 
-    def _append_ledger(self, principal_id: str, action: str, epoch: int) -> None:
+    def _append_ledger(self, principal_id: str, account_id: str, action: str, epoch: int, gen_seq: int) -> None:
         try:
             records = self._ledger_records()
             prev = str(records[-1]["sha256"]) if records else str(self.svc.engine_setting(_SECTION, "ledger_genesis"))
             rec: dict[str, Any] = {
                 "principal_id": principal_id,
+                "account_id": account_id,
                 "action": action,
                 "acl_epoch": epoch,
+                "gen_seq": gen_seq,
                 "timestamp": self._now_iso(),
                 "prev_sha256": prev,
             }
@@ -182,8 +187,11 @@ class AuthStore:
     def _check_rollback(self, conn: sqlite3.Connection) -> None:
         """A database older than the revocation ledger cannot be trusted: refuse everything."""
         records = self._ledger_records()
-        if records and int(records[-1]["acl_epoch"]) > self._epoch(conn):
-            raise deny(self.svc)
+        if not records:
+            return
+        newest_gen = int(conn.execute("SELECT value FROM meta WHERE key = ?", (_GEN_KEY,)).fetchone()[0])
+        if int(records[-1]["acl_epoch"]) > self._epoch(conn) or int(records[-1]["gen_seq"]) > newest_gen:
+            raise AuthError(MSG_ROLLBACK, self.svc.get_message(MSG_ROLLBACK))
 
     # ---- reads --------------------------------------------------------------------------------------------------
     @staticmethod
@@ -193,6 +201,10 @@ class AuthStore:
     def acl_epoch(self) -> int:
         with closing(self._connect()) as conn:
             return self._epoch(conn)
+
+    @staticmethod
+    def _generation_seq(conn: sqlite3.Connection) -> int:
+        return int(conn.execute("SELECT value FROM meta WHERE key = ?", (_GEN_KEY,)).fetchone()[0])
 
     @staticmethod
     def _next_generation(conn: sqlite3.Connection) -> int:
@@ -373,7 +385,7 @@ class AuthStore:
         """Atomic revocation: change + epoch/generation bump + ledger append + last-admin guard in one transaction."""
         with self._tx() as conn:
             self._check_rollback(conn)
-            self._require_user(conn, principal_id)
+            account_id = str(self._require_user(conn, principal_id)["account_id"])
             before = self._admin_count(conn)
             change(conn)
             epoch = self._epoch(conn) + 1
@@ -383,7 +395,7 @@ class AuthStore:
                 (self._next_generation(conn), principal_id),
             )
             self._guard_last_admin(conn, before)
-            self._append_ledger(principal_id, action, epoch)
+            self._append_ledger(principal_id, account_id, action, epoch, self._generation_seq(conn))
         self._audit(kind, principal_id, acl_epoch=epoch)
         self._audit("acl_revoked", principal_id, acl_epoch=epoch, action=action)
 
@@ -441,13 +453,15 @@ class AuthStore:
     def _set_password(self, principal_id: str, stored: str, must_change: bool) -> None:
         with self._tx() as conn:
             self._check_rollback(conn)
-            self._require_user(conn, principal_id)
+            account_id = str(self._require_user(conn, principal_id)["account_id"])
             conn.execute(
                 "UPDATE users SET password_hash = ?, must_change = ?, failed_attempts = 0, locked_until = 0, "
                 "session_generation = ? WHERE principal_id = ?",
                 (stored, int(must_change), self._next_generation(conn), principal_id),
             )
             conn.execute("UPDATE meta SET value = value + 1 WHERE key = ?", (_EPOCH_KEY,))
+            # versions only (epoch, generation, account id): never the password or its hash
+            self._append_ledger(principal_id, account_id, _RESET_ACTION, self._epoch(conn), self._generation_seq(conn))
 
 
 class BootstrapManager:

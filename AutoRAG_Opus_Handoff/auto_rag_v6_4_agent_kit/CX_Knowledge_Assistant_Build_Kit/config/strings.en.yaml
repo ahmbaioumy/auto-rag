@@ -515,3 +515,5 @@ messages:
   MSG-SEC-04: "This change would leave the app without an active administrator, so it was not made. Keep at least one active administrator."
   MSG-SEC-05: "This question was cancelled before an answer was ready, so no answer is shown."
   MSG-SEC-07: "The account {principal_id} already exists or cannot be created."
+  MSG-SEC-08: "The saved account data is older than the security log, so sign-in is blocked to keep removed access removed. Ask your administrator to restore the newest copy."
+  MSG-SEC-09: "You must choose a new password before you can use the app. Open Change password and try again."

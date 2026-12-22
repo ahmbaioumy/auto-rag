@@ -209,7 +209,7 @@ class TestRevocationLedger(_Base):
         recs = [json.loads(x) for x in lines]
         self.assertEqual([r["action"] for r in recs], ["disable", "policy_revoke"])
         for r in recs:
-            self.assertEqual(sorted(r), ["acl_epoch", "action", "prev_sha256", "principal_id", "sha256", "timestamp"])
+            self.assertEqual(sorted(r), ["account_id", "acl_epoch", "action", "gen_seq", "prev_sha256", "principal_id", "sha256", "timestamp"])
         self.assertEqual(recs[1]["prev_sha256"], recs[0]["sha256"])
         self.assertTrue(self.store.verify_ledger())
         tampered = lines[0].replace("u1", "u9")
@@ -296,6 +296,57 @@ class TestAccountIdentity(_Base):
         seen.append(self.store.session_generation("a1"))
         self.assertEqual(len(set(seen)), len(seen))
         self.assertEqual(seen, sorted(seen))
+
+
+class TestResetLedger(_Base):
+    def _snapshot(self) -> Path:
+        snap = self.root / "snap.sqlite"
+        with closing(sqlite3.connect(self.store.db_path)) as src, closing(sqlite3.connect(snap)) as dst:
+            src.backup(dst)
+        return snap
+
+    def _reopen(self, db: Path) -> AuthStore:
+        return AuthStore(
+            db, self.cfg, config_service=self.svc, codec=self.codec, audit_store=self.audit,
+            ledger_path=self.root / "revocation_ledger.jsonl", clock=self.clock,
+        )
+
+    def test_password_reset_is_ledgered_with_versions_and_no_secret(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        self.store.reset_password("u1", _PW2)
+        text = (self.root / "revocation_ledger.jsonl").read_text(encoding="utf-8")
+        rec = json.loads(text.splitlines()[-1])
+        self.assertEqual(rec["action"], "password_reset")
+        self.assertEqual(rec["acl_epoch"], self.store.acl_epoch())
+        self.assertEqual(rec["gen_seq"], self.store.session_generation("u1"))
+        self.assertEqual(rec["account_id"], self.store.account_id("u1"))
+        for secret in (_PW, _PW2, "pbkdf2"):
+            self.assertNotIn(secret, text)
+        self.assertTrue(self.store.verify_ledger())
+
+    def test_db_older_than_a_password_reset_refuses_sign_in_and_sessions(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        snap = self._snapshot()
+        self.store.reset_password("u1", _PW2)
+        old = self._reopen(snap)
+        for call in (lambda: old.sign_in("u1", _PW), lambda: old.validate(self.codec.issue("u1", 1))):
+            with self.assertRaises(AuthError) as ctx:
+                call()
+            self.assertEqual(ctx.exception.message_id, "MSG-SEC-08")
+            self.assertIn("older", str(ctx.exception))
+
+    def test_db_older_than_a_delete_recreate_cannot_reuse_generations(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        token = self.store.sign_in("u1", _PW)
+        snap = self._snapshot()
+        self.store.delete_user("u1")
+        old = self._reopen(snap)
+        with self.assertRaises(AuthError) as ctx:
+            old.validate(token)
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-08")
 
 
 _OWNER = "S-1-5-21-111-222-333-1001"
