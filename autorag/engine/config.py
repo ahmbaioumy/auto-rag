@@ -118,9 +118,44 @@ class EngineConfig(BaseModel):
         return self.model_dump()
 
 
-def is_unsafe_local_path(raw: str, pattern: str) -> bool:
-    """True for web, file:// and UNC/device paths in any slash mix; pure text check, never touches the disk."""
-    return re.match(pattern, raw.strip().replace("\\", "/")) is not None
+def _iter_path_values(cfg: EngineConfig, dotted: str) -> list[str]:
+    """Extract string path values for a dotted key or 'group.list[].field'."""
+    if "[]." in dotted:
+        list_key, item_field = dotted.split("[].", 1)
+        items = cfg.get(list_key)
+        if not isinstance(items, list):
+            return []
+        values: list[str] = []
+        for item in items:
+            if isinstance(item, dict) and item.get(item_field):
+                values.append(str(item[item_field]))
+        return values
+    value = cfg.get(dotted)
+    return [str(value)] if value else []
+
+
+def _get_overlay_value(overlay: dict[str, Any], dotted: str) -> tuple[bool, Any]:
+    group, key = dotted.split(".", 1)
+    section = overlay.get(group)
+    if isinstance(section, dict) and key in section:
+        return True, section[key]
+    return False, None
+
+
+def _set_overlay_value(overlay: dict[str, Any], dotted: str, value: Any) -> None:
+    group, key = dotted.split(".", 1)
+    overlay.setdefault(group, {})[key] = value
+
+
+def is_unsafe_local_path(raw: str, pattern: str = "") -> bool:
+    """True when the shared lexical path ALLOW validator rejects ``raw``; never touches disk."""
+    from autorag.engine.path_allow import PathRejectedError, check_lexical_path
+
+    try:
+        check_lexical_path(raw, allow_lan=False, svc=_default_service())
+        return False
+    except PathRejectedError:
+        return True
 
 
 def _resolve_repo_path(raw_path: str | Path) -> Path:
@@ -524,11 +559,20 @@ class ConfigService:
             ) from exc
 
         self._check_authority_order(cfg.get("knowledge.authority_order"))
-        unsafe_pattern = str(self.engine_setting("doc_retrieval", "unsafe_path_pattern"))
+        from autorag.engine.path_allow import PathRejectedError, validate_path
+
         for dotted in self.engine_setting("config_guards", "local_only_path_keys"):
-            value = cfg.get(dotted)
-            if value and is_unsafe_local_path(str(value), unsafe_pattern):
-                raise ConfigError(self.get_message("MSG-DOC-08", path=str(value)))
+            for value in _iter_path_values(cfg, str(dotted)):
+                try:
+                    validate_path(value, base=_REPO_ROOT, allow_lan=False, svc=self)
+                except PathRejectedError as exc:
+                    raise ConfigError(self.get_message("MSG-DOC-08", path=value)) from exc
+        for dotted in self.engine_setting("config_guards", "lan_allowed_path_keys"):
+            for value in _iter_path_values(cfg, str(dotted)):
+                try:
+                    validate_path(value, base=_REPO_ROOT, allow_lan=True, svc=self)
+                except PathRejectedError as exc:
+                    raise ConfigError(self.get_message("MSG-DOC-08", path=value)) from exc
 
         # 3. Enforce explicit safety floors (read from locked schema defaults) & feature gates.
         locked_mode = self.safety_floor("app.deployment_mode")
@@ -603,12 +647,28 @@ class ConfigService:
         self._validate_sql_connections(cfg.get("sources.sql_connections"))
         return cfg
 
+    def _apply_retired_path_migrations(self, overlay: dict[str, Any]) -> dict[str, Any]:
+        """Migrate retired path keys to canonical keys; conflicting explicit values fail closed."""
+        migrations = self.engine_setting("config_guards", "retired_path_migrations") or {}
+        result = copy.deepcopy(overlay)
+        for old_key, new_key in migrations.items():
+            has_old, old_val = _get_overlay_value(result, str(old_key))
+            has_new, new_val = _get_overlay_value(result, str(new_key))
+            if has_old and has_new and old_val != new_val:
+                raise ConfigError(
+                    self.get_message("MSG-DOC-08", path=f"{old_key}={old_val} vs {new_key}={new_val}")
+                )
+            if has_old and not has_new and old_val is not None:
+                _set_overlay_value(result, str(new_key), old_val)
+        return result
+
     def load(self) -> EngineConfig:
         """Load defaults + optional user overlay, ignoring inert v6-defaults.json."""
         defaults = self._read_yaml_dict(self.defaults_path, "defaults")
         merged = defaults
         if self.user_config_path is not None and self.user_config_path.is_file():
             overlay = self._read_yaml_dict(self.user_config_path, "user config")
+            overlay = self._apply_retired_path_migrations(overlay)
             merged = _deep_merge(defaults, overlay)
         unlocked_proof_keys: frozenset[str] = frozenset()
         if self.proof_override_path is not None:
@@ -627,6 +687,7 @@ class ConfigService:
         dest = _resolve_repo_path(target_path) if target_path is not None else self.user_config_path
         if dest is None:
             raise ConfigError(self.get_message("MSG-CFG-18"))
+        updates = self._apply_retired_path_migrations(updates)
         current = self.load().to_dict()
         candidate = _deep_merge(current, updates)
         validated = self._validate_and_build(candidate)

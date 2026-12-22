@@ -15,7 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-from autorag.engine.config import ConfigService, _resolve_repo_path, is_unsafe_local_path
+from autorag.engine.config import ConfigService, _REPO_ROOT
+from autorag.engine.path_allow import PathRejectedError, validate_path
 from autorag.engine.doc_ingest import Chunk, DocRefusal, refuse
 from autorag.engine.sensitive import normalize_digits
 
@@ -164,9 +165,10 @@ class EmbeddingProvider(ABC):
 def load_embedding_provider(model_path: str | Path, svc: ConfigService | None = None) -> EmbeddingProvider:
     """Fail closed: unsafe path, missing/empty folder or missing manifest -> refusal. No engine exists yet -> refusal."""
     svc = svc or ConfigService()
-    if is_unsafe_local_path(str(model_path), str(_setting(svc, "unsafe_path_pattern"))):
+    try:
+        folder = validate_path(model_path, base=_REPO_ROOT, allow_lan=False, svc=svc)
+    except PathRejectedError:
         refuse(svc, "MSG-DOC-08", path=str(model_path))
-    folder = _resolve_repo_path(model_path)
     manifest = folder / str(_setting(svc, "embedding_manifest_name"))
     if not folder.is_dir() or not manifest.is_file():
         refuse(svc, "MSG-DOC-03", path=str(model_path))

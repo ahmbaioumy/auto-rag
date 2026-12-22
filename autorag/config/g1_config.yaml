@@ -349,5 +349,50 @@ doc_retrieval:
   tokenizer: "unicode61 remove_diacritics 2"
   embedding_manifest_name: "manifest.json"
   unsafe_path_pattern: "^(?:/{2}|[A-Za-z][A-Za-z0-9+.-]+:)"
+path_allow:
+  drive_fixed_type: 3
+  reparse_point_attr: 1024
+  url_scheme_pattern: "^[A-Za-z][A-Za-z0-9+.-]{1,}:"
+  drive_abs_pattern: "^[A-Za-z]:[\\\\/]"
+  drive_rel_pattern: "^[A-Za-z]:(?![\\\\/])"
+  unc_prefix_pattern: "^(?:\\\\\\\\|//|/\\\\|\\\\/)"
+  device_nt_pattern: "^(?:\\\\\\\\[.?]\\\\|//[.?]/|\\\\\\?\\?\\\\|/\\?\\?/|\\\\[Dd]evice\\\\|/[Dd]evice/)"
+  parent_segment: ".."
+  windows_drive_prefix_len: 2
+  forbidden_chars: ["\u0000"]
+  path_separator_fwd: "/"
+  path_separator_back: "\\"
+  ads_separator: ":"
+  reasons:
+    not_string: "not_string"
+    empty_path: "empty_path"
+    forbidden_char: "forbidden_char"
+    device_or_nt_namespace: "device_or_nt_namespace"
+    url_scheme: "url_scheme"
+    unc_path: "unc_path"
+    mixed_separators: "mixed_separators"
+    drive_relative: "drive_relative"
+    alternate_data_stream: "alternate_data_stream"
+    reparse_point: "reparse_point"
+    non_local_drive: "non_local_drive"
+    escapes_base: "escapes_base"
 config_guards:
-  local_only_path_keys: ["retrieval.embedding_model_path"]
+  local_only_path_keys:
+    - "sources.documents_watch_folder"
+    - "documents.authoritative_folder"
+    - "documents.folder_scopes[].folder"
+    - "auto_build.report_sql_folder"
+    - "knowledge.domain_packs_folder"
+    - "knowledge.embedding_model_path"
+    - "knowledge.store_folder"
+    - "model.model_file"
+    - "model.prompts_folder"
+    - "retrieval.rerank_model_path"
+    - "temp_files.folder"
+    - "logging.folder"
+    - "discovery.output_dir"
+    - "retrieval.embedding_model_path"
+  lan_allowed_path_keys:
+    - "backup.folder"
+  retired_path_migrations:
+    "knowledge.embedding_model_path": "retrieval.embedding_model_path"
