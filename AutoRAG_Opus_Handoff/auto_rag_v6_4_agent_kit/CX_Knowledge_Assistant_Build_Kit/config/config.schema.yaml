@@ -2639,6 +2639,58 @@ answer:
     recommended: true
     group: answer
     tier: Basic
+  text_cue_words:
+    type: list[string]
+    default: &answer_text_cue_words
+    - guide
+    - definition
+    - document
+    - quote
+    - policy
+    - evidence
+    screen: Settings > Answers > Advanced
+    help: Words in a question that ask for the document text instead of the number.
+    admin_label: Words that ask for document text
+    description: Words in a question that ask for the document text instead of the number.
+    recommended: *answer_text_cue_words
+    group: answer
+    tier: Advanced
+  exclusion_words:
+    type: list[string]
+    default: &answer_exclusion_words
+    - excluding
+    - except
+    - without
+    - 'not'
+    screen: Settings > Answers > Advanced
+    help: A measure named right after one of these words is left out of the answer.
+    admin_label: Words that leave a measure out
+    description: A measure named right after one of these words is left out of the answer.
+    recommended: *answer_exclusion_words
+    group: answer
+    tier: Advanced
+  search_ignore_words:
+    type: list[string]
+    default: &answer_search_ignore_words
+    - the
+    - what
+    - does
+    - say
+    - give
+    - and
+    - its
+    - from
+    - for
+    - is
+    - a
+    - of
+    screen: Settings > Answers > Advanced
+    help: Common words that are not used to find document passages.
+    admin_label: Words ignored when searching documents
+    description: Common words that are not used to find document passages.
+    recommended: *answer_search_ignore_words
+    group: answer
+    tier: Advanced
   assumption_sensitivity_tolerance:
     type: float
     default: 0.01

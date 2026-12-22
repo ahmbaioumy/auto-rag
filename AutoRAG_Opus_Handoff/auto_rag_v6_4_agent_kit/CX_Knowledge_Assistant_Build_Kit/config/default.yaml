@@ -298,6 +298,31 @@ answer:
   max_alternative_values: 2
   number_leak_check: true
   assumption_label_check: true
+  text_cue_words:
+  - guide
+  - definition
+  - document
+  - quote
+  - policy
+  - evidence
+  exclusion_words:
+  - excluding
+  - except
+  - without
+  - 'not'
+  search_ignore_words:
+  - the
+  - what
+  - does
+  - say
+  - give
+  - and
+  - its
+  - from
+  - for
+  - is
+  - a
+  - of
   assumption_sensitivity_tolerance: 0.01
   ask_when_ambiguous: true
 retrieval:
