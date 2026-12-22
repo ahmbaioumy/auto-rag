@@ -10,6 +10,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
@@ -30,6 +31,11 @@ from pydantic import (
 from autorag.tools.config_loader import load_proof_config
 
 _G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
+
+# The one lock every settings write holds (and the answer release step holds while it reads the hide list): once a save
+# returns, no later release uses the old settings, and a release in progress finishes first. Every entry point that
+# writes the settings (settings page, import, restore, reset to default) goes through ConfigService.save.
+SETTINGS_LOCK = threading.RLock()
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _TRUST_CERT_RE = re.compile(r"trust\s*server\s*certificate\s*=\s*(?:yes|true|1)\b", re.IGNORECASE)
@@ -681,6 +687,15 @@ class ConfigService:
         return self._validate_and_build(merged, unlocked_proof_keys=unlocked_proof_keys)
 
     def save(
+        self,
+        updates: dict[str, Any],
+        target_path: Path | str | None = None,
+    ) -> EngineConfig:
+        """Validate updates against schema/safety floors and atomically persist to YAML (under SETTINGS_LOCK)."""
+        with SETTINGS_LOCK:
+            return self._save_unlocked(updates, target_path)
+
+    def _save_unlocked(
         self,
         updates: dict[str, Any],
         target_path: Path | str | None = None,

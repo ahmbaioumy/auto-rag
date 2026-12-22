@@ -24,7 +24,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_store as ks
 from autorag.engine import refresh_contract as rc
 from autorag.engine import sensitive
-from autorag.engine.config import ConfigError, ConfigService, EngineConfig, get_engine_setting, get_message
+from autorag.engine.config import SETTINGS_LOCK, ConfigError, ConfigService, EngineConfig, get_engine_setting, get_message
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
 _SNAPSHOTS_FILE_NAME = "source_snapshots.json"
@@ -194,7 +194,7 @@ class AclStore:
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
+        self._lock = SETTINGS_LOCK  # shared with ConfigService.save: see config.SETTINGS_LOCK
         self._init_db()
 
     def coordination_lock(self) -> threading.RLock:

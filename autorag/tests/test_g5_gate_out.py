@@ -118,3 +118,59 @@ def test_admin_audit_keeps_the_mapping_from_neutral_ids_to_real_item_ids(tmp_pat
     mapping = events[0]["details"]["evidence"]
     assert list(mapping) == list(res.evidence_ids) and all(v.startswith("sql-") for v in mapping.values())
     assert len(set(mapping.values())) == 30  # every neutral id stands for one real item
+
+
+# ---- the hide path is structural: ConfigService.save shares the release lock (every entry point ends in save) ----
+
+
+def _settings_world(tmp_path: Path):
+    from autorag.engine import config as cfg_mod
+    from autorag.tests.fixtures.g5.refresh_cases import SYNTHETIC_PRINCIPALS
+    from autorag.tests.test_g5_refresh import _hidden_capture, _kr, _store_settings
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_h",))
+    service = cfg_mod.ConfigService(user_config_path=tmp_path / "user.yaml")
+    coord = kr.RefreshCoordinator(store, config_service=service)
+    orch = kr.AnswerOrchestrator(store, acl, config_service=service)
+    assert coord.publish([_hidden_capture(coord, tmp_path / "sql1")], "settings-1").published
+    return service, store, orch
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+def test_real_settings_save_between_prepare_and_release_refuses_every_answer_kind(tmp_path: Path, kind: str) -> None:
+    """Through the REAL save call (not apply_hide_change): hiding the field `label` in the settings page."""
+    service, _, orch = _settings_world(tmp_path)
+    if kind != "fresh":
+        assert _ask(orch, kind)[0].allowed
+        if kind == "historical":
+            orch._cache.clear()  # noqa: SLF001
+    res, _ = _ask(orch, kind, on_before_release=lambda: service.save({"auto_build": {"excluded_tables": ["label"]}}))
+    assert not res.allowed and res.answer == "" and res.message_id == item_gate.MSG_HIDE_CHANGED
+
+
+def test_direct_write_to_the_settings_file_is_caught_by_the_fresh_read(tmp_path: Path) -> None:
+    """A write that does not go through ConfigService.save (another program) is still seen by the release step."""
+    _, _, orch = _settings_world(tmp_path)
+
+    def write_file() -> None:
+        (tmp_path / "user.yaml").write_text("auto_build:\n  excluded_tables:\n  - label\n", encoding="utf-8")
+
+    res, _ = _ask(orch, "fresh", on_before_release=write_file)
+    assert not res.allowed and res.message_id == item_gate.MSG_HIDE_CHANGED
+
+
+def test_settings_save_waits_for_the_release_lock(tmp_path: Path) -> None:
+    """Save (settings page, import, restore, reset all end in save) takes the same lock as the release step."""
+    import threading
+
+    service, _, orch = _settings_world(tmp_path)
+    done = threading.Event()
+    worker = threading.Thread(target=lambda: (service.save({}), done.set()))
+    with orch.acl.coordination_lock():
+        worker.start()
+        assert not done.wait(0.5)  # blocked while a release could be in progress
+    assert done.wait(30)
+    worker.join(30)
