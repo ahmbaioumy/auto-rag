@@ -64,3 +64,16 @@ def test_keyring_helper_any_other_error_raises(monkeypatch: pytest.MonkeyPatch) 
     _patched(monkeypatch, pywintypes.error(5, "CredEnumerate", "Access is denied."))
     with pytest.raises(pywintypes.error):
         mark_keyring.entries()
+
+
+def test_only_the_config_service_writes_the_user_settings_file() -> None:
+    """Writers ruling: no production module except config.py names the user settings path or dumps YAML (all writers use save())."""
+    offenders = []
+    for path in (_ROOT).rglob("*.py"):
+        rel = path.relative_to(_ROOT).parts
+        if rel[0] in {"tests", "proofs", "testsupport", "__pycache__"} or path.name == "config.py":
+            continue
+        text = path.read_text(encoding="utf-8")
+        if any(token in text for token in ("user_config_path", "yaml.safe_dump(", "yaml.dump(")):
+            offenders.append(str(path.relative_to(_ROOT)))
+    assert offenders == []

@@ -700,7 +700,11 @@ class ConfigService:
         updates: dict[str, Any],
         target_path: Path | str | None = None,
     ) -> EngineConfig:
-        """Validate updates against schema/safety floors and atomically persist to YAML."""
+        """Validate updates against schema/safety floors and atomically persist to YAML.
+
+        NAMED LIMIT (writers): this is the ONLY writer of the user settings file. No settings page, import, restore or reset
+        exists yet; every future writer MUST call `ConfigService.save()` (it takes SETTINGS_LOCK, the lock the answer release
+        step holds). A file edited by hand outside the app is not covered by the lock; the release step reads it fresh."""
         dest = _resolve_repo_path(target_path) if target_path is not None else self.user_config_path
         if dest is None:
             raise ConfigError(self.get_message("MSG-CFG-18"))
