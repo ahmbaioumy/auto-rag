@@ -7,3 +7,4 @@ Reviews: v1 Neon FAIL + claude-alt Sonnet FAIL; v2 Neon verify PASS (no new bloc
 Rulings applied: top PM rulings 2026-12-22 (Q1-Q3, a-e).
 Conditions: Phase A pure functions only until G5's item_gate is merged; a missing gate refuses; the 9 G7 files are opened by the runner only and never given to the builder; tests first per step; PROCESS RULE 2; one writer.
 ---
+v3 (2026-12-22): top-PM rulings after Dr.RAG audit 20 applied (keyword mode a/b/c, retrieval.parent_max_words 350, no external evaluation material in the plan + the Desktop-folder rule, chunk range [32,2048] with the model cap as a status row). Neon v3 check PASS. Plan sha256: a371611ca344d31bc476024e813b706541ae7bcaf7ebbc6fdfb7d9f5d2af659d. Builder may start Phase A.
