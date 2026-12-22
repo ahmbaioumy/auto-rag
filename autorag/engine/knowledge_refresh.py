@@ -1118,9 +1118,9 @@ class RefreshCoordinator:
                 source_cursors=cursors,
                 run_id=run_id,
             )
-        except (ks.StoreRefusedError, OSError, ValueError) as exc:
+        except (ks.StoreRefusedError, item_gate.GateRefused, OSError, ValueError) as exc:
             self.store.record_refresh_run(run_id, _RUN_FAILED)
-            msg_id = exc.message_id if isinstance(exc, ks.StoreRefusedError) and exc.message_id else "MSG-PRV-01"
+            msg_id = exc.message_id if isinstance(exc, (ks.StoreRefusedError, item_gate.GateRefused)) and exc.message_id else _MSG_PRIVACY
             return rc.PublicationResult(False, self.store.active_generation(), (), run_id, message_id=msg_id)
         try:
             with self.store.reader_for(pub.gen_id) as reader:
