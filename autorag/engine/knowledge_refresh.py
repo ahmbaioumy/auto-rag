@@ -1372,12 +1372,17 @@ class AnswerOrchestrator:
         try:
             cfg = self._config_service.load()
             mask_enabled = bool(cfg.get("privacy.mask_customer_data"))
-            # Authorization comes first: an unauthorized caller is refused (MSG-ACL-01 by the caller) before any
-            # privacy work, so it learns nothing about the data state. Privacy stays fail-closed for authorized callers.
+            # Authorization comes first: an unauthorized caller is refused (MSG-ACL-01 by the caller) with a response
+            # that does not depend on the data state. Privacy stays fail-closed for authorized callers.
             effective_hidden = (
                 self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
                 if auth.allowed else frozenset()
             )
+            if not auth.allowed:
+                try:  # for the admin record only: the real privacy reason is audited; the caller never sees it
+                    self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
+                except Exception as exc:
+                    _LOG.error("privacy_judgement_for_denial err=%s", type(exc).__name__)
         except Exception as exc:
             # Refuse on any failure; the type is logged (classification refusals are also audited above).
             _LOG.error("privacy_check_refused err=%s", type(exc).__name__)
@@ -1471,6 +1476,14 @@ class AnswerOrchestrator:
                 raise RuntimeError(get_message("MSG-ACL-01"))  # a denied caller gets no handoff
             return handoff
 
+    def _denied(self, message_id: str, source_ids: Sequence[str]) -> AnswerResponse:
+        """The one denial response: no handoff, no data-state. The admin record keeps the message id and the sources asked for."""
+        try:
+            self.store._audit("answer_denied", "ACL-DENY-01", message_id=message_id, source_ids=[str(s) for s in source_ids])  # noqa: SLF001
+        except (OSError, sqlite3.Error, ks.StoreRefusedError) as exc:
+            _LOG.error("denial_unrecorded err=%s", type(exc).__name__)
+        return AnswerResponse(False, "", (), message_id, False, None, None)
+
     def recheck_before_release(
         self,
         handoff: rc.AnswerHandoff,
@@ -1540,7 +1553,7 @@ class AnswerOrchestrator:
 
             if not handoff.authorization.allowed:
                 # A denial carries no handoff data (no watermarks, freshness or generation): same for every source.
-                return AnswerResponse(False, "", (), "MSG-ACL-01", False, None, None)
+                return self._denied("MSG-ACL-01", source_ids)
 
             if blocked_msg is not None or not allowed_sources:
                 return AnswerResponse(False, "", (), blocked_msg or "MSG-REF-03", False, None, handoff)
@@ -1559,7 +1572,7 @@ class AnswerOrchestrator:
                     with self.acl.coordination_lock():
                         recheck = self.recheck_before_release(handoff, tuple(allowed_sources))
                         if not recheck.allowed:
-                            return AnswerResponse(False, "", (), "MSG-ACL-02", False, None, handoff)
+                            return self._denied("MSG-ACL-02", source_ids)
                         m_ans, m_ev, m_hist = self._mask_outputs(
                             cached.answer,
                             cached.evidence_ids,
@@ -1578,7 +1591,7 @@ class AnswerOrchestrator:
 
         recheck = self.recheck_before_release(handoff, tuple(allowed_sources))
         if not recheck.allowed:
-            return AnswerResponse(False, "", (), "MSG-ACL-02", False, None, handoff)
+            return self._denied("MSG-ACL-02", source_ids)
 
         if on_after_final_check is not None:
             on_after_final_check()
@@ -1595,7 +1608,7 @@ class AnswerOrchestrator:
         with self.acl.coordination_lock(), self._cache_lock:
             final_check = self.recheck_before_release(handoff, tuple(allowed_sources))
             if not final_check.allowed:
-                return AnswerResponse(False, "", (), "MSG-ACL-02", False, None, handoff)
+                return self._denied("MSG-ACL-02", source_ids)
             resp = AnswerResponse(True, m_ans, m_ev, None, False, m_hist, handoff)
             self._cache[handoff.cache_identity] = resp
             return resp

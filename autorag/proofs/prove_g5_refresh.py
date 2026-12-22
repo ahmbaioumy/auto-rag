@@ -418,9 +418,11 @@ def _run_freshness_and_acl(tmp_path: Path) -> dict[str, Any]:
 
     t = threading.Thread(target=_mutator, daemon=True)
     t.start()
+    cache_keys_before = set(orch._cache)  # the cache was warmed earlier: compare keys, not emptiness
     r_inflight = orch.answer("In-flight Q?", "alice", source_ids=(_SOURCE_ID,), mode=rc.FreshnessMode.HISTORICAL, now=t0, on_after_final_check=_on_after_final_check)
     t.join(timeout=5.0)
-    assert not r_inflight.allowed and r_inflight.message_id == "MSG-ACL-02" and not orch._cache.get(r_inflight.handoff.cache_identity)
+    assert not r_inflight.allowed and r_inflight.message_id == "MSG-ACL-02" and r_inflight.handoff is None
+    assert set(orch._cache) == cache_keys_before  # nothing new was cached by the revoked answer
     acl_checks.append("post_check_revoke_race")
 
     # MSG-SEM-05 + Unicode redaction

@@ -2722,11 +2722,16 @@ def test_g5_late_hide_twice_stops_and_tells_the_admin_to_refresh_again(tmp_path:
 
 
 def test_g5_unauthorized_user_with_privacy_failure_gets_plain_acl_denial(tmp_path: Path) -> None:
+    import dataclasses
+
     kr = _kr()
     store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
     acl = kr.AclStore(tmp_path / "acl.sqlite")
-    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_bad", "src_ok"))
-    coord = kr.RefreshCoordinator(store)
+    sources = ("src_bad", "src_ok", "src_late", "src_never")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], sources)  # bob has no grant at all
+    hidden: list[str] = []
+    loader = lambda cfg, reader: tuple(hidden)  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
 
     def _item(source_id: str, content: dict) -> km.KnowledgeItem:
         return km.KnowledgeItem(
@@ -2738,27 +2743,49 @@ def test_g5_unauthorized_user_with_privacy_failure_gets_plain_acl_denial(tmp_pat
     captures = [
         coord.build_capture("src_bad", [_item("src_bad", {"text": "Queue Elm"})], "wm", "c1", complete=True),  # no values: privacy refuses
         coord.build_capture("src_ok", [_item("src_ok", {"text": "Queue Fir", "row": {"fact": "Queue Fir"}})], "wm", "c2", complete=True),
+        coord.build_capture("src_late", [_item("src_late", {"text": "Queue Oak", "row": {"queue_name": "Queue Oak"}})], "wm", "c3", complete=True),
     ]
     assert coord.publish(captures, "acl-first").published
-    orch = kr.AnswerOrchestrator(store, acl)
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
     now = datetime.now(timezone.utc)
-    assert _privacy_answer(orch, ("src_bad",), now).message_id == "MSG-PRV-01"  # authorized: privacy still fails closed
-    import dataclasses
+    hidden.append("queue_name")  # src_late: hidden AFTER publish
+    # Authorized: each privacy state really is refused (so the denial below hides something real).
+    assert _privacy_answer(orch, ("src_bad",), now).message_id == "MSG-PRV-01"
+    assert _privacy_answer(orch, ("src_late",), now).message_id == "MSG-PRV-01"
+    assert _privacy_answer(orch, ("src_ok",), now).allowed
 
     def denied(source_id: str):
         return orch.answer("Q?", "bob", source_ids=(source_id,), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0)
 
-    # privacy-failing source, clean source, unknown source: the WHOLE response is identical and carries no handoff data.
-    responses = [dataclasses.asdict(denied(s)) for s in ("src_bad", "src_ok", "src_unknown")]
-    assert responses[0] == responses[1] == responses[2]
-    assert responses[0]["message_id"] == "MSG-ACL-01" and responses[0]["handoff"] is None
-    serialized = json.dumps(responses[0], default=str)
-    for leaked in ("wm", "generation", "watermark", "freshness", "snapshot", "token", "src_bad", "src_ok"):
+    # clean, privacy-failing, hidden-after-publish, never captured, and an id nobody knows: the WHOLE object is identical
+    # (every field: ids, times, handoff, number of sources) and carries no data state.
+    states = {"clean": "src_ok", "privacy": "src_bad", "hidden_after_publish": "src_late", "never_captured": "src_never", "unknown_id": "src_unknown"}
+    responses = {name: dataclasses.asdict(denied(source)) for name, source in states.items()}
+    reference = responses["clean"]
+    assert all(r == reference for r in responses.values()), responses
+    assert reference["message_id"] == "MSG-ACL-01" and reference["handoff"] is None
+    serialized = json.dumps(reference, default=str)
+    for leaked in ("wm", "generation", "watermark", "freshness", "snapshot", "token", "src_bad", "src_ok", "src_late"):
         assert leaked not in serialized
+    # The admin record keeps the real reasons: every denial, and the real privacy refusal behind the denied privacy states.
+    events = store.audit_events()
+    asked = [e["details"]["source_ids"] for e in events if e["kind"] == "answer_denied" and e["details"]["message_id"] == "MSG-ACL-01"]
+    assert sorted(map(tuple, asked)) == sorted((s,) for s in states.values())
+    refused = {(e["details"]["source_id"], e["details"]["reason"]) for e in events if e["kind"] == "privacy_answer_refused"}
+    assert {s for s, _ in refused} >= {"src_bad", "src_late"}
     # prepare() for a denied caller hands out no handoff either.
     with pytest.raises(RuntimeError) as denial:
         orch.prepare("Q?", "bob", source_ids=("src_bad",), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0)
     assert str(denial.value) == cfg_mod.ConfigService().get_message("MSG-ACL-01")
+
+    # MSG-ACL-02: access revoked between prepare and release. Same object shape as MSG-ACL-01 apart from the message id.
+    hidden.clear()
+    in_flight = orch.answer("Q in flight?", "alice", source_ids=("src_ok",), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0,
+                            on_before_release=lambda: acl.revoke("alice", ("src_ok",)))
+    revoked = dataclasses.asdict(in_flight)
+    assert revoked["message_id"] == "MSG-ACL-02" and revoked["handoff"] is None
+    assert {**revoked, "message_id": "MSG-ACL-01"} == reference
+    assert any(e["kind"] == "answer_denied" and e["details"]["message_id"] == "MSG-ACL-02" for e in store.audit_events())
 
 
 # ---- fix11 D/D+: a stored item has neither the VALUE nor the NAME of a hidden field, at every level ----
