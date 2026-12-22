@@ -116,6 +116,41 @@ class TestCanaries(unittest.TestCase):
         out = scrub_text(f"x {self.c['phone_plus']} {self.c['email']} y", known=())
         self.assertEqual(leaked_needles(out, [str(self.c["phone_plus"]), str(self.c["email"])]), [])
 
+    def _key_payload(self) -> dict[str, object]:
+        c = self.c
+        return {
+            str(c["phone_plus"]): 1,
+            f"mail {c['email']}": 2,
+            str(c["hidden_table"]): 3,
+            "nested": {str(c["hidden_document"]): [{str(c["short_customer_id"]): 4}], f"cid {c['customer_id_numeric']}": 5},
+        }
+
+    def test_canaries_used_as_dictionary_keys_never_reach_audit_sqlite(self) -> None:
+        store = AuditStore(self.root / "audit_keys.sqlite")
+        store.add_sensitive_values(self.hidden)
+        store.record_event(kind="probe_event", rule_id="G9-CANARY", pid=1, protocol="SQLITE",
+                           remote_ip="127.0.0.1", remote_port=0, details=self._key_payload())
+        self.assertEqual(leaked_needles((self.root / "audit_keys.sqlite").read_bytes()), [])
+        with closing(sqlite3.connect(store.db_path)) as conn:
+            details = json.loads(conn.execute("SELECT details_json FROM audit_events").fetchone()[0])
+        self.assertEqual(len(details), 4)  # masked keys that collide keep every value (none is dropped)
+        self.assertEqual(sorted(v for v in details.values() if isinstance(v, int)), [1, 2, 3])
+
+    def test_canaries_used_as_keys_never_reach_structlog_output(self) -> None:
+        lines: list[str] = []
+        log = configure_audit_logger(sink=lines.append, known_values=self.hidden)
+        log.info("probe", payload=self._key_payload(), **{str(self.c["phone_plus"]): 9})
+        log.info(f"event mentioning {self.c['hidden_table']} and {self.c['phone_plus']}")
+        self.assertEqual(leaked_needles("\n".join(lines)), [])
+
+    def test_structlog_masks_known_numeric_and_text_values(self) -> None:
+        lines: list[str] = []
+        log = configure_audit_logger(sink=lines.append, known_values=["4815"])
+        log.info("probe", cid=4815, note="ticket 4815 closed", rows=7)
+        joined = "\n".join(lines)
+        self.assertNotIn("4815", joined)
+        self.assertIn("7", joined)
+
     def test_all_canaries_nonempty_fixture(self) -> None:
         self.assertGreaterEqual(len(canary_needles(self.c)), 7)
 

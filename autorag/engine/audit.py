@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -125,19 +126,6 @@ def scrub_text(text: str, known: Iterable[str] = ()) -> str:
     return result
 
 
-def _mask_known_obj(obj: Any, known: frozenset[str], pat: re.Pattern[str] | None) -> Any:
-    token = _pii_patterns()[1]
-    if isinstance(obj, dict):
-        return {k: _mask_known_obj(v, known, pat) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_mask_known_obj(v, known, pat) for v in obj]
-    if isinstance(obj, str) and pat is not None:
-        return pat.sub(token, obj)
-    if isinstance(obj, (int, float)) and not isinstance(obj, bool) and str(obj) in known:
-        return token
-    return obj
-
-
 def redact_string(text: str) -> str:
     """Strip inline credentials, API keys, bearer tokens, connection-string passwords and PII value patterns."""
     result = text
@@ -146,8 +134,44 @@ def redact_string(text: str) -> str:
     return _mask_pii(result)
 
 
-def redact_value(value: Any, *, key_name: str = "", log_sensitive_text: bool = False) -> Any:
-    """Recursively redact sensitive keys, user/PII text, and inline secret patterns."""
+_DUP_SEP = "#"
+
+
+@dataclass(frozen=True)
+class _Known:
+    """Registered known-sensitive values (hidden names, short IDs) as a whole-word pattern plus their exact texts."""
+
+    pattern: re.Pattern[str]
+    values: frozenset[str]
+
+    def mask_text(self, text: str) -> str:
+        return self.pattern.sub(_pii_patterns()[1], text)
+
+
+def _make_known(values: Iterable[Any]) -> _Known | None:
+    texts = frozenset(str(v) for v in values if str(v))
+    pat = _known_pattern(texts)
+    return _Known(pat, texts) if pat is not None else None
+
+
+def _mask_key(key: str, known: _Known | None) -> str:
+    """Dictionary KEYS are scrubbed too: a canary used as a key must not reach audit.sqlite or a log line."""
+    masked = redact_string(key)
+    return known.mask_text(masked) if known is not None else masked
+
+
+def _put_unique(out: dict[str, Any], key: str, value: Any) -> None:
+    candidate, count = key, 0
+    while candidate in out:
+        count += 1
+        candidate = f"{key}{_DUP_SEP}{count}"
+    out[candidate] = value
+
+
+def redact_value(
+    value: Any, *, key_name: str = "", log_sensitive_text: bool = False, known: _Known | None = None
+) -> Any:
+    """Recursively redact sensitive keys, user/PII text, inline secret patterns and registered known values."""
     norm_key = key_name.strip().lower()
     if norm_key in _SENSITIVE_KEYS:
         return _REDACTED
@@ -157,34 +181,47 @@ def redact_value(value: Any, *, key_name: str = "", log_sensitive_text: bool = F
         return _REDACTED
 
     if isinstance(value, dict):
-        return {
-            str(k): redact_value(v, key_name=str(k), log_sensitive_text=log_sensitive_text)
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [redact_value(item, log_sensitive_text=log_sensitive_text) for item in value]
-    if isinstance(value, tuple):
-        return [redact_value(item, log_sensitive_text=log_sensitive_text) for item in value]
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            _put_unique(
+                out,
+                _mask_key(str(k), known),
+                redact_value(v, key_name=str(k), log_sensitive_text=log_sensitive_text, known=known),
+            )
+        return out
+    if isinstance(value, (list, tuple)):
+        return [redact_value(item, log_sensitive_text=log_sensitive_text, known=known) for item in value]
     if isinstance(value, str):
-        return redact_string(value)
+        text = redact_string(value)
+        return known.mask_text(text) if known is not None else text
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if known is not None and str(value) in known.values:
+            return _pii_patterns()[1]
         return _mask_numeric_id(value)
     return value
 
 
-def redact_mapping(data: dict[str, Any], *, log_sensitive_text: bool = False) -> dict[str, Any]:
-    """Return a deep-redacted copy of a mapping."""
-    return {
-        str(k): redact_value(v, key_name=str(k), log_sensitive_text=log_sensitive_text)
-        for k, v in data.items()
-    }
+def redact_mapping(
+    data: dict[str, Any], *, log_sensitive_text: bool = False, known_values: Iterable[Any] = ()
+) -> dict[str, Any]:
+    """Return a deep-redacted copy of a mapping (keys and values, nested)."""
+    return redact_value(  # type: ignore[no-any-return]
+        {str(k): v for k, v in data.items()},
+        log_sensitive_text=log_sensitive_text,
+        known=_make_known(known_values),
+    )
 
 
-def make_redacting_processor(log_sensitive_text: bool = False) -> Callable[..., dict[str, Any]]:
-    """Create a structlog processor that strips secrets and user/PII text from every event."""
+def make_redacting_processor(
+    log_sensitive_text: bool = False, known_values: Iterable[Any] = ()
+) -> Callable[..., dict[str, Any]]:
+    """Create a structlog processor that strips secrets and user/PII text from every event (same rules as audit)."""
+    known = _make_known(known_values)
 
     def _processor(_logger: Any, _method_name: str, event_dict: dict[str, Any]) -> dict[str, Any]:
-        return redact_mapping(event_dict, log_sensitive_text=log_sensitive_text)
+        return redact_value(  # type: ignore[no-any-return]
+            {str(k): v for k, v in event_dict.items()}, log_sensitive_text=log_sensitive_text, known=known
+        )
 
     return _processor
 
@@ -193,6 +230,7 @@ def configure_audit_logger(
     *,
     sink: Callable[[str], None] | None = None,
     log_sensitive_text: bool = False,
+    known_values: Iterable[Any] = (),
 ) -> Any:
     """Return a structlog BoundLogger configured with mandatory redaction and JSON rendering."""
     writer = sink if sink is not None else print
@@ -215,7 +253,7 @@ def configure_audit_logger(
         processors=[
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso", utc=True),
-            make_redacting_processor(log_sensitive_text=log_sensitive_text),
+            make_redacting_processor(log_sensitive_text=log_sensitive_text, known_values=known_values),
             structlog.processors.JSONRenderer(),
         ],
     )
@@ -496,9 +534,8 @@ class AuditStore:
             remote_ip=remote_ip,
         )
         ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
-        safe_details = redact_mapping(details or {}, log_sensitive_text=self.log_sensitive_text)
-        safe_details = _mask_known_obj(
-            safe_details, frozenset(self._known_sensitive), _known_pattern(self._known_sensitive)
+        safe_details = redact_mapping(
+            details or {}, log_sensitive_text=self.log_sensitive_text, known_values=self._known_sensitive
         )
         details_str = json.dumps(safe_details, sort_keys=True)
         row = conn.execute("SELECT event_hash FROM audit_events ORDER BY id DESC LIMIT 1").fetchone()
