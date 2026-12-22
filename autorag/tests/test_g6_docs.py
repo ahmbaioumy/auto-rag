@@ -1580,5 +1580,41 @@ class TestFix2Item4Fts5SecureDeleteRawBytes(unittest.TestCase):
                 self.assertNotIn(needle_bytes, fpath.read_bytes(), f"Deleted token found in {fpath.name}")
 
 
+class TestFix2Item5Completeness(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(
+            self.tmp,
+            documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]},
+            retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 8},
+        )
+
+    def test_every_source_word_present_in_at_least_one_piece_both_modes(self) -> None:
+        long_word = "supercalifragilistic_" + ("x" * 40)
+        table_row = "HeaderA\tHeaderB\t98765"
+        body_words = [f"word_{i}" for i in range(95)]
+        source_text = " ".join(body_words[:40] + [long_word] + body_words[40:]) + "\n" + table_row
+        tok_words = body_words + [long_word, "HeaderA", "HeaderB", "98765"]
+        tok = TestStep4TokenizerCuttingVectorsAndAcl._build_word_tokenizer(self.tmp, tok_words, max_length=32)
+
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "complete.docx",
+            format_name="docx",
+            sections=(doc_ingest.ExtractedSection(label="TableSec", text=source_text),),
+            text=source_text,
+            raw_sha256="1" * 64,
+        )
+        gdoc = _gate_doc(doc, svc=self.svc)
+        expected_words = set(gdoc.text.split())
+
+        for mode_tok in (None, tok):
+            cut = doc_ingest.cut_passages_and_pieces(gdoc, doc_id="dc", folder="pub", config=self.cfg, tokenizer=mode_tok, svc=self.svc)
+            covered_words = {w for p in cut.pieces for w in p.text.split()}
+            missing = expected_words - covered_words
+            self.assertEqual(missing, set(), f"Missing words in mode={cut.mode}: {sorted(missing)}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -610,13 +610,14 @@ def cut_passages_and_pieces(
             if tokenizer is not None:
                 enc = tokenizer.encode(p_text, add_special_tokens=False)
                 tok_ids = list(enc.ids)
-                step = body_budget - overlap
-                for start_i in range(0, len(tok_ids), step):
+                start_i = 0
+                while start_i < len(tok_ids):
                     win_ids = tok_ids[start_i : start_i + body_budget]
                     if not win_ids:
-                        continue
+                        break
                     piece_txt = str(tokenizer.decode(win_ids)).strip()
                     if not piece_txt:
+                        start_i += len(win_ids)
                         continue
                     full_len = len(tokenizer.encode(piece_txt, add_special_tokens=True).ids)
                     while full_len > piece_cap and len(win_ids) > 1:
@@ -640,15 +641,16 @@ def cut_passages_and_pieces(
                         )
                     )
                     piece_ord += 1
-                    if start_i + body_budget >= len(tok_ids):
+                    if start_i + len(win_ids) >= len(tok_ids):
                         break
+                    start_i += max(1, len(win_ids) - overlap)
             else:
                 p_words = p_text.split()
-                step = body_budget - overlap
-                for start_i in range(0, len(p_words), step):
+                start_i = 0
+                while start_i < len(p_words):
                     win_words = p_words[start_i : start_i + body_budget]
                     if not win_words:
-                        continue
+                        break
                     piece_txt = " ".join(win_words)
                     pieces.append(
                         PieceItem(
@@ -667,8 +669,9 @@ def cut_passages_and_pieces(
                         )
                     )
                     piece_ord += 1
-                    if start_i + body_budget >= len(p_words):
+                    if start_i + len(win_words) >= len(p_words):
                         break
+                    start_i += max(1, len(win_words) - overlap)
             parent_ord += 1
 
     return CutResult(mode=mode, parents=tuple(parents), pieces=tuple(pieces), gated_sha256=doc.gated_sha256)
