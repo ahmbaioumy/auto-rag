@@ -700,7 +700,7 @@ def test_masking_all_outputs_and_cache_policy_isolation(tmp_path: Path) -> None:
         owner="system",
         subject="mask test",
         scope={"source_id": src_id, "column": "queue_name"},
-        content={"text": f"Customer {hidden} owns queue"},
+        content={"text": f"Customer {hidden} owns queue", "value": "Queue"},
         source=km.ItemSource(kind="sql", locator=src_id),
         provenance=km.Provenance(item_sha256="a" * 64),
         version=1,
@@ -1539,6 +1539,7 @@ def _privacy_world(
     snapshot=None,
     hidden_names: tuple[str, ...] = (),
     loader_names: tuple[str, ...] | None = None,
+    source_kind: str = "pack",  # Rule 2a: a pack item about a hidden field keeps its cleaned text; "sql" -> Rule 2b (unusable)
 ):
     import json
 
@@ -1560,7 +1561,7 @@ def _privacy_world(
             items.append(km.KnowledgeItem(
                 item_id=f"ev-{index}", kind="definition", authority="data_evidence", trust_level="verified",
                 owner="system", subject="synthetic field", scope={"source_id": source_id, "column": column},
-                content={"text": f"Value for {column}", "value": "open"}, source=km.ItemSource(kind="sql", locator=source_id),
+                content={"text": f"Value for {column}", "value": "open"}, source=km.ItemSource(kind=source_kind, locator=source_id),
                 provenance=km.Provenance(item_sha256=f"{index:x}" * 64), version=1,
             ))
         captures.append(coord.build_capture(source_id, items, f"wm-{source_id}", f"c-{source_id}", complete=True, snapshot_at=now))
@@ -1741,34 +1742,58 @@ def test_g5_unknown_discovery_states_refuse(tmp_path: Path, snapshot_state: str)
     assert not res.allowed and res.message_id == "MSG-PRV-01" and not res.answer and not res.evidence_ids
 
 
+def _classification_row(store, source_id: str) -> dict:
+    """The recorded privacy classification of one source in the active generation."""
+    import json
+
+    raw = (store.gen_dir(store.active_generation()) / "source_classifications.json").read_text(encoding="utf-8")
+    return json.loads(raw)[source_id]
+
+
+def _all_stored_items_usable(store) -> bool:
+    """fix19d condition 2: with every item usable, a refusal can only come from the classification (not from Rule 2b)."""
+    parsed = _stored_parsed(store, store.active_generation())
+    return bool(parsed) and all(item["usable"] for item in parsed)
+
+
+def _sensitive_fields(row: dict) -> set[str]:
+    return {str(f["name"]) for f in row.get("fields", []) if f.get("sensitive")}
+
+
 @pytest.mark.parametrize("path", ["file", "loader"])
 def test_g5_empty_loader_or_file_hide_list_refuses_customer_source(tmp_path: Path, path: str) -> None:
-    _, _, orch, now, _ = _privacy_world(
+    _, store, orch, now, _ = _privacy_world(
         tmp_path, {"src_cust": ("customer_email",)}, loader_names=() if path == "loader" else None
     )
     res = _privacy_answer(orch, ("src_cust",), now)
     assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+    row = _classification_row(store, "src_cust")  # fix19d condition 2: the refusal comes from the classification
+    assert _all_stored_items_usable(store) and row["state"] == "has" and "customer_email" in _sensitive_fields(row)
 
 
 @pytest.mark.parametrize("path", ["file", "loader"])
 def test_g5_customer_fields_require_complete_hide_list(tmp_path: Path, path: str) -> None:
-    _, _, orch, now, _ = _privacy_world(
+    _, store, orch, now, _ = _privacy_world(
         tmp_path, {"src_cust": ("customer_email", "email_address")}, hidden_names=("customer_email",),
         loader_names=("customer_email",) if path == "loader" else None,
     )
     res = _privacy_answer(orch, ("src_cust",), now)
     assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+    row = _classification_row(store, "src_cust")  # fix19d condition 2: email_address is sensitive and not on the hide list
+    assert _all_stored_items_usable(store) and row["state"] == "has" and "email_address" in _sensitive_fields(row)
 
 
 @pytest.mark.parametrize("path", ["file", "loader"])
 def test_g5_source_coverage_is_per_source(tmp_path: Path, path: str) -> None:
-    _, _, orch, now, _ = _privacy_world(
+    _, store, orch, now, _ = _privacy_world(
         tmp_path, {"src_a": ("customer_email",), "src_b": ()}, hidden_names=("customer_email",),
         loader_names=("customer_email",) if path == "loader" else None,
     )
     for sources in (("src_b",), ("src_a", "src_b")):
         res = _privacy_answer(orch, sources, now)
         assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+    row_b = _classification_row(store, "src_b")  # fix19d condition 2: src_b has no classification proof; src_a's item is usable
+    assert _all_stored_items_usable(store) and row_b["state"] == "unknown" and row_b["reason"] == "not_classified"
 
 
 @pytest.mark.parametrize("path", ["file", "loader"])
@@ -1779,6 +1804,22 @@ def test_g5_fully_covered_customer_source_still_answers(tmp_path: Path, path: st
     )
     res = _privacy_answer(orch, ("src_cust",), now)
     assert res.allowed and res.answer == "Value for (hidden field)"
+
+
+@pytest.mark.parametrize("path", ["file", "loader"])
+def test_g5_fully_covered_sql_source_item_about_the_hidden_field_refuses(tmp_path: Path, path: str) -> None:
+    """fix19d condition 1 (Rule 2b stays covered on this path): the same world with source kind sql -> the item about the hidden
+    field is unusable, the answer is MSG-PRV-01, empty, without evidence ids, and 'customer_email' is nowhere in the result."""
+    _, store, orch, now, _ = _privacy_world(
+        tmp_path, {"src_cust": ("customer_email",)}, hidden_names=("customer_email",),
+        loader_names=("customer_email",) if path == "loader" else None, source_kind="sql",
+    )
+    res = _privacy_answer(orch, ("src_cust",), now)
+    assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+    assert "customer_email" not in repr(res).casefold()
+    parsed = _stored_parsed(store, store.active_generation())
+    assert len(parsed) == 1 and not parsed[0]["usable"] and parsed[0]["unusable_reason"] == "MSG-PRV-01"
+    _assert_hidden_absent(parsed, names=("customer_email",), values=("open",))
 
 
 @pytest.mark.parametrize("path", ["file", "loader"])
@@ -1879,6 +1920,8 @@ def test_g5_classification_is_rechecked_on_warm_cache(tmp_path: Path, path: str)
         )
     second = _privacy_answer(orch, ("src_cust",), now)
     assert not second.allowed and second.message_id == "MSG-PRV-01" and second.answer == "" and second.evidence_ids == ()
+    assert _all_stored_items_usable(store)  # fix19d condition 2: the refusal comes from the classification, not an unusable item
+    assert "email_address" in _sensitive_fields(_classification_row(store, "src_cust"))
 
 
 def test_g5_old_global_snapshot_does_not_prove_source(tmp_path: Path) -> None:
@@ -1945,7 +1988,7 @@ def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_p
             "columns": ["customer_email", "order_id"],
             "row": {"order_id": 1001},
         },
-        source=km.ItemSource(kind="sql", locator="src_cust"),
+        source=km.ItemSource(kind="pack", locator="src_cust"),
         provenance=km.Provenance(item_sha256="d" * 64),
         version=1,
     )
@@ -1980,6 +2023,9 @@ def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_p
     assert not res_empty.from_cache
     assert res_empty.answer == "" and res_empty.evidence_ids == ()
     assert pack_only_name not in res_empty.answer and "alice@example.com" not in res_empty.answer
+    # fix19d condition 2: the item is usable, so both refusals come from the classification (customer_email not covered).
+    row = _classification_row(store, "src_cust")
+    assert _all_stored_items_usable(store) and row["state"] == "has" and "customer_email" in _sensitive_fields(row)
 
 
 def test_source_with_zero_customer_fields_no_hidelist_answers(tmp_path: Path) -> None:
