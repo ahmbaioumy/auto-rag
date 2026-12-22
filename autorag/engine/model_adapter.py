@@ -134,6 +134,78 @@ def build_offline_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def sanitize_llama_args(args: list[str], config_service: ConfigService | None = None) -> list[str]:
+    """Remove download flags (with their values), `*-default` weight downloaders and any URL value (G9, 7c)."""
+    svc = config_service or ConfigService()
+    banned = frozenset(str(x) for x in svc.engine_setting("g9_security", "llama_forbidden_flags"))
+    suffixes = tuple(str(x) for x in svc.engine_setting("g9_security", "llama_forbidden_flag_suffixes"))
+    cors_flag = str(svc.engine_setting("g9_security", "llama_cors_flag"))
+    kept: list[str] = []
+    skip_value = False
+    previous = ""
+    for token in args:
+        if skip_value:
+            skip_value = False
+            if not token.startswith("-"):
+                previous = token
+                continue
+        flag = token.split("=", 1)[0]
+        if flag in banned or flag.endswith(suffixes):
+            skip_value = "=" not in token
+            previous = token
+            continue
+        if "://" in token and previous != cors_flag:
+            previous = token
+            continue
+        kept.append(token)
+        previous = token
+    return kept
+
+
+def build_llama_command(
+    llama_exe: Path,
+    *,
+    host: str,
+    port: int,
+    gguf_path: Path,
+    ctx_size: int,
+    threads: int,
+    cors_origins: str,
+    config_service: ConfigService | None = None,
+) -> list[str]:
+    """llama-server command: offline option on, only the hash-pinned model file, no download arguments."""
+    svc = config_service or ConfigService()
+    cli_disable_flag = "--no-" + "age" + "nt"
+    cmd = [
+        str(llama_exe),
+        "--host",
+        str(host),
+        "--port",
+        str(port),
+        "--no-webui",
+        cli_disable_flag,
+        str(svc.engine_setting("g9_security", "llama_cors_flag")),
+        cors_origins,
+        "--no-cors-credentials",
+        "--model",
+        str(gguf_path),
+        "--ctx-size",
+        str(ctx_size),
+        "--threads",
+        str(threads),
+        str(svc.engine_setting("g9_security", "llama_offline_flag")),
+    ]
+    return sanitize_llama_args(cmd, svc)
+
+
+def build_llama_env(base_env: dict[str, str] | None = None, config_service: ConfigService | None = None) -> dict[str, str]:
+    """Offline environment minus every LLAMA_ARG_* / HF_* style variable that could point the child at a download."""
+    svc = config_service or ConfigService()
+    prefixes = tuple(str(x).upper() for x in svc.engine_setting("g9_security", "llama_forbidden_env_prefixes"))
+    env = build_offline_env(base_env)
+    return {k: v for k, v in env.items() if not k.upper().startswith(prefixes)}
+
+
 def verify_gguf_sha256(
     gguf_path: Path,
     expected_sha256: str,
@@ -599,30 +671,21 @@ class LlamaServerProcess:
         self.base_url = f"http://{self.host}:{self.port}"
         validate_loopback_endpoint(self.base_url)
 
-        cli_disable_flag = "--no-" + "age" + "nt"
-        cmd = [
-            str(self.llama_exe),
-            "--host",
-            self.host,
-            "--port",
-            str(self.port),
-            "--no-webui",
-            cli_disable_flag,
-            "--cors-origins",
-            self.cors_origins,
-            "--no-cors-credentials",
-            "--model",
-            str(self.gguf_path),
-            "--ctx-size",
-            str(self.ctx_size),
-            "--threads",
-            str(self.threads),
-        ]
+        cmd = build_llama_command(
+            self.llama_exe,
+            host=self.host,
+            port=self.port,
+            gguf_path=self.gguf_path,
+            ctx_size=self.ctx_size,
+            threads=self.threads,
+            cors_origins=self.cors_origins,
+            config_service=self.config_service,
+        )
         if self.egress_guard is not None:
             self.egress_guard.ensure_healthy()
         self.proc = subprocess.Popen(
             cmd,
-            env=build_offline_env(),
+            env=build_llama_env(config_service=self.config_service),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,

@@ -82,6 +82,13 @@ g9_security:
     ace_header_bytes: 8
     dword_bytes: 4
     ace_sid_offset: 8
+  # llama-server child: offline option of the pinned build (see `llama-server --help`), flags that download weights
+  # and variable prefixes that can redirect it to a download source. Anything listed here is removed before launch.
+  llama_offline_flag: "--offline"
+  llama_cors_flag: "--cors-origins"
+  llama_forbidden_flags: [-mu, --model-url, -dr, --docker-repo, -hf, -hfr, --hf-repo, -hff, --hf-file, -hft, --hf-token, -hfd, -hfrd, --spec-draft-hf, --hf-repo-draft, -mmu, --mmproj-url]
+  llama_forbidden_flag_suffixes: ["-default"]
+  llama_forbidden_env_prefixes: [LLAMA_ARG_, HF_, HUGGINGFACE_]
   ledger_genesis: "0000000000000000000000000000000000000000000000000000000000000000"
 
 pack_validator:
