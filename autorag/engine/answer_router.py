@@ -48,7 +48,7 @@ def _words(words: Sequence[str]) -> str:
 
 
 def _metrics(question: str, metrics: Sequence[mb.MetricSpec], settings: RouterSettings) -> tuple[str, ...]:
-    """Longest alias first, no overlaps. A measure named to exclude it, or only to describe a document, is not asked for."""
+    """Longest alias first, no overlaps. A measure named to exclude it, to describe a document, or with its value given is not asked for."""
     cue, out = _words(settings.text_cue_words), _words(settings.exclusion_words)
     excluded = re.compile(rf"\b(?:{out})\s+(?:(?:the|a|an)\s+)?$", re.IGNORECASE)
     describes_after = re.compile(rf"^\s+(?:{cue})\b", re.IGNORECASE)
@@ -63,7 +63,8 @@ def _metrics(question: str, metrics: Sequence[mb.MetricSpec], settings: RouterSe
                 continue
             taken.append((start, end))
             before, after = question[:start], question[end:]
-            if not (excluded.search(before) or describes_after.search(after) or describes_before.search(before)):
+            supplied = re.match(r"\s+\d", after)  # "AHT 90 seconds" gives an input; it does not ask for the stored value
+            if not (supplied or excluded.search(before) or describes_after.search(after) or describes_before.search(before)):
                 found.append((start, metric_id))
     return tuple(dict.fromkeys(metric_id for _, metric_id in sorted(found)))
 

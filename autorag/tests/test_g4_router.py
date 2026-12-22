@@ -100,6 +100,10 @@ class RouteTests(unittest.TestCase):
         out = _route(_question("What is AHT? Note says"))
         self.assertEqual((out.kind, out.metrics, out.parameters), (ar.METRIC, ("AHT",), {}))
 
+    def test_a_value_supplied_by_the_user_is_not_a_request_for_the_stored_measure(self) -> None:
+        out = _route(_question("Workload for 10 answers"))
+        self.assertEqual((out.metrics, out.parameters), ((), {"concurrency": 1}))
+
     def test_parameters(self) -> None:
         self.assertEqual(_route(_question("Same workload with concurrency 2")).parameters, {"concurrency": 2})
         for question in (_question("Calculate the workload using special_concurrency"), _question("Set concurrency to"),
