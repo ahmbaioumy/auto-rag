@@ -564,7 +564,7 @@ def _collect_lists(
 def _scope_names(scope: Mapping[Any, Any], known: frozenset[str], hidden: frozenset[str]) -> list[str]:
     """The field names a scope lists in its string values (join key left out): K2 "names in the scope". Only counted as a list of
     names when it has at least two field names (one name entry is the scope's own subject, handled by the walk)."""
-    names = [v for k, v in scope.items() if k != _SCOPE_JOIN_KEY and _is_field_element(v, known, hidden)]
+    names = [str(_element_name(v)) for k, v in scope.items() if k != _SCOPE_JOIN_KEY and _is_field_element(v, known, hidden)]
     return names if len(names) >= 2 else []
 
 

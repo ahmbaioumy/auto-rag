@@ -307,7 +307,11 @@ def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cl
     }
     cleaner.emptied = False
     update["content"] = cleaner.mapping(item.content, about=about, keep_about_text=keep_text)
-    if about is not None and not keep_text:
+    # Rule 2b decided EITHER here OR already by the split step (`knowledge_refresh._split_ready_items` strips the content's own
+    # name entry and marks the item `usable=False, unusable_reason=MSG-PRV-01`, so `about` can no longer be seen here; fix19e B1).
+    # An item that arrives refused with MSG-PRV-01 is treated the same way (only emptying, never un-refusing).
+    refused_before = not item.usable and item.unusable_reason == MSG_REFUSED
+    if (about is not None and not keep_text) or refused_before:
         # Rule 2b + finding 10: the item-level free text of a data item about a hidden field can hold its values too
         # ("Top customer_id: Cedar"): subject and additivity are emptied, the id becomes a position number.
         update["usable"] = False

@@ -561,13 +561,14 @@ def _dict_nodes(tree) -> list[dict]:
     return found
 
 
-def _through_the_gates(content: dict, scope: dict, plant: str | None, *, source_kind: str = "sql"):
+def _through_the_gates(content: dict, scope: dict, plant: str | None, *, source_kind: str = "sql", **item_fields):
     kr = _kr()
     item = _plain_item().model_copy(update={
         "subject": f"About {plant}" if plant else "About queues",
         "content": content,
         "scope": scope,
         "source": km.ItemSource(kind=source_kind, locator="src_r"),
+        **item_fields,  # fix19e: e.g. item_id / additivity for shape 30 (defaults unchanged)
     })
     [split], _, withheld = kr._split_ready_items([item], frozenset(_HIDDEN))
     record = sensitive.hidden_value_record([v for _, v in withheld], "gen-salt", min_length=4)
@@ -873,16 +874,91 @@ def test_table_form_flat_values_with_visible_names_in_the_scope_stays() -> None:
     assert out.scope == item.scope and out.content == item.content and out.usable
 
 
-_GEN_SHAPES = 30
+# ---- fix19e (Neon final read on 78e9c07): B1 Rule 2b by the content's own name entry, B2 scope name entries ----
+
+_NEON_B1 = "CedarSubj11"
+
+
+def _neon_b1_item(source_kind: str = "sql", additivity: str = f"by {_NEON_B1}") -> km.KnowledgeItem:
+    """Neon's exact payload: a data item about a hidden field through its CONTENT's own name entry; the value only in subject,
+    additivity and item_id."""
+    return _plain_item().model_copy(update={
+        "item_id": f"ev-{_NEON_B1}", "subject": f"Top: {_NEON_B1}", "additivity": additivity,
+        "scope": {"source_id": "src_r"}, "content": {"name": "customer_id", "text": "Most frequent value"},
+        "source": km.ItemSource(kind=source_kind, locator="src_r"),
+    })
+
+
+def test_data_item_about_a_hidden_field_by_its_content_name_keeps_no_subject_id_or_additivity() -> None:
+    """B1. On 78e9c07 the split step stripped the name entry and marked the item, so `_gate_one` no longer saw `about` and skipped
+    the Rule 2b emptying: fails at `assert "cedarsubj11" not in _shown(out)` (subject, additivity and item_id kept it)."""
+    [out] = _through_many([_neon_b1_item()])
+    assert "cedarsubj11" not in _shown(out)
+    assert out.subject == "" and out.additivity is None and out.item_id == "src_r-h1"
+    assert not out.usable and out.unusable_reason == "MSG-PRV-01" and out.content == {}
+
+
+def test_pack_item_about_a_hidden_field_by_its_content_name_keeps_its_subject() -> None:
+    """B1 twin: the same item from a pack (Rule 2a) stays usable and keeps subject and id."""
+    item = _neon_b1_item("pack").model_copy(update={"subject": "Top queue", "item_id": "ev-1", "additivity": None})
+    [out] = _through_many([item])
+    assert out.subject == "Top queue" and out.item_id == "ev-1" and out.usable and out.content == {"text": "Most frequent value"}
+
+
+def test_data_item_about_a_hidden_field_by_its_content_name_leaks_nowhere_after_publish(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """B1 through publish and answer: the planted value is in no stored item, classification file, log, audit row or answer.
+    On 78e9c07 it fails at the last assert (the stored item keeps item_id / subject / additivity with 'CedarSubj11')."""
+    from datetime import datetime as _datetime
+    from datetime import timezone as _tz
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_r",))
+    loader = lambda cfg, reader: _HIDDEN  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+    item = _neon_b1_item(additivity=f"non_additive:by {_NEON_B1}")  # a valid additivity form (the model checks it on build)
+    with caplog.at_level("DEBUG"):
+        pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "fix19e-b1")
+        assert pub.published
+        res = _privacy_answer(orch, ("src_r",), _datetime.now(_tz.utc))
+    classification = (store.gen_dir(pub.generation) / "source_classifications.json").read_text(encoding="utf-8")
+    everything = " ".join([
+        json.dumps(_stored_parsed(store, pub.generation)), classification, json.dumps(store.audit_events(), default=str),
+        caplog.text, res.answer or "", res.historical_label or "", *res.evidence_ids, repr(res), repr(pub),
+        repr(list(orch._cache)),  # noqa: SLF001
+    ])
+    assert _NEON_B1.casefold() not in everything.casefold()
+
+
+def test_table_form_flat_values_with_name_entries_in_the_scope_is_refused() -> None:
+    """B2. On 78e9c07 `_scope_names` kept the raw name-entry dicts, so the hidden name was never seen: `pytest.raises` fails."""
+    scope = {"source_id": "src_r", "c1": {"name": "customer_id"}, "c2": {"name": "fact"}}
+    with pytest.raises(item_gate.GateRefused) as refused:
+        _through_the_gates({"text": "Queue open", "values": ["CedarSc14", "open"]}, scope, None)
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_table_form_flat_values_with_visible_name_entries_in_the_scope_stays() -> None:
+    """B2 twin: visible name entries in the scope + a flat list stay unchanged."""
+    scope = {"source_id": "src_r", "c1": {"name": "fact"}, "c2": {"name": "status"}}
+    item, out = _through_the_gates({"text": "Queue open", "values": ["ok", "open"]}, scope, None)
+    assert out.scope == item.scope and out.content == item.content and out.usable
+
+
+_GEN_SHAPES = 31
 _GEN_SEEDS = range(_GEN_SHAPES * 15)  # 15 seeds per shape (fix19b had 300 seeds for 21 shapes)
 _REFUSED_SHAPES = frozenset({16, 18, 19, 20, 25, 26, 28, 29})  # table forms: MSG-PRV-01 is the only right outcome
 
 
 def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
-    """Fix18b/18c/19/19b/19c generated test: seeds `_GEN_SEEDS` (plain `random.Random(seed)`), depth up to 4, 30 shapes of a hidden
+    """Fix18b/18c/19/19b/19c/19e generated test: seeds `_GEN_SEEDS` (plain `random.Random(seed)`), depth up to 4, 31 shapes of a hidden
     field. Fix19c (K1): the random trees hold no list of lists, so a refusal of a non-table shape is a FAILURE (it can only come
     from the planted shape); table shapes must be refused with MSG-PRV-01. Every shape must reach its check with ALL its seeds.
-    New shapes: 21 finding 1, 22 finding 2, 23 finding 3, 24 finding 5, 25 finding 6, 26 finding 7, 27 finding 9, 28/29 K2."""
+    New shapes: 21 finding 1, 22 finding 2, 23 finding 3, 24 finding 5, 25 finding 6, 26 finding 7, 27 finding 9, 28/29 K2; fix19e: 30 (B1, name entry in content, value only in subject/additivity/item_id)."""
     import random
     from collections import Counter
 
@@ -901,6 +977,7 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
         shape = seed % _GEN_SHAPES
         source_kind = "sql"
         top_key = None
+        item_fields: dict = {}
         if shape == 0:
             node["customer_id"] = rng.choice([plant, {"k": plant}, [plant], {plant: 12}])
         elif shape == 1:
@@ -977,9 +1054,12 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
             root["schema"] = {"customer_id": {"type": rng.choice([{"top": plant}, [plant]])}, "fact": {"type": "text"}}
         elif shape == 28:  # K2: flat values beside names as entries -> refused
             node["tbl"] = {"columns": [{"name": "customer_id"}, {"name": "fact"}], "values": [plant, "open"]}
-        else:  # shape == 29: K2: names in the scope + flat values in the content -> refused
+        elif shape == 29:  # K2: names in the scope + flat values in the content -> refused
             scope["c1"], scope["c2"] = "customer_id", "fact"
             node["values"] = [plant, "open"]
+        else:  # shape == 30: fix19e B1: sql item about a hidden field by its CONTENT's name entry; value only in subject/id/additivity
+            root = {"name": "customer_id", "text": "Most frequent value"}
+            item_fields = {"item_id": f"ev-{plant}", "additivity": f"by {plant}"}
         if shape in _REFUSED_SHAPES:
             try:
                 _through_the_gates(root, scope, plant, source_kind=source_kind)
@@ -992,7 +1072,7 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
                 failures.append((seed, shape, "not refused"))
             continue
         try:
-            _, out = _through_the_gates(root, scope, None if shape == 15 else plant, source_kind=source_kind)
+            _, out = _through_the_gates(root, scope, None if shape == 15 else plant, source_kind=source_kind, **item_fields)
         except item_gate.GateRefused:
             failures.append((seed, shape, "refused"))  # K1: a refusal of a non-table shape is a failure, never a pass
             continue
@@ -1002,7 +1082,7 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
             kept_val = str(out.content.get(top_key or "", ""))
             if "customer_id" in shown or not out.usable or "(hidden field)" not in kept_val or plant.casefold() not in kept_val.casefold():
                 failures.append((seed, shape, "pack text"))
-        elif shape == 14:
+        elif shape in (14, 30):
             if plant.casefold() in shown or "customer_id" in shown or out.usable or out.unusable_reason != "MSG-PRV-01":
                 failures.append((seed, shape, "leak"))
         elif shape == 22:
