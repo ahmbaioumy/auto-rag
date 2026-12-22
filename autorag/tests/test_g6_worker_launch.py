@@ -288,7 +288,15 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
             fake_k32 = mock.MagicMock()
             fake_k32.InitializeProcThreadAttributeList.return_value = True
             fake_k32.UpdateProcThreadAttribute.return_value = True
-            fake_k32.CreateProcessW.return_value = True
+
+            def _fake_create_process(*cp_args):
+                pi_out = cp_args[9]._obj
+                pi_out.hProcess = 101
+                pi_out.hThread = 102
+                pi_out.dwProcessId = 103
+                return True
+
+            fake_k32.CreateProcessW.side_effect = _fake_create_process
             fake_k32.GetDriveTypeW.return_value = 3
             with (
                 mock.patch.object(acw, "_create_or_derive_profile", return_value=(None, "S-1-15-2-41")),
@@ -301,7 +309,7 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
                 mock.patch.object(acw, "_assign_job", side_effect=_capture_job),
                 mock.patch("ctypes.windll.kernel32", fake_k32),
             ):
-                with self.assertRaises(DocRefusal):
+                with self.assertRaises(DocRefusal) as ctx:
                     acw.launch_worker(
                         executable=self.python_exe,
                         args=["-B", "-c", "pass"],
@@ -311,6 +319,7 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
                         work_dir=work,
                         svc=svc,
                     )
+                self.assertIn("stop_after_job", str(ctx.exception))
             self.assertEqual(seen.get("active_process_limit"), 3)
 
     def test_saved_wait_poll_sec_changes_read_poll_interval(self) -> None:
