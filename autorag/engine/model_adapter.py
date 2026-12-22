@@ -174,7 +174,12 @@ def build_llama_command(
     cors_origins: str,
     config_service: ConfigService | None = None,
 ) -> list[str]:
-    """llama-server command: offline option on, only the hash-pinned model file, no download arguments."""
+    """llama-server command: offline option on, only the hash-pinned model file, no download arguments.
+
+    HOLD-G9-7-NATIVE-CHILD (open, bound to S1-N, job limit 1): these arguments and the offline environment REDUCE what the
+    native child can do but do NOT prevent its own network traffic. Preventive blocking of the child is not done here and is
+    not claimed; today a violation is detected by the egress watchdog and the child is stopped afterwards.
+    """
     svc = config_service or ConfigService()
     cli_disable_flag = "--no-" + "age" + "nt"
     cmd = [

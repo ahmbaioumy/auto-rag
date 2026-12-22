@@ -33,3 +33,4 @@ Review findings outside the gate-blocking quality bar are tracked here with file
 | BL-G6-03 | post-POC | LLM-generated contextual prefixes (G6 uses deterministic structural metadata) | `WO-G6-DOCS-plan-v2.md` | G6/G9 plan v2 stamp | open |
 | BL-G9-01 | post-POC | OD-06 network-share backup replication (with OWN-15 shared modes) | `WO-G9-SEC-plan-v2.md` | G6/G9 plan v2 stamp | open |
 | BL-G5-06 | G5 | Proof child-ready 10 s wait flakes on a slow PC | `autorag/proofs/prove_g5_refresh.py:479-482` (g5-build) | G5 review | open |
+| BL-G9-02 | G9 / S1-N | HOLD-G9-7-NATIVE-CHILD (OPEN, not closed): preventive blocking of the native llama-server child's own network traffic; today detect-then-stop only. Bound to S1-N (AppContainer, job limit 1). | `autorag/engine/model_adapter.py` (build_llama_command); `autorag/tests/test_g9_llama_child.py` | G9 fix round 2, finding 7 | open |

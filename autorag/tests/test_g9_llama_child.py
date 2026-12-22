@@ -1,4 +1,8 @@
-"""G9: the llama-server child is started offline, with no download arguments or download-related environment."""
+"""G9: the llama-server child is started offline, with no download arguments or download-related environment.
+
+These tests prove only that. They do NOT prove that the native child cannot open a connection: that preventive blocking is
+HOLD-G9-7-NATIVE-CHILD (open, bound to S1-N job limit 1; see PROJECT_HQ/BACKLOG.md BL-G9-02). Do not read them as closing it.
+"""
 
 from __future__ import annotations
 
@@ -37,6 +41,13 @@ _HOSTILE_ENV = {
 
 
 class TestLlamaChild(unittest.TestCase):
+    def test_native_child_prevention_is_an_open_named_hold(self) -> None:
+        import inspect
+
+        doc = inspect.getdoc(build_llama_command) or ""
+        self.assertIn("HOLD-G9-7-NATIVE-CHILD", doc)
+        self.assertNotIn("closed", doc.lower())
+
     def test_command_is_offline_and_has_only_the_pinned_model(self) -> None:
         cmd = build_llama_command(
             Path("llama-server.exe"), host="127.0.0.1", port=1234, gguf_path=Path("model.gguf"),
