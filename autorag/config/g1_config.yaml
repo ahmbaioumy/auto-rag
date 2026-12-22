@@ -60,6 +60,7 @@ g9_security:
   signing_key_bytes: 32
   password_salt_bytes: 32
   bootstrap_token_bytes: 32
+  account_id_bytes: 16
   hash_scheme: pbkdf2_sha256
   hash_digest: sha256
   hash_separator: "$"

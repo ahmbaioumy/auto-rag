@@ -261,6 +261,43 @@ class TestRevocationLedger(_Base):
             reopened.sign_in("u1", _PW)
 
 
+class TestAccountIdentity(_Base):
+    def test_every_account_gets_immutable_random_id(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        first = self.store.account_id("u1")
+        self.assertEqual(len(first), 32)
+        self.assertNotEqual(first, self.store.account_id("alice"))
+        self.store.reset_password("u1", _PW2)
+        self.store.disable_user("u1")
+        self.assertEqual(self.store.account_id("u1"), first)
+
+    def test_deleted_then_recreated_principal_rejects_the_old_token(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        old_id = self.store.account_id("u1")
+        old_token = self.store.sign_in("u1", _PW)
+        old_generation = self.store.session_generation("u1")
+        self.store.delete_user("u1")
+        self.store.create_user("u1", _PW, roles=("user",))
+        self.assertNotEqual(self.store.account_id("u1"), old_id)
+        self.assertGreater(self.store.session_generation("u1"), old_generation)
+        with self.assertRaises(AuthError) as ctx:
+            self.store.validate(old_token)
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-02")
+        self.assertEqual(self.store.validate(self.store.sign_in("u1", _PW)).principal_id, "u1")
+
+    def test_generations_never_repeat_across_accounts_and_resets(self) -> None:
+        seen: list[int] = []
+        for name in ("a1", "a2", "a3"):
+            self.store.create_user(name, _PW, roles=("user",))
+            seen.append(self.store.session_generation(name))
+        self.store.reset_password("a1", _PW2)
+        seen.append(self.store.session_generation("a1"))
+        self.assertEqual(len(set(seen)), len(seen))
+        self.assertEqual(seen, sorted(seen))
+
+
 _OWNER = "S-1-5-21-111-222-333-1001"
 _OTHER = "S-1-5-21-111-222-333-1002"
 

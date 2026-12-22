@@ -43,6 +43,7 @@ from autorag.engine.config import ConfigService, EngineConfig
 _SECTION = "g9_security"
 _EPOCH_KEY = "acl_epoch"
 _SEEDED_KEY = "roles_seeded"
+_GEN_KEY = "gen_seq"
 _RULE_ID = "CORE-AUTH-01"
 _CAUSE_LOCKED = "locked"
 _LEDGER_FIELDS = ("principal_id", "action", "acl_epoch", "timestamp", "prev_sha256")
@@ -92,7 +93,7 @@ class AuthStore:
     def _init_schema(self) -> None:
         with self._tx() as conn:
             conn.execute(
-                "CREATE TABLE IF NOT EXISTS users (principal_id TEXT PRIMARY KEY, password_hash TEXT NOT NULL, "
+                "CREATE TABLE IF NOT EXISTS users (principal_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, password_hash TEXT NOT NULL, "
                 "active INTEGER NOT NULL, failed_attempts INTEGER NOT NULL, locked_until REAL NOT NULL, "
                 "session_generation INTEGER NOT NULL, must_change INTEGER NOT NULL)"
             )
@@ -103,6 +104,7 @@ class AuthStore:
             )
             conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
             conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, 0)", (_EPOCH_KEY,))
+            conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, 0)", (_GEN_KEY,))
             seeded = conn.execute("SELECT value FROM meta WHERE key = ?", (_SEEDED_KEY,)).fetchone()
             if seeded is None:
                 for item in self.cfg.get("roles.definitions") or []:
@@ -192,6 +194,20 @@ class AuthStore:
         with closing(self._connect()) as conn:
             return self._epoch(conn)
 
+    @staticmethod
+    def _next_generation(conn: sqlite3.Connection) -> int:
+        """Globally increasing session generation: never reused by another account or by a recreated principal."""
+        conn.execute("UPDATE meta SET value = value + 1 WHERE key = ?", (_GEN_KEY,))
+        return int(conn.execute("SELECT value FROM meta WHERE key = ?", (_GEN_KEY,)).fetchone()[0])
+
+    def account_id(self, principal_id: str) -> str:
+        """Immutable random identifier of the account incarnation (a recreated name gets a new one)."""
+        with closing(self._connect()) as conn:
+            row = self._user(conn, principal_id)
+            if row is None:
+                raise deny(self.svc)
+            return str(row["account_id"])
+
     def _user(self, conn: sqlite3.Connection, principal_id: str) -> sqlite3.Row | None:
         return conn.execute("SELECT * FROM users WHERE principal_id = ?", (principal_id,)).fetchone()
 
@@ -265,9 +281,10 @@ class AuthStore:
                 if require_empty and int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]) > 0:
                     raise deny(self.svc)
                 conn.execute(
-                    "INSERT INTO users (principal_id, password_hash, active, failed_attempts, locked_until, "
-                    "session_generation, must_change) VALUES (?, ?, 1, 0, 0, 1, ?)",
-                    (principal_id, stored, int(force)),
+                    "INSERT INTO users (principal_id, account_id, password_hash, active, failed_attempts, "
+                    "locked_until, session_generation, must_change) VALUES (?, ?, ?, 1, 0, 0, ?, ?)",
+                    (principal_id, secrets.token_hex(int(self.svc.engine_setting(_SECTION, "account_id_bytes"))),
+                     stored, self._next_generation(conn), int(force)),
                 )
                 for role in roles:
                     known = conn.execute("SELECT 1 FROM roles WHERE name = ?", (role,)).fetchone()
@@ -362,7 +379,8 @@ class AuthStore:
             epoch = self._epoch(conn) + 1
             conn.execute("UPDATE meta SET value = ? WHERE key = ?", (epoch, _EPOCH_KEY))
             conn.execute(
-                "UPDATE users SET session_generation = session_generation + 1 WHERE principal_id = ?", (principal_id,)
+                "UPDATE users SET session_generation = ? WHERE principal_id = ?",
+                (self._next_generation(conn), principal_id),
             )
             self._guard_last_admin(conn, before)
             self._append_ledger(principal_id, action, epoch)
@@ -380,11 +398,9 @@ class AuthStore:
     def delete_user(self, principal_id: str) -> None:
         def _delete(conn: sqlite3.Connection) -> None:
             conn.execute("DELETE FROM user_roles WHERE principal_id = ?", (principal_id,))
-            conn.execute("UPDATE users SET active = 0 WHERE principal_id = ?", (principal_id,))
+            conn.execute("DELETE FROM users WHERE principal_id = ?", (principal_id,))
 
         self._revoke(principal_id, "delete", _delete, "user_deleted")
-        with self._tx() as conn:
-            conn.execute("DELETE FROM users WHERE principal_id = ?", (principal_id,))
 
     def remove_role(self, principal_id: str, role: str) -> None:
         def _remove(conn: sqlite3.Connection) -> None:
@@ -428,8 +444,8 @@ class AuthStore:
             self._require_user(conn, principal_id)
             conn.execute(
                 "UPDATE users SET password_hash = ?, must_change = ?, failed_attempts = 0, locked_until = 0, "
-                "session_generation = session_generation + 1 WHERE principal_id = ?",
-                (stored, int(must_change), principal_id),
+                "session_generation = ? WHERE principal_id = ?",
+                (stored, int(must_change), self._next_generation(conn), principal_id),
             )
             conn.execute("UPDATE meta SET value = value + 1 WHERE key = ?", (_EPOCH_KEY,))
 
