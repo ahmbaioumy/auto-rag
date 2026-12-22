@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from autorag.proofs import g6_adapter_counter_proof as acp
 
@@ -144,6 +148,86 @@ class TestAdapterCounterHelpers(unittest.TestCase):
         self.assertEqual(len(seen_fail), 3)
         self.assertEqual(res_fail["verdict"]["status"], "inconclusive")
         self.assertIn("not confirmed on this PC", res_fail["verdict"]["wording"])
+
+    def test_retry_cleanup_failure_exits_nonzero_and_never_clean(self) -> None:
+        clean_td = {
+            "remaining_acl_sids": [],
+            "cleanup_errors": [],
+            "profile_delete_hresult": 0,
+        }
+        failed_retry_td = {
+            "remaining_acl_sids": ["S-1-15-2-999"],
+            "cleanup_errors": ["revoke_failed"],
+            "profile_delete_hresult": -2147024891,
+        }
+        teardowns = iter([clean_td, failed_retry_td])
+
+        class _FakeWorker:
+            def __init__(self) -> None:
+                self._td = next(teardowns)
+
+            def write_line(self, _line: str) -> None:
+                return None
+
+            def read_line(self, timeout_sec: float = 15.0) -> str:
+                return "{}"
+
+            def wait(self, timeout_sec: float = 15.0) -> int:
+                return 0
+
+            def teardown(self) -> dict:
+                return dict(self._td)
+
+        def _fake_outside(_script: Path, cmd: dict, _if_idx: int, _all_idx: list[int]) -> dict:
+            mode = cmd["mode"]
+            if mode == "noise":
+                # Attempt 1 (initial) has high noise to trigger retry; attempt 2 (retry) is clean.
+                val = 1000 if len(_outside_calls) == 1 else 20
+            else:
+                val = int(cmd["count"]) + 100
+            return {
+                "adapter_delta": {"OutUcastPkts": val, "wrap_or_reset": False},
+                "transport_wrap_or_reset": False,
+            }
+
+        _outside_calls: list[int] = []
+
+        def _outside_wrapper(script: Path, cmd: dict, if_idx: int, all_idx: list[int]) -> dict:
+            if cmd["mode"] == "noise":
+                _outside_calls.append(1)
+            return _fake_outside(script, cmd, if_idx, all_idx)
+
+        def _fake_inside(_worker: object, cmds: list[dict], _if_idx: int, _all_idx: list[int]) -> list[dict]:
+            return [
+                {
+                    "adapter_delta": {"OutUcastPkts": 5, "wrap_or_reset": False},
+                    "transport_wrap_or_reset": False,
+                }
+                for _ in cmds
+            ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "evidence.json"
+            with (
+                mock.patch.object(acp, "find_route_interface_index", return_value=7),
+                mock.patch.object(acp, "list_all_adapter_indices", return_value=[7]),
+                mock.patch.object(
+                    acp,
+                    "read_adapter_meta",
+                    return_value={"InterfaceIndex": 7, "Alias": "Eth", "Description": "Fake", "Type": 6, "OperStatus": 1},
+                ),
+                mock.patch.object(acp, "_run_outside", side_effect=_outside_wrapper),
+                mock.patch.object(acp, "_run_inside_batch", side_effect=_fake_inside),
+                mock.patch.object(acp.acw, "launch_worker", side_effect=lambda **_kw: _FakeWorker()),
+            ):
+                rc = acp.main(["--targets", "203.0.113.1", "--count", "2000", "--runs", "1", "--output", str(out_path)])
+            rep = json.loads(out_path.read_text(encoding="utf-8"))
+
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(len(rep["teardowns"]), 2)
+        self.assertFalse(rep["teardown_clean"])
+        self.assertFalse(rep["teardown"]["clean"])
+        self.assertEqual(rep["teardowns"][1]["remaining_acl_sids"], ["S-1-15-2-999"])
 
 
 if __name__ == "__main__":

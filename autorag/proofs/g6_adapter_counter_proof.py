@@ -398,6 +398,17 @@ if __name__ == "__main__":
 '''
 
 
+def _is_teardown_clean(td: dict[str, Any] | None) -> bool:
+    """Return True only when ACL SIDs, cleanup errors, and profile delete HRESULT are all clean."""
+    if not td:
+        return False
+    return (
+        not td.get("remaining_acl_sids")
+        and not td.get("cleanup_errors")
+        and td.get("profile_delete_hresult") == 0
+    )
+
+
 def _adapter_diff_fields(a0: dict[str, Any], a1: dict[str, Any]) -> dict[str, Any]:
     fields = ("OutUcastPkts", "OutOctets", "OutNUcastPkts", "OutDiscards", "OutErrors")
     res = _safe_delta({k: int(a0[k]) for k in fields}, {k: int(a1[k]) for k in fields})
@@ -638,6 +649,8 @@ def run_proof(
         "settle_sec": 0.5,
         "targets": {},
         "teardown": None,
+        "teardowns": [],
+        "teardown_clean": False,
     }
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -708,7 +721,9 @@ def run_proof(
             worker.read_line(timeout_sec=15.0)
             worker.wait(timeout_sec=15.0)
         finally:
-            report["teardown"] = worker.teardown()
+            initial_td = worker.teardown()
+            report["teardowns"].append({"worker": "initial", **initial_td})
+            report["teardown"] = initial_td
 
     # Classify strictly from measured per-target evidence (never by IP prefix);
     # retry inconclusive targets with higher packet counts (at most 3 attempts total).
@@ -765,7 +780,8 @@ def run_proof(
                 rw.read_line(timeout_sec=15.0)
                 rw.wait(timeout_sec=15.0)
             finally:
-                rw.teardown()
+                retry_td = rw.teardown()
+                report["teardowns"].append({"worker": f"retry:{target}", **retry_td})
         return {
             "route_if_index": tgt_if,
             "noise": n_runs,
@@ -798,6 +814,13 @@ def run_proof(
         report["targets"][target]["classification_reasons"] = verdict["reasons"]
         report["targets"][target]["attempts"] = 1 + retried["attempts"]
 
+    teardowns = report["teardowns"]
+    all_clean = bool(teardowns) and all(_is_teardown_clean(td) for td in teardowns)
+    report["teardown_clean"] = all_clean
+    if teardowns:
+        failed_td = next((td for td in teardowns if not _is_teardown_clean(td)), teardowns[0])
+        report["teardown"] = {**failed_td, "clean": all_clean, "worker_count": len(teardowns)}
+
     return report
 
 
@@ -818,9 +841,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"adapter": rep["adapter"], "teardown": rep["teardown"]}, indent=2))
+    print(
+        json.dumps(
+            {
+                "adapter": rep["adapter"],
+                "teardown": rep["teardown"],
+                "teardown_clean": rep.get("teardown_clean"),
+            },
+            indent=2,
+        )
+    )
     all_proven = all(t.get("status") == "proven blocked" for t in rep.get("targets", {}).values())
-    return 0 if all_proven else 1
+    all_clean = bool(rep.get("teardown_clean")) and all(
+        _is_teardown_clean(td) for td in rep.get("teardowns", [])
+    )
+    return 0 if (all_proven and all_clean) else 1
 
 
 if __name__ == "__main__":

@@ -40,3 +40,4 @@ Review findings outside the gate-blocking quality bar are tracked here with file
 | BL-G8-01 | post-POC | Chat uploads / Attach button | `WO-G8-UI-plan-v3.md` (OUT); `ACCESS_CONTRACT.md:145` | top PM, Dr.RAG audit 6 | open |
 | BL-G8-02 | post-POC | Charts (bundled Chart.js) | `WO-G8-UI-plan-v3.md` (OUT); `REUSE_MAP.md:28` | top PM, Dr.RAG audit 6 | open |
 | BL-G8-03 | post-POC | Full knowledge explorer (POC keeps the read-only summary) | `WO-G8-UI-plan-v3.md` (OUT); `ACCESS_CONTRACT.md:147` | top PM, Dr.RAG audit 6 | open |
+| BL-G10-01 | G10 | lxml 6.2.1 wheel bundles GNU libiconv (LGPL-2.1) — G10 licence list must cover it (notice + source offer/relinking terms); verify from the wheel itself. | lxml 6.2.1 wheel | top PM (round 3) | open |
