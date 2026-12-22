@@ -554,6 +554,7 @@ class AuditStore:
         remote_port: int,
         timestamp_utc: str | None = None,
         details: dict[str, Any] | None = None,
+        before_commit: Callable[[], None] | None = None,
     ) -> None:
         with closing(self._connect()) as conn:
             conn.execute("PRAGMA synchronous=FULL")
@@ -569,6 +570,12 @@ class AuditStore:
                 timestamp_utc=timestamp_utc,
                 details=details,
             )
+            if before_commit is not None:
+                try:
+                    before_commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
             conn.commit()
 
     def append_event(

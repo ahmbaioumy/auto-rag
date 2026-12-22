@@ -874,17 +874,18 @@ class EgressGuard:
             self._halt_hooks = [h for h in self._halt_hooks if h != hook]
 
     def _set_halted(self) -> None:
-        """Enter EGRESS_HALTED under the process-wide release lock (a release decision in progress finishes first)."""
+        """Set EGRESS_HALTED immediately (before taking RELEASE_LOCK) so new checks stop at once."""
+        self.state = "EGRESS_HALTED"
         with RELEASE_LOCK:
             self.state = "EGRESS_HALTED"
 
     def halt(self, *, reason: str = "", block_info: dict[str, Any] | None = None) -> None:
-        """Transition guard to EGRESS_HALTED and terminate all managed child processes.
+        """Set EGRESS_HALTED and terminate all managed child processes BEFORE taking RELEASE_LOCK.
 
-        Guarantee: once this method returns, no answer is released any more (the release decision and the halt share
-        RELEASE_LOCK). An answer whose release decision completed before the halt is already out and cannot be called back.
+        Guarantee: the stop flag is set and managed children are killed before waiting on RELEASE_LOCK (even if an
+        audit DB write is locked or slow). Once this method returns, no answer is released any more.
         """
-        self._set_halted()
+        self.state = "EGRESS_HALTED"
         if block_info is not None:
             self.last_block = block_info
         elif reason and self.last_block is None:
@@ -905,6 +906,8 @@ class EgressGuard:
                 hook()
             except Exception:
                 pass
+        with RELEASE_LOCK:
+            self.state = "EGRESS_HALTED"
 
     def check_http_target(self, host: str | None, port: int) -> str:
         self.ensure_healthy()

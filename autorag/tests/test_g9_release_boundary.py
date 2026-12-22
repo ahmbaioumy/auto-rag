@@ -15,10 +15,16 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from unittest.mock import patch
+
 import httpx
 
-from autorag.engine.egress_guard import RELEASE_LOCK, EgressBlockedError
+from autorag.engine.audit import AuditStore
+from autorag.engine.company_api_tls import PrincipalContext, send_company_api_request
+from autorag.engine.config import ConfigService
+from autorag.engine.egress_guard import RELEASE_LOCK, EgressBlockedError, EgressGuard
 from autorag.engine.model_adapter import CancelToken, ModelCancelledError, ModelDeadlineError
+from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.tests.test_g9_deadline import _OK, _Rig, _slot
 
 _KEYS = {"intent", "confidence"}
@@ -187,6 +193,7 @@ class TestStopInsideTheDecision(unittest.TestCase):
             self.assertEqual(_ok_count(rig), 1)
 
     def test_deadline_passing_inside_the_decision_does_not_recall_the_answer(self) -> None:
+        # Reversed in G9 round 3 row 8: deadline passing inside the decision / during the success audit MUST refuse.
         with tempfile.TemporaryDirectory() as tmp:
             rig, reached, go = self._parked(tmp)
             deadline = time.monotonic() + 25.0
@@ -197,8 +204,9 @@ class TestStopInsideTheDecision(unittest.TestCase):
                 time.sleep(0.05)
             go.set()
             th.join(60)
-            self.assertIsInstance(out[0], dict)  # the last check passed before the deadline: released, status "ok" matches
-            self.assertEqual(_ok_count(rig), 1)
+            self.assertIsInstance(out[0], ModelDeadlineError)
+            self.assertEqual(_ok_count(rig), 0)
+            self.assertIn("result_discarded_on_stop", _kinds(rig))
 
 
 class TestOneLock(unittest.TestCase):
@@ -229,6 +237,201 @@ class TestOneLock(unittest.TestCase):
             rig.adapter.complete_json("q", _KEYS)
             rig.adapter.complete_json("q", _KEYS)
             self.assertEqual(_ok_count(rig), 2)
+
+    def test_halt_kills_child_while_audit_db_locked(self) -> None:
+        killed = threading.Event()
+
+        class _FakeChild:
+            def stop(self) -> None:
+                killed.set()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rig = _rig(tmp)
+            rig.guard.register_managed_child(_FakeChild())
+            locker = sqlite3.connect(rig.audit.db_path, isolation_level=None)
+            locker.execute("BEGIN IMMEDIATE")
+            try:
+                lock_held = threading.Event()
+                release_lock = threading.Event()
+
+                def _holder() -> None:
+                    with RELEASE_LOCK:
+                        lock_held.set()
+                        release_lock.wait(10)
+
+                holder_th = threading.Thread(target=_holder)
+                holder_th.start()
+                self.assertTrue(lock_held.wait(5))
+                halt_done = threading.Event()
+                halt_th = threading.Thread(target=lambda: (rig.guard.halt(reason="locked db"), halt_done.set()))
+                halt_th.start()
+                self.assertTrue(killed.wait(5.0))
+                self.assertEqual(rig.guard.state, "EGRESS_HALTED")
+                release_lock.set()
+                holder_th.join(5)
+                halt_th.join(5)
+                self.assertTrue(halt_done.is_set())
+            finally:
+                locker.execute("ROLLBACK")
+                locker.close()
+
+
+class _DummyHttpxClient:
+    def __init__(self, response: httpx.Response) -> None:
+        self._response = response
+
+    def __enter__(self) -> _DummyHttpxClient:
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        return False
+
+    def post(self, *args: Any, **kwargs: Any) -> httpx.Response:
+        return self._response
+
+
+class TestSqlReleasePoint(unittest.TestCase):
+    """Row 8: ReadOnlySqlConnector.execute_query refuses when deadline or halt happens during the release audit."""
+
+    def _make_connector(self, root: Path) -> tuple[ReadOnlySqlConnector, AuditStore, EgressGuard]:
+        data_db = root / "data.sqlite"
+        conn = sqlite3.connect(data_db)
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+        conn.execute("INSERT INTO items (id, name) VALUES (1, 'alpha')")
+        conn.commit()
+        conn.close()
+        svc = ConfigService()
+        cfg = svc.load()
+        audit = AuditStore(root / "audit.sqlite")
+        guard = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=root / "audit.sqlite", last_block_path=root / "lb.json")
+        connector = ReadOnlySqlConnector.for_sqlite(
+            data_db, allowed_tables=("items",), config_service=svc, audit_store=audit, egress_guard=guard
+        )
+        self.addCleanup(connector.close)
+        self.assertTrue(connector.test_connection().ok)
+        return connector, audit, guard
+
+    def test_deadline_passing_during_sql_audit_refuses_and_leaves_no_success_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            connector, audit, _guard = self._make_connector(Path(tmp))
+            real_record = audit.record_event
+            deadline = time.monotonic() + 0.5
+
+            def slow_record(**kwargs: Any) -> None:
+                if kwargs.get("kind") == "sql_query_executed":
+                    while time.monotonic() < deadline:
+                        time.sleep(0.02)
+                real_record(**kwargs)
+
+            audit.record_event = slow_record  # type: ignore[method-assign]
+            with self.assertRaises(ModelDeadlineError):
+                connector.execute_query("SELECT id, name FROM items", deadline=deadline)
+            with closing(sqlite3.connect(audit.db_path)) as conn:
+                kinds = [r[0] for r in conn.execute("SELECT event_type FROM audit_events ORDER BY id")]
+            self.assertNotIn("sql_query_executed", kinds)
+            self.assertIn("result_discarded_on_stop", kinds)
+
+    def test_halt_before_sql_release_refuses_and_leaves_no_success_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            connector, audit, guard = self._make_connector(Path(tmp))
+            real_exec = connector._executor._execute  # noqa: SLF001
+
+            def halt_after_exec(*args: Any, **kwargs: Any) -> Any:
+                rows = real_exec(*args, **kwargs)
+                guard.halt(reason="sql halt before release")
+                return rows
+
+            connector._executor._execute = halt_after_exec  # type: ignore[method-assign]  # noqa: SLF001
+            with self.assertRaises(EgressBlockedError):
+                connector.execute_query("SELECT id, name FROM items")
+            with closing(sqlite3.connect(audit.db_path)) as conn:
+                kinds = [r[0] for r in conn.execute("SELECT event_type FROM audit_events ORDER BY id")]
+            self.assertNotIn("sql_query_executed", kinds)
+            self.assertIn("result_discarded_on_halt", kinds)
+
+
+class TestCompanyApiReleasePoint(unittest.TestCase):
+    """Row 8: send_company_api_request refuses when deadline or halt happens during the release audit."""
+
+    def _call(
+        self,
+        root: Path,
+        audit: AuditStore,
+        guard: EgressGuard,
+        *,
+        deadline: float | None = None,
+        on_post: Any | None = None,
+    ) -> dict[str, Any]:
+        svc = ConfigService()
+        cfg = svc.load()
+
+        class _HookClient(_DummyHttpxClient):
+            def post(self, *args: Any, **kwargs: Any) -> httpx.Response:
+                if on_post is not None:
+                    on_post()
+                return self._response
+
+        with (
+            patch("autorag.engine.company_api_tls.ensure_company_api_allowed", lambda *a, **k: None),
+            patch("autorag.engine.company_api_tls.validate_company_api_url", return_value=("api.local", 443)),
+            patch.object(guard, "check_http_target", return_value="127.0.0.1"),
+            patch("autorag.engine.company_api_tls.create_truststore_ssl_context", return_value=None),
+            patch(
+                "autorag.engine.company_api_tls.build_guarded_httpx_client",
+                return_value=_HookClient(httpx.Response(200, json={"ok": True})),
+            ),
+        ):
+            return send_company_api_request(
+                cfg=cfg,
+                guard=guard,
+                audit_store=audit,
+                principal=PrincipalContext(principal_id="u1", roles=("user",)),
+                allowed_roles={"user"},
+                url="https://api.local/v1/ask",
+                model_id="m1",
+                context_text="hello",
+                vault_get_secret=lambda _name: "dummy-key",
+                config_service=svc,
+                deadline=deadline,
+            )
+
+    def test_deadline_passing_during_company_api_audit_refuses_and_leaves_no_success_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            svc = ConfigService()
+            cfg = svc.load()
+            audit = AuditStore(root / "audit.sqlite")
+            guard = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=root / "audit.sqlite", last_block_path=root / "lb.json")
+            real_record = audit.record_event
+            deadline = time.monotonic() + 0.5
+
+            def slow_record(**kwargs: Any) -> None:
+                if kwargs.get("kind") == "company_api_call_released":
+                    while time.monotonic() < deadline:
+                        time.sleep(0.02)
+                real_record(**kwargs)
+
+            audit.record_event = slow_record  # type: ignore[method-assign]
+            with self.assertRaises(ModelDeadlineError):
+                self._call(root, audit, guard, deadline=deadline)
+            with closing(sqlite3.connect(audit.db_path)) as conn:
+                kinds = [r[0] for r in conn.execute("SELECT event_type FROM audit_events ORDER BY id")]
+            self.assertNotIn("company_api_call_released", kinds)
+            self.assertIn("result_discarded_on_stop", kinds)
+
+    def test_halt_before_company_api_release_refuses_and_leaves_no_success_row(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            svc = ConfigService()
+            cfg = svc.load()
+            audit = AuditStore(root / "audit.sqlite")
+            guard = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=root / "audit.sqlite", last_block_path=root / "lb.json")
+            with self.assertRaises(EgressBlockedError):
+                self._call(root, audit, guard, on_post=lambda: guard.halt(reason="api halt before release"))
+            with closing(sqlite3.connect(audit.db_path)) as conn:
+                kinds = [r[0] for r in conn.execute("SELECT event_type FROM audit_events ORDER BY id")]
+            self.assertNotIn("company_api_call_released", kinds)
+            self.assertIn("result_discarded_on_halt", kinds)
 
 
 if __name__ == "__main__":

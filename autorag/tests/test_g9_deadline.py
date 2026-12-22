@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -228,6 +229,29 @@ class TestSingleReleasePoint(unittest.TestCase):
             with self.assertRaises(ModelDeadlineError):
                 rig.adapter.complete_json("q", {"intent", "confidence"}, deadline=t0 + 15.0)
             self.assertLess(len(chunks_sent), 60)  # 120 chunks x 0.5 s = 60 s if the total budget were ignored
+
+    def test_deadline_passing_during_success_audit_never_returns_the_answer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rig = _Rig(Path(tmp), lambda r: httpx.Response(200, json=_OK), _slot(retries=0, timeout=30.0))
+            real_record = rig.audit.record_event
+            deadline = time.monotonic() + 0.5
+
+            def slow_record(**kwargs: Any) -> None:
+                if kwargs.get("kind") == "model_inference":
+                    while time.monotonic() < deadline:
+                        time.sleep(0.02)
+                real_record(**kwargs)
+
+            rig.audit.record_event = slow_record  # type: ignore[method-assign]
+            with self.assertRaises(ModelDeadlineError):
+                rig.adapter.complete_json("q", {"intent", "confidence"}, deadline=deadline)
+            with closing(sqlite3.connect(rig.audit.db_path)) as conn:
+                rows = conn.execute("SELECT event_type, details_json FROM audit_events ORDER BY id").fetchall()
+            self.assertEqual(
+                sum(1 for k, d in rows if k == "model_inference" and '"status": "ok"' in d),
+                0,
+            )
+            self.assertTrue(any(k == "result_discarded_on_stop" for k, _d in rows))
 
 
 if __name__ == "__main__":

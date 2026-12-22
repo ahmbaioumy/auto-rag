@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -349,8 +349,18 @@ class LocalModelAdapter:
         self.egress_guard.allow_loopback_port(port)
         self._slot = new_slot
 
-    def _record_audit(self, *, kind: str, rule_id: str, port: int, details: dict[str, Any]) -> None:
+    def _record_audit(
+        self,
+        *,
+        kind: str,
+        rule_id: str,
+        port: int,
+        details: dict[str, Any],
+        before_commit: Callable[[], None] | None = None,
+    ) -> None:
         if self.audit_store is None:
+            if before_commit is not None:
+                before_commit()
             return
         self.audit_store.record_event(
             kind=kind,
@@ -360,6 +370,7 @@ class LocalModelAdapter:
             remote_ip=str(self.config_service.safety_floor("network.engine_host")),
             remote_port=port,
             details=details,
+            before_commit=before_commit,
         )
 
     def _stop_reason(self, deadline: float | None, cancel: CancelToken | None) -> str | None:
@@ -551,11 +562,11 @@ class LocalModelAdapter:
                                 "db_credentials_in_payload": False,
                             }
                         )
-                        # ONE release point under the process-wide RELEASE_LOCK (shared with cancel() and halt()): the last
-                        # cancel/deadline/halt check, the status record "ok" and the release decision cannot interleave.
-                        # After cancel()/halt() returns nothing new is released; an answer whose decision completed
-                        # earlier is already out and cannot be called back.
+                        # ONE release point under the process-wide RELEASE_LOCK (shared with cancel() and halt()):
+                        # checks -> audit (with pre-commit deadline check so a refused answer leaves NO status="ok" row)
+                        # -> post-audit deadline re-check -> return as the last statement inside the lock.
                         halted: EgressBlockedError | None = None
+                        stop_now: str | None = None
                         with RELEASE_LOCK:
                             stop_now = self._stop_reason(deadline, cancel)
                             try:
@@ -563,18 +574,31 @@ class LocalModelAdapter:
                             except EgressBlockedError as exc:
                                 halted = exc
                             if halted is None and stop_now is None:
-                                self._record_audit(  # status "ok" exists only for an answer that is really released
-                                    kind="model_inference",
-                                    rule_id="CORE-MODEL-01",
-                                    port=port,
-                                    details={
-                                        "slot_name": active.slot_name,
-                                        "engine_type": active.engine_type,
-                                        "attempt": attempt + 1,
-                                        "status": "ok",
-                                        "correlation_id": correlation_id,
-                                    },
-                                )
+                                def _check_deadline_before_commit() -> None:
+                                    if deadline is not None and time.monotonic() >= deadline:
+                                        raise self._stopped("deadline_exceeded", port)
+
+                                try:
+                                    self._record_audit(  # status "ok" exists only for an answer that is really released
+                                        kind="model_inference",
+                                        rule_id="CORE-MODEL-01",
+                                        port=port,
+                                        details={
+                                            "slot_name": active.slot_name,
+                                            "engine_type": active.engine_type,
+                                            "attempt": attempt + 1,
+                                            "status": "ok",
+                                            "correlation_id": correlation_id,
+                                        },
+                                        before_commit=_check_deadline_before_commit,
+                                    )
+                                except ModelDeadlineError:
+                                    stop_now = "deadline_exceeded"
+                                else:
+                                    if deadline is not None and time.monotonic() >= deadline:
+                                        stop_now = "deadline_exceeded"
+                                    else:
+                                        return final
                         if halted is not None:
                             self._record_audit(
                                 kind="result_discarded_on_halt",
@@ -591,7 +615,6 @@ class LocalModelAdapter:
                                 details={"correlation_id": correlation_id, "reason": stop_now},
                             )
                             raise self._stopped(stop_now, port)
-                        return final
                     except ModelStoppedError:
                         raise
                     except (httpx.HTTPError, ModelAdapterError, KeyError, IndexError, TypeError, ValueError) as exc:
