@@ -416,10 +416,12 @@ def _table_blocks(
         if cur_open and (cur_data or not blocks):
             blocks.append(_TableBlock(tuple(cur_lines), tuple(cur_ids), cur_head, not blocks))
         if rep_words + words <= limit:
-            cur_lines, cur_ids, cur_head = [note, head, rows[idx]], [0, idx], 2
+            cur_lines, cur_ids = [note, head, rows[idx]], [0, idx]
+            cur_head = len(cur_lines) - 1  # every line of the block except the data row
             cur_words, cur_data, cur_open = rep_words + words, True, True
         else:
-            blocks.append(_TableBlock((long_note, note, head, rows[idx]), (0, idx), 3, not blocks))
+            long_lines = (long_note, note, head, rows[idx])
+            blocks.append(_TableBlock(long_lines, (0, idx), len(long_lines) - 1, not blocks))
             cur_open = False
     if cur_open and (cur_data or not blocks):
         blocks.append(_TableBlock(tuple(cur_lines), tuple(cur_ids), cur_head, not blocks))

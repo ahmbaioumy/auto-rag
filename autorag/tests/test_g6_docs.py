@@ -3517,7 +3517,7 @@ class TestFix2pTablesStayWholeAndStructureStaysTrue(unittest.TestCase):
         self.assertEqual(doc.sections[1].text.split("\n")[:3], ["in thousands", head, "|---|---|"])
         for sec in doc.sections[2:]:
             self.assertEqual(sec.text.split("\n")[:2], [self.note, head])
-        kept = [ln for s in doc.sections[1:] for ln in s.text.split("\n") if ln.startswith("| R")]
+        kept = [ln for s in doc.sections[1:] for ln in s.text.split("\n") if ln.startswith("| R") and ln[3:4].isdigit()]
         self.assertEqual(kept, rows)  # every row exactly once, whole
         for sec in doc.sections:
             self.assertLessEqual(len(sec.text.split()), self.LIMIT)
