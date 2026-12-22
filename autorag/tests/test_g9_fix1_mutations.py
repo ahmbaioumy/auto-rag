@@ -52,7 +52,14 @@ class TestMutations(unittest.TestCase):
             self.assertFalse(result.skipped, f"regression test skipped: {test_id}")
             self.assertTrue(result.wasSuccessful(), f"baseline must pass: {test_id}: {result.failures + result.errors}")
 
-    def _mutant_dies(self, name: str, ids: Sequence[str], *patches: Any) -> None:
+    def _mutant_dies(
+        self,
+        name: str,
+        ids: Sequence[str],
+        *patches: Any,
+        expected: dict[str, str] | None = None,
+    ) -> None:
+        """Every named test must fail ONLY by its expected assertion; errors, skips or other failures are invalid."""
         with ExitStack() as stack:
             for p in patches:
                 stack.enter_context(p)
@@ -60,7 +67,29 @@ class TestMutations(unittest.TestCase):
                 result = _run(test_id)
                 self.assertGreaterEqual(result.testsRun, 1, test_id)
                 self.assertFalse(result.skipped, f"regression test skipped under mutant {name}: {test_id}")
+                self.assertFalse(
+                    result.errors,
+                    f"MUTANT INVALID ({name}): {test_id} hit setup/import/runtime error: {result.errors}",
+                )
                 self.assertFalse(result.wasSuccessful(), f"MUTANT SURVIVED ({name}): {test_id} still passes")
+                self.assertEqual(
+                    len(result.failures),
+                    1,
+                    f"MUTANT INVALID ({name}): expected exactly 1 assertion failure for {test_id}, got {len(result.failures)}",
+                )
+                failed_case, traceback_text = result.failures[0]
+                self.assertEqual(
+                    failed_case.id(),
+                    test_id,
+                    f"MUTANT INVALID ({name}): expected failure in {test_id}, got {failed_case.id()}",
+                )
+                if expected is not None:
+                    needle = expected[test_id]
+                    self.assertIn(
+                        needle,
+                        traceback_text,
+                        f"MUTANT INVALID ({name}): {test_id} failed on unexpected assertion (expected {needle!r}):\n{traceback_text}",
+                    )
 
     # ---- 1 bootstrap: owner-only DACL, atomic first admin --------------------------------------------------------
     def test_finding_1(self) -> None:
@@ -72,15 +101,34 @@ class TestMutations(unittest.TestCase):
         def ignore_require_empty(self: AuthStore, *args: Any, **kwargs: Any) -> None:
             original(self, *args, **{**kwargs, "require_empty": False})
 
-        self._mutant_dies("require_empty removed", [concurrent], patch.object(AuthStore, "create_user", ignore_require_empty))
-        self._mutant_dies("no owner-only DACL", [dacl], patch("autorag.engine.auth_store.restrict_to_owner", lambda *a, **k: None))
+        self._mutant_dies(
+            "require_empty removed",
+            [concurrent],
+            patch.object(AuthStore, "create_user", ignore_require_empty),
+            expected={concurrent: 'self.assertEqual(outcomes.count("ok"), 1)'},
+        )
+        self._mutant_dies(
+            "no owner-only DACL",
+            [dacl],
+            patch("autorag.engine.auth_store.restrict_to_owner", lambda *a, **k: None),
+            expected={dacl: 'self.assertEqual(acl["sids"], [sid])'},
+        )
 
     # ---- 2 generations never reused -------------------------------------------------------------------------------
     def test_finding_2(self) -> None:
-        ids = [f"{_AS}.TestAccountIdentity.test_deleted_then_recreated_principal_rejects_the_old_token",
-               f"{_AS}.TestAccountIdentity.test_generations_never_repeat_across_accounts_and_resets"]
+        recreated = f"{_AS}.TestAccountIdentity.test_deleted_then_recreated_principal_rejects_the_old_token"
+        never_repeat = f"{_AS}.TestAccountIdentity.test_generations_never_repeat_across_accounts_and_resets"
+        ids = [recreated, never_repeat]
         self._baseline_passes(ids)
-        self._mutant_dies("constant generation", ids, patch.object(AuthStore, "_next_generation", staticmethod(lambda conn: 1)))
+        self._mutant_dies(
+            "constant generation",
+            ids,
+            patch.object(AuthStore, "_next_generation", staticmethod(lambda conn: 1)),
+            expected={
+                recreated: 'self.assertGreater(self.store.session_generation("u1"), old_generation)',
+                never_repeat: "self.assertEqual(len(set(seen)), len(seen))",
+            },
+        )
 
     # ---- 3 password reset is ledgered -----------------------------------------------------------------------------
     def test_finding_3(self) -> None:
@@ -92,7 +140,12 @@ class TestMutations(unittest.TestCase):
             if action != "password_reset":
                 original(self, conn, principal_id, account_id, action, before, arg)
 
-        self._mutant_dies("reset not ledgered", ids, patch.object(AuthStore, "_append_intent", skip_reset))
+        self._mutant_dies(
+            "reset not ledgered",
+            ids,
+            patch.object(AuthStore, "_append_intent", skip_reset),
+            expected={ids[0]: 'self.assertEqual(rec["action"], "password_reset")'},
+        )
 
     # ---- 4 locked / must-change sessions --------------------------------------------------------------------------
     def test_finding_4(self) -> None:
@@ -100,8 +153,13 @@ class TestMutations(unittest.TestCase):
         change = f"{_AS}.TestRestrictedSessions.test_must_change_token_can_only_change_the_password"
         self._baseline_passes([locked, change])
         self._mutant_dies(
-            "no lock / must-change check", [locked, change],
+            "no lock / must-change check",
+            [locked, change],
             patch.object(AuthStore, "validate", _validate_without_lock_and_first_login_checks),
+            expected={
+                locked: "with self.assertRaises(AuthError) as ctx:",
+                change: "with self.assertRaises(AuthError) as ctx:",
+            },
         )
 
     # ---- 5 + N3 one lock for release decision, cancel and halt ------------------------------------------------------
@@ -164,6 +222,84 @@ class TestMutations(unittest.TestCase):
         self._mutant_dies(
             "child wait cap removed", [t05],
             patch("autorag.tests.test_egress_and_audit._CHILD_EXIT_WAIT_SEC", 0.001),
+        )
+
+
+def _dummy_pass_probe() -> None:
+    pass
+
+
+class _HarnessProbeCase(unittest.TestCase):
+    def test_expected_probe(self) -> None:
+        _dummy_pass_probe()
+
+
+class TestMutationHarnessSelfTest(unittest.TestCase):
+    """Row 14 self-tests: _mutant_dies accepts ONLY the expected test id + assertion; errors/other failures are invalid."""
+
+    def test_unrelated_failure_is_not_a_catch(self) -> None:
+        probe_id = f"{__name__}._HarnessProbeCase.test_expected_probe"
+        harness = TestMutations("run")
+        # 1. Unmutated named test must pass first
+        harness._baseline_passes([probe_id])
+
+        # 2. A surviving (still-passing) mutant is rejected
+        with self.assertRaises(AssertionError) as ctx_surv:
+            harness._mutant_dies("no-op", [probe_id], expected={probe_id: "EXPECTED_NEEDLE"})
+        self.assertIn("MUTANT SURVIVED", str(ctx_surv.exception))
+
+        # 3. Setup/import/runtime error is NOT a valid catch
+        def raise_runtime() -> None:
+            raise RuntimeError("boom")
+
+        with self.assertRaises(AssertionError) as ctx_err:
+            harness._mutant_dies(
+                "runtime error",
+                [probe_id],
+                patch(f"{__name__}._dummy_pass_probe", raise_runtime),
+                expected={probe_id: "EXPECTED_NEEDLE"},
+            )
+        self.assertIn("setup/import/runtime error", str(ctx_err.exception))
+
+        # 4. Assertion failure on an UNRELATED assertion is NOT a valid catch
+        def fail_wrong_assertion() -> None:
+            raise AssertionError("unrelated failure text")
+
+        with self.assertRaises(AssertionError) as ctx_wrong:
+            harness._mutant_dies(
+                "wrong assertion",
+                [probe_id],
+                patch(f"{__name__}._dummy_pass_probe", fail_wrong_assertion),
+                expected={probe_id: "EXPECTED_NEEDLE"},
+            )
+        self.assertIn("unexpected assertion", str(ctx_wrong.exception))
+
+        # 5. Failure on a DIFFERENT test id is NOT a valid catch
+        class _WrongCase(unittest.TestCase):
+            def test_other(self) -> None:
+                self.fail("EXPECTED_NEEDLE")
+
+        fake_result = unittest.TestResult()
+        fake_result.testsRun = 1
+        try:
+            _WrongCase("test_other").fail("EXPECTED_NEEDLE")
+        except AssertionError as exc:
+            fake_result.failures.append((_WrongCase("test_other"), str(exc)))
+
+        with self.assertRaises(AssertionError) as ctx_id:
+            with patch(f"{__name__}._run", return_value=fake_result):
+                harness._mutant_dies("wrong id", [probe_id], expected={probe_id: "EXPECTED_NEEDLE"})
+        self.assertIn("expected failure in", str(ctx_id.exception))
+
+        # 6. Exact test id + expected assertion IS a valid catch
+        def fail_expected() -> None:
+            raise AssertionError("EXPECTED_NEEDLE happened")
+
+        harness._mutant_dies(
+            "expected assertion",
+            [probe_id],
+            patch(f"{__name__}._dummy_pass_probe", fail_expected),
+            expected={probe_id: "EXPECTED_NEEDLE"},
         )
 
 
