@@ -1897,7 +1897,30 @@ def test_g5_empty_source_set_is_unknown_and_refuses(tmp_path: Path) -> None:
     acl = kr.AclStore(tmp_path / "acl.sqlite")
     orch = kr.AnswerOrchestrator(store, acl)
     res = _privacy_answer(orch, (), datetime(2026, 12, 21, 8, tzinfo=timezone.utc))
-    assert not res.allowed and res.message_id == "MSG-PRV-01" and not res.answer and not res.evidence_ids
+    # Reversed (was MSG-PRV-01): authorization is checked before privacy; an unauthorized caller gets MSG-ACL-01.
+    assert not res.allowed and res.message_id == "MSG-ACL-01" and not res.answer and not res.evidence_ids
+
+
+def test_g5_authorized_user_with_privacy_failure_still_gets_prv01(tmp_path: Path) -> None:
+    """Privacy stays fail-closed for an AUTHORIZED user on a published generation."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_w",))
+    coord = kr.RefreshCoordinator(store)
+    item = km.KnowledgeItem(
+        item_id="ev-p", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
+        subject="queues", scope={"source_id": "src_w", "column": "fact"}, content={"text": "Queue Elm"},
+        source=km.ItemSource(kind="sql", locator="src_w"), provenance=km.Provenance(item_sha256="a" * 64), version=1,
+    )
+    assert coord.publish([coord.build_capture("src_w", [item], "wm", "c1", complete=True)], "p-run").published
+    # content has no values: the source is unknown to classification, so privacy refuses.
+    orch = kr.AnswerOrchestrator(store, acl)
+    allowed_user = _privacy_answer(orch, ("src_w",), datetime.now(timezone.utc))
+    assert not allowed_user.allowed and allowed_user.message_id == "MSG-PRV-01" and not allowed_user.answer
+    denied_user = orch.answer("Q?", "bob", source_ids=("src_w",), mode=rc.FreshnessMode.HISTORICAL,
+                              now=datetime.now(timezone.utc), max_age_hours=4.0)
+    assert denied_user.message_id == "MSG-ACL-01"
 
 
 def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_path: Path) -> None:

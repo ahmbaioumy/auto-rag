@@ -1324,7 +1324,12 @@ class AnswerOrchestrator:
         try:
             cfg = self._config_service.load()
             mask_enabled = bool(cfg.get("privacy.mask_customer_data"))
-            effective_hidden = self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
+            # Authorization comes first: an unauthorized caller is refused (MSG-ACL-01 by the caller) before any
+            # privacy work, so it learns nothing about the data state. Privacy stays fail-closed for authorized callers.
+            effective_hidden = (
+                self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
+                if auth.allowed else frozenset()
+            )
         except Exception as exc:
             # Refuse on any failure; the type is logged (classification refusals are also audited above).
             _LOG.error("privacy check refused the request: %s", type(exc).__name__)
