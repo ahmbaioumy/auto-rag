@@ -469,3 +469,37 @@ class TestProofConfigCacheContentHash(unittest.TestCase):
             config_loader.load_proof_config(path)
             stamp = config_loader._CACHE[path.resolve()][0]  # noqa: SLF001
             self.assertIn(hashlib.sha256(path.read_bytes()).hexdigest(), stamp)
+
+
+class TestStep2RetrievalChunkAndStrings(unittest.TestCase):
+    def test_retrieval_chunk_defaults_128_16_parent_350_words_and_save_above_model_cap_refused(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_dir = root / "model"
+            model_dir.mkdir()
+            (model_dir / "tokenizer.json").write_text(
+                json.dumps({"truncation": {"max_length": 128}}),
+                encoding="utf-8",
+            )
+            cfg_path = root / "user.yaml"
+            svc = ConfigService(user_config_path=cfg_path)
+            cfg = svc.load()
+            self.assertEqual(cfg.get("retrieval.chunk_max_tokens"), 128)
+            self.assertEqual(cfg.get("retrieval.chunk_overlap_tokens"), 16)
+            self.assertEqual(cfg.get("retrieval.parent_max_words"), 350)
+            self.assertIsNone(cfg.get("retrieval.embedding_max_tokens"))
+
+            with self.assertRaises(ConfigError) as ctx_cap:
+                svc.save(
+                    {"retrieval": {"embedding_model_path": str(model_dir), "chunk_max_tokens": 256}},
+                    target_path=cfg_path,
+                )
+            self.assertIn("128", str(ctx_cap.exception))
+
+    def test_strings_msg_doc_13_free_and_valid(self) -> None:
+        svc = ConfigService()
+        msg = svc.get_message("MSG-DOC-13", words=140, max_words=90)
+        self.assertIn("140", msg)
+        self.assertIn("90", msg)

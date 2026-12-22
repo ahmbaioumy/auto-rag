@@ -282,6 +282,33 @@ class TestPathClassificationAndMigration(unittest.TestCase):
             cfg = ConfigService(user_config_path=target).load()
             self.assertEqual(cfg.get("retrieval.embedding_model_path"), "models/same")
 
+    def test_msg_doc_08_names_refused_setting_all_callers(self) -> None:
+        import yaml
+        from autorag.engine import doc_index, embedding_adapter
+        from autorag.engine.doc_ingest import DocRefusal
+
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_docs_cfg = Path(tmp) / "docs_bad.yaml"
+            bad_docs_cfg.write_text(
+                yaml.safe_dump({"sources": {"documents_watch_folder": r"\\srv\docs"}}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError) as ctx1:
+                ConfigService(user_config_path=bad_docs_cfg).load()
+            self.assertNotIn("embedding model folder", str(ctx1.exception).lower())
+            self.assertIn("documents", str(ctx1.exception).lower())
+
+            with self.assertRaises(DocRefusal) as ctx2:
+                doc_index.load_embedding_provider(r"\\srv\bad_model", expected_hashes={}, svc=svc)
+            self.assertEqual(ctx2.exception.message_id, "MSG-DOC-08")
+            self.assertIn("embedding model folder", str(ctx2.exception).lower())
+
+            with self.assertRaises(DocRefusal) as ctx3:
+                embedding_adapter.verify_model_manifest(r"\\srv\bad_model", expected_hashes={}, svc=svc)
+            self.assertEqual(ctx3.exception.message_id, "MSG-DOC-08")
+            self.assertIn("embedding model folder", str(ctx3.exception).lower())
+
 
 if __name__ == "__main__":
     unittest.main()

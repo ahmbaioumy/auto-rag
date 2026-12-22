@@ -84,10 +84,11 @@ def verify_model_manifest(
     """
     svc = svc or ConfigService()
     raw_str = str(model_path)
+    model_setting = svc.setting_label("retrieval.embedding_model_path")
     try:
         folder = validate_path(raw_str, base=_REPO_ROOT, allow_lan=False, svc=svc)
     except PathRejectedError:
-        refuse(svc, "MSG-DOC-08", path=raw_str)
+        refuse(svc, "MSG-DOC-08", setting=model_setting, path=raw_str)
 
     if require_trusted_pins and not expected_hashes:
         refuse(svc, "MSG-DOC-03", path=raw_str)
@@ -99,7 +100,7 @@ def verify_model_manifest(
     try:
         manifest_path = validate_path(manifest_name, base=folder, allow_lan=False, svc=svc)
     except PathRejectedError:
-        refuse(svc, "MSG-DOC-08", path=manifest_name)
+        refuse(svc, "MSG-DOC-08", setting=model_setting, path=manifest_name)
 
     if not manifest_path.is_file():
         refuse(svc, "MSG-DOC-03", path=raw_str)
@@ -171,7 +172,7 @@ def verify_model_manifest(
         try:
             target = validate_path(rel_name, base=folder, allow_lan=False, svc=svc)
         except PathRejectedError:
-            refuse(svc, "MSG-DOC-08", path=rel_name)
+            refuse(svc, "MSG-DOC-08", setting=model_setting, path=rel_name)
         if not target.is_file():
             refuse(svc, "MSG-DOC-03", path=raw_str)
         actual_digest = _sha256_file(target, chunk_bytes, algorithm)

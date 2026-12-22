@@ -405,6 +405,9 @@ config_guards:
     "knowledge.embedding_model_path": "retrieval.embedding_model_path"
 embedding_verify:
   manifest_name: "manifest.json"
+  tokenizer_filename: "tokenizer.json"
+  truncation_key: "truncation"
+  max_length_key: "max_length"
   allowed_formats: ["onnx"]
   hash_algorithm: "sha256"
   hash_chunk_bytes: 1048576

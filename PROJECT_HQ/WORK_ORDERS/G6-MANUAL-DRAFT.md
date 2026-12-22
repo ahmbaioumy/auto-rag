@@ -13,8 +13,9 @@
 
 ### Search (`retrieval.*`)
 
-- **`retrieval.chunk_max_tokens`** (int `128..2048`, default `512`): Largest document piece, counted in words. Splits happen at headings and paragraphs first.
-- **`retrieval.chunk_overlap_tokens`** (int `0..512`, default `96`): Words repeated between neighbouring pieces. Must be smaller than the piece size (`MSG-DOC-06`).
+- **`retrieval.chunk_max_tokens`** (int `32..2048`, default `128`): Largest document piece in model tokens. Cannot exceed the installed embedding model limit shown in status (`MSG-DOC-14`).
+- **`retrieval.chunk_overlap_tokens`** (int `0..512`, default `16`): Tokens repeated between neighbouring pieces. Must be smaller than the piece size (`MSG-DOC-06`).
+- **`retrieval.parent_max_words`** (int `100..2000`, default `350`): Largest parent passage kept for context, counted in words. Never crosses a section or sheet border.
 - **`retrieval.keyword_top_k`** (int `5..500`, default `50`): Keyword results taken before merging.
 - **`retrieval.vector_top_k`** (int `5..500`, default `50`): Meaning-search results taken before merging (used once embeddings are installed).
 - **`retrieval.fusion_k`** (int `1..200`, default `60`): Constant used to merge keyword and meaning results (Reciprocal Rank Fusion).

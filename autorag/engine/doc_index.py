@@ -176,10 +176,11 @@ def load_embedding_provider(
     from autorag.engine import embedding_adapter
 
     svc = svc or ConfigService()
+    model_setting = svc.setting_label("retrieval.embedding_model_path")
     try:
         folder = validate_path(model_path, base=_REPO_ROOT, allow_lan=False, svc=svc)
     except PathRejectedError:
-        refuse(svc, "MSG-DOC-08", path=str(model_path))
+        refuse(svc, "MSG-DOC-08", setting=model_setting, path=str(model_path))
     manifest = folder / str(_setting(svc, "embedding_manifest_name"))
     if not folder.is_dir() or not manifest.is_file():
         refuse(svc, "MSG-DOC-03", path=str(model_path))

@@ -566,13 +566,17 @@ class ConfigService:
                 try:
                     validate_path(value, base=_REPO_ROOT, allow_lan=False, svc=self)
                 except PathRejectedError as exc:
-                    raise ConfigError(self.get_message("MSG-DOC-08", path=value)) from exc
+                    raise ConfigError(
+                        self.get_message("MSG-DOC-08", setting=self.setting_label(str(dotted)), path=value)
+                    ) from exc
         for dotted in self.engine_setting("config_guards", "lan_allowed_path_keys"):
             for value in _iter_path_values(cfg, str(dotted)):
                 try:
                     validate_path(value, base=_REPO_ROOT, allow_lan=True, svc=self)
                 except PathRejectedError as exc:
-                    raise ConfigError(self.get_message("MSG-DOC-08", path=value)) from exc
+                    raise ConfigError(
+                        self.get_message("MSG-DOC-08", setting=self.setting_label(str(dotted)), path=value)
+                    ) from exc
 
         # 3. Enforce explicit safety floors (read from locked schema defaults) & feature gates.
         locked_mode = self.safety_floor("app.deployment_mode")
@@ -656,7 +660,11 @@ class ConfigService:
             has_new, new_val = _get_overlay_value(result, str(new_key))
             if has_old and has_new and old_val != new_val:
                 raise ConfigError(
-                    self.get_message("MSG-DOC-08", path=f"{old_key}={old_val} vs {new_key}={new_val}")
+                    self.get_message(
+                        "MSG-DOC-08",
+                        setting=self.setting_label(str(new_key)),
+                        path=f"{old_key}={old_val} vs {new_key}={new_val}",
+                    )
                 )
             if has_old and not has_new and old_val is not None:
                 _set_overlay_value(result, str(new_key), old_val)
@@ -678,6 +686,40 @@ class ConfigService:
         # OFF-N1-009: v6-defaults.json is strictly inert design metadata and never merged.
         return self._validate_and_build(merged, unlocked_proof_keys=unlocked_proof_keys)
 
+    def setting_label(self, dotted: str) -> str:
+        """Return schema admin_label for a dotted key, falling back to the dotted key."""
+        clean = dotted.replace("[]", "")
+        parts = clean.split(".", 1)
+        if len(parts) == 2:  # noqa: PLR2004
+            spec = self._schema.get(parts[0], {}).get(parts[1], {})
+            if isinstance(spec, dict) and spec.get("admin_label"):
+                return str(spec["admin_label"])
+        return dotted
+
+    def installed_model_max_tokens(self, cfg: EngineConfig) -> int | None:
+        """Read max_length from the installed embedding model's tokenizer.json, if present."""
+        import json
+
+        raw_path = cfg.get("retrieval.embedding_model_path")
+        if not raw_path:
+            return None
+        folder = _resolve_repo_path(str(raw_path))
+        tok_name = str(self.engine_setting("embedding_verify", "tokenizer_filename"))
+        tok_path = folder / tok_name
+        if not tok_path.is_file():
+            return None
+        try:
+            data = json.loads(tok_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        trunc_key = str(self.engine_setting("embedding_verify", "truncation_key"))
+        max_key = str(self.engine_setting("embedding_verify", "max_length_key"))
+        trunc = data.get(trunc_key) if isinstance(data, dict) else None
+        val = trunc.get(max_key) if isinstance(trunc, dict) else None
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+        return None
+
     def save(
         self,
         updates: dict[str, Any],
@@ -691,6 +733,13 @@ class ConfigService:
         current = self.load().to_dict()
         candidate = _deep_merge(current, updates)
         validated = self._validate_and_build(candidate)
+        piece_max = int(validated.get("retrieval.chunk_max_tokens"))
+        overlap = int(validated.get("retrieval.chunk_overlap_tokens"))
+        if overlap >= piece_max:
+            raise ConfigError(self.get_message("MSG-DOC-06"))
+        model_cap = self.installed_model_max_tokens(validated)
+        if model_cap is not None and piece_max > model_cap:
+            raise ConfigError(self.get_message("MSG-DOC-14", value=piece_max, model_cap=model_cap))
 
         dest.parent.mkdir(parents=True, exist_ok=True)
         payload = yaml.safe_dump(validated.to_dict(), sort_keys=False, allow_unicode=True)

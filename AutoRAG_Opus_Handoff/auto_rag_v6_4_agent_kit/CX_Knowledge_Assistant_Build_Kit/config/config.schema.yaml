@@ -2667,28 +2667,41 @@ answer:
 retrieval:
   chunk_max_tokens:
     type: int
-    default: 512
+    default: 128
     range:
-    - 128
+    - 32
     - 2048
     screen: Knowledge > Documents > Advanced
-    help: Largest document piece. Documents are split at headings and paragraphs first.
+    help: Largest document piece in model tokens (capped by the installed embedding model limit).
     admin_label: Max document chunk size (tokens)
-    description: Largest document piece. Documents are split at headings and paragraphs first.
-    recommended: 512
+    description: Largest document piece in model tokens, capped by the installed embedding model limit shown in status.
+    recommended: 128
     group: retrieval
     tier: Advanced
   chunk_overlap_tokens:
     type: int
-    default: 96
+    default: 16
     range:
     - 0
     - 512
     screen: Knowledge > Documents > Advanced
-    help: Text repeated between neighbouring pieces so meaning is not cut.
+    help: Text repeated between neighbouring pieces so meaning is not cut. Must be smaller than the piece size.
     admin_label: Document chunk overlap (tokens)
-    description: Text repeated between neighbouring pieces so meaning is not cut.
-    recommended: 96
+    description: Text repeated between neighbouring pieces so meaning is not cut. Must stay below the piece size.
+    recommended: 16
+    group: retrieval
+    tier: Advanced
+  parent_max_words:
+    type: int
+    default: 350
+    range:
+    - 100
+    - 2000
+    screen: Knowledge > Documents > Advanced
+    help: Largest parent passage kept for context, counted in words. Never crosses a section or sheet border.
+    admin_label: Max parent passage size (words)
+    description: Largest parent passage kept for context, counted in words, without crossing a section or sheet border.
+    recommended: 350
     group: retrieval
     tier: Advanced
   keyword_top_k:

@@ -301,8 +301,9 @@ answer:
   assumption_sensitivity_tolerance: 0.01
   ask_when_ambiguous: true
 retrieval:
-  chunk_max_tokens: 512
-  chunk_overlap_tokens: 96
+  chunk_max_tokens: 128
+  chunk_overlap_tokens: 16
+  parent_max_words: 350
   keyword_top_k: 50
   vector_top_k: 50
   fusion_k: 60
