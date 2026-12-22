@@ -16,3 +16,4 @@ Fix 2d (Dr.RAG audit 25 + top PM, 2026-12-22): 1aba8e8. UNTESTED until the runne
 Fix 2e (Dr.RAG audit 26 + top PM, 2026-12-22): 6f4ccfa. UNTESTED until the runner.
 Fix 2f (test_config real fault + top PM, 2026-12-22): 4868bfd. UNTESTED until the runner.
 Fix 2g (G6 run 3 + top PM ruling 2026-12-22): base a650c79; commit wo-g6-sb1-fix2g-UNTESTED (items a, c, d, e, f; b untouched; g already satisfied by ccd8dd6 + 4a64959). UNTESTED until the runner.
+Fix 2h (top PM rulings 2026-12-22: G6 run 4 + the no-user-site rule): base a738706; commit 635a50b (wo-g6-sb1-fix2h-UNTESTED). Items 1-8 applied (no temp.allowed_ids writes, json_each, explicit read tx in finally, exact overlapping-rights assertions, split MSG-DOC-03/MSG-DOC-09 test, PYTHONNOUSERSITE=1 in child env + planted pkg test, drop unused text from grouped_search SELECT, 12 wheels docs, BL-G10-03 & BL-G7-01). UNTESTED until the runner.
