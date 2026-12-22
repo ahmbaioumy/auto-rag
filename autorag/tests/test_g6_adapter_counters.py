@@ -61,7 +61,7 @@ class TestAdapterCounterHelpers(unittest.TestCase):
         data = self._make_target_fixture(outside_ucast=15, inside_ucast=5, noise_ucast=20)
         res = acp.classify_target_result(data, expected_count=2000)
         self.assertEqual(res["status"], "HOLD")
-        self.assertIn("blocked by Windows design, not observed", res["wording"])
+        self.assertIn("not proven", res["wording"])
         self.assertTrue(any(r.startswith("weak_outside_") for r in res["reasons"]))
 
     def test_classify_target_high_inside_delta_returns_hold(self) -> None:

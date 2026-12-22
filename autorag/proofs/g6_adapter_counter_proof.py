@@ -418,7 +418,7 @@ def classify_target_result(
     if not noise_runs:
         return {
             "status": "HOLD",
-            "wording": "blocked by Windows design, not observed (HOLD — missing noise baseline)",
+            "wording": "not proven (HOLD — missing noise baseline)",
             "reasons": ["missing_noise"],
         }
     noise_max = max(int(r["adapter_delta"]["OutUcastPkts"]) for r in noise_runs)
@@ -448,10 +448,7 @@ def classify_target_result(
     if reasons:
         return {
             "status": "HOLD",
-            "wording": (
-                "blocked by Windows design, not observed "
-                f"(HOLD — unproven: {', '.join(reasons)})"
-            ),
+            "wording": f"not proven — blocked by Windows design, not observed (HOLD: {', '.join(reasons)})",
             "reasons": reasons,
         }
     return {
