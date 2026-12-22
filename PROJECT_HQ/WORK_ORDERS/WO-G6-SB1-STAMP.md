@@ -2,7 +2,7 @@
 # WO-G6-SB1 STAMP
 PM (gates PM, Opus) approves WO-G6-SB1-plan.md v2 for implementation, 2026-12-22.
 Plan sha256: e4d5914bfa89900e701bb02b791c4c918ec8abd84e22e85082928350fc14409b
-Base: g6-build d982775 (step 0 green: 10 files, 158 tests, 0 skipped).
+Base: g6-build d982775 (step 0 green: 10 files, 158 tests, 0 skipped; note: test_config was NOT run in step 0 — the run-G6-files JUnit set has 10 files and no test_config, so any "step 0 passed test_config" claim was wrong).
 Reviews: v1 Neon FAIL + claude-alt Sonnet FAIL; v2 Neon verify PASS (no new blocker).
 Rulings applied: top PM rulings 2026-12-22 (Q1-Q3, a-e).
 Conditions: Phase A pure functions only until G5's item_gate is merged; a missing gate refuses; the 9 G7 files are opened by the runner only and never given to the builder; tests first per step; PROCESS RULE 2; one writer.
@@ -14,3 +14,4 @@ Fix 2b (Dr.RAG audit 24 + PM, 2026-12-22): 155163c. UNTESTED until the runner.
 Fix 2c (OWN-21 round 2 review, 2026-12-22): 53fb16e. UNTESTED until the runner.
 Fix 2d (Dr.RAG audit 25 + top PM, 2026-12-22): 1aba8e8. UNTESTED until the runner.
 Fix 2e (Dr.RAG audit 26 + top PM, 2026-12-22): 6f4ccfa. UNTESTED until the runner.
+Fix 2f (test_config real fault + top PM, 2026-12-22): 4868bfd. UNTESTED until the runner.
