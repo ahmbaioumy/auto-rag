@@ -463,5 +463,95 @@ class TestLiteralScanCoversNewFiles(unittest.TestCase):
             self.assertEqual(test_literal_scan.scan_python_file(_ENGINE / name), [], name)
 
 
+class TestStep1PureExtractors(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp)
+
+    def test_pure_extract_docx_pdf_xlsx_synthetic_fixtures(self) -> None:
+        from autorag.tests.fixtures.g6 import builders
+
+        docx_paths = [
+            builders.make_docx(self.tmp / f"d{i}.docx", title=f"Doc {i}", headings_and_bodies=[(f"Sec {i}", f"Alpha body {i}")])
+            for i in range(1, 4)
+        ]
+        pdf_paths = [
+            builders.make_text_pdf(self.tmp / f"p{i}.pdf", pages=[f"PDF page one {i}", f"PDF page two {i}"])
+            for i in range(1, 4)
+        ]
+        xlsx_paths = [
+            builders.make_xlsx(self.tmp / f"x{i}.xlsx", sheets={"Summary": [["Metric", "Val"], [f"Item{i}", i * 10]]})
+            for i in range(1, 4)
+        ]
+        for p in (*docx_paths, *pdf_paths, *xlsx_paths):
+            doc = doc_ingest.extract_document(p, config=self.cfg, svc=self.svc)
+            self.assertTrue(doc.text.strip(), f"Empty text for {p.name}")
+            self.assertGreaterEqual(len(doc.sections), 1, f"No sections for {p.name}")
+            self.assertEqual(len(doc.raw_sha256), 64)
+
+    def test_lxml_xxe_external_link_blocked(self) -> None:
+        from autorag.tests.fixtures.g6 import builders
+
+        xxe_docx = builders.make_xxe_docx(self.tmp / "xxe.docx")
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx1:
+            doc_ingest.extract_document(xxe_docx, config=self.cfg, svc=self.svc)
+        self.assertEqual(ctx1.exception.message_id, "MSG-DOC-05")
+
+        ext_xlsx = builders.make_external_link_xlsx(self.tmp / "ext.xlsx")
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx2:
+            doc_ingest.extract_document(ext_xlsx, config=self.cfg, svc=self.svc)
+        self.assertEqual(ctx2.exception.message_id, "MSG-DOC-05")
+
+    def test_xlsx_hidden_merged_none_and_uncached_formula_safety(self) -> None:
+        import openpyxl
+
+        wb_path = self.tmp / "safety.xlsx"
+        wb = openpyxl.Workbook()
+        ws_vis = wb.active
+        ws_vis.title = "Visible"
+        ws_vis["A1"] = "Header"
+        ws_vis["B1"] = None
+        ws_vis.merge_cells("A1:B1")
+        ws_vis["A2"] = "SecretHiddenRow"
+        ws_vis.row_dimensions[2].hidden = True
+        ws_vis["A3"] = "BlankCell"
+        ws_vis["B3"] = None
+        ws_vis["A4"] = "FormulaNoCache"
+        ws_vis["B4"] = "=SUM(1,2)"
+
+        ws_hid = wb.create_sheet("HiddenSheet")
+        ws_hid.sheet_state = "hidden"
+        ws_hid["A1"] = "HiddenSheetSecret"
+        wb.save(str(wb_path))
+
+        doc = doc_ingest.extract_document(wb_path, config=self.cfg, svc=self.svc)
+        self.assertNotIn("HiddenSheetSecret", doc.text)
+        self.assertNotIn("SecretHiddenRow", doc.text)
+        self.assertIn("Header", doc.text)
+        self.assertNotIn("BlankCell\t0", doc.text)
+        self.assertTrue(any(sec.has_uncached_formula for sec in doc.sections))
+        self.assertIn("B4", doc.sections[0].uncached_formula_cells)
+
+    def test_corrupt_encrypted_image_only_refuse_fail_closed(self) -> None:
+        from autorag.tests.fixtures.g6 import builders
+
+        corrupt_pdf = _write(self.tmp, "corrupt.pdf", b"%PDF-1.4\nnot-a-valid-xref")
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx_corrupt:
+            doc_ingest.extract_document(corrupt_pdf, config=self.cfg, svc=self.svc)
+        self.assertEqual(ctx_corrupt.exception.message_id, "MSG-DOC-05")
+
+        img_pdf = builders.make_image_only_pdf(self.tmp / "scan.pdf")
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx_img:
+            doc_ingest.extract_document(img_pdf, config=self.cfg, svc=self.svc)
+        self.assertEqual(ctx_img.exception.message_id, "MSG-DOC-02")
+
+        corrupt_docx = _write(self.tmp, "bad.docx", b"not-a-zip")
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx_docx:
+            doc_ingest.extract_document(corrupt_docx, config=self.cfg, svc=self.svc)
+        self.assertEqual(ctx_docx.exception.message_id, "MSG-DOC-05")
+
+
 if __name__ == "__main__":
     unittest.main()

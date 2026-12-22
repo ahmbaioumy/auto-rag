@@ -331,7 +331,14 @@ discovery_report:
 # WO-G6-DOCS S1-A: document ingestion + keyword index (OWN-10: no operational literals in engine code).
 doc_ingest:
   text_extensions: [".txt", ".md", ".markdown"]
+  office_extensions: [".docx", ".pdf", ".xlsx"]
   image_extensions: [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"]
+  xml_extensions: [".xml", ".rels"]
+  forbidden_xml_markers: ["<!DOCTYPE", "<!ENTITY", 'TargetMode="External"', "TargetMode='External'"]
+  xlsx_visible_state: "visible"
+  xlsx_cell_separator: "\t"
+  xlsx_uncached_formula_token: "[uncached_formula]"
+  pdf_page_label_prefix: "Page "
   bytes_per_mb: 1048576
   heading_pattern: "^(#{1,6})[ \\t]+(.+?)[ \\t]*#*[ \\t]*$"
   word_pattern: "\\S+"

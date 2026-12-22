@@ -7,7 +7,9 @@ Headings and the document title form a separate, non-quotable structural prefix;
 from __future__ import annotations
 
 import hashlib
+import io
 import re
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
@@ -57,6 +59,23 @@ class Chunk:
     deny_roles: tuple[str, ...]
     admin_only: bool
     authoritative: bool
+
+
+@dataclass(frozen=True)
+class ExtractedSection:
+    label: str
+    text: str
+    has_uncached_formula: bool = False
+    uncached_formula_cells: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ExtractedDocument:
+    source_path: Path
+    format_name: str
+    sections: tuple[ExtractedSection, ...]
+    text: str
+    raw_sha256: str
 
 
 def chunk_text(
@@ -207,6 +226,234 @@ def read_supported_text(path: Path, *, config: EngineConfig, svc: ConfigService)
         return raw.decode("utf-8-sig"), hashlib.sha256(raw).hexdigest()
     except UnicodeDecodeError:
         refuse(svc, "MSG-DOC-05", name=path.name)
+
+
+def _validate_ooxml_archive(raw: bytes, *, path: Path, svc: ConfigService) -> None:
+    """Validate OOXML zip entries with hardened lxml flags and block DTD/XXE/external links."""
+    from lxml import etree
+
+    xml_exts = tuple(str(e).lower() for e in _setting(svc, "xml_extensions"))
+    forbidden = tuple(str(m).encode("utf-8") for m in _setting(svc, "forbidden_xml_markers"))
+    parser = etree.XMLParser(
+        no_network=True,
+        resolve_entities=False,
+        load_dtd=False,
+        dtd_validation=False,
+        huge_tree=False,
+    )
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+            for name in zf.namelist():
+                if not name.lower().endswith(xml_exts):
+                    continue
+                entry_bytes = zf.read(name)
+                if any(marker in entry_bytes for marker in forbidden):
+                    refuse(svc, "MSG-DOC-05", name=path.name)
+                etree.fromstring(entry_bytes, parser=parser)
+    except DocRefusal:
+        raise
+    except Exception:
+        refuse(svc, "MSG-DOC-05", name=path.name)
+
+
+def _extract_docx(path: Path, raw: bytes, svc: ConfigService) -> tuple[ExtractedSection, ...]:
+    _validate_ooxml_archive(raw, path=path, svc=svc)
+    try:
+        import docx
+
+        document = docx.Document(io.BytesIO(raw))
+    except Exception:
+        refuse(svc, "MSG-DOC-05", name=path.name)
+
+    sections: list[ExtractedSection] = []
+    current_label = path.stem
+    buf: list[str] = []
+    for para in document.paragraphs:
+        txt = para.text.strip()
+        if not txt:
+            continue
+        style_name = getattr(getattr(para, "style", None), "name", "") or ""
+        if style_name.startswith("Heading"):
+            if buf:
+                sections.append(ExtractedSection(label=current_label, text="\n".join(buf)))
+                buf = []
+            current_label = txt
+        else:
+            buf.append(txt)
+    cell_sep = str(_setting(svc, "xlsx_cell_separator"))
+    for table in document.tables:
+        for row in table.rows:
+            cells = [c.text.strip() for c in row.cells if c.text.strip()]
+            if cells:
+                buf.append(cell_sep.join(cells))
+    if buf:
+        sections.append(ExtractedSection(label=current_label, text="\n".join(buf)))
+    if not sections:
+        refuse(svc, "MSG-DOC-05", name=path.name)
+    return tuple(sections)
+
+
+def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService) -> tuple[ExtractedSection, ...]:
+    _validate_ooxml_archive(raw, path=path, svc=svc)
+    import openpyxl
+
+    wb_val = None
+    wb_f = None
+    try:
+        wb_val = openpyxl.load_workbook(io.BytesIO(raw), data_only=True, read_only=False)
+        wb_f = openpyxl.load_workbook(io.BytesIO(raw), data_only=False, read_only=False)
+        visible_state = str(_setting(svc, "xlsx_visible_state"))
+        cell_sep = str(_setting(svc, "xlsx_cell_separator"))
+        uncached_tok = str(_setting(svc, "xlsx_uncached_formula_token"))
+        sections: list[ExtractedSection] = []
+        for sheet_name in wb_val.sheetnames:
+            ws_val = wb_val[sheet_name]
+            ws_f = wb_f[sheet_name]
+            if getattr(ws_val, "sheet_state", visible_state) != visible_state:
+                continue
+            merged_anchors: dict[tuple[int, int], tuple[int, int]] = {}
+            for mrange in ws_val.merged_cells.ranges:
+                anchor = (mrange.min_row, mrange.min_col)
+                for r in range(mrange.min_row, mrange.max_row + 1):
+                    for c in range(mrange.min_col, mrange.max_col + 1):
+                        merged_anchors[(r, c)] = anchor
+
+            lines: list[str] = []
+            uncached_cells: list[str] = []
+            for r_idx in range(1, ws_val.max_row + 1):
+                r_dim = ws_val.row_dimensions.get(r_idx)
+                if r_dim is not None and bool(getattr(r_dim, "hidden", False)):
+                    continue
+                row_vals: list[str] = []
+                for c_idx in range(1, ws_val.max_column + 1):
+                    if merged_anchors.get((r_idx, c_idx), (r_idx, c_idx)) != (r_idx, c_idx):
+                        continue
+                    v_cell = ws_val.cell(row=r_idx, column=c_idx)
+                    f_cell = ws_f.cell(row=r_idx, column=c_idx)
+                    f_val = f_cell.value
+                    v_val = v_cell.value
+                    if isinstance(f_val, str) and f_val.startswith("=") and v_val is None:
+                        uncached_cells.append(str(v_cell.coordinate))
+                        row_vals.append(uncached_tok)
+                    elif v_val is not None:
+                        s_val = str(v_val).strip()
+                        if s_val:
+                            row_vals.append(s_val)
+                if row_vals:
+                    lines.append(cell_sep.join(row_vals))
+            if lines or uncached_cells:
+                sections.append(
+                    ExtractedSection(
+                        label=sheet_name,
+                        text="\n".join(lines),
+                        has_uncached_formula=bool(uncached_cells),
+                        uncached_formula_cells=tuple(uncached_cells),
+                    )
+                )
+        if not sections:
+            refuse(svc, "MSG-DOC-05", name=path.name)
+        return tuple(sections)
+    except DocRefusal:
+        raise
+    except Exception:
+        refuse(svc, "MSG-DOC-05", name=path.name)
+    finally:
+        for wb in (wb_val, wb_f):
+            if wb is not None:
+                try:
+                    wb.close()
+                except Exception:
+                    pass
+
+
+def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[ExtractedSection, ...]:
+    import pypdfium2
+
+    pdf = None
+    try:
+        pdf = pypdfium2.PdfDocument(raw)
+    except Exception:
+        refuse(svc, "MSG-DOC-05", name=path.name)
+
+    page_prefix = str(_setting(svc, "pdf_page_label_prefix"))
+    sections: list[ExtractedSection] = []
+    try:
+        for idx, page in enumerate(pdf):
+            textpage = None
+            try:
+                textpage = page.get_textpage()
+                txt = str(textpage.get_text_range() or "").strip()
+                if txt:
+                    sections.append(ExtractedSection(label=f"{page_prefix}{idx + 1}", text=txt))
+            finally:
+                if textpage is not None:
+                    textpage.close()
+                page.close()
+    except DocRefusal:
+        raise
+    except Exception:
+        refuse(svc, "MSG-DOC-05", name=path.name)
+    finally:
+        if pdf is not None:
+            pdf.close()
+
+    if not sections:
+        refuse(svc, "MSG-DOC-02", name=path.name)
+    return tuple(sections)
+
+
+def extract_document(
+    path: Path,
+    *,
+    config: EngineConfig,
+    svc: ConfigService | None = None,
+) -> ExtractedDocument:
+    """Pure document extractor for txt/md/docx/pdf/xlsx. Stores nothing."""
+    svc = svc or ConfigService()
+    path = Path(path)
+    suffix = path.suffix.lower()
+    text_ext = [str(e).lower() for e in _setting(svc, "text_extensions")]
+    office_ext = [str(e).lower() for e in _setting(svc, "office_extensions")]
+    image_ext = [str(e).lower() for e in _setting(svc, "image_extensions")]
+    if suffix in image_ext:
+        refuse(svc, "MSG-DOC-02", name=path.name)
+    allowed = text_ext + office_ext
+    if suffix not in allowed:
+        refuse(svc, "MSG-DOC-01", name=path.name, supported=", ".join(allowed))
+    limit_mb = int(config.get("documents.max_file_mb"))
+    if path.stat().st_size > limit_mb * int(_setting(svc, "bytes_per_mb")):
+        refuse(svc, "MSG-DOC-04", name=path.name, limit_mb=limit_mb)
+
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if suffix in text_ext:
+        try:
+            txt = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            refuse(svc, "MSG-DOC-05", name=path.name)
+        secs = (ExtractedSection(label=path.stem, text=txt),)
+        return ExtractedDocument(
+            source_path=path,
+            format_name=suffix.lstrip("."),
+            sections=secs,
+            text=txt,
+            raw_sha256=digest,
+        )
+
+    if suffix == ".docx":
+        secs = _extract_docx(path, raw, svc)
+    elif suffix == ".xlsx":
+        secs = _extract_xlsx(path, raw, svc)
+    else:
+        secs = _extract_pdf(path, raw, svc)
+    joined = "\n\n".join(s.text for s in secs if s.text)
+    return ExtractedDocument(
+        source_path=path,
+        format_name=suffix.lstrip("."),
+        sections=secs,
+        text=joined,
+        raw_sha256=digest,
+    )
 
 
 def ingest_file(
