@@ -286,8 +286,20 @@ class TestStep3DirectRuntimeAndPadFix(unittest.TestCase):
             "pre_tokenizer": {"type": "Whitespace"},
         }
         if include_limits:
-            data["truncation"] = {"max_length": max_length}
-            data["padding"] = {"pad_id": pad_id, "pad_token": pad_token}
+            data["truncation"] = {
+                "direction": "Right",
+                "max_length": max_length,
+                "strategy": "LongestFirst",
+                "stride": 0,
+            }
+            data["padding"] = {
+                "strategy": "BatchLongest",
+                "direction": "Right",
+                "pad_to_multiple_of": None,
+                "pad_id": pad_id,
+                "pad_type_id": 0,
+                "pad_token": pad_token,
+            }
         return json.dumps(data)
 
     def test_tokenizers_no_deps_offline_without_hf_hub(self) -> None:
@@ -358,7 +370,10 @@ class TestStep3DirectRuntimeAndPadFix(unittest.TestCase):
             )
             svc = ConfigService()
             artifacts = embedding_adapter.verify_model_manifest(mdir, expected_hashes=pins, svc=svc)
-            with mock.patch.object(embedding_adapter, "create_ort_session", return_value=_FakeSession()):
+            with (
+                mock.patch.object(embedding_adapter, "check_forbidden_network_clients", return_value=[]),
+                mock.patch.object(embedding_adapter, "create_ort_session", return_value=_FakeSession()),
+            ):
                 adapter = embedding_adapter.load_onnx_adapter(artifacts, svc=svc)
 
             s_short = "short"
@@ -400,7 +415,10 @@ class TestStep3DirectRuntimeAndPadFix(unittest.TestCase):
             )
             svc = ConfigService()
             artifacts = embedding_adapter.verify_model_manifest(mdir, expected_hashes=pins, svc=svc)
-            with mock.patch.object(embedding_adapter, "create_ort_session", return_value=mock.MagicMock()):
+            with (
+                mock.patch.object(embedding_adapter, "check_forbidden_network_clients", return_value=[]),
+                mock.patch.object(embedding_adapter, "create_ort_session", return_value=mock.MagicMock()),
+            ):
                 adapter = embedding_adapter.load_onnx_adapter(artifacts, svc=svc)
             self.assertEqual(adapter._max_seq_length, 128)  # noqa: SLF001
             self.assertEqual(adapter._tokenizer.truncation["max_length"], 128)  # noqa: SLF001
@@ -423,7 +441,10 @@ class TestStep3DirectRuntimeAndPadFix(unittest.TestCase):
                 encoding="utf-8",
             )
             bad_artifacts = embedding_adapter.verify_model_manifest(mdir, expected_hashes=pins, svc=svc)
-            with self.assertRaises(embedding_adapter.DocRefusal) as ctx:
+            with (
+                mock.patch.object(embedding_adapter, "check_forbidden_network_clients", return_value=[]),
+                self.assertRaises(embedding_adapter.DocRefusal) as ctx,
+            ):
                 embedding_adapter.load_onnx_adapter(bad_artifacts, svc=svc)
             self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
 
