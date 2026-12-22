@@ -20,6 +20,10 @@ from autorag.engine.audit import record_egress_block
 from autorag.engine.config import ConfigService, EngineConfig, get_engine_setting, get_message
 
 
+# ONE lock for the answer-release decision, halt and cancel: whoever holds it sees a stable world (see model_adapter).
+RELEASE_LOCK = threading.RLock()
+
+
 class EgressBlockedError(RuntimeError):
     """Raised when the egress guard blocks a non-allowlisted or unsafe outbound target."""
 
@@ -866,9 +870,18 @@ class EgressGuard:
         with self._halt_lock:
             self._halt_hooks = [h for h in self._halt_hooks if h != hook]
 
+    def _set_halted(self) -> None:
+        """Enter EGRESS_HALTED under the process-wide release lock (a release decision in progress finishes first)."""
+        with RELEASE_LOCK:
+            self.state = "EGRESS_HALTED"
+
     def halt(self, *, reason: str = "", block_info: dict[str, Any] | None = None) -> None:
-        """Transition guard to EGRESS_HALTED and terminate all managed child processes."""
-        self.state = "EGRESS_HALTED"
+        """Transition guard to EGRESS_HALTED and terminate all managed child processes.
+
+        Guarantee: once this method returns, no answer is released any more (the release decision and the halt share
+        RELEASE_LOCK). An answer whose release decision completed before the halt is already out and cannot be called back.
+        """
+        self._set_halted()
         if block_info is not None:
             self.last_block = block_info
         elif reason and self.last_block is None:
@@ -935,7 +948,7 @@ class EgressGuard:
             seen_violations=self._audited_violations,
         )
         if hit is not None:
-            self.state = "EGRESS_HALTED"
+            self._set_halted()
             self.last_block = hit
             violating_pid = int(hit["pid"])
             if violating_pid != target_root:
@@ -978,7 +991,7 @@ class EgressGuard:
             try:
                 self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
             except Exception as exc:
-                self.state = "EGRESS_HALTED"
+                self._set_halted()
                 self._watchdog_error = exc
                 self._terminate_managed_children()
                 raise
@@ -999,7 +1012,7 @@ class EgressGuard:
                     try:
                         self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
                     except Exception as exc:
-                        self.state = "EGRESS_HALTED"
+                        self._set_halted()
                         self._watchdog_error = exc
                         stop_event.set()
                         self._terminate_managed_children()

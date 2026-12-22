@@ -23,6 +23,7 @@ import httpx
 from autorag.engine.audit import AuditStore, mask_released, scrub_text
 from autorag.engine.config import ConfigService, EngineConfig, get_message, get_prompt
 from autorag.engine.egress_guard import (
+    RELEASE_LOCK,
     EgressBlockedError,
     EgressGuard,
     build_guarded_httpx_client,
@@ -77,7 +78,6 @@ class CancelToken:
 
     def __init__(self) -> None:
         self._event = threading.Event()
-        self._gate = threading.Lock()
         self._guard = threading.Lock()
         self._conds: list[threading.Condition] = []
 
@@ -95,12 +95,13 @@ class CancelToken:
 
     @contextmanager
     def hold_release(self) -> Iterator[bool]:
-        """Hold the release lock: cancel() cannot take effect until the caller leaves; yields the flag at entry."""
-        with self._gate:
+        """Hold the process-wide release lock: cancel() and halt() cannot take effect until the caller leaves."""
+        with RELEASE_LOCK:
             yield self._event.is_set()
 
     def cancel(self) -> None:
-        with self._gate:
+        """Set the flag under the release lock: after cancel() returns, no new release decision can pass."""
+        with RELEASE_LOCK:
             self._event.set()
         with self._guard:
             waiting = list(self._conds)
@@ -327,7 +328,6 @@ class LocalModelAdapter:
         self._cond = threading.Condition(self._lock)
         self._in_flight = 0
         self._waiting = 0
-        self._gate_lock = threading.Lock()
         self._slot: ModelSlotConfig
         self.swap_slot(slot)
 
@@ -427,15 +427,6 @@ class LocalModelAdapter:
         with self._cond:
             self._in_flight = max(0, self._in_flight - 1)
             self._cond.notify_all()
-
-    @contextmanager
-    def _release_gate(self, cancel: CancelToken | None) -> Iterator[bool]:
-        if cancel is not None:
-            with cancel.hold_release() as cancelled:
-                yield cancelled
-        else:
-            with self._gate_lock:
-                yield False
 
     def _mask_final(self, result: dict[str, Any]) -> dict[str, Any]:
         """Mask the ONE object that is released (parsed answer included): keys, strings and ID-like numbers."""
@@ -544,27 +535,41 @@ class LocalModelAdapter:
                             raise self._stopped(late_stop, port)
                         self.egress_guard.ensure_healthy()
                         correlation_id = uuid.uuid4().hex
-                        self._record_audit(
-                            kind="model_inference",
-                            rule_id="CORE-MODEL-01",
-                            port=port,
-                            details={
+                        final = self._mask_final(
+                            {
                                 "slot_name": active.slot_name,
                                 "engine_type": active.engine_type,
-                                "attempt": attempt + 1,
-                                "status": "ok",
-                                "correlation_id": correlation_id,
-                            },
+                                "endpoint": base_url,
+                                "parsed": parsed_json,
+                                "usage": body.get("usage", {}),
+                                "attempts": attempt + 1,
+                                "db_credentials_in_payload": False,
+                            }
                         )
-                        # One release point: the last cancel/deadline/halt check and the release decision happen
-                        # under one lock (cancel() takes the same lock), so a stopped answer is never returned.
+                        # ONE release point under the process-wide RELEASE_LOCK (shared with cancel() and halt()): the last
+                        # cancel/deadline/halt check, the status record "ok" and the release decision cannot interleave.
+                        # After cancel()/halt() returns nothing new is released; an answer whose decision completed
+                        # earlier is already out and cannot be called back.
                         halted: EgressBlockedError | None = None
-                        with self._release_gate(cancel) as cancelled_at_gate:
-                            stop_now = "cancelled" if cancelled_at_gate else self._stop_reason(deadline, None)
+                        with RELEASE_LOCK:
+                            stop_now = self._stop_reason(deadline, cancel)
                             try:
                                 self.egress_guard.ensure_healthy()
                             except EgressBlockedError as exc:
                                 halted = exc
+                            if halted is None and stop_now is None:
+                                self._record_audit(  # status "ok" exists only for an answer that is really released
+                                    kind="model_inference",
+                                    rule_id="CORE-MODEL-01",
+                                    port=port,
+                                    details={
+                                        "slot_name": active.slot_name,
+                                        "engine_type": active.engine_type,
+                                        "attempt": attempt + 1,
+                                        "status": "ok",
+                                        "correlation_id": correlation_id,
+                                    },
+                                )
                         if halted is not None:
                             self._record_audit(
                                 kind="result_discarded_on_halt",
@@ -581,17 +586,7 @@ class LocalModelAdapter:
                                 details={"correlation_id": correlation_id, "reason": stop_now},
                             )
                             raise self._stopped(stop_now, port)
-                        return self._mask_final(
-                            {
-                                "slot_name": active.slot_name,
-                                "engine_type": active.engine_type,
-                                "endpoint": base_url,
-                                "parsed": parsed_json,
-                                "usage": body.get("usage", {}),
-                                "attempts": attempt + 1,
-                                "db_credentials_in_payload": False,
-                            }
-                        )
+                        return final
                     except ModelStoppedError:
                         raise
                     except (httpx.HTTPError, ModelAdapterError, KeyError, IndexError, TypeError, ValueError) as exc:
