@@ -1,5 +1,7 @@
 # AutoRAG hash-pinned CI/offline requirements (generated from offline_manifest.json, WO-G1 Step 1)
-# Install offline via: pip install --no-index --find-links autorag_staging/wheelhouse --require-hashes -r autorag/requirements-ci.txt
+# Install offline in two steps:
+#   1) pip install --no-index --find-links autorag_staging/wheelhouse --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+#   2) pip install --no-index --find-links autorag_staging/wheelhouse --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
 
 annotated-types==0.8.0 \
     --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
@@ -91,6 +93,3 @@ pypdfium2==5.16.0 \
     --hash=sha256:20b6c37a2e88c2f8a446f4c64fa782fb55851202026bff743583be7ea7be47dc
 python-docx==1.2.0 \
     --hash=sha256:3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7
-# --no-deps (its Requires-Dist huggingface-hub is deliberately NOT installed)
-tokenizers==0.23.3 \
-    --hash=sha256:1f0823bb00c5fdc98e487354d54dd55a03848d61a1a0bf29a68c77f24f3b26c3
