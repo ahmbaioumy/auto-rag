@@ -419,11 +419,9 @@ def _clean_hidden(
         cleaned_text = redact(value)
         return _DROP if cleaned_text is None else cleaned_text
     if isinstance(value, Mapping):
-        if not top and _describes_hidden(value, hidden):
-            _collect_value_keys(value, taken, _hidden_name_of(value, hidden) or "")
-            return _DROP  # a nested entry that describes a hidden field
+        dropped = not top and _describes_hidden(value, hidden)  # a nested entry that describes a hidden field: removed, but WALKED first
         out: dict[Any, Any] = {}
-        top_name = _hidden_name_of(value, hidden) if top else None  # the whole top level describes a hidden field
+        top_name = _hidden_name_of(value, hidden) if (top or dropped) else None  # this level describes a hidden field
         if top_name is not None:
             _collect_value_keys(value, taken, top_name)
         for key, inner in value.items():
@@ -435,7 +433,10 @@ def _clean_hidden(
                     if hidden_key(str(entry_name)) not in hidden:
                         rest[entry_name] = meta
                     elif isinstance(meta, Mapping):
-                        _collect_scalars({k: v for k, v in meta.items() if k not in schema_harmless}, taken, str(entry_name))
+                        _collect_scalars(
+                            {k: v for k, v in meta.items() if k not in schema_harmless or isinstance(v, (Mapping, list, tuple))},
+                            taken, str(entry_name),
+                        )
                     else:
                         _collect_scalars(meta, taken, str(entry_name))
                 inner = rest
@@ -450,11 +451,12 @@ def _clean_hidden(
             if isinstance(key, str):  # a name or a hidden value inside a key is cleaned like any other text
                 new_key = redact(key)
                 if new_key is None:
+                    _clean_hidden(inner, hidden, redact, False, taken)  # the key is dropped, its subtree is still walked
                     continue
             cleaned = _clean_hidden(inner, hidden, redact, False, taken)
             if cleaned is not _DROP:
                 out.setdefault(new_key, cleaned)
-        return out
+        return _DROP if dropped else out
     if isinstance(value, (list, tuple)):
         # A list entry that is just a hidden name (a column list) is dropped, not replaced by a placeholder.
         kept = [v for v in value if not (isinstance(v, str) and hidden_key(v.strip()) in hidden)]

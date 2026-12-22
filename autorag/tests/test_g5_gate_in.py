@@ -460,3 +460,40 @@ def test_publish_refuses_sqlglot_version_without_dot_or_equal_to_hidden_value(
     })
     pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], f"ver-{case}")
     assert not pub.published and pub.message_id == "MSG-PRV-01"
+
+
+_PLANTED = "CedarPlanted9941"
+
+
+@pytest.mark.parametrize("extra", [
+    {"name": "customer_id", "customer_id": _PLANTED},                                              # (a) the Astra example
+    {"name": "customer_id", "a": {"b": {"customer_id": _PLANTED}}},                                # (b) hidden key two levels deeper
+    {"name": "customer_id", "more": {"column": "customer_id", "value": _PLANTED}},                 # (c) a second described entry inside
+    {"name": "customer_id", "more": {"x": {"field": "customer_id", "sample": [_PLANTED]}}},        # (c') ... nested deeper
+], ids=["a_example", "b_two_levels_deeper", "c_second_described_entry", "c_second_entry_deeper"])
+def test_a_value_inside_a_dropped_nested_entry_is_still_collected(tmp_path: Path, extra: dict, caplog: pytest.LogCaptureFixture) -> None:
+    """Fix18 (Astra blocker). On b19393a the dropped `extra` object was never walked: the planted value was not collected, so
+    "Call CedarPlanted9941" stayed in content.text -> `_assert_hidden_absent` fails at (item, ('content','text'), value, planted)."""
+    from datetime import datetime as _datetime
+    from datetime import timezone as _tz
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_r",))
+    loader = lambda cfg, reader: _HIDDEN  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+    content = {"text": f"Call {_PLANTED}", "row": {"fact": "open"}, "extra": extra}
+    item = _plain_item().model_copy(update={"subject": f"About {_PLANTED}", "content": content})
+    with caplog.at_level("DEBUG"):
+        pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "fix18-1")
+        assert pub.published
+        res = _privacy_answer(orch, ("src_r",), _datetime.now(_tz.utc))
+    _assert_hidden_absent(_stored_parsed(store, pub.generation), names=("customer_id",), values=(_PLANTED,))
+    classification = (store.gen_dir(pub.generation) / "source_classifications.json").read_text(encoding="utf-8")
+    everything = " ".join([
+        res.answer or "", res.historical_label or "", *res.evidence_ids, repr(res), repr(pub), classification,
+        json.dumps(store.audit_events(), default=str), caplog.text, repr(list(orch._cache)),  # noqa: SLF001
+    ])
+    assert _PLANTED.casefold() not in everything.casefold()
