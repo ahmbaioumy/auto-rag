@@ -194,7 +194,8 @@ class AuthStore:
         self._abort_lock = threading.Lock()
         self._unclosed_abort: dict[str, Any] | None = None
         self._cut_lock = threading.Lock()
-        self._pending_cut_offset: int | None = None
+        self._cut_fsync_pending = False
+        self._cut_report_offset: int | None = None
         self._fault_hook: Callable[[str], None] | None = None  # test seam: named points between ledger write and COMMIT
         self._ensure_initial_ledger_key()
         self._init_schema()
@@ -611,10 +612,10 @@ class AuthStore:
         except OSError as exc:
             cut_ok = self._cut_to(size_before)
             actual_size = self.ledger_path.stat().st_size if self.ledger_path.exists() else 0
-            if not cut_ok:
+            if not cut_ok and actual_size == size_before:
+                # File is back at size_before, only fsync failed: mark fsync pending without a torn-tail audit offset.
                 with self._cut_lock:
-                    if self._pending_cut_offset is None:
-                        self._pending_cut_offset = size_before
+                    self._cut_fsync_pending = True
             if kind == _KIND_INTENT and not cut_ok and actual_size != size_before:
                 self._tl.intent = rec  # may be on disk: the abort path closes it with a signed record
             raise deny(self.svc) from exc
@@ -627,6 +628,17 @@ class AuthStore:
             with self.ledger_path.open("r+b") as handle:
                 handle.truncate(size)
                 handle.flush()
+                os.fsync(handle.fileno())
+            return True
+        except OSError:
+            return False
+
+    def _fsync_ledger(self) -> bool:
+        """Fsync the ledger file without changing its contents; True when safe on disk (or absent)."""
+        if not self.ledger_path.exists():
+            return True
+        try:
+            with self.ledger_path.open("r+b") as handle:
                 os.fsync(handle.fileno())
             return True
         except OSError:
@@ -712,7 +724,7 @@ class AuthStore:
             if self._unclosed_abort is not None:
                 return False
         with self._cut_lock:
-            if self._pending_cut_offset is not None:
+            if self._cut_fsync_pending:
                 return False
         records, torn = self._read_ledger()
         if torn is not None:
@@ -736,23 +748,29 @@ class AuthStore:
             raise self._damaged()
         self._flush_recovery_audit_pending(conn)
         self._close_unclosed_abort_or_refuse()
-        with self._cut_lock:
-            pending_cut = self._pending_cut_offset
-        if pending_cut is not None:
-            if not self._cut_to(pending_cut):
-                raise self._damaged()
-            with self._cut_lock:
-                if self._pending_cut_offset == pending_cut:
-                    self._pending_cut_offset = None
-            self._queue_audit("ledger_tail_cut", "", cut_at_byte=pending_cut)
         records, torn = self._read_ledger(allow_handover_promote=True)
-        if torn is not None:  # chain up to the torn line is valid (checked by _read_ledger): cut it off
+        with self._cut_lock:
+            fsync_pending = self._cut_fsync_pending
+            report_offset = self._cut_report_offset
+        if torn is not None:  # chain up to the torn line is valid (checked by _read_ledger): cut at the FRESH offset
             if not self._cut_to(torn):
                 with self._cut_lock:
-                    if self._pending_cut_offset is None:
-                        self._pending_cut_offset = torn
+                    self._cut_fsync_pending = True
+                    if self._cut_report_offset is None:
+                        self._cut_report_offset = torn
                 raise self._damaged()
-            self._queue_audit("ledger_tail_cut", "", cut_at_byte=torn)
+            with self._cut_lock:
+                self._cut_fsync_pending = False
+                self._cut_report_offset = None
+            self._queue_audit("ledger_tail_cut", "", cut_at_byte=report_offset if report_offset is not None else torn)
+        elif fsync_pending:  # no torn tail: never truncate; fsync the file as it is
+            if not self._fsync_ledger():
+                raise self._damaged()
+            with self._cut_lock:
+                self._cut_fsync_pending = False
+                self._cut_report_offset = None
+            if report_offset is not None:
+                self._queue_audit("ledger_tail_cut", "", cut_at_byte=report_offset)
         if not records:
             return
         last = records[-1]

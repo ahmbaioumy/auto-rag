@@ -315,6 +315,62 @@ class TestLedgerDamage(_Rec):
         self.assertIsNotNone(row)
         self.assertEqual(json.loads(str(row[0]))["cut_at_byte"], expected_offset)
 
+    def test_torn_tail_fsync_failure_other_store_appends_nothing_lost(self) -> None:
+        self._two_entries()
+        raw = self.ledger.read_bytes()[:-17]
+        expected_offset = raw.rfind(b"\n") + 1
+        self.ledger.write_bytes(raw)
+        with patch("autorag.engine.auth_store.os.fsync", side_effect=OSError("simulated fsync failure")):
+            store1 = self.reopen()
+            with self.assertRaises(AuthError) as ctx:
+                store1.sign_in("alice", _PW)
+            self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
+        # A second AuthStore on the same files (fsync works) reconciles, signs in, and appends one more admin change.
+        store2 = self.reopen()
+        self.assertTrue(store2.sign_in("alice", _PW))
+        store2.disable_user("root2")
+        ledger_after_store2 = self.ledger.read_bytes()
+        # Using the first store again MUST NOT truncate any valid record appended by store2.
+        self.assertTrue(store1.sign_in("alice", _PW))
+        self.assertEqual(self.ledger.read_bytes(), ledger_after_store2)
+        self.assertTrue(store1.verify_ledger())
+        with self.assertRaises(AuthError):
+            store1.sign_in("root2", _PW)
+        with closing(sqlite3.connect(self.audit.db_path)) as conn:
+            row = conn.execute(
+                "SELECT details_json FROM audit_events WHERE event_type = 'ledger_tail_cut' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(json.loads(str(row[0]))["cut_at_byte"], expected_offset)
+
+    def test_append_fsync_and_cut_failure_preserves_aborted_record(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
+        before_actions = self.store.ledger_actions()
+        calls = {"fsync": 0}
+
+        def _fail_first_fsync(fd: int) -> None:
+            calls["fsync"] += 1
+            if calls["fsync"] <= 2:
+                raise OSError("simulated fsync failure on append and cut")
+
+        with (
+            patch("autorag.engine.auth_store.os.fsync", side_effect=_fail_first_fsync),
+            patch.object(self.store, "_cut_to", side_effect=lambda _size: False),
+        ):
+            with self.assertRaises(AuthError):
+                self.store.disable_user("u1")
+        # Disk works again: no complete record removed, ledger verifies, and the next admin change succeeds.
+        after_bytes = self.ledger.read_bytes()
+        self.assertTrue(self.store.verify_ledger())
+        self.assertGreaterEqual(len(self.store.ledger_actions()), len(before_actions))
+        self.assertEqual(self.ledger.read_bytes(), after_bytes)
+        self.store.disable_user("root2")
+        self.assertTrue(self.store.verify_ledger())
+        self.assertNotIn("ledger_tail_cut", self.audit_kinds())
+        with self.assertRaises(AuthError):
+            self.store.sign_in("root2", _PW)
+
     def test_damage_in_the_middle_refuses_everything_and_changes_nothing(self) -> None:
         self._two_entries()
         lines = self.ledger.read_bytes().split(b"\n")
