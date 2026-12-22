@@ -513,6 +513,21 @@ class DocIndex:
             return str(_setting(self._svc, "mode_change_catchup"))
         return str(_setting(self._svc, "mode_change_reread"))
 
+    def _copy_from_shadow_in_tx(self, shadow: DocIndex) -> None:
+        with self._conn:
+            for tbl in (self._parents, self._vectors, self._vectors_fts, self._meta, self._pending, self._sources):
+                self._conn.execute(f"DELETE FROM {tbl}")
+            for tbl in (self._parents, self._vectors, self._meta, self._pending, self._sources):
+                rows = shadow._conn.execute(f"SELECT * FROM {tbl}").fetchall()
+                if rows:
+                    placeholders = ", ".join("?" for _ in rows[0])
+                    self._conn.executemany(f"INSERT INTO {tbl} VALUES ({placeholders})", rows)
+            fts_rows = shadow._conn.execute(f"SELECT rowid, search_text FROM {self._vectors_fts}").fetchall()
+            if fts_rows:
+                self._conn.executemany(
+                    f"INSERT INTO {self._vectors_fts} (rowid, search_text) VALUES (?, ?)", fts_rows
+                )
+
     def rebuild_index_atomic(
         self,
         items: Sequence[tuple[CutResult, Sequence[Sequence[float]] | None, str, str]],
@@ -522,43 +537,19 @@ class DocIndex:
         model_hash: str | None = None,
         before_swap_hook: Callable[[], None] | None = None,
     ) -> None:
-        """Build complete new index in a shadow DB so old index keeps answering until atomic swap."""
+        """Build complete new index in a shadow DB and copy into live DB in ONE write transaction."""
         if gate is None or not callable(gate):
             refuse(self._svc, "MSG-DOC-12", reason=str(_setting(self._svc, "missing_gate_reason")))
+        tmp_path: Path | None = None
         if self._db_path != ":memory:":
             target = Path(self._db_path)
             fd, tmp_name = tempfile.mkstemp(prefix=".idx_", suffix=".tmp", dir=str(target.parent))
             os.close(fd)
             tmp_path = Path(tmp_name)
             shadow = DocIndex(tmp_path, svc=self._svc)
-            try:
-                for cut, vecs, src_path, c_hash in items:
-                    shadow.add_passages_and_pieces(
-                        cut,
-                        gate=gate,
-                        vectors=vecs,
-                        model_hash=model_hash,
-                        config=config,
-                        source_path=src_path,
-                        content_hash=c_hash,
-                    )
-                shadow.close()
-                if before_swap_hook is not None:
-                    before_swap_hook()
-                self._conn.close()
-                os.replace(tmp_path, target)
-                self._conn = sqlite3.connect(str(target))
-            except Exception:
-                try:
-                    shadow.close()
-                except Exception:
-                    pass
-                if tmp_path.exists():
-                    tmp_path.unlink()
-                raise
-            return
+        else:
+            shadow = DocIndex(":memory:", svc=self._svc)
 
-        shadow = DocIndex(":memory:", svc=self._svc)
         try:
             for cut, vecs, src_path, c_hash in items:
                 shadow.add_passages_and_pieces(
@@ -572,21 +563,14 @@ class DocIndex:
                 )
             if before_swap_hook is not None:
                 before_swap_hook()
-            with self._conn:
-                for tbl in (self._parents, self._vectors, self._vectors_fts, self._meta, self._pending, self._sources):
-                    self._conn.execute(f"DELETE FROM {tbl}")
-                for tbl in (self._parents, self._vectors, self._meta, self._pending, self._sources):
-                    rows = shadow._conn.execute(f"SELECT * FROM {tbl}").fetchall()
-                    if rows:
-                        placeholders = ", ".join("?" for _ in rows[0])
-                        self._conn.executemany(f"INSERT INTO {tbl} VALUES ({placeholders})", rows)
-                fts_rows = shadow._conn.execute(f"SELECT rowid, search_text FROM {self._vectors_fts}").fetchall()
-                if fts_rows:
-                    self._conn.executemany(
-                        f"INSERT INTO {self._vectors_fts} (rowid, search_text) VALUES (?, ?)", fts_rows
-                    )
+            self._copy_from_shadow_in_tx(shadow)
         finally:
-            shadow.close()
+            try:
+                shadow.close()
+            except Exception:
+                pass
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink()
 
 
 def rrf_fuse(rankings: Sequence[Sequence[str]], *, k: int) -> list[tuple[str, float]]:

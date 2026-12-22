@@ -1059,5 +1059,92 @@ class TestFix1Item2RereadAndSecureDelete(unittest.TestCase):
         self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_sources").fetchone()[0], 0)  # noqa: SLF001
 
 
+class TestFix1Item3SwapWithOpenReader(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]})
+
+    def test_swap_with_second_open_reader_connection_succeeds_without_os_replace(self) -> None:
+        db_path = self.tmp / "live.sqlite"
+        idx = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx.close)
+        reader = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(reader.close)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+
+        old_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="old_reader_term"),),
+            text="old_reader_term",
+            raw_sha256="1" * 64,
+        )
+        old_cut = doc_ingest.cut_passages_and_pieces(old_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256, gate=lambda c: c)
+
+        new_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="new_reader_term"),),
+            text="new_reader_term",
+            raw_sha256="2" * 64,
+        )
+        new_cut = doc_ingest.cut_passages_and_pieces(new_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+
+        seen_by_reader: list[str] = []
+
+        def _check_reader() -> None:
+            seen_by_reader.extend(h.doc_id for h in reader.grouped_search("old_reader_term", analyst, limit=5))
+
+        idx.rebuild_index_atomic(
+            [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
+            config=self.cfg,
+            gate=lambda c: c,
+            before_swap_hook=_check_reader,
+        )
+        self.assertEqual(seen_by_reader, ["d1"])
+        self.assertEqual([h.doc_id for h in reader.grouped_search("new_reader_term", analyst, limit=5)], ["d1"])
+        self.assertEqual(reader.grouped_search("old_reader_term", analyst, limit=5), [])
+
+    def test_swap_error_rolls_back_and_open_reader_still_answers_old_index(self) -> None:
+        db_path = self.tmp / "live_rb.sqlite"
+        idx = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx.close)
+        reader = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(reader.close)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+
+        old_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="keep_old_term"),),
+            text="keep_old_term",
+            raw_sha256="1" * 64,
+        )
+        old_cut = doc_ingest.cut_passages_and_pieces(old_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256, gate=lambda c: c)
+
+        new_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="bad_new_term"),),
+            text="bad_new_term",
+            raw_sha256="2" * 64,
+        )
+        new_cut = doc_ingest.cut_passages_and_pieces(new_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+
+        with mock.patch.object(idx, "_copy_from_shadow_in_tx", side_effect=RuntimeError("copy failed")):
+            with self.assertRaises(RuntimeError):
+                idx.rebuild_index_atomic(
+                    [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
+                    config=self.cfg,
+                    gate=lambda c: c,
+                )
+        self.assertEqual([h.doc_id for h in reader.grouped_search("keep_old_term", analyst, limit=5)], ["d1"])
+        self.assertEqual(reader.grouped_search("bad_new_term", analyst, limit=5), [])
+
+
 if __name__ == "__main__":
     unittest.main()
