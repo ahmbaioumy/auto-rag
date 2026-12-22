@@ -1,4 +1,9 @@
-"""G4 metric builder: pack metrics and declared parameters into a guarded, typed plan with its plan certificate (R12)."""
+"""G4 metric builder: pack metrics and declared parameters into a guarded, typed plan with its plan certificate (R12).
+
+The certificate's expectations (aggregations, period bounds, filters, row predicates) are derived from the REQUEST and the model
+(formula tree, measure columns), never read back from the compiled plan; the plan is then checked against them, so a planner bug
+that drops a predicate or reads another measure is not certified.
+"""
 
 from __future__ import annotations
 
@@ -7,14 +12,19 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Collection, Mapping
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
 from sqlglot import exp
 
+from autorag.engine import formula_ast as fa
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import get_message
 
 _SEPARATOR = "/"
+_AGGREGATES = frozenset({"SUM", "AVG", "COUNT", "MIN", "MAX"})
+_COUNT, _SUM = "COUNT", "SUM"
+_DISTINCT_COUNT = "distinct_count"
+_CONFIG_KEY = "answer.metric_ids"
 
 
 @dataclass(frozen=True)
@@ -25,6 +35,7 @@ class MetricSpec:
     where: str | None
     aliases: tuple[str, ...]
     unit: str = ""
+    name: str = ""  # the pack name shown beside the value
 
 
 @dataclass(frozen=True)
@@ -32,21 +43,47 @@ class Built:
     decision: mg.Decision
     certificate: Mapping[str, Any]
     resources: tuple[str, ...] = ()  # every column the plan reads, as ACL paths
+    row_limited: bool = False  # an ACL row predicate limits the rows this principal's number counts
 
 
-def load_metrics(pack: Mapping[str, Any]) -> tuple[MetricSpec, ...]:
-    """The pack's metrics that declare variants, each with its active variant. Aliases are its id and name, as written."""
+def _refuse_config(detail: str) -> ValueError:
+    return ValueError(get_message("MSG-CFG-03", config_key=_CONFIG_KEY, detail=detail))
+
+
+def _glossary_aliases(pack: Mapping[str, Any], metric_id: str) -> list[str]:
+    """The pack glossary's term and English synonyms written for this KPI."""
+    out: list[str] = []
+    for entry in pack.get("glossary", ()) or ():
+        if isinstance(entry, Mapping) and entry.get("kpi") == metric_id:
+            out += [str(entry.get("term", ""))] + [str(s) for s in entry.get("synonyms_en", ()) or ()]
+    return [a.strip() for a in out if a and a.strip()]
+
+
+def load_metrics(pack: Mapping[str, Any], metric_ids: Sequence[str]) -> tuple[MetricSpec, ...]:
+    """The pack KPIs listed in `answer.metric_ids`, in that order, each with its active variant (or its single formula). An id the pack
+    does not have, or a KPI without a formula, stops with a clear setting error. Aliases: the id, the id spoken, the name and the
+    glossary term and synonyms for the KPI; an alias shared by two loaded metrics names neither."""
+    kpis = {str(k.get("id")): k for k in pack.get("kpis", ()) if isinstance(k, Mapping)}
     specs = []
-    for kpi in pack.get("kpis", ()):
+    for metric_id in metric_ids:
+        kpi = kpis.get(metric_id)
+        if kpi is None:
+            raise _refuse_config(metric_id)
         variants = kpi.get("formula_variants")
-        if not variants:
-            continue
-        variant = kpi["active_variant"]
-        name = re.sub(r"\s*\([^)]*\)", "", str(kpi.get("name", ""))).strip()
-        spoken = kpi["id"].replace("_", " ")
-        aliases = tuple({a.casefold(): a for a in (kpi["id"], spoken, name) if a}.values())
-        specs.append(MetricSpec(kpi["id"], variant, variants[variant]["formula"], kpi.get("where"), aliases, str(kpi.get("unit", ""))))
-    # an alias shared by several metrics names none of them
+        if variants:
+            variant = kpi.get("active_variant")
+            if variant not in variants or not variants[variant].get("formula"):
+                raise _refuse_config(metric_id)
+            formula = variants[variant]["formula"]
+        elif kpi.get("formula"):
+            variant, formula = "", kpi["formula"]
+        else:
+            raise _refuse_config(metric_id)
+        name = re.sub(r"\s*\([^)]*\)", "", str(kpi.get("name", ""))).strip() or metric_id
+        spoken = metric_id.replace("_", " ")
+        written = (metric_id, spoken, name, *_glossary_aliases(pack, metric_id))
+        aliases = tuple({a.casefold(): a for a in written if a}.values())
+        specs.append(MetricSpec(metric_id, variant, formula, kpi.get("where"), aliases, str(kpi.get("unit", "")), name))
     owners: dict[str, int] = {}
     for spec in specs:
         for alias in spec.aliases:
@@ -86,7 +123,7 @@ def _widened(plan: exp.Expression) -> list[str]:
 
 
 def _shape(plan: exp.Expression) -> dict[str, Any]:
-    """What the plan really does, read back from its tree."""
+    """What the plan really does, read back from its tree (kept as a record; the expectations below are what is checked)."""
     divisions = list(plan.find_all(exp.Div))
     return {
         "tables": sorted({_full_name(t) for t in plan.find_all(exp.Table)}),
@@ -109,21 +146,152 @@ def _narrow_sums(plan: exp.Expression, integer_columns: Collection[str]) -> bool
     return False
 
 
+# ---- expectations from the request (independent of the compiled plan) ------------------------------------------------------
+
+def _children(node: Any) -> Iterable[Any]:
+    return [a for a in node.get("a", []) if isinstance(a, dict)] if isinstance(node, dict) else []
+
+
+def _is_aggregate(node: Any) -> bool:
+    return isinstance(node, dict) and node.get("t") == "fn" and node.get("n") in _AGGREGATES
+
+
+def _any(node: Any, test: Callable[[Any], bool]) -> bool:
+    return isinstance(node, dict) and (test(node) or any(_any(child, test) for child in _children(node)))
+
+
+def _measure_columns(node: Any, measures: Mapping[str, mg.Measure]) -> frozenset[str]:
+    found: set[str] = set()
+
+    def walk(item: Any) -> None:
+        if isinstance(item, dict):
+            if item.get("t") == "col" and item.get("n") in measures:
+                found.add(measures[item["n"]].column)
+            for child in _children(item):
+                walk(child)
+
+    walk(node)
+    return frozenset(found)
+
+
+def _expected_aggregations(tree: Any, measures: Mapping[str, mg.Measure]) -> set[tuple[str, frozenset[str]]]:
+    """The semantic rule of the planner (SEMANTIC_CONTRACT: every measure sits inside an aggregate; a bare measure or a row-level
+    piece without a division is summed, a distinct-count field is counted distinct, each side of a division is aggregated on its
+    own), applied to the formula tree. A CASE is not walked: its aggregations are then missing and the plan is not certified."""
+    out: set[tuple[str, frozenset[str]]] = set()
+
+    def walk(node: Any) -> None:
+        if not isinstance(node, dict) or node.get("t") in {"num", "str"}:
+            return
+        if _is_aggregate(node):
+            columns = _measure_columns(node, measures)
+            if columns:
+                out.add((_COUNT if node.get("d") else str(node["n"]), columns))
+            return
+        if not _any(node, _is_aggregate):
+            if node.get("t") == "col":
+                measure = measures.get(node.get("n"))
+                if measure is not None:
+                    out.add((_COUNT if measure.aggregate == _DISTINCT_COUNT else _SUM, frozenset({measure.column})))
+                return
+            if not _any(node, lambda n: n.get("t") == "div"):
+                columns = _measure_columns(node, measures)
+                if columns:
+                    out.add((_SUM, columns))
+                return
+        for child in _children(node):
+            walk(child)
+
+    walk(tree)
+    return out
+
+
+def _plain(node: exp.Expression) -> str:
+    """SQL text with table qualifiers and identifier quotes removed, so a predicate is found wherever its table alias is."""
+    copy = node.copy()
+    for column in copy.find_all(exp.Column):
+        column.set("table", None)
+    for identifier in copy.find_all(exp.Identifier):
+        identifier.set("quoted", False)
+    return copy.sql()
+
+
+def _expectations(spec: MetricSpec, model: mg.Model, request: mg.Request) -> dict[str, Any]:
+    measures = {m.id: m for m in model.measures}
+    dimensions = {d.id: d for d in model.dimensions}
+    check = fa.check_formula(request.formula, measures=measures, dimensions=dimensions, where=request.where,
+                             parameters=dict(request.parameters), parameter_values=dict(request.parameters))
+    aggregations = sorted(f"{name}:{','.join(sorted(cols))}" for name, cols in _expected_aggregations(check.ast, measures))
+    predicates: list[str] = []
+    if request.period is not None:
+        homes = {m.table for m in measures.values() if m.id in _measure_columns_ids(check.ast, measures)}
+        for table in model.tables:
+            if table.name in homes and table.time_column:
+                column = exp.column(table.time_column)
+                predicates.append(_plain(exp.GTE(this=column, expression=exp.Literal.string(request.period[0].isoformat()))))
+                predicates.append(_plain(exp.LT(this=column.copy(), expression=exp.Literal.string(request.period[1].isoformat()))))
+    for item in request.filters:
+        dimension = dimensions.get(item.dimension)
+        if dimension is not None:
+            predicates.append(_plain(exp.EQ(this=exp.column(dimension.column), expression=exp.Literal.string(item.value))))
+    return {
+        "expected_aggregations": aggregations,
+        "measure_columns": sorted({m.column for m in measures.values()}),
+        "expected_predicates": sorted(set(predicates)),
+        "expected_row_filters": sorted([table, _plain(predicate)] for table, predicate in request.row_filters),
+        "formula_ok": bool(check.ok and check.ast is not None),
+    }
+
+
+def _measure_columns_ids(tree: Any, measures: Mapping[str, mg.Measure]) -> set[str]:
+    found: set[str] = set()
+
+    def walk(item: Any) -> None:
+        if isinstance(item, dict):
+            if item.get("t") == "col" and item.get("n") in measures:
+                found.add(str(item["n"]))
+            for child in _children(item):
+                walk(child)
+
+    walk(tree)
+    return found
+
+
+def _actual_aggregations(plan: exp.Expression, measure_columns: Collection[str]) -> list[str]:
+    wanted = set(measure_columns)
+    found = set()
+    for node in plan.find_all(exp.AggFunc):
+        columns = {c.name for c in node.find_all(exp.Column)} & wanted
+        if columns:
+            found.add(f"{node.sql_name()}:{','.join(sorted(columns))}")
+    return sorted(found)
+
+
 def certificate_matches(certificate: Mapping[str, Any], plan: exp.Expression) -> bool:
+    """The plan does what the request asked: the expected aggregations exactly, every expected period / filter predicate and every
+    ACL row predicate of a table the plan reads, no unwidened integer SUM, and the home facts are read."""
+    if not certificate.get("formula_ok"):
+        return False
     shape = _shape(plan)
+    text = _plain(plan)
+    read = set(shape["tables"])
     return (
         all(certificate.get(key) == value for key, value in shape.items())
-        and set(certificate.get("home_facts", ())) <= set(shape["tables"])
+        and _actual_aggregations(plan, certificate.get("measure_columns", ())) == list(certificate.get("expected_aggregations", ()))
+        and all(predicate in text for predicate in certificate.get("expected_predicates", ()))
+        and all(predicate in text for table, predicate in certificate.get("expected_row_filters", ()) if table in read)
+        and set(certificate.get("home_facts", ())) <= read
         and not _narrow_sums(plan, certificate.get("integer_columns", ()))
     )
 
 
 def _certificate(spec: MetricSpec, model: mg.Model, request: mg.Request, plan: exp.Expression) -> dict[str, Any]:
-    """Home facts and integer columns come from the model and formula, the rest from the tree; both must agree to be issued."""
+    """Home facts, integer columns and the expectations come from the model and the request; the shape is the plan's own record."""
     wanted = set(re.findall(r"[A-Za-z_]\w*", f"{spec.formula} {spec.where or ''}"))
     measures = [m for m in model.measures if m.id in wanted]
     certificate = {
         **_shape(plan),
+        **_expectations(spec, model, request),
         "metric_id": spec.metric_id, "variant": spec.variant, "parameters": dict(request.parameters),
         "home_facts": sorted({m.table for m in measures}),
         "integer_columns": sorted({m.column for m in measures if mg.is_integer_type(m.column_type)}),
@@ -159,4 +327,4 @@ def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] |
     certificate = _certificate(spec, model, request, decision.plan)
     if not certificate_matches(certificate, decision.plan):
         return _refused(spec, mg.REASON_CANNOT)
-    return Built(decision, certificate, _resources(decision.plan, model, source_id))
+    return Built(decision, certificate, _resources(decision.plan, model, source_id), row_limited=bool(rows))

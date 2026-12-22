@@ -13,7 +13,7 @@ import re
 import functools
 import time
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from autorag.engine import language
@@ -82,6 +82,8 @@ class VerifierSettings:
     timeout_ms: int
     decimal_abs_tol: Decimal
     percent_abs_tol: Decimal
+    display_decimals: int  # places shown for a number that is not whole (rounded half up)
+    display_percent_decimals: int  # places shown for a percentage (rounded half up)
 
     @classmethod
     def from_config(cls, config: EngineConfig) -> "VerifierSettings":
@@ -89,6 +91,8 @@ class VerifierSettings:
             timeout_ms=config.get("verifier.timeout_ms"),
             decimal_abs_tol=Decimal(str(config.get("verifier.decimal_abs_tol"))),
             percent_abs_tol=Decimal(str(config.get("verifier.percent_abs_tol"))),
+            display_decimals=int(config.get("verifier.display_decimals")),
+            display_percent_decimals=int(config.get("verifier.display_percent_decimals")),
         )
 
 
@@ -125,16 +129,16 @@ def filters_hash(filters: Mapping[str, object]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def bind(rows: Sequence[Mapping[str, Any]], *, metric_id: str, unit: str, label_column: str | None = None,
+def bind(rows: Sequence[Mapping[str, Any]], *, metric_id: str, unit: str, label_column: str | None = None, label: str = "",
          filters: Mapping[str, object] | None = None, period: tuple[str, str] | None = None, row_ids: tuple[object, ...] = (),
          certificate_id: str = "") -> list[ClaimRecord]:
-    """One claim per result row, straight from the query result."""
+    """One claim per result row, straight from the query result. `label` names the measure when there is no label column."""
     # G5 SEAM: masking. label_column must be an allowed column: the shared G5 function decides, after the merge.
     digest = filters_hash(filters or {})
     return [
         ClaimRecord(
             claim_id=f"{metric_id}:{index}", metric_id=metric_id, raw_value=row[mg.VALUE_COLUMN], unit=unit,
-            label=str(row[label_column]) if label_column else "", filters_hash=digest, period=period, row_ids=row_ids,
+            label=str(row[label_column]) if label_column else label, filters_hash=digest, period=period, row_ids=row_ids,
             plan_certificate_id=certificate_id, filters=tuple(sorted((k, str(v)) for k, v in (filters or {}).items())),
         )
         for index, row in enumerate(rows)
@@ -142,21 +146,34 @@ def bind(rows: Sequence[Mapping[str, Any]], *, metric_id: str, unit: str, label_
 
 
 def _shown(claim: ClaimRecord, settings: VerifierSettings) -> str:
-    """The value as code prints it, rounded finer than the verification tolerance."""
+    """The value as code prints it: rounded half up to the configured places (`verifier.display_decimals` /
+    `verifier.display_percent_decimals`). Whole numbers are shown as they are."""
     value = claim.raw_value
     if value is None:
         return ""
-    if isinstance(value, int):
+    if isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     exact = Decimal(str(value))
     if claim.unit in _PERCENT_UNITS:
-        step = Decimal(1).scaleb((settings.percent_abs_tol * _HUNDRED).adjusted())
-        return f"{(exact * _HUNDRED).quantize(step)}%"
-    return str(exact.quantize(Decimal(1).scaleb(settings.decimal_abs_tol.adjusted())))
+        step = Decimal(1).scaleb(-settings.display_percent_decimals)
+        return f"{(exact * _HUNDRED).quantize(step, rounding=ROUND_HALF_UP)}%"
+    return str(exact.quantize(Decimal(1).scaleb(-settings.display_decimals), rounding=ROUND_HALF_UP))
+
+
+def _unit_word(unit: str) -> str:
+    """The unit written after a value: a time unit or a counted thing from the language file; a percentage carries its sign and a
+    score or a ratio carries none."""
+    lang = language.load()
+    if unit in _PERCENT_UNITS:
+        return ""
+    if unit in lang.time_units or unit.casefold().removesuffix("s") in lang.count_nouns:
+        return f" {unit}"
+    return ""
 
 
 def render(claims: Sequence[ClaimRecord], settings: VerifierSettings) -> str:
-    return "\n".join(f"{c.label or c.metric_id}: {_shown(c, settings)}" for c in claims)
+    """One line per claim: the measure's name, the value and its unit."""
+    return "\n".join(f"{c.label or c.metric_id}: {_shown(c, settings)}{_unit_word(c.unit)}" for c in claims)
 
 
 def _close(number: Decimal, percent: bool, claim: ClaimRecord, settings: VerifierSettings) -> bool:

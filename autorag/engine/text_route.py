@@ -30,9 +30,12 @@ def lookup(identifiers: Collection[str], passages: Sequence[Passage], gate: pg.P
 
 
 def search(question: str, passages: Sequence[Passage], gate: pg.PolicyGate, principal_id: str, *, ignore_words: Collection[str],
-           limit: int, hidden_names: Collection[str] = ()) -> list[Passage]:
+           limit: int, hidden_names: Collection[str] = (), share: float | None = None) -> list[Passage]:
+    """Permitted, masked passages that hold the most search words. A passage is kept when it holds at least `share` of the number
+    of distinct search words held by the best passage (`retrieval.text_match_share`; None keeps only the best ones), so one shared
+    word is not enough when another passage holds every word. Kept passages are ordered by FTS5 rank."""
     ignored = {w.casefold() for w in ignore_words}
-    terms = [t for t in re.findall(r"\w+", question) if t.casefold() not in ignored]
+    terms = list(dict.fromkeys(t.casefold() for t in re.findall(r"\w+", question) if t.casefold() not in ignored))
     visible = _permitted(passages, gate, principal_id, hidden_names)
     if not terms or not visible:
         return []
@@ -40,8 +43,17 @@ def search(question: str, passages: Sequence[Passage], gate: pg.PolicyGate, prin
     try:
         conn.execute("CREATE VIRTUAL TABLE passages USING fts5(body)")
         conn.executemany("INSERT INTO passages(rowid, body) VALUES (?, ?)", [(n, p.text) for n, p in enumerate(visible)])
+        held: dict[int, int] = {}
+        for term in terms:  # one MATCH per word: the same tokenizer decides what "holds the word" means
+            for (n,) in conn.execute("SELECT rowid FROM passages WHERE passages MATCH ?", (f'"{term}"',)):
+                held[n] = held.get(n, 0) + 1
+        if not held:
+            return []
+        best = max(held.values())
+        needed = best if share is None else share * best
+        keep = {n for n, count in held.items() if count >= needed}
         query = " OR ".join(f'"{t}"' for t in terms)
-        hits = conn.execute("SELECT rowid FROM passages WHERE passages MATCH ? ORDER BY rank, rowid LIMIT ?", (query, limit))
-        return [visible[n] for (n,) in hits]
+        ranked = conn.execute("SELECT rowid FROM passages WHERE passages MATCH ? ORDER BY rank, rowid", (query,))
+        return [visible[n] for (n,) in ranked if n in keep][:limit]
     finally:
         conn.close()

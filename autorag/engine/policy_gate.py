@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Collection, Mapping, Protocol, Sequence
+from typing import Any, Callable, Collection, Mapping, Protocol, Sequence
 
 from sqlglot import exp
 
@@ -136,10 +136,20 @@ def _case(condition: exp.Expression, branches: tuple[tuple[exp.Expression, int],
 class PolicyGate:
     """Implements the G5 `AccessChecker`."""
 
-    def __init__(self, source: PolicySource, *, sensitive: SensitivePolicy, mask_customer_data: bool) -> None:
+    def __init__(self, source: PolicySource, *, sensitive: SensitivePolicy, mask_customer_data: bool | Callable[[], bool]) -> None:
+        """`mask_customer_data` may be a function: then the setting is read for every call, so a saved change applies to the next
+        answer without a restart (the app passes a reader of `privacy.mask_customer_data`)."""
         self._source = source
         self._sensitive = sensitive
-        self._mask = mask_customer_data
+        self._mask_setting = mask_customer_data
+
+    def masking(self) -> bool:
+        setting = self._mask_setting
+        return bool(setting() if callable(setting) else setting)
+
+    @property
+    def _mask(self) -> bool:
+        return self.masking()
 
     def epoch(self) -> str:
         return str(self._source.snapshot().acl_epoch)
@@ -149,10 +159,16 @@ class PolicyGate:
         found = state.principals.get(principal_id)
         return found if found is not None and found.status == _ACTIVE else None
 
+    @staticmethod
+    def _tags(state: PolicyState, resource: str) -> set[str]:
+        """D26 tags on the resource and on every ancestor (a table or schema tag covers its columns)."""
+        lineage = _lineage(resource) or (resource,)
+        return {state.sensitivity[path] for path in lineage if path in state.sensitivity}
+
     def _allowed(self, state: PolicyState, principal: Principal, resource: str, surface: Surface) -> bool:
         lineage = _lineage(resource)
-        tag = state.sensitivity.get(resource)
-        if tag is not None and (tag not in _KNOWN_TAGS or tag == _SECRET or (tag == _CONTACT and surface is not Surface.RESULT_TABLE)):
+        tags = self._tags(state, resource)
+        if any(tag not in _KNOWN_TAGS or tag == _SECRET for tag in tags) or (_CONTACT in tags and surface is not Surface.RESULT_TABLE):
             return False
         matching = [r for r in state.rules if r.role in principal.scope and r.resource in lineage]
         return any(r.effect is Effect.ALLOW for r in matching) and not any(r.effect is Effect.DENY for r in matching)
@@ -199,10 +215,14 @@ class PolicyGate:
         """Text for any surface (answer, passage, label, filename, link): contact values and hidden names are replaced."""
         if not self._mask:
             return text
-        shown = self._sensitive.mask_text(text)
+        return self.redact_names(self._sensitive.mask_text(text), hidden_names)
+
+    @staticmethod
+    def redact_names(text: str, hidden_names: Collection[str]) -> str:
+        """Hidden names replaced in any spelling, also joined by _ or - in file names and links; independent of the mask setting."""
         if not hidden_names:
-            return shown
-        shown = km.redact_hidden(shown, hidden_names)
+            return text
+        shown = km.redact_hidden(text, hidden_names)
         # file names and links join words with _ or -, or nothing: match the name's words with any such gap (over-hiding is accepted)
         for name in sorted(hidden_names, key=len, reverse=True):
             words = [re.escape(w) for w in re.split(r"[\W_]+", name) if w]
@@ -217,6 +237,7 @@ class PolicyGate:
         principal = self._principal(state, principal_id)
         if principal is None or not self._allowed(state, principal, table, Surface.RESULT_TABLE):
             return []
+        mask = self.masking()  # one reading of the setting for the whole table
         shown: list[dict[str, Any]] = []
         for row in rows:
             out: dict[str, Any] = {}
@@ -224,12 +245,12 @@ class PolicyGate:
                 path = table + _SEPARATOR + column
                 if not self._allowed(state, principal, path, Surface.RESULT_TABLE):
                     continue
-                if self._mask and isinstance(value, str):
-                    if state.sensitivity.get(path) == _CONTACT:
+                if mask and isinstance(value, str):
+                    if _CONTACT in self._tags(state, path):
                         value = self._sensitive.mask_value(value, whole=True)
                     else:
                         value = self.mask_output(value, hidden_names=hidden_names)
-                elif self._mask and value is not None and state.sensitivity.get(path) == _CONTACT:
+                elif mask and value is not None and _CONTACT in self._tags(state, path):
                     value = self._sensitive.mask_value(value, whole=True)
                 out[column] = value
             shown.append(out)
