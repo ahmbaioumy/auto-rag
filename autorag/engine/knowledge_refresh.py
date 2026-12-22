@@ -1066,8 +1066,8 @@ class AnswerOrchestrator:
                     source_id=str(row.get("source_id") or ""), reason=str(row.get("reason") or "not_classified"),
                     field_names=[str(name) for name in row.get("field_names", []) if str(name)],
                 )
-            except Exception:
-                pass
+            except (OSError, sqlite3.Error, ks.StoreRefusedError) as exc:
+                _LOG.error("privacy refusal not written to the admin record: %s", type(exc).__name__)
 
     def pin(self, generation: int | None) -> rc.GenerationPin:
         active = generation if generation is not None else (self.store.active_generation() or 0)
@@ -1134,7 +1134,9 @@ class AnswerOrchestrator:
             cfg = self._config_service.load()
             mask_enabled = bool(cfg.get("privacy.mask_customer_data"))
             effective_hidden = self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
-        except Exception:
+        except Exception as exc:
+            # Refuse on any failure; the type is logged (classification refusals are also audited above).
+            _LOG.error("privacy check refused the request: %s", type(exc).__name__)
             return None, items, set(), None, "MSG-PRV-01", True, frozenset()
 
         eval_now = now or datetime.now(timezone.utc)
