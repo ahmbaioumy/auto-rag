@@ -34,6 +34,17 @@ _HASHED_MARK = "wm-h-"
 _RUN_FAILED = "failed"
 _DEFAULT_ACL_VERSION = "v0"
 _MSG_PRIVACY = "MSG-PRV-01"
+_MSG_LATE_HIDE = "MSG-PRV-02"
+_MSG_RELEASE_SKIPPED = "MSG-PRV-03"
+_REASON_NOT_CLASSIFIED = "not_classified"
+_SAMPLING_METHOD_ITEMS = "sensitive.classify_column:published_item_fields"
+_ERR_CATALOG_UNVERIFIED = "catalog_verification_failed"
+_ERR_POLICY_UNAVAILABLE = "classification_policy_unavailable"
+
+
+def _new_salt() -> str:
+    """Per-generation salt for the hidden-value digests (length is an engine setting)."""
+    return secrets.token_hex(int(get_engine_setting("refresh_capture", "hidden_salt_bytes")))
 _UNSET = object()
 _LOG = logging.getLogger(__name__)
 
@@ -375,7 +386,7 @@ def _split_ready_items(
 
     if not withheld:
         return list(items), selected, withheld
-    record = sensitive.hidden_value_record([v for _, v in withheld], secrets.token_hex(16), min_length=min_length)
+    record = sensitive.hidden_value_record([v for _, v in withheld], _new_salt(), min_length=min_length)
 
     def scrub(value: Any) -> Any:
         if isinstance(value, str):
@@ -460,7 +471,7 @@ class RefreshCoordinator:
             try:
                 hide = self._hide_list_for_capture(self._config_service.load())
             except Exception as exc:  # fail closed: an unreadable hide list means "may be hidden"
-                _LOG.error("hide list unreadable while checking a watermark: %s", type(exc).__name__)
+                _LOG.error("hide_list_unreadable_for_watermark err=%s", type(exc).__name__)
             else:
                 if not any(km.normalize_hidden_name(str(f)) in hide for f in fields):
                     return watermark
@@ -506,11 +517,11 @@ class RefreshCoordinator:
     def _record_capture_error(self, source_id: str, exc: Exception) -> None:
         """Keep the error type (never the message: it can carry values) in the admin record."""
         error_type = type(exc).__name__
-        _LOG.error("capture of source %s failed: %s", source_id, error_type)
+        _LOG.error("capture_failed err=%s", error_type, extra={"source_id": source_id})
         try:
             self.store._audit("source_capture_failed", "SRC-CAPTURE-01", source_id=source_id, error_type=error_type)  # noqa: SLF001
         except (OSError, sqlite3.Error, ks.StoreRefusedError) as audit_exc:
-            _LOG.error("capture failure not written to the admin record: %s", type(audit_exc).__name__)
+            _LOG.error("capture_failure_unrecorded err=%s", type(audit_exc).__name__)
 
     def capture_paginated(
         self,
@@ -721,7 +732,7 @@ class RefreshCoordinator:
             )
             catalog_status = catalog.test_connection()
             if not catalog_status.ok:
-                raise ValueError("SQL catalog connector verification failed")
+                raise ValueError(_ERR_CATALOG_UNVERIFIED)
             snap = discovery.scan(
                 catalog,
                 data_connector_factory=lambda allowed: connector,
@@ -826,7 +837,7 @@ class RefreshCoordinator:
             state = "unknown"
             try:
                 if policy_error:
-                    raise RuntimeError(f"classification policy unavailable: {policy_error}")
+                    raise RuntimeError(_ERR_POLICY_UNAVAILABLE)
                 discovery_entry = self._capture_discovery.get(source_id) if source_id in refreshed_ids else None
                 if discovery_entry is not None:
                     snap, target_table, scan_ok = discovery_entry
@@ -875,7 +886,7 @@ class RefreshCoordinator:
                     fields = [{"name": name, "sensitive": False, "reason": "no_values"} for name in unvalued]
                 else:
                     sampling = {
-                        "method": "sensitive.classify_column over published item fields",
+                        "method": _SAMPLING_METHOD_ITEMS,
                         "sampled_values": sum(len(values) for values in columns.values()),
                     }
                     for name, values in columns.items():
@@ -912,7 +923,7 @@ class RefreshCoordinator:
             if km.normalize_hidden_name(n) in used or km.normalize_hidden_name(n) not in selected
         ]
         row["hidden_values"] = sensitive.hidden_value_record(
-            [v for _, v in withheld], secrets.token_hex(16), min_length=min_length
+            [v for _, v in withheld], _new_salt(), min_length=min_length
         )
         # Field names only, never a value.
         row["release_check_skipped"] = sorted({
@@ -933,7 +944,7 @@ class RefreshCoordinator:
         try:
             hide_at_publish = self._hide_list_for_capture(cfg)
         except Exception as exc:  # fail closed
-            _LOG.error("hide list unreadable at publish: %s", type(exc).__name__)
+            _LOG.error("hide_list_unreadable_at_publish err=%s", type(exc).__name__)
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             return rc.PublicationResult(False, self.store.active_generation(), (), run_id, message_id=_MSG_PRIVACY)
         captures = [self._scrub_capture_marks(c, hide_at_publish) for c in captures]
@@ -961,7 +972,7 @@ class RefreshCoordinator:
                     if isinstance(loaded, dict):
                         existing_snaps = {str(k): str(v) for k, v in loaded.items()}
                 except (ValueError, UnicodeDecodeError) as exc:
-                    _LOG.error("unreadable %s in active generation: %s", _SNAPSHOTS_FILE_NAME, type(exc).__name__)
+                    _LOG.error("snapshots_unreadable err=%s", type(exc).__name__)
                     existing_snaps = {}
             new_snaps = dict(existing_snaps)
             for cap in captures:
@@ -1008,7 +1019,7 @@ class RefreshCoordinator:
                         prior_classifications = loaded
                 except (ValueError, UnicodeDecodeError) as exc:
                     # Carried sources lose their proof and refuse ("not_classified").
-                    _LOG.error("unreadable %s in active generation: %s", _SOURCE_CLASSIFICATIONS_NAME, type(exc).__name__)
+                    _LOG.error("classifications_unreadable err=%s", type(exc).__name__)
                     prior_classifications = {}
             classification_rows = {
                 source_id: prior_classifications[source_id]
@@ -1058,7 +1069,7 @@ class RefreshCoordinator:
                 if source_id in updated_ids and row.get("release_check_skipped"):
                     self.store._audit(
                         "privacy_release_check_skipped", "PRV-RELEASE-01",
-                        source_id=source_id, reason="not release-checked: short/numeric",
+                        source_id=source_id, message_id=_MSG_RELEASE_SKIPPED,
                         field_names=row["release_check_skipped"],
                     )
                 if row.get("state") == "unknown":
@@ -1069,7 +1080,7 @@ class RefreshCoordinator:
                     )
         except (OSError, ValueError, KeyError, sqlite3.Error, ks.StoreRefusedError) as exc:
             # The generation is already published and unknown sources still refuse; only the admin note is missing.
-            _LOG.error("classification refusals of run %s not written to the admin record: %s", run_id, type(exc).__name__)
+            _LOG.error("classification_refusals_unrecorded err=%s", type(exc).__name__, extra={"run_id": run_id})
         return rc.PublicationResult(True, pub.gen_id, tuple(cursors), run_id)
 
     def catch_up_missed_runs(
@@ -1101,7 +1112,7 @@ class RefreshCoordinator:
                     # The admin record carries the plain instruction (field names are never written here).
                     self.store._audit(
                         "privacy_publish_refused_late_hide", "PRV-LATEHIDE-01", source_id=src_id,
-                        reason="A field was hidden while the data was being read; refresh again.",
+                        message_id=_MSG_LATE_HIDE,
                     )
             self._late_hidden.discard(src_id)
             results[src_id] = result
@@ -1141,7 +1152,7 @@ class AnswerOrchestrator:
         hidden = {km.normalize_hidden_name(str(name)) for name in effective_hidden if str(name).strip()}
         refusals: list[dict[str, Any]] = []
         if not targets:
-            return [{"source_id": "", "reason": "not_classified", "field_names": []}]
+            return [{"source_id": "", "reason": _REASON_NOT_CLASSIFIED, "field_names": []}]
         by_source: dict[str, list[km.KnowledgeItem]] = {src: [] for src in targets}
         for item in items:
             src = str(item.scope.get("source_id") or "")
@@ -1258,7 +1269,7 @@ class AnswerOrchestrator:
                     field_names=[str(name) for name in row.get("field_names", []) if str(name)],
                 )
             except (OSError, sqlite3.Error, ks.StoreRefusedError) as exc:
-                _LOG.error("privacy refusal not written to the admin record: %s", type(exc).__name__)
+                _LOG.error("privacy_refusal_unrecorded err=%s", type(exc).__name__)
 
     def pin(self, generation: int | None) -> rc.GenerationPin:
         active = generation if generation is not None else (self.store.active_generation() or 0)
@@ -1332,7 +1343,7 @@ class AnswerOrchestrator:
             )
         except Exception as exc:
             # Refuse on any failure; the type is logged (classification refusals are also audited above).
-            _LOG.error("privacy check refused the request: %s", type(exc).__name__)
+            _LOG.error("privacy_check_refused err=%s", type(exc).__name__)
             return None, items, set(), None, "MSG-PRV-01", True, frozenset()
 
         eval_now = now or datetime.now(timezone.utc)

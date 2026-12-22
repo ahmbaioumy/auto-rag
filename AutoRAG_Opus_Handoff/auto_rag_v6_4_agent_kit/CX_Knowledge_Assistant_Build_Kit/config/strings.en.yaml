@@ -513,3 +513,5 @@ messages:
   MSG-ACL-01: "You do not have permission to access the data required for this question."
   MSG-ACL-02: "Your access permissions changed while this answer was being prepared, so the answer was blocked."
   MSG-PRV-01: "Customer-data masking is required, but the hidden-names registry could not be loaded, so the answer was blocked."
+  MSG-PRV-02: "A field was hidden while the data was being read, so this refresh was not saved. Please refresh again."
+  MSG-PRV-03: "Hidden values shorter than the 'Shortest hidden value checked before release' setting were not searched for in the final answer check. Their fields were still removed."

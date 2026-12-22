@@ -332,3 +332,4 @@ refresh_capture:
   seconds_per_hour: 3600.0
   ascii_max_codepoint: 127
   cron_field_count: 5
+  hidden_salt_bytes: 16
