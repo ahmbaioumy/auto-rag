@@ -26,24 +26,35 @@ def _env_name() -> str:
     return str(get_engine_setting("refresh_capture", "mark_secret_service_env"))
 
 
+_NOT_FOUND = 1168  # ERROR_NOT_FOUND: the only error that means "nothing stored"
+_FILTERS = (SERVICE_PREFIX + "*", "watermark-*")  # the service as target, and the moved "<name>@<service>" target
+
+
+def _enumerate(win32cred, pywintypes, target_filter: str) -> list[dict]:
+    """One FILTERED enumeration (Flags=0). Never "enumerate all": that would copy every secret of the owner's store."""
+    try:
+        return list(win32cred.CredEnumerate(target_filter, 0))
+    except pywintypes.error as exc:
+        if exc.winerror == _NOT_FOUND:
+            return []
+        raise
+
+
 def entries(service_prefix: str = SERVICE_PREFIX) -> list[tuple[str, str]]:
     """(service, name) of every stored watermark secret whose service starts with `service_prefix`.
 
-    Read with the same Windows credential API the keyring backend uses (vendored win32ctypes). The backend stores the
-    SERVICE as the target name and the secret's name in the user-name field (a second name in the same service moves the
-    first one to the target "<name>@<service>"), so both forms are matched."""
+    Read with the same Windows credential API the keyring backend uses (vendored win32ctypes), with filtered calls only.
+    The backend stores the SERVICE as the target name and the secret's name in the user-name field (a second name in the
+    same service moves the first one to the target "<name>@<service>"), so both forms are matched."""
     from win32ctypes.pywin32 import pywintypes, win32cred
 
-    try:
-        found_all = win32cred.CredEnumerate(None, win32cred.CRED_ENUMERATE_ALL_CREDENTIALS)
-    except pywintypes.error:  # nothing stored at all
-        return []
     found: set[tuple[str, str]] = set()
-    for credential in found_all:
-        service = _SERVICE_RE.search(str(credential.get("TargetName", "")))
-        name = str(credential.get("UserName", ""))
-        if service and service.group(0).startswith(service_prefix) and _NAME_RE.fullmatch(name):
-            found.add((service.group(0), name))
+    for target_filter in _FILTERS:
+        for credential in _enumerate(win32cred, pywintypes, target_filter):
+            service = _SERVICE_RE.search(str(credential.get("TargetName", "")))
+            name = str(credential.get("UserName", ""))
+            if service and service.group(0).startswith(service_prefix) and _NAME_RE.fullmatch(name):
+                found.add((service.group(0), name))
     return sorted(found)
 
 
