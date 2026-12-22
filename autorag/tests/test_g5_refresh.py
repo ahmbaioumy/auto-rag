@@ -48,6 +48,11 @@ def _wm(raw: str) -> str:
     return "wm-h-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _neutral(item_ids: tuple[str, ...]) -> tuple[str, ...]:
+    """Evidence ids are neutral: E1, E2, ... by position (an item id can be built from a hidden value)."""
+    return tuple(f"E{n}" for n in range(1, len(item_ids) + 1))
+
+
 def _kr():
     from autorag.engine import knowledge_refresh as kr
 
@@ -118,14 +123,14 @@ def test_changed_answer_through_source_path(tmp_path: Path) -> None:
     assert pub1.published
     ans1 = orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert ans1.allowed and EXPECTED_INSERT.answer in ans1.answer
-    assert set(ans1.evidence_ids) == set(EXPECTED_INSERT.evidence_ids)
+    assert ans1.evidence_ids == _neutral(EXPECTED_INSERT.evidence_ids)
 
     cap2 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v2"][0])], "wm-2", "c2", complete=True)
     pub2 = coord.publish([cap2], "run-2")
     assert pub2.published and pub2.generation > pub1.generation
     ans2 = orch.answer(EXPECTED_UPDATE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
     assert ans2.allowed and EXPECTED_UPDATE.answer in ans2.answer
-    assert set(ans2.evidence_ids) == set(EXPECTED_UPDATE.evidence_ids)
+    assert ans2.evidence_ids == _neutral(EXPECTED_UPDATE.evidence_ids)
 
 
 def test_authorized_and_unauthorized_change(tmp_path: Path) -> None:
@@ -155,13 +160,13 @@ def test_delete_disappearance(tmp_path: Path) -> None:
 
     cap1 = coord.build_capture("src_queues", [_make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])], "wm-1", "c1", complete=True)
     coord.publish([cap1], "run-1")
-    assert orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL).evidence_ids == EXPECTED_INSERT.evidence_ids
+    assert orch.answer(EXPECTED_INSERT.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL).evidence_ids == _neutral(EXPECTED_INSERT.evidence_ids)
 
     cap_empty = coord.build_capture("src_queues", [], "wm-del", "c2", complete=True)
     pub_del = coord.publish([cap_empty], "run-del")
     assert pub_del.published
     ans_after = orch.answer(EXPECTED_DELETE.question, "alice", source_ids=("src_queues",), mode=rc.FreshnessMode.HISTORICAL)
-    assert ans_after.evidence_ids == EXPECTED_DELETE.evidence_ids
+    assert ans_after.evidence_ids == _neutral(EXPECTED_DELETE.evidence_ids)
     assert EXPECTED_INSERT.answer not in ans_after.answer
 
 
@@ -265,7 +270,7 @@ def test_mixed_source_freshness(tmp_path: Path) -> None:
         mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0,
     )
     assert ans_opt.allowed is want_opt
-    assert "syn-cedar" in ans_opt.evidence_ids and "syn-policy-1" not in ans_opt.evidence_ids
+    assert ans_opt.evidence_ids == ("E1",)  # only the required source contributes; the expired optional one adds none
     assert allowed_srcs == ("src_queues",)
 
 
@@ -635,7 +640,7 @@ def test_warm_mixed_cache_expiry_and_mode_isolation(tmp_path: Path) -> None:
         max_age_hours=4.0,
     )
     assert warm.allowed and not warm.from_cache
-    assert set(warm.evidence_ids) == {"syn-cedar", "syn-policy-1"}
+    assert set(warm.evidence_ids) == {"E1", "E2"}
 
     # At t0 + 2h, B is 5h old (>4h) while A is 2h old -> B must NOT be served from cache!
     later = orch.answer(
@@ -647,7 +652,7 @@ def test_warm_mixed_cache_expiry_and_mode_isolation(tmp_path: Path) -> None:
         max_age_hours=4.0,
     )
     assert later.allowed
-    assert later.evidence_ids == ("syn-cedar",)
+    assert later.evidence_ids == ("E1",)
     assert "Policy Alpha" not in later.answer
 
     # F3: LATEST is ALWAYS refused with MSG-REF-01, even on warm cache
@@ -953,7 +958,7 @@ def test_single_generation_pin_consistent_across_concurrent_publish(tmp_path: Pa
     assert ans.handoff is not None
     assert ans.handoff.pin.generation == 1
     assert ans.handoff.source_watermarks == (("src_queues", _wm("wm-1")),)
-    assert ans.evidence_ids == ("syn-cedar",)
+    assert ans.evidence_ids == ("E1",)
     assert t_old.isoformat() in (ans.historical_label or "")
 
 
@@ -2430,7 +2435,7 @@ def test_g5_hidden_label_id_and_watermark_values_are_nowhere(tmp_path: Path) -> 
     store, _, orch, pub = _hidden_setup(tmp_path, ["label", "id", "watermark"])
     res = _privacy_answer(orch, ("src_h",), datetime.now(timezone.utc))
     assert res.allowed and res.answer == ""
-    assert all(e.startswith("sql-h") for e in res.evidence_ids) and len(set(res.evidence_ids)) == 30
+    assert res.evidence_ids == tuple(f"E{n}" for n in range(1, 31))
     assert "Cedar" not in _stored_items(store, pub.generation)
     assert "|" not in store.watermarks(pub.generation)["src_h"]  # raw values are joined with "|"; hidden ones are hashed
 
@@ -2461,10 +2466,12 @@ def test_g5_historical_answer_obeys_hidden_values(tmp_path: Path) -> None:
     assert not refused.allowed and refused.message_id == "MSG-PRV-01" and refused.answer == ""
 
 
-def test_g5_hidden_value_repeated_in_an_allowed_column_is_refused_before_release(tmp_path: Path) -> None:
-    _, _, orch, _ = _hidden_setup(tmp_path, ["owner"], owner_column=True)
+def test_g5_hidden_value_repeated_in_an_allowed_column_is_removed_before_storage(tmp_path: Path) -> None:
+    """Was: refused (MSG-PRV-01) at release. Now the IN gate removes the repeated value when the item is stored (the text is empty)."""
+    store, _, orch, pub = _hidden_setup(tmp_path, ["owner"], owner_column=True)
     res = _privacy_answer(orch, ("src_h",), datetime.now(timezone.utc))
-    assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+    assert res.allowed and res.answer == "" and "cedar" not in " ".join(res.evidence_ids).casefold()
+    assert "cedar desk" not in _stored_items(store, pub.generation).casefold()
 
 
 # ---- D1 exit items: ready-made items, no-values fields, short values, capture errors ------------

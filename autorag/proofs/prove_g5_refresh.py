@@ -130,7 +130,7 @@ def _labels(*first: str) -> str:
 
 
 def _ids(*first: int) -> tuple[str, ...]:
-    return tuple(f"sql-{i}" for i in (*first, 3, 4, 5, 6, 7))
+    return tuple(f"E{n}" for n in range(1, len(first) + 6))  # neutral evidence ids by position
 
 
 def _observe_and_publish(
@@ -389,7 +389,7 @@ def _run_freshness_and_acl(tmp_path: Path) -> dict[str, Any]:
     # 5. mixed source (optional expired excluded, required fresh allowed)
     r5 = orch.answer("Q_mixed?", "alice", source_ids=(_SOURCE_ID, _OPTIONAL_SOURCE_ID), required_sources=(_SOURCE_ID,), mode=rc.FreshnessMode.HISTORICAL, now=t0 + timedelta(hours=1), max_age_hours=4.0)
     exp_ok, exp_srcs = expected_mixed_freshness({_SOURCE_ID: "historical", _OPTIONAL_SOURCE_ID: "refuse"}, (_SOURCE_ID,))
-    assert r5.allowed == exp_ok and exp_srcs == (_SOURCE_ID,) and r5.evidence_ids == ("f-1",)
+    assert r5.allowed == exp_ok and exp_srcs == (_SOURCE_ID,) and r5.evidence_ids == ("E1",)
     cases.append({"case": "mixed_source_optional_expired", "allowed": r5.allowed, "evidence": list(r5.evidence_ids)})
 
     # 6. F1: empty source selection -> nothing
