@@ -30,6 +30,18 @@ _SENTENCE = re.compile(r"\n|;|(?<=[.!?])\s+")
 _DATE = re.compile(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|20\d{6})(?!\d)")
 _ASSIGNED = re.compile(r"\b(\w+)\s*=\s*([\w-]+)")
 _ANY_COUNT = frozenset({"", "count"})
+_TEN_WORD = "ten"  # the unit word whose position (value) is the number base of the spelled scales
+
+
+def _label_pattern(label: str) -> str:
+    """A label as a whole word or phrase: the id "m" must never match the m of "minutes" or "December"."""
+    return rf"(?<![\w-]){re.escape(label)}(?![\w-])"
+
+
+def _name_pattern(name: str) -> str | None:
+    """A restricted name in any letter case and joined form (`_`, `.`, `-`, other punctuation or no separator)."""
+    words = [re.escape(w) for w in re.split(r"[\W_]+", name) if w]
+    return r"[\W_]*".join(words) if words else None
 
 
 @dataclass(frozen=True)
@@ -151,12 +163,12 @@ def _shown(claim: ClaimRecord, settings: VerifierSettings) -> str:
     value = claim.raw_value
     if value is None:
         return ""
-    if isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
     exact = Decimal(str(value))
-    if claim.unit in _PERCENT_UNITS:
+    if claim.unit in _PERCENT_UNITS:  # also a whole number: 1 is 100.00% (minor 5)
         step = Decimal(1).scaleb(-settings.display_percent_decimals)
         return f"{(exact * _HUNDRED).quantize(step, rounding=ROUND_HALF_UP)}%"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
     return str(exact.quantize(Decimal(1).scaleb(-settings.display_decimals), rounding=ROUND_HALF_UP))
 
 
@@ -181,8 +193,8 @@ def _close(number: Decimal, percent: bool, claim: ClaimRecord, settings: Verifie
     if value is None:
         return False
     expected = Decimal(str(value))
-    if claim.unit in _PERCENT_UNITS:
-        return abs((number / _HUNDRED if percent else number) - expected) <= settings.percent_abs_tol
+    if claim.unit in _PERCENT_UNITS:  # a percentage must be written as one: "0.84" alone is no unit (top PM blocker)
+        return percent and abs(number / _HUNDRED - expected) <= settings.percent_abs_tol
     if percent:
         return False
     if isinstance(value, int):
@@ -203,6 +215,8 @@ def _cardinal(phrase: str) -> Decimal | None:
     """The exact value of one plain English cardinal ("twenty-one", "one hundred and five"), or None when the words do not form
     exactly one number (two numbers side by side, a misplaced joiner word, a scale word used twice)."""
     lang = language.load()
+    ten = Decimal(lang.units.index(_TEN_WORD))  # the unit words are zero .. nineteen in order: a word's position is its value
+    hundred, thousand = ten * ten, ten * ten * ten
     total = current = Decimal(0)
     last = ""  # "", unit, ten, hundred, thousand, joined
     for word in (w.casefold() for w in re.split(r"[\s-]+", phrase)):
@@ -212,23 +226,23 @@ def _cardinal(phrase: str) -> Decimal | None:
             last = "joined"
         elif word in lang.units:
             value = Decimal(lang.units.index(word))
-            if last in ("unit",) or (last == "ten" and not 0 < value < 10) or (value == 0 and last != ""):
+            if last in ("unit",) or (last == "ten" and not 0 < value < ten) or (value == 0 and last != ""):
                 return None
             current, last = current + value, "unit"
         elif word in lang.tens:
             if last in ("unit", "ten"):
                 return None
-            current, last = current + (lang.tens.index(word) + 2) * 10, "ten"
+            current, last = current + (lang.tens.index(word) + 2) * ten, "ten"
         elif word == "hundred":
             if last == "" and current == 0:
                 current = Decimal(1)
-            elif last != "unit" or current >= 10:
+            elif last != "unit" or current >= ten:
                 return None
-            current, last = current * 100, "hundred"
+            current, last = current * hundred, "hundred"
         else:
             if total != 0 or last == "joined" and current == 0:
                 return None
-            total, current, last = (current or Decimal(1)) * Decimal(10) ** 3, Decimal(0), "thousand"
+            total, current, last = (current or Decimal(1)) * thousand, Decimal(0), "thousand"
     return None if last == "joined" else total + current
 
 
@@ -250,14 +264,15 @@ def _word_numbers_ok(text: str, claim: ClaimRecord, settings: VerifierSettings) 
 
 
 def _spans(text: str, needle: str) -> list[tuple[int, int]]:
-    return [m.span() for m in re.finditer(re.escape(needle), text, re.IGNORECASE)] if needle else []
+    return [m.span() for m in re.finditer(_label_pattern(needle), text, re.IGNORECASE)] if needle else []
 
 
 def _calendar_month(period: tuple[str, str]) -> str | None:
     """The month name when the half-open period is exactly one calendar month."""
+    months = language.load().months
     start, end = (_dt.date.fromisoformat(d) for d in period)
-    following = (start.replace(day=1) + _dt.timedelta(days=31 + 1)).replace(day=1)
-    return language.load().months[start.month - 1] if start.day == 1 and end == following else None
+    following = start.replace(year=start.year + start.month // len(months), month=start.month % len(months) + 1, day=1)
+    return months[start.month - 1] if start.day == 1 and end == following else None
 
 
 def _period_ok(text: str, period: tuple[str, str] | None) -> bool:
@@ -305,7 +320,8 @@ def _unit_ok(text: str, start: int, end: int, unit: str) -> bool:
     after = patterns.after.match(text, end)
     if after:
         words.append(after.group(1))
-    for word in (w.casefold() for w in words):
+    folded = [w.casefold() for w in words]
+    for word in folded:
         noun = word.removesuffix("s")
         if word in lang.magnitude_words:
             return False
@@ -315,7 +331,9 @@ def _unit_ok(text: str, start: int, end: int, unit: str) -> bool:
             return False
         if noun in lang.count_nouns and unit not in _ANY_COUNT and unit.removesuffix("s") != noun:
             return False
-    return True
+    # a time value must carry its own unit: "82" alone could be minutes or hours (wrong-number risk, top PM blocker)
+    canonical = time_units.get(unit, unit)
+    return canonical not in lang.time_units or any(time_units.get(word) == canonical for word in folded)
 
 
 def _pieces(sentence: str, claims: Sequence[ClaimRecord]) -> list[tuple[str, ClaimRecord | None]]:
@@ -346,7 +364,7 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
         for piece, claim in _pieces(sentence, claims):
             bare = piece
             for label in sorted(labels, key=len, reverse=True):
-                bare = re.sub(re.escape(label), " ", bare, flags=re.IGNORECASE)
+                bare = re.sub(_label_pattern(label), " ", bare, flags=re.IGNORECASE)
             if claim is None:
                 if _patterns().number.search(bare) or _patterns().number_words.search(bare):
                     return False
@@ -388,8 +406,8 @@ def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings
     def no(reason: str) -> Outcome:
         return Outcome(False, MSG_REFUSED, reason)
 
-    folded = draft.casefold()
-    if any(value and value.casefold() in folded for value in restricted_values):
+    patterns = [p for p in (_name_pattern(str(v)) for v in restricted_values if v) if p]
+    if any(re.search(p, draft, re.IGNORECASE) for p in patterns):
         return no("restricted_value")
     cited = set()
     rest = draft

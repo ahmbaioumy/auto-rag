@@ -105,8 +105,9 @@ def _lineage(resource: str) -> tuple[str, ...]:
 
 def _literal(value: object) -> exp.Expression | None:
     if isinstance(value, str):
-        literal = exp.Literal.string(value)
-        return literal if value.isascii() else exp.National(this=value)
+        # a plain string for every dialect: the SQL Server plan turns a non-ASCII literal into N'...' (metric_guards._for_tsql);
+        # an N'...' here would be a syntax error on SQLite (deep-read 30)
+        return exp.Literal.string(value)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return exp.Literal.number(value)
     return None
@@ -114,6 +115,20 @@ def _literal(value: object) -> exp.Expression | None:
 
 def _never() -> exp.Expression:
     return exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(0))
+
+
+def _always() -> exp.Expression:
+    return exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
+
+
+def lets_every_row(row_filter: exp.Expression | None) -> bool:
+    """True when the table has no row rule, or the principal's rule is "every row" (`1 = 1`)."""
+    return row_filter is None or row_filter == _always()
+
+
+def lets_no_row(row_filter: exp.Expression | None) -> bool:
+    """True for the row filter of a principal who may see no row of the table at all (`1 = 0`)."""
+    return row_filter is not None and row_filter == _never()
 
 
 def _predicate(rule: RowRule) -> exp.Expression | None:
@@ -209,13 +224,16 @@ class PolicyGate:
                 return _never()
             either = exp.paren(exp.or_(*[exp.paren(p) for p in deny_parts]))
             clauses.append(_case(either, ((either, 1), (exp.Not(this=either.copy()), 0)), 1, 0))
-        return exp.and_(*clauses) if clauses else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
+        return exp.and_(*clauses) if clauses else _always()
 
     def mask_output(self, text: str, *, hidden_names: Collection[str] = ()) -> str:
         """Text for any surface (answer, passage, label, filename, link): contact values and hidden names are replaced."""
-        if not self._mask:
-            return text
-        return self.redact_names(self._sensitive.mask_text(text), hidden_names)
+        return self._text(text, self._mask, hidden_names)
+
+    def _text(self, text: str, mask: bool, hidden_names: Collection[str]) -> str:
+        """Contact values are masked only while `privacy.mask_customer_data` is on; hidden names are ALWAYS removed, in any letter case
+        and in their joined forms (`_`, `.`, `-` or no separator), whatever the mask setting (top PM ruling, major 2)."""
+        return self.redact_names(self._sensitive.mask_text(text) if mask else text, hidden_names)
 
     @staticmethod
     def redact_names(text: str, hidden_names: Collection[str]) -> str:
@@ -232,7 +250,8 @@ class PolicyGate:
 
     def result_table(self, principal_id: str, table: str, rows: Sequence[Mapping[str, Any]],
                      *, hidden_names: Collection[str] = ()) -> list[dict[str, Any]]:
-        """Rows as a code-rendered table may show them: unreadable columns dropped, customer data masked unless switched off."""
+        """Rows as a code-rendered table may show them: unreadable columns dropped, customer data masked unless switched off,
+        hidden names removed always."""
         state = self._source.snapshot()
         principal = self._principal(state, principal_id)
         if principal is None or not self._allowed(state, principal, table, Surface.RESULT_TABLE):
@@ -245,11 +264,11 @@ class PolicyGate:
                 path = table + _SEPARATOR + column
                 if not self._allowed(state, principal, path, Surface.RESULT_TABLE):
                     continue
-                if mask and isinstance(value, str):
-                    if _CONTACT in self._tags(state, path):
+                if isinstance(value, str):
+                    if mask and _CONTACT in self._tags(state, path):
                         value = self._sensitive.mask_value(value, whole=True)
                     else:
-                        value = self.mask_output(value, hidden_names=hidden_names)
+                        value = self._text(value, mask, hidden_names)
                 elif mask and value is not None and _CONTACT in self._tags(state, path):
                     value = self._sensitive.mask_value(value, whole=True)
                 out[column] = value

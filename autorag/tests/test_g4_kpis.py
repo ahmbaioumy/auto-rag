@@ -169,7 +169,8 @@ class FactoryTests(unittest.TestCase):
     def test_catalogue_comes_from_config_pack_and_data(self) -> None:
         cat = self.engine._catalogue
         self.assertEqual(tuple(m.metric_id for m in cat.metrics), tuple(_VARIANTS))
-        self.assertEqual(cat.members, (("queue", "North"), ("queue", "South")))
+        self.assertEqual(cat.members, ())  # no fixed list shared by all users: read per principal (major 3)
+        self.assertEqual(cat.member_reader("ann"), (("queue", "North"), ("queue", "South")))
         self.assertIn("handle time", cat.glossary_terms)
         self.assertNotIn("abandon rate", cat.glossary_terms)  # a KPI that is not answered stays an unknown word
         refused = self.engine.answer("What is AHT and abandon rate?", "ann")
@@ -189,6 +190,85 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual((out.message_id, out.text, out.filters), (None, "Average handle time: 90.00 seconds", (("queue", "North"),)))
         every = self.engine.answer("What is AHT?", "ann")  # 2130 / 16 = 133.125: half up
         self.assertEqual(every.text, "Average handle time: 133.13 seconds")
+
+
+
+class _State:
+    def __init__(self, state: pg.PolicyState) -> None:
+        self.state = state
+
+    def snapshot(self) -> pg.PolicyState:
+        return self.state
+
+
+class MemberTests(unittest.TestCase):
+    """Top PM ruling, major 3: list_members never reads a hidden column, applies the user's row rule, quotes identifiers with the G3
+    plan functions, never lists a hidden name, and member lists are per user."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        db = root / "members.sqlite"
+        conn = sqlite3.connect(db)
+        conn.execute('CREATE TABLE obs (row_id TEXT, day TEXT, queue TEXT, "group" TEXT, customer TEXT, talk_time INTEGER)')
+        conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?)", [
+            ("R1", "2026-12-02", "North", "Gold", "Ivo Brandt", 1), ("R2", "2026-12-03", "South", "Silver", "Ivo Brandt", 2),
+            ("R3", "2026-12-04", "North", "Cora Nilsen", "Ivo Brandt", 3)])
+        conn.commit()
+        conn.close()
+        service = ConfigService()
+        config = service.load()
+        audit = AuditStore(root / "audit.sqlite")
+        egress = EgressGuard.from_config(config, config_service=service, audit_db_path=root / "egress.sqlite",
+                                         last_block_path=root / "block.json")
+        self.connector = ReadOnlySqlConnector.for_sqlite(db, allowed_tables=("obs",), config_service=service, audit_store=audit,
+                                                         egress_guard=egress)
+        self.addCleanup(self.connector.close)
+        self.connector.test_connection()
+        self.sql: list[str] = []
+        real = self.connector.execute_query
+
+        def spy(sql: str, *args: object) -> list:
+            self.sql.append(sql)
+            return real(sql, *args)
+
+        self.connector.execute_query = spy  # type: ignore[method-assign]
+        self.model = mg.Model(
+            tables=(mg.Table("obs", ("row_id",), time_column="day", time_unit="day", label="observation"),),
+            measures=(mg.Measure("talk_time", "obs", "talk_time", column_type="int"),),
+            dimensions=(mg.Dimension("queue", "obs", "queue", column_type="nvarchar"), mg.Dimension("tier", "obs", "group", column_type="nvarchar"),
+                        mg.Dimension("customer", "obs", "customer", column_type="nvarchar")),
+            links=(), time_units=("day",),
+        )
+        allow = pg.Effect.ALLOW
+        principals = {"ann": pg.Principal("ann", roles=("analyst",)), "bob": pg.Principal("bob", roles=("north",)),
+                      "eve": pg.Principal("eve", roles=("other",))}
+        rules = (pg.Rule("analyst", "src/obs", allow), pg.Rule("north", "src/obs", allow), pg.Rule("other", "src/obs", allow))
+        row_rules = (pg.RowRule("analyst", "src/obs", allow), pg.RowRule("north", "src/obs", allow, (pg.Condition("queue", ("North",)),)))
+        self.service = service
+        self.gate = af.make_gate(service, _State(pg.PolicyState(1, principals, rules, row_rules, {"src/obs/customer": "contact_data"})))
+
+    def members(self, principal_id: str, hidden: tuple[str, ...] = ("Cora Nilsen",)) -> tuple[tuple[str, str], ...]:
+        return af.list_members(self.connector, self.model, gate=self.gate, principal_id=principal_id, source_id="src", hidden_names=hidden)
+
+    def test_a_hidden_column_is_never_read_and_a_hidden_name_never_listed(self) -> None:
+        self.assertEqual(self.members("ann"), (("queue", "North"), ("queue", "South"), ("tier", "Gold"), ("tier", "Silver")))
+        self.assertTrue(self.sql)
+        self.assertTrue(all("customer" not in sql.casefold() for sql in self.sql), self.sql)  # the tagged column: no query at all
+        self.assertIn(("tier", "Cora Nilsen"), self.members("ann", hidden=()))  # the same value is listed when it is no hidden name
+
+    def test_the_row_rule_applies_and_lists_are_per_user(self) -> None:
+        self.assertEqual(self.members("bob"), (("queue", "North"), ("tier", "Gold")))  # R1 and R3 only; Cora Nilsen hidden
+        self.assertEqual(self.members("eve"), ())  # a table with row rules and none for eve's role: no row, so no member
+        cat = af.build_catalogue(config_service=self.service, pack=_DOC, model=self.model, source_id="src", connector=self.connector,
+                                 gate=self.gate, hidden_names=("Cora Nilsen",))
+        self.assertEqual(cat.members, ())
+        self.assertEqual((cat.member_reader("ann"), cat.member_reader("bob")), (self.members("ann"), self.members("bob")))
+
+    def test_identifiers_are_quoted_by_the_g3_functions(self) -> None:
+        self.members("ann")
+        self.assertTrue(any('"group"' in sql for sql in self.sql), self.sql)  # a reserved word as a column name still runs
 
 
 if __name__ == "__main__":

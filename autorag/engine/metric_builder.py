@@ -328,3 +328,22 @@ def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] |
     if not certificate_matches(certificate, decision.plan):
         return _refused(spec, mg.REASON_CANNOT)
     return Built(decision, certificate, _resources(decision.plan, model, source_id), row_limited=bool(rows))
+
+
+def visible_rows(model: mg.Model, table: str, *, period: tuple[_dt.date, _dt.date] | None = None,
+                 row_filter: exp.Expression | None = None) -> mg.Decision:
+    """`SELECT COUNT(*) AS value FROM <table>` for the asked period under the principal's row rule, WITHOUT the question's own
+    filters: how many rows this principal may see at all (top PM ruling, major 4). Built like the plan's own period condition (an
+    unambiguous day on SQL Server), identifiers quoted by the G3 function, and read through the read-only connector and its guard."""
+    known = {t.name: t for t in model.tables}
+    if table not in known:
+        raise ValueError(table)  # unreachable: the table comes from a certified plan of this model
+    select = exp.select(exp.alias_(exp.Count(this=exp.Star()), mg.VALUE_COLUMN)).from_(mg._table_node(table))
+    time_column = known[table].time_column
+    if period is not None and time_column is not None:
+        start, end = period
+        column = exp.column(exp.to_identifier(time_column))
+        select = select.where(exp.GTE(this=column, expression=mg._day(start))).where(exp.LT(this=column.copy(), expression=mg._day(end)))
+    if row_filter is not None:
+        select = select.where(row_filter.copy())
+    return mg.Decision(True, plan=mg._quote_reserved(select), columns=(mg.VALUE_COLUMN,))

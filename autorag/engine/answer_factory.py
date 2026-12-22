@@ -28,6 +28,7 @@ _MASK_KEY = "privacy.mask_customer_data"
 _METRICS_KEY = "answer.metric_ids"
 _KPI_KIND = "kpi"
 _MEMBER_ALIAS = "member_value"
+_SEPARATOR = "/"  # resource paths: source/schema/table/column
 
 
 def make_gate(config_service: ConfigService, policy_source: pg.PolicySource) -> pg.PolicyGate:
@@ -51,30 +52,54 @@ def glossary_terms(pack: Mapping[str, Any], metric_ids: Collection[str]) -> tupl
     return tuple(dict.fromkeys(t.strip() for t in out if t and t.strip()))
 
 
-def list_members(connector: ReadOnlySqlConnector, model: mg.Model) -> tuple[tuple[str, str], ...]:
-    """(dimension id, member value) for every distinct non-empty value, read through the read-only connector (its guard,
-    audit and egress apply)."""
+def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.PolicyGate, principal_id: str, source_id: str,
+                 hidden_names: Collection[str] = ()) -> tuple[tuple[str, str], ...]:
+    """(dimension id, member value) that ONE principal may see (top PM ruling, major 3):
+    - a dimension column the principal may not read (no grant, DENY, a secret or customer-data tag on it or above it) is never read;
+    - the principal's row rule is applied, so a value only on rows the principal may not see is not listed;
+    - identifiers are quoted by the G3 plan functions (`metric_guards._table_node` / `_quote_reserved`), SQL Server gets its
+      Unicode literals the same way as a plan (`Decision.sql`), and the query goes through the read-only connector and its guard;
+    - a hidden name is never listed.
+    Called per principal (Catalogue.member_reader), so a member list is never shared between users with different rights."""
     found: list[tuple[str, str]] = []
     for dim in model.dimensions:
-        query = exp.select(exp.alias_(exp.column(dim.column), _MEMBER_ALIAS)).distinct().from_(dim.table)
-        rows = connector.execute_query(query.sql(dialect=connector.dialect))
-        values = sorted({str(row[_MEMBER_ALIAS]).strip() for row in rows if row.get(_MEMBER_ALIAS) is not None} - {""})
-        found += [(dim.id, value) for value in values]
+        table_path = _SEPARATOR.join((*((source_id,) if source_id else ()), *dim.table.split(".")))
+        if not gate.check(principal_id, (table_path + _SEPARATOR + dim.column,)).allowed:
+            continue  # hidden or denied column: not read at all
+        rows = gate.row_filter(principal_id, table_path)
+        if pg.lets_no_row(rows):
+            continue
+        query = exp.select(exp.alias_(exp.column(exp.to_identifier(dim.column)), _MEMBER_ALIAS)).distinct().from_(mg._table_node(dim.table))
+        if rows is not None:
+            query = query.where(rows.copy())
+        plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
+        result = connector.execute_query(plan.sql(connector.dialect))
+        values = {str(row[_MEMBER_ALIAS]).strip() for row in result if row.get(_MEMBER_ALIAS) is not None} - {""}
+        visible = sorted(v for v in values if not hidden_names or pg.PolicyGate.redact_names(v, hidden_names) == v)
+        found += [(dim.id, value) for value in visible]
     return tuple(found)
 
 
 def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], model: mg.Model, source_id: str,
-                    connector: ReadOnlySqlConnector, hidden_names: Sequence[str] = (),
+                    connector: ReadOnlySqlConnector, gate: pg.PolicyGate, hidden_names: Sequence[str] = (),
                     members: Sequence[tuple[str, str]] | None = None) -> ae.Catalogue:
+    """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
+    principal on every answer."""
     metric_ids = tuple(config_service.load().get(_METRICS_KEY) or ())
     metrics = mb.load_metrics(pack, metric_ids)
-    known = tuple(members) if members is not None else list_members(connector, model)
+    known = tuple(members) if members is not None else ()
+    hidden = tuple(hidden_names)
+
+    def reader(principal_id: str) -> tuple[tuple[str, str], ...]:
+        return list_members(connector, model, gate=gate, principal_id=principal_id, source_id=source_id, hidden_names=hidden)
+
     head = pack.get("pack", {}) or {}
     return ae.Catalogue(
         metrics=metrics, model=model, parameters=mb.load_parameters(pack), pack_id=str(head.get("id", "")),
         pack_version=str(head.get("version", "")), source_id=source_id,
         dimension_values=tuple(dict.fromkeys(value for _, value in known)),
-        glossary_terms=glossary_terms(pack, metric_ids), hidden_names=tuple(hidden_names), members=known,
+        glossary_terms=glossary_terms(pack, metric_ids), hidden_names=hidden, members=known,
+        member_reader=None if members is not None else reader,
     )
 
 
@@ -84,6 +109,6 @@ def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], mode
                  members: Sequence[tuple[str, str]] | None = None,
                  today: Callable[[], _dt.date] = _dt.date.today) -> ae.AnswerEngine:
     catalogue = build_catalogue(config_service=config_service, pack=pack, model=model, source_id=source_id, connector=connector,
-                                hidden_names=hidden_names, members=members)
+                                gate=gate, hidden_names=hidden_names, members=members)
     return ae.AnswerEngine(gate=gate, cache=pg.AnswerCache(), entrypoint=entrypoint, store=store, connector=connector, egress=egress,
                            audit=audit, config=config_service.load(), catalogue=catalogue, today=today)

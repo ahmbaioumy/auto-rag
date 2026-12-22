@@ -26,6 +26,9 @@ _LISTS = ("latest_words", "grouping_words", "grouping_exceptions", "filler_words
 _MAPS = ("time_units", "currencies")
 _NUMBER_LISTS = ("units", "tens", "scales", "ambiguous")
 _REFUSAL = "refusal_words"
+_NUMBER_WORDS = "number_words"
+_MONTHS = "months"
+_TEN = "ten"  # the answer verifier reads the number base from this word's position
 _TOKEN = re.compile(r"[^\W_]+(?:[-'\u2019][^\W_]+)*")
 
 
@@ -125,21 +128,22 @@ def parse(raw: Any) -> Language:
     """Validate and build; used by `load` and by tests."""
     if not isinstance(raw, dict) or not isinstance(raw.get(_VERSION_KEY), int) or isinstance(raw.get(_VERSION_KEY), bool):
         raise _fail(_VERSION_KEY)
-    numbers, refusal = raw.get("number_words"), raw.get(_REFUSAL)
+    numbers, refusal = raw.get(_NUMBER_WORDS), raw.get(_REFUSAL)
     if not isinstance(numbers, dict):
-        raise _fail("number_words")
+        raise _fail(_NUMBER_WORDS)
     if not isinstance(refusal, dict) or not isinstance(refusal.get("cut_mark"), str) or not refusal["cut_mark"]:
         raise _fail(_REFUSAL)
     lists = {key: _words(raw.get(key), key) for key in _LISTS}
     maps = {key: _mapping(raw.get(key), key) for key in _MAPS}
-    spelled = {key: _words(numbers.get(key), f"number_words.{key}") for key in _NUMBER_LISTS}
+    spelled = {key: _words(numbers.get(key), f"{_NUMBER_WORDS}.{key}") for key in _NUMBER_LISTS}
     units, tens, scales = spelled["units"], spelled["tens"], spelled["scales"]
     # the value of a unit or ten word is its position, so the order is checked at both ends
-    if units[0] != "zero" or units[-1] != "nineteen" or tens[0] != "twenty" or tens[-1] != "ninety" or scales != ("hundred", "thousand"):
-        raise _fail("number_words")
-    months = lists["months"]
+    if units[0] != "zero" or units[-1] != "nineteen" or tens[0] != "twenty" or tens[-1] != "ninety" or scales != ("hundred", "thousand") \
+            or _TEN not in units:
+        raise _fail(_NUMBER_WORDS)
+    months = lists[_MONTHS]
     if months[0] != "january" or months[-1] != "december" or not set(lists["months_capitalised_only"]) <= set(months):
-        raise _fail("months")
+        raise _fail(_MONTHS)
     return Language(
         version=raw[_VERSION_KEY], **lists, **maps, **spelled, max_shown=_whole(refusal.get("max_shown"), f"{_REFUSAL}.max_shown"),
         max_length=_whole(refusal.get("max_length"), f"{_REFUSAL}.max_length"), cut_mark=refusal["cut_mark"],

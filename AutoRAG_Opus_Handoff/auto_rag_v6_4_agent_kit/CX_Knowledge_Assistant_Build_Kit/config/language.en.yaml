@@ -81,13 +81,20 @@ english_words: ["the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "is
   "by", "with", "per", "my", "our", "me", "we", "you", "it", "its", "this", "that", "these", "those",
   "there", "has", "have", "had", "show", "give", "list", "count", "tell", "can", "will", "all", "any",
   "most", "each"]
-# French, Spanish, German, Italian, Portuguese and Dutch function words.
+# French, Spanish, German, Italian, Portuguese and Dutch function words, and common question words of those languages (measure,
+# time and request words) that are never English words, so a foreign question without any function word ("Ventas totales") is
+# still found. Never add a word that is also English (e.g. "canal", "dame", "media", "taxa", "tempo", "temps", "total").
 foreign_words: ["le", "la", "les", "des", "du", "de", "d", "l", "qu", "un", "une", "est", "sont", "avec", "pour",
   "dans", "sur", "combien", "quel", "quelle", "quels", "quelles", "nous", "avons", "moi", "et", "au",
   "aux", "ce", "cette", "el", "los", "las", "del", "es", "que", "por", "para", "con", "cuál", "cuánto",
   "cuántos", "cuántas", "hubo", "y", "una", "der", "die", "das", "den", "ist", "wie", "viele", "gab",
   "und", "ein", "eine", "mit", "im", "welche", "il", "gli", "che", "sono", "di", "quante", "quanti",
-  "abbiamo", "o", "os", "qual", "é", "em", "hoeveel", "waren", "er", "het", "een"]
+  "abbiamo", "o", "os", "qual", "é", "em", "hoeveel", "waren", "er", "het", "een",
+  "moyen", "moyenne", "nombre", "appel", "appels", "taux", "durée", "ventes", "ouverts", "semaine", "hier", "traitement",
+  "qualité", "liste", "donnez", "montrez", "ventas", "totales", "promedio", "llamadas", "tasa", "tiempo", "nivel", "servicio",
+  "medio", "ayer", "equipo", "abandono", "atención", "muestra", "mostrar", "anrufe", "durchschnittliche", "durchschnitt",
+  "gesamt", "zeit", "gestern", "verkäufe", "zeigen", "chiamate", "vendite", "totale", "totali", "ieri", "chamadas", "vendas",
+  "médio", "ontem", "atendimento", "gesprekken", "verkoop", "gemiddeld", "gemiddelde", "totaal", "gisteren"]
 # Punctuation that only non-English questions use.
 foreign_marks: ["¿", "¡"]
 

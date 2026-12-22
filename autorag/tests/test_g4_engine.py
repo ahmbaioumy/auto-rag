@@ -97,7 +97,7 @@ _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
 class World:
     def __init__(self, case: unittest.TestCase, *, completeness: str = "complete", kind: str = "int", items: list | None = None,
                  values: tuple[str, ...] = ("Tier1", "Tier2"), glossary: tuple[str, ...] = (), rows: tuple[tuple, ...] = (),
-                 mask: object = None, hidden: tuple[str, ...] = ()) -> None:
+                 mask: object = None, hidden: tuple[str, ...] = (), extra_metrics: tuple = (), customer: bool = False) -> None:
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         case.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -108,9 +108,14 @@ class World:
         conn.execute("CREATE TABLE obs (row_id TEXT, day TEXT, team TEXT, answered INTEGER, talk INTEGER, points INTEGER, possible INTEGER)")
         conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?, ?)",
                          [("R1", "2026-12-02", "Tier1", 10, 900, 80, 100), ("R2", "2026-12-03", "Tier2", 5, 330, 46, 50), *rows])
+        if customer:  # BL-G5-14 gate test: a customer column next to the normal ones, tagged customer data below
+            conn.execute("ALTER TABLE obs ADD COLUMN customer_name TEXT")
+            conn.execute("UPDATE obs SET customer_name = 'Cora Nilsen'")
         conn.commit()
         conn.close()
         self.policy = Policy()
+        if customer:
+            self.policy.change(sensitivity={"src/obs/customer_name": "contact_data"})
         self.audit = AuditStore(root / "audit.sqlite")
         self.egress = EgressGuard.from_config(config, config_service=service, audit_db_path=root / "egress.sqlite",
                                               last_block_path=root / "block.json")
@@ -135,7 +140,8 @@ class World:
         )
         metrics = (mb.MetricSpec("AHT", "v", "talk / answered", None, ("AHT",), "seconds", "Average handle time"),
                    mb.MetricSpec("QA", "v", "points / possible", None, ("QA score",), "percent", "QA score"),
-                   mb.MetricSpec("ANSWERED", "v", "SUM(answered)", None, ("answered contacts",), "contacts", "Answered contacts"))
+                   mb.MetricSpec("ANSWERED", "v", "SUM(answered)", None, ("answered contacts",), "contacts", "Answered contacts"),
+                   *extra_metrics)
         catalogue = ae.Catalogue(metrics=metrics, model=model, parameters={"concurrency": 1}, pack_id="p", pack_version="1", source_id="src",
                                    dimension_values=values, glossary_terms=glossary, hidden_names=hidden,
                                    members=tuple(("team", v) for v in values))
@@ -160,7 +166,7 @@ class World:
     def events(self) -> list[dict]:
         conn = sqlite3.connect(self.audit.db_path)
         try:
-            return [{"kind": k, **json.loads(d)} for k, d in conn.execute("SELECT kind, details_json FROM audit_events ORDER BY id")]
+            return [{"kind": k, **json.loads(d)} for k, d in conn.execute("SELECT event_type, details_json FROM audit_events ORDER BY id")]
         finally:
             conn.close()
 
@@ -616,6 +622,119 @@ class EndToEndTests(unittest.TestCase):
             joined = " ".join(texts).casefold()
             for word in (first.casefold(), last.casefold()):
                 self.assertNotIn(word, joined, (seed, word))
+    # ---- top PM ruling, major 4: zero or no data (every expected value worked out by hand from the World rows) -----------------
+    # R1 2026-12-02 Tier1 answered 10 talk 900 points 80 possible 100; R2 2026-12-03 Tier2 answered 5 talk 330 points 46 possible 50
+
+    _RECORDS = mb.MetricSpec("RECORDS", "v", "COUNT(talk)", None, ("record count",), "count", "Record count")
+
+    def test_a_row_rule_that_lets_no_row_through_never_gives_a_number(self) -> None:
+        """Rule 1: the row rule lets no row through (no ALLOW rule = 1=0, an empty value list, or an allowed value no row has): the
+        access refusal, never a number and not 0, and the same answer whether the source has rows for the period or not."""
+        world = World(self, extra_metrics=(self._RECORDS,))
+        rules = {
+            "no allow rule for ann": (pg.RowRule("manager", "src/obs", pg.Effect.ALLOW, (pg.Condition("team", ("Tier1",)),)),),
+            "empty scope": (pg.RowRule("analyst", "src/obs", pg.Effect.ALLOW, (pg.Condition("team", ()),)),),
+            "allowed value no row has": (pg.RowRule("analyst", "src/obs", pg.Effect.ALLOW, (pg.Condition("team", ("Tier9",)),)),),
+        }
+        for why, row_rules in rules.items():
+            world.policy.change(row_rules=row_rules)
+            for question in ("What was AHT in December 2026?", "What was record count in December 2026?",  # rows exist: R1, R2
+                             "What was AHT in November 2026?", "What was record count in November 2026?"):  # no row at all
+                out = world.ask(question)
+                self.assertEqual((out.text, out.message_id, out.message), ("", "MSG-ACC-01", get_message("MSG-ACC-01")), (why, question))
+
+    def test_no_row_at_all_for_the_period_is_no_data_never_zero(self) -> None:
+        """Rule 2: the source has no row at all for the asked period (before the question's filters): SEM-15, never 0."""
+        world = World(self, extra_metrics=(self._RECORDS,))
+        for question in ("What was record count in November 2026?", "What was AHT in November 2026?",
+                         "What was answered contacts in November 2026?"):
+            out = world.ask(question)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-15"), question)
+        self.assertEqual(world.ask("What was record count in December 2026?").text, "Record count: 2")  # R1 and R2
+
+    def test_a_filter_that_matches_no_visible_row_is_zero_only_for_a_count(self) -> None:
+        """Rule 3: rows are visible for the period and only the question's filter matches none: a COUNT is 0, a SUM / average /
+        ratio is SEM-15. 'Visible' is after the row rule; with no visible row for the period it is never 0."""
+        world = World(self, values=("Tier1", "Tier2", "Tier3"), extra_metrics=(self._RECORDS,))  # Tier3 is listed, no row has it
+        out = world.ask("What was record count for Tier3 in December 2026?")
+        self.assertEqual((out.message_id, out.text), (None, "Record count: 0"))
+        for question in ("What was AHT for Tier3 in December 2026?", "What was answered contacts for Tier3 in December 2026?",
+                         "What was QA score for Tier3 in December 2026?", "What was record count for Tier3 in November 2026?"):
+            out = world.ask(question)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-15"), question)
+        world.policy.change(row_rules=(pg.RowRule("analyst", "src/obs", pg.Effect.ALLOW, (pg.Condition("team", ("Tier1",)),)),))
+        visible = world.ask("What was record count for Tier2 in December 2026?")  # R1 is visible, R2 (Tier2) is not: 0 rows
+        self.assertEqual((visible.message_id, visible.text, visible.row_limited), (None, "Record count: 0", True))
+        hidden = world.ask("What was record count for Tier2 in November 2026?")  # nothing visible for the period
+        self.assertEqual((hidden.text, hidden.message_id), ("", "MSG-ACC-01"))
+
+    def test_a_zero_denominator_is_no_data_never_zero_or_a_crash(self) -> None:
+        """Rule 4: a zero denominator is SEM-15, never 0 and never a crash; a real zero total over visible rows is shown."""
+        world = World(self, rows=(("R3", "2026-11-15", "Tier1", 0, 50, 0, 0),))  # November: answered 0, possible 0
+        for question in ("What was AHT in November 2026?", "What was QA score in November 2026?"):  # 50 / 0 and 0 / 0
+            out = world.ask(question)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-15"), question)
+        self.assertEqual(world.ask("What was answered contacts in November 2026?").text, "Answered contacts: 0 contacts")  # SUM = 0
+
+    # ---- top PM ruling, major 2: hidden names go always, whatever the mask setting --------------------------------------------
+
+    def test_hidden_names_are_removed_even_with_masking_off(self) -> None:
+        world = World(self, mask=False, hidden=("Cora Nilsen",), items=[
+            _doc("D-21", "escalation", "Escalation goes to cora_nilsen_report.pdf, CORA.NILSEN and Cora-Nilsen.", "docs/esc/D-21")])
+        out = world.ask("Quote the escalation guide")
+        self.assertEqual((out.message_id, out.evidence), (None, ("D-21",)))
+        self.assertIn(get_message(_HIDDEN_LABEL), out.text)
+        for word in ("cora", "nilsen"):
+            self.assertNotIn(word, out.text.casefold())
+        drafted = World(self, mask=False, hidden=("Cora Nilsen",)).ask(
+            "What is AHT?", draft=lambda rendered, claims, passages: rendered + " (Cora.Nilsen)")
+        self.assertEqual((drafted.text, drafted.message_id), ("", "MSG-SEM-01"))
+
+    def test_generated_hidden_names_are_removed_in_every_joined_form(self) -> None:
+        """Fixed seeds: random names, joined by _ . - or nothing, in random letter case, with masking off: never shown."""
+        import random
+
+        syllables = ("ka", "lo", "mi", "ra", "ten", "vos", "zu", "bel", "dor", "fen")
+        gate = World(self, mask=False).gate
+        for seed in range(30):
+            rng = random.Random(2000 + seed)
+            first = "".join(rng.choice(syllables) for _ in range(2)).capitalize()
+            last = "".join(rng.choice(syllables) for _ in range(3)).capitalize()
+            joined = rng.choice(("_", ".", "-", "", " ")).join((first, last))
+            spelled = "".join(ch.upper() if rng.random() < 0.5 else ch.lower() for ch in joined)
+            shown = gate.mask_output(f"See {spelled}_report.html for details", hidden_names=(f"{first} {last}",))
+            self.assertNotIn(first.casefold(), shown.casefold(), (seed, spelled))
+            self.assertNotIn(last.casefold(), shown.casefold(), (seed, spelled))
+
+    # ---- BL-G5-14 as a named gate test (top PM: must, before the G4 merge) -----------------------------------------------------
+
+    def test_bl_g5_14_a_customer_column_does_not_block_the_normal_column(self) -> None:
+        """A real SQL source with a hidden customer column and normal columns answers from the normal columns; the knowledge item
+        about the customer column is left out and only counted in the audit, without its name. (G4-side flags usable /
+        unusable_reason; the real G5 gate_in wiring follows the G5 merge.)"""
+        world = World(self, customer=True, items=[
+            _doc("D-17", "aht", "AHT is talk time per answered contact.", "docs/kpi/D-17"),
+            _doc("U-9", "customer name", "obs.customer_name holds the customer's name.", "src/obs/customer_name",
+                 usable=False, unusable_reason="MSG-PRV-01"),
+        ])
+        out = world.ask("What is AHT?")
+        self.assertEqual((out.message_id, out.text), (None, "Average handle time: 82.00 seconds"))  # (900 + 330) / (10 + 5)
+        self.assertTrue(world.sql and all("customer_name" not in sql for sql in world.sql))
+        released = [e for e in world.events() if e["kind"] == "answer_released"][-1]
+        self.assertEqual(released.get("left_out"), 1)
+        seen = json.dumps(world.events()) + out.text + out.scope
+        for word in ("U-9", "customer_name", "Cora", "Nilsen"):
+            self.assertNotIn(word, seen)
+        self.assertFalse(world.gate.check("ann", ("src/obs/customer_name",)).allowed)  # the column itself stays unreadable
+
+    # ---- minor 6: no hard-coded century --------------------------------------------------------------------------------------
+
+    def test_a_year_is_read_without_a_fixed_century(self) -> None:
+        world = World(self)
+        out = world.ask("What was AHT in December 2100?")
+        self.assertEqual((out.text, out.message_id, out.period), ("", "MSG-SEM-15", ("2100-12-01", "2101-01-01")))
+        self.assertEqual(world.ask("What was AHT in 2100?").period, ("2100-01-01", "2101-01-01"))
+        self.assertEqual(world.ask("What was AHT in 0000?").message_id, "MSG-SEM-01")  # outside the calendar: refused, no crash
 
 
 def _claim(value: object = 4, unit: str = "count", **more: object) -> av.ClaimRecord:

@@ -63,6 +63,9 @@ class Catalogue:
     glossary_terms: tuple[str, ...] = ()  # pack glossary terms and their English synonyms: words the question may use
     hidden_names: tuple[str, ...] = ()
     members: tuple[tuple[str, str], ...] = ()  # (dimension id, member value): a member named in the question is that filter
+    # the members ONE principal may see (row rule applied, hidden columns never read); when set it replaces `members`, per answer,
+    # so a member list is never shared between users with different rights (answer_factory.list_members)
+    member_reader: Callable[[str], tuple[tuple[str, str], ...]] | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,7 @@ class _Call:
     """What one answer call learned along the way and must still audit, whatever the outcome."""
 
     left_out: int = 0
+    members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
 
 
 Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
@@ -145,10 +149,8 @@ class AnswerEngine:
 
     # ---- values the catalogue knows ----------------------------------------------------------------------------------------
 
-    @property
-    def _values(self) -> tuple[str, ...]:
-        cat = self._catalogue
-        return tuple(dict.fromkeys([*cat.dimension_values, *(value for _, value in cat.members)]))
+    def _values(self, call: _Call) -> tuple[str, ...]:
+        return tuple(dict.fromkeys([*self._catalogue.dimension_values, *(value for _, value in call.members)]))
 
     def _hidden_words(self) -> set[str]:
         return {w.casefold() for name in self._catalogue.hidden_names for w in re.split(r"[\W_]+", str(name)) if w}
@@ -210,8 +212,12 @@ class AnswerEngine:
     def _answer(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call) -> Answer:
         first = self._route(question, ())  # language and parameter refusals need no read at all
+        reader = self._catalogue.member_reader
+        call.members = tuple(self._catalogue.members)
         if first.metrics:
-            period, filters, default_period = self._stated(question, first.kind, period, filters, default_period)
+            if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
+                call.members = tuple(reader(principal_id))
+            period, filters, default_period = self._stated(question, first.kind, period, filters, default_period, call)
         span = (period[0].isoformat(), period[1].isoformat()) if period else None
         applied = {f.dimension: f.value for f in filters}
         # G5 SEAM: authorize first; the handoff carries the principal, the pinned generation and the cache identity. The key also
@@ -225,7 +231,7 @@ class AnswerEngine:
             items = reader.read_items()
         passages, items = self._permitted_passages(items, principal_id, call)
         route = self._route(question, [p.passage_id for p in passages])
-        builds = self._plans(route, question, principal_id, period, span, filters, applied)
+        builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         found = self._passages(route, question, principal_id, passages, items)
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
         if not resources or not self._gate.check(principal_id, resources).allowed:
@@ -240,14 +246,20 @@ class AnswerEngine:
         stale = self._stale(handoff)
         if stale is not None:
             raise _Stop(Answer(route.kind, message_id=stale))
-        claims = self._claims(builds, span, applied)
         scope: dict[str, Any] = {}
         if builds:  # a data answer always states the filters, the period and any row limit the query used
             scope = {"filters": tuple(sorted((k, str(v)) for k, v in applied.items())), "period": span, "period_default": default_period,
                      "row_limited": any(built.row_limited for _, built in builds)}
-            if not claims or any(c.raw_value is None for c in claims):  # no rows: say so, never show a blank or a guessed number
-                raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, **scope))
-        out = replace(self._verified(route, claims, builds, found, draft), **scope)
+            if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
+                raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))  # the row rule lets no row through: never a number, not even 0
+        claims = self._claims(builds, span, applied)
+        if builds and (not claims or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
+            self._rows_visible(route, builds, principal_id, period, scope)
+        if builds and (not claims or any(c.raw_value is None for c in claims)):
+            # rows are visible for the period but none is left after the question's filter (SUM/AVG give NULL), or a denominator is
+            # zero (NULLIF gives NULL): say so, never a blank, a 0 or a guessed number. A COUNT over no row is 0, and that 0 is right.
+            raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, **scope))
+        out = replace(self._verified(route, claims, builds, found, draft, call), **scope)
         self._recheck(route, handoff)
         if draft is not None:  # a model-worded answer is never stored
             latest, bypasses = True, True
@@ -262,7 +274,7 @@ class AnswerEngine:
     # ---- the period and filters a question states --------------------------------------------------------------------------
 
     def _stated(self, question: str, kind: str, period: tuple[_dt.date, _dt.date] | None, filters: tuple[mg.Filter, ...],
-                default_period: bool) -> tuple[tuple[_dt.date, _dt.date] | None, tuple[mg.Filter, ...], bool]:
+                default_period: bool, call: _Call) -> tuple[tuple[_dt.date, _dt.date] | None, tuple[mg.Filter, ...], bool]:
         """Read the period and the member filters written in the question; a conflict with what the caller passed, two values of one
         dimension, two periods, or an excluded member is refused (never one of them silently)."""
         found = self._period_in(question, kind)
@@ -270,7 +282,7 @@ class AnswerEngine:
             if period is not None and tuple(period) != found:
                 raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
             period, default_period = found, False
-        named = self._members_in(question, kind)
+        named = self._members_in(question, kind, call)
         given = {f.dimension: str(f.value) for f in filters}
         for dimension, value in named.items():
             if dimension in given and given[dimension] != value:
@@ -278,13 +290,13 @@ class AnswerEngine:
         merged = {**given, **named}
         return period, tuple(mg.Filter(d, v) for d, v in merged.items()), default_period
 
-    def _members_in(self, question: str, kind: str) -> dict[str, str]:
+    def _members_in(self, question: str, kind: str, call: _Call) -> dict[str, str]:
         lang = language.load()
         exclusion = lang.alternatives(self._router.exclusion_words)
         article = lang.alternatives(lang.article_words)
         taken: list[tuple[int, int]] = []
         per_dimension: dict[str, list[str]] = {}
-        for dimension, value in sorted(self._catalogue.members, key=lambda pair: (-len(pair[1]), pair)):
+        for dimension, value in sorted(call.members, key=lambda pair: (-len(pair[1]), pair)):
             for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
                 start, end = match.span()
                 if any(start < b and a < end for a, b in taken):
@@ -305,14 +317,15 @@ class AnswerEngine:
         days = []
         for match in _ISO_DAY.finditer(question):
             try:
-                days.append(_dt.date(int(match.group(1)), int(match.group(2)), int(match.group(3))))
+                year, month, day = match.groups()
+                days.append(_dt.date(int(year), int(month), int(day)))
             except ValueError:
                 raise _Stop(Answer(kind, message_id=av.MSG_REFUSED)) from None
         plain = [m for m in lang.months if m not in lang.months_capitalised_only]
         capital = [m.capitalize() for m in lang.months if m in lang.months_capitalised_only]
-        month_re = re.compile(rf"\b((?i:{lang.alternatives(plain)})|{lang.alternatives(capital)})\b(?:\s+((?:19|20)\d{{2}})(?![\d-]))?")
+        month_re = re.compile(rf"\b((?i:{lang.alternatives(plain)})|{lang.alternatives(capital)})\b(?:\s+(\d{{4}})(?![\d-]))?")
         months = list(month_re.finditer(question))
-        year_re = re.compile(rf"\b(?i:{lang.alternatives(lang.qualifier_words)})\s+((?:19|20)\d{{2}})(?![\d-])")
+        year_re = re.compile(rf"\b(?i:{lang.alternatives(lang.qualifier_words)})\s+(\d{{4}})(?![\d-])")
         month_years = {m.start(2) for m in months if m.group(2)}
         years = [m for m in year_re.finditer(question) if m.start(1) not in month_years]
         if sum(bool(x) for x in (days, months, years)) > 1 or len(days) > 2 or len(months) > 1 or len(years) > 1:
@@ -326,15 +339,41 @@ class AnswerEngine:
             number = lang.months.index(months[0].group(1).casefold()) + 1
             today = self._today()
             year = int(months[0].group(2)) if months[0].group(2) else (today.year if number <= today.month else today.year - 1)
-            start = _dt.date(year, number, 1)
-            end = _dt.date(year + 1, 1, 1) if number == len(lang.months) else _dt.date(year, number + 1, 1)
+            try:  # a year outside the calendar ("in 0000", "December 9999") is refused, never a crash
+                start = _dt.date(year, number, 1)
+                end = _dt.date(year + 1, 1, 1) if number == len(lang.months) else _dt.date(year, number + 1, 1)
+            except ValueError:
+                raise _Stop(Answer(kind, message_id=av.MSG_REFUSED)) from None
             return start, end
         if years:
             year = int(years[0].group(1))
-            return _dt.date(year, 1, 1), _dt.date(year + 1, 1, 1)
+            try:
+                return _dt.date(year, 1, 1), _dt.date(year + 1, 1, 1)
+            except ValueError:
+                raise _Stop(Answer(kind, message_id=av.MSG_REFUSED)) from None
         return None
 
     # ---- release checks ----------------------------------------------------------------------------------------------------
+
+    def _row_rules(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str) -> dict[str, Any]:
+        """The principal's row rule for every table the measures read (None: the table has no row rule)."""
+        source = self._catalogue.source_id
+        tables = dict.fromkeys(table for _, built in builds for table in built.certificate.get("home_facts", ()))
+        return {table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}") for table in tables}
+
+    def _rows_visible(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                      period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:
+        """Top PM ruling (major 4), run when a value is empty or 0: the rows this principal may see for the asked period, BEFORE the
+        question's own filters, are counted on every table the measures read. None visible under a row rule: the access refusal
+        (MSG-ACC-01), which never tells whether rows exist. None at all without a row rule: no data (MSG-SEM-15), never 0."""
+        for table, rows in self._row_rules(builds, principal_id).items():
+            counted = mb.visible_rows(self._catalogue.model, table, period=period, row_filter=rows)
+            found = self._connector.execute_query(counted.sql(self._connector.dialect))
+            if not (found and found[0][mg.VALUE_COLUMN]):
+                if not pg.lets_every_row(rows):  # a real row rule: never tell whether hidden rows exist
+                    raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
+                raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, **scope))
+
 
     def _recheck(self, route: ar.Route, handoff: rc.AnswerHandoff) -> None:
         """G5 SEAM: the entrypoint's pre-release recheck. Any change since authorization releases nothing."""
@@ -392,27 +431,28 @@ class AnswerEngine:
 
     def _plans(self, route: ar.Route, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                span: tuple[str, str] | None, filters: tuple[mg.Filter, ...],
-               applied: Mapping[str, str]) -> list[tuple[mb.MetricSpec, mb.Built]]:
+               applied: Mapping[str, str], call: _Call) -> list[tuple[mb.MetricSpec, mb.Built]]:
         """Plan every asked measure before any data is read. A period or filter the question states but the plan would not
         apply is refused, never silently dropped."""
         if not route.metrics:
             return []
         cat = self._catalogue
-        values = self._values
+        values = self._values(call)
         specs = [m for m in cat.metrics if m.metric_id in route.metrics]
         names = [alias for m in specs for alias in m.aliases]
         if language.load().asks_for_breakdown(question):
             raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))  # grouped answers are not built in G4
-        if not av.qualifiers_ok(
-            question, period=span, filters=tuple(applied.items()), known_values=values, names=names,
-        ):
-            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
-        left = self._unexplained(question, route)
+        # a word nothing accounts for is named first ("for Billing" is an unknown word, not an unapplied filter value)
+        left = self._unexplained(question, route, call)
         if left:  # a word nothing accounts for may be a filter: never answer as if it were not there
             cleaned = [self._clean(w) for w in left]
             shown = language.load().show_words(cleaned, lambda text: text)
             raise _Stop(Answer(route.kind, message_id=MSG_UNKNOWN_WORD, message=get_message(MSG_UNKNOWN_WORD, words=shown),
                                refused_words=tuple(cleaned)))
+        if not av.qualifiers_ok(
+            question, period=span, filters=tuple(applied.items()), known_values=values, names=names,
+        ):
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         if any(str(f.value) not in values for f in filters):
             # a filter on a value the catalogue does not list exactly (or a catalogue that lists none) can not be confirmed: refuse,
             # never answer without it
@@ -432,11 +472,11 @@ class AnswerEngine:
             builds.append((spec, built))
         return builds
 
-    def _unexplained(self, question: str, route: ar.Route) -> list[str]:
+    def _unexplained(self, question: str, route: ar.Route, call: _Call) -> list[str]:
         """Words of the question that are no metric name, glossary term/synonym, listed filter value, dimension, parameter, document
         word, period word or filler word."""
         cat, lang = self._catalogue, language.load()
-        phrases = [alias for m in cat.metrics for alias in m.aliases] + list(cat.glossary_terms) + list(self._values)
+        phrases = [alias for m in cat.metrics for alias in m.aliases] + list(cat.glossary_terms) + list(self._values(call))
         phrases += [d.id for d in cat.model.dimensions] + [m.id for m in cat.model.measures] + list(cat.parameters) + list(route.identifiers)
         words = (*lang.filler_words, *lang.document_words, *lang.latest_words, *self._router.text_cue_words, *self._router.exclusion_words, *self._ignore)
         return language.unexplained_words(question, phrases=phrases, words=words, explained=av.is_period_word)
@@ -451,7 +491,7 @@ class AnswerEngine:
         return claims
 
     def _verified(self, route: ar.Route, claims: list[av.ClaimRecord], builds: Sequence[tuple[mb.MetricSpec, mb.Built]],
-                  found: Sequence[tr.Passage], draft: Draft | None) -> Answer:
+                  found: Sequence[tr.Passage], draft: Draft | None, call: _Call) -> Answer:
         # G5 SEAM: masking. Text, labels, ids and citations must be built field by field from allowed columns (shared G5 function).
         settings = av.VerifierSettings.from_config(self._config)
         parts = [av.render(claims, settings)] if claims else []
@@ -461,7 +501,7 @@ class AnswerEngine:
         outcome = av.verify(
             text, claims, settings=settings, sensitive=self._sensitive, clock=self._clock,
             citations=[av.Citation(p.passage_id, p.text) for p in found], sources={p.passage_id: p.text for p in found},
-            restricted_values=self._catalogue.hidden_names, known_values=self._values,
+            restricted_values=self._catalogue.hidden_names, known_values=self._values(call),
         )
         if not outcome.ok:
             raise _Stop(Answer(route.kind, message_id=outcome.message_id))

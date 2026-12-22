@@ -44,7 +44,8 @@ class Route:
 
 def is_english(question: str) -> bool:
     """Outside quoted names: most letters are Latin, and foreign function words do not outnumber English ones. Capitalised words
-    after the first are read as names. A foreign phrase with no function word at all is not detected."""
+    after the first are read as names. The foreign list also holds common foreign question words that are never English
+    ("ventas", "moyen"), so a foreign phrase with no function word is found too (BL-G4-02)."""
     text = _QUOTED.sub(" ", question)
     letters = [ch for ch in text if ch.isalpha()]
     other = [ch for ch in letters if not unicodedata.name(ch, "").startswith(_LATIN)]
