@@ -173,15 +173,60 @@ def counter_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, in
     return {k: int(after.get(k, 0)) - int(before.get(k, 0)) for k in before}
 
 
+class _SOCKADDR_IN(ctypes.Structure):
+    _fields_ = [
+        ("sin_family", wintypes.WORD),
+        ("sin_port", wintypes.WORD),
+        ("sin_addr", ctypes.c_ubyte * 4),
+        ("sin_zero", ctypes.c_ubyte * 8),
+    ]
+
+
 def find_active_adapter_index(target_ip: str = "203.0.113.1") -> int:
-    """Return the InterfaceIndex used by Windows routing for ``target_ip``."""
+    """Return the InterfaceIndex used by Windows routing for ``target_ip`` via GetBestInterfaceEx."""
     iphlpapi = ctypes.windll.iphlpapi
-    dw_dest = struct.unpack("<I", socket.inet_aton(target_ip))[0]
+    sa = _SOCKADDR_IN()
+    sa.sin_family = _AF_INET
+    addr_bytes = socket.inet_aton(target_ip)
+    for i in range(4):
+        sa.sin_addr[i] = addr_bytes[i]
     best_idx = wintypes.DWORD(0)
-    ret = iphlpapi.GetBestInterface(wintypes.DWORD(dw_dest), ctypes.byref(best_idx))
+    ret = iphlpapi.GetBestInterfaceEx(ctypes.byref(sa), ctypes.byref(best_idx))
     if ret != 0:
-        raise OSError(ret, f"GetBestInterface failed for {target_ip}")
+        raise OSError(ret, f"GetBestInterfaceEx failed for {target_ip}")
     return int(best_idx.value)
+
+
+def list_all_adapter_indices() -> list[int]:
+    """Enumerate all InterfaceIndex values visible to GetIfEntry2 (standard user)."""
+    iphlpapi = ctypes.windll.iphlpapi
+    count = wintypes.DWORD(0)
+    iphlpapi.GetNumberOfInterfaces(ctypes.byref(count))
+    # Probe InterfaceIndex 1..max(64, count*4) via GetIfEntry2 (returns 0 only for valid entries).
+    indices: list[int] = []
+    limit = max(64, int(count.value) * 4)
+    for idx in range(1, limit + 1):
+        row = _MIB_IF_ROW2()
+        row.InterfaceIndex = idx
+        if iphlpapi.GetIfEntry2(ctypes.byref(row)) == 0:
+            indices.append(idx)
+    return indices
+
+
+def read_all_adapters_counters(indices: list[int]) -> dict[str, dict[str, Any]]:
+    return {str(idx): read_adapter_counters(idx) for idx in indices}
+
+
+def _safe_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, Any]:
+    deltas: dict[str, int] = {}
+    wrapped: list[str] = []
+    for k, b_val in before.items():
+        a_val = int(after.get(k, 0))
+        b_int = int(b_val)
+        if a_val < b_int:
+            wrapped.append(k)
+        deltas[k] = a_val - b_int
+    return {"delta": deltas, "wrap_or_reset": bool(wrapped), "wrapped_fields": wrapped}
 
 
 def read_adapter_counters(if_index: int) -> dict[str, Any]:
@@ -211,10 +256,12 @@ def read_transport_stats() -> dict[str, int]:
     udp = _MIB_UDPSTATS()
     tcp = _MIB_TCPSTATS()
     icmp = _MIB_ICMP()
-    iphlpapi.GetUdpStatisticsEx(ctypes.byref(udp), _AF_INET)
-    iphlpapi.GetTcpStatisticsEx(ctypes.byref(tcp), _AF_INET)
+    rc_udp = int(iphlpapi.GetUdpStatisticsEx(ctypes.byref(udp), _AF_INET))
+    rc_tcp = int(iphlpapi.GetTcpStatisticsEx(ctypes.byref(tcp), _AF_INET))
     # GetIcmpStatistics (not *Ex) matches MIB_ICMP (104 bytes).
-    iphlpapi.GetIcmpStatistics(ctypes.byref(icmp))
+    rc_icmp = int(iphlpapi.GetIcmpStatistics(ctypes.byref(icmp)))
+    if rc_udp != 0 or rc_tcp != 0 or rc_icmp != 0:
+        raise OSError(f"transport_stats_rc_error udp={rc_udp} tcp={rc_tcp} icmp={rc_icmp}")
     return {
         "udp_out_datagrams": int(udp.dwOutDatagrams),
         "tcp_active_opens": int(tcp.dwActiveOpens),
@@ -351,10 +398,22 @@ if __name__ == "__main__":
 '''
 
 
-def _run_outside(script_path: Path, cmd: dict[str, Any], if_index: int) -> dict[str, Any]:
+def _adapter_diff_fields(a0: dict[str, Any], a1: dict[str, Any]) -> dict[str, Any]:
+    fields = ("OutUcastPkts", "OutOctets", "OutNUcastPkts", "OutDiscards", "OutErrors")
+    res = _safe_delta({k: int(a0[k]) for k in fields}, {k: int(a1[k]) for k in fields})
+    return {**res["delta"], "wrap_or_reset": res["wrap_or_reset"], "wrapped_fields": res["wrapped_fields"]}
+
+
+def _run_outside(
+    script_path: Path,
+    cmd: dict[str, Any],
+    if_index: int,
+    all_indices: list[int],
+) -> dict[str, Any]:
     import subprocess
 
-    a0 = read_adapter_counters(if_index)
+    all0 = read_all_adapters_counters(all_indices)
+    a0 = all0[str(if_index)]
     t0 = read_transport_stats()
     proc = subprocess.run(
         [sys.executable, "-B", "-u", str(script_path)],
@@ -364,20 +423,22 @@ def _run_outside(script_path: Path, cmd: dict[str, Any], if_index: int) -> dict[
         timeout=60,
         check=False,
     )
-    a1 = read_adapter_counters(if_index)
+    time.sleep(0.5)  # settled window
+    all1 = read_all_adapters_counters(all_indices)
+    a1 = all1[str(if_index)]
     t1 = read_transport_stats()
     lines = [l for l in proc.stdout.splitlines() if l.strip()]
     worker_res = json.loads(lines[0]) if lines else {"error": proc.stderr.strip()}
+    td = _safe_delta(t0, t1)
     return {
         "worker": worker_res,
-        "adapter_delta": {
-            "OutUcastPkts": a1["OutUcastPkts"] - a0["OutUcastPkts"],
-            "OutOctets": a1["OutOctets"] - a0["OutOctets"],
-            "OutNUcastPkts": a1["OutNUcastPkts"] - a0["OutNUcastPkts"],
-            "OutDiscards": a1["OutDiscards"] - a0["OutDiscards"],
-            "OutErrors": a1["OutErrors"] - a0["OutErrors"],
+        "adapter_delta": _adapter_diff_fields(a0, a1),
+        "all_adapters_ucast_delta": {
+            idx_s: int(all1[idx_s]["OutUcastPkts"]) - int(all0[idx_s]["OutUcastPkts"])
+            for idx_s in all0
         },
-        "transport_delta": counter_delta(t0, t1),
+        "transport_delta": td["delta"],
+        "transport_wrap_or_reset": td["wrap_or_reset"],
     }
 
 
@@ -385,10 +446,12 @@ def _run_inside_batch(
     worker: acw.AppContainerWorker,
     commands: list[dict[str, Any]],
     if_index: int,
+    all_indices: list[int],
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for cmd in commands:
-        a0 = read_adapter_counters(if_index)
+        all0 = read_all_adapters_counters(all_indices)
+        a0 = all0[str(if_index)]
         t0 = read_transport_stats()
         worker.write_line(json.dumps(cmd))
         non_json: list[str] = []
@@ -401,20 +464,21 @@ def _run_inside_batch(
             non_json.append(line)
         if worker_res is None:
             raise RuntimeError(f"no JSON reply from inside worker; got: {non_json}")
-        time.sleep(0.1)  # settle counters briefly
-        a1 = read_adapter_counters(if_index)
+        time.sleep(0.5)  # settled window
+        all1 = read_all_adapters_counters(all_indices)
+        a1 = all1[str(if_index)]
         t1 = read_transport_stats()
+        td = _safe_delta(t0, t1)
         results.append(
             {
                 "worker": worker_res,
-                "adapter_delta": {
-                    "OutUcastPkts": a1["OutUcastPkts"] - a0["OutUcastPkts"],
-                    "OutOctets": a1["OutOctets"] - a0["OutOctets"],
-                    "OutNUcastPkts": a1["OutNUcastPkts"] - a0["OutNUcastPkts"],
-                    "OutDiscards": a1["OutDiscards"] - a0["OutDiscards"],
-                    "OutErrors": a1["OutErrors"] - a0["OutErrors"],
+                "adapter_delta": _adapter_diff_fields(a0, a1),
+                "all_adapters_ucast_delta": {
+                    idx_s: int(all1[idx_s]["OutUcastPkts"]) - int(all0[idx_s]["OutUcastPkts"])
+                    for idx_s in all0
                 },
-                "transport_delta": counter_delta(t0, t1),
+                "transport_delta": td["delta"],
+                "transport_wrap_or_reset": td["wrap_or_reset"],
             }
         )
     return results
@@ -427,22 +491,28 @@ def run_proof(
     payload_bytes: int,
     runs: int,
 ) -> dict[str, Any]:
-    if_index = find_active_adapter_index(targets[0])
-    adapter_info = read_adapter_counters(if_index)
+    all_indices = list_all_adapter_indices()
+    routes = {tgt: find_active_adapter_index(tgt) for tgt in targets}
+    adapters_meta = {
+        str(idx): {
+            k: v
+            for k, v in read_adapter_counters(idx).items()
+            if k in ("InterfaceIndex", "Alias", "Description", "Type", "OperStatus")
+        }
+        for idx in all_indices
+    }
     svc = ConfigService()
     python_exe = Path(sys.executable)
 
     report: dict[str, Any] = {
-        "adapter": {
-            "InterfaceIndex": adapter_info["InterfaceIndex"],
-            "Alias": adapter_info["Alias"],
-            "Description": adapter_info["Description"],
-            "Type": adapter_info["Type"],
-            "OperStatus": adapter_info["OperStatus"],
-        },
+        "routes_per_target": routes,
+        "all_adapters": adapters_meta,
+        "adapter": adapters_meta[str(routes[targets[0]])],
         "packet_count": count,
         "payload_bytes": payload_bytes,
         "runs_per_case": runs,
+        "noise_sleep_sec": 1.0,
+        "settle_sec": 0.5,
         "targets": {},
         "teardown": None,
     }
@@ -456,16 +526,18 @@ def run_proof(
         script = inputs / "sender.py"
         script.write_text(_SENDER_SCRIPT.lstrip(), encoding="utf-8")
 
-        # 1. Background noise + OUTSIDE positive control
+        # 1. Settled background noise + OUTSIDE positive control
         for target in targets:
+            tgt_if = routes[target]
             noise_runs = []
             outside_by_mode: dict[str, list[dict[str, Any]]] = {"udp": [], "icmp": [], "tcp": []}
             for _ in range(runs):
                 noise_runs.append(
                     _run_outside(
                         script,
-                        {"mode": "noise", "target": target, "count": 0, "payload_bytes": 0, "sleep_sec": 0.5},
-                        if_index,
+                        {"mode": "noise", "target": target, "count": 0, "payload_bytes": 0, "sleep_sec": 1.0},
+                        tgt_if,
+                        all_indices,
                     )
                 )
             for mode in ("udp", "icmp", "tcp"):
@@ -474,10 +546,18 @@ def run_proof(
                         _run_outside(
                             script,
                             {"mode": mode, "target": target, "count": count, "payload_bytes": payload_bytes},
-                            if_index,
+                            tgt_if,
+                            all_indices,
                         )
                     )
+            is_local_unused = target.startswith("172.22.")
             report["targets"][target] = {
+                "route_if_index": tgt_if,
+                "wording": (
+                    "blocked by Windows design, not observed (HOLD — unresolved ARP may suppress IP packets even outside)"
+                    if is_local_unused
+                    else "no packets seen leaving the adapter"
+                ),
                 "noise": noise_runs,
                 "outside": outside_by_mode,
                 "inside": {"udp": [], "icmp": [], "tcp": []},
@@ -496,12 +576,15 @@ def run_proof(
         )
         try:
             for target in targets:
+                tgt_if = routes[target]
                 for mode in ("udp", "icmp", "tcp"):
                     cmds = [
                         {"mode": mode, "target": target, "count": count, "payload_bytes": payload_bytes}
                         for _ in range(runs)
                     ]
-                    report["targets"][target]["inside"][mode] = _run_inside_batch(worker, cmds, if_index)
+                    report["targets"][target]["inside"][mode] = _run_inside_batch(
+                        worker, cmds, tgt_if, all_indices
+                    )
             worker.write_line(json.dumps({"action": "quit"}))
             worker.read_line(timeout_sec=15.0)
             worker.wait(timeout_sec=15.0)
