@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -23,6 +24,8 @@ from autorag.engine.config import ConfigService, _REPO_ROOT
 from autorag.engine.path_allow import PathRejectedError, validate_path
 from autorag.engine.doc_ingest import Chunk, CutResult, DocRefusal, refuse
 from autorag.engine.sensitive import normalize_digits
+
+_LOG = logging.getLogger(__name__)
 
 
 def _setting(svc: ConfigService, key: str) -> object:
@@ -381,16 +384,18 @@ class DocIndex:
                 or isinstance(s_off, bool)
                 or isinstance(e_off, bool)
             ):
-                refuse(self._svc, "MSG-DOC-06")
+                _LOG.error("piece_position_invalid reason=%s", "missing_or_bool_offset")
+                refuse(self._svc, "MSG-DOC-15")
             p_text = parent_texts.get(piece.parent_id)
-            if (
-                p_text is None
-                or s_off < 0
-                or e_off < s_off
-                or e_off > len(p_text)
-                or p_text[s_off:e_off] != piece.text
-            ):
-                refuse(self._svc, "MSG-DOC-06")
+            if p_text is None:
+                _LOG.error("piece_position_invalid reason=%s", "missing_parent")
+                refuse(self._svc, "MSG-DOC-15")
+            if s_off < 0 or e_off < s_off or e_off > len(p_text):
+                _LOG.error("piece_position_invalid reason=%s", "out_of_range_offset")
+                refuse(self._svc, "MSG-DOC-15")
+            if p_text[s_off:e_off] != piece.text:
+                _LOG.error("piece_position_invalid reason=%s", "text_slice_mismatch")
+                refuse(self._svc, "MSG-DOC-15")
 
         import numpy as np
 
@@ -474,25 +479,34 @@ class DocIndex:
         ).fetchall()
         if not piece_rows:
             refuse(self._svc, "MSG-DOC-11")
-        visible_rows = []
-        hidden_rows = []
-        for r in piece_rows:
-            if _piece_visible(principal, r[1], r[2], r[3], r[4], r[5], r[6]):
-                visible_rows.append(r)
+        visible_spans: list[tuple[int, int]] = []
+        hidden_spans: list[tuple[int, int]] = []
+        for (
+            _text,
+            p_allowed,
+            p_deny,
+            p_admin,
+            own_allowed,
+            own_deny,
+            own_admin,
+            s_off,
+            e_off,
+        ) in piece_rows:
+            span = (int(s_off), int(e_off))
+            if _piece_visible(principal, p_allowed, p_deny, p_admin, own_allowed, own_deny, own_admin):
+                visible_spans.append(span)
             else:
-                hidden_rows.append(r)
-        if not visible_rows:
+                hidden_spans.append(span)
+        if not visible_spans:
             refuse(self._svc, "MSG-DOC-11")
         parent_str = str(prow[0])
-        if not hidden_rows:
+        if not hidden_spans:
             return parent_str
-        vis_spans = [(int(r[7]), int(r[8])) for r in visible_rows]
-        hid_spans = [(int(r[7]), int(r[8])) for r in hidden_rows]
-        allowed_ranges = _subtract_intervals(vis_spans, hid_spans)
+        allowed_ranges = _subtract_intervals(visible_spans, hidden_spans)
         if not allowed_ranges:
             refuse(self._svc, "MSG-DOC-11")
         gap_marker = str(_setting(self._svc, "hidden_gap_marker"))
-        rendered = _render_ranges(parent_str, allowed_ranges, gap_marker, hidden_spans=hid_spans)
+        rendered = _render_ranges(parent_str, allowed_ranges, gap_marker, hidden_spans=hidden_spans)
         if not rendered:
             refuse(self._svc, "MSG-DOC-11")
         return rendered
@@ -523,18 +537,35 @@ class DocIndex:
             "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, "
             f"start_offset, end_offset FROM {self._vectors}"
         ).fetchall()
-        allowed_rows = []
+        allowed_rows: list[tuple[int, str, str, str, Any, int, int, int]] = []
         hidden_spans_by_parent: dict[str, list[tuple[int, int]]] = {}
-        for r in rows:
-            if _piece_visible(principal, r[7], r[8], r[9], r[10], r[11], r[12]):
-                allowed_rows.append(r)
+        for (
+            row_id,
+            piece_id,
+            parent_id,
+            doc_id,
+            _text,
+            vec_blob,
+            dim,
+            p_allowed,
+            p_deny,
+            p_admin,
+            own_allowed,
+            own_deny,
+            own_admin,
+            s_off,
+            e_off,
+        ) in rows:
+            span = (int(s_off), int(e_off))
+            if _piece_visible(principal, p_allowed, p_deny, p_admin, own_allowed, own_deny, own_admin):
+                allowed_rows.append((int(row_id), str(piece_id), str(parent_id), str(doc_id), vec_blob, int(dim), span[0], span[1]))
             else:
-                hidden_spans_by_parent.setdefault(str(r[2]), []).append((int(r[13]), int(r[14])))
+                hidden_spans_by_parent.setdefault(str(parent_id), []).append(span)
         if not allowed_rows:
             return []
 
-        allowed_by_id = {int(r[0]): r for r in allowed_rows}
-        allowed_by_pid = {str(r[1]): r for r in allowed_rows}
+        allowed_by_id = {row_id: pid for row_id, pid, _par, _doc, _blob, _dim, _s, _e in allowed_rows}
+        allowed_by_pid = {pid: (par_id, doc_id, s_off, e_off) for _rid, pid, par_id, doc_id, _blob, _dim, s_off, e_off in allowed_rows}
 
         rankings: list[list[str]] = []
         match = self._match_query(query)
@@ -556,12 +587,11 @@ class DocIndex:
 
             q_vec = np.asarray(query_vector, dtype=np.float32)
             scored_vecs: list[tuple[str, float]] = []
-            for r in allowed_rows:
-                dim = int(r[6])
+            for _rid, pid, _par, _doc, vec_blob, dim, _s, _e in allowed_rows:
                 if dim <= 0 or dim != int(q_vec.shape[0]):
                     continue
-                v_arr = np.frombuffer(r[5], dtype=np.float32)
-                scored_vecs.append((str(r[1]), float(np.dot(q_vec, v_arr))))
+                v_arr = np.frombuffer(vec_blob, dtype=np.float32)
+                scored_vecs.append((pid, float(np.dot(q_vec, v_arr))))
             scored_vecs.sort(key=lambda item: -item[1])
             if scored_vecs:
                 rankings.append([pid for pid, _ in scored_vecs])
@@ -574,19 +604,19 @@ class DocIndex:
 
         grouped: dict[str, dict[str, Any]] = {}
         for piece_id, score in fused:
-            prow = allowed_by_pid.get(piece_id)
-            if prow is None:
+            pinfo = allowed_by_pid.get(piece_id)
+            if pinfo is None:
                 continue
-            parent_id = str(prow[2])
+            parent_id, doc_id, s_off, e_off = pinfo
             if parent_id not in grouped:
                 grouped[parent_id] = {
-                    "doc_id": str(prow[3]),
+                    "doc_id": doc_id,
                     "score": score,
                     "piece_ids": [],
                     "spans": [],
                 }
             grouped[parent_id]["piece_ids"].append(piece_id)
-            grouped[parent_id]["spans"].append((int(prow[13]), int(prow[14])))
+            grouped[parent_id]["spans"].append((s_off, e_off))
 
         selected: list[tuple[str, dict[str, Any], list[tuple[int, int]], list[tuple[int, int]]]] = []
         for pid, info in grouped.items():

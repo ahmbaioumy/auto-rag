@@ -15,3 +15,4 @@ Fix 2c (OWN-21 round 2 review, 2026-12-22): 53fb16e. UNTESTED until the runner.
 Fix 2d (Dr.RAG audit 25 + top PM, 2026-12-22): 1aba8e8. UNTESTED until the runner.
 Fix 2e (Dr.RAG audit 26 + top PM, 2026-12-22): 6f4ccfa. UNTESTED until the runner.
 Fix 2f (test_config real fault + top PM, 2026-12-22): 4868bfd. UNTESTED until the runner.
+Fix 2g (G6 run 3 + top PM ruling 2026-12-22): base a650c79; commit wo-g6-sb1-fix2g-UNTESTED (items a, c, d, e, f; b untouched; g already satisfied by ccd8dd6 + 4a64959). UNTESTED until the runner.

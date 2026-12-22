@@ -520,3 +520,4 @@ messages:
   MSG-DOC-12: "The isolated document worker could not be started safely ({reason}), so nothing was run outside the sandbox."
   MSG-DOC-13: "Your document search question is too long ({words} words; maximum is {max_words} words). Shorten the question and try again."
   MSG-DOC-14: "The document piece size ({value} tokens) exceeds the installed embedding model limit ({model_cap} tokens). Choose {model_cap} or fewer tokens."
+  MSG-DOC-15: "This document could not be saved safely, so it was not added. Please read it in again. If this happens again, contact your administrator."

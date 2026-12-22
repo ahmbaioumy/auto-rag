@@ -866,12 +866,18 @@ class TestStep5QuestionLimit(unittest.TestCase):
         self.assertNotIn("tokens", msg)
 
     def test_data_question_same_length_succeeds_unaffected(self) -> None:
-        from autorag.engine.sql_guard import validate_select
+        from autorag.engine.sql_guard import GuardedQuery, validate_and_bound_sql
 
         cols = ", ".join(f"c{i}" for i in range(127))
         sql = f"SELECT {cols} FROM dbo.Sales"
-        checked = validate_select(sql, svc=self.svc)
-        self.assertIn("SELECT", checked.upper())
+        checked = validate_and_bound_sql(
+            sql,
+            allowed_tables=("dbo.Sales",),
+            config=self.cfg,
+            config_service=self.svc,
+        )
+        self.assertIsInstance(checked, GuardedQuery)
+        self.assertIn("SELECT", checked.sql.upper())
 
 
 class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
@@ -1653,6 +1659,7 @@ class TestFix2Item4Fts5SecureDeleteRawBytes(unittest.TestCase):
     def test_deleted_word_absent_from_raw_db_and_wal_journal_bytes(self) -> None:
         db_path = self.tmp / "sec_del.sqlite"
         idx = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx.close)
         needle = "UNIQUE_DELETED_TOKEN_XYZ99"
         doc = doc_ingest.ExtractedDocument(
             source_path=self.tmp / "a.md",
@@ -2357,6 +2364,38 @@ class TestFix2eRightsOffsetsTokenizerMinors(unittest.TestCase):
             bad_cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(bad_piece,), gated_sha256="g" * 64)
             with self.assertRaises(doc_ingest.DocRefusal):
                 idx.add_passages_and_pieces(bad_cut)
+
+    def test_bad_piece_position_uses_msg_doc_15_and_logs_reason_without_text(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        secret_body = "CONFIDENTIAL_DOC_BODY_TOKEN_7788"
+        parent = doc_ingest.ParentPassage(
+            parent_id="pos:s:0", doc_id="pos", section_label="S", ordinal=0,
+            text=secret_body, allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        cases = (
+            (None, None, secret_body[:5], "missing_or_bool_offset"),
+            (True, 5, secret_body[:5], "missing_or_bool_offset"),
+            (0, 999, secret_body[:5], "out_of_range_offset"),
+            (0, 5, "WRONG_TEXT_SNIPPET_9911", "text_slice_mismatch"),
+        )
+        for bad_start, bad_end, bad_text, expected_reason in cases:
+            with self.subTest(reason=expected_reason, start=bad_start, end=bad_end):
+                bad_piece = doc_ingest.PieceItem(
+                    piece_id="pos:s:0#p0", parent_id="pos:s:0", doc_id="pos", ordinal=0,
+                    text=bad_text, search_text=bad_text, structure="S", token_count=1,
+                    allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+                    start_offset=bad_start, end_offset=bad_end,
+                )
+                bad_cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(bad_piece,), gated_sha256="g" * 64)
+                with self.assertLogs("autorag.engine.doc_index", level="ERROR") as log_ctx:
+                    with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+                        idx.add_passages_and_pieces(bad_cut)
+                self.assertEqual(ctx.exception.message_id, "MSG-DOC-15")
+                joined_logs = "\n".join(log_ctx.output)
+                self.assertIn(expected_reason, joined_logs)
+                self.assertNotIn(secret_body, joined_logs)
+                self.assertNotIn(bad_text, joined_logs)
 
     def test_store_invariant_piece_text_equals_parent_slice(self) -> None:
         from autorag.tests.g6_tokenizer_fixture import load_pinned_tokenizer

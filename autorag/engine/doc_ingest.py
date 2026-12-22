@@ -519,21 +519,19 @@ def extract_document(
 
 
 def _is_extend_char(ch: str) -> bool:
-    code = ord(ch)
     if unicodedata.category(ch) in ("Mn", "Mc", "Me"):
         return True
-    if code in (0x200C, 0x200D, 0xFE0E, 0xFE0F):
+    if ch in ("\u200c", "\u200d", "\ufe0e", "\ufe0f"):
         return True
-    if 0x1F3FB <= code <= 0x1F3FF:
+    if "\U0001f3fb" <= ch <= "\U0001f3ff":
         return True
-    if 0xE0020 <= code <= 0xE007F:
+    if "\U000e0020" <= ch <= "\U000e007f":
         return True
     return False
 
 
 def _is_regional_indicator(ch: str) -> bool:
-    code = ord(ch)
-    return 0x1F1E6 <= code <= 0x1F1FF
+    return "\U0001f1e6" <= ch <= "\U0001f1ff"
 
 
 def _is_grapheme_boundary(text: str, idx: int) -> bool:
@@ -553,7 +551,7 @@ def _is_grapheme_boundary(text: str, idx: int) -> bool:
         while j >= 0 and _is_regional_indicator(text[j]):
             ri_count += 1
             j -= 1
-        if ri_count % 2 == 1:
+        if ri_count & 1:
             return False
     return True
 
