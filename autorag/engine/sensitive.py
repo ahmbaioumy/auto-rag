@@ -334,9 +334,10 @@ def _describes_hidden(value: Mapping[Any, Any], hidden: frozenset[str]) -> bool:
     return any(isinstance(value.get(k), str) and hidden_key(value[k].strip()) in hidden for k in _NAME_KEYS)
 
 
-def _clean_hidden(value: Any, hidden: frozenset[str], redact: Callable[[str], str], top: bool) -> Any:
+def _clean_hidden(value: Any, hidden: frozenset[str], redact: Callable[[str], str | None], top: bool) -> Any:
     if isinstance(value, str):
-        return redact(value)
+        cleaned_text = redact(value)
+        return _DROP if cleaned_text is None else cleaned_text
     if isinstance(value, Mapping):
         if not top and _describes_hidden(value, hidden):
             return _DROP  # a nested entry that describes a hidden field
@@ -346,23 +347,31 @@ def _clean_hidden(value: Any, hidden: frozenset[str], redact: Callable[[str], st
                 continue
             if top and key in _NAME_KEYS and isinstance(inner, str) and hidden_key(inner.strip()) in hidden:
                 continue
+            new_key = key
+            if isinstance(key, str):  # a name or a hidden value inside a key is cleaned like any other text
+                new_key = redact(key)
+                if new_key is None:
+                    continue
             cleaned = _clean_hidden(inner, hidden, redact, False)
             if cleaned is not _DROP:
-                out[key] = cleaned
+                out.setdefault(new_key, cleaned)
         return out
     if isinstance(value, (list, tuple)):
         # A list entry that is just a hidden name (a column list) is dropped, not replaced by a placeholder.
         kept = [v for v in value if not (isinstance(v, str) and hidden_key(v.strip()) in hidden)]
         return [c for c in (_clean_hidden(v, hidden, redact, False) for v in kept) if c is not _DROP]
+    if value is not None and not isinstance(value, bool) and redact(str(value)) is None:
+        return _DROP  # a number (or other scalar) that equals a hidden value
     return value
 
 
-def strip_hidden_names(value: Mapping[Any, Any], hidden_names: Collection[str], redact: Callable[[str], str]) -> dict[Any, Any]:
+def strip_hidden_names(value: Mapping[Any, Any], hidden_names: Collection[str], redact: Callable[[str], str | None]) -> dict[Any, Any]:
     """A copy of `value` (an item's scope or content) with no hidden field name left, nested too.
 
     Removed: mapping keys equal to a hidden name, entries that describe a hidden field (name/column/field/...),
     and, at the top level, the name/column/field entry itself. Every string goes through `redact`, so a name in free
-    text becomes the display placeholder.
+    text becomes the display placeholder. When `redact` returns None the text (or number) is a hidden VALUE: that
+    entry, list item or key is removed.
     """
     hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
     return dict(_clean_hidden(value, hidden, redact, True))

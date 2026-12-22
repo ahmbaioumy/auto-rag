@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from autorag.engine import discovery
+from autorag.engine import item_gate
 from autorag.engine import knowledge_import as ki
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_store as ks
@@ -31,6 +32,7 @@ _DISCOVERY_SNAPSHOT_NAME = "snapshot.json"
 _SOURCE_CLASSIFICATIONS_NAME = "source_classifications.json"
 _HIDDEN_NAMES_NAME = "hidden_names.json"
 _HASHED_MARK = "wm-h-"
+_HASHED_CURSOR = "cur-h-"
 _RUN_FAILED = "failed"
 _DEFAULT_ACL_VERSION = "v0"
 _MSG_PRIVACY = "MSG-PRV-01"
@@ -330,12 +332,12 @@ _VALUE_KEYS = ("values", "value", "sample")
 
 
 def _split_ready_items(
-    source_id: str, items: Sequence[km.KnowledgeItem], hidden_names: Collection[str], min_length: int
+    items: Sequence[km.KnowledgeItem], hidden_names: Collection[str]
 ) -> tuple[list[km.KnowledgeItem], frozenset[str], list[tuple[str, Any]]]:
-    """Remove hidden fields from ready-made items before they are stored.
+    """Take the values of hidden fields out of ready-made items (structured places only).
 
-    Returns (safe items, field names the items carried, withheld (field, value) pairs - memory only).
-    Structured values are removed field by field; any other string repeating a withheld value is dropped.
+    Returns (items without those values, field names the items carried, withheld (field, value) pairs - memory only).
+    The gate (`item_gate.gate_in`) then removes names and every other place that repeats a withheld value.
     """
     hidden = {sensitive.hidden_key(n) for n in hidden_names}
     selected = frozenset(km.normalize_hidden_name(n) for n in _source_fields(items)[0])
@@ -384,46 +386,7 @@ def _split_ready_items(
                 content = strip_values(item.scope[key], content)
         contents.append(content)
 
-    if not withheld:
-        return list(items), selected, withheld
-    record = sensitive.hidden_value_record([v for _, v in withheld], _new_salt(), min_length=min_length)
-
-    def scrub(value: Any) -> Any:
-        if isinstance(value, str):
-            return "" if sensitive.contains_hidden_value(value, record) else value
-        if isinstance(value, Mapping):
-            return {k: scrub(v) for k, v in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [scrub(v) for v in value]
-        if value is not None and not isinstance(value, bool) and sensitive.contains_hidden_value(str(value), record):
-            return ""
-        return value
-
-    safe = []
-    for ordinal, (item, content) in enumerate(zip(items, contents), start=1):
-        item_id = item.item_id
-        if sensitive.contains_hidden_value(item_id, record):
-            item_id = f"{source_id}-h{ordinal}"
-        safe.append(item.model_copy(update={
-            "item_id": item_id, "subject": scrub(item.subject), "content": scrub(content), "content_sha256": "",
-        }))
-    return safe, selected, withheld
-
-
-def _strip_hidden_item(source_id: str, ordinal: int, item: km.KnowledgeItem, hidden: Collection[str]) -> km.KnowledgeItem:
-    """The item as it is stored: no hidden field name or value at any level. None when it only describes a hidden field."""
-    def redact(text: str) -> str:
-        return km.redact_hidden(text, hidden)
-
-    scope = sensitive.strip_hidden_names(item.scope, hidden, redact)
-    content = sensitive.strip_hidden_names(item.content, hidden, redact)
-    item_id = f"{source_id}-h{ordinal}" if redact(item.item_id) != item.item_id else item.item_id
-    subject = redact(item.subject)
-    if scope == dict(item.scope) and content == dict(item.content) and item_id == item.item_id and subject == item.subject:
-        return item
-    return item.model_copy(update={
-        "item_id": item_id, "subject": subject, "scope": scope, "content": content, "content_sha256": "",
-    })
+    return [item.model_copy(update={"content": content}) for item, content in zip(items, contents)], selected, withheld
 
 
 class RefreshCoordinator:
@@ -473,12 +436,13 @@ class RefreshCoordinator:
     def _scrub_capture_marks(self, cap: rc.SourceCapture, hide: frozenset[str]) -> rc.SourceCapture:
         """Hash the watermark and cursor when a field they were built from is hidden at publish time."""
         fields = self._capture_wm_fields.get(cap.source_id)
-        mark = cap.cursor.watermark
-        if fields is None or not (fields & hide) or mark is None or mark.startswith(_HASHED_MARK):
+        if fields is None or not (fields & hide):
             return cap
+        # Each mark is judged on its own: an already hashed watermark must not keep a raw cursor (no early return).
         cursor = cap.cursor.cursor
-        new_cursor = None if cursor is None else "cur-h-" + hashlib.sha256(cursor.encode("utf-8")).hexdigest()
-        new_mark = _HASHED_MARK + hashlib.sha256(mark.encode("utf-8")).hexdigest()
+        mark = cap.cursor.watermark
+        new_cursor = cursor if cursor is None or cursor.startswith(_HASHED_CURSOR) else _HASHED_CURSOR + hashlib.sha256(cursor.encode("utf-8")).hexdigest()
+        new_mark = mark if mark is None or mark.startswith(_HASHED_MARK) else _HASHED_MARK + hashlib.sha256(mark.encode("utf-8")).hexdigest()
         return dataclasses.replace(cap, cursor=rc.SourceCursor(cap.source_id, new_cursor, new_mark))
 
     def _scrub_watermark(self, watermark: str, fields: Collection[str] | None) -> str:
@@ -1027,6 +991,7 @@ class RefreshCoordinator:
                         raise ks.StoreRefusedError(_MSG_PRIVACY)
             # SQL captures were split row by row already; ready-made items are split here, before storage.
             captured: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
+            records: dict[str, dict[str, Any]] = {}  # per source: salted digests of the withheld values (memory only)
             safe_items: list[km.KnowledgeItem] = []
             judged_items: list[km.KnowledgeItem] = []  # same items before the hidden names are removed
             for source_id in sorted(updated_ids):
@@ -1034,14 +999,33 @@ class RefreshCoordinator:
                 if source_id in self._capture_hidden:
                     captured[source_id] = self._capture_hidden[source_id]
                 else:
-                    own, selected, withheld = _split_ready_items(source_id, own, hide_now, min_length)
+                    own, selected, withheld = _split_ready_items(own, hide_now)
                     captured[source_id] = (hide_now, selected, withheld)
-                # Last step before storage: neither the value nor the NAME of a hidden field stays in an item.
+                # GATE IN: the one checkpoint before storage. Neither the value nor the NAME of a hidden field stays in an
+                # item, at any level; hashes are recomputed after cleaning.
+                record = sensitive.hidden_value_record(
+                    [v for _, v in captured[source_id][2]], _new_salt(), min_length=min_length
+                )
+                records[source_id] = record
                 judged_items.extend(own)
-                safe_items.extend(_strip_hidden_item(source_id, n, i, hide_now) for n, i in enumerate(own, start=1))
+                safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=hide_now, record=record))
             other_new = [i for i in new_items if i.scope.get("source_id") not in updated_ids]
-            safe_items.extend(other_new)
+            safe_items.extend(item_gate.gate_in(other_new, source_id="", hidden_names=hide_now, record=None))
             judged_items.extend(other_new)
+            # Cursor and watermark pass the same gate: a hidden value in them is replaced by a hash.
+            gated_cursors = []
+            for cap in captures:
+                record = records[cap.source_id]
+                mark = item_gate.gate_in_mark(
+                    cap.cursor.watermark, hidden_names=hide_now, record=record, prefix=_HASHED_MARK
+                )
+                cursor = item_gate.gate_in_mark(
+                    cap.cursor.cursor, hidden_names=hide_now, record=record, prefix=_HASHED_CURSOR
+                )
+                gated_cursors.append(rc.SourceCursor(cap.source_id, cursor, mark))
+                if mark is not None:
+                    new_marks[cap.source_id] = mark
+            cursors[:] = gated_cursors
             merged_items = preserved + safe_items
             source_ids = set(new_marks) | updated_ids | {
                 str(item.scope["source_id"]) for item in merged_items if item.scope.get("source_id")
@@ -1366,7 +1350,7 @@ class AnswerOrchestrator:
         source_kinds = {
             str(i.scope.get("source_id")): i.source.kind
             for i in items
-            if i.scope.get("source_id")
+            if i.scope.get("source_id") and i.source is not None  # an item without a source (traceable=False) has no kind
         }
 
         try:
