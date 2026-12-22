@@ -2524,7 +2524,7 @@ def test_g5_over_refusal_on_ordinary_clean_questions_is_zero(tmp_path: Path) -> 
     ]
     assert refused == []
     events = [e for e in store.audit_events() if e["kind"] == "privacy_release_check_skipped"]
-    assert events and events[-1]["details"]["reason"] == "not release-checked: short/numeric"
+    assert events and events[-1]["details"]["message_id"] == "MSG-PRV-03"  # was: the text itself; the text now lives in strings.en.yaml
     assert set(events[-1]["details"]["field_names"]) == {"id", "flag", "code"}
 
 
@@ -2683,7 +2683,8 @@ def test_g5_late_hide_twice_stops_and_tells_the_admin_to_refresh_again(tmp_path:
     res = coord.catch_up_missed_runs(["src_h"], runner)
     assert len(calls) == 2 and not res["src_h"].published and store.active_generation() is None
     event = [e for e in store.audit_events() if e["kind"] == "privacy_publish_refused_late_hide"][-1]
-    assert "refresh again" in event["details"]["reason"] and event["details"]["source_id"] == "src_h"
+    assert event["details"]["message_id"] == "MSG-PRV-02" and event["details"]["source_id"] == "src_h"
+    assert "refresh again" in cfg_mod.ConfigService().get_message("MSG-PRV-02")  # was: the text inside the audit event
 
 
 # ---- fix11 A: the access check comes first everywhere; a denial reveals nothing about the data state ----
