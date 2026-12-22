@@ -1,0 +1,35 @@
+**VERDICT: pass**
+
+### Audit Checks
+
+1. **Scope (test-only, no engine/config edits):** **PASS**
+   - `git show --stat b5caf36` touches only [test_g3_store.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py) (`1 file changed, 19 insertions(+), 4 deletions(-)`).
+   - No files under `autorag/engine/` or `config/` were modified; `git status --short` has no tracked changes; on-disk SHA-256 of [test_g3_store.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py) (`4E80C601B37307D935914A76B536F9837C3BB46A76B4A660D93844DE15BA833B`) matches runner evidence (`run-G3-testfix-runner/result.json`, section 0).
+
+2. **Real config wait (OWN-10) & failure-preserving assertions:** **PASS**
+   - [test_g3_store.py:292-296](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L292-L296): `TestKillPointsKNWATOM001._run` reads `wait_sec = int(ConfigService().load().get("knowledge.commit_lock_wait_sec"))` (matching [knowledge_store.py:116](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/engine/knowledge_store.py#L116) and [default.yaml:170](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/default.yaml#L170) = `30`), applies `replace(self.settings, commit_lock_wait_sec=wait_sec)`, and rebuilds `self.store = self.new_store()`. No new hard-coded wait value was introduced.
+   - [test_g3_store.py:304-320](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L304-L320): `fresh.recover()` runs inside `try ... finally` (no `except`, no `skip`, no weakened assertions); any recovery failure propagates and fails the test. Existing assertions on `errors == []` and `markers in ({"one"}, {"two"})` remain intact.
+
+3. **8-reader recovery test:** **PASS**
+   - [test_g3_store.py:380-385](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L380-L385): `test_kill_5_recovery_succeeds_with_8_readers_at_the_product_lock_wait` invokes `self._run(5, readers=8)`, which spawns and starts 8 live `threading.Thread(target=self._reader_loop, ...)` threads before `_kill_at(5)` and `fresh.recover()`, then stops and joins all 8 in `finally` ([test_g3_store.py:301-316](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L301-L316)).
+   - Asserts recovery (`self.assertEqual(self.report.lock_takeovers, 1)`), active new generation (`self.assertEqual(fresh.active_generation(), 2)`), audit chain integrity (`self.assertTrue(fresh.verify_audit_chain())`), and zero reader errors/torn reads (via `_run`).
+
+4. **Runner evidence (20/20 load runs + full module + scripts):** **PASS**
+   - [run-G3-testfix-runner/result.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/run-G3-testfix-runner/result.json) (`status: "completed"`, `exitCode: 0`):
+     - Engine diff empty (`git diff HEAD~1 HEAD -- autorag/engine` = empty).
+     - Load runs `1..5`: `5/5` PASS under 4 CPU burners + 4 `os.fsync` writers, max `recover()` wait `0.97 s`, `commit_lock_wait_sec=30`; all 8 load PIDs stopped (`REMAINING_PIDS=NONE`).
+     - Full module without load: `Ran 130 tests in 500.657s` -> `OK` (`Exit code: 0`).
+     - `ci12.py run`: `ZERO_IT_POC_OK files=72 violations=0 self_test=PASS` (`EXIT_CODE=0`).
+   - [run-G3-testfix-runner2/result.json](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/WORK_ORDERS/run-G3-testfix-runner2/result.json) (`status: "completed"`, `exitCode: 0`, resumed from the same runner session):
+     - Load runs `6..20`: `15/15` PASS (`RUNS_6_TO_20_PASS: 15/15`, combined `20/20` PASS), max `recover()` wait `1.81 s` (Run `9/20`, with Run `7/20` at `1.11 s` also exceeding the old `1 s` test limit), `commit_lock_wait_sec=30`; all 8 load PIDs stopped (`REMAINING_PIDS=NONE`).
+     - Kit checks run from `CX_Knowledge_Assistant_Build_Kit`: `check_kit.py` -> `KIT_CHECK_OK ... EXIT_CODE=0`; `check_agent_skills.py` -> `SKILL_AND_AGENT_FRONTMATTER_OK ... EXIT_CODE=0`.
+
+---
+
+### Findings
+
+- **Blocker:** none
+- **Major:** none
+- **Minor:**
+  1. [test_g3_store.py:380-385](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L380-L385) (`_run` at [test_g3_store.py:317-319](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L317-L319)): Neither `_run` nor `test_kill_5_recovery_succeeds_with_8_readers_at_the_product_lock_wait` asserts `len(seen) > 0` (pre-existing pattern in `_run`), and the new 8-reader test omits `fresh.verify_generation(2).ok` (already checked by sibling `test_kill_5_after_the_meta_transaction_new_generation_is_active` at [test_g3_store.py:373](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L373)).
+  2. [test_g3_store.py:425-439](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L425-L439): `test_a_reader_never_sees_a_mixed_generation_during_clean_publishes` also runs `_reader_loop` concurrently with `_publish_multi` using the base `commit_lock_wait_sec=1` ([test_g3_store.py:58](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L58)); out of scope for the kill/recover fix and passed in the 130-test module run (`run-G3-testfix-runner/result.json`, section 2), noted only for future load-test awareness.

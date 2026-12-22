@@ -1,6 +1,6 @@
 # Auto-RAG Project HQ
 
-Durable project base for **Auto-RAG** — a 100% offline, domain-agnostic local connector between existing company databases/files, an independent company knowledge layer, and interchangeable user-supplied local models.
+Durable project base for **Auto-RAG** — a 100% offline, domain-agnostic local connector between existing company databases/files, an independent company knowledge layer, and interchangeable local models (built-in runner as the default from the S1-N build on, `OWN-24`; an admin switch to the user's own local program; today's code still has the old default).
 
 **Read order for any new session or agent:**
 1. [01_GOAL_AND_RULES.md](file:///C:/Users/lenovo/Desktop/Auto_RAG/PROJECT_HQ/01_GOAL_AND_RULES.md) — Target (P1–P4), owner role, and mandatory build rules
@@ -27,4 +27,4 @@ Durable project base for **Auto-RAG** — a 100% offline, domain-agnostic local 
 - **Inner Kit (`I`):** [CX_Knowledge_Assistant_Build_Kit](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/CLAUDE.md)
 - **Installed Project Skills (8):** `C:\Users\lenovo\Desktop\Auto_RAG\.claude\skills\`
 - **Kit Skills (23):** `CX_Knowledge_Assistant_Build_Kit\.claude\skills\`
-- **Product Code:** `autorag\` (engine, proofs, tests) in this repo; G0–G2 closed, G3 engineering done, exit pending green CI.
+- **Product Code:** `autorag\` (engine, proofs, tests) in this repo; G0–G2 closed, G3 CLOSED (2026-12-22, `769022d`, CI run `51026100229` green at attempt 1; G3-EXIT-STAMP.md). The `2b0e2ac` stamp was not effective (CI `50957616683` failed, intermittent live-reader lock wait): history.

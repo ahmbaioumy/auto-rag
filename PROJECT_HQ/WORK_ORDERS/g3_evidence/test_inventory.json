@@ -15,7 +15,7 @@
       "patterns": [
         "TestKillPointsKNWATOM001"
       ],
-      "tests_matched": 11
+      "tests_matched": 12
     },
     "B1_B4_numbering_pins_rollback": {
       "missing_patterns": [],
@@ -155,6 +155,7 @@
       "TestKillPointsKNWATOM001::test_kill_4_after_rename_to_version_folder_before_the_meta_commit",
       "TestKillPointsKNWATOM001::test_kill_4_with_a_reader_running",
       "TestKillPointsKNWATOM001::test_kill_5_after_the_meta_transaction_new_generation_is_active",
+      "TestKillPointsKNWATOM001::test_kill_5_recovery_succeeds_with_8_readers_at_the_product_lock_wait",
       "TestKillPointsKNWATOM001::test_kill_6_after_release_no_lock_remains",
       "TestKillPointsKNWATOM001::test_there_are_exactly_six_kill_points"
     ],
@@ -327,7 +328,7 @@
   },
   "result": "PASS",
   "run_info": {
-    "generated": "2026-12-21T23:07:41+00:00",
+    "generated": "2026-12-22T09:45:01+00:00",
     "revision": {
       "bound_file_sha256": {
         "autorag/engine/knowledge_model.py": "00e59aba6bfb46236d727722ef820d718bf576de0ae759917a79fa4e792835ea",
@@ -342,8 +343,8 @@
         "autorag/proofs/g3_proof_settings.yaml": "a46cd66ce6cca80138e64876b38f33787f7579ccd82d328b7617efed07d58d53",
         "autorag/proofs/prove_g3_knowledge.py": "99ae2696cd9b887fcd249e2cb0d83f3a17345cda5905f1b216c92d4366b91877"
       },
-      "changed_tracked_files": 1,
-      "head": "cc8b0618e26f7298c4df535a3713f0206bee3599"
+      "changed_tracked_files": 3,
+      "head": "c5e288fe87110b3a8dda6433d1b4240a0d8cb397"
     }
   },
   "suites": [
@@ -423,9 +424,9 @@
       "exit_code": 0,
       "failures": 0,
       "label": "store",
-      "passed": 129,
+      "passed": 130,
       "skipped": 0,
-      "tests": 185
+      "tests": 186
     },
     {
       "command": "pytest autorag/tests/test_g3_fixture.py autorag/tests/test_g3_oracle.py",

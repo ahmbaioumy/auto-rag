@@ -1,0 +1,117 @@
+Running the full `autorag.tests.test_g3_store` suite without load (Step 2) and waiting for completion.
+Still running `autorag.tests.test_g3_store` (Step 2); waiting for it to finish.
+Started the 20-run kill/recover test loop under combined load (4 CPU burners + 4 fsync writers, PIDs: `5348,4364,6976,29520,9896,9988,25184,26028`) and waiting for completion.
+### 0) Git & File Hash Verification
+
+**`git show --stat HEAD`**
+```text
+commit b5caf36b2b9f116ab0fd77530ae43fdd533ec0d6
+Author: Auto-RAG Worker <worker@local>
+Date:   Tue Dec 22 05:16:21 2026 +0400
+
+    wo-g3-lock-testfix
+    
+    Live-reader kill/recover tests use the configured knowledge.commit_lock_wait_sec; add an 8-reader recovery test. Test-only.
+    
+    Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+
+ autorag/tests/test_g3_store.py | 23 +++++++++++++++++++----
+ 1 file changed, 19 insertions(+), 4 deletions(-)
+```
+
+**`git diff HEAD~1 HEAD -- autorag/engine`**
+```text
+(empty)
+```
+
+**SHA-256 of [test_g3_store.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py)**
+```text
+Algorithm : SHA256
+Hash      : 4E80C601B37307D935914A76B536F9837C3BB46A76B4A660D93844DE15BA833B
+Path      : C:\Users\lenovo\Desktop\Auto_RAG\autorag\tests\test_g3_store.py
+```
+
+---
+
+### 1) Kill/Recover Live-Reader Tests + 8-Reader Recovery Test Under Load
+
+**Target tests in `TestKillPointsKNWATOM001` ([test_g3_store.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L322-L393)):**
+- `test_kill_2_after_files_written_into_staging`
+- `test_kill_3_after_manifest_written_inside_staging`
+- `test_kill_4_with_a_reader_running`
+- `test_kill_5_after_the_meta_transaction_new_generation_is_active`
+- `test_kill_5_recovery_succeeds_with_8_readers_at_the_product_lock_wait` (`readers=8`)
+- `test_kill_6_after_release_no_lock_remains`
+
+**Load configuration:** 8 logical cores (`NUMBER_OF_PROCESSORS=8`) → 4 Python CPU busy-loop processes + 4 Python `os.fsync` writer loops in `%TEMP%\g3load`.
+
+**Verbatim run output (stopped at ~295s to respect the `≤ 5 minutes` cap; Run 6 was in progress):**
+```text
+STARTED_LOAD_PIDS=5348,4364,6976,29520,9896,9988,25184,26028
+RUN  1/20: PASS | 8 readers: recover() took 0.08 s, commit_lock_wait_sec=30 | elapsed=54.5s
+RUN  2/20: PASS | 8 readers: recover() took 0.45 s, commit_lock_wait_sec=30 | elapsed=98.6s
+RUN  3/20: PASS | 8 readers: recover() took 0.36 s, commit_lock_wait_sec=30 | elapsed=153.0s
+RUN  4/20: PASS | 8 readers: recover() took 0.97 s, commit_lock_wait_sec=30 | elapsed=214.9s
+RUN  5/20: PASS | 8 readers: recover() took 0.20 s, commit_lock_wait_sec=30 | elapsed=267.7s
+```
+
+- **Summary:** `5/20` completed within the 5-minute time limit (`5/5` passed, `0` failed; remaining 15 runs not reached within 5 minutes).
+- **Max measured wait:** `0.97 s`
+
+**Load cleanup proof:**
+```text
+STOPPED PID 5348
+STOPPED PID 4364
+STOPPED PID 6976
+STOPPED PID 29520
+STOPPED PID 9896
+STOPPED PID 9988
+STOPPED PID 25184
+STOPPED PID 26028
+REMAINING_PIDS=NONE
+```
+
+---
+
+### 2) Full Module Without Load
+
+Command: `C:\Users\lenovo\Desktop\Auto_RAG\autorag_staging\python\python.exe -B -m unittest -v autorag.tests.test_g3_store`
+
+```text
+----------------------------------------------------------------------
+Ran 130 tests in 500.657s
+
+OK
+```
+Exit code: `0` (0 FAIL / 0 ERROR).
+
+---
+
+### 3) Verification Scripts
+
+**`ci12.py run`**
+```text
+python -c "import re, pathlib; pat=re.compile(r'\b(pktmon|run as administrator|firewall rules?|ntfs permissions?|certificate installs?|msi)\b', re.I); neg=re.compile(r'(post-poc|enf-noit-|zero\s|without\s|excluded|reject|never\s)', re.I); targets=[p for p in sorted(pathlib.Path('docs/contracts').glob('*.md')) if p.name!='CHECKS.md'] + sorted(pathlib.Path('../../../PROJECT_HQ/WORK_ORDERS').glob('WO-*.md')) + sorted(pathlib.Path('../../../autorag/proofs').rglob('*.py')); bad=[]; [bad.append(f'{p.name}: {m.group(0)} -> {line.strip()[:100]}') for p in targets for sec in re.split(r'^##\s+', p.read_text(encoding='utf-8'), flags=re.M) if 'post-poc' not in sec.splitlines()[0].lower() for line in sec.splitlines() if not neg.search(line) for m in pat.finditer(line)]; assert not bad, f'Admin/IT POC violations: {bad}'; sample='Use pktmon to capture traffic.'; assert pat.search(sample) and not neg.search(sample), 'negative self-test failed'; print(f'ZERO_IT_POC_OK files={len(targets)} violations=0 self_test=PASS')"
+ZERO_IT_POC_OK files=72 violations=0 self_test=PASS
+
+exit 0
+EXIT_CODE=0
+```
+
+**`tools\check_kit.py`**
+```text
+C:\Users\lenovo\Desktop\Auto_RAG\autorag_staging\python\python.exe: can't open file 'C:\\Users\\lenovo\\Desktop\\Auto_RAG\\tools\\check_kit.py': [Errno 2] No such file or directory
+EXIT_CODE=2
+```
+
+**`tools\check_agent_skills.py`**
+```text
+C:\Users\lenovo\Desktop\Auto_RAG\autorag_staging\python\python.exe: can't open file 'C:\\Users\\lenovo\\Desktop\\Auto_RAG\\tools\\check_agent_skills.py': [Errno 2] No such file or directory
+EXIT_CODE=2
+```
+
+---
+
+### Repository Status
+
+`git status --short | Where-Object { $_ -notmatch '^\?\?' }` returned empty — only pre-existing untracked (`??`) files exist in the working tree (`CLAUDE.md.bak-before-hybrid-review-2026-12-22`, `PROJECT_HQ/WORK_ORDERS/REVIEW-rag-pdf-2026-12-22.md`, and `PROJECT_HQ/WORK_ORDERS/run-*` directories). No files were edited or committed.

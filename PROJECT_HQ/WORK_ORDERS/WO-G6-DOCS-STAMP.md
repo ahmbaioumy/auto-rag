@@ -21,3 +21,9 @@
 - TIME LIMIT: one working session for the proof harness, then report proven / not proven.
 - Builder: agy Helium; step-0 audit: GPT Sol (Helium wrote v2.1 text + evidence). Size = installed bytes by component; > 350 MB provisional = top PM decision.
 - Standing rule: copy before every plan edit; local commit after each edit round.
+
+## Top PM notes 2026-12-22 (stamp notes only, no plan edit)
+- v2.1 stamp allows S-B1 STEP 0 ONLY; the rest after the step-0 results + audit. Sol re-check PASS -> S-B1 step 0 with agy Helium; step-0 audit Sol (A + B together).
+- AppContainer (zero-capability, parser + embedding workers, UDP + file-access probes) is the PREFERRED method; A-C supporting. Fail closed: if the container cannot start, the local worker/model is not started without it, with a clear message; pre-pilot check on the real PC (G10 list). `llama-connect.exe` excluded from the package and `--connect/--rpc/--model-url/-hf` stripped; Job Object limit 1.
+- SIZE: 409 MB accepted; new ceiling 450 MB installed for add-ons; pip NOT shipped (397 MB); RAM ceiling 1 GB still to be measured. Size = installed bytes.
+- Deps, S-B1 items (onnxruntime + tokenizers directly, 15 wheels, pad id from `tokenizer.json`), chunking approval (c63db61 with changes), DOCX/PDF/XLSX as exit criteria, F2 ruling, step-0 round-3 finding (retry worker `rw.teardown()`), three-state proof (blocked / not blocked / inconclusive = not passed, app says "not confirmed on this PC"): see `07_DECISIONS_LOG.md`. Each G6 kit step text goes to the top PM first.
