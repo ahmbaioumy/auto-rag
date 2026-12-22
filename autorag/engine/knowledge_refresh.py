@@ -380,6 +380,15 @@ class RefreshCoordinator:
             snapshot_at=ts,
         )
 
+    def _record_capture_error(self, source_id: str, exc: Exception) -> None:
+        """Keep the error type (never the message: it can carry values) in the admin record."""
+        error_type = type(exc).__name__
+        _LOG.error("capture of source %s failed: %s", source_id, error_type)
+        try:
+            self.store._audit("source_capture_failed", "SRC-CAPTURE-01", source_id=source_id, error_type=error_type)  # noqa: SLF001
+        except (OSError, sqlite3.Error, ks.StoreRefusedError) as audit_exc:
+            _LOG.error("capture failure not written to the admin record: %s", type(audit_exc).__name__)
+
     def capture_paginated(
         self,
         source_id: str,
@@ -411,7 +420,8 @@ class RefreshCoordinator:
                 )
             try:
                 page = fetch_page(cur)
-            except Exception:
+            except Exception as exc:
+                self._record_capture_error(source_id, exc)
                 return rc.SourceCapture(
                     source_id=source_id,
                     pages=tuple(pages),
