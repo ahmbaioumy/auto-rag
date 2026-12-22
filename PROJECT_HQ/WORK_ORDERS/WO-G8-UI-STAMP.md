@@ -13,3 +13,15 @@ SUSPENDED 2026-12-22 (top PM, Dr.RAG audit 6): Approved-to-start withdrawn until
 - Gate rules: zero internet runtime egress; bind `127.0.0.1`; standard-user `single_pc` (`OWN-19`); back up approved kit edits to `_backup_before_G8/` and validate with `build_v64_bundle.py --check` only; never run `build_golden.py` or `run_core_harness.py`.
 - Builder note: htmx `includeIndicatorStyles` must be `false` (meta `htmx-config`) so the strict `style-src 'self'` CSP holds.
 - Approved to start: S-A per plan, after its listed dependencies merge to `master`.
+
+## v3 STAMP 2026-12-22
+
+- PM approval: Opus PM; top PM pre-approved 2026-12-22 on condition that the Hydrogen re-check HOLDS (it does).
+- Plan: `PROJECT_HQ/WORK_ORDERS/WO-G8-UI-plan-v3.md`, SHA-256 `57b6b8a9ff6fb15d7bf44d301715a211921d9b70ce68f78bda1e7d180d5d96da` (taken after the last edit; frozen; changes need a new version and a new stamp).
+- This stamp **REPLACES the suspended v2 stamp** above; the SUSPENDED line applies to v2 only.
+- Verify: `PROJECT_HQ/WORK_ORDERS/run-G7G8G10-v3verify-hyd/` (agy `gemini-4-hydrogen-medium`, 11 items + rulings, file:line). It found G7 HOLDS, and G8 and G10 needing one wording fix.
+- Re-check: `PROJECT_HQ/WORK_ORDERS/run-v3-recheck-hyd2/` (same model): the changed lines HOLD and the three plan SHA-256 values match.
+- Start conditions (the plan entry line): "Entry: G3 exit stamped; `g5-build`, G4, G6, G7 (engineering pass, OWN-10 page open) and G9 S-A merged and passed."
+- **OD-06 real company share:** not a G8 row; it stays OPEN in G10 until the pilot.
+- Independence: v1 written by GPT Astra, v2 and v3 by Claude Sonnet, v3 verify by agy Hydrogen. The result challenger for this plan is never GPT Astra or Claude Sonnet.
+- Approved to start: S-A per plan v3, once the start conditions above are met.
