@@ -652,6 +652,9 @@ class DocIndex:
     ) -> None:
         """Build complete new index in a shadow DB and copy into live DB in ONE write transaction."""
         start_seq = int(start_seq)
+        for cut, _vecs, _src_path, _c_hash in items:
+            if not isinstance(cut, CutResult) or not cut.gated_sha256:
+                refuse(self._svc, "MSG-DOC-12", reason=str(self._svc.engine_setting("doc_ingest", "missing_gate_reason")))
         tmp_path: Path | None = None
         if self._db_path != ":memory:":
             target = Path(self._db_path)

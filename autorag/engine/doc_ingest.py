@@ -540,6 +540,14 @@ def gate_extracted_document(
     )
 
 
+def _unbounded_tokenizer_copy(tokenizer: Any) -> Any:
+    """Return a separate tokenizer instance with no truncation and no padding."""
+    cut_tok = type(tokenizer).from_str(tokenizer.to_str())
+    cut_tok.no_truncation()
+    cut_tok.no_padding()
+    return cut_tok
+
+
 def cut_passages_and_pieces(
     doc: GatedDocument,
     *,
@@ -578,6 +586,7 @@ def cut_passages_and_pieces(
     parents: list[ParentPassage] = []
     pieces: list[PieceItem] = []
 
+    cut_tok: Any | None = None
     if tokenizer is not None:
         mode = str(_setting(svc, "index_mode_tokens"))
         trunc_cfg = getattr(tokenizer, "truncation", None)
@@ -587,6 +596,7 @@ def cut_passages_and_pieces(
         body_budget = piece_cap - reserve
         if body_budget < 1 or overlap >= body_budget:
             refuse(svc, "MSG-DOC-06")
+        cut_tok = _unbounded_tokenizer_copy(tokenizer)
     else:
         mode = str(_setting(svc, "index_mode_words"))
         body_budget = piece_cap
@@ -610,23 +620,23 @@ def cut_passages_and_pieces(
                 )
             )
             structure = f"{doc.source_name}{struct_sep}{sec.label}" if sec.label else doc.source_name
-            if tokenizer is not None:
-                enc = tokenizer.encode(p_text, add_special_tokens=False)
+            if cut_tok is not None:
+                enc = cut_tok.encode(p_text, add_special_tokens=False)
                 tok_ids = list(enc.ids)
                 start_i = 0
                 while start_i < len(tok_ids):
                     win_ids = tok_ids[start_i : start_i + body_budget]
                     if not win_ids:
                         break
-                    piece_txt = str(tokenizer.decode(win_ids)).strip()
+                    piece_txt = str(cut_tok.decode(win_ids)).strip()
                     if not piece_txt:
                         start_i += len(win_ids)
                         continue
-                    full_len = len(tokenizer.encode(piece_txt, add_special_tokens=True).ids)
+                    full_len = len(cut_tok.encode(piece_txt, add_special_tokens=True).ids)
                     while full_len > piece_cap and len(win_ids) > 1:
                         win_ids = win_ids[:-1]
-                        piece_txt = str(tokenizer.decode(win_ids)).strip()
-                        full_len = len(tokenizer.encode(piece_txt, add_special_tokens=True).ids)
+                        piece_txt = str(cut_tok.decode(win_ids)).strip()
+                        full_len = len(cut_tok.encode(piece_txt, add_special_tokens=True).ids)
                     pieces.append(
                         PieceItem(
                             piece_id=f"{parent_id}{piece_sep}{piece_ord}",
@@ -686,12 +696,30 @@ def embed_cut_result(
     provider: Any,
     svc: ConfigService | None = None,
 ) -> list[list[float]]:
-    """Embed ONLY piece texts from a gated CutResult."""
+    """Embed ONLY piece texts from a gated CutResult; refuse any piece exceeding model limit."""
     svc = svc or ConfigService()
     if not isinstance(cut, CutResult) or not cut.gated_sha256:
         refuse(svc, "MSG-DOC-12", reason=str(_setting(svc, "missing_gate_reason")))
     if not cut.pieces:
         return []
+    raw_cap = getattr(provider, "max_seq_length", None)
+    if isinstance(raw_cap, int) and not isinstance(raw_cap, bool) and raw_cap > 0:
+        tok = getattr(provider, "_tokenizer", None)
+        if tok is not None and hasattr(tok, "to_str"):
+            check_tok = _unbounded_tokenizer_copy(tok)
+            for piece in cut.pieces:
+                actual_tokens = len(check_tok.encode(piece.text, add_special_tokens=True).ids)
+                if actual_tokens > raw_cap:
+                    refuse(svc, "MSG-DOC-14", value=actual_tokens, model_cap=raw_cap)
+        elif hasattr(provider, "count_query_tokens"):
+            for piece in cut.pieces:
+                actual_tokens = int(provider.count_query_tokens(piece.text))
+                if actual_tokens > raw_cap:
+                    refuse(svc, "MSG-DOC-14", value=actual_tokens, model_cap=raw_cap)
+        else:
+            for piece in cut.pieces:
+                if piece.token_count > raw_cap:
+                    refuse(svc, "MSG-DOC-14", value=piece.token_count, model_cap=raw_cap)
     return provider.embed([p.text for p in cut.pieces])
 
 

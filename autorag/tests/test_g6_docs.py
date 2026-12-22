@@ -1066,6 +1066,59 @@ class TestFix2Item3GateBeforeCutting(unittest.TestCase):
             self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_parents WHERE text LIKE ?", (f"%{token}%",)).fetchone()[0], 0)  # noqa: SLF001
             self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors WHERE text LIKE ?", (f"%{token}%",)).fetchone()[0], 0)  # noqa: SLF001
             self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors_fts WHERE search_text MATCH ?", (token,)).fetchone()[0], 0)  # noqa: SLF001
+
+    def test_rebuild_index_atomic_refuses_ungated_cut_result_zero_rows(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        parent = doc_ingest.ParentPassage(
+            parent_id="d1:s:0", doc_id="d1", section_label="S", ordinal=0,
+            text="ungated text", allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        piece = doc_ingest.PieceItem(
+            piece_id="d1:s:0#p0", parent_id="d1:s:0", doc_id="d1", ordinal=0,
+            text="ungated text", search_text="ungated text", structure="S", token_count=2,
+            allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        ungated_cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(piece,))
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+            idx.rebuild_index_atomic(
+                [(ungated_cut, None, str(self.tmp / "a.md"), "1" * 64)],
+                config=self.cfg,
+                start_seq=idx.current_change_seq(),
+            )
+        self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
+        self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_parents").fetchone()[0], 0)  # noqa: SLF001
+        self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors").fetchone()[0], 0)  # noqa: SLF001
+        self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors_fts").fetchone()[0], 0)  # noqa: SLF001
+        self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_sources").fetchone()[0], 0)  # noqa: SLF001
+
+    def test_embed_cut_result_refuses_ungated_cut_result_zero_calls(self) -> None:
+        parent = doc_ingest.ParentPassage(
+            parent_id="d1:s:0", doc_id="d1", section_label="S", ordinal=0,
+            text="ungated text", allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        piece = doc_ingest.PieceItem(
+            piece_id="d1:s:0#p0", parent_id="d1:s:0", doc_id="d1", ordinal=0,
+            text="ungated text", search_text="ungated text", structure="S", token_count=2,
+            allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        ungated_cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(piece,))
+        calls: list[list[str]] = []
+
+        class _RecordingProvider:
+            dimension = 2
+
+            def embed(self, texts):
+                calls.append(list(texts))
+                return [[1.0, 0.0] for _ in texts]
+
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+            doc_ingest.embed_cut_result(ungated_cut, provider=_RecordingProvider(), svc=self.svc)
+        self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
+        self.assertEqual(calls, [])
+
+
+class TestFix1Item2SecureDeleteAndFtsCleanup(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
@@ -1476,6 +1529,22 @@ class TestFix2Item1OwnRightsColumns(unittest.TestCase):
         self.assertEqual(idx.grouped_search("secret_word", analyst, limit=5), [])
         self.assertNotIn("secret_word", idx.parent_text("d1:s:0", analyst))
 
+    def test_empty_own_allowed_roles_visible_only_to_admin(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        self._add_mixed_doc(idx, own_allowed=())
+
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        hr_user = doc_index.Principal(user="h", roles=frozenset({"hr"}), is_admin=False)
+        admin = doc_index.Principal(user="root", roles=frozenset(), is_admin=True)
+
+        self.assertEqual(idx.grouped_search("secret_word", analyst, limit=5), [])
+        self.assertEqual(idx.grouped_search("secret_word", hr_user, limit=5), [])
+        self.assertNotIn("secret_word", idx.parent_text("d1:s:0", analyst))
+        self.assertNotIn("secret_word", idx.parent_text("d1:s:0", hr_user))
+        self.assertEqual([h.doc_id for h in idx.grouped_search("secret_word", admin, limit=5)], ["d1"])
+        self.assertIn("secret_word", idx.parent_text("d1:s:0", admin))
+
 
 class TestFix2Item2RebuildSeqAndUpsert(unittest.TestCase):
     def setUp(self) -> None:
@@ -1662,16 +1731,221 @@ class TestFix2bPathLeakAndGateMark(unittest.TestCase):
     def test_static_only_gate_extracted_document_creates_gated_doc_and_sets_mark(self) -> None:
         import ast
 
-        for py_file in sorted(_ENGINE.glob("*.py")):
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=py_file.name)
-            for node in ast.walk(tree):
-                if isinstance(node, ast.FunctionDef):
-                    fn_name = node.name
-                    for sub in ast.walk(node):
-                        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "GatedDocument":
-                            self.assertEqual((py_file.name, fn_name), ("doc_ingest.py", "gate_extracted_document"))
-                        if isinstance(sub, ast.keyword) and sub.arg == "gated_sha256":
-                            self.assertIn((py_file.name, fn_name), {("doc_ingest.py", "gate_extracted_document"), ("doc_ingest.py", "cut_passages_and_pieces")})
+        def _collect_sites(source: str, rel_name: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+            tree = ast.parse(source, filename=rel_name)
+            ctor_sites: list[tuple[str, str]] = []
+            kw_sites: list[tuple[str, str]] = []
+
+            def _visit(node: ast.AST, scope: str) -> None:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scope = node.name
+                elif isinstance(node, ast.Call):
+                    func = node.func
+                    if (isinstance(func, ast.Name) and func.id == "GatedDocument") or (
+                        isinstance(func, ast.Attribute) and func.attr == "GatedDocument"
+                    ):
+                        ctor_sites.append((rel_name, scope))
+                elif isinstance(node, ast.keyword) and node.arg == "gated_sha256":
+                    kw_sites.append((rel_name, scope))
+                for child in ast.iter_child_nodes(node):
+                    _visit(child, scope)
+
+            _visit(tree, "<module>")
+            return ctor_sites, kw_sites
+
+        for py_file in sorted(_ENGINE.rglob("*.py")):
+            rel = str(py_file.relative_to(_ENGINE)).replace("\\", "/")
+            ctor_sites, kw_sites = _collect_sites(py_file.read_text(encoding="utf-8"), rel)
+            for site in ctor_sites:
+                self.assertEqual(site, ("doc_ingest.py", "gate_extracted_document"))
+            for site in kw_sites:
+                self.assertIn(
+                    site,
+                    {("doc_ingest.py", "gate_extracted_document"), ("doc_ingest.py", "cut_passages_and_pieces")},
+                )
+
+        # Verify detector itself catches attribute calls, module-level calls, and async functions.
+        c_mod, k_mod = _collect_sites("x = doc_ingest.GatedDocument(gated_sha256='a')\n", "bad.py")
+        self.assertEqual(c_mod, [("bad.py", "<module>")])
+        self.assertEqual(k_mod, [("bad.py", "<module>")])
+        c_async, k_async = _collect_sites("async def sneaky():\n    return m.GatedDocument(gated_sha256='b')\n", "bad.py")
+        self.assertEqual(c_async, [("bad.py", "sneaky")])
+        self.assertEqual(k_async, [("bad.py", "sneaky")])
+
+
+class TestFix2cNoTruncationAndEmbedRefusal(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(
+            self.tmp,
+            documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]},
+            retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 8},
+        )
+
+    @staticmethod
+    def _build_expanding_tokenizer(tmp: Path, words: list[str], *, max_length: int = 32):
+        from tokenizers import Tokenizer, decoders
+        from tokenizers.models import WordLevel
+        from tokenizers.pre_tokenizers import Whitespace
+        from tokenizers.processors import TemplateProcessing
+
+        vocab = {"[UNK]": 0, "<pad>": 1, "<s>": 2, "</s>": 3}
+        for w in words + ["multiword", "one", "two", "three", "four"]:
+            if w not in vocab:
+                vocab[w] = len(vocab)
+        tok = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+        tok.pre_tokenizer = Whitespace()
+        tok.decoder = decoders.Replace("multiword", "one two three four")
+        tok.post_processor = TemplateProcessing(
+            single="<s> $A </s>",
+            pair="<s> $A </s> $B:1 </s>:1",
+            special_tokens=[("<s>", 2), ("</s>", 3)],
+        )
+        tok.enable_truncation(max_length=max_length)
+        tok.enable_padding(pad_id=1, pad_token="<pad>")
+        p = tmp / "tok_expand.json"
+        tok.save(str(p))
+        return Tokenizer.from_file(str(p))
+
+    def test_long_parent_all_words_present_in_tokens_mode(self) -> None:
+        words = [f"lw{i}" for i in range(120)]
+        tok = TestStep4TokenizerCuttingVectorsAndAcl._build_word_tokenizer(self.tmp, words, max_length=32)
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "long.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="Long", text=" ".join(words)),),
+            text=" ".join(words),
+            raw_sha256="1" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="dl", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc
+        )
+        self.assertEqual(cut.mode, "tokens")
+        self.assertGreaterEqual(len(cut.pieces), 5)
+        covered = {w for p in cut.pieces for w in p.text.split()}
+        missing = set(words) - covered
+        self.assertEqual(missing, set(), f"Missing words in tokens mode: {sorted(missing)}")
+
+    def test_trimmed_piece_branch_multi_token_word_never_loses_words(self) -> None:
+        tail_words = [f"w{i}" for i in range(49)]
+        tok = self._build_expanding_tokenizer(self.tmp, tail_words, max_length=32)
+        raw_words = ["multiword"] + tail_words
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "trim.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="Trim", text=" ".join(raw_words)),),
+            text=" ".join(raw_words),
+            raw_sha256="2" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="dt", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc
+        )
+        self.assertEqual(cut.mode, "tokens")
+        self.assertGreaterEqual(len(cut.pieces), 2)
+        # "multiword" expands to 4 tokens ("one two three four"), so 30 -> 33 words (35 with specials),
+        # forcing the trim loop to drop w28, w27, w26 so piece 0 ends at w25 with token_count == 32.
+        self.assertEqual(cut.pieces[0].text.split()[-1], "w25")
+        self.assertLessEqual(cut.pieces[0].token_count, 32)
+        for piece in cut.pieces:
+            self.assertLessEqual(piece.token_count, 32)
+        covered = {w for p in cut.pieces for w in p.text.split()}
+        expected = {"one", "two", "three", "four"} | set(tail_words)
+        self.assertEqual(expected - covered, set())
+
+    def test_embedding_tokenizer_settings_unchanged_after_cut(self) -> None:
+        words = [f"sw{i}" for i in range(110)]
+        tok = TestStep4TokenizerCuttingVectorsAndAcl._build_word_tokenizer(self.tmp, words, max_length=32)
+        trunc_before = dict(tok.truncation) if isinstance(tok.truncation, dict) else tok.truncation
+        pad_before = dict(tok.padding) if isinstance(tok.padding, dict) else tok.padding
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "shared.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="Shared", text=" ".join(words)),),
+            text=" ".join(words),
+            raw_sha256="3" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="ds", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc
+        )
+        self.assertEqual(tok.truncation, trunc_before)
+        self.assertEqual(tok.padding, pad_before)
+        self.assertGreaterEqual(len(cut.pieces), 4)
+        covered = {w for p in cut.pieces for w in p.text.split()}
+        self.assertEqual(set(words) - covered, set())
+
+    def test_embedding_side_refuses_piece_over_model_limit(self) -> None:
+        from autorag.engine import embedding_adapter
+
+        words = [f"ew{i}" for i in range(40)]
+        tok = TestStep4TokenizerCuttingVectorsAndAcl._build_word_tokenizer(self.tmp, words, max_length=32)
+        long_text = " ".join(words)  # 40 words + 2 special tokens = 42 > 32
+        parent = doc_ingest.ParentPassage(
+            parent_id="d1:s:0", doc_id="d1", section_label="S", ordinal=0,
+            text=long_text, allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        piece = doc_ingest.PieceItem(
+            piece_id="d1:s:0#p0", parent_id="d1:s:0", doc_id="d1", ordinal=0,
+            text=long_text, search_text=long_text, structure="S", token_count=42,
+            allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        oversized_cut = doc_ingest.CutResult(mode="tokens", parents=(parent,), pieces=(piece,), gated_sha256="g" * 64)
+
+        provider_calls: list[list[str]] = []
+
+        class _FakeProvider:
+            dimension = 2
+            max_seq_length = 32
+
+            def count_query_tokens(self, text: str) -> int:
+                return embedding_adapter.count_tokens_with_special(tok, text)
+
+            def embed(self, texts):
+                provider_calls.append(list(texts))
+                return [[1.0, 0.0] for _ in texts]
+
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx_cut:
+            doc_ingest.embed_cut_result(oversized_cut, provider=_FakeProvider(), svc=self.svc)
+        self.assertEqual(ctx_cut.exception.message_id, "MSG-DOC-14")
+        self.assertEqual(provider_calls, [])
+
+        session_calls: list[dict] = []
+
+        class _FakeInput:
+            name = "input_ids"
+
+        class _FakeSession:
+            def get_inputs(self):
+                return [_FakeInput()]
+
+            def run(self, _out, feeds):
+                session_calls.append(feeds)
+                return [[[1.0, 0.0]]]
+
+        import numpy as np
+
+        artifacts = embedding_adapter.VerifiedModelArtifacts(
+            model_dir=self.tmp,
+            model_file=self.tmp / "model.onnx",
+            tokenizer_file=self.tmp / "tok.json",
+            dimension=2,
+            model_format="onnx",
+            file_hashes={},
+        )
+        adapter = embedding_adapter.OnnxEmbeddingAdapter(
+            artifacts=artifacts,
+            session=_FakeSession(),
+            tokenizer=tok,
+            np_module=np,
+            max_seq_length=32,
+            norm_epsilon=1e-12,
+            svc=self.svc,
+        )
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx_emb:
+            adapter.embed([long_text])
+        self.assertEqual(ctx_emb.exception.message_id, "MSG-DOC-14")
+        self.assertEqual(session_calls, [])
 
 
 if __name__ == "__main__":

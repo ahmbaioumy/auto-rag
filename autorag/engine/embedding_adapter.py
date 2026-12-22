@@ -262,6 +262,13 @@ class OnnxEmbeddingAdapter:
         if not texts:
             return []
         np = self._np
+        check_tok = type(self._tokenizer).from_str(self._tokenizer.to_str())
+        check_tok.no_truncation()
+        check_tok.no_padding()
+        for txt in texts:
+            tok_len = len(check_tok.encode(txt, add_special_tokens=True).ids)
+            if tok_len > self._max_seq_length:
+                refuse(self._svc, "MSG-DOC-14", value=tok_len, model_cap=self._max_seq_length)
         encodings = self._tokenizer.encode_batch(list(texts))
         input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
         attention_mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
