@@ -548,6 +548,12 @@ class LocalModelAdapter:
                         parsed_json = parse_json_schema_content(content, required_keys)
                         late_stop = self._stop_reason(deadline, cancel)
                         if late_stop is not None:
+                            self._record_audit(
+                                kind="result_discarded_on_stop",
+                                rule_id="CORE-MODEL-01",
+                                port=port,
+                                details={"reason": late_stop},
+                            )
                             raise self._stopped(late_stop, port)
                         self.egress_guard.ensure_healthy()
                         correlation_id = uuid.uuid4().hex

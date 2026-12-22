@@ -253,6 +253,68 @@ class TestLedgerDamage(_Rec):
         self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
         self.assertNotIn("ledger_tail_cut", self.audit_kinds())
 
+    def test_torn_tail_fsync_failure_refuses_twice_then_recovers_with_one_audit(self) -> None:
+        self._two_entries()
+        raw = self.ledger.read_bytes()[:-17]
+        expected_offset = raw.rfind(b"\n") + 1
+        self.ledger.write_bytes(raw)
+        with patch("autorag.engine.auth_store.os.fsync", side_effect=OSError("simulated fsync failure")):
+            store = self.reopen()
+            for _ in range(2):
+                with self.assertRaises(AuthError) as ctx:
+                    store.sign_in("alice", _PW)
+                self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
+            self.assertNotIn("ledger_tail_cut", self.audit_kinds())
+        self.assertTrue(store.sign_in("alice", _PW))
+        self.assertEqual(self.audit_kinds().count("ledger_tail_cut"), 1)
+        with closing(sqlite3.connect(self.audit.db_path)) as conn:
+            row = conn.execute(
+                "SELECT details_json FROM audit_events WHERE event_type = 'ledger_tail_cut' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(json.loads(str(row[0]))["cut_at_byte"], expected_offset)
+
+    def test_torn_tail_fsync_failure_two_threads(self) -> None:
+        import threading
+
+        self._two_entries()
+        raw = self.ledger.read_bytes()[:-17]
+        expected_offset = raw.rfind(b"\n") + 1
+        self.ledger.write_bytes(raw)
+        with patch("autorag.engine.auth_store.os.fsync", side_effect=OSError("simulated fsync failure")):
+            store = self.reopen()
+            with self.assertRaises(AuthError) as ctx:
+                store.sign_in("alice", _PW)
+            self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
+            self.assertNotIn("ledger_tail_cut", self.audit_kinds())
+        barrier = threading.Barrier(2)
+        results: list[str] = []
+        errors: list[BaseException] = []
+
+        def _worker() -> None:
+            barrier.wait()
+            try:
+                tok = store.sign_in("alice", _PW)
+                results.append(tok)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_worker)
+        t2 = threading.Thread(target=_worker)
+        t1.start()
+        t2.start()
+        t1.join(30)
+        t2.join(30)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(self.audit_kinds().count("ledger_tail_cut"), 1)
+        with closing(sqlite3.connect(self.audit.db_path)) as conn:
+            row = conn.execute(
+                "SELECT details_json FROM audit_events WHERE event_type = 'ledger_tail_cut' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(json.loads(str(row[0]))["cut_at_byte"], expected_offset)
+
     def test_damage_in_the_middle_refuses_everything_and_changes_nothing(self) -> None:
         self._two_entries()
         lines = self.ledger.read_bytes().split(b"\n")

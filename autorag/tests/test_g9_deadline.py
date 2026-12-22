@@ -216,28 +216,31 @@ class TestSingleReleasePoint(unittest.TestCase):
 
     def test_trickling_response_is_cut_at_the_total_deadline(self) -> None:
         chunks_sent: list[int] = []
+        final_chunk = json.dumps(_OK).encode("utf-8")
 
         def slow_body() -> Any:
-            for i in range(120):
+            for i in range(40):
                 chunks_sent.append(i)
-                time.sleep(0.5)
-                yield b" "
+                time.sleep(0.25)
+                yield final_chunk if i == 39 else b" "
 
         with tempfile.TemporaryDirectory() as tmp:
             rig = _Rig(Path(tmp), lambda r: httpx.Response(200, content=slow_body()), _slot(retries=0, timeout=300.0))
             t0 = time.monotonic()
             with self.assertRaises(ModelDeadlineError):
-                rig.adapter.complete_json("q", {"intent", "confidence"}, deadline=t0 + 15.0)
-            self.assertLess(len(chunks_sent), 60)  # 120 chunks x 0.5 s = 60 s if the total budget were ignored
+                rig.adapter.complete_json("q", {"intent", "confidence"}, deadline=t0 + 4.0)
+            self.assertLess(len(chunks_sent), 25)  # 40 chunks x 0.25 s = 10 s total; valid JSON at end so mutant returns late
 
     def test_deadline_passing_during_success_audit_never_returns_the_answer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             rig = _Rig(Path(tmp), lambda r: httpx.Response(200, json=_OK), _slot(retries=0, timeout=30.0))
             real_record = rig.audit.record_event
-            deadline = time.monotonic() + 0.5
+            entered_audit = threading.Event()
+            deadline = time.monotonic() + 5.0
 
             def slow_record(**kwargs: Any) -> None:
                 if kwargs.get("kind") == "model_inference":
+                    entered_audit.set()
                     while time.monotonic() < deadline:
                         time.sleep(0.02)
                 real_record(**kwargs)
@@ -245,6 +248,7 @@ class TestSingleReleasePoint(unittest.TestCase):
             rig.audit.record_event = slow_record  # type: ignore[method-assign]
             with self.assertRaises(ModelDeadlineError):
                 rig.adapter.complete_json("q", {"intent", "confidence"}, deadline=deadline)
+            self.assertTrue(entered_audit.is_set())
             with closing(sqlite3.connect(rig.audit.db_path)) as conn:
                 rows = conn.execute("SELECT event_type, details_json FROM audit_events ORDER BY id").fetchall()
             self.assertEqual(

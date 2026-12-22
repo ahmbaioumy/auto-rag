@@ -8,3 +8,5 @@ Conditions: code starts only after the G9 gate parts on b5084bb are reported; te
 Amendment 2026-12-22 (Dr.RAG audit 21): rows 17 (resolver binding, tests a-d with the real LoopbackForwarder) and 18 (the data-folder ACL read) added; BL-G9-05 closed with the probe evidence; BL-G9-07 reduced to the second-account proof. Neon check PASS (2 minors applied). Plan sha256: 711b8f05fc012326272981b1343592cc6b77fa84f97b57cc232e538bf60ad895.
 
 G9 PM stamp 2026-12-22 22:43: "rows 1-4 design v3 3a55bf9 approved for build".
+
+Fix 2 note (2026-12-23, torn-tail cut fsync failure across process restart): within the same process, `_pending_cut_offset` keeps operations refused (MSG-SEC-12) until `_cut_to` both truncates and fsyncs, emitting exactly one `ledger_tail_cut` at the original offset. If the process crashes before that fsync completes, a new process sees either (a) the truncated, hash-valid chain (safe; only the uncommitted torn tail and the `ledger_tail_cut` audit row are lost) or (b) the torn tail still on disk (safe; next start cuts, fsyncs, and audits `ledger_tail_cut`).
