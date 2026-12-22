@@ -3104,5 +3104,234 @@ class TestFix2mExtractionDoesNotDropOrMisplaceContent(unittest.TestCase):
         self.assertEqual(len(doc_ingest.extract_document(txt, config=self.cfg, svc=self.svc).sections), 1)
 
 
+class TestFix2oTableColumnsStayAligned(unittest.TestCase):
+    """Fix 2o: an empty cell never shifts a value to another column (XLSX and DOCX share one row renderer).
+
+    Tests marked GUARD already pass on b46de2e; all others fail there.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp)
+        self.sep = str(self.svc.engine_setting("doc_ingest", "xlsx_cell_separator"))
+        self.tok = str(self.svc.engine_setting("doc_ingest", "table_empty_cell_token"))
+
+    def _row(self, *cells: object) -> str:
+        return self.sep.join(self.tok if c is None else str(c) for c in cells)
+
+    def _xlsx_text(self, build) -> str:
+        import openpyxl
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Sheet"
+        build(ws)
+        path = self.tmp / "t.xlsx"
+        wb.save(str(path))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual([s.label for s in doc.sections], ["Sheet"])
+        return doc.sections[0].text
+
+    # ---- XLSX ----
+    def test_xlsx_gap_in_the_middle_keeps_the_column(self) -> None:
+        def build(ws) -> None:
+            ws.append(["Region", "Jan", "Feb", "Mar"])
+            ws.append(["East", None, 20, 30])
+
+        self.assertEqual(self._xlsx_text(build), "\n".join([self._row("Region", "Jan", "Feb", "Mar"), self._row("East", None, 20, 30)]))
+
+    def test_xlsx_gap_at_the_start_keeps_the_column(self) -> None:
+        def build(ws) -> None:
+            ws.append(["Region", "Jan"])
+            ws.append([None, 5])
+
+        self.assertEqual(self._xlsx_text(build), "\n".join([self._row("Region", "Jan"), self._row(None, 5)]))
+
+    def test_xlsx_gap_at_the_end_writes_nothing_after_the_last_value_GUARD(self) -> None:
+        def build(ws) -> None:
+            ws.append(["Region", "Jan", "Feb"])
+            ws.append(["East", 10, None])
+
+        self.assertEqual(self._xlsx_text(build), "\n".join([self._row("Region", "Jan", "Feb"), self._row("East", 10)]))
+
+    def test_xlsx_merged_header_keeps_its_width(self) -> None:
+        def build(ws) -> None:
+            ws.append(["Region", "Q1"])
+            ws.merge_cells("B1:C1")
+            ws.append(["East", 1, 2])
+
+        self.assertEqual(self._xlsx_text(build), "\n".join([self._row("Region", "Q1", None), self._row("East", 1, 2)]))
+
+    def test_xlsx_vertical_merge_keeps_its_height(self) -> None:
+        def build(ws) -> None:
+            ws.append(["Region", "Val"])
+            ws.append(["East", 1])
+            ws.append([None, 2])
+            ws.merge_cells("A2:A3")
+
+        self.assertEqual(
+            self._xlsx_text(build), "\n".join([self._row("Region", "Val"), self._row("East", 1), self._row(None, 2)])
+        )
+
+    def test_xlsx_line_break_and_tab_in_a_cell_become_one_space(self) -> None:
+        def build(ws) -> None:
+            ws.append(["Name", "Note"])
+            ws.append(["East", "a\nb\tc"])
+
+        self.assertEqual(self._xlsx_text(build), "\n".join([self._row("Name", "Note"), self._row("East", "a b c")]))
+
+    def test_xlsx_column_empty_for_the_whole_sheet_is_left_out_GUARD(self) -> None:
+        def build(ws) -> None:
+            ws.append([None, "Jan", "Feb"])
+            ws.append([None, 1, 2])
+
+        self.assertEqual(self._xlsx_text(build), "\n".join([self._row("Jan", "Feb"), self._row(1, 2)]))
+
+    def test_xlsx_hidden_single_column_is_left_out(self) -> None:
+        def build(ws) -> None:
+            ws.append(["A", "B", "C"])
+            ws.append([1, 2, 3])
+            ws.column_dimensions["B"].hidden = True
+
+        self.assertEqual(self._xlsx_text(build), "\n".join([self._row("A", "C"), self._row(1, 3)]))
+
+    def test_xlsx_hidden_group_of_columns_is_left_out_whole(self) -> None:
+        def build(ws) -> None:
+            ws.append(["A", "B", "C", "D"])
+            ws.append([1, 2, 3, 4])
+            ws.column_dimensions.group("B", "C", hidden=True)  # ONE dimension "B" with min=2 max=3
+
+        self.assertEqual(self._xlsx_text(build), "\n".join([self._row("A", "D"), self._row(1, 4)]))
+
+    def test_xlsx_uncached_formula_in_a_hidden_column_is_not_reported(self) -> None:
+        import openpyxl
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Sheet"
+        ws["A1"] = "k"
+        ws["A2"] = "v"
+        ws["B2"] = "=SUM(1,2)"
+        ws.column_dimensions["B"].hidden = True
+        path = self.tmp / "hf.xlsx"
+        wb.save(str(path))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual(doc.sections[0].text, "k\nv")
+        self.assertFalse(doc.sections[0].has_uncached_formula)
+        self.assertEqual(doc.sections[0].uncached_formula_cells, ())
+
+    def test_xlsx_zero_stays_zero_and_is_never_the_empty_token_GUARD(self) -> None:
+        def build(ws) -> None:
+            ws.append(["x", "n"])
+            ws.append(["a", 0])
+            ws.append(["b", None])
+
+        text = self._xlsx_text(build)
+        self.assertEqual(text, "\n".join([self._row("x", "n"), self._row("a", 0), self._row("b")]))
+        self.assertNotEqual(self.tok, "0")
+
+    def test_cutting_a_table_with_a_leading_gap_keeps_every_rows_token(self) -> None:
+        from autorag.tests.fixtures.g6 import builders
+
+        svc, cfg = _config(self.tmp, retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 0})
+        rows: list[list[object]] = [["Region", "Jan", "Feb", "Mar"]] + [[None, i, 20, 30] for i in range(1, 61)]
+        path = builders.make_xlsx(self.tmp / "long.xlsx", sheets={"Sheet": rows})
+        doc = doc_ingest.extract_document(path, config=cfg, svc=svc)
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=svc), doc_id="dt", folder="pub", config=cfg, tokenizer=None, svc=svc
+        )
+        self.assertGreater(len(cut.pieces), 5)
+        words = [w for p in cut.pieces for w in p.text.split()]
+        self.assertEqual(len(words), len(doc.text.split()))  # overlap 0: the pieces partition the words
+        self.assertEqual(words.count(self.tok), 60)  # one token per data row, none lost at a piece border
+
+    # ---- DOCX ----
+    def _docx_text(self, build) -> str:
+        import docx
+
+        document = docx.Document()
+        build(document)
+        path = self.tmp / "t.docx"
+        document.save(str(path))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual(len(doc.sections), 1)
+        return doc.sections[0].text
+
+    @staticmethod
+    def _fill(table, rows: list[list[str]]) -> None:
+        for r, row in enumerate(rows):
+            for c, value in enumerate(row):
+                if value:
+                    table.cell(r, c).text = value
+
+    def test_docx_gap_in_the_middle_keeps_the_column(self) -> None:
+        def build(document) -> None:
+            table = document.add_table(rows=2, cols=4)
+            self._fill(table, [["Region", "Jan", "Feb", "Mar"], ["East", "", "20", "30"]])
+
+        self.assertEqual(self._docx_text(build), "\n".join([self._row("Region", "Jan", "Feb", "Mar"), self._row("East", None, 20, 30)]))
+
+    def test_docx_gap_at_the_start_keeps_the_column(self) -> None:
+        def build(document) -> None:
+            table = document.add_table(rows=2, cols=2)
+            self._fill(table, [["Region", "Jan"], ["", "5"]])
+
+        self.assertEqual(self._docx_text(build), "\n".join([self._row("Region", "Jan"), self._row(None, 5)]))
+
+    def test_docx_gap_at_the_end_writes_nothing_after_the_last_value_GUARD(self) -> None:
+        def build(document) -> None:
+            table = document.add_table(rows=2, cols=3)
+            self._fill(table, [["Region", "Jan", "Feb"], ["East", "10", ""]])
+
+        self.assertEqual(self._docx_text(build), "\n".join([self._row("Region", "Jan", "Feb"), self._row("East", 10)]))
+
+    def test_docx_merged_header_keeps_its_width(self) -> None:
+        def build(document) -> None:
+            table = document.add_table(rows=2, cols=3)
+            self._fill(table, [["Region", "", ""], ["East", "1", "2"]])
+            table.cell(0, 1).merge(table.cell(0, 2)).text = "Q1"
+
+        self.assertEqual(self._docx_text(build), "\n".join([self._row("Region", "Q1", None), self._row("East", 1, 2)]))
+
+    def test_docx_vertical_merge_keeps_its_height(self) -> None:
+        def build(document) -> None:
+            table = document.add_table(rows=3, cols=2)
+            self._fill(table, [["Region", "Val"], ["", "1"], ["", "2"]])
+            table.cell(1, 0).merge(table.cell(2, 0)).text = "East"
+
+        self.assertEqual(
+            self._docx_text(build), "\n".join([self._row("Region", "Val"), self._row("East", 1), self._row(None, 2)])
+        )
+
+    def test_docx_line_break_and_tab_in_a_cell_become_one_space(self) -> None:
+        def build(document) -> None:
+            table = document.add_table(rows=2, cols=2)
+            self._fill(table, [["Name", "Note"], ["East", "a\nb\tc"]])
+
+        self.assertEqual(self._docx_text(build), "\n".join([self._row("Name", "Note"), self._row("East", "a b c")]))
+
+    def test_docx_row_that_starts_late_keeps_its_grid_position(self) -> None:
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+
+        def build(document) -> None:
+            table = document.add_table(rows=2, cols=2)
+            self._fill(table, [["Region", "Jan"], ["x", "5"]])
+            tr = table.rows[1]._tr
+            tr.remove(tr.tc_lst[0])
+            tr.insert(0, parse_xml(f'<w:trPr {nsdecls("w")}><w:gridBefore w:val="1"/></w:trPr>'))
+
+        self.assertEqual(self._docx_text(build), "\n".join([self._row("Region", "Jan"), self._row(None, 5)]))
+
+    def test_docx_zero_stays_zero_GUARD(self) -> None:
+        def build(document) -> None:
+            table = document.add_table(rows=2, cols=2)
+            self._fill(table, [["x", "n"], ["a", "0"]])
+
+        self.assertEqual(self._docx_text(build), "\n".join([self._row("x", "n"), self._row("a", 0)]))
+
+
 if __name__ == "__main__":
     unittest.main()

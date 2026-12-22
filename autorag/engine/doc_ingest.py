@@ -320,27 +320,50 @@ def _validate_ooxml_archive(raw: bytes, *, path: Path, svc: ConfigService) -> No
         refuse(svc, "MSG-DOC-05", name=path.name)
 
 
-def _docx_table_lines(table: Any, cell_sep: str) -> list[str]:
-    """One line per row (today's cell format); nested tables follow the row that holds them."""
+def _table_cell_text(raw: Any, svc: ConfigService) -> str | None:
+    """Cell text with line breaks and tabs turned into one space; None when nothing is left."""
+    pattern = str(_setting(svc, "table_cell_break_pattern"))
+    text = re.sub(pattern, str(_setting(svc, "table_cell_break_replacement")), str(raw)).strip()
+    return text or None
+
+
+def _render_table_rows(rows: Sequence[Sequence[str | None]], svc: ConfigService) -> list[str]:
+    """One line per row. Every position up to the row's last used cell is written; an empty position gets the
+    visible token (never an empty string: cutting is word based and would lose a leading or trailing tab).
+    Wholly empty rows are dropped."""
+    sep = str(_setting(svc, "xlsx_cell_separator"))
+    token = str(_setting(svc, "table_empty_cell_token"))
+    lines: list[str] = []
+    for row in rows:
+        used = [i for i, value in enumerate(row) if value is not None]
+        if not used:
+            continue
+        lines.append(sep.join(token if value is None else value for value in row[: used[-1] + 1]))
+    return lines
+
+
+def _docx_table_lines(table: Any, svc: ConfigService) -> list[str]:
+    """One line per row; merged cells keep their width (text once at the first position, token elsewhere);
+    nested tables follow the row that holds them."""
     from docx.table import Table
 
+    token = str(_setting(svc, "table_empty_cell_token"))
+    seen: list[Any] = []  # every cell already written in THIS table (horizontal and vertical merges repeat it)
     lines: list[str] = []
     for row in table.rows:
-        cells: list[str] = []
+        entries: list[str | None] = [None] * int(row.grid_cols_before)
         nested: list[str] = []
-        seen: list[Any] = []
         for cell in row.cells:
-            txt = cell.text.strip()
-            if txt:
-                cells.append(txt)
-            if any(cell._tc is prev for prev in seen):  # merged cells repeat the same cell
+            text = _table_cell_text(cell.text, svc)
+            if any(cell._tc is prev for prev in seen):
+                entries.append(token if text is not None else None)
                 continue
             seen.append(cell._tc)
+            entries.append(text)
             for inner in cell.iter_inner_content():
                 if isinstance(inner, Table):
-                    nested.extend(_docx_table_lines(inner, cell_sep))
-        if cells:
-            lines.append(cell_sep.join(cells))
+                    nested.extend(_docx_table_lines(inner, svc))
+        lines.extend(_render_table_rows([entries], svc))
         lines.extend(nested)
     return lines
 
@@ -358,10 +381,9 @@ def _extract_docx(path: Path, raw: bytes, svc: ConfigService) -> tuple[Extracted
     sections: list[ExtractedSection] = []
     current_label = path.stem
     buf: list[str] = []
-    cell_sep = str(_setting(svc, "xlsx_cell_separator"))
     for block in document.iter_inner_content():  # paragraphs and tables in document order
         if isinstance(block, Table):
-            buf.extend(_docx_table_lines(block, cell_sep))
+            buf.extend(_docx_table_lines(block, svc))
             continue
         txt = block.text.strip()
         if not txt:
@@ -384,6 +406,7 @@ def _extract_docx(path: Path, raw: bytes, svc: ConfigService) -> tuple[Extracted
 def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService) -> tuple[ExtractedSection, ...]:
     _validate_ooxml_archive(raw, path=path, svc=svc)
     import openpyxl
+    from openpyxl.utils import column_index_from_string
 
     wb_val = None
     wb_f = None
@@ -391,7 +414,6 @@ def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService) -> tuple[Extracted
         wb_val = openpyxl.load_workbook(io.BytesIO(raw), data_only=True, read_only=False)
         wb_f = openpyxl.load_workbook(io.BytesIO(raw), data_only=False, read_only=False)
         visible_state = str(_setting(svc, "xlsx_visible_state"))
-        cell_sep = str(_setting(svc, "xlsx_cell_separator"))
         uncached_tok = str(_setting(svc, "xlsx_uncached_formula_token"))
         sections: list[ExtractedSection] = []
         for sheet_name in wb_val.sheetnames:
@@ -406,29 +428,48 @@ def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService) -> tuple[Extracted
                     for c in range(mrange.min_col, mrange.max_col + 1):
                         merged_anchors[(r, c)] = anchor
 
-            lines: list[str] = []
+            token = str(_setting(svc, "table_empty_cell_token"))
+            hidden_cols = [
+                (int(dim.min or column_index_from_string(dim.index)), int(dim.max or dim.min or column_index_from_string(dim.index)))
+                for dim in ws_val.column_dimensions.values()
+                if bool(getattr(dim, "hidden", False))
+            ]  # one dimension may cover a whole group of columns (min..max), not just its own letter
+            visible_cols = [
+                c_idx
+                for c_idx in range(1, ws_val.max_column + 1)
+                if not any(lo <= c_idx <= hi for lo, hi in hidden_cols)
+            ]
+
+            def _value_of(r_idx: int, c_idx: int) -> tuple[str | None, bool]:
+                """(text or None, is an uncached formula)."""
+                f_val = ws_f.cell(row=r_idx, column=c_idx).value
+                v_val = ws_val.cell(row=r_idx, column=c_idx).value
+                if isinstance(f_val, str) and f_val.startswith("=") and v_val is None:
+                    return uncached_tok, True
+                if v_val is None:
+                    return None, False
+                return _table_cell_text(v_val, svc), False
+
             uncached_cells: list[str] = []
+            matrix: list[list[str | None]] = []
             for r_idx in range(1, ws_val.max_row + 1):
                 r_dim = ws_val.row_dimensions.get(r_idx)
                 if r_dim is not None and bool(getattr(r_dim, "hidden", False)):
                     continue
-                row_vals: list[str] = []
-                for c_idx in range(1, ws_val.max_column + 1):
-                    if merged_anchors.get((r_idx, c_idx), (r_idx, c_idx)) != (r_idx, c_idx):
+                entries: list[str | None] = []
+                for c_idx in visible_cols:
+                    anchor = merged_anchors.get((r_idx, c_idx), (r_idx, c_idx))
+                    if anchor != (r_idx, c_idx):  # inside a merged cell: keeps its width, text only once
+                        entries.append(token if _value_of(*anchor)[0] is not None else None)
                         continue
-                    v_cell = ws_val.cell(row=r_idx, column=c_idx)
-                    f_cell = ws_f.cell(row=r_idx, column=c_idx)
-                    f_val = f_cell.value
-                    v_val = v_cell.value
-                    if isinstance(f_val, str) and f_val.startswith("=") and v_val is None:
-                        uncached_cells.append(str(v_cell.coordinate))
-                        row_vals.append(uncached_tok)
-                    elif v_val is not None:
-                        s_val = str(v_val).strip()
-                        if s_val:
-                            row_vals.append(s_val)
-                if row_vals:
-                    lines.append(cell_sep.join(row_vals))
+                    text, uncached = _value_of(r_idx, c_idx)
+                    if uncached:
+                        uncached_cells.append(str(ws_val.cell(row=r_idx, column=c_idx).coordinate))
+                    entries.append(text)
+                matrix.append(entries)
+            # A column without any value in the visible part is left out for ALL rows alike (alignment stays).
+            used_cols = [i for i in range(len(visible_cols)) if any(row[i] is not None for row in matrix)]
+            lines = _render_table_rows([[row[i] for i in used_cols] for row in matrix], svc)
             if lines or uncached_cells:
                 sections.append(
                     ExtractedSection(

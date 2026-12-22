@@ -338,6 +338,9 @@ doc_ingest:
   xlsx_visible_state: "visible"
   xlsx_cell_separator: "\t"
   xlsx_uncached_formula_token: "[uncached_formula]"
+  table_empty_cell_token: "—"
+  table_cell_break_pattern: "[\\t\\r\\n\\x0b\\x0c\\u0085\\u2028\\u2029]+"
+  table_cell_break_replacement: " "
   pdf_page_label_prefix: "Page "
   pdf_unreadable_marker: "[This page has no readable text. It may be an image or a scan and was not read.]"
   markdown_extensions: [".md", ".markdown"]
