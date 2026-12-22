@@ -27,4 +27,4 @@ Durable project base for **Auto-RAG** — a 100% offline, domain-agnostic local 
 - **Inner Kit (`I`):** [CX_Knowledge_Assistant_Build_Kit](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/CLAUDE.md)
 - **Installed Project Skills (8):** `C:\Users\lenovo\Desktop\Auto_RAG\.claude\skills\`
 - **Kit Skills (23):** `CX_Knowledge_Assistant_Build_Kit\.claude\skills\`
-- **Product Code:** `autorag\` (engine, proofs, tests) in this repo; G0–G2 closed, G3 EXIT PASS (2026-12-22, G3-EXIT-STAMP.md); closed on green CI of the stamp commit.
+- **Product Code:** `autorag\` (engine, proofs, tests) in this repo; G0–G2 closed, G3 EXIT PASS (2026-12-22, G3-EXIT-STAMP.md); the `2b0e2ac` stamp was not effective: CI 50957616683 failed (intermittent live-reader lock wait); G3 closes on the green CI, at the first attempt, of the new final commit.

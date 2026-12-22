@@ -29,7 +29,7 @@ python -m autorag.proofs.prove_g3_knowledge --part final_scan  -> read-only, run
 - `knowledge_report_gen1.html`, `knowledge_report_gen2.html`, `knowledge_report_live_g2.html`: the rendered knowledge reports.
 - `test_inventory.json`: every pytest run (label, command, exit code, counts, junit file) and the tests that carry each amendment.
 - `hidden_scan.json`: the hidden-name scan attestation (counts only) and the planted-leak self-test.
-- `SHA256SUMS.txt`: checksums of every file above except itself. Its own SHA-256: `c5f09f83a5452a06d76fa78377eef7aa62fbd558575b8c92d08d2bcfb1c888b9`. This markdown file is scanned for hidden names but is not checksummed (it quotes the checksums: not circular).
+- `SHA256SUMS.txt`: checksums of every file above except itself. Its own SHA-256: `3d4a22d38dd952b7d21377d88336f1f38153c06e36c67a933755e92caa2fd6cc`. This markdown file is scanned for hidden names but is not checksummed (it quotes the checksums: not circular).
 - Permitted volatile fields: only the `run_info` block (generated time, seconds, revision). The `repeat` part rebuilds both generations and the live generation in separate roots and compares payload files, manifests and reports byte for byte; no further field is excluded.
 
 ## 4. Results in numbers
@@ -57,7 +57,7 @@ Full pytest in parts (all 44 test modules, including the SQL tests), oracle test
 | `resolve_report` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/resolve_report.xml` | `6ff0b3c` | `test_g3_report.py`: `733d86638ec41fdb6c632149d29c55db4acd5c5965e2a5e777fbd7827482614d`<br>`test_g3_resolve.py`: `843356a15bef637ca1b6dd47025db010aabbc95e9fc5094ac04b060ca81666dd` |
 | `import_model` | `PROJECT_HQ/WORK_ORDERS/run-G3-evidence14/junit/import_model.xml` | `0ea8a52` | `test_g3_import.py`: `e58da11ccfc722c93aecc66118e832d5345c336935b09d644fe02bbd189302d6`<br>`test_g3_model.py`: `8568c40ecfb1e054b245cd13151a826abb2ef1319aabd89ad0abb77764a8c92f` |
 | `formula` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/formula.xml` | `6ff0b3c` | `test_g3_formula.py`: `e5b5c818895411391fa3be772da6cf4a5d5689dc7da1a98796b831474f250f12` |
-| `store` | `PROJECT_HQ/WORK_ORDERS/run-G3-evidence14/junit/store.xml` | `0ea8a52` | `test_g3_store.py`: `4e80c601b37307d935914a76b536f9837c3bb46a76b4a660d93844de15ba833b` |
+| `store` | `PROJECT_HQ/WORK_ORDERS/run-G3-evidence15/junit/store.xml` | `c5e288f` | `test_g3_store.py`: `eaef00ee72591d4b66dbf55a82629d8d3aa5251b55bc911fe3349ce0cba8fe7a` |
 | `oracle_fixture` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/oracle_fixture.xml` | `6ff0b3c` | `test_g3_fixture.py`: `12070d8a2916b63d0ad4dde5d09f7d988b710e63a510681fd08be79aa17f3a56`<br>`test_g3_oracle.py`: `cc0809f7de14ddb2437eec2e57b8de19cc8f7fb09c28a6f09f3c03614c2dc885` |
 | `tsql_parity` | `PROJECT_HQ/WORK_ORDERS/run-G3-S6-evidence3/junit/tsql_parity.xml` | `6ff0b3c` | `test_g3_tsql_parity.py`: `47e780957f05b5f2b4b59708619c3ec3dbfc03052a0cce1c1a276608013b57d0` |
 | `g2_report` | `PROJECT_HQ/WORK_ORDERS/run-G3-evidence14/junit/g2_report.xml` | `0ea8a52` | `test_g2_report.py`: `4dfd16f7db033c7f7dc987ddea1cf15e3b0609d24a7c2bc250ca52664e1d4e53` |
@@ -74,3 +74,63 @@ Full pytest in parts (all 44 test modules, including the SQL tests), oracle test
 - Proof: 20/20 PASS under combined load (4 CPU + 4 fsync), max 1.81 s (`PROJECT_HQ/WORK_ORDERS/run-G3-testfix-runner/result.json` and `PROJECT_HQ/WORK_ORDERS/run-G3-testfix-runner2/result.json`); full module 130 tests OK.
 - Audit: agy Neon PASS (`PROJECT_HQ/WORK_ORDERS/run-G3-testfix-audit/result.json`).
 - KNOWN LIMIT: no fairness guarantee for writers under heavy reader load — fairness + a clear timeout message are binding G9 S-B items.
+
+### Second lock-wait failure and wait fix (evidence 15, 2026-12-22)
+- The `2b0e2ac` stamp was not effective: CI `50957616683` failed (intermittent live-reader lock wait) in `test_a_reader_never_sees_a_mixed_generation_during_clean_publishes`: a live reader against the test class's 1 s wait, "database is locked", busy refusal. `b5caf36` had covered only the kill/recover `_run` path. A green rerun does not count.
+- Fix, test-only (`9677e57`, `c5e288f`; only `autorag/tests/test_g3_store.py`; no engine or config change, no retry, no skip, no weaker assertion):
+  - shared helper `StoreCase.use_product_lock_wait()` reads `knowledge.commit_lock_wait_sec` (30) from the real config; used by `_run`, the mixed-generation test, `gc_001` and `holder_killed`;
+  - `lock_002`: each starter opens the store with the configured wait, then uses 1 s for the lock race, so the loser still has to time out;
+  - mixed generation: each publish is held at the existing `kill_hook` point (step 4, before the meta commit) until one whole read has started and finished;
+  - `gc_001`: the two 30 s waits are now asserted.
+- A second, different defect of the test was found while proving the fix: the mixed-generation test could finish all publishes before its reader completed one read (19/20 under load, `AssertionError: 0 not greater than 0`, no lock error; the fix above was already active). It was a start-up race, not a lock wait; the hold at step 4 removes it.
+- Tests competing for the store with a wait of 1 s or less, and the verdict:
+  - must succeed, now on the configured wait: the six `_run` kill tests, mixed generation, `gc_001`, `holder_killed`, the store open in `lock_002`;
+  - must time out, unchanged: the lock race in `lock_002`, `a_live_lock_makes_the_second_starter_wait_then_refuse`, `busy_publish_releases_the_os_lock`, `pin_gc_and_publish_refuse_sqlite_contention`, `plain_reads_and_helpers_refuse`, `a_live_holder_whose_record_looks_dead`;
+  - no live competitor, unchanged: the re-acquire child after a failed takeover, `release_while_another_starter_waits`, the single-threaded tests in `test_g3_resolve.py` and `test_g3_report.py`; `many_threads` already uses 60 s.
+
+#### Proof per test (files in `PROJECT_HQ/WORK_ORDERS/run-G3-evidence15/results/`)
+Load: heavy = 4 CPU busy loops + 4 fsync writers, normal priority (8 logical cores); light = 2 CPU busy loops + 1 fsync writer, everything below normal. Publish call = whole `publish()` including lock waits; in the final runs the test's own hold is subtracted (longest hold 9.42 s). Stop limit 20 s.
+
+| Test | Result file | Load | File version | Pass | Max reader pin / unpin (s) | Max publish call (s) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `kill_2` | `earlier-V1-heavy-res-B.json` | heavy | V1 | 20/20 | 0.34 / 0.33 | 1.41 |
+| `kill_2` | `earlier-V5-light-partial.json` | light | V5 | 20/20 | 3.22 / 0.38 | 3.08 |
+| `kill_3` | `earlier-V1-heavy-res-B.json` | heavy | V1 | 20/20 | 0.50 / 0.33 | 1.58 |
+| `kill_3` | `earlier-V5-light-partial.json` | light | V5 | 20/20 | 1.19 / 0.77 | 2.80 |
+| `kill_4 with reader` | `earlier-V1-heavy-res-B.json` | heavy | V1 | 20/20 | 0.45 / 0.31 | 1.64 |
+| `kill_4 with reader` | `earlier-V5-light-partial.json` | light | V5 | 20/20 | 0.73 / 3.89 | 2.05 |
+| `kill_5` | `earlier-V2-heavy-res-C.json` | heavy | V2 | 20/20 | 0.36 / 0.77 | 1.94 |
+| `kill_6` | `earlier-V2-heavy-res-C.json` | heavy | V2 | 20/20 | 0.30 / 0.28 | 1.94 |
+| `kill_5, 8 readers` | `earlier-V2-heavy-res-C.json` | heavy | V2 | 20/20 | 9.09 / 9.59 | 17.33 |
+| `holder_killed` | `earlier-V3-heavy-res-D.json` | heavy | V3 | 20/20 | not measured | not measured |
+| `lock_002` | `earlier-V3-heavy-res-D.json` | heavy | V3 (inferred) | 20/20 | not measured | not measured |
+| `mixed generation` | `final-c5e288f-state.json`, `final-c5e288f-load-20x.log` | light | final | 20/20 | 3.12 / 1.36 | 6.12 |
+| `gc_001` | `final-c5e288f-state.json`, `final-c5e288f-load-20x.log` | light | final | 20/20 | 1.48 / 1.44 | 2.64 |
+| `lock_002` | `final-c5e288f-state.json`, `final-c5e288f-load-20x.log` | light | final | 20/20 | not measured | not measured |
+
+All 10 changed tests also passed once each with no load on the final file (`final-c5e288f-once.log`).
+
+File versions (SHA-256 of `test_g3_store.py`):
+- V1 `046df7cee1c2df7ddc24bd24c0bf98b0d13b5962aaccdd55901bd5380425b2fd` (not committed)
+- V2 `fb5483b4b157d824c6f463a0eadeb2fd1abf95e0b56186e0c88be07ead518304` (not committed)
+- V3 `27adaed7cd9f0da28722cf5e98577389f835f2fc44121d1192fa2bd29239a4e6` (not committed)
+- V5 `f465a7ffa8b802aec03f077084ab5af57a71adac13fe133e5c1ea87f857c7238` (= `9677e57`)
+- final `eaef00ee72591d4b66dbf55a82629d8d3aa5251b55bc911fe3349ce0cba8fe7a` (= `c5e288f`)
+
+**Some 20x runs were made on earlier versions of the test file.** Why they count: for `kill_2` to `kill_6`, the 8-reader test and `holder_killed`, the test body and every shared helper it uses are unchanged from that version to `c5e288f`; the only difference in shared code is the new optional reader arguments in `_reader_loop`, which these tests do not pass, so that path does not run. `lock_002` did change between V2 and V3 and its V3 attribution is inferred, not recorded, so it was run 20x again on the final file. Only the V5 and final runs recorded the file hash at run time; V1 to V3 were rebuilt from `2b0e2ac` with the same edits, and the rebuild reproduces the recorded hashes of `2b0e2ac`, `9677e57` and `c5e288f`. Table check by agy Neon (read-only): pass, with the `lock_002` caveat above.
+
+#### Full module and mutations on the final file
+- Full `test_g3_store.py`, no load: 130 tests and 56 subtests passed (`run-G3-evidence15/junit/store.xml`).
+- Mutations, patched inside the test process only (`final-c5e288f-mutations.log`, which prints the expected assertion and the matched line). The same tests passed unmutated first; a runtime or setup error would have counted as invalid.
+  - M1, OS lock acquire does nothing: caught by `a_live_lock_...` ("must not hold a live lock") and `many_threads_...` ((4, 20) != (1, 20)).
+  - M2, no pin row is kept: caught by `gc_001` ([1, 2, 3] != [2, 3]).
+  - M3, the pin is dropped before the reader body: caught by `gc_001` (same assertion).
+  - M4, the reader takes the newest folder mid-read: caught by the mixed-generation test (`hashes_ok=False`).
+  - `gc_002` passed under M2 and M3: on its own it does not prove pin protection (to the G9 S-B list).
+
+#### Known limits of these tests
+The frozen concurrent test holds each publish before the meta commit. It does **not** deterministically catch:
+1. a reader that re-reads the active pointer (meta) for each file: the pointer does not move while the publish is held. `test_atom_001_the_generation_view_check_can_fail_a_reader_that_resolves_files_through_the_active_pointer` covers this style single-threaded. The information-only run of this variant SURVIVED (`final-c5e288f-info.log`);
+2. meta switched before the new version folder is complete: there is no hold inside that window.
+
+A hold test at step 5 (after the meta commit) is a BINDING G9 S-B tests-first item. Also: the kill tests do not require `seen` to be non-empty (coverage weakness); the 8-reader publish of up to 17.33 s (heavy load) goes to G9 S-B as the reader-wait target. G3 test freeze: no further G3 test ideas; they go to the G9 S-B list.

@@ -1,0 +1,35 @@
+{
+ "test_kill_2_after_files_written_into_staging": {
+  "pass": 20,
+  "runs": 20,
+  "max": {
+   "publish_commit_meta": 0.23,
+   "publish_total": 1.41,
+   "reader_pin": 0.34,
+   "reader_unpin": 0.33,
+   "recover_total": 0.62
+  }
+ },
+ "test_kill_3_after_manifest_written_inside_staging": {
+  "pass": 20,
+  "runs": 20,
+  "max": {
+   "publish_commit_meta": 0.23,
+   "publish_total": 1.58,
+   "reader_pin": 0.5,
+   "reader_unpin": 0.33,
+   "recover_total": 1.03
+  }
+ },
+ "test_kill_4_with_a_reader_running": {
+  "pass": 20,
+  "runs": 20,
+  "max": {
+   "publish_commit_meta": 0.22,
+   "publish_total": 1.64,
+   "reader_pin": 0.45,
+   "reader_unpin": 0.31,
+   "recover_total": 1.36
+  }
+ }
+}
