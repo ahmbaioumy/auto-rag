@@ -516,3 +516,4 @@ messages:
   MSG-DOC-09: "Search by meaning is not available in this version: no embedding engine is installed. Keyword search still works."
   MSG-DOC-10: "The folder '{folder}' is not inside the documents folder, so the document was not added."
   MSG-DOC-11: "This document piece is not available to you."
+  MSG-DOC-12: "The isolated document worker could not be started safely ({reason}), so nothing was run outside the sandbox."

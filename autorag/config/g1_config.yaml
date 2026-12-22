@@ -412,3 +412,59 @@ embedding_verify:
     - "urllib3"
     - "aiohttp"
     - "anyio"
+appcontainer_worker:
+  profile_prefix: "AutoRAG.G6.Worker."
+  display_name: "AutoRAG G6 Isolated Worker"
+  description: "Zero-capability AppContainer worker for offline document processing and embeddings."
+  active_process_limit: 1
+  wait_poll_sec: 0.05
+  teardown_wait_sec: 5.0
+  pipe_buffer_bytes: 65536
+  dir_grant_rx: "(OI)(CI)(RX)"
+  file_grant_rx: "(RX)"
+  dir_grant_r: "(OI)(CI)(R)"
+  file_grant_r: "(R)"
+  dir_grant_m: "(OI)(CI)(M)"
+  file_grant_m: "(M)"
+  icacls_exe: "icacls"
+  win32_hresult_already_exists: -2147024713
+  win32_proc_thread_attr_handle_list: 131074
+  win32_proc_thread_attr_security_capabilities: 131081
+  win32_ext_startupinfo_present: 524288
+  win32_create_suspended: 4
+  win32_create_no_window: 134217728
+  win32_create_unicode_env: 1024
+  win32_job_limit_kill_on_close: 8192
+  win32_job_limit_active_process: 8
+  win32_job_ext_limit_info_class: 9
+  win32_startf_usestdhandles: 256
+  win32_handle_flag_inherit: 1
+  win32_wait_timeout: 258
+  win32_still_active: 259
+  win32_generic_timeout_ms: 1000
+  win32_attribute_count: 2
+  win32_terminate_exit_code: 1
+  win32_read_chunk_bytes: 4096
+  win32_pipe_read_sleep_ms: 10
+  win32_icacls_timeout_sec: 60.0
+  win32_resume_failed: 4294967295
+  errors:
+    sid_to_string: "ConvertSidToStringSidW failed"
+    derive_sid: "DeriveAppContainerSidFromAppContainerName failed"
+    create_profile: "CreateAppContainerProfile failed"
+    icacls_grant: "icacls grant failed"
+    create_pipe: "CreatePipe failed"
+    set_handle_info: "SetHandleInformation failed"
+    create_job: "CreateJobObjectW failed"
+    set_job_info: "SetInformationJobObject failed"
+    assign_job: "AssignProcessToJobObject failed"
+    write_file: "WriteFile failed"
+    stdin_closed: "worker_stdin_closed"
+    stdout_closed: "worker_stdout_closed"
+    read_timeout: "worker_read_timeout"
+    unsupported_os: "unsupported_os"
+    init_attr_list: "InitializeProcThreadAttributeList failed"
+    update_attr_sec_caps: "UpdateProcThreadAttribute(SECURITY_CAPABILITIES) failed"
+    update_attr_handles: "UpdateProcThreadAttribute(HANDLE_LIST) failed"
+    create_process: "CreateProcessW failed"
+    resume_thread: "ResumeThread failed"
