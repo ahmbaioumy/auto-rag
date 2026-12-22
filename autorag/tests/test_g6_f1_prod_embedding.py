@@ -13,6 +13,7 @@ from pathlib import Path
 from autorag.engine import doc_index, embedding_adapter
 from autorag.engine.config import ConfigService
 from autorag.engine.doc_ingest import DocRefusal
+from autorag.tests.g6_tokenizer_fixture import ONNX_CI_SKIP_REASON, is_ci, pinned_tokenizer_path
 
 
 def _sha256_file(path: Path) -> str:
@@ -24,10 +25,17 @@ def _sha256_file(path: Path) -> str:
 
 
 def _find_real_model_dir() -> Path | None:
-    cache = Path(
-        os.path.expandvars(
-            r"%LOCALAPPDATA%\Temp\g6-measure\models_cache\models--Qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx-Q\snapshots"
-        )
+    env_dir = os.environ.get("AUTORAG_G6_MODEL_DIR", "").strip()
+    if env_dir:
+        cand = Path(env_dir)
+        if cand.is_dir():
+            return cand
+    cache = (
+        Path(tempfile.gettempdir())
+        / "g6-measure"
+        / "models_cache"
+        / "models--Qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx-Q"
+        / "snapshots"
     )
     if cache.is_dir():
         snaps = sorted(p for p in cache.iterdir() if p.is_dir())
@@ -185,10 +193,12 @@ class TestF1ProductionEmbeddingLoad(unittest.TestCase):
             self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
 
     def test_real_cold_and_warm_embedding_via_production_entry_point(self) -> None:
-        venv_py = Path(os.path.expandvars(r"%TEMP%\g6-step0-venv\Scripts\python.exe"))
+        venv_py = Path(tempfile.gettempdir()) / "g6-step0-venv" / "Scripts" / "python.exe"
         model_dir = _find_real_model_dir()
         if not venv_py.is_file() or model_dir is None:
-            self.skipTest("Isolated venv or cached MiniLM ONNX model not available")
+            if is_ci():
+                self.skipTest(ONNX_CI_SKIP_REASON)
+            self.fail(f"Real ONNX test prerequisites missing locally: venv_py={venv_py} model_dir={model_dir}")
 
         repo_root = Path(__file__).resolve().parent.parent.parent
         # Copy minimal model metadata + symlink/copy? Use real model files in temp dir with manifest.
@@ -196,9 +206,11 @@ class TestF1ProductionEmbeddingLoad(unittest.TestCase):
             stage = Path(tmp) / "model"
             stage.mkdir()
             onnx_src = model_dir / "model_optimized.onnx"
-            tok_src = model_dir / "tokenizer.json"
-            if not onnx_src.is_file() or not tok_src.is_file():
-                self.skipTest("Expected ONNX or tokenizer missing in cache")
+            tok_src = pinned_tokenizer_path()
+            if not onnx_src.is_file():
+                if is_ci():
+                    self.skipTest(ONNX_CI_SKIP_REASON)
+                self.fail(f"Expected ONNX model missing: {onnx_src}")
             # Hardlink or copy? Copy avoids touching cache metadata; use os.link for speed (same drive)
             onnx_dst = stage / "model_optimized.onnx"
             tok_dst = stage / "tokenizer.json"

@@ -595,30 +595,66 @@ def _split_parent_by_rights(
     p_len: int,
     rights_spans: Sequence[PieceRightsSpan],
 ) -> list[tuple[int, int, PieceRightsSpan | None, bool]]:
-    """Split [0, p_len) into rights-homogeneous segments.
+    """Split [0, p_len) at every rights border into rights-homogeneous segments.
 
+    Overlapping spans combine as: allowed = intersection (empty tuple means nobody, never None),
+    deny = union, admin_only = OR. Sorted by (start, end) only.
     Returns (start, end, own_rights_or_none, has_own_rights_neighbor).
     When a segment has own rights or borders one, it is cut with overlap=0.
     """
     if not rights_spans:
         return [(0, p_len, None, False)]
-    ordered = sorted(
-        (max(0, r.start), min(p_len, r.end), r)
-        for r in rights_spans
-        if max(0, r.start) < min(p_len, r.end)
+    active = sorted(
+        (
+            (max(0, r.start), min(p_len, r.end), r)
+            for r in rights_spans
+            if max(0, r.start) < min(p_len, r.end)
+        ),
+        key=lambda item: (item[0], item[1]),
     )
-    if not ordered:
+    if not active:
         return [(0, p_len, None, False)]
+    borders = sorted(
+        {0, p_len}
+        | {s for s, _e, _r in active}
+        | {e for _s, e, _r in active}
+    )
     raw_segs: list[tuple[int, int, PieceRightsSpan | None]] = []
-    cursor = 0
-    for rs, re_end, r_obj in ordered:
-        if rs > cursor:
-            raw_segs.append((cursor, rs, None))
-        if re_end > max(cursor, rs):
-            raw_segs.append((max(cursor, rs), re_end, r_obj))
-            cursor = re_end
-    if cursor < p_len:
-        raw_segs.append((cursor, p_len, None))
+    for a, b in zip(borders, borders[1:]):
+        if a >= b:
+            continue
+        covering = [r for s, e, r in active if s <= a and e >= b]
+        if not covering:
+            raw_segs.append((a, b, None))
+            continue
+        allowed_sets = [set(r.allowed_roles) for r in covering if r.allowed_roles is not None]
+        if allowed_sets:
+            merged_allowed: tuple[str, ...] | None = tuple(sorted(set.intersection(*allowed_sets)))
+        else:
+            merged_allowed = None
+        deny_lists = [r.deny_roles for r in covering if r.deny_roles is not None]
+        if deny_lists:
+            deny_union: set[str] = set()
+            for dl in deny_lists:
+                deny_union.update(dl)
+            merged_deny: tuple[str, ...] | None = tuple(sorted(deny_union))
+        else:
+            merged_deny = None
+        admin_vals = [bool(r.admin_only) for r in covering if r.admin_only is not None]
+        merged_admin: bool | None = any(admin_vals) if admin_vals else None
+        raw_segs.append(
+            (
+                a,
+                b,
+                PieceRightsSpan(
+                    start=a,
+                    end=b,
+                    allowed_roles=merged_allowed,
+                    deny_roles=merged_deny,
+                    admin_only=merged_admin,
+                ),
+            )
+        )
     result: list[tuple[int, int, PieceRightsSpan | None, bool]] = []
     for i, (s, e, r_obj) in enumerate(raw_segs):
         has_own_neighbor = r_obj is not None

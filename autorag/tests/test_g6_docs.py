@@ -796,6 +796,8 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
             authoritative=False,
             own_allowed_roles=("analyst",),
             own_deny_roles=("intern",),
+            start_offset=0,
+            end_offset=11,
         )
         p_hr = doc_ingest.PieceItem(
             piece_id="doc1:s:0#p1",
@@ -811,6 +813,8 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
             admin_only=False,
             authoritative=False,
             own_allowed_roles=("hr",),
+            start_offset=12,
+            end_offset=23,
         )
         cut = doc_ingest.CutResult(mode="tokens", parents=(parent,), pieces=(p_pub, p_hr), gated_sha256="g" * 64)
         idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0], [1.0, 0.0]], model_hash="m1")
@@ -1016,6 +1020,7 @@ class TestFix2Item3GateBeforeCutting(unittest.TestCase):
             piece_id="d1:s:0#p0", parent_id="d1:s:0", doc_id="d1", ordinal=0,
             text="ungated text", search_text="ungated text", structure="S", token_count=2,
             allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=0, end_offset=len("ungated text"),
         )
         ungated_cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(piece,))
         with self.assertRaises(doc_ingest.DocRefusal) as ctx:
@@ -1078,6 +1083,7 @@ class TestFix2Item3GateBeforeCutting(unittest.TestCase):
             piece_id="d1:s:0#p0", parent_id="d1:s:0", doc_id="d1", ordinal=0,
             text="ungated text", search_text="ungated text", structure="S", token_count=2,
             allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=0, end_offset=len("ungated text"),
         )
         ungated_cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(piece,))
         with self.assertRaises(doc_ingest.DocRefusal) as ctx:
@@ -1101,6 +1107,7 @@ class TestFix2Item3GateBeforeCutting(unittest.TestCase):
             piece_id="d1:s:0#p0", parent_id="d1:s:0", doc_id="d1", ordinal=0,
             text="ungated text", search_text="ungated text", structure="S", token_count=2,
             allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=0, end_offset=len("ungated text"),
         )
         ungated_cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(piece,))
         calls: list[list[str]] = []
@@ -1349,6 +1356,8 @@ class TestFix1Item5AclNeverWidensStricterPiece(unittest.TestCase):
             deny_roles=(),
             admin_only=False,
             authoritative=False,
+            start_offset=0,
+            end_offset=9,
         )
         p_strict = doc_ingest.PieceItem(
             piece_id="doc1:s:0#p1",
@@ -1366,6 +1375,8 @@ class TestFix1Item5AclNeverWidensStricterPiece(unittest.TestCase):
             own_allowed_roles=("hr",),
             own_deny_roles=("intern",),
             own_admin_only=True,
+            start_offset=10,
+            end_offset=21,
         )
         cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p_open, p_strict), gated_sha256="g" * 64)
         idx.add_passages_and_pieces(cut)
@@ -1475,6 +1486,8 @@ class TestFix2Item1OwnRightsColumns(unittest.TestCase):
             deny_roles=(),
             admin_only=False,
             authoritative=False,
+            start_offset=0,
+            end_offset=9,
         )
         p_secret = doc_ingest.PieceItem(
             piece_id="d1:s:0#p1",
@@ -1492,6 +1505,8 @@ class TestFix2Item1OwnRightsColumns(unittest.TestCase):
             own_allowed_roles=own_allowed,
             own_deny_roles=own_deny,
             own_admin_only=own_admin,
+            start_offset=10,
+            end_offset=21,
         )
         cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p_open, p_secret), gated_sha256="g" * 64)
         idx.add_passages_and_pieces(cut)
@@ -1889,6 +1904,7 @@ class TestFix2cNoTruncationAndEmbedRefusal(unittest.TestCase):
             piece_id="d1:s:0#p0", parent_id="d1:s:0", doc_id="d1", ordinal=0,
             text=long_text, search_text=long_text, structure="S", token_count=42,
             allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=0, end_offset=len(long_text),
         )
         oversized_cut = doc_ingest.CutResult(mode="tokens", parents=(parent,), pieces=(piece,), gated_sha256="g" * 64)
 
@@ -1960,24 +1976,9 @@ class TestFix2dOriginalTextParentAndSpeed(unittest.TestCase):
         )
 
     def _load_real_pinned_tokenizer(self):
-        import os
-        from tokenizers import Tokenizer
+        from autorag.tests.g6_tokenizer_fixture import load_pinned_tokenizer
 
-        cache = Path(
-            os.path.expandvars(
-                r"%LOCALAPPDATA%\Temp\g6-measure\models_cache\models--Qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx-Q\snapshots"
-            )
-        )
-        tok_path: Path | None = None
-        if cache.is_dir():
-            for snap in sorted(p for p in cache.iterdir() if p.is_dir()):
-                cand = snap / "tokenizer.json"
-                if cand.is_file():
-                    tok_path = cand
-                    break
-        if tok_path is None:
-            self.fail(f"Pinned tokenizer.json missing under {cache}")
-        return Tokenizer.from_file(str(tok_path))
+        return load_pinned_tokenizer()
 
     def test_real_pinned_tokenizer_preserves_special_chars_exact_and_no_skip(self) -> None:
         tok = self._load_real_pinned_tokenizer()
@@ -2232,6 +2233,255 @@ class TestFix2dOriginalTextParentAndSpeed(unittest.TestCase):
 
         self.assertEqual(from_str_calls, 0)
         self.assertEqual(trunc_toggles, [])
+
+
+class TestFix2eRightsOffsetsTokenizerMinors(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(
+            self.tmp,
+            documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst", "hr", "finance"]}]},
+            retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 8},
+        )
+
+    def test_overlapping_rights_nested_admin_only_not_dropped(self) -> None:
+        spans = (
+            doc_ingest.PieceRightsSpan(start=0, end=100, allowed_roles=("hr",)),
+            doc_ingest.PieceRightsSpan(start=20, end=30, admin_only=True),
+        )
+        segs = doc_ingest._split_parent_by_rights(100, spans)  # noqa: SLF001
+        self.assertEqual([(s, e) for s, e, _r, _n in segs], [(0, 20), (20, 30), (30, 100)])
+        mid = segs[1][2]
+        self.assertIsNotNone(mid)
+        self.assertEqual(mid.allowed_roles, ("hr",))
+        self.assertIs(mid.admin_only, True)
+        self.assertEqual(segs[0][2].allowed_roles, ("hr",))
+        self.assertFalse(bool(segs[0][2].admin_only))
+        self.assertEqual(segs[2][2].allowed_roles, ("hr",))
+        self.assertFalse(bool(segs[2][2].admin_only))
+
+    def test_overlapping_rights_partial_overlap_intersection_union_or(self) -> None:
+        spans = (
+            doc_ingest.PieceRightsSpan(start=0, end=60, allowed_roles=("hr", "analyst"), deny_roles=("intern",), admin_only=False),
+            doc_ingest.PieceRightsSpan(start=40, end=100, allowed_roles=("hr", "finance"), deny_roles=("contractor",), admin_only=True),
+        )
+        segs = doc_ingest._split_parent_by_rights(100, spans)  # noqa: SLF001
+        self.assertEqual([(s, e) for s, e, _r, _n in segs], [(0, 40), (40, 60), (60, 100)])
+        mid = segs[1][2]
+        self.assertIsNotNone(mid)
+        self.assertEqual(mid.allowed_roles, ("hr",))
+        self.assertEqual(mid.deny_roles, ("contractor", "intern"))
+        self.assertIs(mid.admin_only, True)
+        self.assertEqual(segs[0][2].allowed_roles, ("analyst", "hr"))
+        self.assertEqual(segs[2][2].allowed_roles, ("finance", "hr"))
+
+    def test_overlapping_rights_identical_ranges_no_crash_and_merged(self) -> None:
+        spans = (
+            doc_ingest.PieceRightsSpan(start=10, end=50, allowed_roles=("hr", "analyst"), deny_roles=("a",)),
+            doc_ingest.PieceRightsSpan(start=10, end=50, allowed_roles=("hr", "finance"), deny_roles=("b",), admin_only=True),
+        )
+        segs = doc_ingest._split_parent_by_rights(60, spans)  # noqa: SLF001
+        self.assertEqual([(s, e) for s, e, _r, _n in segs], [(0, 10), (10, 50), (50, 60)])
+        self.assertIsNone(segs[0][2])
+        self.assertIsNone(segs[2][2])
+        mid = segs[1][2]
+        self.assertIsNotNone(mid)
+        self.assertEqual(mid.allowed_roles, ("hr",))
+        self.assertEqual(mid.deny_roles, ("a", "b"))
+        self.assertIs(mid.admin_only, True)
+
+    def test_overlapping_rights_empty_intersection_means_nobody(self) -> None:
+        spans = (
+            doc_ingest.PieceRightsSpan(start=0, end=50, allowed_roles=("hr",)),
+            doc_ingest.PieceRightsSpan(start=20, end=40, allowed_roles=("finance",)),
+        )
+        segs = doc_ingest._split_parent_by_rights(50, spans)  # noqa: SLF001
+        self.assertEqual([(s, e) for s, e, _r, _n in segs], [(0, 20), (20, 40), (40, 50)])
+        mid = segs[1][2]
+        self.assertIsNotNone(mid)
+        self.assertEqual(mid.allowed_roles, ())
+
+        body = "a" * 20 + " NOBODY_SECRET_ZZZ " + "b" * 11
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "empty_inter.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="EI", text=body),),
+            text=body,
+            raw_sha256="e" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc),
+            doc_id="dei",
+            folder="pub",
+            config=self.cfg,
+            section_piece_rights={0: spans},
+            svc=self.svc,
+        )
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut)
+        for role in ("hr", "finance", "analyst"):
+            p = doc_index.Principal(user=role, roles=frozenset({role}), is_admin=False)
+            self.assertEqual(idx.grouped_search("NOBODY_SECRET_ZZZ", p, limit=5), [])
+            self.assertNotIn("NOBODY_SECRET_ZZZ", idx.parent_text(cut.parents[0].parent_id, p))
+
+    def test_offsets_not_null_and_store_refuses_missing_or_out_of_range(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        cols = {
+            str(r[1]): int(r[3])
+            for r in idx._conn.execute("PRAGMA table_info(doc_vectors)").fetchall()  # noqa: SLF001
+        }
+        self.assertEqual(cols.get("start_offset"), 1)
+        self.assertEqual(cols.get("end_offset"), 1)
+
+        parent = doc_ingest.ParentPassage(
+            parent_id="off:s:0", doc_id="off", section_label="S", ordinal=0,
+            text="hello world", allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        for bad_start, bad_end, bad_text in (
+            (None, None, "hello"),
+            (0, 50, "hello"),
+            (-1, 5, "hello"),
+            (5, 2, "hel"),
+            (0, 5, "wrong"),
+        ):
+            bad_piece = doc_ingest.PieceItem(
+                piece_id="off:s:0#p0", parent_id="off:s:0", doc_id="off", ordinal=0,
+                text=bad_text, search_text=bad_text, structure="S", token_count=1,
+                allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+                start_offset=bad_start, end_offset=bad_end,
+            )
+            bad_cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(bad_piece,), gated_sha256="g" * 64)
+            with self.assertRaises(doc_ingest.DocRefusal):
+                idx.add_passages_and_pieces(bad_cut)
+
+    def test_store_invariant_piece_text_equals_parent_slice(self) -> None:
+        from autorag.tests.g6_tokenizer_fixture import load_pinned_tokenizer
+
+        tok = load_pinned_tokenizer()
+        body = " ".join(f"tok{i}" for i in range(60))
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "slice.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="Slice", text=body),),
+            text=body,
+            raw_sha256="f" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="dsl", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc
+        )
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0]] * len(cut.pieces), model_hash="m1")
+        rows = idx._conn.execute(  # noqa: SLF001
+            "SELECT v.text, v.start_offset, v.end_offset, p.text "
+            "FROM doc_vectors v JOIN doc_parents p ON p.parent_id = v.parent_id"
+        ).fetchall()
+        self.assertGreater(len(rows), 1)
+        for piece_text, s, e, parent_text in rows:
+            self.assertIsNotNone(s)
+            self.assertIsNotNone(e)
+            self.assertEqual(parent_text[s:e], piece_text)
+
+    def test_gap_marker_only_for_non_space_or_hidden_and_same_mark(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        parent_str = "alpha beta gamma delta"
+        parent = doc_ingest.ParentPassage(
+            parent_id="gm:s:0", doc_id="gm", section_label="G", ordinal=0,
+            text=parent_str, allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        p0 = doc_ingest.PieceItem(
+            piece_id="gm:s:0#p0", parent_id="gm:s:0", doc_id="gm", ordinal=0,
+            text="alpha", search_text="alpha", structure="G", token_count=1,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=0, end_offset=5,
+        )
+        p1 = doc_ingest.PieceItem(
+            piece_id="gm:s:0#p1", parent_id="gm:s:0", doc_id="gm", ordinal=1,
+            text="beta", search_text="beta", structure="G", token_count=1,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=6, end_offset=10,
+        )
+        p2 = doc_ingest.PieceItem(
+            piece_id="gm:s:0#p2", parent_id="gm:s:0", doc_id="gm", ordinal=2,
+            text="gamma", search_text="gamma", structure="G", token_count=1,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=11, end_offset=16,
+        )
+        p3 = doc_ingest.PieceItem(
+            piece_id="gm:s:0#p3", parent_id="gm:s:0", doc_id="gm", ordinal=3,
+            text="delta", search_text="delta", structure="G", token_count=1,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=17, end_offset=22,
+        )
+        idx.add_passages_and_pieces(doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p0, p1, p2, p3), gated_sha256="g" * 64))
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        gap_marker = str(self.svc.engine_setting("doc_retrieval", "hidden_gap_marker"))
+
+        adj_hits = idx.grouped_search("alpha beta", analyst, limit=5)
+        self.assertEqual(len(adj_hits), 1)
+        self.assertEqual(adj_hits[0].text, "alpha beta")
+        self.assertNotIn(gap_marker, adj_hits[0].text)
+
+        non_space_hits = idx.grouped_search("alpha gamma", analyst, limit=5)
+        self.assertEqual(len(non_space_hits), 1)
+        self.assertEqual(non_space_hits[0].text, f"alpha{gap_marker}gamma")
+
+        p1_hid = doc_ingest.PieceItem(
+            piece_id="gmh:s:0#p1", parent_id="gmh:s:0", doc_id="gmh", ordinal=1,
+            text="beta", search_text="beta", structure="G", token_count=1,
+            allowed_roles=("hr",), deny_roles=(), admin_only=False, authoritative=False,
+            own_allowed_roles=("hr",), start_offset=6, end_offset=10,
+        )
+        p_hid = doc_ingest.ParentPassage(
+            parent_id="gmh:s:0", doc_id="gmh", section_label="G", ordinal=0,
+            text=parent_str, allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+        )
+        p0_h = doc_ingest.PieceItem(
+            piece_id="gmh:s:0#p0", parent_id="gmh:s:0", doc_id="gmh", ordinal=0,
+            text="alpha", search_text="alpha", structure="G", token_count=1,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=0, end_offset=5,
+        )
+        p2_h = doc_ingest.PieceItem(
+            piece_id="gmh:s:0#p2", parent_id="gmh:s:0", doc_id="gmh", ordinal=2,
+            text="gamma", search_text="gamma", structure="G", token_count=1,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            start_offset=11, end_offset=16,
+        )
+        idx.add_passages_and_pieces(doc_ingest.CutResult(mode="words", parents=(p_hid,), pieces=(p0_h, p1_hid, p2_h), gated_sha256="g" * 64))
+        self.assertEqual(idx.parent_text("gmh:s:0", analyst), f"alpha{gap_marker}gamma")
+
+    def test_grouped_search_loads_parent_text_only_for_returned_hits(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        for i in range(5):
+            text = f"commonword parent_{i}"
+            parent = doc_ingest.ParentPassage(
+                parent_id=f"d{i}:s:0", doc_id=f"d{i}", section_label=f"S{i}", ordinal=0,
+                text=text, allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            )
+            piece = doc_ingest.PieceItem(
+                piece_id=f"d{i}:s:0#p0", parent_id=f"d{i}:s:0", doc_id=f"d{i}", ordinal=0,
+                text=text, search_text=text, structure=f"S{i}", token_count=2,
+                allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+                start_offset=0, end_offset=len(text),
+            )
+            idx.add_passages_and_pieces(doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(piece,), gated_sha256="g" * 64))
+
+        sql_log: list[str] = []
+        idx._conn.set_trace_callback(sql_log.append)  # noqa: SLF001
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        hits = idx.grouped_search("commonword", analyst, limit=2)
+        idx._conn.set_trace_callback(None)  # noqa: SLF001
+        self.assertEqual(len(hits), 2)
+        parent_selects = [q for q in sql_log if "FROM doc_parents" in q]
+        self.assertEqual(len(parent_selects), 1)
+        self.assertIn("WHERE parent_id IN", parent_selects[0])
 
 
 if __name__ == "__main__":
