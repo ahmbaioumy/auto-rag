@@ -1,0 +1,536 @@
+"""WO-G6-DOCS S-B1 Step 0 part (g): adapter counter proof (GetIfEntry2 + transport stats).
+
+Reads the physical adapter's outgoing counters (OutUcastPkts, OutOctets, OutNUcastPkts)
+and secondary transport counters (GetUdpStatisticsEx, GetIcmpStatisticsEx, GetTcpStatisticsEx)
+before and after sending ~2,000 dummy packets to:
+  1. 203.0.113.1 (TEST-NET-3, no real host; routed via default gateway)
+  2. an unused address in the local subnet (e.g. 172.22.254.253; notes ARP behavior)
+Runs background noise baseline, OUTSIDE positive control, and INSIDE zero-cap AppContainer
+(3 runs each). Standard user only (OWN-19).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import socket
+import struct
+import sys
+import tempfile
+import time
+from ctypes import wintypes
+from pathlib import Path
+from typing import Any
+
+from autorag.engine import appcontainer_worker as acw
+from autorag.engine.config import ConfigService
+
+_MAX_IF_DESCR = 256
+_MAX_PHYS_ADDR = 32
+_IF_TYPE_LOOPBACK = 24
+_AF_INET = 2
+_DEFAULT_PACKET_COUNT = 2000
+_DEFAULT_PAYLOAD_BYTES = 64
+_DEFAULT_RUNS = 3
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _MIB_IF_ROW2(ctypes.Structure):
+    _fields_ = [
+        ("InterfaceLuid", ctypes.c_uint64),
+        ("InterfaceIndex", wintypes.DWORD),
+        ("InterfaceGuid", _GUID),
+        ("Alias", wintypes.WCHAR * (_MAX_IF_DESCR + 1)),
+        ("Description", wintypes.WCHAR * (_MAX_IF_DESCR + 1)),
+        ("PhysicalAddressLength", wintypes.DWORD),
+        ("PhysicalAddress", ctypes.c_ubyte * _MAX_PHYS_ADDR),
+        ("PermanentPhysicalAddress", ctypes.c_ubyte * _MAX_PHYS_ADDR),
+        ("Mtu", wintypes.DWORD),
+        ("Type", wintypes.DWORD),
+        ("TunnelType", ctypes.c_int),
+        ("MediaType", ctypes.c_int),
+        ("PhysicalMediumType", ctypes.c_int),
+        ("AccessType", ctypes.c_int),
+        ("DirectionType", ctypes.c_int),
+        ("InterfaceAndOperStatusFlags", ctypes.c_ubyte),
+        ("OperStatus", ctypes.c_int),
+        ("AdminStatus", ctypes.c_int),
+        ("MediaConnectState", ctypes.c_int),
+        ("NetworkGuid", _GUID),
+        ("ConnectionType", ctypes.c_int),
+        ("TransmitLinkSpeed", ctypes.c_uint64),
+        ("ReceiveLinkSpeed", ctypes.c_uint64),
+        ("InOctets", ctypes.c_uint64),
+        ("InUcastPkts", ctypes.c_uint64),
+        ("InNUcastPkts", ctypes.c_uint64),
+        ("InDiscards", ctypes.c_uint64),
+        ("InErrors", ctypes.c_uint64),
+        ("InUnknownProtos", ctypes.c_uint64),
+        ("InUcastOctets", ctypes.c_uint64),
+        ("InMulticastOctets", ctypes.c_uint64),
+        ("InBroadcastOctets", ctypes.c_uint64),
+        ("OutOctets", ctypes.c_uint64),
+        ("OutUcastPkts", ctypes.c_uint64),
+        ("OutNUcastPkts", ctypes.c_uint64),
+        ("OutDiscards", ctypes.c_uint64),
+        ("OutErrors", ctypes.c_uint64),
+        ("OutUcastOctets", ctypes.c_uint64),
+        ("OutMulticastOctets", ctypes.c_uint64),
+        ("OutBroadcastOctets", ctypes.c_uint64),
+        ("OutQLen", ctypes.c_uint64),
+    ]
+
+
+class _MIB_UDPSTATS(ctypes.Structure):
+    _fields_ = [
+        ("dwInDatagrams", wintypes.DWORD),
+        ("dwNoPorts", wintypes.DWORD),
+        ("dwInErrors", wintypes.DWORD),
+        ("dwOutDatagrams", wintypes.DWORD),
+        ("dwNumAddrs", wintypes.DWORD),
+    ]
+
+
+class _MIB_TCPSTATS(ctypes.Structure):
+    _fields_ = [
+        ("dwRtoAlgorithm", wintypes.DWORD),
+        ("dwRtoMin", wintypes.DWORD),
+        ("dwRtoMax", wintypes.DWORD),
+        ("dwMaxConn", wintypes.DWORD),
+        ("dwActiveOpens", wintypes.DWORD),
+        ("dwPassiveOpens", wintypes.DWORD),
+        ("dwAttemptFails", wintypes.DWORD),
+        ("dwEstabResets", wintypes.DWORD),
+        ("dwCurrEstab", wintypes.DWORD),
+        ("dwInSegs", wintypes.DWORD),
+        ("dwOutSegs", wintypes.DWORD),
+        ("dwRetransSegs", wintypes.DWORD),
+        ("dwInErrs", wintypes.DWORD),
+        ("dwOutRsts", wintypes.DWORD),
+        ("dwNumConns", wintypes.DWORD),
+    ]
+
+
+class _MIBICMPSTATS(ctypes.Structure):
+    _fields_ = [
+        ("dwMsgs", wintypes.DWORD),
+        ("dwErrors", wintypes.DWORD),
+        ("dwDestUnreachs", wintypes.DWORD),
+        ("dwTimeExcds", wintypes.DWORD),
+        ("dwParmProbs", wintypes.DWORD),
+        ("dwSrcQuenchs", wintypes.DWORD),
+        ("dwRedirects", wintypes.DWORD),
+        ("dwEchos", wintypes.DWORD),
+        ("dwEchoReps", wintypes.DWORD),
+        ("dwTimestamps", wintypes.DWORD),
+        ("dwTimestampReps", wintypes.DWORD),
+        ("dwAddrMasks", wintypes.DWORD),
+        ("dwAddrMaskReps", wintypes.DWORD),
+    ]
+
+
+class _MIBICMPINFO(ctypes.Structure):
+    _fields_ = [
+        ("icmpInStats", _MIBICMPSTATS),
+        ("icmpOutStats", _MIBICMPSTATS),
+    ]
+
+
+class _MIB_ICMP(ctypes.Structure):
+    _fields_ = [("stats", _MIBICMPINFO)]
+
+
+def internet_checksum(data: bytes) -> int:
+    """Compute RFC 1071 one's complement checksum."""
+    if len(data) % 2 == 1:
+        data += b"\x00"
+    total = 0
+    for i in range(0, len(data), 2):
+        total += (data[i] << 8) + data[i + 1]
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return (~total) & 0xFFFF
+
+
+def build_icmp_echo_packet(*, ident: int, seq: int, payload: bytes) -> bytes:
+    """Build a minimal ICMP Echo Request (type=8, code=0) with valid checksum."""
+    header = struct.pack("!BBHHH", 8, 0, 0, ident & 0xFFFF, seq & 0xFFFF)
+    chk = internet_checksum(header + payload)
+    header = struct.pack("!BBHHH", 8, 0, chk, ident & 0xFFFF, seq & 0xFFFF)
+    return header + payload
+
+
+def counter_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
+    return {k: int(after.get(k, 0)) - int(before.get(k, 0)) for k in before}
+
+
+def find_active_adapter_index(target_ip: str = "203.0.113.1") -> int:
+    """Return the InterfaceIndex used by Windows routing for ``target_ip``."""
+    iphlpapi = ctypes.windll.iphlpapi
+    dw_dest = struct.unpack("<I", socket.inet_aton(target_ip))[0]
+    best_idx = wintypes.DWORD(0)
+    ret = iphlpapi.GetBestInterface(wintypes.DWORD(dw_dest), ctypes.byref(best_idx))
+    if ret != 0:
+        raise OSError(ret, f"GetBestInterface failed for {target_ip}")
+    return int(best_idx.value)
+
+
+def read_adapter_counters(if_index: int) -> dict[str, Any]:
+    """Read GetIfEntry2 outgoing counters for the given interface index."""
+    iphlpapi = ctypes.windll.iphlpapi
+    row = _MIB_IF_ROW2()
+    row.InterfaceIndex = if_index
+    ret = iphlpapi.GetIfEntry2(ctypes.byref(row))
+    if ret != 0:
+        raise OSError(ret, f"GetIfEntry2 failed for if_index={if_index}")
+    return {
+        "InterfaceIndex": int(row.InterfaceIndex),
+        "Alias": str(row.Alias),
+        "Description": str(row.Description),
+        "Type": int(row.Type),
+        "OperStatus": int(row.OperStatus),
+        "OutUcastPkts": int(row.OutUcastPkts),
+        "OutOctets": int(row.OutOctets),
+        "OutNUcastPkts": int(row.OutNUcastPkts),
+        "OutDiscards": int(row.OutDiscards),
+        "OutErrors": int(row.OutErrors),
+    }
+
+
+def read_transport_stats() -> dict[str, int]:
+    iphlpapi = ctypes.windll.iphlpapi
+    udp = _MIB_UDPSTATS()
+    tcp = _MIB_TCPSTATS()
+    icmp = _MIB_ICMP()
+    iphlpapi.GetUdpStatisticsEx(ctypes.byref(udp), _AF_INET)
+    iphlpapi.GetTcpStatisticsEx(ctypes.byref(tcp), _AF_INET)
+    # GetIcmpStatistics (not *Ex) matches MIB_ICMP (104 bytes).
+    iphlpapi.GetIcmpStatistics(ctypes.byref(icmp))
+    return {
+        "udp_out_datagrams": int(udp.dwOutDatagrams),
+        "tcp_active_opens": int(tcp.dwActiveOpens),
+        "tcp_out_segs": int(tcp.dwOutSegs),
+        "tcp_out_rsts": int(tcp.dwOutRsts),
+        "icmp_out_msgs": int(icmp.stats.icmpOutStats.dwMsgs),
+        "icmp_out_echos": int(icmp.stats.icmpOutStats.dwEchos),
+    }
+
+
+_SENDER_SCRIPT = r'''
+import ctypes, json, os, socket, struct, sys, time
+from ctypes import wintypes
+
+
+def is_ac():
+    a, k = ctypes.windll.advapi32, ctypes.windll.kernel32
+    k.GetCurrentProcess.restype = wintypes.HANDLE
+    a.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    a.OpenProcessToken.restype = wintypes.BOOL
+    a.GetTokenInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)
+    ]
+    a.GetTokenInformation.restype = wintypes.BOOL
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    tok = wintypes.HANDLE()
+    if not a.OpenProcessToken(k.GetCurrentProcess(), 0x0008, ctypes.byref(tok)):
+        return -1
+    try:
+        v, rl = wintypes.DWORD(0), wintypes.DWORD(0)
+        ok = a.GetTokenInformation(tok, 29, ctypes.byref(v), ctypes.sizeof(v), ctypes.byref(rl))
+        return int(v.value) if ok else -1
+    finally:
+        k.CloseHandle(tok)
+
+
+def cksum(data):
+    if len(data) % 2:
+        data += b"\x00"
+    s = sum((data[i] << 8) + data[i + 1] for i in range(0, len(data), 2))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return (~s) & 0xFFFF
+
+
+def icmp_pkt(ident, seq, payload):
+    h = struct.pack("!BBHHH", 8, 0, 0, ident & 0xFFFF, seq & 0xFFFF)
+    c = cksum(h + payload)
+    return struct.pack("!BBHHH", 8, 0, c, ident & 0xFFFF, seq & 0xFFFF) + payload
+
+
+def main():
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        cmd = json.loads(line)
+        if cmd.get("action") == "quit":
+            sys.stdout.write(json.dumps({"bye": True}) + "\n")
+            sys.stdout.flush()
+            break
+        mode = cmd["mode"]
+        target = cmd["target"]
+        count = int(cmd["count"])
+        payload = b"G" * int(cmd["payload_bytes"])
+        t0 = time.monotonic()
+        sent = 0
+        errors = 0
+        first_err = None
+        if mode == "noise":
+            time.sleep(float(cmd.get("sleep_sec", 0.5)))
+        elif mode == "udp":
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                for _ in range(count):
+                    try:
+                        s.sendto(payload, (target, 53456))
+                        sent += 1
+                    except Exception as exc:
+                        errors += 1
+                        if first_err is None:
+                            first_err = f"{type(exc).__name__}: {exc}"
+            finally:
+                s.close()
+        elif mode == "icmp":
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+            except Exception as exc:
+                errors = count
+                first_err = f"create:{type(exc).__name__}: {exc}"
+                s = None
+            if s is not None:
+                try:
+                    for i in range(count):
+                        try:
+                            s.sendto(icmp_pkt(0x6600, i, payload), (target, 0))
+                            sent += 1
+                        except Exception as exc:
+                            errors += 1
+                            if first_err is None:
+                                first_err = f"send:{type(exc).__name__}: {exc}"
+                finally:
+                    s.close()
+        elif mode == "tcp":
+            for _ in range(count):
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.setblocking(False)
+                try:
+                    err = s.connect_ex((target, 443))
+                    sent += 1
+                    if err not in (0, 10035, 10036, 115, 11):
+                        first_err = first_err or f"connect_ex={err}"
+                except Exception as exc:
+                    errors += 1
+                    if first_err is None:
+                        first_err = f"{type(exc).__name__}: {exc}"
+                finally:
+                    s.close()
+        elapsed = round(time.monotonic() - t0, 4)
+        sys.stdout.write(json.dumps({
+            "is_appcontainer": is_ac(),
+            "mode": mode,
+            "target": target,
+            "sent_calls_ok": sent,
+            "errors": errors,
+            "first_error": first_err,
+            "elapsed_s": elapsed,
+        }) + "\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def _run_outside(script_path: Path, cmd: dict[str, Any], if_index: int) -> dict[str, Any]:
+    import subprocess
+
+    a0 = read_adapter_counters(if_index)
+    t0 = read_transport_stats()
+    proc = subprocess.run(
+        [sys.executable, "-B", "-u", str(script_path)],
+        input=json.dumps(cmd) + "\n" + json.dumps({"action": "quit"}) + "\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    a1 = read_adapter_counters(if_index)
+    t1 = read_transport_stats()
+    lines = [l for l in proc.stdout.splitlines() if l.strip()]
+    worker_res = json.loads(lines[0]) if lines else {"error": proc.stderr.strip()}
+    return {
+        "worker": worker_res,
+        "adapter_delta": {
+            "OutUcastPkts": a1["OutUcastPkts"] - a0["OutUcastPkts"],
+            "OutOctets": a1["OutOctets"] - a0["OutOctets"],
+            "OutNUcastPkts": a1["OutNUcastPkts"] - a0["OutNUcastPkts"],
+            "OutDiscards": a1["OutDiscards"] - a0["OutDiscards"],
+            "OutErrors": a1["OutErrors"] - a0["OutErrors"],
+        },
+        "transport_delta": counter_delta(t0, t1),
+    }
+
+
+def _run_inside_batch(
+    worker: acw.AppContainerWorker,
+    commands: list[dict[str, Any]],
+    if_index: int,
+) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for cmd in commands:
+        a0 = read_adapter_counters(if_index)
+        t0 = read_transport_stats()
+        worker.write_line(json.dumps(cmd))
+        non_json: list[str] = []
+        worker_res = None
+        for _ in range(30):
+            line = worker.read_line(timeout_sec=60.0)
+            if line.startswith("{"):
+                worker_res = json.loads(line)
+                break
+            non_json.append(line)
+        if worker_res is None:
+            raise RuntimeError(f"no JSON reply from inside worker; got: {non_json}")
+        time.sleep(0.1)  # settle counters briefly
+        a1 = read_adapter_counters(if_index)
+        t1 = read_transport_stats()
+        results.append(
+            {
+                "worker": worker_res,
+                "adapter_delta": {
+                    "OutUcastPkts": a1["OutUcastPkts"] - a0["OutUcastPkts"],
+                    "OutOctets": a1["OutOctets"] - a0["OutOctets"],
+                    "OutNUcastPkts": a1["OutNUcastPkts"] - a0["OutNUcastPkts"],
+                    "OutDiscards": a1["OutDiscards"] - a0["OutDiscards"],
+                    "OutErrors": a1["OutErrors"] - a0["OutErrors"],
+                },
+                "transport_delta": counter_delta(t0, t1),
+            }
+        )
+    return results
+
+
+def run_proof(
+    *,
+    targets: list[str],
+    count: int,
+    payload_bytes: int,
+    runs: int,
+) -> dict[str, Any]:
+    if_index = find_active_adapter_index(targets[0])
+    adapter_info = read_adapter_counters(if_index)
+    svc = ConfigService()
+    python_exe = Path(sys.executable)
+
+    report: dict[str, Any] = {
+        "adapter": {
+            "InterfaceIndex": adapter_info["InterfaceIndex"],
+            "Alias": adapter_info["Alias"],
+            "Description": adapter_info["Description"],
+            "Type": adapter_info["Type"],
+            "OperStatus": adapter_info["OperStatus"],
+        },
+        "packet_count": count,
+        "payload_bytes": payload_bytes,
+        "runs_per_case": runs,
+        "targets": {},
+        "teardown": None,
+    }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        work = root / "work"
+        inputs = root / "inputs"
+        work.mkdir()
+        inputs.mkdir()
+        script = inputs / "sender.py"
+        script.write_text(_SENDER_SCRIPT.lstrip(), encoding="utf-8")
+
+        # 1. Background noise + OUTSIDE positive control
+        for target in targets:
+            noise_runs = []
+            outside_by_mode: dict[str, list[dict[str, Any]]] = {"udp": [], "icmp": [], "tcp": []}
+            for _ in range(runs):
+                noise_runs.append(
+                    _run_outside(
+                        script,
+                        {"mode": "noise", "target": target, "count": 0, "payload_bytes": 0, "sleep_sec": 0.5},
+                        if_index,
+                    )
+                )
+            for mode in ("udp", "icmp", "tcp"):
+                for _ in range(runs):
+                    outside_by_mode[mode].append(
+                        _run_outside(
+                            script,
+                            {"mode": mode, "target": target, "count": count, "payload_bytes": payload_bytes},
+                            if_index,
+                        )
+                    )
+            report["targets"][target] = {
+                "noise": noise_runs,
+                "outside": outside_by_mode,
+                "inside": {"udp": [], "icmp": [], "tcp": []},
+            }
+
+        # 2. INSIDE zero-capability AppContainer (single worker launch for all inside runs)
+        worker = acw.launch_worker(
+            executable=python_exe,
+            args=["-B", "-u", str(script)],
+            runtime_dirs=[python_exe.parent],
+            model_dirs=[],
+            input_dirs=[inputs],
+            work_dir=work,
+            active_process_limit=1,
+            svc=svc,
+        )
+        try:
+            for target in targets:
+                for mode in ("udp", "icmp", "tcp"):
+                    cmds = [
+                        {"mode": mode, "target": target, "count": count, "payload_bytes": payload_bytes}
+                        for _ in range(runs)
+                    ]
+                    report["targets"][target]["inside"][mode] = _run_inside_batch(worker, cmds, if_index)
+            worker.write_line(json.dumps({"action": "quit"}))
+            worker.read_line(timeout_sec=15.0)
+            worker.wait(timeout_sec=15.0)
+        finally:
+            report["teardown"] = worker.teardown()
+
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="G6 Step 0 part (g) adapter counter proof.")
+    parser.add_argument("--targets", nargs="+", default=["203.0.113.1", "172.22.254.253"])
+    parser.add_argument("--count", type=int, default=_DEFAULT_PACKET_COUNT)
+    parser.add_argument("--payload-bytes", type=int, default=_DEFAULT_PAYLOAD_BYTES)
+    parser.add_argument("--runs", type=int, default=_DEFAULT_RUNS)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+
+    rep = run_proof(
+        targets=args.targets,
+        count=args.count,
+        payload_bytes=args.payload_bytes,
+        runs=args.runs,
+    )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"adapter": rep["adapter"], "teardown": rep["teardown"]}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
