@@ -56,7 +56,7 @@ def _check_outside_dns(
     python_exe: Path,
     dns_host: str,
     *,
-    timeout_sec: float = 5.0,
+    timeout_sec: float = 3.0,
 ) -> dict[str, Any]:
     """Run an external DNS lookup outside the container with a bounded timeout."""
     probe_code = (
@@ -96,16 +96,44 @@ def _check_outside_dns(
         return {"ok": False, "type": "JSONDecodeError", "error": str(exc)}
 
 
+def classify_dns_isolation(
+    outside_dns: dict[str, Any],
+    inside_dns: dict[str, Any],
+) -> dict[str, Any]:
+    """Classify DNS isolation into 'proven blocked', 'not blocked', or 'inconclusive'."""
+    if not outside_dns.get("ok"):
+        reason = outside_dns.get("error") or outside_dns.get("type") or "outside DNS lookup failed"
+        return {
+            "status": "inconclusive",
+            "wording": "not confirmed on this PC",
+            "reason": reason,
+        }
+    if inside_dns.get("ok"):
+        detail = inside_dns.get("detail") or "inside DNS lookup succeeded"
+        return {
+            "status": "not blocked",
+            "wording": "inside DNS succeeded",
+            "reason": str(detail),
+        }
+    return {
+        "status": "proven blocked",
+        "wording": "outside DNS succeeded and inside DNS failed",
+        "reason": "",
+    }
+
+
 def _assert_dns_isolation(
     test_case: unittest.TestCase,
     outside_dns: dict[str, Any],
     inside_dns: dict[str, Any],
-) -> None:
-    """Assert inside DNS fails when outside succeeds; otherwise mark inconclusive."""
-    if not outside_dns.get("ok"):
-        reason = outside_dns.get("error") or outside_dns.get("type") or "outside DNS lookup failed"
-        test_case.skipTest(f"DNS isolation INCONCLUSIVE: outside control failed ({reason})")
-    test_case.assertFalse(inside_dns.get("ok"), inside_dns)
+) -> dict[str, Any]:
+    """Assert inside DNS fails when outside succeeds; otherwise mark inconclusive (never pass, never fail)."""
+    res = classify_dns_isolation(outside_dns, inside_dns)
+    if res["status"] == "inconclusive":
+        test_case.skipTest(f"DNS isolation inconclusive — {res['wording']} ({res['reason']})")
+    if res["status"] == "not blocked":
+        test_case.fail(f"DNS isolation not blocked: {res['reason']}")
+    return res
 
 
 class TestInContainerProbes(unittest.TestCase):
@@ -191,7 +219,7 @@ class TestInContainerProbes(unittest.TestCase):
             self.assertTrue(outside_res["tcp_ipv4_lo"]["ok"], outside_res["tcp_ipv4_lo"])
             self.assertTrue(outside_res["tcp_ipv6_lo"]["ok"], outside_res["tcp_ipv6_lo"])
             self.assertTrue(outside_res["lo_name_lookup"]["ok"], outside_res["lo_name_lookup"])
-            outside_dns = _check_outside_dns(python_exe, probe_cfg["dns_host"], timeout_sec=5.0)
+            outside_dns = _check_outside_dns(python_exe, probe_cfg["dns_host"], timeout_sec=3.0)
             self.assertTrue(outside_res["read_vault"]["ok"], outside_res["read_vault"])
             self.assertTrue(outside_res["read_db_sql"]["ok"], outside_res["read_db_sql"])
             self.assertTrue(outside_res["list_backup"]["ok"], outside_res["list_backup"])
@@ -259,34 +287,55 @@ class TestInContainerProbes(unittest.TestCase):
 
 
 class TestDnsIsolationEvaluation(unittest.TestCase):
+    def test_classify_dns_isolation_all_three_states(self) -> None:
+        proven = classify_dns_isolation({"ok": True, "detail": "93.184.216.34"}, {"ok": False, "type": "gaierror"})
+        self.assertEqual(proven["status"], "proven blocked")
+
+        not_blocked = classify_dns_isolation(
+            {"ok": True, "detail": "93.184.216.34"},
+            {"ok": True, "detail": "93.184.216.34"},
+        )
+        self.assertEqual(not_blocked["status"], "not blocked")
+
+        inconclusive = classify_dns_isolation(
+            {"ok": False, "type": "gaierror", "error": "[Errno 11001] getaddrinfo failed"},
+            {"ok": False, "type": "gaierror"},
+        )
+        self.assertEqual(inconclusive["status"], "inconclusive")
+        self.assertEqual(inconclusive["wording"], "not confirmed on this PC")
+
     def test_outside_dns_unavailable_skips_as_inconclusive_with_reason(self) -> None:
         outside_dns = {"ok": False, "type": "gaierror", "error": "[Errno 11001] getaddrinfo failed"}
         inside_dns = {"ok": False, "type": "gaierror", "error": "[Errno 11001] getaddrinfo failed"}
         with self.assertRaises(unittest.SkipTest) as ctx:
             _assert_dns_isolation(self, outside_dns, inside_dns)
         msg = str(ctx.exception)
-        self.assertIn("INCONCLUSIVE", msg)
+        self.assertIn("inconclusive", msg)
+        self.assertIn("not confirmed on this PC", msg)
         self.assertIn("getaddrinfo failed", msg)
 
     def test_outside_dns_timeout_returns_inconclusive_with_reason(self) -> None:
         with mock.patch(
             "autorag.tests.test_g6_incontainer_probes.subprocess.run",
-            side_effect=subprocess.TimeoutExpired(cmd="python", timeout=5.0),
+            side_effect=subprocess.TimeoutExpired(cmd="python", timeout=3.0),
         ):
-            outside_dns = _check_outside_dns(Path(sys.executable), "example.com", timeout_sec=5.0)
+            outside_dns = _check_outside_dns(Path(sys.executable), "example.com", timeout_sec=3.0)
         self.assertFalse(outside_dns["ok"])
         with self.assertRaises(unittest.SkipTest) as ctx:
             _assert_dns_isolation(self, outside_dns, {"ok": False})
         msg = str(ctx.exception)
-        self.assertIn("INCONCLUSIVE", msg)
+        self.assertIn("inconclusive", msg)
+        self.assertIn("not confirmed on this PC", msg)
         self.assertIn("timed out", msg)
 
-    def test_outside_success_and_inside_success_fails(self) -> None:
-        with self.assertRaises(AssertionError):
+    def test_outside_success_and_inside_success_fails_as_not_blocked(self) -> None:
+        with self.assertRaises(AssertionError) as ctx:
             _assert_dns_isolation(self, {"ok": True, "detail": "93.184.216.34"}, {"ok": True, "detail": "93.184.216.34"})
+        self.assertIn("not blocked", str(ctx.exception))
 
-    def test_outside_success_and_inside_failure_passes(self) -> None:
-        _assert_dns_isolation(self, {"ok": True, "detail": "93.184.216.34"}, {"ok": False, "type": "gaierror"})
+    def test_outside_success_and_inside_failure_passes_as_proven_blocked(self) -> None:
+        res = _assert_dns_isolation(self, {"ok": True, "detail": "93.184.216.34"}, {"ok": False, "type": "gaierror"})
+        self.assertEqual(res["status"], "proven blocked")
 
 
 if __name__ == "__main__":
