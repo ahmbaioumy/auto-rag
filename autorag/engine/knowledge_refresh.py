@@ -36,6 +36,9 @@ _HASHED_CURSOR = "cur-h-"
 _RUN_FAILED = "failed"
 _DEFAULT_ACL_VERSION = "v0"
 _MSG_PRIVACY = "MSG-PRV-01"
+_MSG_ACL_DENIED = "MSG-ACL-01"
+_MSG_ACL_CHANGED = "MSG-ACL-02"
+_EVIDENCE_PREFIX = "E"
 _MSG_LATE_HIDE = "MSG-PRV-02"
 _MSG_RELEASE_SKIPPED = "MSG-PRV-03"
 _REASON_NOT_CLASSIFIED = "not_classified"
@@ -128,6 +131,36 @@ class AnswerResponse:
     from_cache: bool
     historical_label: str | None
     handoff: rc.AnswerHandoff | None
+
+
+@dataclass(frozen=True)
+class _PrivacyInputs:
+    """Privacy facts of one pinned generation (read once while the generation is pinned; they never change)."""
+
+    snapshot: discovery.Snapshot | None
+    classifications: Mapping[str, Any]
+    pack_names: frozenset[str]
+    published: frozenset[str]
+
+    def records(self, source_ids: Collection[str]) -> list[Mapping[str, Any]]:
+        """The salted digests of the withheld values of the sources the answer uses (what gate_out searches for)."""
+        rows = (self.classifications.get(s) for s in sorted(source_ids))
+        return [r["hidden_values"] for r in rows if isinstance(r, Mapping) and r.get("hidden_values") is not None]
+
+
+@dataclass(frozen=True)
+class _Release:
+    """Everything the release step needs from prepare (so fresh, cached and historical answers share one path)."""
+
+    handoff: rc.AnswerHandoff
+    allowed_sources: frozenset[str]
+    source_ids: tuple[str, ...]
+    caller_hidden: tuple[str, ...]
+    effective_hidden: frozenset[str]  # the hide list prepare used
+    mask_enabled: bool
+    hist_label: str | None
+    pinned: _PrivacyInputs
+    reader: ks.Reader | None
 
 
 def redact_answer_text(text: str, hidden_names: Collection[str]) -> str:
@@ -1230,6 +1263,40 @@ class AnswerOrchestrator:
                 refusals.append({"source_id": source_id, "reason": f"judgement_failed:{type(exc).__name__}", "field_names": []})
         return refusals
 
+    def _privacy_inputs(self, reader: ks.Reader | None) -> _PrivacyInputs:
+        """What the pinned generation says about privacy: snapshot, per-source classifications, pack hide list, published ids."""
+        snapshot: discovery.Snapshot | None = None
+        pack_names: set[str] = set()
+        published: set[str] = set()
+        classifications: dict[str, Any] = {}
+        if reader is None:
+            return _PrivacyInputs(snapshot, classifications, frozenset(pack_names), frozenset(published))
+        published = set(self.store.watermarks(reader.gen_id)) | set(self._read_snapshots_from_reader(reader))
+        gen_dir = reader._store.gen_dir(reader.gen_id)  # noqa: SLF001
+        manifest = json.loads((gen_dir / ks.MANIFEST_NAME).read_text(encoding="utf-8"))
+        listed = set(manifest.get("files", {}))
+        if _DISCOVERY_SNAPSHOT_NAME in listed or (gen_dir / _DISCOVERY_SNAPSHOT_NAME).exists():
+            snapshot = discovery.read_snapshot(reader.read_file(_DISCOVERY_SNAPSHOT_NAME))
+        if _SOURCE_CLASSIFICATIONS_NAME in listed:
+            raw_classifications = json.loads(reader.read_file(_SOURCE_CLASSIFICATIONS_NAME).decode("utf-8"))
+            if isinstance(raw_classifications, dict):
+                classifications = raw_classifications
+        if _HIDDEN_NAMES_NAME in listed or (gen_dir / _HIDDEN_NAMES_NAME).exists():
+            loaded_json = json.loads(reader.read_file(_HIDDEN_NAMES_NAME).decode("utf-8"))
+            if not isinstance(loaded_json, list):
+                raise ValueError(get_message("MSG-PRV-01"))
+            pack_names.update(str(n) for n in loaded_json if str(n).strip())
+        return _PrivacyInputs(snapshot, classifications, frozenset(pack_names), frozenset(published))
+
+    def _effective_hidden(
+        self, cfg: EngineConfig, reader: ks.Reader | None, inputs: _PrivacyInputs, caller_hidden_names: Collection[str]
+    ) -> frozenset[str]:
+        """The hide list in force for these inputs: loader (or settings + pack file) plus the caller's names."""
+        caller_set = {str(n) for n in caller_hidden_names if str(n).strip()}
+        if self._hidden_names_loader is not None:
+            return frozenset({str(n) for n in self._hidden_names_loader(cfg, reader) if str(n).strip()} | caller_set)
+        return frozenset(set(ki.hidden_names(cfg, inputs.snapshot)) | set(inputs.pack_names) | caller_set)
+
     def _resolve_hidden_names(
         self,
         cfg: EngineConfig,
@@ -1239,44 +1306,13 @@ class AnswerOrchestrator:
         items: Sequence[km.KnowledgeItem] = (),
         source_ids: Collection[str] = (),
     ) -> frozenset[str]:
-        caller_set = {str(n) for n in caller_hidden_names if str(n).strip()}
-        snapshot: discovery.Snapshot | None = None
-        pack_names: set[str] = set()
-        published: set[str] = set()
-        if reader is not None:
-            published = set(self.store.watermarks(reader.gen_id)) | set(self._read_snapshots_from_reader(reader))
-        classifications: dict[str, Any] = {}
-        if reader is not None:
-            gen_dir = reader._store.gen_dir(reader.gen_id)  # noqa: SLF001
-            manifest = json.loads((gen_dir / ks.MANIFEST_NAME).read_text(encoding="utf-8"))
-            listed = set(manifest.get("files", {}))
-            if _DISCOVERY_SNAPSHOT_NAME in listed or (gen_dir / _DISCOVERY_SNAPSHOT_NAME).exists():
-                snapshot = discovery.read_snapshot(reader.read_file(_DISCOVERY_SNAPSHOT_NAME))
-            if _SOURCE_CLASSIFICATIONS_NAME in listed:
-                raw_classifications = json.loads(reader.read_file(_SOURCE_CLASSIFICATIONS_NAME).decode("utf-8"))
-                if isinstance(raw_classifications, dict):
-                    classifications = raw_classifications
-            has_hide_list_file = _HIDDEN_NAMES_NAME in listed or (gen_dir / _HIDDEN_NAMES_NAME).exists()
-            if has_hide_list_file:
-                loaded_json = json.loads(reader.read_file(_HIDDEN_NAMES_NAME).decode("utf-8"))
-                if not isinstance(loaded_json, list):
-                    raise ValueError(get_message("MSG-PRV-01"))
-                pack_names.update(str(n) for n in loaded_json if str(n).strip())
-        if self._hidden_names_loader is not None:
-            loaded = {str(n) for n in self._hidden_names_loader(cfg, reader) if str(n).strip()}
-            effective = loaded | caller_set
-            refusals = self._privacy_judgement(classifications, items, source_ids, effective, published)
-            if refusals:
-                self._record_privacy_refusals(reader, refusals)
-                raise ValueError(get_message("MSG-PRV-01"))
-            return frozenset(effective)
-        configured = set(ki.hidden_names(cfg, snapshot))
-        effective = configured | pack_names | caller_set
-        refusals = self._privacy_judgement(classifications, items, source_ids, effective, published)
+        inputs = self._privacy_inputs(reader)
+        effective = self._effective_hidden(cfg, reader, inputs, caller_hidden_names)
+        refusals = self._privacy_judgement(inputs.classifications, items, source_ids, effective, inputs.published)
         if refusals:
             self._record_privacy_refusals(reader, refusals)
             raise ValueError(get_message("MSG-PRV-01"))
-        return frozenset(effective)
+        return effective
 
     @staticmethod
     def _record_privacy_refusals(reader: ks.Reader | None, refusals: Sequence[Mapping[str, Any]]) -> None:
@@ -1324,6 +1360,20 @@ class AnswerOrchestrator:
             return float(cfg.get("refresh.documents_max_age_hours"))
         return float(cfg.get("refresh.sql_max_age_hours"))
 
+    def _audit_privacy_for_denial(
+        self, reader: ks.Reader | None, source_ids: Sequence[str], hidden_names: Collection[str]
+    ) -> None:
+        """Admin record only, AFTER the denial is decided: the real privacy reason behind a denied request.
+
+        Nothing here can change the reply: every failure is logged and swallowed."""
+        try:
+            items = reader.read_items() if reader is not None else []
+            self._resolve_hidden_names(
+                self._config_service.load(), reader, hidden_names, items=items, source_ids=source_ids
+            )
+        except Exception as exc:
+            _LOG.error("privacy_judgement_for_denial err=%s", type(exc).__name__)
+
     def _prepare_with_reader(
         self,
         reader: ks.Reader | None,
@@ -1341,6 +1391,10 @@ class AnswerOrchestrator:
         if trace is not None:
             trace.append("acl_check")
         auth = self.acl.check(principal_id, source_ids)
+        if not auth.allowed:
+            # GATE OUT (a): the ACL decision comes first and reads no item. The reply is the same for every data state.
+            self._audit_privacy_for_denial(reader, source_ids, hidden_names)
+            return None, [], set(), None, _MSG_ACL_DENIED, True, frozenset()
         gen_id = reader.gen_id if reader is not None else 0
         pin = rc.GenerationPin(generation=gen_id, token=uuid.uuid4().hex)
         marks = self.store.watermarks(gen_id) if gen_id else {}
@@ -1356,17 +1410,8 @@ class AnswerOrchestrator:
         try:
             cfg = self._config_service.load()
             mask_enabled = bool(cfg.get("privacy.mask_customer_data"))
-            # Authorization comes first: an unauthorized caller is refused (MSG-ACL-01 by the caller) with a response
-            # that does not depend on the data state. Privacy stays fail-closed for authorized callers.
-            effective_hidden = (
-                self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
-                if auth.allowed else frozenset()
-            )
-            if not auth.allowed:
-                try:  # for the admin record only: the real privacy reason is audited; the caller never sees it
-                    self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
-                except Exception as exc:
-                    _LOG.error("privacy_judgement_for_denial err=%s", type(exc).__name__)
+            # Privacy stays fail-closed for authorized callers (an unauthorized caller was refused above).
+            effective_hidden = self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
         except Exception as exc:
             # Refuse on any failure; the type is logged (classification refusals are also audited above).
             _LOG.error("privacy_check_refused err=%s", type(exc).__name__)
@@ -1454,10 +1499,8 @@ class AnswerOrchestrator:
                 hidden_names=hidden_names,
                 trace=trace,
             )
-            if handoff is None:
-                raise RuntimeError(get_message(blocked_msg or "MSG-PRV-01"))
-            if not handoff.authorization.allowed:
-                raise RuntimeError(get_message("MSG-ACL-01"))  # a denied caller gets no handoff
+            if handoff is None:  # a denied caller (MSG-ACL-01) gets no handoff either
+                raise RuntimeError(get_message(blocked_msg or _MSG_PRIVACY))
             return handoff
 
     def _denied(self, message_id: str, source_ids: Sequence[str]) -> AnswerResponse:
@@ -1533,14 +1576,23 @@ class AnswerOrchestrator:
                 trace=trace,
             )
             if handoff is None:
-                return AnswerResponse(False, "", (), blocked_msg or "MSG-PRV-01", False, None, None)
-
-            if not handoff.authorization.allowed:
-                # A denial carries no handoff data (no watermarks, freshness or generation): same for every source.
-                return self._denied("MSG-ACL-01", source_ids)
+                if blocked_msg == _MSG_ACL_DENIED:
+                    # A denial carries no handoff data (no watermarks, freshness or generation): same for every source.
+                    return self._denied(_MSG_ACL_DENIED, source_ids)
+                return AnswerResponse(False, "", (), blocked_msg or _MSG_PRIVACY, False, None, None)
 
             if blocked_msg is not None or not allowed_sources:
                 return AnswerResponse(False, "", (), blocked_msg or "MSG-REF-03", False, None, handoff)
+
+            try:  # generation-bound privacy facts, read once while the generation is pinned
+                pinned = self._privacy_inputs(reader)
+            except Exception as exc:
+                _LOG.error("privacy_inputs_unreadable err=%s", type(exc).__name__)
+                return AnswerResponse(False, "", (), _MSG_PRIVACY, False, None, None)
+            release = _Release(
+                handoff, frozenset(allowed_sources), tuple(source_ids), tuple(hidden_names), effective_hidden, mask_enabled,
+                hist_label, pinned, reader,
+            )
 
             if trace is not None:
                 trace.append("cache_lookup")
@@ -1553,18 +1605,9 @@ class AnswerOrchestrator:
                     for src in handoff.cache_identity.approved_sources
                 )
                 if all_still_fresh:
-                    with self.acl.coordination_lock():
-                        recheck = self.recheck_before_release(handoff, tuple(allowed_sources))
-                        if not recheck.allowed:
-                            return self._denied("MSG-ACL-02", source_ids)
-                        m_ans, m_ev, m_hist = self._mask_outputs(
-                            cached.answer,
-                            cached.evidence_ids,
-                            hist_label,
-                            mask_enabled=mask_enabled,
-                            hidden_names=effective_hidden,
-                        )
-                        return AnswerResponse(cached.allowed, m_ans, m_ev, cached.message_id, True, m_hist, handoff)
+                    if on_before_release is not None:
+                        on_before_release()
+                    return self._release(release, cached=cached, items=())
 
             if trace is not None:
                 trace.append("retrieval")
@@ -1575,24 +1618,72 @@ class AnswerOrchestrator:
 
         recheck = self.recheck_before_release(handoff, tuple(allowed_sources))
         if not recheck.allowed:
-            return self._denied("MSG-ACL-02", source_ids)
+            return self._denied(_MSG_ACL_CHANGED, source_ids)
 
         if on_after_final_check is not None:
             on_after_final_check()
 
-        rendered = "; ".join(t for t in (str(i.content.get("text", "")) for i in items) if t)
-        ev_ids = tuple(i.item_id for i in items)
+        return self._release(release, cached=None, items=items)
+
+    def apply_hide_change(self, change: Callable[[], Any]) -> Any:
+        """Run an admin's hide-list change under the release lock.
+
+        Once this returns, no answer that is handed over later contains the field (the release step reads the hide
+        list under the same lock), and an answer that is being handed over right now finishes first."""
+        with self.acl.coordination_lock():
+            return change()
+
+    def _release(self, release: _Release, *, cached: AnswerResponse | None, items: Sequence[km.KnowledgeItem]) -> AnswerResponse:
+        """GATE OUT: ACL check, hide-list comparison, whole-object value check and hand-over under ONE lock.
+
+        Fresh, cached and historical answers all pass here. Nothing slow runs inside the lock: it reads the settings file
+        and the hide list (no model, no SQL, no store write); the admin record is written after the lock is released."""
+        handoff = release.handoff
+        # Built before the lock from the prepare-time hide list; it is used only if the hide list is unchanged at the check.
+        if cached is not None:
+            text, evidence = cached.answer, cached.evidence_ids
+        else:
+            text = "; ".join(t for t in (str(i.content.get("text", "")) for i in items) if t)
+            evidence = tuple(f"{_EVIDENCE_PREFIX}{n}" for n, _ in enumerate(items, start=1))
         m_ans, m_ev, m_hist = self._mask_outputs(
-            rendered,
-            ev_ids,
-            hist_label,
-            mask_enabled=mask_enabled,
-            hidden_names=effective_hidden,
+            text, evidence, release.hist_label, mask_enabled=release.mask_enabled, hidden_names=release.effective_hidden
         )
+        outcome: str | None = None  # None = handed over
+        response: AnswerResponse | None = None
         with self.acl.coordination_lock(), self._cache_lock:
-            final_check = self.recheck_before_release(handoff, tuple(allowed_sources))
-            if not final_check.allowed:
-                return self._denied("MSG-ACL-02", source_ids)
-            resp = AnswerResponse(True, m_ans, m_ev, None, False, m_hist, handoff)
-            self._cache[handoff.cache_identity] = resp
-            return resp
+            if not self.recheck_before_release(handoff, tuple(release.allowed_sources)).allowed:
+                outcome = _MSG_ACL_CHANGED
+            else:
+                try:
+                    cfg = self._config_service.load()
+                    now_hidden = self._effective_hidden(cfg, release.reader, release.pinned, release.caller_hidden)
+                    mask_now = bool(cfg.get("privacy.mask_customer_data"))
+                except Exception as exc:  # the hide list cannot be read: fail closed
+                    _LOG.error("hide_list_unreadable_at_release err=%s", type(exc).__name__)
+                    outcome = _MSG_PRIVACY
+                else:
+                    if now_hidden != release.effective_hidden or mask_now != release.mask_enabled:
+                        outcome = item_gate.MSG_HIDE_CHANGED  # settings changed since prepare: nothing is repaired or cached
+                    else:
+                        try:
+                            item_gate.gate_out(m_ans, m_ev, m_hist, records=release.pinned.records(release.allowed_sources))
+                        except item_gate.GateRefused as refused:
+                            outcome = refused.message_id
+                        else:
+                            if cached is not None:
+                                response = AnswerResponse(cached.allowed, m_ans, m_ev, cached.message_id, True, m_hist, handoff)
+                            else:
+                                response = AnswerResponse(True, m_ans, m_ev, None, False, m_hist, handoff)
+                                self._cache[handoff.cache_identity] = response
+        if response is not None:
+            return response
+        if outcome == _MSG_ACL_CHANGED:
+            return self._denied(_MSG_ACL_CHANGED, release.source_ids)
+        self._audit_release_refused(outcome or _MSG_PRIVACY, release.source_ids)
+        return AnswerResponse(False, "", (), outcome or _MSG_PRIVACY, False, None, None)
+
+    def _audit_release_refused(self, message_id: str, source_ids: Sequence[str]) -> None:
+        try:
+            self.store._audit("answer_refused_at_release", "PRV-GATE-01", message_id=message_id, source_ids=[str(s) for s in source_ids])  # noqa: SLF001
+        except (OSError, sqlite3.Error, ks.StoreRefusedError) as exc:
+            _LOG.error("release_refusal_unrecorded err=%s", type(exc).__name__)
