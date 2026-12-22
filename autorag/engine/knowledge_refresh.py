@@ -313,6 +313,90 @@ class DefaultFreshnessPolicy:
         return rc.FreshnessResult(rc.FreshnessDecision.HISTORICAL, snapshot_at, age_hours, None)
 
 
+_VALUE_KEYS = ("values", "value", "sample")
+
+
+def _split_ready_items(
+    source_id: str, items: Sequence[km.KnowledgeItem], hidden_names: Collection[str]
+) -> tuple[list[km.KnowledgeItem], frozenset[str], list[tuple[str, Any]]]:
+    """Remove hidden fields from ready-made items before they are stored.
+
+    Returns (safe items, field names the items carried, withheld (field, value) pairs - memory only).
+    Structured values are removed field by field; any other string repeating a withheld value is dropped.
+    """
+    hidden = {sensitive.hidden_key(n) for n in hidden_names}
+    selected = frozenset(km.normalize_hidden_name(n) for n in _source_fields(items)[0])
+    withheld: list[tuple[str, Any]] = []
+
+    def keep(name: Any, value: Any) -> None:
+        for one in value if isinstance(value, (list, tuple)) else [value]:
+            withheld.append((str(name), one))
+
+    def is_hidden(name: Any) -> bool:
+        return isinstance(name, str) and sensitive.hidden_key(name.strip()) in hidden
+
+    def strip_values(name: Any, holder: Mapping[str, Any]) -> dict[str, Any]:
+        out = dict(holder)
+        for key in _VALUE_KEYS:
+            if key in out:
+                keep(name, out.pop(key))
+        return out
+
+    contents: list[dict[str, Any]] = []
+    for ordinal, item in enumerate(items, start=1):
+        content = dict(item.content)
+        for key in ("row", "values"):
+            if isinstance(content.get(key), Mapping):
+                allowed, taken = sensitive.split_hidden_row(content[key], hidden_names, key_column="", ordinal=ordinal)
+                for name, value in taken.items():
+                    keep(name, value)
+                content[key] = allowed
+        if isinstance(content.get("schema"), Mapping):
+            content["schema"] = {
+                name: strip_values(name, meta) if is_hidden(name) and isinstance(meta, Mapping) else meta
+                for name, meta in content["schema"].items()
+            }
+        for key in ("fields", "columns", "dimensions"):
+            if isinstance(content.get(key), (list, tuple)):
+                entries = []
+                for entry in content[key]:
+                    if isinstance(entry, Mapping):
+                        name = entry.get("name") or entry.get("column") or entry.get("field")
+                        if is_hidden(name):
+                            entry = strip_values(name, entry)
+                    entries.append(entry)
+                content[key] = entries
+        for key in ("field", "column", "measure", "dimension"):
+            if is_hidden(item.scope.get(key)):
+                content = strip_values(item.scope[key], content)
+        contents.append(content)
+
+    if not withheld:
+        return list(items), selected, withheld
+    record = sensitive.hidden_value_record([value for _, value in withheld], secrets.token_hex(16))
+
+    def scrub(value: Any) -> Any:
+        if isinstance(value, str):
+            return "" if sensitive.contains_hidden_value(value, record) else value
+        if isinstance(value, Mapping):
+            return {k: scrub(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [scrub(v) for v in value]
+        if value is not None and not isinstance(value, bool) and sensitive.contains_hidden_value(str(value), record):
+            return ""
+        return value
+
+    safe = []
+    for ordinal, (item, content) in enumerate(zip(items, contents), start=1):
+        item_id = item.item_id
+        if sensitive.contains_hidden_value(item_id, record):
+            item_id = f"{source_id}-h{ordinal}"
+        safe.append(item.model_copy(update={
+            "item_id": item_id, "subject": scrub(item.subject), "content": scrub(content), "content_sha256": "",
+        }))
+    return safe, selected, withheld
+
+
 class RefreshCoordinator:
     """Coordinates paginated source capture, completeness checks, and atomic publication."""
 
@@ -329,7 +413,7 @@ class RefreshCoordinator:
         self._capture_discovery: dict[str, tuple[discovery.Snapshot | None, str, bool]] = {}
         self._capture_errors: dict[str, str] = {}
         # per source: (hide list used to build the items, captured columns, withheld values - memory only)
-        self._capture_hidden: dict[str, tuple[frozenset[str], frozenset[str], list[Any]]] = {}
+        self._capture_hidden: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
 
     def _hide_list(self, cfg: EngineConfig, read_file: Callable[[str], bytes | None]) -> frozenset[str]:
         """The admin hide list in force now: settings, the active generation's snapshot and pack file, the loader."""
@@ -501,7 +585,7 @@ class RefreshCoordinator:
         fetch_limit = eff_page_size + lookahead
         dialect = getattr(connector, "_dialect", "sqlite")
         hide = self._hide_list_for_capture(cfg)
-        withheld_values: list[Any] = []
+        withheld_values: list[tuple[str, Any]] = []
 
         def _fetch(cur: str | None) -> rc.CapturedPage:
             if cur is None:
@@ -537,7 +621,7 @@ class RefreshCoordinator:
                 all_rows.append(row)
                 # Hidden values are removed before any text exists; the builder never receives them.
                 allowed, withheld = sensitive.split_hidden_row(row, hide, key_column=key_column, ordinal=len(all_rows))
-                withheld_values.extend(withheld.values())
+                withheld_values.extend(withheld.items())
                 built.append(row_to_item(allowed))
             items = tuple(built)
             next_cur = str(page_rows[-1][key_column]) if has_more and page_rows else None
@@ -777,28 +861,17 @@ class RefreshCoordinator:
 
     @staticmethod
     def _record_hidden(
-        row: dict[str, Any],
-        items: Sequence[km.KnowledgeItem],
-        captured: tuple[frozenset[str], frozenset[str], list[Any]] | None,
-        hide_now: frozenset[str],
+        row: dict[str, Any], captured: tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]
     ) -> None:
         """Store with the generation which hide list built the text, and what it left out."""
+        used, selected, withheld = captured
         names = [str(field["name"]) for field in row["fields"]]
-        if captured is None:
-            # Ready-made items: their builder had to apply the hide list itself (sensitive.split_hidden_row).
-            used = hide_now
-            excluded = [n for n in names if km.normalize_hidden_name(n) in used]
-            columns, _ = _source_fields(items)
-            values = [v for n, vals in columns.items() if km.normalize_hidden_name(n) in used for v in vals]
-        else:
-            used, selected, values = captured
-            excluded = [
-                n for n in names
-                if km.normalize_hidden_name(n) in used or km.normalize_hidden_name(n) not in selected
-            ]
         row["hide_list"] = sorted(used)
-        row["excluded_fields"] = excluded
-        row["hidden_values"] = sensitive.hidden_value_record(values, secrets.token_hex(16))
+        row["excluded_fields"] = [
+            n for n in names
+            if km.normalize_hidden_name(n) in used or km.normalize_hidden_name(n) not in selected
+        ]
+        row["hidden_values"] = sensitive.hidden_value_record([v for _, v in withheld], secrets.token_hex(16))
 
     def publish(self, captures: Sequence[rc.SourceCapture], run_id: str) -> rc.PublicationResult:
         cfg = self._config_service.load()
@@ -841,7 +914,20 @@ class RefreshCoordinator:
                     new_snaps[cap.source_id] = cap.snapshot_at.isoformat()
                 else:
                     new_snaps.pop(cap.source_id, None)
-            merged_items = preserved + new_items
+            hide_now = self._hide_list(cfg, read_active_file)
+            # SQL captures were split row by row already; ready-made items are split here, before storage.
+            captured: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
+            safe_items: list[km.KnowledgeItem] = []
+            for source_id in sorted(updated_ids):
+                own = [i for i in new_items if i.scope.get("source_id") == source_id]
+                if source_id in self._capture_hidden:
+                    captured[source_id] = self._capture_hidden[source_id]
+                else:
+                    own, selected, withheld = _split_ready_items(source_id, own, hide_now)
+                    captured[source_id] = (hide_now, selected, withheld)
+                safe_items.extend(own)
+            safe_items.extend(i for i in new_items if i.scope.get("source_id") not in updated_ids)
+            merged_items = preserved + safe_items
             source_ids = set(new_marks) | updated_ids | {
                 str(item.scope["source_id"]) for item in merged_items if item.scope.get("source_id")
             }
@@ -861,19 +947,13 @@ class RefreshCoordinator:
                 for source_id in source_ids - updated_ids
                 if source_id in prior_classifications
             }
-            hide_now = self._hide_list(cfg, read_active_file)
             classification_rows.update(
                 self._classify_published_sources(
                     merged_items, updated_ids, cfg, refreshed_ids=updated_ids, hidden_names=hide_now
                 )
             )
             for source_id in updated_ids:
-                self._record_hidden(
-                    classification_rows[source_id],
-                    [i for i in new_items if i.scope.get("source_id") == source_id],
-                    self._capture_hidden.get(source_id),
-                    hide_now,
-                )
+                self._record_hidden(classification_rows[source_id], captured[source_id])
             payload: dict[str, list[km.KnowledgeItem] | bytes] = {
                 ks.ITEMS_FILE_NAME: merged_items,
                 _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
