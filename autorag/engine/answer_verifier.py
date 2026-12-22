@@ -25,30 +25,10 @@ MSG_REFUSED = "MSG-SEM-01"
 MSG_TIMEOUT = "MSG-SEM-02"
 _PERCENT_UNITS = frozenset({"percent", "ratio"})
 _MARKER = re.compile(r"\[([^\[\]]+)\]")
-# strict on purpose: any digit run is a number, also when glued to letters
-_NUMBER = re.compile(r"(?:(?<![\w.])[-+])?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+|(?=\.\d))(?:\.\d+)?(?:\s?%|\s+percent\b)?", re.IGNORECASE)
 _HUNDRED = Decimal(100)
 _SENTENCE = re.compile(r"\n|;|(?<=[.!?])\s+")
 _DATE = re.compile(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|20\d{6})(?!\d)")
-_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
-_MONTH = re.compile(r"\b(?:(?i:january|february|march|april|june|july|august|september|october|november|december)|May)\b")
-# periods the engine can not check against dates: stating one is refused
-_RELATIVE = re.compile(
-    r"\b(?:today|yesterday|tomorrow|tonight|ytd|mtd|q[1-4]|(?:last|this|next|previous|past)\s+(?:week|month|quarter|year|day|night)s?"
-    r"|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan|feb|apr|jun|jul|aug|sept?|oct|nov|dec)\b", re.IGNORECASE)
 _ASSIGNED = re.compile(r"\b(\w+)\s*=\s*([\w-]+)")
-_QUALIFIER = re.compile(r"\b(?i:for|in|at)\s+(?:(?i:the)\s+)?([A-Z][\w-]*|[A-Za-z]+\d[\w-]*)")
-_WORD_PERCENT = re.compile(r"\s*(?:%|percent\b)", re.IGNORECASE)
-_AFTER = re.compile(r"\s*([$\u20ac\u00a3]|[^\W\d_]+)")
-_BEFORE = re.compile(r"(?:([$\u20ac\u00a3])|\b(usd|eur|gbp|aed))\s*$", re.IGNORECASE)
-_TIME_UNITS = {
-    "ms": "milliseconds", "s": "seconds", "sec": "seconds", "secs": "seconds", "second": "seconds", "seconds": "seconds",
-    "min": "minutes", "mins": "minutes", "minute": "minutes", "minutes": "minutes", "h": "hours", "hr": "hours", "hrs": "hours",
-    "hour": "hours", "hours": "hours", "day": "days", "days": "days", "week": "weeks", "weeks": "weeks",
-}
-_CURRENCIES = {"$": "usd", "usd": "usd", "dollar": "usd", "dollars": "usd", "\u20ac": "eur", "eur": "eur", "euros": "eur",
-               "\u00a3": "gbp", "gbp": "gbp", "pounds": "gbp", "aed": "aed", "dirhams": "aed"}
-_COUNT_NOUNS = frozenset({"ticket", "call", "contact", "agent", "case", "response", "row"})
 _ANY_COUNT = frozenset({"", "count"})
 
 
@@ -56,6 +36,13 @@ _ANY_COUNT = frozenset({"", "count"})
 class _Patterns:
     number_words: re.Pattern[str]  # every number word, exact or ambiguous
     cardinal: re.Pattern[str]  # a run of exact cardinals the verifier can bind
+    month: re.Pattern[str]  # a month name ("May" only with a capital letter)
+    relative: re.Pattern[str]  # a period the engine can not check against dates: stating one is refused
+    before: re.Pattern[str]  # a currency symbol or code right before a number
+    after: re.Pattern[str]  # the word or symbol right after a number
+    number: re.Pattern[str]  # strict on purpose: any digit run is a number, also when glued to letters
+    word_percent: re.Pattern[str]  # "%" or the percent word written after a spelled number
+    qualifier: re.Pattern[str]  # "for / in / at [the] Name": a stated filter value
 
 
 @functools.lru_cache(maxsize=None)
@@ -64,13 +51,30 @@ def _patterns() -> _Patterns:
     lang = language.load()
     exact = lang.units + lang.tens + lang.scales
     word = lang.alternatives(exact)
-    cardinal = re.compile(rf"(?<![\w-])(?:{word})(?:[\s-]+(?:and[\s-]+)?(?:{word}))*(?![\w-])", re.IGNORECASE)
-    return _Patterns(re.compile(rf"\b(?:{lang.alternatives(exact + lang.ambiguous)})\b", re.IGNORECASE), cardinal)
+    joiner = lang.alternatives(lang.joiner_words)
+    cardinal = re.compile(rf"(?<![\w-])(?:{word})(?:[\s-]+(?:(?:{joiner})[\s-]+)?(?:{word}))*(?![\w-])", re.IGNORECASE)
+    percent = lang.alternatives(lang.percent_words)
+    number = re.compile(
+        rf"(?:(?<![\w.])[-+])?(?:\d{{1,3}}(?:,\d{{3}})+(?!\d)|\d+|(?=\.\d))(?:\.\d+)?(?:\s?%|\s+(?:{percent})\b)?", re.IGNORECASE)
+    qualifier = re.compile(rf"\b(?i:{lang.alternatives(lang.qualifier_words)})\s+(?:(?i:{lang.alternatives(lang.article_words)})\s+)?"
+                           r"([A-Z][\w-]*|[A-Za-z]+\d[\w-]*)")
+    plain = [m for m in lang.months if m not in lang.months_capitalised_only]
+    capital = [m.capitalize() for m in lang.months if m in lang.months_capitalised_only]
+    month = re.compile(rf"\b(?:(?i:{lang.alternatives(plain)})|{lang.alternatives(capital)})\b")
+    relative = re.compile(
+        rf"\b(?:{lang.alternatives(lang.relative_words)}|q[1-4]|(?:{lang.alternatives(lang.relative_prefixes)})\s+"
+        rf"(?:{lang.alternatives(lang.relative_units)})s?|{lang.alternatives(lang.weekdays)}|{lang.alternatives(lang.month_abbreviations)})\b",
+        re.IGNORECASE)
+    symbols = "".join(re.escape(s) for s in lang.currency_symbols)
+    before = re.compile(rf"(?:([{symbols}])|\b({lang.alternatives(lang.currencies)}))\s*$", re.IGNORECASE)
+    after = re.compile(rf"\s*([{symbols}]|[^\W\d_]+)")
+    return _Patterns(re.compile(rf"\b(?:{lang.alternatives(exact + lang.ambiguous)})\b", re.IGNORECASE), cardinal, month, relative, before, after, number,
+                     re.compile(rf"\s*(?:%|(?:{percent})\b)", re.IGNORECASE), qualifier)
 
 
 def is_period_word(token: str) -> bool:
     """A month name or a relative-period word (the period checks of `qualifiers_ok` decide whether it is allowed)."""
-    return _MONTH.fullmatch(token) is not None or _RELATIVE.fullmatch(token) is not None
+    return _patterns().month.fullmatch(token) is not None or _patterns().relative.fullmatch(token) is not None
 
 
 @dataclass(frozen=True)
@@ -171,21 +175,24 @@ def _close(number: Decimal, percent: bool, claim: ClaimRecord, settings: Verifie
 
 def _matches(token: str, claim: ClaimRecord, settings: VerifierSettings) -> bool:
     text = token.lower().replace(",", "").strip()
-    percent = text.endswith("%") or text.endswith("percent")
-    return _close(Decimal(text.removesuffix("percent").removesuffix("%").strip()), percent, claim, settings)
+    words = language.load().percent_words
+    percent = text.endswith("%") or any(text.endswith(w) for w in words)
+    for w in words:
+        text = text.removesuffix(w)
+    return _close(Decimal(text.removesuffix("%").strip()), percent, claim, settings)
 
 
 def _cardinal(phrase: str) -> Decimal | None:
     """The exact value of one plain English cardinal ("twenty-one", "one hundred and five"), or None when the words do not form
-    exactly one number (two numbers side by side, a misplaced "and", a scale word used twice)."""
+    exactly one number (two numbers side by side, a misplaced joiner word, a scale word used twice)."""
     lang = language.load()
     total = current = Decimal(0)
-    last = ""  # "", unit, ten, hundred, thousand, and
+    last = ""  # "", unit, ten, hundred, thousand, joined
     for word in (w.casefold() for w in re.split(r"[\s-]+", phrase)):
-        if word == "and":
+        if word in lang.joiner_words:
             if last not in ("hundred", "thousand"):
                 return None
-            last = "and"
+            last = "joined"
         elif word in lang.units:
             value = Decimal(lang.units.index(word))
             if last in ("unit",) or (last == "ten" and not 0 < value < 10) or (value == 0 and last != ""):
@@ -202,10 +209,10 @@ def _cardinal(phrase: str) -> Decimal | None:
                 return None
             current, last = current * 100, "hundred"
         else:
-            if total != 0 or last == "and" and current == 0:
+            if total != 0 or last == "joined" and current == 0:
                 return None
             total, current, last = (current or Decimal(1)) * Decimal(10) ** 3, Decimal(0), "thousand"
-    return None if last == "and" else total + current
+    return None if last == "joined" else total + current
 
 
 def _word_numbers_ok(text: str, claim: ClaimRecord, settings: VerifierSettings) -> bool | None:
@@ -216,7 +223,7 @@ def _word_numbers_ok(text: str, claim: ClaimRecord, settings: VerifierSettings) 
         if value is None:
             return False
         end = match.end()
-        percent = _WORD_PERCENT.match(text, end)
+        percent = _patterns().word_percent.match(text, end)
         if percent:
             end = percent.end()
         if not _close(value, percent is not None, claim, settings) or not _unit_ok(text, match.start(), end, claim.unit):
@@ -233,12 +240,12 @@ def _calendar_month(period: tuple[str, str]) -> str | None:
     """The month name when the half-open period is exactly one calendar month."""
     start, end = (_dt.date.fromisoformat(d) for d in period)
     following = (start.replace(day=1) + _dt.timedelta(days=31 + 1)).replace(day=1)
-    return _MONTHS[start.month - 1] if start.day == 1 and end == following else None
+    return language.load().months[start.month - 1] if start.day == 1 and end == following else None
 
 
 def _period_ok(text: str, period: tuple[str, str] | None) -> bool:
-    days, months = _DATE.findall(text), [m.casefold() for m in _MONTH.findall(text)]
-    if _RELATIVE.search(text):
+    days, months = _DATE.findall(text), [m.casefold() for m in _patterns().month.findall(text)]
+    if _patterns().relative.search(text):
         return False
     if not days and not months:
         return True
@@ -267,27 +274,29 @@ def qualifiers_ok(text: str, *, period: tuple[str, str] | None, filters: Sequenc
     if any((k.casefold(), v.casefold()) not in pairs for k, v in _ASSIGNED.findall(text)):
         return False
     return all(
-        token.casefold() in allowed or _MONTH.fullmatch(token) or _RELATIVE.fullmatch(token) for token in _QUALIFIER.findall(text)
+        token.casefold() in allowed or is_period_word(token) for token in _patterns().qualifier.findall(text)
     )
 
 
 def _unit_ok(text: str, start: int, end: int, unit: str) -> bool:
     """The unit written beside a number must be the claim's unit."""
     unit = unit.casefold()
-    before = _BEFORE.search(text[:start])
+    lang, patterns = language.load(), _patterns()
+    time_units, currencies = lang.time_unit_of, lang.currency_of
+    before = patterns.before.search(text[:start])
     words = [before.group(1) or before.group(2)] if before else []
-    after = _AFTER.match(text, end)
+    after = patterns.after.match(text, end)
     if after:
         words.append(after.group(1))
     for word in (w.casefold() for w in words):
         noun = word.removesuffix("s")
-        if word in language.load().magnitude_words:
+        if word in lang.magnitude_words:
             return False
-        if word in _TIME_UNITS and unit not in (_TIME_UNITS[word], word):
+        if word in time_units and unit not in (time_units[word], word):
             return False
-        if word in _CURRENCIES and unit not in (_CURRENCIES[word], "currency"):
+        if word in currencies and unit not in (currencies[word], "currency"):
             return False
-        if noun in _COUNT_NOUNS and unit not in _ANY_COUNT and unit.removesuffix("s") != noun:
+        if noun in lang.count_nouns and unit not in _ANY_COUNT and unit.removesuffix("s") != noun:
             return False
     return True
 
@@ -322,7 +331,7 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
             for label in sorted(labels, key=len, reverse=True):
                 bare = re.sub(re.escape(label), " ", bare, flags=re.IGNORECASE)
             if claim is None:
-                if _NUMBER.search(bare) or _patterns().number_words.search(bare):
+                if _patterns().number.search(bare) or _patterns().number_words.search(bare):
                     return False
                 continue
             if not qualifiers_ok(bare, period=claim.period, filters=claim.filters, known_values=known_values, names=labels):
@@ -337,7 +346,7 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
             # every other number word (half, dozen, hundreds, none, single ...) has no single exact value: refused
             if _patterns().number_words.search(_patterns().cardinal.sub(" ", bare)):
                 return False
-            for match in _NUMBER.finditer(bare):
+            for match in _patterns().number.finditer(bare):
                 if not _matches(match.group(0), claim, settings) or not _unit_ok(bare, match.start(), match.end(), claim.unit):
                     return False
                 seen = True
@@ -390,4 +399,4 @@ def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings
         return no("contact_value")
     if claims:
         return Outcome(True) if _assertions_ok(rest, claims, settings, known_values) else no("claim_mismatch")
-    return no("ungrounded_number") if _NUMBER.search(rest) or _patterns().number_words.search(rest) else Outcome(True)
+    return no("ungrounded_number") if _patterns().number.search(rest) or _patterns().number_words.search(rest) else Outcome(True)

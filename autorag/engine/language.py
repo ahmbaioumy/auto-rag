@@ -1,25 +1,31 @@
 """The one English language file (kit `config/language.en.yaml`) and its single loader.
 
-Every English word list the answer path needs (latest words, breakdown words, filler, document words, number words, magnitude
-words) lives in that versioned file and is read only here. Admins add their own terms through the pack glossary, not here.
-Nothing is cached across processes: the file is read once per process (restart after an edit). A missing or malformed file fails
-closed with the catalogue messages MSG-CFG-14 / MSG-CFG-15 / MSG-CFG-03.
+Every English word list the answer path needs (latest and breakdown words, filler and document words, number and magnitude words,
+months and relative periods, units, currencies, count nouns, the language-check word lists) lives in that versioned file and is
+read only here. Admins add their own terms through the pack glossary, not here. The file is read once per process; the engine
+loads it when it is built, so a missing or malformed file is a clear start error (catalogue messages MSG-CFG-14 / MSG-CFG-15 /
+MSG-CFG-03) and never an empty list.
 """
 
 from __future__ import annotations
 
 import functools
+import html
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
 from autorag.engine.config import ConfigError, ConfigService, get_message
 
 LANGUAGE_FILE = "language.en.yaml"
 _VERSION_KEY = "version"
-_LISTS = ("latest_words", "grouping_words", "grouping_exceptions", "filler_words", "document_words", "magnitude_words")
+_LISTS = ("latest_words", "grouping_words", "grouping_exceptions", "filler_words", "document_words", "magnitude_words", "months",
+          "months_capitalised_only", "month_abbreviations", "weekdays", "relative_words", "relative_prefixes", "relative_units",
+          "count_nouns", "qualifier_words", "article_words", "percent_words", "joiner_words", "assignment_words", "describing_words", "english_words", "foreign_words", "foreign_marks")
+_MAPS = ("time_units", "currencies")
 _NUMBER_LISTS = ("units", "tens", "scales", "ambiguous")
+_REFUSAL = "refusal_words"
 _TOKEN = re.compile(r"[^\W_]+(?:[-'\u2019][^\W_]+)*")
 
 
@@ -32,10 +38,44 @@ class Language:
     filler_words: tuple[str, ...]
     document_words: tuple[str, ...]
     magnitude_words: tuple[str, ...]
+    months: tuple[str, ...]  # january .. december: the position is the month number
+    months_capitalised_only: tuple[str, ...]  # month words that are also ordinary words ("may")
+    month_abbreviations: tuple[str, ...]
+    weekdays: tuple[str, ...]
+    relative_words: tuple[str, ...]
+    relative_prefixes: tuple[str, ...]
+    relative_units: tuple[str, ...]
+    count_nouns: tuple[str, ...]
+    qualifier_words: tuple[str, ...]  # words that introduce a stated filter value ("for Tier1")
+    article_words: tuple[str, ...]
+    percent_words: tuple[str, ...]
+    assignment_words: tuple[str, ...]  # "concurrency TO 3"
+    describing_words: tuple[str, ...]  # "definition OF / FOR the AHT"
+    joiner_words: tuple[str, ...]  # joins the parts of a spelled number ("one hundred AND five")
+    english_words: tuple[str, ...]
+    foreign_words: tuple[str, ...]
+    foreign_marks: tuple[str, ...]
+    time_units: Mapping[str, tuple[str, ...]]  # canonical unit -> spellings
+    currencies: Mapping[str, tuple[str, ...]]  # currency code -> spellings and symbols
     units: tuple[str, ...]  # zero .. nineteen, in order: the position is the value
     tens: tuple[str, ...]  # twenty .. ninety, in order: (position + 2) * 10
     scales: tuple[str, ...]  # hundred, thousand
     ambiguous: tuple[str, ...]  # number words with no single exact value (half, dozen, none ...)
+    max_shown: int
+    max_length: int
+    cut_mark: str
+
+    @property
+    def time_unit_of(self) -> dict[str, str]:
+        return {spelling: unit for unit, spellings in self.time_units.items() for spelling in spellings}
+
+    @property
+    def currency_of(self) -> dict[str, str]:
+        return {spelling: code for code, spellings in self.currencies.items() for spelling in spellings}
+
+    @property
+    def currency_symbols(self) -> tuple[str, ...]:
+        return tuple(s for s in self.currency_of if not any(ch.isalpha() for ch in s))
 
     def alternatives(self, words: Iterable[str]) -> str:
         return "|".join(re.escape(w) for w in sorted(set(words), key=lambda w: (-len(w), w))) or r"(?!)"
@@ -48,6 +88,16 @@ class Language:
         keep = self.alternatives(self.grouping_exceptions)
         return re.search(rf"(?<!\w)(?:{self.alternatives(self.grouping_words)})\s+(?!(?:{keep})(?!\w))\w+", question, re.IGNORECASE) is not None
 
+    def show_words(self, words: Sequence[str], mask: Callable[[str], str]) -> str:
+        """Unknown words for a refusal text: at most `max_shown`, each masked like any question text, printable, cut to
+        `max_length` and escaped. More words than shown end with the cut mark."""
+        shown = []
+        for word in words[: self.max_shown]:
+            clean = mask("".join(ch for ch in word if ch.isprintable()))
+            cut = clean[: self.max_length] + (self.cut_mark if len(clean) > self.max_length else "")
+            shown.append(html.escape(cut))
+        return ", ".join(shown) + (self.cut_mark if len(words) > self.max_shown else "")
+
 
 def _fail(key: str) -> ConfigError:
     return ConfigError(get_message("MSG-CFG-03", config_key=f"{LANGUAGE_FILE}:{key}", detail=key))
@@ -59,20 +109,41 @@ def _words(raw: Any, key: str) -> tuple[str, ...]:
     return tuple(w.strip().casefold() for w in raw)
 
 
+def _mapping(raw: Any, key: str) -> dict[str, tuple[str, ...]]:
+    if not isinstance(raw, dict) or not raw or not all(isinstance(k, str) and k for k in raw):
+        raise _fail(key)
+    return {k: _words(v, f"{key}.{k}") for k, v in raw.items()}
+
+
+def _whole(raw: Any, key: str) -> int:
+    if not isinstance(raw, int) or isinstance(raw, bool) or raw < 1:
+        raise _fail(key)
+    return raw
+
+
 def parse(raw: Any) -> Language:
     """Validate and build; used by `load` and by tests."""
-    if not isinstance(raw, dict) or not isinstance(raw.get(_VERSION_KEY), int):
+    if not isinstance(raw, dict) or not isinstance(raw.get(_VERSION_KEY), int) or isinstance(raw.get(_VERSION_KEY), bool):
         raise _fail(_VERSION_KEY)
-    numbers = raw.get("number_words")
+    numbers, refusal = raw.get("number_words"), raw.get(_REFUSAL)
     if not isinstance(numbers, dict):
         raise _fail("number_words")
+    if not isinstance(refusal, dict) or not isinstance(refusal.get("cut_mark"), str) or not refusal["cut_mark"]:
+        raise _fail(_REFUSAL)
     lists = {key: _words(raw.get(key), key) for key in _LISTS}
+    maps = {key: _mapping(raw.get(key), key) for key in _MAPS}
     spelled = {key: _words(numbers.get(key), f"number_words.{key}") for key in _NUMBER_LISTS}
     units, tens, scales = spelled["units"], spelled["tens"], spelled["scales"]
     # the value of a unit or ten word is its position, so the order is checked at both ends
     if units[0] != "zero" or units[-1] != "nineteen" or tens[0] != "twenty" or tens[-1] != "ninety" or scales != ("hundred", "thousand"):
         raise _fail("number_words")
-    return Language(version=raw[_VERSION_KEY], **lists, **spelled)
+    months = lists["months"]
+    if months[0] != "january" or months[-1] != "december" or not set(lists["months_capitalised_only"]) <= set(months):
+        raise _fail("months")
+    return Language(
+        version=raw[_VERSION_KEY], **lists, **maps, **spelled, max_shown=_whole(refusal.get("max_shown"), f"{_REFUSAL}.max_shown"),
+        max_length=_whole(refusal.get("max_length"), f"{_REFUSAL}.max_length"), cut_mark=refusal["cut_mark"],
+    )
 
 
 @functools.lru_cache(maxsize=None)

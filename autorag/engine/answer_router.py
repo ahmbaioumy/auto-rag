@@ -10,6 +10,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
+from autorag.engine import language
 from autorag.engine import metric_builder as mb
 from autorag.engine.config import EngineConfig
 
@@ -19,26 +20,6 @@ MSG_UNKNOWN_PARAMETER = "MSG-SEM-07"
 _QUOTED = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d|\u00ab[^\u00bb]*\u00bb')
 _ASSIGNMENT = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*([^\s,?]+)")
 _LATIN = "LATIN"
-# Function words only (grammar, not business terms). A Latin-script question is refused when foreign ones outnumber English ones.
-_ENGLISH_WORDS = frozenset({
-    "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "is", "are", "was", "were", "be", "do", "does", "did", "what",
-    "which", "who", "how", "when", "where", "why", "many", "much", "for", "from", "by", "with", "per", "my", "our", "me", "we",
-    "you", "it", "its", "this", "that", "these", "those", "there", "has", "have", "had", "show", "give", "list", "count", "tell",
-    "can", "will", "all", "any", "most", "each",
-})
-_FOREIGN_WORDS = frozenset({
-    # French
-    "le", "la", "les", "des", "du", "de", "d", "l", "qu", "un", "une", "est", "sont", "avec", "pour", "dans", "sur", "combien",
-    "quel", "quelle", "quels", "quelles", "nous", "avons", "moi", "et", "au", "aux", "ce", "cette",
-    # Spanish
-    "el", "los", "las", "del", "es", "que", "por", "para", "con", "cu\u00e1l", "cu\u00e1nto", "cu\u00e1ntos", "cu\u00e1ntas", "hubo", "y", "una",
-    # German
-    "der", "die", "das", "den", "ist", "wie", "viele", "gab", "und", "ein", "eine", "mit", "im", "welche",
-    # Italian, Portuguese, Dutch
-    "il", "gli", "che", "sono", "di", "quante", "quanti", "abbiamo", "o", "os", "qual", "\u00e9", "em", "hoeveel", "waren", "er",
-    "het", "een",
-})
-_INVERTED = ("\u00bf", "\u00a1")
 
 
 @dataclass(frozen=True)
@@ -67,11 +48,12 @@ def is_english(question: str) -> bool:
     text = _QUOTED.sub(" ", question)
     letters = [ch for ch in text if ch.isalpha()]
     other = [ch for ch in letters if not unicodedata.name(ch, "").startswith(_LATIN)]
-    if len(other) > len(letters) - len(other) or any(mark in text for mark in _INVERTED):
+    lang = language.load()  # function words per language: kit `config/language.en.yaml`
+    if len(other) > len(letters) - len(other) or any(mark in text for mark in lang.foreign_marks):
         return False
     words = re.findall(r"[^\W\d_]+", text)
     seen = [w.casefold() for n, w in enumerate(words) if n == 0 or not w[0].isupper()]
-    return sum(w in _FOREIGN_WORDS for w in seen) <= sum(w in _ENGLISH_WORDS for w in seen)
+    return sum(w in lang.foreign_words for w in seen) <= sum(w in lang.english_words for w in seen)
 
 
 def _words(words: Sequence[str]) -> str:
@@ -81,9 +63,11 @@ def _words(words: Sequence[str]) -> str:
 def _metrics(question: str, metrics: Sequence[mb.MetricSpec], settings: RouterSettings) -> tuple[str, ...]:
     """Longest alias first, no overlaps. A measure named to exclude it, to describe a document, or with its value given is not asked for."""
     cue, out = _words(settings.text_cue_words), _words(settings.exclusion_words)
-    excluded = re.compile(rf"\b(?:{out})\s+(?:(?:the|a|an)\s+)?$", re.IGNORECASE)
+    lang = language.load()
+    article, link = lang.alternatives(lang.article_words), lang.alternatives(lang.describing_words)
+    excluded = re.compile(rf"\b(?:{out})\s+(?:(?:{article})\s+)?$", re.IGNORECASE)
     describes_after = re.compile(rf"^\s+(?:{cue})\b", re.IGNORECASE)
-    describes_before = re.compile(rf"\b(?:{cue})\s+(?:of|for)\s+(?:the\s+)?$", re.IGNORECASE)
+    describes_before = re.compile(rf"\b(?:{cue})\s+(?:{link})\s+(?:(?:{article})\s+)?$", re.IGNORECASE)
     taken: list[tuple[int, int]] = []
     found: list[tuple[int, str]] = []
     aliases = sorted(((alias, m.metric_id) for m in metrics for alias in m.aliases), key=lambda pair: (-len(pair[0]), pair))
@@ -112,10 +96,11 @@ def _number(text: str, default: object) -> object:
 
 def _parameters(question: str, declared: Mapping[str, object]) -> tuple[dict[str, object], str | None]:
     """(values, name that was refused). Only declared names with a plain number are accepted."""
+    assign = language.load().alternatives(language.load().assignment_words)
     stated = [(m.group(1), m.group(2)) for m in _ASSIGNMENT.finditer(question)]
     for name in declared:
         spoken = re.escape(name)
-        stated += [(name, m.group(1)) for m in re.finditer(rf"\b{spoken}\s+to\s+([^\s,?]+)", question, re.IGNORECASE)]
+        stated += [(name, m.group(1)) for m in re.finditer(rf"\b{spoken}\s+(?:{assign})\s+([^\s,?]+)", question, re.IGNORECASE)]
         stated += [(name, m.group(1)) for m in re.finditer(rf"\b{spoken}\s+(\d+(?:\.\d+)?)", question, re.IGNORECASE)]
     values: dict[str, object] = {}
     for name, raw in stated:
