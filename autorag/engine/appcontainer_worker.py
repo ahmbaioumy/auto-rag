@@ -101,7 +101,21 @@ def _delete_profile_safe(profile_name: str) -> tuple[int, list[dict[str, str]]]:
     return hr, errors
 
 
-def _setting(svc: ConfigService, key: str) -> Any:
+_ADMIN_DOC_WORKER_KEYS: frozenset[str] = frozenset(
+    {
+        "active_process_limit",
+        "wait_poll_sec",
+        "teardown_wait_sec",
+        "pipe_buffer_bytes",
+        "icacls_timeout_sec",
+    }
+)
+
+
+def _setting(svc: ConfigService, key: str, *, cfg: Any | None = None) -> Any:
+    if key in _ADMIN_DOC_WORKER_KEYS:
+        loaded = cfg if cfg is not None else svc.load()
+        return loaded.get(f"doc_worker.{key}")
     return svc.engine_setting("appcontainer_worker", key)
 
 
@@ -523,7 +537,7 @@ class AppContainerWorker:
         self._proc_handle = 0
 
         icacls_exe = str(_setting(self._svc, "icacls_exe"))
-        icacls_timeout = float(_setting(self._svc, "win32_icacls_timeout_sec"))
+        icacls_timeout = float(_setting(self._svc, "icacls_timeout_sec"))
         revoked, remaining, cleanup_errors = _revoke_grants_best_effort(
             self.grants,
             self.sid_str,
@@ -585,14 +599,15 @@ def launch_worker(
     description = str(_setting(svc, "description"))
     already_exists_hr = int(_setting(svc, "win32_hresult_already_exists"))
     icacls_exe = str(_setting(svc, "icacls_exe"))
-    icacls_timeout = float(_setting(svc, "win32_icacls_timeout_sec"))
-    buf_bytes = int(_setting(svc, "pipe_buffer_bytes"))
+    cfg = svc.load()
+    icacls_timeout = float(_setting(svc, "icacls_timeout_sec", cfg=cfg))
+    buf_bytes = int(_setting(svc, "pipe_buffer_bytes", cfg=cfg))
     inherit_flag = int(_setting(svc, "win32_handle_flag_inherit"))
     attr_count = int(_setting(svc, "win32_attribute_count"))
     proc_limit = (
         int(active_process_limit)
         if active_process_limit is not None
-        else int(_setting(svc, "active_process_limit"))
+        else int(_setting(svc, "active_process_limit", cfg=cfg))
     )
 
     sid_ptr: ctypes.c_void_p | None = None

@@ -226,6 +226,29 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
             self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
             self.assertIn("pending_cleanup_failures", str(ctx.exception))
 
+    def test_doc_worker_saved_settings_change_runtime_values(self) -> None:
+        """F4: persisted doc_worker.* values from ConfigService must drive runtime behavior (not g1_config.yaml)."""
+        import yaml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "user_cfg.yaml"
+            saved_updates = {
+                "doc_worker": {
+                    "active_process_limit": 3,
+                    "wait_poll_sec": 0.25,
+                    "teardown_wait_sec": 12.0,
+                    "pipe_buffer_bytes": 32768,
+                    "icacls_timeout_sec": 95.0,
+                }
+            }
+            cfg_path.write_text(yaml.safe_dump(saved_updates), encoding="utf-8")
+            svc = ConfigService(user_config_path=cfg_path)
+            self.assertEqual(acw._setting(svc, "active_process_limit"), 3)
+            self.assertAlmostEqual(acw._setting(svc, "wait_poll_sec"), 0.25)
+            self.assertAlmostEqual(acw._setting(svc, "teardown_wait_sec"), 12.0)
+            self.assertEqual(acw._setting(svc, "pipe_buffer_bytes"), 32768)
+            self.assertAlmostEqual(acw._setting(svc, "icacls_timeout_sec"), 95.0)
+
 
 if __name__ == "__main__":
     unittest.main()
