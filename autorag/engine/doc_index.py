@@ -251,12 +251,16 @@ class DocIndex:
         self,
         cut: CutResult,
         *,
+        gate: Callable[[CutResult], CutResult],
         vectors: Sequence[Sequence[float]] | None = None,
         model_hash: str | None = None,
         config: EngineConfig | None = None,
         source_path: str | None = None,
         content_hash: str | None = None,
     ) -> None:
+        if gate is None or not callable(gate):
+            refuse(self._svc, "MSG-DOC-12", reason=str(_setting(self._svc, "missing_gate_reason")))
+        cut = gate(cut)
         mode_key = str(_setting(self._svc, "meta_mode_key"))
         hash_key = str(_setting(self._svc, "meta_model_hash_key"))
         fp_key = str(_setting(self._svc, "meta_chunk_fingerprint_key"))
@@ -507,10 +511,13 @@ class DocIndex:
         items: Sequence[tuple[CutResult, Sequence[Sequence[float]] | None, str, str]],
         *,
         config: EngineConfig,
+        gate: Callable[[CutResult], CutResult],
         model_hash: str | None = None,
         before_swap_hook: Callable[[], None] | None = None,
     ) -> None:
         """Build complete new index in a shadow DB so old index keeps answering until atomic swap."""
+        if gate is None or not callable(gate):
+            refuse(self._svc, "MSG-DOC-12", reason=str(_setting(self._svc, "missing_gate_reason")))
         if self._db_path != ":memory:":
             target = Path(self._db_path)
             fd, tmp_name = tempfile.mkstemp(prefix=".idx_", suffix=".tmp", dir=str(target.parent))
@@ -521,6 +528,7 @@ class DocIndex:
                 for cut, vecs, src_path, c_hash in items:
                     shadow.add_passages_and_pieces(
                         cut,
+                        gate=gate,
                         vectors=vecs,
                         model_hash=model_hash,
                         config=config,
@@ -548,6 +556,7 @@ class DocIndex:
             for cut, vecs, src_path, c_hash in items:
                 shadow.add_passages_and_pieces(
                     cut,
+                    gate=gate,
                     vectors=vecs,
                     model_hash=model_hash,
                     config=config,

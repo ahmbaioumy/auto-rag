@@ -370,6 +370,7 @@ doc_retrieval:
   meta_chunk_fingerprint_key: "chunk_fingerprint"
   meta_adapter_version_key: "adapter_version"
   adapter_pad_fix_version: "onnx-tok-pad-v2"
+  missing_gate_reason: "missing_item_gate"
   mode_change_catchup: "catchup"
   mode_change_reread: "full_reread"
   query_word_pattern: "\\w+"
