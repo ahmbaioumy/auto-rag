@@ -86,8 +86,56 @@ def test_gate_in_leaves_a_clean_item_untouched() -> None:
         "provenance": km.Provenance(item_sha256="a" * 64),
         "content": {"text": "Queue Elm", "row": {"fact": "open"}},
     })
+    item = item.model_copy(update={"content_sha256": item_gate._content_hash(item)})
+    item = item.model_copy(update={"provenance": item_gate._provenance(item)})
     [out] = item_gate.gate_in([item], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=_record("Cedar Desk"))
     assert out == item
+    assert out.content_sha256 == item.content_sha256
+    assert out.provenance is not None and item.provenance is not None
+    assert out.provenance.item_sha256 == item.provenance.item_sha256
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("content_sha256", "Cedar Desk"),
+    ("content_sha256", "A" * 64),
+    ("content_sha256", "abcd"),
+    ("item_sha256", "Cedar Desk"),
+    ("item_sha256", "A" * 64),
+    ("item_sha256", ""),
+])
+def test_gate_in_refuses_forged_content_or_item_sha256(field: str, bad: str) -> None:
+    """F1: forged text or bad hex in content_sha256 or provenance.item_sha256 must be refused with MSG-PRV-01."""
+    item = _plain_item()
+    if field == "content_sha256":
+        item = item.model_copy(update={"content_sha256": bad})
+    else:
+        item = item.model_copy(update={"provenance": item.provenance.model_copy(update={"item_sha256": bad})})
+    with pytest.raises(item_gate.GateRefused) as refused:
+        item_gate.gate_in([item], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=_record("Cedar Desk"))
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_item_cleaned_before_gate_recomputes_hashes_to_match_stored_content(tmp_path: Path) -> None:
+    """F1: an item stripped before gate_in (_split_ready_items) must NOT keep its old hash over the raw hidden value."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    raw = _plain_item().model_copy(update={
+        "content": {"text": "Queue open", "row": {"customer_id": "Cedar Desk", "fact": "open"}},
+    })
+    raw = raw.model_copy(update={"content_sha256": item_gate._content_hash(raw)})
+    raw = raw.model_copy(update={"provenance": item_gate._provenance(raw)})
+    pub = coord.publish([coord.build_capture("src_r", [raw], "wm-1", "c1", complete=True)], "f1-hash-1")
+    assert pub.published
+    with store.reader_for(pub.generation) as reader:
+        [stored] = reader.read_items()
+    expected_content_hash = item_gate._content_hash(stored)
+    expected_prov = item_gate._provenance(stored)
+    assert stored.content_sha256 == expected_content_hash
+    assert stored.content_sha256 != raw.content_sha256
+    assert stored.provenance is not None and expected_prov is not None and raw.provenance is not None
+    assert stored.provenance.item_sha256 == expected_prov.item_sha256
+    assert stored.provenance.item_sha256 != raw.provenance.item_sha256
 
 
 def test_published_ready_made_item_passes_the_gate_at_every_level(tmp_path: Path) -> None:
@@ -348,7 +396,7 @@ def test_a_hidden_value_is_collected_wherever_its_field_sits_and_leaves_subject_
     res = _privacy_answer(orch, ("src_r",), dt.now(_tz.utc))
     marker = cfg_mod.ConfigService().get_message("MSG-PRV-05")
     assert "cedar" not in res.answer.casefold() and "cedar" not in " ".join(res.evidence_ids).casefold()  # answer(): refused or marked
-    assert not res.allowed or marker in res.answer
+    assert (not res.allowed and res.message_id == "MSG-PRV-01") or marker in res.answer
 
 
 def _schema_world(tmp_path: Path, text: str, *, schema: dict | None = None, extra: dict | None = None):
@@ -377,18 +425,38 @@ def test_schema_technical_keys_of_a_hidden_field_are_no_values_but_its_sample_is
     stored = json.dumps(_stored_parsed(store, pub.generation))
     assert "customer_id" not in stored and "Cedar" not in stored
     _, _, bad = _schema_world(tmp_path / "bad", "Call Cedar Desk now", schema=schema)
-    assert "cedar" not in bad.answer.casefold() and (not bad.allowed or "[hidden]" in bad.answer)
+    assert "cedar" not in bad.answer.casefold() and ((not bad.allowed and bad.message_id == "MSG-PRV-01") or "[hidden]" in bad.answer)
 
 
 def test_schema_unknown_key_of_a_hidden_field_counts_as_a_value(tmp_path: Path) -> None:
     """Fix16b (3): a key not on the harmless list is a value, so its text is cut out of the answer text."""
     schema = {"customer_id": {"type": "text", "owner_hint": "Cedar Desk"}, "fact": {"type": "text"}}
     _, _, res = _schema_world(tmp_path, "Call Cedar Desk now", schema=schema)
-    assert "cedar" not in res.answer.casefold() and (not res.allowed or "[hidden]" in res.answer)
+    assert "cedar" not in res.answer.casefold() and ((not res.allowed and res.message_id == "MSG-PRV-01") or "[hidden]" in res.answer)
 
 
 def test_a_nested_schema_block_elsewhere_is_collected_in_full(tmp_path: Path) -> None:
     """Fix16b (4): only the TOP-LEVEL schema block has harmless keys; 'text' under a nested 'schema' is a hidden value."""
     _, _, res = _schema_world(tmp_path, "Read the text carefully", extra={"a": {"schema": {"customer_id": {"type": "text"}}}})
-    assert "text" not in res.answer.replace("[hidden]", "") and (not res.allowed or "[hidden]" in res.answer)
+    assert "text" not in res.answer.replace("[hidden]", "") and ((not res.allowed and res.message_id == "MSG-PRV-01") or "[hidden]" in res.answer)
     assert not (res.allowed and res.answer == "Read the text carefully")
+
+
+@pytest.mark.parametrize("case,version,hidden_value", [
+    ("no_dot", "27", None),
+    ("equals_hidden_value", "27.0.0", "27.0.0"),
+])
+def test_publish_refuses_sqlglot_version_without_dot_or_equal_to_hidden_value(
+    tmp_path: Path, case: str, version: str, hidden_value: str | None
+) -> None:
+    """Minor: version_pattern must contain a dot, and sqlglot_version equal to a hidden value of this source is refused."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    row = {"fact": "open"} if hidden_value is None else {"customer_id": hidden_value, "fact": "open"}
+    item = _plain_item().model_copy(update={
+        "content": {"text": "Queue open", "row": row},
+        "provenance": _plain_item().provenance.model_copy(update={"sqlglot_version": version}),
+    })
+    pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], f"ver-{case}")
+    assert not pub.published and pub.message_id == "MSG-PRV-01"

@@ -2856,3 +2856,56 @@ def test_g5_sql_row_content_has_no_hidden_name_or_value(tmp_path: Path) -> None:
     assert len(parsed) == 30
     _assert_hidden_absent(parsed, names=("label", "id", "watermark"), values=("Cedar", "9001", "9030"))
     assert all(i["item_id"].startswith("sql-h") for i in parsed)  # the hidden key column stays h<n>, without its name
+
+
+def test_ready_made_hidden_field_recorded_in_classification_and_no_value_leaks(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """F2: classification records state 'has', field customer_id, excluded_fields ['customer_id']; planted value leaks nowhere."""
+    import logging
+
+    planted = "CedarPlanted9941"
+    with caplog.at_level(logging.DEBUG):
+        store, _, pub = _ready_world(
+            tmp_path,
+            {"text": "Queue open", "row": {"customer_id": planted, "fact": "open"}},
+            column="fact",
+            hidden=("customer_id",),
+        )
+    raw_file = (store.gen_dir(pub.generation) / "source_classifications.json").read_text(encoding="utf-8")
+    row = json.loads(raw_file)["src_r"]
+    assert row["state"] == "has"
+    assert "customer_id" in [field["name"] for field in row["fields"]]
+    assert row["excluded_fields"] == ["customer_id"]
+    assert planted.casefold() not in raw_file.casefold()
+    assert planted.casefold() not in caplog.text.casefold()
+    assert planted.casefold() not in repr(pub).casefold()
+    assert planted.casefold() not in json.dumps(store.audit_events()).casefold()
+
+
+def test_ready_made_unhiding_a_hidden_field_refuses_until_next_refresh(tmp_path: Path) -> None:
+    """F2: hidden -> refresh -> taken off hide list -> answers REFUSED (MSG-PRV-01) until the next refresh."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_r",))
+    hidden: list[str] = ["customer_id"]
+    loader = lambda cfg, reader: tuple(hidden)  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+    item = km.KnowledgeItem(
+        item_id="ev-f2-1", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
+        subject="Queue open", scope={"source_id": "src_r", "column": "fact"},
+        content={"text": "Queue open", "row": {"customer_id": "Cedar Desk", "fact": "open"}},
+        source=km.ItemSource(kind="sql", locator="src_r"), provenance=km.Provenance(item_sha256="a" * 64), version=1,
+    )
+    pub1 = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "f2-unhide-1")
+    assert pub1.published
+    now = datetime.now(timezone.utc)
+    allowed = _privacy_answer(orch, ("src_r",), now)
+    assert allowed.allowed
+    hidden.clear()
+    refused = _privacy_answer(orch, ("src_r",), now)
+    assert not refused.allowed and refused.message_id == "MSG-PRV-01"
+    pub2 = coord.publish([coord.build_capture("src_r", [item], "wm-2", "c2", complete=True)], "f2-unhide-2")
+    assert pub2.published
+    after = _privacy_answer(orch, ("src_r",), now)
+    assert after.allowed

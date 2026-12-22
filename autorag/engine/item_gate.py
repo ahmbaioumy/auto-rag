@@ -252,9 +252,11 @@ def _is_hash(value: str | None) -> bool:
     return value is not None and len(value) == length and set(value) <= frozenset("0123456789abcdef")
 
 
-def _check_app_formats(item: km.KnowledgeItem) -> None:
+def _check_app_formats(item: km.KnowledgeItem, cleaner: _Cleaner) -> None:
     """APP fields of a stored item come from the item builder, but an item can be handed in ready-made (A3): they are checked by
     FORMAT and refused (never cleaned, never copied on trust) when they do not look like what the app writes."""
+    if item.content_sha256 and not _is_hash(item.content_sha256):
+        raise GateRefused(MSG_REFUSED)
     prov = item.provenance
     if prov is None:
         return
@@ -262,9 +264,13 @@ def _check_app_formats(item: km.KnowledgeItem) -> None:
     dialects = frozenset(str(x) for x in get_engine_setting("item_gate", "dialects"))
     version = re.compile(str(get_engine_setting("item_gate", "version_pattern")))
     ok = (
-        (prov.formula_hash is None or _is_hash(prov.formula_hash))
+        _is_hash(prov.item_sha256)
+        and (prov.formula_hash is None or _is_hash(prov.formula_hash))
         and (prov.dialect is None or prov.dialect in dialects)
-        and (prov.sqlglot_version is None or version.fullmatch(prov.sqlglot_version) is not None)
+        and (
+            prov.sqlglot_version is None
+            or (version.fullmatch(prov.sqlglot_version) is not None and not cleaner.has_value(prov.sqlglot_version))
+        )
         and (prov.hash_source is None or prov.hash_source in labels)
         and all(_is_hash(h.sha256) and (h.hash_source is None or h.hash_source in labels) for h in prov.inputs)
     )
@@ -273,7 +279,7 @@ def _check_app_formats(item: km.KnowledgeItem) -> None:
 
 
 def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cleaner) -> km.KnowledgeItem:
-    _check_app_formats(item)
+    _check_app_formats(item, cleaner)
     cleaned_id = cleaner.redact(item.item_id)
     scope_rest = {k: v for k, v in item.scope.items() if k != _JOIN_KEY}
     scope = cleaner.mapping(scope_rest)
@@ -300,8 +306,6 @@ def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cl
     if item.provenance is not None:
         update["provenance"] = item.provenance.model_copy(update={"inputs": _clean_inputs(item.provenance.inputs, cleaner)})
     cleaned = item.model_copy(update=update)
-    if cleaned == item:
-        return item
     cleaned = cleaned.model_copy(update={"content_sha256": _content_hash(cleaned)})
     return cleaned.model_copy(update={"provenance": _provenance(cleaned)})
 

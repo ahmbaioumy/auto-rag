@@ -87,3 +87,88 @@ def test_a_coordinator_test_leaves_no_keyring_entries(tmp_path: Path) -> None:
         assert coord.publish([coord.build_capture("src_queues", [item], "wm-1", "c1", complete=True)], "run-1").published
         assert mark_keyring.count(service) == 1  # it really was created
     assert mark_keyring.count() == before
+
+
+class _FakeKeyring:
+    """In-memory mock keyring: never touches the real OS vault."""
+
+    def __init__(self, initial: dict[tuple[str, str], str] | None = None) -> None:
+        self.data: dict[tuple[str, str], str] = dict(initial or {})
+        self.last_service: str | None = None
+        self.set_calls: list[tuple[str, str, str]] = []
+        self.delete_calls: list[tuple[str, str]] = []
+
+    def get_password(self, service: str, username: str) -> str | None:
+        self.last_service = service
+        return self.data.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self.last_service = service
+        self.set_calls.append((service, username, password))
+        self.data[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        self.last_service = service
+        self.delete_calls.append((service, username))
+        self.data.pop((service, username), None)
+
+
+def test_mark_secrets_env_override_honours_exact_pattern_only(tmp_path: Path, monkeypatch, caplog) -> None:
+    import logging
+    import sys
+
+    bad_values = (
+        "",
+        "autorag-other",
+        "autorag-test-marks-short",
+        "autorag-test-marks-0123456789ABCDEF",
+        "autorag-test-marks-0123456789ab-extra",
+        "autorag-test-marks-0123456789ab\n",
+        "xautorag-test-marks-0123456789ab",
+    )
+    for bad in bad_values:
+        caplog.clear()
+        fake = _FakeKeyring()
+        monkeypatch.setitem(sys.modules, "keyring", fake)
+        monkeypatch.setenv("AUTORAG_TEST_KEYRING_SERVICE", bad)
+        with caplog.at_level(logging.WARNING):
+            ms = _kr().MarkSecrets(tmp_path / "store")
+            secret = ms.get_or_create()
+        assert fake.last_service == "autorag", f"bad override {bad!r} must fall back to autorag"
+        assert secret is not None and len(secret) == 32
+        assert any(rec.levelno >= logging.WARNING for rec in caplog.records), f"expected warning for {bad!r}"
+        if bad:
+            assert bad not in caplog.text
+
+
+def test_mark_secrets_env_override_accepts_valid_test_service(tmp_path: Path, monkeypatch, caplog) -> None:
+    import logging
+    import sys
+
+    valid = "autorag-test-marks-0123456789ab"
+    fake = _FakeKeyring()
+    monkeypatch.setitem(sys.modules, "keyring", fake)
+    monkeypatch.setenv("AUTORAG_TEST_KEYRING_SERVICE", valid)
+    with caplog.at_level(logging.WARNING):
+        ms = _kr().MarkSecrets(tmp_path / "store")
+        secret = ms.get_or_create()
+    assert fake.last_service == valid
+    assert secret is not None and len(secret) == 32
+    assert not any(rec.levelno >= logging.WARNING for rec in caplog.records)
+
+
+def test_mark_secrets_rejects_bad_stored_secret_without_overwriting_or_deleting(tmp_path: Path, monkeypatch) -> None:
+    import sys
+
+    bad_secrets = ("aa" * 16, "aa" * 33, "z" * 64, "not-hex", "aa " * 32)
+    monkeypatch.delenv("AUTORAG_TEST_KEYRING_SERVICE", raising=False)
+    for bad in bad_secrets:
+        fake = _FakeKeyring()
+        monkeypatch.setitem(sys.modules, "keyring", fake)
+        ms = _kr().MarkSecrets(tmp_path / "store")
+        fake.data[(ms._service, ms._name)] = bad
+        got = ms.get_or_create()
+        assert got is None, f"bad stored secret {bad!r} must fail closed"
+        assert fake.set_calls == [], f"must never overwrite existing entry for {bad!r}"
+        assert fake.delete_calls == [], f"must never delete existing entry for {bad!r}"
+        assert fake.data[(ms._service, ms._name)] == bad

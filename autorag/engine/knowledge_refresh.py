@@ -65,18 +65,36 @@ class MarkSecrets:
 
     def __init__(self, store_root: Path | str) -> None:
         # The environment variable named by the setting replaces the service name: the test namespace (tests delete their entries).
-        override = os.environ.get(str(get_engine_setting("refresh_capture", "mark_secret_service_env")))
-        self._service = override or str(get_engine_setting("refresh_capture", "mark_secret_service"))
+        default_service = str(get_engine_setting("refresh_capture", "mark_secret_service"))
+        env_name = str(get_engine_setting("refresh_capture", "mark_secret_service_env"))
+        override = os.environ.get(env_name)
+        if override is not None:
+            pattern = re.compile(str(get_engine_setting("refresh_capture", "mark_secret_service_env_pattern")))
+            if pattern.fullmatch(override):
+                self._service = override
+            else:
+                _LOG.warning("mark_secret_service_env_ignored env=%s", env_name)
+                self._service = default_service
+        else:
+            self._service = default_service
         self._name = "watermark-" + hashlib.sha256(str(Path(store_root).resolve()).encode("utf-8")).hexdigest()[:16]
 
     def get_or_create(self) -> bytes | None:
         try:
             import keyring
 
+            expected_bytes = int(get_engine_setting("refresh_capture", "mark_secret_bytes"))
             stored = keyring.get_password(self._service, self._name)
             if stored is None:
-                stored = secrets.token_hex(int(get_engine_setting("refresh_capture", "mark_secret_bytes")))
+                stored = secrets.token_hex(expected_bytes)
                 keyring.set_password(self._service, self._name, stored)
+            if (
+                not isinstance(stored, str)
+                or len(stored) != expected_bytes * 2
+                or not set(stored) <= frozenset("0123456789abcdefABCDEF")
+            ):
+                _LOG.error("mark_secret_invalid")
+                return None
             return bytes.fromhex(stored)
         except Exception as exc:  # vault unavailable or unreadable: no secret
             _LOG.error("mark_secret_unavailable err=%s", type(exc).__name__)
@@ -879,6 +897,7 @@ class RefreshCoordinator:
         refreshed_ids: Collection[str] = (),
         hidden_names: Collection[str] = (),
         stored_items: Sequence[km.KnowledgeItem] | None = None,
+        hidden_field_names: Mapping[str, Collection[str]] | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Classify the item set that will be installed in a generation.
 
@@ -953,7 +972,7 @@ class RefreshCoordinator:
                             ).encode("utf-8")).hexdigest()
                 elif source_id not in refreshed_ids:
                     reason = "not_classified"
-                elif not complete or not columns:
+                elif not complete or (not columns and not (hidden_field_names or {}).get(source_id)):
                     reason = "not_classified"
                 elif unvalued := [
                     name for name, values in columns.items()
@@ -967,10 +986,21 @@ class RefreshCoordinator:
                         "method": _SAMPLING_METHOD_ITEMS,
                         "sampled_values": sum(len(values) for values in columns.values()),
                     }
+                    seen_norm: set[str] = set()
                     for name, values in columns.items():
                         assert policy is not None
                         verdict = policy.classify_column(name, values)
-                        fields.append({"name": name, "sensitive": bool(verdict.sensitive), "reason": verdict.reason})
+                        norm = km.normalize_hidden_name(name)
+                        seen_norm.add(norm)
+                        if norm in hidden_names and not verdict.sensitive:
+                            fields.append({"name": name, "sensitive": True, "reason": "hidden"})
+                        else:
+                            fields.append({"name": name, "sensitive": bool(verdict.sensitive), "reason": verdict.reason})
+                    for name in (hidden_field_names or {}).get(source_id, ()):
+                        norm = km.normalize_hidden_name(name)
+                        if norm not in seen_norm:
+                            seen_norm.add(norm)
+                            fields.append({"name": name, "sensitive": True, "reason": "hidden"})
                     sensitive_names = [row["name"] for row in fields if row["sensitive"]]
                     state = "has" if sensitive_names else "clean"
             except Exception as exc:
@@ -1084,11 +1114,16 @@ class RefreshCoordinator:
             records: dict[str, dict[str, Any]] = {}  # per source: salted digests of the withheld values (memory only)
             safe_items: list[km.KnowledgeItem] = []
             judged_items: list[km.KnowledgeItem] = []  # same items before the hidden names are removed
+            hidden_field_names: dict[str, list[str]] = {}  # field NAMES only (from unstripped items, never values)
             for source_id in sorted(updated_ids):
                 own = [i for i in new_items if i.scope.get("source_id") == source_id]
                 if source_id in self._capture_hidden:
                     captured[source_id] = self._capture_hidden[source_id]
                 else:
+                    raw_fields, _ = _source_fields(own)
+                    hidden_field_names[source_id] = [
+                        name for name in raw_fields if km.normalize_hidden_name(name) in hide_now
+                    ]
                     own, selected, withheld = _split_ready_items(own, hide_now)
                     captured[source_id] = (hide_now, selected, withheld)
                 # GATE IN: the one checkpoint before storage. Neither the value nor the NAME of a hidden field stays in an
@@ -1140,7 +1175,7 @@ class RefreshCoordinator:
             classification_rows.update(
                 self._classify_published_sources(
                     preserved + judged_items, updated_ids, cfg_now, refreshed_ids=updated_ids, hidden_names=hide_now,
-                    stored_items=merged_items,
+                    stored_items=merged_items, hidden_field_names=hidden_field_names,
                 )
             )
             for source_id in updated_ids:
