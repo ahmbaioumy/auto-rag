@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import random
+import re
 import shutil
 import tempfile
 from html.parser import HTMLParser
@@ -142,6 +143,36 @@ def changed_pack(tmp: Path) -> Path:
         raise AssertionError()
     path.write_bytes(text.replace(spec["find"], spec["replace"]).encode("utf-8"))
     return target
+
+
+def write_sanitized_fixture_reports(out_dir: Path, as_of: dt.date, svc: ConfigService) -> tuple[dict[int, Path], dict[int, list[km.KnowledgeItem]], int]:
+    """Render gen1/gen2 prose from sanitized temporary pack copies; generation checks still use original imports."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    replacements = common.settings()["report_sanitization"]["replacements"]
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as name:
+        tmp = Path(name)
+        def sanitized_copy(source: Path, target: Path) -> tuple[Path, int]:
+            shutil.copytree(source, target)
+            changed = 0
+            for path in target.rglob("*.yaml"):
+                text = path.read_text(encoding="utf-8")
+                for old, new in replacements.items():
+                    text, count = re.subn(re.escape(old), new, text, flags=re.IGNORECASE)
+                    changed += count
+                path.write_text(text, encoding="utf-8")
+            return target, changed
+        neutral, n1 = sanitized_copy(common.PACK, tmp / "neutral")
+        wfm, n2 = sanitized_copy(common.wfm_pack(), tmp / "wfm")
+        changed_source = changed_pack(tmp)
+        changed, n3 = sanitized_copy(changed_source, tmp / "neutral_changed")
+        imports = (common.import_fixture([neutral, wfm]), common.import_fixture([changed, wfm], ("items", "rebuild_items")))
+        hidden = imports[0].hidden_names
+        reports: dict[int, Path] = {}
+        items: dict[int, list[km.KnowledgeItem]] = {}
+        for gen, imported in enumerate(imports, 1):
+            items[gen] = list(imported.items)
+            reports[gen] = kp.write_report(items[gen], out_dir, hidden_names=hidden, file_name=f"knowledge_report_gen{gen}.html", as_of=as_of, config_service=svc, generation=gen)
+        return reports, items, n1 + n2 + n3
 
 
 def plain_item(authority: str, scope: dict[str, str], start: dt.date, end: dt.date | None, formula: str, *, traceable: bool, item_id: str, owner: str) -> km.KnowledgeItem:
@@ -326,14 +357,12 @@ def run(checks: common.Checks, clock: common.Clock, out_dir: Path) -> dict[str, 
 
         # ---- reports and the manifests of both generations
         with clock.phase("reports"):
-            reports = {}
-            for gen, gen_items in ((1, items1), (2, items2)):
-                reports[gen] = kp.write_report(gen_items, out_dir, hidden_names=hidden, file_name=f"knowledge_report_gen{gen}.html", as_of=as_of, config_service=svc, generation=gen)
+            reports, rendered_items, replacements = write_sanitized_fixture_reports(out_dir, as_of, svc)
         manifest_bytes = {gen: (store.gen_dir(gen) / ks.MANIFEST_NAME).read_bytes() for gen in (1, 2)}
         for gen, body in manifest_bytes.items():
             common.write_bytes(out_dir / f"gen{gen}_manifest.json", body)
-        coverage = [report_coverage(reports[g].read_text(encoding="utf-8"), gi, as_of, svc, rs, hidden) for g, gi in ((1, items1), (2, items2))]
-        checks.add("report_coverage", all(c["complete"] for c in coverage), gen1=coverage[0], gen2=coverage[1])
+        coverage = [report_coverage(reports[g].read_text(encoding="utf-8"), rendered_items[g], as_of, svc, rs, hidden) for g in (1, 2)]
+        checks.add("report_coverage", all(c["complete"] for c in coverage) and replacements > 0, gen1=coverage[0], gen2=coverage[1], sanitized_occurrences=replacements)
 
         # ---- field presence, traceability, positive controls
         fields = [field_presence(items) for items in (items1, items2)]
@@ -341,7 +370,13 @@ def run(checks: common.Checks, clock: common.Clock, out_dir: Path) -> dict[str, 
         expected_untraceable = sorted(x["item_id"] for x in items_doc + rebuild_doc if not x.get("traceable", True))
         stored_untraceable = sorted(i.item_id for i in items2 if not i.traceable)
         report_untraceable = sum(1 for r in report_rows(reports[2].read_text(encoding="utf-8")) if r["class"].endswith("untraceable"))
-        checks.add("untraceable_classes", expected_untraceable == stored_untraceable and report_untraceable == len(stored_untraceable) > 0, expected=len(expected_untraceable), stored=len(stored_untraceable), report_rows=report_untraceable)
+        checks.add(
+            "untraceable_classes",
+            expected_untraceable == stored_untraceable and report_untraceable == sum(1 for i in rendered_items[2] if not i.traceable) > 0,
+            expected=len(expected_untraceable),
+            stored=len(stored_untraceable),
+            report_rows=report_untraceable,
+        )
         positives = []
         for vector in cfg["expected"]["resolve_vectors"]:
             expect = key[vector]["result"]

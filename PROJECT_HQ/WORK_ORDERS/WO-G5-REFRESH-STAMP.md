@@ -11,6 +11,11 @@
 - Order with G4: G5 S-A freezes the shared contract first (plan §S0/contract artifact); G4 integrates against it; G5 closure needs the G4 answer path (or the frozen minimal entrypoint) in the integrated proof.
 - Approved to start: S-A now (after G3 push), then S-B.
 
+## Top PM rulings 2026-12-22 (stamp notes only, no plan edit)
+- D1/D2/D3 privacy rulings, limits (exit items 1, 3, 4, 7 now; 2, 6, 8 named limits; 5 HMAC with the vault key if G9 fits), G5 kit step (`release_check_min_length`, range 1-4, default 4, HARD max 4; AND the new message for a refused refresh: "A field was hidden while the data was being read, so this refresh was not saved. Please refresh again.", next free id at the kit step), watermark rule, scheduler_cli proof items on real fields, "refused after hide -> auto re-refresh once, then admin message", `OWN-25` admin confirmation (own item after the G5 merge): see `07_DECISIONS_LOG.md`.
+- Neon audit also checks that the normal source set-up gives the positive clean proof itself + an end-to-end clean-source test, no fixture marks a source clean that holds a customer field, no expected answer changed, and the two-refreshes-in-a-row test exists; then a fresh Astra diff re-check.
+- Merge rules: G5 merges only after its first test run + Neon (8 changed assertions + watermark fields) + fresh Astra; not before G3 CI green (now green); before its final proof run it takes in master (after the 2026-12-22 docs commit), then full suite once, push, CI. Order after G3: G5 gets the test slot before G4/G9. Proof-JSON deletion at `prove_g5_refresh.py:561` is by design; never commit it.
+
 ## Fix 19 rulings (top PM 2026-12-22, Dr.RAG audit 29)
 - Known limit (Rule 4): If a hidden value stands ONLY in free text, and nowhere under a hidden field, name, or value key of that source, the app cannot know that it is one (true for every item; not a gap in the walk) — now without the case in Rule 2b (items about a hidden field from non-definition sources such as `sql`, whose text and scalars except `unit`/`grain`/`variant`/`direction` are collected and removed, and the item is marked unusable with `MSG-PRV-01`).
 - Backlog: `BL-G5-13` (check `unit`/`grain` values at pack import).
@@ -62,3 +67,6 @@
 - `item_gate._empty_value` now returns a non-required field's own default (`get_default(call_default_factory=True)`) when empty (`None`, `""`, `[]`, `{}`, `()`, or `False` for `_APP`), and raises `GateRefused(MSG-PRV-01)` for any non-empty default; fixes `content_sha256: str = ""` failing Pydantic validation (`MSG-KNW-52`, 12/13 RUN 20 failures).
 - `test_empty_value_covers_every_gate_rule_kind` now builds and `model_validate`s real `Grain`, `ItemSource`, `InputHash`, `Provenance`, and `KnowledgeItem` models and checks that non-empty defaults (`version`, `traceable`, `usable`) raise `GateRefused`.
 - `test_pack_item_keeps_its_fields_across_all_free_text_rules[scope]` updated per fix19c Finding 3 ("scope siblings collected"): `ITEM_RULES.scope` sibling is asserted absent in `[scope]` and present in `[content]`.
+
+## FINAL REVIEW 2026-12-23
+- tests on e1c4e5b gate_in 97, gate_out 22, refresh 112, 0 skips (run-G5-files21-top); Neon PASS; Astra: old blocker closed, new point overruled because rule 1 lets the whole word list stay for KEY text and 2c speaks of CONTENT (BL-G5-21).

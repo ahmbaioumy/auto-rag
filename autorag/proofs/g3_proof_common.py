@@ -83,10 +83,26 @@ def dependency_inventory() -> dict[str, Any]:
     return {"count": len(rows), "sha256": sha256_bytes(json.dumps(rows).encode("utf-8"))}
 
 
+def guard_ok(guard: dict[str, Any]) -> bool:
+    """Guards active AND (standard user OR CI-elevated runner). CI_ELEVATED: GITHUB_ACTIONS never lets a GATE pass; the aggregate rejects such parts."""
+    return bool(guard["active"] and (guard["standard_user"] or guard.get("ci_elevated", False)))
+
+
+def ci_only_part(doc: dict[str, Any]) -> bool:
+    """True when a part file was produced elevated or on CI (standard_user false / ci_elevated true): never gate evidence. Missing fields count as not standard."""
+    off = doc.get("offline", {})
+    return bool(off.get("ci_elevated", False)) or off.get("standard_user") is not True
+
+
 @contextmanager
 def offline_guard() -> Iterator[dict[str, Any]]:
     """Sockets blocked in this process, discovery/SQL connection entry points forbidden; yields the measured activation record."""
-    record: dict[str, Any] = {"standard_user": not elevated(), "scope": settings()["notes"]["guard_scope"]}
+    is_elevated = elevated()
+    record: dict[str, Any] = {
+        "standard_user": not is_elevated,
+        "ci_elevated": is_elevated and os.environ.get("GITHUB_ACTIONS") == "true",
+        "scope": settings()["notes"]["guard_scope"],
+    }
     with ExitStack() as stack:
         stack.enter_context(g3_netguard.sockets_blocked())
         targets: list[tuple[Any, str]] = [(discovery, "scan"), (sql_connector.ReadOnlySqlConnector, "__init__"), (g3_fixture, "create_engine")]

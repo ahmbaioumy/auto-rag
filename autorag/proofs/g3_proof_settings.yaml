@@ -39,29 +39,20 @@ notes:                               # texts written into evidence files (kept o
   repeat_compared: "payload files, manifests and reports, byte for byte, from an independent rebuild in a separate root"
   repeat_volatile: "run_info (generated, seconds, revision)"
   aggregate_title: "G3 knowledge S6 (aggregate of the parts)"
-  scan_scope: "every file under g3_evidence (names, raw text, decoded text, HTML text and attributes, JSON strings) and G3-EVIDENCE.md; the pack-rendered fixture reports are checked against the fixture's own hidden names (ordinary words of the definitions can equal a sensitive column of the separate live database)"
+  scan_scope: "every file under g3_evidence and G3-EVIDENCE.md, against the full fixture and live forbidden-name set using every detector"
   guard_scope: "this Python process only; native SQL clients are never started by the proof"
   read_path: "a pinned generation is verified at startup, rollback and activate, not on every read"
   crash_supplement: "in-process simulated kills: autorag/tests/test_g3_store.py (TestKillPointsKNWATOM001)"
   plugin_not_applicable: "not applicable: the pack manifest declares no plugins"
   plugin_unexpected: "UNEXPECTED_PLUGIN"
-fixture_scoped_reports: ["knowledge_report_gen1.html", "knowledge_report_gen2.html"]   # exact report filenames whose prose may contain fixture-pack words (see scan_evidence)
-fixture_definition_prose:
-  files: ["definitions.yaml", "dated_definitions.yaml", "field_map.yaml"]
-  prose_fields: ["meaning", "description", "definition"]
-  id_sections: ["standard_fields", "fields", "dimensions", "time_columns"]
-  kpi_sections: ["kpis", "items", "rebuild_items"]
-  id_keys: ["id", "subject"]
-  formula_keys: ["formula"]
-  variant_containers: ["formula_variants"]
-  prefixes: ["", "Meaning: ", "Description: ", "Definition: ", "About: ", "Installed pack file kpis/", "Installed pack file standard_fields/", "Formula as written (for reading only): "]
-  hidden_html_tags: ["script", "style", "head"]
 kit_benchmark_line: "Verified metric with composite"
 changed_definition:                 # the gen 2 pack copy: one formula changed (a different formula hash, a different answer)
   file: definitions.yaml
   find: "NET_SALES = sales_amount - returns_amount"
   replace: "NET_SALES = sales_amount - returns_amount - returns_amount"
   subject: NET_SALES
+report_sanitization:
+  replacements: {email: synthetic_message, phone: synthetic_voice_line}
 expected:
   metric_cases: ["CORE-METRIC-02-G3-01", "CORE-METRIC-02-G3-02", "CORE-METRIC-02-G3-03", "CORE-METRIC-02-G3-04", "CORE-METRIC-02-G3-05", "CORE-METRIC-02-G3-06", "CORE-METRIC-02-G3-07", "CORE-METRIC-02-G3-08", "CORE-METRIC-02-G3-09"]
   oracle_numeric_cases: ["KNW-DIV-001", "KNW-DIV-002", "CORE-METRIC-02-G3-01", "CORE-METRIC-02-G3-03", "CORE-METRIC-02-G3-05", "CORE-METRIC-02-G3-06", "CORE-METRIC-02-G3-07", "CORE-METRIC-02-G3-09"]

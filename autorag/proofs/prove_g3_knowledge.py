@@ -271,10 +271,9 @@ def run_repeat(checks: common.Checks, clock: common.Clock, out_dir: Path) -> dic
             store.publish_items(imp2.items, hidden_names=imp2.hidden_names)
             now = {"gen1_items_sha256": common.sha256_file(store.gen_dir(1) / ks.ITEMS_FILE_NAME), "gen2_items_sha256": common.sha256_file(store.gen_dir(2) / ks.ITEMS_FILE_NAME),
                    "gen1_manifest_sha256": common.sha256_file(store.gen_dir(1) / ks.MANIFEST_NAME), "gen2_manifest_sha256": common.sha256_file(store.gen_dir(2) / ks.MANIFEST_NAME)}
+            report_paths, _rendered_items, _sanitized_count = life.write_sanitized_fixture_reports(tmp / "repeat_reports", as_of, svc)
             for gen in (1, 2):
-                with store.reader_for(gen) as reader:
-                    page = kp.render_report(reader.read_items(), hidden_names=imp1.hidden_names, as_of=as_of, config_service=svc, generation=gen)
-                now[f"gen{gen}_report_sha256"] = common.sha256_bytes(page.encode("utf-8"))
+                now[f"gen{gen}_report_sha256"] = common.sha256_file(report_paths[gen])
         old = before["lifecycle"]
         checks.add("fixture_payloads_equal", now["gen1_items_sha256"] == old["gen1_items_sha256"] and now["gen2_items_sha256"] == old["gen2_items_sha256"], rebuilt=now)
         checks.add("fixture_manifests_equal", now["gen1_manifest_sha256"] == old["gen1_manifest_sha256"] and now["gen2_manifest_sha256"] == old["gen2_manifest_sha256"])
@@ -303,7 +302,7 @@ def run_part(name: str, out_dir: Path) -> int:
     checks, clock = common.Checks(), common.Clock()
     data: dict[str, Any] = {}
     with common.offline_guard() as guard, common.strings_read_once():
-        checks.add("offline_guards", guard["active"] and guard["standard_user"], **guard)
+        checks.add("offline_guards", common.guard_ok(guard), **guard)
         try:
             data = runners[name](checks, clock, out_dir)
         except Exception as exc:  # noqa: BLE001 - recorded by class only: a message could carry a name
@@ -340,6 +339,8 @@ def run_all(out_dir: Path) -> int:
             problems.append({"part": name, "problem": "stale_revision"})
         if not doc["run_info"]["within_cap"]:
             problems.append({"part": name, "problem": "over_time_cap"})
+        if common.ci_only_part(doc):  # CI_ELEVATED: recorded, but never gate evidence
+            problems.append({"part": name, "problem": "ci_elevated_not_gate_evidence"})
         parts[name] = {"result": doc["result"], "checks": len(ids), "expected_checks": len(doc["expected_check_ids"]), "missing": missing, "stale": stale,
                        "command": doc["run_info"]["command"], "within_cap": doc["run_info"]["within_cap"], "file": f"proof_part_{name}.json"}
     inv_path = out_dir / "test_inventory.json"
@@ -451,105 +452,14 @@ def _all_names(tmp: Path) -> set[str]:
     return fixture | live
 
 
-def _add_rendered_variants(out: set[str], value: Any, prefixes: list[str]) -> None:
-    if isinstance(value, str) and value.strip():
-        for prefix in prefixes:
-            out.add(leak.fold(f"{prefix}{value}"))
-
-
-def _collect_definition_nodes(doc: Any, cfg: dict[str, Any], out: set[str]) -> None:
-    if not isinstance(doc, dict):
-        return
-    prefixes = list(cfg["prefixes"])
-    prose_fields = list(cfg["prose_fields"])
-    id_keys = list(cfg["id_keys"])
-    formula_keys = list(cfg["formula_keys"])
-    variant_containers = list(cfg["variant_containers"])
-
-    for section in cfg["id_sections"]:
-        mapping = doc.get(section)
-        if not isinstance(mapping, dict):
-            continue
-        for key, entry in mapping.items():
-            _add_rendered_variants(out, str(key), prefixes)
-            if isinstance(entry, dict):
-                for field in prose_fields:
-                    _add_rendered_variants(out, entry.get(field), prefixes)
-
-    for section in cfg["kpi_sections"]:
-        rows = doc.get(section)
-        if not isinstance(rows, list):
-            continue
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            for key in id_keys:
-                _add_rendered_variants(out, row.get(key), prefixes)
-            for field in prose_fields:
-                _add_rendered_variants(out, row.get(field), prefixes)
-            for key in formula_keys:
-                raw_formula = row.get(key)
-                if isinstance(raw_formula, str) and raw_formula.strip():
-                    for variant in (raw_formula, f'"{raw_formula}"', f'"({raw_formula})"'):
-                        _add_rendered_variants(out, variant, prefixes)
-            for container in variant_containers:
-                variants = row.get(container)
-                if isinstance(variants, dict):
-                    for vrow in variants.values():
-                        if isinstance(vrow, dict):
-                            for field in prose_fields:
-                                _add_rendered_variants(out, vrow.get(field), prefixes)
-
-
-def _pack_definition_text_nodes() -> set[str]:
-    """Folded exact visible definition strings read from parsed YAML definition inputs (never comments or research notes)."""
-    cfg = common.settings()["fixture_definition_prose"]
-    allowed_names = set(cfg["files"])
-    candidates = [
-        p
-        for root in (common.PACK, common.wfm_pack(), common.G3_DIR)
-        for p in root.iterdir()
-        if p.is_file() and p.name in allowed_names
-    ]
-    out: set[str] = set()
-    for path in candidates:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        _collect_definition_nodes(doc, cfg, out)
-    return out
-
-
 def scan_evidence(out_dir: Path, evidence_md: Path) -> dict[str, Any]:
-    """Every file is scanned against every independent name (including all file names), with all detectors.
-
-    In the exact pack-rendered fixture reports (settings: `fixture_scoped_reports`), a hit is allowed ONLY when it is
-    inside a visible HTML text node (never an attribute, comment, or hidden tag), is not a fixture-hidden name, is not a
-    dot/bracket-qualified identifier, and the exact folded text node is an independently established definition string
-    from the pack's YAML definition inputs (never comments or research notes).
-    """
+    """Scan every evidence file against the full fixture and live forbidden-name set."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        fixture, live = _name_sets(Path(tmp))
-    cfg = common.settings()
-    exact_reports = set(cfg["fixture_scoped_reports"])
-    hidden_tags = list(cfg["fixture_definition_prose"]["hidden_html_tags"])
-    all_names = fixture | live
-    allowed_nodes = _pack_definition_text_nodes()
+        all_names = _all_names(Path(tmp))
     files = [(p.relative_to(out_dir).as_posix(), p.read_bytes()) for p in evidence_files(out_dir)]
     if evidence_md.exists():
         files.append((evidence_md.name, evidence_md.read_bytes()))
-    scoped = [f for f in files if f[0] in exact_reports]
-    rest = [f for f in files if f[0] not in exact_reports]
-    parts = [
-        leak.scan_files(rest, all_names),
-        leak.scan_exempt_html_files(scoped, all_names, fixture, allowed_nodes, hidden_tags),
-    ]
-    merged = {key: parts[0][key] + parts[1][key] for key in ("files_scanned", "files_with_hits")}
-    merged["hits_by_representation"] = {k: parts[0]["hits_by_representation"][k] + parts[1]["hits_by_representation"][k] for k in leak.REPRESENTATIONS}
-    merged.update(names_checked=len(all_names), names_checked_fixture_scope=len(all_names), files_fixture_scoped=len(scoped),
-                  tolerated_pack_words=len(allowed_nodes), clean=all(p["clean"] for p in parts))
-    first = [p["first_hit_file"] for p in parts if p["first_hit_file"]]
-    merged["first_hit_file"] = min(first) if first else None
-    return merged
-
+    return leak.scan_files(files, all_names)
 
 def run_finalize(out_dir: Path, evidence_md: Path) -> int:
     """Hidden-name attestation, then the checksum file. Order matters: the attestation is part of the checksummed set; the checksum file

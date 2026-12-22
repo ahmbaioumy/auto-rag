@@ -1,6 +1,7 @@
 {
   "amendment_coverage": {
     "A2_pins_gc_orphans_version": {
+      "missing_patterns": [],
       "patterns": [
         "TestPinsAndGC",
         "TestOrphansKNWORPH001",
@@ -10,12 +11,14 @@
       "tests_matched": 12
     },
     "A3_commit_order_and_kill_points": {
+      "missing_patterns": [],
       "patterns": [
         "TestKillPointsKNWATOM001"
       ],
-      "tests_matched": 11
+      "tests_matched": 12
     },
     "B1_B4_numbering_pins_rollback": {
+      "missing_patterns": [],
       "patterns": [
         "TestNumbering",
         "test_rollfwd_001",
@@ -25,6 +28,7 @@
       "tests_matched": 15
     },
     "B2_B3_stale_markers_and_orphans": {
+      "missing_patterns": [],
       "patterns": [
         "TestStaleMarkers",
         "TestPinLivenessR2",
@@ -33,6 +37,7 @@
       "tests_matched": 13
     },
     "B5_C2_division_form": {
+      "missing_patterns": [],
       "patterns": [
         "test_07_the_division_form_in_the_tsql_dialect_uses_float_and_nullif",
         "test_nullif_cast_division_form_of_sc_10_5"
@@ -40,6 +45,7 @@
       "tests_matched": 2
     },
     "B6_guards_execute_plans": {
+      "missing_patterns": [],
       "patterns": [
         "test_07_ratio_is_sum_over_sum_in_the_contract_division_form",
         "test_03_pre_aggregated_blocks_combine_per_group"
@@ -47,12 +53,14 @@
       "tests_matched": 2
     },
     "B8_hidden_ids_first_reference": {
+      "missing_patterns": [],
       "patterns": [
         "TestHiddenIds"
       ],
       "tests_matched": 11
     },
     "C1_formula_outcomes": {
+      "missing_patterns": [],
       "patterns": [
         "TestWfmPackFormulas",
         "TestNeutralPackFormulas"
@@ -60,6 +68,7 @@
       "tests_matched": 6
     },
     "C3_lock_takeover": {
+      "missing_patterns": [],
       "patterns": [
         "TestLockTakeoverRaceF1",
         "TestKernelLockR1"
@@ -67,6 +76,7 @@
       "tests_matched": 9
     },
     "C4_scope_and_date": {
+      "missing_patterns": [],
       "patterns": [
         "TestAnswerKeyVectors",
         "TestIncomparableScopes"
@@ -74,6 +84,7 @@
       "tests_matched": 19
     },
     "C5_admin_preserved": {
+      "missing_patterns": [],
       "patterns": [
         "TestAdminItemSurvivesRebuild",
         "TestAdminConflict"
@@ -81,6 +92,7 @@
       "tests_matched": 20
     },
     "C7_authority_order": {
+      "missing_patterns": [],
       "patterns": [
         "TestAuthorityOrder",
         "TestAuthorityAndTrust"
@@ -88,6 +100,7 @@
       "tests_matched": 6
     },
     "C8_hash_semantics": {
+      "missing_patterns": [],
       "patterns": [
         "test_literal_type_and_digits_are_kept",
         "test_dialect_is_part_of_the_hash_and_is_recorded"
@@ -95,6 +108,7 @@
       "tests_matched": 2
     },
     "oracle_independence": {
+      "missing_patterns": [],
       "patterns": [
         "test_g3_oracle",
         "test_untraceable_only_active_candidate_refuses"
@@ -102,16 +116,18 @@
       "tests_matched": 7
     },
     "property_loops_seeded": {
+      "missing_patterns": [],
       "patterns": [
         "TestProperties"
       ],
       "tests_matched": 7
     },
     "s6_proof_gates": {
+      "missing_patterns": [],
       "patterns": [
         "TestProofGates"
       ],
-      "tests_matched": 10
+      "tests_matched": 19
     }
   },
   "matched_test_names": {
@@ -139,6 +155,7 @@
       "TestKillPointsKNWATOM001::test_kill_4_after_rename_to_version_folder_before_the_meta_commit",
       "TestKillPointsKNWATOM001::test_kill_4_with_a_reader_running",
       "TestKillPointsKNWATOM001::test_kill_5_after_the_meta_transaction_new_generation_is_active",
+      "TestKillPointsKNWATOM001::test_kill_5_recovery_succeeds_with_8_readers_at_the_product_lock_wait",
       "TestKillPointsKNWATOM001::test_kill_6_after_release_no_lock_remains",
       "TestKillPointsKNWATOM001::test_there_are_exactly_six_kill_points"
     ],
@@ -293,147 +310,191 @@
       "TestProofGates::test_a_part_over_its_time_cap_fails_even_when_every_check_passed",
       "TestProofGates::test_all_expected_checks_passing_is_a_pass",
       "TestProofGates::test_an_empty_run_fails_the_part",
+      "TestProofGates::test_ci_flag_on_a_standard_user_is_not_ci_elevated",
+      "TestProofGates::test_elevated_with_ci_is_recorded_as_ci_elevated_and_standard_user_false",
+      "TestProofGates::test_elevated_without_ci_fails_the_offline_guard_check",
       "TestProofGates::test_every_part_has_a_non_empty_expected_inventory",
+      "TestProofGates::test_the_aggregate_refuses_a_failing_inventory",
+      "TestProofGates::test_the_aggregate_refuses_a_missing_inventory",
       "TestProofGates::test_the_aggregate_refuses_a_missing_part_file",
       "TestProofGates::test_the_aggregate_refuses_a_stale_part_file",
+      "TestProofGates::test_the_aggregate_rejects_a_ci_elevated_part_as_gate_evidence",
+      "TestProofGates::test_the_aggregate_rejects_a_part_with_standard_user_false_even_without_the_ci_flag",
       "TestProofGates::test_the_amendment_patterns_are_all_listed_and_non_empty",
+      "TestProofGates::test_the_inventory_refuses_partial_amendment_group_match",
+      "TestProofGates::test_the_inventory_refuses_skipped_only_coverage",
       "TestProofGates::test_the_only_volatile_block_is_run_info"
     ]
   },
   "result": "PASS",
+  "run_info": {
+    "generated": "2026-12-22T09:45:01+00:00",
+    "revision": {
+      "bound_file_sha256": {
+        "autorag/engine/knowledge_model.py": "00e59aba6bfb46236d727722ef820d718bf576de0ae759917a79fa4e792835ea",
+        "autorag/engine/metric_guards.py": "74f50d3c956edc6c271973c68c15ca5ea26bc073dedfe43145b5c2add6c63fe7",
+        "autorag/proofs/g3_import_probe.py": "38a7728f44556366e2961945ed0e3ee521fe5f5be6ac1ee120bcd8f098e84b7b",
+        "autorag/proofs/g3_leakscan.py": "2e5ddb0dc7353b03b073564a40a6601bdc9dbd7008027a565cb5e38cdc75527b",
+        "autorag/proofs/g3_proof_child.py": "727a1ffe6400538e035ca9574ce427ad860d5a6a53725f7ba6752c017a544c97",
+        "autorag/proofs/g3_proof_common.py": "1acc92d6482b0b0819e1a336fba8874dbfc6ce6f11e05c33c4caebfdf6cd93d7",
+        "autorag/proofs/g3_proof_crash.py": "d474b14d67bc2e51fb2717a51f460bb28d70ba28f4d790fa91773700b4114ac6",
+        "autorag/proofs/g3_proof_lifecycle.py": "18750202915f22d10dc3eb9a83f03774bedea9671ece7aa12436a514735cfd48",
+        "autorag/proofs/g3_proof_live.py": "326d5519cdac07be478f9516cfc44441eca1546976602d8729c5eb7b36b531a9",
+        "autorag/proofs/g3_proof_settings.yaml": "a46cd66ce6cca80138e64876b38f33787f7579ccd82d328b7617efed07d58d53",
+        "autorag/proofs/prove_g3_knowledge.py": "99ae2696cd9b887fcd249e2cb0d83f3a17345cda5905f1b216c92d4366b91877"
+      },
+      "changed_tracked_files": 3,
+      "head": "c5e288fe87110b3a8dda6433d1b4240a0d8cb397"
+    }
+  },
   "suites": [
     {
-      "command": "python -m pytest  autorag/tests/test_g3_proof.py ",
+      "command": "pytest autorag/tests/test_g3_proof.py",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "proof",
+      "passed": 57,
       "skipped": 0,
-      "tests": 70
+      "tests": 91
     },
     {
-      "command": "python -m pytest  autorag/tests/test_g3_definition.py ",
+      "command": "pytest autorag/tests/test_g3_definition.py",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "definition",
+      "passed": 82,
       "skipped": 0,
       "tests": 222
     },
     {
-      "command": "python -m pytest  autorag/tests/test_g3_metrics.py -k \"TestNullGroupsAndRowRatios or TestDerivedTablesHaveUniqueColumns\"",
+      "command": "pytest autorag/tests/test_g3_metrics.py (heavy)",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "metrics_heavy",
+      "passed": 12,
       "skipped": 0,
       "tests": 18
     },
     {
-      "command": "python -m pytest  autorag/tests/test_g3_metrics.py -k \"not (TestNullGroupsAndRowRatios or TestDerivedTablesHaveUniqueColumns)\"",
+      "command": "pytest autorag/tests/test_g3_metrics.py (rest)",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "metrics_rest",
+      "passed": 64,
       "skipped": 0,
       "tests": 129
     },
     {
-      "command": "python -m pytest  autorag/tests/test_g3_resolve.py autorag/tests/test_g3_report.py ",
+      "command": "pytest autorag/tests/test_g3_report.py autorag/tests/test_g3_resolve.py",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "resolve_report",
+      "passed": 82,
       "skipped": 0,
       "tests": 131
     },
     {
-      "command": "python -m pytest  autorag/tests/test_g3_import.py autorag/tests/test_g3_model.py ",
+      "command": "pytest autorag/tests/test_g3_import.py autorag/tests/test_g3_model.py",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "import_model",
+      "passed": 104,
       "skipped": 0,
       "tests": 108
     },
     {
-      "command": "python -m pytest  autorag/tests/test_g3_formula.py ",
+      "command": "pytest autorag/tests/test_g3_formula.py",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "formula",
+      "passed": 66,
       "skipped": 0,
       "tests": 700
     },
     {
-      "command": "python -m pytest  autorag/tests/test_g3_store.py ",
+      "command": "pytest autorag/tests/test_g3_store.py",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "store",
+      "passed": 130,
       "skipped": 0,
-      "tests": 185
+      "tests": 186
     },
     {
-      "command": "python -m pytest  autorag/tests/test_g3_tsql_parity.py ",
-      "errors": 0,
-      "exit_code": 0,
-      "failures": 0,
-      "label": "tsql_parity",
-      "skipped": 0,
-      "tests": 52
-    },
-    {
-      "command": "python -m pytest  autorag/tests/test_g3_oracle.py autorag/tests/test_g3_fixture.py ",
+      "command": "pytest autorag/tests/test_g3_fixture.py autorag/tests/test_g3_oracle.py",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "oracle_fixture",
+      "passed": 42,
       "skipped": 0,
       "tests": 42
     },
     {
-      "command": "python -m pytest  autorag/tests/test_g2_report.py ",
+      "command": "pytest autorag/tests/test_g3_tsql_parity.py",
+      "errors": 0,
+      "exit_code": 0,
+      "failures": 0,
+      "label": "tsql_parity",
+      "passed": 14,
+      "skipped": 11,
+      "tests": 358
+    },
+    {
+      "command": "pytest autorag/tests/test_g2_report.py",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "g2_report",
+      "passed": 89,
       "skipped": 0,
       "tests": 89
     },
     {
-      "command": "python -m pytest  autorag/tests/test_g2_discovery.py autorag/tests/test_g2_join_evidence.py autorag/tests/test_g2_fixture_static.py autorag/tests/test_g2_catalog_golden.py autorag/tests/test_g2_sensitive.py ",
+      "command": "pytest autorag/tests/test_g2_*.py",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "g2_other",
+      "passed": 258,
       "skipped": 1,
       "tests": 259
     },
     {
-      "command": "python -m pytest  autorag/tests/test_c3_company_api.py autorag/tests/test_check_kit.py autorag/tests/test_ci_workflow.py autorag/tests/test_config.py autorag/tests/test_core_purity.py autorag/tests/test_egress_and_audit.py autorag/tests/test_engine_import_guard.py autorag/tests/test_literal_scan.py autorag/tests/test_live_sql_proof.py autorag/tests/test_llm_loopback.py ",
+      "command": "pytest other1",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "other1",
+      "passed": 105,
       "skipped": 1,
       "tests": 113
     },
     {
-      "command": "python -m pytest  autorag/tests/test_manifest.py autorag/tests/test_model_adapter.py autorag/tests/test_native_tools.py autorag/tests/test_off_fwd_016.py autorag/tests/test_oi35_pytds_tls.py autorag/tests/test_pack_validator.py autorag/tests/test_pc_inventory.py autorag/tests/test_proof_paths.py autorag/tests/test_pub_feas_023.py ",
+      "command": "pytest other2",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "other2",
+      "passed": 71,
       "skipped": 0,
       "tests": 73
     },
     {
-      "command": "python -m pytest  autorag/tests/test_sql_connector.py autorag/tests/test_sql_fixture_behavior.py autorag/tests/test_sql_fixture_static.py autorag/tests/test_sql_guard.py autorag/tests/test_tds_tls_getters.py autorag/tests/test_vertical_slice.py autorag/tests/test_zero_egress.py ",
+      "command": "pytest 7 SQL modules",
       "errors": 0,
       "exit_code": 0,
       "failures": 0,
       "label": "sql_trio_other",
+      "passed": 72,
       "skipped": 0,
       "tests": 164
     }
