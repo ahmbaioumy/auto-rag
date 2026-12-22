@@ -808,5 +808,47 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
         self.assertEqual(idx.grouped_search("public_part", intern, limit=5, query_vector=[1.0, 0.0]), [])
 
 
+class TestStep5QuestionLimit(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]})
+
+    def test_doc_question_over_128_incl_special_tokens_refuses_msg_doc_13_in_words(self) -> None:
+        # 127 words + 2 special tokens (<s>, </s>) = 129 > 128
+        words = [f"q{i}" for i in range(127)]
+        tok = TestStep4TokenizerCuttingVectorsAndAcl._build_word_tokenizer(self.tmp, words, max_length=128)
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "p.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="P", text="q0 q1"),),
+            text="q0 q1",
+            raw_sha256="a" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(doc, doc_id="d1", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
+        idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0]] * len(cut.pieces), model_hash="m1")
+
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+        long_q = " ".join(words)
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+            idx.grouped_search(long_q, analyst, limit=5, query_vector=[1.0, 0.0], tokenizer=tok)
+        self.assertEqual(ctx.exception.message_id, "MSG-DOC-13")
+        msg = str(ctx.exception).lower()
+        self.assertIn("words", msg)
+        self.assertIn("127", msg)
+        self.assertNotIn("tokens", msg)
+
+    def test_data_question_same_length_succeeds_unaffected(self) -> None:
+        from autorag.engine.sql_guard import validate_select
+
+        cols = ", ".join(f"c{i}" for i in range(127))
+        sql = f"SELECT {cols} FROM dbo.Sales"
+        checked = validate_select(sql, svc=self.svc)
+        self.assertIn("SELECT", checked.upper())
+
+
 if __name__ == "__main__":
     unittest.main()

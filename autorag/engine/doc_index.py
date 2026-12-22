@@ -8,6 +8,7 @@ abstract interface plus a refusal when the model folder is absent; no vectors ar
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from abc import ABC, abstractmethod
@@ -173,6 +174,34 @@ class DocIndex:
         self._conn.execute("DELETE FROM temp.allowed_ids")
         return [Hit(chunk_id=str(cid), score=-float(raw), rank=pos) for pos, (cid, raw) in enumerate(found, start=1)]
 
+    def _validate_doc_query_length(
+        self,
+        query: str,
+        *,
+        provider: EmbeddingProvider | None,
+        tokenizer: Any | None,
+    ) -> None:
+        from autorag.engine.embedding_adapter import count_tokens_with_special
+
+        tok_count: int | None = None
+        limit_tokens = int(self._svc.load().get("retrieval.chunk_max_tokens"))
+        if provider is not None and hasattr(provider, "count_query_tokens"):
+            tok_count = int(provider.count_query_tokens(query))
+            if hasattr(provider, "max_seq_length"):
+                limit_tokens = min(limit_tokens, int(provider.max_seq_length))
+        elif tokenizer is not None:
+            tok_count = count_tokens_with_special(tokenizer, query)
+            trunc = getattr(tokenizer, "truncation", None)
+            if isinstance(trunc, dict) and isinstance(trunc.get("max_length"), int):
+                limit_tokens = min(limit_tokens, int(trunc["max_length"]))
+
+        if tok_count is not None and tok_count > limit_tokens:
+            words = len(query.split())
+            reserve = int(self._svc.engine_setting("doc_ingest", "special_token_reserve"))
+            usable = max(1, limit_tokens - reserve)
+            max_words = max(1, math.floor(words * (usable / tok_count)))
+            refuse(self._svc, "MSG-DOC-13", words=words, max_words=max_words)
+
     def _get_meta(self, key: str) -> str | None:
         row = self._conn.execute(f"SELECT value FROM {self._meta} WHERE key = ?", (key,)).fetchone()
         return str(row[0]) if row is not None else None
@@ -281,9 +310,11 @@ class DocIndex:
         limit: int,
         query_vector: Sequence[float] | None = None,
         provider: EmbeddingProvider | None = None,
+        tokenizer: Any | None = None,
     ) -> list[ParentHit]:
         if limit < 1:
             return []
+        self._validate_doc_query_length(query, provider=provider, tokenizer=tokenizer)
         mode = self._get_meta(str(_setting(self._svc, "meta_mode_key")))
         words_mode = str(self._svc.engine_setting("doc_ingest", "index_mode_words"))
         if (query_vector is not None or provider is not None) and mode == words_mode:

@@ -248,8 +248,15 @@ class OnnxEmbeddingAdapter:
         return self._artifacts.dimension
 
     @property
+    def max_seq_length(self) -> int:
+        return self._max_seq_length
+
+    @property
     def artifacts(self) -> VerifiedModelArtifacts:
         return self._artifacts
+
+    def count_query_tokens(self, text: str) -> int:
+        return count_tokens_with_special(self._tokenizer, text)
 
     def embed(self, texts: list[str] | tuple[str, ...]) -> list[list[float]]:
         if not texts:
@@ -276,6 +283,19 @@ class OnnxEmbeddingAdapter:
         norms = np.linalg.norm(pooled, axis=1, keepdims=True)
         normalized = pooled / np.maximum(norms, self._norm_epsilon)
         return [[float(x) for x in row] for row in normalized.tolist()]
+
+
+def count_tokens_with_special(tokenizer: Any, text: str) -> int:
+    """Count tokens including special tokens without truncating to max_length."""
+    trunc = getattr(tokenizer, "truncation", None)
+    max_len = trunc.get("max_length") if isinstance(trunc, dict) else None
+    if max_len is not None:
+        tokenizer.no_truncation()
+    try:
+        return len(tokenizer.encode(text, add_special_tokens=True).ids)
+    finally:
+        if max_len is not None:
+            tokenizer.enable_truncation(max_length=int(max_len))
 
 
 def _read_tokenizer_limits(
@@ -362,6 +382,7 @@ __all__ = [
     "VerifiedModelArtifacts",
     "assert_telemetry_disabled_first",
     "check_forbidden_network_clients",
+    "count_tokens_with_special",
     "create_ort_session",
     "load_onnx_adapter",
     "verify_model_manifest",
