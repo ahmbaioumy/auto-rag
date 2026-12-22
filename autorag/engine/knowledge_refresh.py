@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -13,8 +14,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
-
-from sqlalchemy import inspect as sqlalchemy_inspect
 
 from autorag.engine import discovery
 from autorag.engine import knowledge_import as ki
@@ -33,6 +32,7 @@ _RUN_FAILED = "failed"
 _DEFAULT_ACL_VERSION = "v0"
 _MSG_PRIVACY = "MSG-PRV-01"
 _UNSET = object()
+_LOG = logging.getLogger(__name__)
 
 
 def _source_fields(items: Sequence[km.KnowledgeItem]) -> tuple[dict[str, list[Any]], bool]:
@@ -324,7 +324,7 @@ class RefreshCoordinator:
         self.store = store
         self._config_service = config_service or ConfigService()
         self._capture_discovery: dict[str, tuple[discovery.Snapshot | None, str, bool]] = {}
-        self._capture_sql_schema: dict[str, tuple[list[dict[str, Any]], dict[str, Any], bool]] = {}
+        self._capture_errors: dict[str, str] = {}
 
     def build_capture(
         self,
@@ -436,7 +436,7 @@ class RefreshCoordinator:
         snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
         """Capture a SQL table using keyset pagination with limit+1 truncation detection."""
-        self._capture_sql_schema.pop(source_id, None)
+        self._capture_errors.pop(source_id, None)
         cfg = self._config_service.load()
         eff_page_size = int(page_size) if page_size is not None else int(cfg.get("refresh_capture.default_sql_page_size"))
         lookahead = int(cfg.get("refresh_capture.lookahead_rows"))
@@ -519,11 +519,6 @@ class RefreshCoordinator:
             snapshot_at=cap.snapshot_at,
         )
         try:
-            schema_fields, schema_sampling = self._discover_sql_schema(connector, table, cfg, len(all_rows))
-            self._capture_sql_schema[source_id] = (schema_fields, schema_sampling, True)
-        except Exception:
-            self._capture_sql_schema[source_id] = ([], {}, False)
-        try:
             catalog_tables: Collection[str] = ()
             catalog_page_rows: int | None = None
             # The catalog is read over the source's own connection, so that connection's settings gate and
@@ -557,14 +552,11 @@ class RefreshCoordinator:
                 catalog_page_rows=catalog_page_rows,
             )
             self._capture_discovery[source_id] = (snap, table, True)
-            direct_schema = self._capture_sql_schema.get(source_id)
             # The items must list every column of the source table, not only the captured ones: the
             # schema hash written at publish is rebuilt from this list when an answer is checked.
             leaf = table.split(".")[-1].strip("[]`\"").casefold()
             scanned = [t for t in snap.tables if t.name.casefold() == leaf]
-            if direct_schema and direct_schema[2]:
-                schema_names = [str(field["name"]) for field in direct_schema[0]]
-            elif len(scanned) == 1:
+            if len(scanned) == 1:
                 schema_names = [col.name for col in scanned[0].columns]
             else:
                 schema_names = [str(name) for name in columns]
@@ -586,92 +578,11 @@ class RefreshCoordinator:
                 source_id=result.source_id, pages=tuple(updated_pages), cursor=result.cursor,
                 completeness=result.completeness, snapshot_at=result.snapshot_at,
             )
-        except Exception:
+        except Exception as exc:
+            # Fail closed: no columns means "unknown"; the error type reaches the admin record at publish.
             self._capture_discovery[source_id] = (None, table, False)
-            direct_schema = self._capture_sql_schema.get(source_id)
-            if direct_schema is not None and direct_schema[2] and direct_schema[0]:
-                schema = {str(field["name"]): None for field in direct_schema[0]}
-                updated_pages = []
-                for page in result.pages:
-                    enriched = []
-                    for raw_item in page.records:
-                        item = raw_item
-                        if isinstance(item, km.KnowledgeItem):
-                            content = dict(item.content)
-                            content["schema"] = schema
-                            item = item.model_copy(update={"content": content})
-                        enriched.append(item)
-                    updated_pages.append(rc.CapturedPage(
-                        source_id=page.source_id, records=tuple(enriched), next_cursor=page.next_cursor, complete=page.complete
-                    ))
-                result = rc.SourceCapture(
-                    source_id=result.source_id, pages=tuple(updated_pages), cursor=result.cursor,
-                    completeness=result.completeness, snapshot_at=result.snapshot_at,
-                )
+            self._capture_errors[source_id] = type(exc).__name__
         return result
-
-    def _discover_sql_schema(
-        self,
-        connector: Any,
-        table: str,
-        cfg: EngineConfig,
-        population_rows: int,
-    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """Read checked column metadata and bounded value samples through the verified SQL connector."""
-        engine = getattr(connector, "_engine", None)
-        if engine is None or not getattr(connector, "_connection_verified", False):
-            raise ValueError("SQL connector is not verified")
-        parts = [part.strip().strip("[]`\"") for part in str(table).split(".")]
-        if not parts or len(parts) > 2 or any(not part or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", part) for part in parts):
-            raise ValueError("Unidentifiable SQL table")
-        table_name = parts[-1]
-        schema_name = parts[-2] if len(parts) == 2 else None
-        inspected = sqlalchemy_inspect(engine).get_columns(table_name, schema=schema_name)
-        if not inspected:
-            raise ValueError("SQL table has no readable columns")
-        quote = (lambda name: "[" + name.replace("]", "]]" ) + "]") if connector._dialect != "sqlite" else (lambda name: '"' + name.replace('"', '""') + '"')
-        table_ref = ".".join(quote(part) for part in parts)
-        sample_cap = int(self._config_service.engine_setting("discovery_catalog", "value_check_rows"))
-        min_rows = int(cfg.get("auto_build.min_value_check_rows"))
-        if connector._dialect == "tsql":
-            sql = f"SELECT TOP {sample_cap} * FROM {table_ref}"
-        else:
-            sql = f"SELECT * FROM {table_ref} LIMIT {sample_cap}"
-        sampled_rows = connector.execute_query(sql)
-        policy = sensitive.build_policy(cfg, self._config_service)
-        fields: list[dict[str, Any]] = []
-        for column in inspected:
-            name = str(column.get("name") or "")
-            if not name:
-                raise ValueError("SQL column name unreadable")
-            values: list[Any] = []
-            for row in sampled_rows:
-                found = next((value for key, value in row.items() if str(key).casefold() == name.casefold()), None)
-                if found is not None:
-                    values.append(found)
-            if policy.name_match(name):
-                verdict_sensitive, reason = True, "name"
-            elif values and len(values) < min_rows:
-                verdict_sensitive, reason = True, "too_few_values"
-            else:
-                verdict = policy.classify_column(name, values)
-                verdict_sensitive, reason = bool(verdict.sensitive), verdict.reason
-            fields.append({
-                "name": name,
-                "type_name": str(column.get("type") or "unknown"),
-                "checked": True,
-                "unreadable": False,
-                "sensitive": verdict_sensitive,
-                "reason": reason,
-            })
-        return fields, {
-            "method": "read-only SQL connector schema and bounded sample",
-            "sampled_rows": len(sampled_rows),
-            "population_rows": int(population_rows),
-            "sample_limit": sample_cap,
-            "minimum_non_null_rows": min_rows,
-            "rule": "name match is sensitive; fewer than minimum non-null sample rows is sensitive; otherwise SensitivePolicy value classification",
-        }
 
     @staticmethod
     def _validate_capture(
@@ -724,10 +635,10 @@ class RefreshCoordinator:
         results: dict[str, dict[str, Any]] = {}
         try:
             policy = sensitive.build_policy(cfg, self._config_service)
-            policy_error = False
-        except Exception:
+            policy_error = ""
+        except Exception as exc:
             policy = None
-            policy_error = True
+            policy_error = type(exc).__name__
         for source_id, source_items in grouped.items():
             content_hash, schema_hash, columns, complete = _classification_hashes(source_id, source_items)
             fields: list[dict[str, Any]] = []
@@ -736,38 +647,38 @@ class RefreshCoordinator:
             state = "unknown"
             try:
                 if policy_error:
-                    raise RuntimeError("classification policy unavailable")
+                    raise RuntimeError(f"classification policy unavailable: {policy_error}")
                 discovery_entry = self._capture_discovery.get(source_id) if source_id in refreshed_ids else None
                 if discovery_entry is not None:
                     snap, target_table, scan_ok = discovery_entry
                     matches = [] if snap is None else [t for t in snap.tables if t.name.casefold() == target_table.split(".")[-1].strip("[]`\"").casefold()]
                     blocked = {"not_checked", "limit_reached", "scan_possibly_incomplete", "catalog_query_denied"}
-                    if not scan_ok or len(matches) != 1 or any(b.reason_id in blocked for b in (snap.blind_spots if snap else [])):
+                    if not scan_ok:
+                        error_type = self._capture_errors.get(source_id)
+                        reason = f"scan_failed:{error_type}" if error_type else "incomplete"
+                    elif len(matches) != 1 or any(b.reason_id in blocked for b in (snap.blind_spots if snap else [])):
                         reason = "incomplete"
                     else:
                         source_columns = matches[0].columns
                         if not source_columns or any(not col.checked or col.unreadable for col in source_columns):
                             reason = "incomplete"
+                        elif any(not col.fill_rate for col in source_columns):
+                            # Empty table or all-NULL column: nothing was judged, so nothing is clean.
+                            reason = "no_values"
                         else:
+                            # Rows whose values were checked (not the rows shown as samples).
                             sampling = {
                                 "method": "discovery.scan",
-                                "sampled_rows": len(matches[0].samples),
+                                "sampled_rows": min(
+                                    int(matches[0].row_count or 0),
+                                    int(cfg.get("auto_build.profile_sample_rows")),
+                                    int(self._config_service.engine_setting("discovery_catalog", "value_check_rows")),
+                                ),
                                 "population_rows": matches[0].row_count,
                             }
                             for col in source_columns:
                                 fields.append({"name": col.name, "sensitive": bool(col.sensitive), "reason": col.sensitive_reason})
                             state = "has" if any(row["sensitive"] for row in fields) else "clean"
-                            schema_hash = hashlib.sha256(json.dumps(
-                                {"source_id": source_id, "columns": sorted((row["name"] for row in fields), key=km.normalize_hidden_name)},
-                                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-                            ).encode("utf-8")).hexdigest()
-                    if state == "unknown":
-                        direct = self._capture_sql_schema.get(source_id)
-                        if direct is not None and direct[2] and direct[0]:
-                            fields = direct[0]
-                            sampling = direct[1]
-                            state = "has" if any(row["sensitive"] for row in fields) else "clean"
-                            reason = None
                             schema_hash = hashlib.sha256(json.dumps(
                                 {"source_id": source_id, "columns": sorted((row["name"] for row in fields), key=km.normalize_hidden_name)},
                                 sort_keys=True, separators=(",", ":"), ensure_ascii=False,
@@ -787,10 +698,10 @@ class RefreshCoordinator:
                         fields.append({"name": name, "sensitive": bool(verdict.sensitive), "reason": verdict.reason})
                     sensitive_names = [row["name"] for row in fields if row["sensitive"]]
                     state = "has" if sensitive_names else "clean"
-            except Exception:
+            except Exception as exc:
                 fields = []
                 state = "unknown"
-                reason = "classification_failed"
+                reason = f"classification_failed:{type(exc).__name__}"
             results[source_id] = {
                 "source_id": source_id,
                 "state": state,
@@ -832,7 +743,8 @@ class RefreshCoordinator:
                     loaded = json.loads(raw_snap.decode("utf-8"))
                     if isinstance(loaded, dict):
                         existing_snaps = {str(k): str(v) for k, v in loaded.items()}
-                except Exception:
+                except (ValueError, UnicodeDecodeError) as exc:
+                    _LOG.error("unreadable %s in active generation: %s", _SNAPSHOTS_FILE_NAME, type(exc).__name__)
                     existing_snaps = {}
             new_snaps = dict(existing_snaps)
             for cap in captures:
@@ -853,7 +765,9 @@ class RefreshCoordinator:
                     loaded = json.loads(raw_classifications.decode("utf-8"))
                     if isinstance(loaded, dict):
                         prior_classifications = loaded
-                except Exception:
+                except (ValueError, UnicodeDecodeError) as exc:
+                    # Carried sources lose their proof and refuse ("not_classified").
+                    _LOG.error("unreadable %s in active generation: %s", _SOURCE_CLASSIFICATIONS_NAME, type(exc).__name__)
                     prior_classifications = {}
             classification_rows = {
                 source_id: prior_classifications[source_id]
@@ -902,8 +816,9 @@ class RefreshCoordinator:
                         source_id=source_id, reason=row.get("reason") or "incomplete",
                         field_names=[f.get("name") for f in row.get("fields", []) if f.get("name")],
                     )
-        except Exception:
-            pass
+        except (OSError, ValueError, KeyError, sqlite3.Error, ks.StoreRefusedError) as exc:
+            # The generation is already published and unknown sources still refuse; only the admin note is missing.
+            _LOG.error("classification refusals of run %s not written to the admin record: %s", run_id, type(exc).__name__)
         return rc.PublicationResult(True, pub.gen_id, tuple(cursors), run_id)
 
     def catch_up_missed_runs(

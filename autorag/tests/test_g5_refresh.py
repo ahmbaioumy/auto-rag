@@ -1790,8 +1790,9 @@ def test_g5_real_discovery_clean_source_answers(tmp_path: Path, path: str) -> No
     assert res.allowed and "Total" in res.answer
 
 
-def test_g5_production_sql_loader_uses_connector_schema_when_catalog_scan_fails(tmp_path: Path, monkeypatch) -> None:
-    """SQL loader classifies real table columns even if catalog discovery cannot enumerate them."""
+def test_g5_production_sql_loader_refuses_when_catalog_scan_fails(tmp_path: Path, monkeypatch) -> None:
+    """D2: no fallback - if the catalog scan fails, every SQL source is unknown and refuses (was: clean source answered)."""
+    import json
     import keyring
     from autorag.engine import discovery
     from autorag.engine import refresh_scheduler as rs
@@ -1844,7 +1845,9 @@ def test_g5_production_sql_loader_uses_connector_schema_when_catalog_scan_fails(
     now = datetime.now(timezone.utc)
     clean = _privacy_answer(orch, ("src_sql_clean",), now)
     customer = _privacy_answer(orch, ("src_sql_customer",), now)
-    assert clean.allowed and "Queue" in clean.answer
+    assert not clean.allowed and clean.message_id == "MSG-PRV-01" and not clean.answer and not clean.evidence_ids
+    record = json.loads((store.gen_dir(published.generation) / "source_classifications.json").read_text(encoding="utf-8"))
+    assert record["src_sql_clean"]["state"] == "unknown" and record["src_sql_clean"]["reason"] == "scan_failed:RuntimeError"
     assert not customer.allowed and customer.message_id == "MSG-PRV-01" and not customer.answer and not customer.evidence_ids
 
 
