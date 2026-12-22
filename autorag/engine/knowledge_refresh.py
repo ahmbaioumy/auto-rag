@@ -1645,6 +1645,10 @@ class AnswerOrchestrator:
         Fresh, cached and historical answers all pass here. Nothing slow runs inside the lock: it reads the settings file
         and the hide list (no model, no SQL, no store write); the admin record is written after the lock is released."""
         handoff = release.handoff
+        if cached is None and any(i.unusable_reason == item_gate.EMPTIED for i in items):
+            # Nothing is left of an item after cleaning: refuse, never "allowed but empty".
+            self._audit_release_refused(_MSG_PRIVACY, release.source_ids)
+            return AnswerResponse(False, "", (), _MSG_PRIVACY, False, None, None)
         # Built before the lock from the prepare-time hide list; it is used only if the hide list is unchanged at the check.
         if cached is not None:
             text, evidence = cached.answer, cached.evidence_ids
@@ -1682,11 +1686,22 @@ class AnswerOrchestrator:
                                 response = AnswerResponse(True, m_ans, m_ev, None, False, m_hist, handoff)
                                 self._cache[handoff.cache_identity] = response
         if response is not None:
+            if cached is None:  # the admin record keeps what each neutral id stands for
+                self._audit_evidence_map(release.source_ids, response.evidence_ids, items)
             return response
         if outcome == _MSG_ACL_CHANGED:
             return self._denied(_MSG_ACL_CHANGED, release.source_ids)
         self._audit_release_refused(outcome or _MSG_PRIVACY, release.source_ids)
         return AnswerResponse(False, "", (), outcome or _MSG_PRIVACY, False, None, None)
+
+    def _audit_evidence_map(self, source_ids: Sequence[str], evidence_ids: Sequence[str], items: Sequence[km.KnowledgeItem]) -> None:
+        try:
+            self.store._audit(  # noqa: SLF001
+                "answer_evidence_map", "PRV-EVIDENCE-01", source_ids=[str(s) for s in source_ids],
+                evidence={e: i.item_id for e, i in zip(evidence_ids, items)},
+            )
+        except (OSError, sqlite3.Error, ks.StoreRefusedError) as exc:
+            _LOG.error("evidence_map_unrecorded err=%s", type(exc).__name__)
 
     def _audit_release_refused(self, message_id: str, source_ids: Sequence[str]) -> None:
         try:

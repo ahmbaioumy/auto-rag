@@ -2466,12 +2466,22 @@ def test_g5_historical_answer_obeys_hidden_values(tmp_path: Path) -> None:
     assert not refused.allowed and refused.message_id == "MSG-PRV-01" and refused.answer == ""
 
 
-def test_g5_hidden_value_repeated_in_an_allowed_column_is_removed_before_storage(tmp_path: Path) -> None:
-    """Was: refused (MSG-PRV-01) at release. Now the IN gate removes the repeated value when the item is stored (the text is empty)."""
+def test_g5_hidden_value_that_is_the_whole_text_is_refused_before_release(tmp_path: Path) -> None:
+    """Nothing is left of the item after cleaning: refuse with MSG-PRV-01, never "allowed but empty" (old assertion restored)."""
+    content = {"text": "Cedar Desk", "row": {"owner": "Cedar Desk", "fact": "open"}}
+    store, orch, pub = _ready_world(tmp_path, content, column="fact", hidden=("owner",))
+    assert "cedar" not in _stored_items(store, pub.generation).casefold()
+    res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
+    assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+
+
+def test_g5_hidden_value_cut_out_of_a_longer_text_shows_the_neutral_marker(tmp_path: Path) -> None:
+    """The rest of the text stays; the gap shows the marker from strings.en.yaml, which names no field."""
+    marker = cfg_mod.ConfigService().get_message("MSG-PRV-05")
     store, _, orch, pub = _hidden_setup(tmp_path, ["owner"], owner_column=True)
     res = _privacy_answer(orch, ("src_h",), datetime.now(timezone.utc))
-    assert res.allowed and res.answer == "" and "cedar" not in " ".join(res.evidence_ids).casefold()
-    assert "cedar desk" not in _stored_items(store, pub.generation).casefold()
+    assert res.allowed and res.answer == "; ".join([f"Queue for {marker}"] * 30)
+    assert "cedar desk" not in _stored_items(store, pub.generation).casefold() and "owner" not in marker.casefold()
 
 
 # ---- D1 exit items: ready-made items, no-values fields, short values, capture errors ------------
@@ -2500,7 +2510,8 @@ def test_g5_ready_made_items_lose_hidden_values_too(tmp_path: Path) -> None:
     with store.reader_for(pub.generation) as reader:
         assert "cedar" not in json.dumps([i.model_dump(mode="json") for i in reader.read_items()]).casefold()
     res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
-    assert res.allowed and res.answer == "" and "cedar" not in " ".join(res.evidence_ids).casefold()
+    marker = cfg_mod.ConfigService().get_message("MSG-PRV-05")
+    assert res.allowed and res.answer == f"Queue for {marker}" and "cedar" not in " ".join(res.evidence_ids).casefold()
 
 
 def test_g5_ready_made_field_without_values_is_unknown_and_refuses(tmp_path: Path) -> None:

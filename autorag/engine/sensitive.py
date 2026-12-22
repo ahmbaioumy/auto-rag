@@ -322,6 +322,36 @@ def contains_hidden_value(text: str, record: Mapping[str, Any]) -> bool:
     )
 
 
+
+def cut_hidden_values(text: str, record: Mapping[str, Any], marker: str) -> str:
+    """`text` with every whole-word run that equals a withheld value replaced by `marker` (the rest of the text stays)."""
+    digests = set(record["digests"])
+    if not digests:
+        return text
+    salt = str(record["salt"])
+    words = [(m.start(), m.end(), _word_tokens(m.group())) for m in _WORD_TOKEN_RE.finditer(text)]
+    flat = [(token, index) for index, (_, _, tokens) in enumerate(words) for token in tokens]
+    spans: list[tuple[int, int]] = []
+    for size in record["lengths"]:
+        for start in range(len(flat) - size + 1):
+            window = flat[start : start + size]
+            if _digest(salt, [token for token, _ in window]) in digests:
+                spans.append((words[window[0][1]][0], words[window[-1][1]][1]))
+    if not spans:
+        return text
+    spans.sort()
+    out: list[str] = []
+    cursor = 0
+    for first, last in spans:
+        if first < cursor:
+            cursor = max(cursor, last)
+            continue
+        out.append(text[cursor:first])
+        out.append(marker)
+        cursor = last
+    out.append(text[cursor:])
+    return "".join(out)
+
 # ---- stored items carry neither the VALUE nor the NAME of a hidden field ----------------------------
 # split_hidden_row hands the item builder "" for a hidden field (builders may need the slot). Before an item is
 # stored, the slot is removed completely, at every level: "" cannot be told apart from a value that is really empty.

@@ -42,11 +42,15 @@ from pydantic import BaseModel
 
 from autorag.engine import knowledge_model as km
 from autorag.engine import sensitive
+from autorag.engine.config import get_message
 
 MSG_REFUSED = "MSG-PRV-01"
-# Top-PM item 4: no existing message fits ("the privacy settings changed, ask again"). Placeholder id; the text is proposed
-# in the report and the kit string is added with the next restamp.
+# Counted from strings.en.yaml: PRV-01..03 exist, so 04 is the next free id. Text (top PM): "The privacy settings were just
+# changed, so this answer was not given. Please ask again."
+# PRV-05 is the neutral marker shown where a hidden value was cut out of a text ("[hidden]"; it names no field).
 MSG_HIDE_CHANGED = "MSG-PRV-04"
+MSG_MARKER = "MSG-PRV-05"
+EMPTIED = "emptied_by_gate"  # unusable_reason of an item whose text was nothing but a hidden value
 
 _APP, _TEXT, _LIST, _DATE, _ID, _MAP, _HASH, _PROV, _SUB = "app", "text", "list", "date", "id", "map", "hash", "prov", "sub"
 _JOIN_KEY = "source_id"
@@ -135,14 +139,22 @@ class _Cleaner:
         self.hidden = frozenset(sensitive.hidden_key(n) for n in hidden_names if str(n).strip())
         self.names = tuple(str(n) for n in hidden_names if str(n).strip())
         self.record = record
+        self.emptied = False  # set when a text was nothing but a hidden value (it was removed completely)
+        self.marker = get_message(MSG_MARKER) if record is not None and record.get("digests") else ""
 
     def has_value(self, text: str) -> bool:
         return self.record is not None and sensitive.contains_hidden_value(text, self.record)
 
     def redact(self, text: str) -> str | None:
-        """Text with hidden names replaced by the placeholder; None when the text holds a hidden value."""
-        if self.has_value(text):
-            return None
+        """Text with hidden names replaced by the placeholder and a hidden value cut out (the gap shows the neutral marker).
+
+        None when nothing of the text is left after the cut: the entry is removed."""
+        if self.record is not None and self.has_value(text):
+            cut = sensitive.cut_hidden_values(text, self.record, self.marker)
+            if cut == text or not any(ch.isalnum() for ch in cut.replace(self.marker, "")):
+                self.emptied = True
+                return None
+            text = cut
         return km.redact_hidden(text, self.names) if self.names else text
 
     def text(self, value: str | None, *, required: bool) -> str | None:
@@ -224,6 +236,17 @@ def _provenance(item: km.KnowledgeItem) -> km.Provenance | None:
     return old.model_copy(update={"item_sha256": fresh.item_sha256})
 
 
+def _has_text(value: Any) -> bool:
+    """True when a non-empty string is left anywhere in `value`."""
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, Mapping):
+        return any(_has_text(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_text(v) for v in value)
+    return False
+
+
 def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cleaner) -> km.KnowledgeItem:
     cleaned_id = cleaner.redact(item.item_id)
     scope_rest = {k: v for k, v in item.scope.items() if k != _JOIN_KEY}
@@ -241,8 +264,13 @@ def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cl
         "additivity": cleaner.text(item.additivity, required=False),
         "source": _clean_source(item.source, cleaner),
         "unusable_reason": cleaner.text(item.unusable_reason, required=False),
-        "content": cleaner.mapping(item.content),
     }
+    cleaner.emptied = False
+    update["content"] = cleaner.mapping(item.content)
+    if cleaner.emptied and _has_text(item.content.get("text")) and not _has_text(update["content"].get("text")):
+        # Nothing is left of the answer text after cleaning: the item is marked so that no answer is built from it (refused at release).
+        update["usable"] = False
+        update["unusable_reason"] = EMPTIED
     if item.provenance is not None:
         update["provenance"] = item.provenance.model_copy(update={"inputs": _clean_inputs(item.provenance.inputs, cleaner)})
     cleaned = item.model_copy(update=update)

@@ -108,3 +108,13 @@ def test_denied_caller_is_decided_before_any_item_is_read(tmp_path: Path, monkey
     res = orch.answer("Q?", "bob", source_ids=("src_h",), mode=rc.FreshnessMode.HISTORICAL,
                       now=datetime.now(timezone.utc), max_age_hours=4.0)
     assert not res.allowed and res.message_id == "MSG-ACL-01" and res.handoff is None
+
+
+def test_admin_audit_keeps_the_mapping_from_neutral_ids_to_real_item_ids(tmp_path: Path) -> None:
+    hidden, store, orch = _world(tmp_path)
+    res, _ = _ask(orch, "fresh")
+    events = [e for e in store.audit_events() if e["kind"] == "answer_evidence_map"]
+    assert len(events) == 1
+    mapping = events[0]["details"]["evidence"]
+    assert list(mapping) == list(res.evidence_ids) and all(v.startswith("sql-") for v in mapping.values())
+    assert len(set(mapping.values())) == 30  # every neutral id stands for one real item

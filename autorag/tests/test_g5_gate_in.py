@@ -167,3 +167,16 @@ def test_publish_reads_the_hide_list_fresh_inside_the_commit_lock(tmp_path: Path
     pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "gate-4")
     assert pub.published and service.calls >= 2
     assert "cedar_table" not in json.dumps(_stored_parsed(store, pub.generation))
+
+
+def test_gate_in_marks_the_gap_where_a_value_was_cut_out_and_flags_an_emptied_answer_text() -> None:
+    marker = cfg_mod.ConfigService().get_message("MSG-PRV-05")
+    record = _record("Cedar Desk")
+    base = _rich_item().model_copy(update={"item_id": "ev-1", "effective_from": None, "scope": {"source_id": "src_r"}})
+    partly = base.model_copy(update={"subject": "Queue of Cedar Desk", "content": {"text": "Queue for Cedar Desk", "row": {"fact": "open"}}})
+    [out] = item_gate.gate_in([partly], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=record)
+    assert out.subject == f"Queue of {marker}" and out.content["text"] == f"Queue for {marker}" and out.usable
+    whole = base.model_copy(update={"content": {"text": "Cedar Desk", "row": {"fact": "open"}}})
+    [empty] = item_gate.gate_in([whole], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=record)
+    assert "text" not in empty.content and not empty.usable and empty.unusable_reason == item_gate.EMPTIED
+    assert "cedar" not in json.dumps(empty.model_dump(mode="json")).casefold()
