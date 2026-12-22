@@ -484,6 +484,9 @@ class DocIndex:
             (doc_id, op, json.dumps(payload)),
         )
 
+    def current_change_seq(self) -> int:
+        return self._max_change_seq()
+
     def _max_change_seq(self) -> int:
         row = self._conn.execute(f"SELECT COALESCE(MAX(seq), 0) FROM {self._change_log}").fetchone()
         return int(row[0]) if row else 0
@@ -573,7 +576,8 @@ class DocIndex:
         return str(_setting(self._svc, "mode_change_reread"))
 
     def _copy_from_shadow_in_tx(self, shadow: DocIndex, *, start_seq: int = 0) -> None:
-        with self._conn:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
             newer_changes = self._conn.execute(
                 f"SELECT doc_id, op, payload FROM {self._change_log} WHERE seq > ? ORDER BY seq ASC",
                 (start_seq,),
@@ -602,6 +606,7 @@ class DocIndex:
                         admin_only=bool(payload.get("admin_only", False)),
                     )
                 elif op == "upsert":
+                    self._delete_document_rows_in_tx(str(doc_id))
                     self._conn.execute(
                         f"INSERT OR REPLACE INTO {self._pending} (doc_id, source_path, content_hash, status) "
                         "VALUES (?, ?, ?, ?)",
@@ -612,12 +617,17 @@ class DocIndex:
                             "MSG-DOC-03",
                         ),
                     )
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
 
     def rebuild_index_atomic(
         self,
         items: Sequence[tuple[CutResult, Sequence[Sequence[float]] | None, str, str]],
         *,
         config: EngineConfig,
+        start_seq: int,
         gate: Callable[[CutResult], CutResult],
         model_hash: str | None = None,
         before_swap_hook: Callable[[], None] | None = None,
@@ -625,7 +635,6 @@ class DocIndex:
         """Build complete new index in a shadow DB and copy into live DB in ONE write transaction."""
         if gate is None or not callable(gate):
             refuse(self._svc, "MSG-DOC-12", reason=str(_setting(self._svc, "missing_gate_reason")))
-        start_seq = self._max_change_seq()
         tmp_path: Path | None = None
         if self._db_path != ":memory:":
             target = Path(self._db_path)

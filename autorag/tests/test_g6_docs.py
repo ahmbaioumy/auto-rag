@@ -911,9 +911,11 @@ class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
             hits = idx.grouped_search("legacy_term", analyst, limit=5)
             seen_during_build.extend(h.doc_id for h in hits)
 
+        start_seq = idx.current_change_seq()
         idx.rebuild_index_atomic(
             [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
             config=cfg_64,
+            start_seq=start_seq,
             gate=_RecordingGate(),
             before_swap_hook=_mid_build_query,
         )
@@ -950,10 +952,12 @@ class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
         def _abort() -> None:
             raise RuntimeError("simulated crash before swap")
 
+        start_seq = idx.current_change_seq()
         with self.assertRaises(RuntimeError):
             idx.rebuild_index_atomic(
                 [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
                 config=self.cfg,
+                start_seq=start_seq,
                 gate=_RecordingGate(),
                 before_swap_hook=_abort,
             )
@@ -1021,7 +1025,12 @@ class TestFix1Item1GateRequired(unittest.TestCase):
         with self.assertRaises(TypeError):
             idx.rebuild_index_atomic([(cut, None, str(doc.source_path), doc.raw_sha256)], config=self.cfg)  # type: ignore[call-arg]
         with self.assertRaises(doc_ingest.DocRefusal) as ctx:
-            idx.rebuild_index_atomic([(cut, None, str(doc.source_path), doc.raw_sha256)], config=self.cfg, gate=None)
+            idx.rebuild_index_atomic(
+                [(cut, None, str(doc.source_path), doc.raw_sha256)],
+                config=self.cfg,
+                start_seq=idx.current_change_seq(),
+                gate=None,
+            )
         self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
         self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_parents").fetchone()[0], 0)  # noqa: SLF001
         self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors").fetchone()[0], 0)  # noqa: SLF001
@@ -1042,7 +1051,12 @@ class TestFix1Item1GateRequired(unittest.TestCase):
                 )
                 cut = doc_ingest.cut_passages_and_pieces(doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
                 if use_rebuild:
-                    idx.rebuild_index_atomic([(cut, None, str(doc.source_path), doc.raw_sha256)], config=self.cfg, gate=gate)
+                    idx.rebuild_index_atomic(
+                        [(cut, None, str(doc.source_path), doc.raw_sha256)],
+                        config=self.cfg,
+                        start_seq=idx.current_change_seq(),
+                        gate=gate,
+                    )
                 else:
                     idx.add_passages_and_pieces(cut, config=self.cfg, source_path=str(doc.source_path), content_hash=doc.raw_sha256, gate=gate)
 
@@ -1150,6 +1164,7 @@ class TestFix1Item3SwapWithOpenReader(unittest.TestCase):
         idx.rebuild_index_atomic(
             [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
             config=self.cfg,
+            start_seq=idx.current_change_seq(),
             gate=_RecordingGate(),
             before_swap_hook=_check_reader,
         )
@@ -1191,6 +1206,7 @@ class TestFix1Item3SwapWithOpenReader(unittest.TestCase):
             idx.rebuild_index_atomic(
                 [(new_cut, None, str(new_doc.source_path), new_doc.raw_sha256)],
                 config=self.cfg,
+                start_seq=idx.current_change_seq(),
                 gate=_RecordingGate(),
                 before_swap_hook=_abort_in_hook,
             )
@@ -1235,9 +1251,11 @@ class TestFix1Item4ChangesDuringRebuild(unittest.TestCase):
             idx.update_document_acl("d2", allowed_roles=("hr",), deny_roles=(), admin_only=False)
             idx.add_passages_and_pieces(c3, config=self.cfg, source_path=str(d3.source_path), content_hash=d3.raw_sha256, gate=_RecordingGate())
 
+        start_seq = idx.current_change_seq()
         idx.rebuild_index_atomic(
             [(c1, None, str(d1.source_path), d1.raw_sha256), (c2, None, str(d2.source_path), d2.raw_sha256)],
             config=self.cfg,
+            start_seq=start_seq,
             gate=_RecordingGate(),
             before_swap_hook=_mutate_during_rebuild,
         )
@@ -1457,6 +1475,90 @@ class TestFix2Item1OwnRightsColumns(unittest.TestCase):
         analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
         self.assertEqual(idx.grouped_search("secret_word", analyst, limit=5), [])
         self.assertNotIn("secret_word", idx.parent_text("d1:s:0", analyst))
+
+
+class TestFix2Item2RebuildSeqAndUpsert(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]})
+
+    def test_upsert_during_rebuild_deletes_old_rows_and_never_returns_removed_word(self) -> None:
+        db_path = self.tmp / "upsert_rebuild.sqlite"
+        idx = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx.close)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+
+        old_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="old_vanished_word kept"),),
+            text="old_vanished_word kept",
+            raw_sha256="1" * 64,
+        )
+        old_cut = doc_ingest.cut_passages_and_pieces(old_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(old_cut, config=self.cfg, source_path=str(old_doc.source_path), content_hash=old_doc.raw_sha256, gate=_RecordingGate())
+
+        start_seq = idx.current_change_seq()
+        new_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="fresh_word only"),),
+            text="fresh_word only",
+            raw_sha256="2" * 64,
+        )
+        new_cut = doc_ingest.cut_passages_and_pieces(new_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+
+        def _upsert_during_rebuild() -> None:
+            idx.add_passages_and_pieces(new_cut, config=self.cfg, source_path=str(new_doc.source_path), content_hash=new_doc.raw_sha256, gate=_RecordingGate())
+
+        idx.rebuild_index_atomic(
+            [(old_cut, None, str(old_doc.source_path), old_doc.raw_sha256)],
+            config=self.cfg,
+            start_seq=start_seq,
+            gate=_RecordingGate(),
+            before_swap_hook=_upsert_during_rebuild,
+        )
+        self.assertEqual(idx.grouped_search("old_vanished_word", analyst, limit=5), [])
+        pending_ids = [r[0] for r in idx._conn.execute("SELECT doc_id FROM doc_pending").fetchall()]  # noqa: SLF001
+        self.assertIn("d1", pending_ids)
+
+    def test_begin_immediate_blocks_concurrent_writer_during_swap(self) -> None:
+        import sqlite3
+
+        db_path = self.tmp / "begin_imm.sqlite"
+        idx = doc_index.DocIndex(db_path, svc=self.svc)
+        self.addCleanup(idx.close)
+        writer2 = sqlite3.connect(str(db_path), timeout=0.05)
+        self.addCleanup(writer2.close)
+        idx._conn.execute("PRAGMA busy_timeout = 50")  # noqa: SLF001
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="stable_old_word"),),
+            text="stable_old_word",
+            raw_sha256="1" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(cut, config=self.cfg, source_path=str(doc.source_path), content_hash=doc.raw_sha256, gate=_RecordingGate())
+        start_seq = idx.current_change_seq()
+
+        def _hold_write_lock() -> None:
+            writer2.execute("BEGIN IMMEDIATE")
+
+        with self.assertRaises(sqlite3.OperationalError):
+            idx.rebuild_index_atomic(
+                [(cut, None, str(doc.source_path), doc.raw_sha256)],
+                config=self.cfg,
+                start_seq=start_seq,
+                gate=_RecordingGate(),
+                before_swap_hook=_hold_write_lock,
+            )
+        writer2.rollback()
+        self.assertEqual([h.doc_id for h in idx.grouped_search("stable_old_word", analyst, limit=5)], ["d1"])
 
 
 if __name__ == "__main__":
