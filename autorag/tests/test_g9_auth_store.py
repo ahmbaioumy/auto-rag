@@ -209,30 +209,41 @@ class TestRevocationLedger(_Base):
         recs = [json.loads(x) for x in lines]
         self.assertEqual([r["action"] for r in recs], ["disable", "policy_revoke"])
         for r in recs:
-            self.assertEqual(sorted(r), ["account_id", "acl_epoch", "action", "gen_seq", "prev_sha256", "principal_id", "sha256", "store_version", "timestamp"])
+            self.assertEqual(sorted(r), ["account_id", "acl_epoch", "action", "arg", "before_epoch", "before_gen_seq", "closes", "gen_seq", "kind", "mac", "prev_sha256", "principal_id", "sha256", "store_version", "timestamp"])
         self.assertEqual(recs[1]["prev_sha256"], recs[0]["sha256"])
         self.assertTrue(self.store.verify_ledger())
         tampered = lines[0].replace("u1", "u9")
         (self.root / "revocation_ledger.jsonl").write_text(tampered + "\n" + lines[1] + "\n", encoding="utf-8")
         self.assertFalse(self.store.verify_ledger())
 
-    def test_failed_ledger_write_fails_closed_and_rolls_back(self) -> None:
+    def test_failed_ledger_write_fails_closed_rolls_back_and_leaves_no_entry(self) -> None:
         self.two_admins()
         self.store.create_user("u1", _PW, roles=("user",), must_change=False)
         token = self.store.sign_in("u1", _PW)
         epoch = self.store.acl_epoch()
-        # a directory where the ledger file should be makes persistence impossible
+        ledger = self.root / "revocation_ledger.jsonl"
+        before = ledger.read_bytes() if ledger.exists() else b""
+        with patch("autorag.engine.auth_store.os.fsync", side_effect=OSError("disk full")):
+            with self.assertRaises(AuthError) as ctx:
+                self.store.disable_user("u1")
+        self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
+        self.assertEqual(self.store.acl_epoch(), epoch)
+        self.assertEqual(self.store.validate(token).principal_id, "u1")
+        after = ledger.read_bytes() if ledger.exists() else b""
+        self.assertEqual(after, before)  # the failed entry was cut off again: nothing can be redone later
+        self.assertEqual(self.store.validate(token).principal_id, "u1")
+
+    def test_unreadable_ledger_refuses_with_the_damaged_log_message(self) -> None:
+        self.two_admins()
         bad = self.root / "ledger_dir"
-        bad.mkdir()
+        bad.mkdir()  # a directory where the ledger file should be
         store2 = AuthStore(
             self.root / "auth_acl.sqlite", self.cfg, config_service=self.svc, codec=self.codec,
             audit_store=self.audit, ledger_path=bad, clock=self.clock,
         )
         with self.assertRaises(AuthError) as ctx:
-            store2.disable_user("u1")
-        self.assertEqual(ctx.exception.message_id, "MSG-ACC-01")
-        self.assertEqual(self.store.acl_epoch(), epoch)
-        self.assertEqual(self.store.validate(token).principal_id, "u1")
+            store2.disable_user("alice")
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
 
     def test_restart_cannot_resurrect_revoked_access(self) -> None:
         self.two_admins()
@@ -318,6 +329,11 @@ class TestResetLedger(_Base):
         text = (self.root / "revocation_ledger.jsonl").read_text(encoding="utf-8")
         rec = json.loads(text.splitlines()[-1])
         self.assertEqual(rec["action"], "password_reset")
+        self.assertEqual(rec["kind"], "intent")
+        self.assertIn("sealed_hash", rec["arg"])
+        with closing(sqlite3.connect(self.store.db_path)) as conn:
+            stored = conn.execute("SELECT password_hash FROM users WHERE principal_id = 'u1'").fetchone()[0]
+        self.assertNotIn(stored.split("$")[2], text)  # the salt of the stored hash never appears in the clear
         self.assertEqual(rec["acl_epoch"], self.store.acl_epoch())
         self.assertEqual(rec["gen_seq"], self.store.session_generation("u1"))
         self.assertEqual(rec["account_id"], self.store.account_id("u1"))

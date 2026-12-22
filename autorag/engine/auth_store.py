@@ -1,12 +1,23 @@
 """auth_acl.sqlite: local accounts, roles, lockout, revocation ledger and bootstrap token (WO-G9-SEC S-A, ACCESS_CONTRACT 5).
 
 Sole runtime authority for local sign-in and session validity. Every admin-reducing change runs inside one
-BEGIN IMMEDIATE transaction; every revocation appends a hash-chained record to a local ledger BEFORE commit, and a
-failed ledger write rolls the change back and fails closed. A database older than the ledger refuses all access.
+BEGIN IMMEDIATE transaction. Before COMMIT the change is written to a signed, hash-chained ledger as an INTENT that
+holds everything needed to finish it (redo). Outcomes:
+
+* crash/power loss between ledger fsync and COMMIT: the next start finds the ledger exactly one entry ahead, the chain
+  and MACs valid and the database still at the entry's "before" values, and finishes that entry (audited);
+* COMMIT that cannot finish within the configured limit: the entry is closed by a signed "aborted" entry, the action
+  fails and everybody else keeps working;
+* a half-written LAST ledger line is cut off (audited) only when every earlier line is valid; any other damage, a
+  database two or more steps behind, or a "before" mismatch refuses everything (MSG-SEC-08 / MSG-SEC-12).
+
+The ledger is never rolled back. A password hash needed for a redo is sealed (AES-GCM, key derived from the vault key).
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -15,6 +26,7 @@ import os
 import secrets
 import sqlite3
 import stat
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
@@ -22,16 +34,21 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import (
     MSG_EXISTS,
     MSG_LAST_ADMIN,
+    MSG_LEDGER_DAMAGED,
     MSG_LOCKED,
+    MSG_NOT_SAVED,
     MSG_PASSWORD_CHANGE,
-    MSG_ROLLBACK,
-    MSG_STORE_VERSION,
     MSG_REVOKED,
     MSG_ROLE_IN_USE,
+    MSG_ROLLBACK,
+    MSG_STORE_VERSION,
     AuthError,
     SessionClaims,
     SessionTokenCodec,
@@ -41,8 +58,8 @@ from autorag.engine.auth_session import (
     refuse,
     verify_password,
 )
-from autorag.engine.win_owner import current_owner_sid, restrict_to_owner
 from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.win_owner import current_owner_sid, restrict_to_owner
 
 _SECTION = "g9_security"
 _EPOCH_KEY = "acl_epoch"
@@ -52,7 +69,25 @@ _VERSION_KEY = "store_version"
 _RULE_ID = "CORE-AUTH-01"
 _CAUSE_LOCKED = "locked"
 _RESET_ACTION = "password_reset"
-_LEDGER_FIELDS = ("store_version", "principal_id", "account_id", "action", "acl_epoch", "gen_seq", "timestamp", "prev_sha256")
+_KIND_INTENT = "intent"
+_KIND_ABORTED = "aborted"
+_LEDGER_FIELDS = (
+    "store_version", "kind", "principal_id", "account_id", "action", "before_epoch", "before_gen_seq",
+    "acl_epoch", "gen_seq", "arg", "closes", "timestamp", "prev_sha256",
+)
+_LEDGER_KEYS = frozenset(_LEDGER_FIELDS) | {"sha256", "mac"}
+_INT_FIELDS = ("before_epoch", "before_gen_seq", "acl_epoch", "gen_seq")
+_ACTION_KINDS = {
+    "disable": ("user_disabled", True),
+    "delete": ("user_deleted", True),
+    "role_revoke": ("role_changed", True),
+    "policy_revoke": ("role_changed", True),
+    _RESET_ACTION: ("password_reset", False),
+}
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 class AuthStore:
@@ -78,24 +113,90 @@ class AuthStore:
         self.clock = clock
         self._dummy_hash: str | None = None
         self._store_version = int(self.svc.engine_setting(_SECTION, "store_version"))
+        self._busy_sec = float(self.svc.engine_setting(_SECTION, "db_busy_timeout_sec"))
+        self._commit_wait_sec = float(self.svc.engine_setting(_SECTION, "commit_wait_limit_sec"))
+        self._commit_interval_sec = float(self.svc.engine_setting(_SECTION, "commit_retry_interval_sec"))
+        self._nonce_bytes = int(self.svc.engine_setting(_SECTION, "ledger_seal_nonce_bytes"))
+        self._tl = threading.local()
+        self._fault_hook: Callable[[str], None] | None = None  # test seam: named points between ledger write and COMMIT
         self._init_schema()
+        try:
+            self._ensure_consistent()  # at start: finish a ledger entry that is exactly one step ahead
+        except AuthError as exc:
+            if exc.message_id == MSG_STORE_VERSION:
+                raise
+            # any other refusal is raised again by every operation; the object stays usable for the refusal itself
 
     # ---- plumbing -------------------------------------------------------------------------------------------
+    def _fault(self, point: str) -> None:
+        hook = self._fault_hook
+        if hook is not None:
+            hook(point)
+
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, isolation_level=None)
+        conn = sqlite3.connect(self.db_path, timeout=self._busy_sec, isolation_level=None)
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _queue_audit(self, kind: str, principal_id: str, **extra: Any) -> None:
+        pending = getattr(self._tl, "audits", None)
+        if pending is None:
+            pending = self._tl.audits = []
+        pending.append((kind, principal_id, extra))
+
+    def _flush_audits(self) -> None:
+        pending = getattr(self._tl, "audits", None) or []
+        self._tl.audits = []
+        for kind, principal_id, extra in pending:
+            self._audit(kind, principal_id, **extra)
+
     @contextmanager
-    def _tx(self) -> Iterator[sqlite3.Connection]:
+    def _tx(self, *, reconcile: bool = True) -> Iterator[sqlite3.Connection]:
         with closing(self._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
             try:
+                conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.Error as exc:
+                raise refuse(self.svc, MSG_NOT_SAVED, "MSG-ACC-01") from exc
+            self._tl.intent = None
+            self._tl.audits = []
+            try:
+                if reconcile:
+                    self._reconcile(conn)
                 yield conn
             except BaseException:
-                conn.execute("ROLLBACK")
+                self._abort_open_intent()
+                self._tl.audits = []
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
                 raise
-            conn.execute("COMMIT")
+            self._commit(conn)
+            self._tl.intent = None
+            self._fault("after_commit")
+            self._flush_audits()
+
+    def _commit(self, conn: sqlite3.Connection) -> None:
+        """COMMIT with bounded retries; if it cannot finish the open ledger entry is closed as aborted and the action fails."""
+        self._fault("before_commit")
+        give_up = time.monotonic() + self._commit_wait_sec
+        failure: BaseException | None = None
+        while True:
+            try:
+                conn.execute("COMMIT")
+                return
+            except sqlite3.Error as exc:
+                failure = exc
+            if not conn.in_transaction or time.monotonic() >= give_up:
+                break
+            time.sleep(self._commit_interval_sec)
+        self._abort_open_intent()
+        self._tl.audits = []
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise refuse(self.svc, MSG_NOT_SAVED, "MSG-ACC-01") from failure
 
     def _check_version(self, conn: sqlite3.Connection) -> None:
         """No migration code: a store without this app's version marker (older, newer or unmarked) is refused untouched."""
@@ -107,7 +208,7 @@ class AuthStore:
             raise refuse(self.svc, MSG_STORE_VERSION, "MSG-ACC-01")
 
     def _init_schema(self) -> None:
-        with self._tx() as conn:
+        with self._tx(reconcile=False) as conn:
             known = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             if known:  # an existing store must carry exactly this version; nothing is created or altered in it
                 self._check_version(conn)
@@ -150,74 +251,250 @@ class AuthStore:
     def _now_iso(self) -> str:
         return datetime.fromtimestamp(self.clock(), tz=timezone.utc).isoformat()
 
-    # ---- revocation ledger ------------------------------------------------------------------------------------
-    def _ledger_records(self) -> list[dict[str, Any]]:
-        if not self.ledger_path.exists():
-            return []
-        try:
-            lines = self.ledger_path.read_text(encoding="utf-8").splitlines()
-            return [json.loads(x) for x in lines if x.strip()]
-        except (OSError, ValueError) as exc:
-            raise deny(self.svc) from exc
+    # ---- signed revocation ledger ---------------------------------------------------------------------------------
+    def _damaged(self, cause: BaseException | None = None) -> AuthError:
+        return refuse(self.svc, MSG_LEDGER_DAMAGED, MSG_ROLLBACK)
 
-    def _check_record_version(self, rec: dict[str, Any]) -> None:
-        if not isinstance(rec, dict) or rec.get("store_version") != self._store_version:
-            raise refuse(self.svc, MSG_STORE_VERSION, "MSG-ACC-01")
+    def _mac_key(self) -> bytes:
+        if self.codec is None:
+            raise deny(self.svc)
+        return self.codec.derive("ledger-mac")
 
     @staticmethod
     def _record_hash(rec: dict[str, Any]) -> str:
         body = {k: rec[k] for k in _LEDGER_FIELDS}
         return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
-    def verify_ledger(self) -> bool:
-        """True when every ledger record hashes correctly and chains to the previous one."""
+    def _record_mac(self, sha256_hex: str) -> str:
+        return hmac.new(self._mac_key(), sha256_hex.encode("ascii"), hashlib.sha256).hexdigest()
+
+    def _verify_record(self, rec: Any, prev: str) -> None:
+        if not isinstance(rec, dict) or rec.get("store_version") != self._store_version:
+            raise refuse(self.svc, MSG_STORE_VERSION, "MSG-ACC-01")
+        if set(rec) != _LEDGER_KEYS or rec["prev_sha256"] != prev or rec["kind"] not in (_KIND_INTENT, _KIND_ABORTED):
+            raise self._damaged()
+        if not all(_is_int(rec[k]) for k in _INT_FIELDS) or not isinstance(rec["arg"], dict):
+            raise self._damaged()
+        if not all(isinstance(rec[k], str) for k in ("sha256", "mac", "closes", "principal_id", "account_id", "action")):
+            raise self._damaged()
+        if not hmac.compare_digest(rec["sha256"], self._record_hash(rec)):
+            raise self._damaged()
+        if not hmac.compare_digest(rec["mac"], self._record_mac(rec["sha256"])):
+            raise self._damaged()
+
+    def _read_ledger(self) -> tuple[list[dict[str, Any]], int | None]:
+        """Valid records plus the byte offset of an unterminated last line (None if there is none).
+
+        Raises on damage anywhere else. Pure read: cutting a torn tail happens only under the write lock (`_reconcile`).
+        """
+        if not self.ledger_path.exists():
+            return [], None
         try:
-            records = self._ledger_records()
+            raw = self.ledger_path.read_bytes()
+        except OSError as exc:
+            raise self._damaged(exc) from exc
+        torn: int | None = None
+        if raw and not raw.endswith(b"\n"):
+            torn = raw.rfind(b"\n") + 1
+            raw = raw[:torn]
+        records: list[dict[str, Any]] = []
+        prev = str(self.svc.engine_setting(_SECTION, "ledger_genesis"))
+        for line in raw.split(b"\n"):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise self._damaged(exc) from exc
+            self._verify_record(rec, prev)
+            prev = str(rec["sha256"])
+            records.append(rec)
+        return records, torn
+
+    def verify_ledger(self) -> bool:
+        """True when every complete ledger record hashes, chains and carries a valid MAC (a torn last line is not counted)."""
+        try:
+            self._read_ledger()
         except AuthError:
             return False
-        prev = str(self.svc.engine_setting(_SECTION, "ledger_genesis"))
-        for rec in records:
-            if rec.get("store_version") != self._store_version:
-                return False
-            if set(rec) != set(_LEDGER_FIELDS) | {"sha256"} or rec["prev_sha256"] != prev:
-                return False
-            if not hmac.compare_digest(str(rec["sha256"]), self._record_hash(rec)):
-                return False
-            prev = str(rec["sha256"])
         return True
 
-    def _append_ledger(self, principal_id: str, account_id: str, action: str, epoch: int, gen_seq: int) -> None:
+    def ledger_actions(self) -> list[tuple[str, str]]:
+        """(kind, action) of every ledger record, oldest first (read-only view for tests and the admin audit page)."""
+        records, _torn = self._read_ledger()
+        return [(str(r["kind"]), str(r["action"])) for r in records]
+
+    # sealed password hash (only needed by a redo; as strong as the vault key and bound to the entry)
+    def _seal(self, account_id: str, action: str, epoch: int, plain: str) -> str:
+        assert self.codec is not None
+        nonce = secrets.token_bytes(self._nonce_bytes)
+        aad = f"{account_id}|{action}|{epoch}".encode("utf-8")
+        return base64.b64encode(nonce + AESGCM(self.codec.derive("ledger-seal")).encrypt(nonce, plain.encode("utf-8"), aad)).decode("ascii")
+
+    def _unseal(self, rec: dict[str, Any]) -> str:
+        assert self.codec is not None
         try:
-            records = self._ledger_records()
-            prev = str(records[-1]["sha256"]) if records else str(self.svc.engine_setting(_SECTION, "ledger_genesis"))
-            rec: dict[str, Any] = {
-                "store_version": self._store_version,
-                "principal_id": principal_id,
-                "account_id": account_id,
-                "action": action,
-                "acl_epoch": epoch,
-                "gen_seq": gen_seq,
-                "timestamp": self._now_iso(),
-                "prev_sha256": prev,
-            }
-            rec["sha256"] = self._record_hash(rec)
-            with self.ledger_path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(rec, sort_keys=True) + "\n")
+            blob = base64.b64decode(str(rec["arg"]["sealed_hash"]), validate=True)
+            nonce, body = blob[: self._nonce_bytes], blob[self._nonce_bytes :]
+            aad = f"{rec['account_id']}|{rec['action']}|{rec['acl_epoch']}".encode("utf-8")
+            return AESGCM(self.codec.derive("ledger-seal")).decrypt(nonce, body, aad).decode("utf-8")
+        except (KeyError, TypeError, ValueError, binascii.Error, InvalidTag) as exc:
+            raise self._damaged(exc) from exc
+
+    def _append_ledger(
+        self,
+        kind: str,
+        principal_id: str,
+        account_id: str,
+        action: str,
+        before: tuple[int, int],
+        after: tuple[int, int],
+        arg: dict[str, Any],
+        closes: str = "",
+    ) -> dict[str, Any]:
+        """Append one signed record and fsync it (called with the database write lock held)."""
+        records, torn = self._read_ledger()
+        if torn is not None:
+            raise self._damaged()
+        prev = str(records[-1]["sha256"]) if records else str(self.svc.engine_setting(_SECTION, "ledger_genesis"))
+        rec: dict[str, Any] = {
+            "store_version": self._store_version,
+            "kind": kind,
+            "principal_id": principal_id,
+            "account_id": account_id,
+            "action": action,
+            "before_epoch": before[0],
+            "before_gen_seq": before[1],
+            "acl_epoch": after[0],
+            "gen_seq": after[1],
+            "arg": arg,
+            "closes": closes,
+            "timestamp": self._now_iso(),
+            "prev_sha256": prev,
+        }
+        rec["sha256"] = self._record_hash(rec)
+        rec["mac"] = self._record_mac(rec["sha256"])
+        data = (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8")
+        size_before = self.ledger_path.stat().st_size if self.ledger_path.exists() else 0
+        half = max(1, len(data) // 2)
+        try:
+            with self.ledger_path.open("ab") as handle:
+                handle.write(data[:half])
+                handle.flush()
+                self._fault("mid_ledger_write")
+                handle.write(data[half:])
                 handle.flush()
                 os.fsync(handle.fileno())
-        except (OSError, KeyError, ValueError, AuthError) as exc:
+        except OSError as exc:
+            if kind == _KIND_INTENT and not self._cut_to(size_before):
+                self._tl.intent = rec  # may be on disk: the abort path closes it with a signed record
             raise deny(self.svc) from exc
+        self._fault("after_ledger_fsync")
+        return rec
 
-    def _check_rollback(self, conn: sqlite3.Connection) -> None:
-        """A database older than the revocation ledger cannot be trusted: refuse everything."""
+    def _cut_to(self, size: int) -> bool:
+        """Remove our own failed/torn tail; True when the file is back to `size` bytes."""
+        try:
+            with self.ledger_path.open("r+b") as handle:
+                handle.truncate(size)
+                handle.flush()
+                try:
+                    os.fsync(handle.fileno())
+                except OSError:
+                    pass
+            return True
+        except OSError:
+            return False
+
+    def _append_intent(
+        self,
+        conn: sqlite3.Connection,
+        principal_id: str,
+        account_id: str,
+        action: str,
+        before: tuple[int, int],
+        arg: dict[str, Any],
+    ) -> None:
+        after = (self._epoch(conn), self._generation_seq(conn))
+        self._tl.intent = self._append_ledger(_KIND_INTENT, principal_id, account_id, action, before, after, arg)
+
+    def _abort_open_intent(self) -> None:
+        """Close this transaction's ledger entry with a signed 'aborted' record (while the write lock is still held)."""
+        rec = getattr(self._tl, "intent", None)
+        if rec is None:
+            return
+        self._tl.intent = None
+        before = (int(rec["before_epoch"]), int(rec["before_gen_seq"]))
+        try:
+            self._append_ledger(_KIND_ABORTED, rec["principal_id"], rec["account_id"], rec["action"], before, before, {}, rec["sha256"])
+        except AuthError:
+            pass  # the entry stays open; a later start would finish it, which is only possible when the caller did not see a result
+
+    def _consistent_read_only(self, conn: sqlite3.Connection) -> bool:
         self._check_version(conn)
-        records = self._ledger_records()
+        records, torn = self._read_ledger()
+        if torn is not None:
+            return False
+        if not records:
+            return True
+        last = records[-1]
+        return self._epoch(conn) >= int(last["acl_epoch"]) and self._generation_seq(conn) >= int(last["gen_seq"])
+
+    def _ensure_consistent(self) -> None:
+        with closing(self._connect()) as conn:
+            if self._consistent_read_only(conn):
+                return
+        with self._tx():  # reconciles under the write lock: finishes a one-step-ahead entry, cuts a torn tail, or refuses
+            pass
+
+    def _reconcile(self, conn: sqlite3.Connection) -> None:
+        """Called right after BEGIN IMMEDIATE: DB and ledger must agree, or exactly one valid entry is finished."""
+        self._check_version(conn)
+        records, torn = self._read_ledger()
+        if torn is not None:  # chain up to the torn line is valid (checked by _read_ledger): cut it off
+            self._cut_to(torn)
+            self._queue_audit("ledger_tail_cut", "", cut_at_byte=torn)
         if not records:
             return
-        self._check_record_version(records[-1])
-        newest_gen = int(conn.execute("SELECT value FROM meta WHERE key = ?", (_GEN_KEY,)).fetchone()[0])
-        if int(records[-1]["acl_epoch"]) > self._epoch(conn) or int(records[-1]["gen_seq"]) > newest_gen:
+        last = records[-1]
+        epoch, gen = self._epoch(conn), self._generation_seq(conn)
+        if epoch >= int(last["acl_epoch"]) and gen >= int(last["gen_seq"]):
+            return
+        if last["kind"] == _KIND_INTENT and epoch == int(last["before_epoch"]) and gen == int(last["before_gen_seq"]):
+            self._redo(conn, last)
+            return
+        raise AuthError(MSG_ROLLBACK, self.svc.get_message(MSG_ROLLBACK))
+
+    def _redo(self, conn: sqlite3.Connection, rec: dict[str, Any]) -> None:
+        """Finish the one ledger entry that is ahead of the database (idempotent: the same final state every time)."""
+        pid, account_id, action = str(rec["principal_id"]), str(rec["account_id"]), str(rec["action"])
+        row = self._user(conn, pid)
+        if row is None or str(row["account_id"]) != account_id:
             raise AuthError(MSG_ROLLBACK, self.svc.get_message(MSG_ROLLBACK))
+        gen = int(rec["gen_seq"])
+        if action == "disable":
+            conn.execute("UPDATE users SET active = 0 WHERE principal_id = ?", (pid,))
+        elif action == "delete":
+            conn.execute("DELETE FROM user_roles WHERE principal_id = ?", (pid,))
+            conn.execute("DELETE FROM users WHERE principal_id = ?", (pid,))
+        elif action == "role_revoke":
+            conn.execute("DELETE FROM user_roles WHERE principal_id = ? AND role_name = ?", (pid, str(rec["arg"].get("role"))))
+        elif action == _RESET_ACTION:
+            conn.execute(
+                "UPDATE users SET password_hash = ?, must_change = ?, failed_attempts = 0, locked_until = 0 WHERE principal_id = ?",
+                (self._unseal(rec), int(bool(rec["arg"].get("must_change"))), pid),
+            )
+        elif action != "policy_revoke":
+            raise self._damaged()
+        if action != "delete":
+            conn.execute("UPDATE users SET session_generation = ? WHERE principal_id = ?", (gen, pid))
+        conn.execute("UPDATE meta SET value = ? WHERE key = ?", (int(rec["acl_epoch"]), _EPOCH_KEY))
+        conn.execute("UPDATE meta SET value = ? WHERE key = ?", (gen, _GEN_KEY))
+        kind, revokes = _ACTION_KINDS[action]
+        self._queue_audit("ledger_redo", pid, action=action, acl_epoch=int(rec["acl_epoch"]))
+        self._queue_audit(kind, pid, acl_epoch=int(rec["acl_epoch"]))
+        if revokes:
+            self._queue_audit("acl_revoked", pid, acl_epoch=int(rec["acl_epoch"]), action=action)
 
     # ---- reads --------------------------------------------------------------------------------------------------
     @staticmethod
@@ -350,8 +627,7 @@ class AuthStore:
         locked_minutes = 0
         token = ""
         newly_locked = False
-        with self._tx() as conn:
-            self._check_rollback(conn)
+        with self._tx() as conn:  # reconciles first: a one-step-ahead ledger entry is finished before anybody signs in
             row = self._user(conn, principal_id)
             if row is not None and row["active"] and float(row["locked_until"]) > now:
                 locked_minutes = int(math.ceil((float(row["locked_until"]) - now) / timedelta(minutes=1).total_seconds()))
@@ -392,8 +668,8 @@ class AuthStore:
         if self.codec is None:
             raise deny(self.svc)
         claims = self.codec.peek(token)
+        self._ensure_consistent()
         with closing(self._connect()) as conn:
-            self._check_rollback(conn)
             row = self._user(conn, claims.principal_id)
         revoked = AuthError(MSG_REVOKED, self.svc.get_message(MSG_REVOKED))
         if row is None or not row["active"]:
@@ -422,12 +698,19 @@ class AuthStore:
         if before > 0 and self._admin_count(conn) == 0:
             raise AuthError(MSG_LAST_ADMIN, self.svc.get_message(MSG_LAST_ADMIN))
 
-    def _revoke(self, principal_id: str, action: str, change: Callable[[sqlite3.Connection], None], kind: str) -> None:
-        """Atomic revocation: change + epoch/generation bump + ledger append + last-admin guard in one transaction."""
+    def _revoke(
+        self,
+        principal_id: str,
+        action: str,
+        change: Callable[[sqlite3.Connection], None],
+        kind: str,
+        arg: dict[str, Any] | None = None,
+    ) -> None:
+        """Atomic revocation: change + epoch/generation bump + ledger INTENT + last-admin guard in one transaction."""
         with self._tx() as conn:
-            self._check_rollback(conn)
             account_id = str(self._require_user(conn, principal_id)["account_id"])
             before = self._admin_count(conn)
+            before_versions = (self._epoch(conn), self._generation_seq(conn))
             change(conn)
             epoch = self._epoch(conn) + 1
             conn.execute("UPDATE meta SET value = ? WHERE key = ?", (epoch, _EPOCH_KEY))
@@ -436,7 +719,7 @@ class AuthStore:
                 (self._next_generation(conn), principal_id),
             )
             self._guard_last_admin(conn, before)
-            self._append_ledger(principal_id, account_id, action, epoch, self._generation_seq(conn))
+            self._append_intent(conn, principal_id, account_id, action, before_versions, dict(arg or {}))
         self._audit(kind, principal_id, acl_epoch=epoch)
         self._audit("acl_revoked", principal_id, acl_epoch=epoch, action=action)
 
@@ -463,7 +746,7 @@ class AuthStore:
             if cur.rowcount == 0:
                 raise deny(self.svc)
 
-        self._revoke(principal_id, "role_revoke", _remove, "role_changed")
+        self._revoke(principal_id, "role_revoke", _remove, "role_changed", {"role": role})
 
     def revoke_policy(self, principal_id: str) -> None:
         self._revoke(principal_id, "policy_revoke", lambda c: None, "role_changed")
@@ -492,17 +775,21 @@ class AuthStore:
         self._audit("password_reset", principal_id, acl_epoch=self.acl_epoch())
 
     def _set_password(self, principal_id: str, stored: str, must_change: bool) -> None:
+        if self.codec is None:
+            raise deny(self.svc)
         with self._tx() as conn:
-            self._check_rollback(conn)
             account_id = str(self._require_user(conn, principal_id)["account_id"])
+            before_versions = (self._epoch(conn), self._generation_seq(conn))
             conn.execute(
                 "UPDATE users SET password_hash = ?, must_change = ?, failed_attempts = 0, locked_until = 0, "
                 "session_generation = ? WHERE principal_id = ?",
                 (stored, int(must_change), self._next_generation(conn), principal_id),
             )
             conn.execute("UPDATE meta SET value = value + 1 WHERE key = ?", (_EPOCH_KEY,))
-            # versions only (epoch, generation, account id): never the password or its hash
-            self._append_ledger(principal_id, account_id, _RESET_ACTION, self._epoch(conn), self._generation_seq(conn))
+            epoch = self._epoch(conn)
+            # the hash is sealed (never the password): only a redo after a crash needs it
+            arg = {"sealed_hash": self._seal(account_id, _RESET_ACTION, epoch, stored), "must_change": bool(must_change)}
+            self._append_intent(conn, principal_id, account_id, _RESET_ACTION, before_versions, arg)
 
 
 class BootstrapManager:
