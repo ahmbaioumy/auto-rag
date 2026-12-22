@@ -1,6 +1,6 @@
 {
   "proof": "WO-G5-REFRESH",
-  "timestamp_utc": "2026-12-21T23:05:54.085127+00:00",
+  "timestamp_utc": "2026-12-22T10:16:27.417762+00:00",
   "offline_guard": {
     "parent_full_lifetime": true,
     "children_full_lifetime": true,
@@ -14,39 +14,59 @@
     "outcomes": [
       {
         "step": "positive_before_mutation",
-        "expected": "Queue Cedar",
-        "observed": "Queue Cedar",
+        "expected": "Queue Cedar; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "observed": "Queue Cedar; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
         "evidence": [
-          "sql-1"
+          "sql-1",
+          "sql-3",
+          "sql-4",
+          "sql-5",
+          "sql-6",
+          "sql-7"
         ],
         "gen": 1
       },
       {
         "step": "insert",
-        "expected": "Queue Cedar; Queue Birch",
-        "observed": "Queue Cedar; Queue Birch",
+        "expected": "Queue Cedar; Queue Birch; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "observed": "Queue Cedar; Queue Birch; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
         "evidence": [
           "sql-1",
-          "sql-2"
+          "sql-2",
+          "sql-3",
+          "sql-4",
+          "sql-5",
+          "sql-6",
+          "sql-7"
         ],
         "gen": 2
       },
       {
         "step": "update",
-        "expected": "Queue Maple; Queue Birch",
-        "observed": "Queue Maple; Queue Birch",
+        "expected": "Queue Maple; Queue Birch; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "observed": "Queue Maple; Queue Birch; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
         "evidence": [
           "sql-1",
-          "sql-2"
+          "sql-2",
+          "sql-3",
+          "sql-4",
+          "sql-5",
+          "sql-6",
+          "sql-7"
         ],
         "gen": 3
       },
       {
         "step": "delete",
-        "expected": "Queue Maple",
-        "observed": "Queue Maple",
+        "expected": "Queue Maple; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "observed": "Queue Maple; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
         "evidence": [
-          "sql-1"
+          "sql-1",
+          "sql-3",
+          "sql-4",
+          "sql-5",
+          "sql-6",
+          "sql-7"
         ],
         "gen": 4
       },
@@ -58,10 +78,15 @@
       },
       {
         "step": "grant_and_warm_cache",
-        "expected": "allowed:Queue Maple",
-        "observed": "allowed:Queue Maple,warm=True",
+        "expected": "allowed:Queue Maple; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash",
+        "observed": "allowed:Queue Maple; Queue Elm; Queue Fir; Queue Oak; Queue Pine; Queue Ash,warm=True",
         "evidence": [
-          "sql-1"
+          "sql-1",
+          "sql-3",
+          "sql-4",
+          "sql-5",
+          "sql-6",
+          "sql-7"
         ]
       },
       {

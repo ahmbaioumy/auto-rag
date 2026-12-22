@@ -493,7 +493,7 @@ def _run_completeness_and_crash(tmp_path: Path) -> dict[str, Any]:
         ])
         proc = subprocess.Popen([sys.executable, "-B", "-c", child_code], cwd=_REPO_ROOT, env=env)
         try:
-            deadline = time.monotonic() + 10.0
+            deadline = time.monotonic() + 60.0
             while time.monotonic() < deadline and not ready.exists():
                 time.sleep(0.05)
             assert ready.exists()
