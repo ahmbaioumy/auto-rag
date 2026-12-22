@@ -323,15 +323,7 @@ answer:
   - is
   - a
   - of
-  metric_ids:
-  - AHT
-  - UTILISATION
-  - CES
-  - QA_SCORE
-  - IVR_CONTAINMENT
-  - ABSENTEEISM
-  - ADHERENCE
-  - RPC_RATE
+  metric_ids: []
   assumption_sensitivity_tolerance: 0.01
   ask_when_ambiguous: true
 retrieval:

@@ -2716,20 +2716,12 @@ answer:
     tier: Basic
   metric_ids:
     type: list[string]
-    default: &answer_metric_ids
-    - AHT
-    - UTILISATION
-    - CES
-    - QA_SCORE
-    - IVR_CONTAINMENT
-    - ABSENTEEISM
-    - ADHERENCE
-    - RPC_RATE
+    default: []
     screen: Settings > Answers > Advanced
-    help: The measures of the active pack that may be answered with a number. Each one must exist in the pack with a formula.
+    help: The measures that may be answered with a number. Leave this empty to use the list of the active pack; fill it only to replace that list. Each one must exist in the pack with a formula.
     admin_label: Measures answered with a number
-    description: The measures of the active pack that may be answered with a number. Each one must exist in the pack with a formula.
-    recommended: *answer_metric_ids
+    description: The measures that may be answered with a number. Leave this empty to use the list of the active pack; fill it only to replace that list. Each one must exist in the pack with a formula.
+    recommended: []
     group: answer
     tier: Advanced
 retrieval:

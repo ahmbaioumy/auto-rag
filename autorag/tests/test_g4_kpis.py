@@ -35,6 +35,7 @@ _TODAY = dt.date(2026, 12, 22)
 _DECEMBER = (dt.date(2026, 12, 1), dt.date(2027, 1, 1))
 _GUARD = None
 _DOC: dict = {}
+_EIGHT = ("AHT", "UTILISATION", "CES", "QA_SCORE", "IVR_CONTAINMENT", "ABSENTEEISM", "ADHERENCE", "RPC_RATE")  # the eight, written out
 
 _COLUMNS = ("talk_time", "hold_time", "acw_time", "answered", "agent_talk_time", "agent_hold_time", "agent_acw_time", "scheduled_time",
             "ces_score", "qa_points_earned", "qa_points_possible", "ivr_self_served", "ivr_entered", "absence_time_unplanned",
@@ -117,7 +118,9 @@ class KpiValueTests(unittest.TestCase):
         self.addCleanup(self.conn.close)
         self.conn.execute(f"CREATE TABLE obs (row_id TEXT, day TEXT, queue TEXT, {', '.join(c + ' INTEGER' for c in _COLUMNS)})")
         self.conn.executemany(f"INSERT INTO obs VALUES (?, ?, ?, {', '.join('?' * len(_COLUMNS))})", _ROWS)
-        self.specs = {s.metric_id: s for s in mb.load_metrics(_DOC, tuple(ConfigService().load().get("answer.metric_ids")))}
+        ids = mb.resolve_metric_ids(_DOC).ids  # the shared function, untouched settings
+        self.assertEqual(ids, _EIGHT)
+        self.specs = {s.metric_id: s for s in mb.load_metrics(_DOC, ids)}
 
     def test_each_kpi_uses_its_active_variant(self) -> None:
         self.assertEqual({k: s.variant for k, s in self.specs.items()}, _VARIANTS)

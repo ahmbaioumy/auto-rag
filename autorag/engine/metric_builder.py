@@ -50,6 +50,45 @@ def _refuse_config(detail: str) -> ValueError:
     return ValueError(get_message("MSG-CFG-03", config_key=_CONFIG_KEY, detail=detail))
 
 
+PACK_LIST_KEY = "answerable_metrics"  # the pack's own list of the measures that may be answered with a number
+MSG_NO_PACK_LIST = "MSG-SEM-17"  # PLACEHOLDER id: not in the kit strings (not approved); see PROJECT_HQ/WORK_ORDERS/G4-PACK-LIST-PROPOSAL.md
+_PLACEHOLDER_TEXT = {
+    MSG_NO_PACK_LIST: "PLACEHOLDER (proposal G4-PACK-LIST-PROPOSAL.md): pack '{pack_id}' has no list '{list_key}' of the measures that "
+                      "may be answered with a number, so no number is answered. Ask your admin to add the list to the pack or to fill "
+                      "'Measures answered with a number'.",
+}
+
+
+@dataclass(frozen=True)
+class Answerable:
+    ids: tuple[str, ...]  # the measures that may be answered with a number, in order
+    notices: tuple[str, ...] = ()  # admin messages (an id the pack does not have, a pack without a list); never shown to users
+
+
+def _notice(message_id: str, **fields: str) -> str:
+    try:
+        return get_message(message_id, **fields)
+    except Exception:  # the id is not in the kit strings yet: the marked placeholder text stands in
+        return _PLACEHOLDER_TEXT[message_id].format(**fields)
+
+
+def resolve_metric_ids(pack: Mapping[str, Any], override: Sequence[str] | None = ()) -> Answerable:
+    """THE one place that decides which measures are answered: the admin's setting `answer.metric_ids` when it lists any, else the
+    pack's own list (`answerable_metrics`). A pack without a list answers no number and says so in an admin notice (never all of the
+    pack's KPIs). An id the pack does not have is left out and named in an admin notice; nothing crashes."""
+    pack_id = str((pack.get("pack", {}) or {}).get("id", ""))
+    if override:
+        source, key = list(override), _CONFIG_KEY
+    else:
+        source, key = pack.get(PACK_LIST_KEY), f"{pack_id}:{PACK_LIST_KEY}"
+        if not isinstance(source, (list, tuple)) or not source:
+            return Answerable((), (_notice(MSG_NO_PACK_LIST, pack_id=pack_id, list_key=PACK_LIST_KEY),))
+    have = {str(k.get("id")) for k in pack.get("kpis", ()) if isinstance(k, Mapping)}
+    ids = tuple(dict.fromkeys(str(i) for i in source))
+    notices = tuple(get_message("MSG-CFG-03", config_key=key, detail=i) for i in ids if i not in have)
+    return Answerable(tuple(i for i in ids if i in have), notices)
+
+
 def _glossary_aliases(pack: Mapping[str, Any], metric_id: str) -> list[str]:
     """The pack glossary's term and English synonyms written for this KPI."""
     out: list[str] = []
@@ -60,7 +99,7 @@ def _glossary_aliases(pack: Mapping[str, Any], metric_id: str) -> list[str]:
 
 
 def load_metrics(pack: Mapping[str, Any], metric_ids: Sequence[str]) -> tuple[MetricSpec, ...]:
-    """The pack KPIs listed in `answer.metric_ids`, in that order, each with its active variant (or its single formula). An id the pack
+    """The pack KPIs in `metric_ids` (from `resolve_metric_ids`), in that order, each with its active variant (or its single formula). An id the pack
     does not have, or a KPI without a formula, stops with a clear setting error. Aliases: the id, the id spoken, the name and the
     glossary term and synonyms for the KPI; an alias shared by two loaded metrics names neither."""
     kpis = {str(k.get("id")): k for k in pack.get("kpis", ()) if isinstance(k, Mapping)}

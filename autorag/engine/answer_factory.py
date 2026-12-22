@@ -85,7 +85,8 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
                     members: Sequence[tuple[str, str]] | None = None) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
     principal on every answer."""
-    metric_ids = tuple(config_service.load().get(_METRICS_KEY) or ())
+    answerable = mb.resolve_metric_ids(pack, tuple(config_service.load().get(_METRICS_KEY) or ()))  # setting overrides, else the pack's list
+    metric_ids = answerable.ids
     metrics = mb.load_metrics(pack, metric_ids)
     known = tuple(members) if members is not None else ()
     hidden = tuple(hidden_names)
@@ -99,7 +100,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         pack_version=str(head.get("version", "")), source_id=source_id,
         dimension_values=tuple(dict.fromkeys(value for _, value in known)),
         glossary_terms=glossary_terms(pack, metric_ids), hidden_names=hidden, members=known,
-        member_reader=None if members is not None else reader,
+        member_reader=None if members is not None else reader, admin_notices=answerable.notices,
     )
 
 

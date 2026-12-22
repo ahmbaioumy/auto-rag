@@ -27,7 +27,7 @@ _PERCENT_UNITS = frozenset({"percent", "ratio"})
 _MARKER = re.compile(r"\[([^\[\]]+)\]")
 _HUNDRED = Decimal(100)
 _SENTENCE = re.compile(r"\n|;|(?<=[.!?])\s+")
-_DATE = re.compile(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|20\d{6})(?!\d)")
+_DATE = re.compile(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{8})(?!\d)")  # an ISO day, or eight digits that are a real calendar day (`_is_day`)
 _ASSIGNED = re.compile(r"\b(\w+)\s*=\s*([\w-]+)")
 _ANY_COUNT = frozenset({"", "count"})
 _TEN_WORD = "ten"  # the unit word whose position (value) is the number base of the spelled scales
@@ -39,9 +39,10 @@ def _label_pattern(label: str) -> str:
 
 
 def _name_pattern(name: str) -> str | None:
-    """A restricted name in any letter case and joined form (`_`, `.`, `-`, other punctuation or no separator)."""
+    """A restricted name in any letter case and joined form (`_`, `.`, `-`, other punctuation or no separator), as a whole word: the
+    name "Al" is not found inside "Alpha" (deep-read 26)."""
     words = [re.escape(w) for w in re.split(r"[\W_]+", name) if w]
-    return r"[\W_]*".join(words) if words else None
+    return rf"(?<![^\W_]){r'[\W_]*'.join(words)}(?![^\W_])" if words else None
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,14 @@ def _patterns() -> _Patterns:
 def is_period_word(token: str) -> bool:
     """A month name or a relative-period word (the period checks of `qualifiers_ok` decide whether it is allowed)."""
     return _patterns().month.fullmatch(token) is not None or _patterns().relative.fullmatch(token) is not None
+
+
+def strip_period_phrases(text: str) -> str:
+    """The text without its period phrases ("last month", "this week", "yesterday", "Q3", a month name, a weekday). The words of such
+    a phrase are known words: `qualifiers_ok` decides whether the call applied that period, so an unapplied one is MSG-SEM-01 and
+    never an "unknown word" (MSG-SEM-09)."""
+    patterns = _patterns()
+    return patterns.month.sub(" ", patterns.relative.sub(" ", text))
 
 
 @dataclass(frozen=True)
@@ -267,6 +276,21 @@ def _spans(text: str, needle: str) -> list[tuple[int, int]]:
     return [m.span() for m in re.finditer(_label_pattern(needle), text, re.IGNORECASE)] if needle else []
 
 
+def _is_day(text: str) -> bool:
+    """An ISO day as written, or eight digits that form a real calendar day (YYYYMMDD in any century, not only 20xx)."""
+    if "-" in text:
+        return True
+    try:
+        _dt.datetime.strptime(text, "%Y%m%d")
+    except ValueError:
+        return False
+    return True
+
+
+def _days(text: str) -> list[str]:
+    return [m.group(0) for m in _DATE.finditer(text) if _is_day(m.group(0))]
+
+
 def _calendar_month(period: tuple[str, str]) -> str | None:
     """The month name when the half-open period is exactly one calendar month."""
     months = language.load().months
@@ -276,7 +300,7 @@ def _calendar_month(period: tuple[str, str]) -> str | None:
 
 
 def _period_ok(text: str, period: tuple[str, str] | None) -> bool:
-    days, months = _DATE.findall(text), [m.casefold() for m in _patterns().month.findall(text)]
+    days, months = _days(text), [m.casefold() for m in _patterns().month.findall(text)]
     if _patterns().relative.search(text):
         return False
     if not days and not months:
@@ -371,7 +395,7 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
                 continue
             if not qualifiers_ok(bare, period=claim.period, filters=claim.filters, known_values=known_values, names=labels):
                 return False
-            bare = _DATE.sub(" ", bare)
+            bare = _DATE.sub(lambda m: " " if _is_day(m.group(0)) else m.group(0), bare)
             for _, value in claim.filters:
                 bare = re.sub(rf"(?<![\w-]){re.escape(value)}(?![\w-])", " ", bare, flags=re.IGNORECASE)
             spelled = _word_numbers_ok(bare, claim, settings)

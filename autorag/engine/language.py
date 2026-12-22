@@ -10,7 +10,6 @@ MSG-CFG-03) and never an empty list.
 from __future__ import annotations
 
 import functools
-import html
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +28,8 @@ _REFUSAL = "refusal_words"
 _NUMBER_WORDS = "number_words"
 _MONTHS = "months"
 _TEN = "ten"  # the answer verifier reads the number base from this word's position
+_UNIT_COUNT, _TENS_COUNT = 20, 8  # zero .. nineteen and twenty .. ninety: the value of a word is its position, so no word may be missing
+_MARKUP = "<>&\""  # never shown in a plain-text message: markup characters are dropped (no &lt; in the text, nothing for a page to run)
 _TOKEN = re.compile(r"[^\W_]+(?:[-'\u2019][^\W_]+)*")
 
 
@@ -89,16 +90,22 @@ class Language:
     def asks_for_breakdown(self, question: str) -> bool:
         """A grouping word followed by a word that is not one of its exceptions ("per cent" is a percentage, not a breakdown)."""
         keep = self.alternatives(self.grouping_exceptions)
-        return re.search(rf"(?<!\w)(?:{self.alternatives(self.grouping_words)})\s+(?!(?:{keep})(?!\w))\w+", question, re.IGNORECASE) is not None
+        pattern = rf"(?<!\w)(?:{self.alternatives(self.grouping_words)})\s+(?!(?:{keep})(?!\w))(\w+)(?:\s+(\w+))?"
+        for match in re.finditer(pattern, question, re.IGNORECASE):
+            first, second = (g.casefold().removesuffix("s") if g else "" for g in match.groups())
+            if second in self.count_nouns and first not in self.count_nouns:
+                continue  # "per answered contact" divides by a counted thing; "by agent" and "per queue" still group
+            return True
+        return False
 
     def show_words(self, words: Sequence[str], mask: Callable[[str], str]) -> str:
         """Unknown words for a refusal text: at most `max_shown`, each masked like any question text, printable, cut to
-        `max_length` and escaped. More words than shown end with the cut mark."""
+        `max_length`, with markup characters dropped. More words than shown end with the cut mark."""
         shown = []
         for word in words[: self.max_shown]:
-            clean = mask("".join(ch for ch in word if ch.isprintable()))
+            clean = mask("".join(ch for ch in word if ch.isprintable() and ch not in _MARKUP))
             cut = clean[: self.max_length] + (self.cut_mark if len(clean) > self.max_length else "")
-            shown.append(html.escape(cut))
+            shown.append(cut)
         return ", ".join(shown) + (self.cut_mark if len(words) > self.max_shown else "")
 
 
@@ -138,7 +145,7 @@ def parse(raw: Any) -> Language:
     spelled = {key: _words(numbers.get(key), f"{_NUMBER_WORDS}.{key}") for key in _NUMBER_LISTS}
     units, tens, scales = spelled["units"], spelled["tens"], spelled["scales"]
     # the value of a unit or ten word is its position, so the order is checked at both ends
-    if units[0] != "zero" or units[-1] != "nineteen" or tens[0] != "twenty" or tens[-1] != "ninety" or scales != ("hundred", "thousand") \
+    if len(units) != _UNIT_COUNT or len(tens) != _TENS_COUNT or units[0] != "zero" or units[-1] != "nineteen" or tens[0] != "twenty" or tens[-1] != "ninety" or scales != ("hundred", "thousand") \
             or _TEN not in units:
         raise _fail(_NUMBER_WORDS)
     months = lists[_MONTHS]

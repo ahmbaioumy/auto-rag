@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Mapping, Sequence
+from typing import Collection, Mapping, Sequence
 
 from autorag.engine import language
 from autorag.engine import metric_builder as mb
@@ -61,6 +61,13 @@ def _words(words: Sequence[str]) -> str:
     return "|".join(re.escape(w) for w in words) or r"(?!)"
 
 
+def _stated_year(after: str) -> bool:
+    """A year or a year-month(-day) right after a measure name ("AHT 2026", "AHT 2026-12") is a period, not a supplied value. A
+    4-digit number followed by a time unit ("AHT 1500 seconds") is a value."""
+    lang = language.load()
+    return re.match(rf"\s+\d{{4}}(?:-\d{{2}}(?:-\d{{2}})?)?(?![\d%])(?!\s*(?:{lang.alternatives(lang.time_unit_of)})(?!\w))", after, re.IGNORECASE) is not None
+
+
 def _metrics(question: str, metrics: Sequence[mb.MetricSpec], settings: RouterSettings) -> tuple[str, ...]:
     """Longest alias first, no overlaps. A measure named to exclude it, to describe a document, or with its value given is not asked for."""
     cue, out = _words(settings.text_cue_words), _words(settings.exclusion_words)
@@ -79,7 +86,7 @@ def _metrics(question: str, metrics: Sequence[mb.MetricSpec], settings: RouterSe
                 continue
             taken.append((start, end))
             before, after = question[:start], question[end:]
-            supplied = re.match(r"\s+\d", after)  # "AHT 90 seconds" gives an input; it does not ask for the stored value
+            supplied = re.match(r"\s+\d", after) and not _stated_year(after)  # "AHT 90 seconds" gives an input; "AHT 2026" names a period
             if not (supplied or excluded.search(before) or describes_after.search(after) or describes_before.search(before)):
                 found.append((start, metric_id))
     return tuple(dict.fromkeys(metric_id for _, metric_id in sorted(found)))
@@ -95,10 +102,12 @@ def _number(text: str, default: object) -> object:
     return None
 
 
-def _parameters(question: str, declared: Mapping[str, object]) -> tuple[dict[str, object], str | None]:
-    """(values, name that was refused). Only declared names with a plain number are accepted."""
+def _parameters(question: str, declared: Mapping[str, object], dimensions: Collection[str] = ()) -> tuple[dict[str, object], str | None]:
+    """(values, name that was refused). Only declared names with a plain number are accepted. `team=Tier1` names a dimension of the
+    model, not a setting: it is a filter the engine reads from the member value, never an unknown setting."""
+    own = {d.casefold() for d in dimensions} - {n.casefold() for n in declared}
     assign = language.load().alternatives(language.load().assignment_words)
-    stated = [(m.group(1), m.group(2)) for m in _ASSIGNMENT.finditer(question)]
+    stated = [(m.group(1), m.group(2)) for m in _ASSIGNMENT.finditer(question) if m.group(1).casefold() not in own]
     for name in declared:
         spoken = re.escape(name)
         stated += [(name, m.group(1)) for m in re.finditer(rf"\b{spoken}\s+(?:{assign})\s+([^\s,?]+)", question, re.IGNORECASE)]
@@ -114,10 +123,10 @@ def _parameters(question: str, declared: Mapping[str, object]) -> tuple[dict[str
 
 
 def route(question: str, *, metrics: Sequence[mb.MetricSpec], parameters: Mapping[str, object], identifiers: Sequence[str],
-          settings: RouterSettings) -> Route:
+          settings: RouterSettings, dimensions: Collection[str] = ()) -> Route:
     if not is_english(question):
         return Route(REFUSAL, message_id=MSG_NOT_ENGLISH)
-    values, refused = _parameters(question, parameters)
+    values, refused = _parameters(question, parameters, dimensions)
     if refused is not None:
         return Route(REFUSAL, message_id=MSG_UNKNOWN_PARAMETER, refused_name=refused)
     named = tuple(i for i in identifiers if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", question, re.IGNORECASE))

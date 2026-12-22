@@ -282,9 +282,11 @@ def cache_key(identity: rc.CacheIdentity) -> str:
 
 
 class AnswerCache:
-    """In-process cache; an entry from another ACL epoch is evicted, never served."""
+    """In-process cache; an entry from another ACL epoch is evicted, never served. `max_entries` (None = no limit; the app passes an
+    admin setting) keeps the oldest entries out first, so the cache can not grow without end."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int | None = None) -> None:
+        self._max = max_entries
         self._entries: dict[str, tuple[str, Any]] = {}
 
     def __len__(self) -> int:
@@ -302,6 +304,8 @@ class AnswerCache:
 
     def put(self, identity: rc.CacheIdentity, value: Any) -> None:
         self._entries[cache_key(identity)] = (identity.acl_version, value)
+        while self._max is not None and len(self._entries) > max(self._max, 0):
+            del self._entries[next(iter(self._entries))]  # oldest first
 
 
 @dataclass(frozen=True)

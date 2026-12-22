@@ -1,7 +1,8 @@
 """G4 routing, pack metrics, plan certificate, ACL-scoped text search (SEM-LANG-024, CORE-MIX-01).
 
-Questions are the builder pack's question TEXT only; no id or category of the pack reaches product code. Router words are passed in
-by the test because the three router settings are not yet in the kit schema.
+Questions are the builder pack questions TEXT only; no id or category of the pack reaches product code. Router words are passed in
+by the test as plain words (a fixed list keeps the tests independent of the admin setting); the kit settings `answer.text_cue_words` and
+`answer.exclusion_words` exist and are tested in test_g4_strings.py.
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ def setUpModule() -> None:
     _GUARD.__enter__()
     _DOC = yaml.safe_load(_PACK.read_text(encoding="utf-8"))
     _ROWS = json.loads((_FIXTURES / "synthetic_rows.json").read_text(encoding="utf-8"))
-    _IDS = tuple(ConfigService().load().get("answer.metric_ids"))
+    _IDS = mb.resolve_metric_ids(_DOC).ids  # the shared function: untouched settings, so the pack list (the test below writes the eight out)
 
 
 def tearDownModule() -> None:
@@ -131,7 +132,7 @@ class RouteTests(unittest.TestCase):
             self.assertEqual((out.kind, out.message_id), (ar.REFUSAL, "MSG-SEM-07"), question)
 
     def test_only_the_configured_metrics_are_loaded(self) -> None:
-        """Finding 11: the pack has 12 KPIs with formula variants; only the 8 in `answer.metric_ids` are answered."""
+        """Finding 11: the pack has 12 KPIs with formula variants; only the 8 in the pack list (`answerable_metrics`) are answered."""
         wanted = ("AHT", "UTILISATION", "CES", "QA_SCORE", "IVR_CONTAINMENT", "ABSENTEEISM", "ADHERENCE", "RPC_RATE")
         self.assertEqual(_IDS, wanted)
         specs = mb.load_metrics(_DOC, _IDS)

@@ -47,6 +47,7 @@ _PLAIN = frozenset({"MSG-ACC-01", "MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG
                     MSG_NO_DATA})
 _RELEASED, _REFUSED, _FAILED = "answer_released", "answer_refused", "answer_failed"
 _AUDIT_RULE = "CORE-MIX-01"
+_AUDIT_PROTOCOL = "SQLITE"
 _ISO_DAY = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])")
 # Q26b: the words that ask for the newest data, and the grouping words, come from the one language file (language.py).
 
@@ -66,6 +67,7 @@ class Catalogue:
     # the members ONE principal may see (row rule applied, hidden columns never read); when set it replaces `members`, per answer,
     # so a member list is never shared between users with different rights (answer_factory.list_members)
     member_reader: Callable[[str], tuple[tuple[str, str], ...]] | None = None
+    admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,15 @@ def _scope(out: Answer) -> str:
         period = get_message(_ALL_DATES)
     sentence = get_message(_SCOPE, filters=filters, period=period)
     return f"{sentence} {get_message(_ROW_LIMITED)}" if out.row_limited else sentence
+
+
+def _fieldless_text(message_id: str) -> str:
+    """The catalogue text of an id when it needs no field; "" for an id that is not in the catalogue or needs fields."""
+    try:
+        text = get_message(message_id)
+    except Exception:  # an id outside the catalogue: no text, the id itself is still returned and audited
+        return ""
+    return "" if "{" in text else text
 
 
 class _Stop(Exception):
@@ -185,10 +196,18 @@ class AnswerEngine:
         self._record(principal_id, out, call)
         return out
 
+    def _nothing_found(self, kind: str, question: str) -> Answer:
+        """MSG-KNW-01 names its subject: the question as the user wrote it, cleaned like any user text (contact values masked, hidden
+        names replaced) and cut to the refusal text limits of the language file."""
+        shown = language.load().show_words([self._clean(question.strip())], lambda text: text)
+        return Answer(kind, message_id=MSG_NOTHING_FOUND, message=get_message(MSG_NOTHING_FOUND, subject=shown))
+
     @staticmethod
     def _worded(out: Answer) -> Answer:
         if not out.message and out.message_id in _PLAIN:
             out = replace(out, message=get_message(out.message_id))
+        elif not out.message and out.message_id:  # any other catalogue id (e.g. a G5 freshness id): its text when it needs no field
+            out = replace(out, message=_fieldless_text(out.message_id))
         if out.filters is not None:
             out = replace(out, scope=_scope(out))
         if out.admin_record and _ADMIN_KEY in out.admin_record:
@@ -200,7 +219,8 @@ class AnswerEngine:
 
     def _route(self, question: str, identifiers: Sequence[str]) -> ar.Route:
         cat = self._catalogue
-        route = ar.route(question, metrics=cat.metrics, parameters=cat.parameters, identifiers=identifiers, settings=self._router)
+        route = ar.route(question, metrics=cat.metrics, parameters=cat.parameters, identifiers=identifiers, settings=self._router,
+                         dimensions=[d.id for d in cat.model.dimensions])
         if route.kind != ar.REFUSAL:
             return route
         record: dict[str, str] = {}
@@ -235,7 +255,7 @@ class AnswerEngine:
         found = self._passages(route, question, principal_id, passages, items)
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
         if not resources or not self._gate.check(principal_id, resources).allowed:
-            raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED if builds else MSG_NOTHING_FOUND))
+            raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED) if builds else self._nothing_found(route.kind, question))
         latest = language.load().asks_for_latest(question)
         bypasses = self._config.get("conversation.latest_bypasses_cache")
         if draft is None:
@@ -426,7 +446,7 @@ class AnswerEngine:
                               limit=self._config.get("retrieval.final_top_k"), hidden_names=hidden,
                               share=float(self._config.get("retrieval.text_match_share")))
         if not found:
-            raise _Stop(Answer(route.kind, message_id=MSG_NOTHING_FOUND))
+            raise _Stop(self._nothing_found(route.kind, question))
         return found
 
     def _plans(self, route: ar.Route, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
@@ -467,10 +487,18 @@ class AnswerEngine:
             if not built.decision.allowed:
                 # only a refusal with its own admin message carries an admin record; the others are fully told by their message
                 record = {_ADMIN_KEY: _ADMIN_TYPE, **dict(built.decision.details)} if built.decision.message_id == mg.MSG_UNKNOWN_TYPE else {}
-                raise _Stop(Answer(route.kind, message_id=built.decision.message_id, message=built.decision.message,
+                message = self._incomplete_text(dict(built.decision.details)) if built.decision.message_id == mg.MSG_INCOMPLETE \
+                    else built.decision.message
+                raise _Stop(Answer(route.kind, message_id=built.decision.message_id, message=message,
                                    admin_record=record))
             builds.append((spec, built))
         return builds
+
+    def _incomplete_text(self, fields: Mapping[str, str]) -> str:
+        """MSG-SEM-03 for the user: the measures' names stand where the catalogue text has table names (table names are technical)."""
+        names = {m.metric_id: m.name or m.metric_id for m in self._catalogue.metrics}
+        first, second = (names.get(str(fields.get(k)), str(fields.get(k))) for k in ("metric_a", "metric_b"))
+        return get_message(mg.MSG_INCOMPLETE, metric_a=first, metric_b=second, table_a=first, table_b=second)
 
     def _unexplained(self, question: str, route: ar.Route, call: _Call) -> list[str]:
         """Words of the question that are no metric name, glossary term/synonym, listed filter value, dimension, parameter, document
@@ -479,7 +507,7 @@ class AnswerEngine:
         phrases = [alias for m in cat.metrics for alias in m.aliases] + list(cat.glossary_terms) + list(self._values(call))
         phrases += [d.id for d in cat.model.dimensions] + [m.id for m in cat.model.measures] + list(cat.parameters) + list(route.identifiers)
         words = (*lang.filler_words, *lang.document_words, *lang.latest_words, *self._router.text_cue_words, *self._router.exclusion_words, *self._ignore)
-        return language.unexplained_words(question, phrases=phrases, words=words, explained=av.is_period_word)
+        return language.unexplained_words(av.strip_period_phrases(question), phrases=phrases, words=words, explained=av.is_period_word)
 
     def _claims(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], span: tuple[str, str] | None,
                 applied: Mapping[str, str]) -> list[av.ClaimRecord]:
@@ -511,10 +539,11 @@ class AnswerEngine:
 
     def _record(self, principal_id: str, out: Answer, call: _Call) -> None:
         """An audit failure raises, so nothing is returned unrecorded. Names typed by the user were cleaned before they got here."""
+        notices = {"admin_notices": list(self._catalogue.admin_notices)} if self._catalogue.admin_notices else {}
         self._write(_REFUSED if out.message_id else _RELEASED,
                     {"principal": principal_id, "route": out.kind, "message_id": out.message_id,
                      "admin_record": dict(out.admin_record), "evidence_count": len(out.evidence), "left_out": call.left_out,
-                     "refused_words": [self._clean(w) for w in out.refused_words[: language.load().max_shown]]})
+                     "refused_words": [self._clean(w) for w in out.refused_words[: language.load().max_shown]], **notices})
 
     def _record_failure(self, principal_id: str, error: Exception, call: _Call) -> None:
         """The error TYPE only: its text can carry SQL or values. Nothing was released."""
@@ -523,6 +552,8 @@ class AnswerEngine:
 
     def _write(self, kind: str, details: dict[str, object]) -> None:
         self._audit.record_event(
-            kind=kind, rule_id=_AUDIT_RULE, pid=os.getpid(), protocol="SQLITE" if self._connector.dialect == "sqlite" else "TDS",
+            # an answer is a local engine event written to the local audit store (the same convention as the knowledge store): never a
+            # TDS connection of its own (deep-read 25)
+            kind=kind, rule_id=_AUDIT_RULE, pid=os.getpid(), protocol=_AUDIT_PROTOCOL,
             remote_ip=str(self._config.get("network.engine_host")), remote_port=self._port, details=details,
         )

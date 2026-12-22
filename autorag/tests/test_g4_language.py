@@ -80,7 +80,7 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(built.show_words(["a", "b"], mask), "a, b")
         self.assertEqual(built.show_words(["a", "b", "c"], mask), "a, b~")  # at most max_shown, then the cut mark
         self.assertEqual(built.show_words(["abcdefgh"], mask), "abcde~")  # cut to max_length
-        self.assertEqual(built.show_words(["<b>x"], mask), "&lt;b&gt;x")  # escaped after the cut
+        self.assertEqual(built.show_words(["<b>x"], mask), "bx")  # markup characters dropped, never written as &lt;
         self.assertEqual(built.show_words(["se\x00cret"], mask), "***")  # control characters dropped, then masked
 
     def test_a_well_formed_file_builds(self) -> None:

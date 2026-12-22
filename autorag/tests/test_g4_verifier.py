@@ -1,7 +1,7 @@
 """G4 answer verifier (SEMANTIC_CONTRACT section 6; SEM-VER-005, SEM-LEAK-012, SEM-SWAP-021, SEM-VER-023, SEM-M8-018).
 
-Claims are bound from real query rows; no outcome is ever supplied by the test as an input flag. Message TEXT for MSG-SEM-* is
-not asserted here: the kit strings edit is pending, so only the message ids are checked.
+Claims are bound from real query rows; no outcome is ever supplied by the test as an input flag. Message TEXT for MSG-SEM-* lives in
+the kit strings (config/strings.en.yaml) and is checked in test_g4_strings.py; only the message ids are checked here.
 """
 
 from __future__ import annotations

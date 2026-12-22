@@ -35,9 +35,11 @@ class G4MessageTests(unittest.TestCase):
 
     def test_the_router_settings_have_defaults(self) -> None:
         config = ConfigService().load()
-        for key in ("answer.text_cue_words", "answer.exclusion_words", "answer.search_ignore_words", "answer.metric_ids",
+        for key in ("answer.text_cue_words", "answer.exclusion_words", "answer.search_ignore_words",
                     "retrieval.text_match_share", "verifier.display_decimals", "verifier.display_percent_decimals"):
             self.assertTrue(config.get(key), key)
+        # the core default is an EMPTY list: "use the list of the active pack" (the admin may fill it to override)
+        self.assertEqual(config.get("answer.metric_ids"), [])
 
 
 if __name__ == "__main__":
