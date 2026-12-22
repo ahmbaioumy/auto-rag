@@ -222,7 +222,8 @@ class TestMutations(unittest.TestCase):
         self._mutant_dies(
             "total deadline ignored", [trickle],
             patch.object(LocalModelAdapter, "_stop_reason", lambda self, d, c: None),
-            expected={trickle: "ModelDeadlineError"},
+            # the mutant still ends in a late ModelDeadlineError (model_adapter.py:584/606 use the raw clock), so assertRaises passes; the 2nd assert (all 40 chunks read) is what dies
+            expected={trickle: "not less than 25"},
         )
 
 

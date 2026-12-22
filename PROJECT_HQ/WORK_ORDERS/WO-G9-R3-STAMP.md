@@ -10,3 +10,5 @@ Amendment 2026-12-22 (Dr.RAG audit 21): rows 17 (resolver binding, tests a-d wit
 G9 PM stamp 2026-12-22 22:43: "rows 1-4 design v3 3a55bf9 approved for build".
 
 Fix 2 note (2026-12-23, torn-tail cut fsync failure across process restart): within the same process, `_pending_cut_offset` keeps operations refused (MSG-SEC-12) until `_cut_to` both truncates and fsyncs, emitting exactly one `ledger_tail_cut` at the original offset. If the process crashes before that fsync completes, a new process sees either (a) the truncated, hash-valid chain (safe; only the uncommitted torn tail and the `ledger_tail_cut` audit row are lost) or (b) the torn tail still on disk (safe; next start cuts, fsyncs, and audits `ledger_tail_cut`).
+
+Fix 2c note (2026-12-23, test only): test_finding_8 expectation for the "total deadline ignored" mutant changed from "ModelDeadlineError" to "not less than 25"; the mutant always ends in a late ModelDeadlineError (model_adapter.py:584/606 raw clock) so the killing assert is the chunk-count one in test_g9_deadline.py:232.
