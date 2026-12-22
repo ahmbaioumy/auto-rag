@@ -1,7 +1,7 @@
-# G6 Kit Step Proposal: Honest Chunk Units, Derived Vector Piece Size, and Runtime Pad ID
+# G6 Kit Step Proposal: Honest Chunk Units, Derived Vector Piece Size, and Runtime Pad ID (v2)
 
 **Status:** Proposal only (kit files NOT edited).  
-**Target:** One coordinated G6 kit step (`K\` = `AutoRAG_Opus_Handoff\auto_rag_v6_4_agent_kit\CX_Knowledge_Assistant_Build_Kit\`, plus `PROJECT_HQ\WORK_ORDERS\G6-MANUAL-DRAFT.md`).
+**Target:** One coordinated G6 kit step (`K\` = `AutoRAG_Opus_Handoff\auto_rag_v6_4_agent_kit\CX_Knowledge_Assistant_Build_Kit\`, plus `PROJECT_HQ\WORK_ORDERS\G6-MANUAL-DRAFT.md`) and S-B1 runtime follow-ups.
 
 ---
 
@@ -17,6 +17,8 @@ Keeping `retrieval.chunk_max_tokens` and `retrieval.chunk_overlap_tokens` is **s
 ---
 
 ## 2. `config/config.schema.yaml`
+
+*(No new schema key is added; the key count in `config.schema.yaml` does not change.)*
 
 ### Current text verbatim (`config/config.schema.yaml:2668-2693`)
 
@@ -59,9 +61,9 @@ Keeping `retrieval.chunk_max_tokens` and `retrieval.chunk_overlap_tokens` is **s
     - 128
     - 2048
     screen: Knowledge > Documents > Advanced
-    help: Largest document passage returned and quoted, measured in words. Documents are split at headings and paragraphs first; for meaning search, long passages are automatically split into smaller pieces that fit the embedding model.
+    help: The longest document passage, in words, that is shown to the AI and quoted. Documents are split at headings and paragraphs first. For searching, long passages are split into smaller pieces automatically.
     admin_label: Max document passage size (words)
-    description: Largest document passage returned and quoted, measured in words. Documents are split at headings and paragraphs first; for meaning search, long passages are automatically split into smaller pieces that fit the embedding model.
+    description: Longest document passage (in words) shown to the AI and quoted.
     recommended: 512
     group: retrieval
     tier: Advanced
@@ -74,27 +76,16 @@ Keeping `retrieval.chunk_max_tokens` and `retrieval.chunk_overlap_tokens` is **s
     screen: Knowledge > Documents > Advanced
     help: Words repeated between neighbouring passages so meaning is not cut across boundaries.
     admin_label: Document passage overlap (words)
-    description: Words repeated between neighbouring passages so meaning is not cut across boundaries.
+    description: Words repeated between neighbouring passages.
     recommended: 96
-    group: retrieval
-    tier: Advanced
-  vector_piece_max_tokens:
-    type: int
-    default: 0
-    locked: true
-    screen: Knowledge > Documents > Advanced
-    help: Display-only limit computed automatically from the loaded embedding model (model max_length minus special tokens minus capped heading prefix). Never edited by hand.
-    admin_label: Embedding piece size (model-derived tokens)
-    description: Display-only limit computed automatically from the loaded embedding model (model max_length minus special tokens minus capped heading prefix). Never edited by hand.
-    recommended: 0
     group: retrieval
     tier: Advanced
 ```
 
-### Note on displaying the derived piece size
-- `config.schema.yaml:7` defines `locked: true` as the schema's read-only display mechanism (`# locked: true = always on; the admin screen shows it read-only.`).
-- If the G8 Settings UI can render a computed status row directly from the active `OnnxEmbeddingAdapter` (e.g., `max_length - special_tokens - capped_heading_prefix`), **no schema key is strictly needed** and `vector_piece_max_tokens` above can be omitted.
-- If the Settings UI renders strictly from `config.schema.yaml` keys, include `vector_piece_max_tokens` with `locked: true` and `default: 0` (meaning *"derived at runtime from the loaded embedding model"*), and have the Settings UI display the live computed integer from the loaded model rather than `0`.
+### G8 Settings UI Requirement (Computed Status Row — No Schema Key)
+- On `Knowledge > Documents > Advanced`, display a **computed status row** (no schema key, not persisted in `default.yaml`) showing the live model-derived piece limit:
+  - **`Search piece size: N tokens, set automatically by the search model`**
+  - Where `N` is computed at runtime from the active model (`max_length` minus special tokens minus capped heading prefix).
 
 ---
 
@@ -114,13 +105,13 @@ Keeping `retrieval.chunk_max_tokens` and `retrieval.chunk_overlap_tokens` is **s
   chunk_overlap_tokens: 96
 ```
 
-*(Unchanged: `512` words and `96` words remain the passage defaults per `WO-G6-DOCS-plan-v2.1.md:206`. No `vector_piece_max_tokens` key is added to `default.yaml` unless a schema entry requires it, in which case `vector_piece_max_tokens: 0` is placed beside it as a locked runtime-derived placeholder.)*
+*(Unchanged: `512` words and `96` words remain the passage defaults per `WO-G6-DOCS-plan-v2.1.md:206`.)*
 
 ---
 
 ## 4. `config/strings.en.yaml`
 
-*(Note: `config.schema.yaml` holds `admin_label` and `help` directly; `strings.en.yaml` holds user-facing refusal/status messages `MSG-DOC-*`. `MSG-DOC-01..12` exist; `MSG-DOC-NEW` is reserved by `WO-G6-DOCS-plan-v2.1.md` for weak-evidence refusal.)*
+*(Today's `MSG-DOC-01..12` are in `strings.en.yaml:508-519`, so today's next free ID is **`MSG-DOC-13`** — or the next free `MSG-DOC` ID at the time of the kit step if `MSG-DOC-NEW` for weak-evidence refusal is assigned first.)*
 
 ### Current text verbatim (`config/strings.en.yaml:513, 518`)
 
@@ -140,10 +131,17 @@ Keeping `retrieval.chunk_max_tokens` and `retrieval.chunk_overlap_tokens` is **s
   MSG-DOC-11: "This document passage is not available to you."
 ```
 ```yaml
-  MSG-DOC-13: "Your question is too long for meaning search ({tokens} tokens; the limit is {max_tokens}). Shorten the question or ask one question at a time."
+  MSG-DOC-<next free>: "Your question is too long to search the documents (about {words} words; the limit is about {max_words}). Please shorten it, or ask one question at a time."
 ```
 
-*(If `MSG-DOC-13` is already assigned when `MSG-DOC-NEW` from `WO-G6-DOCS-plan-v2.1.md` is finalized, use the next free `MSG-DOC-NN` slot.)*
+*(Today's next free id: `MSG-DOC-13`.)*
+
+### Behaviour & Test Requirements for `MSG-DOC-<next free>`
+- `max_words` is derived from the active tokenizer's content-token limit and **rounded down** (`floor`).
+- Appears **ONLY** when document search is needed; **pure data questions are not affected**.
+- **Required tests (2):**
+  1. Document-search question exceeding the model's token limit refuses with `MSG-DOC-<next free>` (`words` / `max_words` populated).
+  2. Pure data question of the same length proceeds normally without triggering `MSG-DOC-<next free>`.
 
 ---
 
@@ -164,20 +162,24 @@ Keeping `retrieval.chunk_max_tokens` and `retrieval.chunk_overlap_tokens` is **s
 ### Exact new text (`PROJECT_HQ/WORK_ORDERS/G6-MANUAL-DRAFT.md`)
 
 ```markdown
-- **`retrieval.chunk_max_tokens`** (int `128..2048`, default `512`, Settings > Knowledge > Documents > Advanced): Largest document **passage** returned and quoted, counted in **words**. Splits happen at headings and paragraphs first.
-- **`retrieval.chunk_overlap_tokens`** (int `0..512`, default `96`, Settings > Knowledge > Documents > Advanced): **Words** repeated between neighbouring passages so meaning is not cut. Must be smaller than the passage size (`MSG-DOC-06`).
-- **Embedding piece size** (read-only display, derived from the loaded model): Maximum **piece** length (in model tokens) that the embedding model can read at once (`max_length` minus special tokens minus the capped heading prefix). Long passages are split into overlapping pieces automatically for meaning search; quotes still come from the full passage.
+- **`retrieval.chunk_max_tokens`** (int `128..2048`, default `512`, Settings > Knowledge > Documents > Advanced): The longest document **passage**, in **words**, that is shown to the AI and quoted. Splits happen at headings and paragraphs first. Changing the passage size takes effect only once the documents are read in again, and the app marks them as due for it.
+- **`retrieval.chunk_overlap_tokens`** (int `0..512`, default `96`, Settings > Knowledge > Documents > Advanced): **Words** repeated between neighbouring passages so meaning is not cut. Must be smaller than the passage size (`MSG-DOC-06`). Changing the overlap takes effect only once the documents are read in again, and the app marks them as due for it.
+- **Search piece size** (display-only status row, set automatically by the search model): Maximum **piece** length (in tokens) that the search model can read at once (`max_length` minus special tokens minus the capped heading prefix). Long passages are split into overlapping pieces automatically for searching; quotes still come from the full passage.
 ```
 
 Glossary additions (replacing the single `Chunk` bullet at line 42):
 
 ```markdown
 - **Passage**: A readable section of a document (up to `retrieval.chunk_max_tokens` words, split at headings and paragraphs) that the app stores, checks permissions on, and quotes in answers.
-- **Piece**: A smaller slice of a passage sized automatically to fit the embedding model's token limit (for example 128 tokens) so meaning search never silently cuts off the end of a passage.
+- **Piece**: A smaller slice of a passage sized automatically to fit the search model's token limit (for example 128 tokens) so searching never silently cuts off the end of a passage.
 ```
 
 ---
 
-## 6. Runtime Requirement (Non-Kit Companion Note)
+## 6. S-B1 Runtime Requirements (Non-Kit Companion Items)
 
-- **Pad token ID:** `autorag/engine/embedding_adapter.py` must read `padding.pad_id` and `padding.pad_token` from `tokenizer.json` (and `max_length` from `tokenizer_config.json`) at load time rather than hardcoding `pad_id=0, pad_token=""` (which currently pads with `<s>` id `0` instead of `<pad>` id `1`).
+1. **Pad token ID:** `autorag/engine/embedding_adapter.py` must read `padding.pad_id` and `padding.pad_token` from `tokenizer.json` (and `max_length` from `tokenizer_config.json`) at load time rather than hardcoding `pad_id=0, pad_token=""` (which currently pads with `<s>` id `0` instead of `<pad>` id `1`).
+2. **Re-read-due mechanism on passage-size change (missing today — add to S-B1 with test):**
+   - **Code check (`autorag/engine/doc_ingest.py:42-60,230-261`; `autorag/engine/doc_index.py:67-97`):** Neither `Chunk` nor `DocIndex` currently records `chunk_max_tokens` / `chunk_overlap_tokens`, and there is no mechanism to mark existing documents as due for re-ingestion when those settings change.
+   - **S-B1 requirement:** Persist the active `(chunk_max_tokens, chunk_overlap_tokens)` in `DocIndex` metadata; when either setting differs from the indexed value, mark all indexed documents as due for re-read (and block mixed-size incremental additions until re-ingested).
+   - **Required test:** Index a document at `chunk_max_tokens=512`, change `chunk_max_tokens` (e.g. to `256`), and verify the index reports documents are due for re-read rather than mixing old and new passage sizes.
