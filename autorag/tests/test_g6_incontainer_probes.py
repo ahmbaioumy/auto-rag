@@ -131,6 +131,8 @@ class TestInContainerProbes(unittest.TestCase):
             self.assertTrue(outside_res["tcp_ipv4_lo"]["ok"], outside_res["tcp_ipv4_lo"])
             self.assertTrue(outside_res["tcp_ipv6_lo"]["ok"], outside_res["tcp_ipv6_lo"])
             self.assertTrue(outside_res["lo_name_lookup"]["ok"], outside_res["lo_name_lookup"])
+            # F6: control OUTSIDE the container resolves the SAME real external name (example.com) so blocked != offline.
+            self.assertTrue(outside_res["dns_lookup"]["ok"], outside_res["dns_lookup"])
             self.assertTrue(outside_res["read_vault"]["ok"], outside_res["read_vault"])
             self.assertTrue(outside_res["read_db_sql"]["ok"], outside_res["read_db_sql"])
             self.assertTrue(outside_res["list_backup"]["ok"], outside_res["list_backup"])
