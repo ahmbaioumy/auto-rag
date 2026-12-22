@@ -31,3 +31,9 @@ Sealed commit `0cc4780`, 51 questions. Hashes only; the files stay sealed.
 3. A case that lacks the raw material to compute its outcome is reported as "NOT PROVEN END TO END" with the reason; its flag is not used.
 4. No branch in product code for a fixture case (no id, category or name matching).
 5. Tests may use the pack's question text and rows as inputs. They must not feed category or verdict fields into product code.
+
+## After G5 merge (deferred from G4 FIX 1; needs g5-build merged first)
+
+- Finding 3: route every answer through the G5 release path (`knowledge_refresh._release` + `item_gate.gate_out`) and remove `pg.release` / the local `pg.AnswerCache` from `answer_engine.AnswerEngine._answer`, so there is one release check and one cache.
+- Finding 4: key the answer cache on the full G5 `CacheIdentity` (mode, approved_sources, mask_enabled, hidden_names_key) and make `_refusal` compare identities by equality, replacing the G4 stop-gap key (mask flag + hidden-names hash) in `_answer`.
+- gate_in / MSG-PRV-01 wiring: run retrieved items through G5 `item_gate.gate_in`; items it empties (MSG-PRV-01) are left out and only counted in the audit row (`left_out`, BL-G5-14); drop the G4 `_unusable` stand-in once the real gate marks items.
