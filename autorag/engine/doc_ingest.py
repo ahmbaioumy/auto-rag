@@ -115,6 +115,9 @@ class PieceItem:
     deny_roles: tuple[str, ...]
     admin_only: bool
     authoritative: bool
+    own_allowed_roles: tuple[str, ...] | None = None
+    own_deny_roles: tuple[str, ...] | None = None
+    own_admin_only: bool | None = None
 
 
 @dataclass(frozen=True)

@@ -64,6 +64,26 @@ def may_see(principal: Principal, allowed_roles: Sequence[str], deny_roles: Sequ
     return bool(principal.roles & frozenset(allowed_roles))
 
 
+def _piece_visible(
+    principal: Principal,
+    doc_allowed_json: str,
+    doc_deny_json: str,
+    doc_admin: int,
+    own_allowed_json: str | None,
+    own_deny_json: str | None,
+    own_admin: int | None,
+) -> bool:
+    doc_allowed = json.loads(doc_allowed_json)
+    if not may_see(principal, doc_allowed, json.loads(doc_deny_json), bool(doc_admin)):
+        return False
+    if own_allowed_json is None and own_deny_json is None and own_admin is None:
+        return True
+    eff_allowed = json.loads(own_allowed_json) if own_allowed_json is not None else doc_allowed
+    eff_deny = json.loads(own_deny_json) if own_deny_json is not None else ()
+    eff_admin = bool(own_admin) if own_admin is not None else False
+    return may_see(principal, eff_allowed, eff_deny, eff_admin)
+
+
 def _fts5_available() -> bool:
     try:
         with sqlite3.connect(":memory:") as conn:
@@ -112,7 +132,7 @@ class DocIndex:
             "parent_id TEXT NOT NULL, doc_id TEXT NOT NULL, ordinal INTEGER NOT NULL, text TEXT NOT NULL, "
             "vector_blob BLOB NOT NULL, dim INTEGER NOT NULL, "
             "allowed_roles TEXT NOT NULL, deny_roles TEXT NOT NULL, admin_only INTEGER NOT NULL, "
-            "own_allowed_roles TEXT NOT NULL, own_deny_roles TEXT NOT NULL, own_admin_only INTEGER NOT NULL, "
+            "own_allowed_roles TEXT, own_deny_roles TEXT, own_admin_only INTEGER, "
             "authoritative INTEGER NOT NULL)"
         )
         self._conn.execute(
@@ -333,8 +353,9 @@ class DocIndex:
                         sqlite3.Binary(blob), dim,
                         json.dumps(list(piece.allowed_roles)), json.dumps(list(piece.deny_roles)),
                         int(piece.admin_only),
-                        json.dumps(list(piece.allowed_roles)), json.dumps(list(piece.deny_roles)),
-                        int(piece.admin_only),
+                        json.dumps(list(piece.own_allowed_roles)) if piece.own_allowed_roles is not None else None,
+                        json.dumps(list(piece.own_deny_roles)) if piece.own_deny_roles is not None else None,
+                        int(piece.own_admin_only) if piece.own_admin_only is not None else None,
                         int(piece.authoritative),
                     ),
                 )
@@ -361,8 +382,7 @@ class DocIndex:
         visible = [
             str(r[0])
             for r in piece_rows
-            if may_see(principal, json.loads(r[1]), json.loads(r[2]), bool(r[3]))
-            and may_see(principal, json.loads(r[4]), json.loads(r[5]), bool(r[6]))
+            if _piece_visible(principal, r[1], r[2], r[3], r[4], r[5], r[6])
         ]
         if not visible:
             refuse(self._svc, "MSG-DOC-11")
@@ -397,8 +417,7 @@ class DocIndex:
         allowed_rows = [
             r
             for r in rows
-            if may_see(principal, json.loads(r[7]), json.loads(r[8]), bool(r[9]))
-            and may_see(principal, json.loads(r[10]), json.loads(r[11]), bool(r[12]))
+            if _piece_visible(principal, r[7], r[8], r[9], r[10], r[11], r[12])
         ]
         if not allowed_rows:
             return []

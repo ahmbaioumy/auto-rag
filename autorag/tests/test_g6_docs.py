@@ -794,6 +794,8 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
             deny_roles=("intern",),
             admin_only=False,
             authoritative=False,
+            own_allowed_roles=("analyst",),
+            own_deny_roles=("intern",),
         )
         p_hr = doc_ingest.PieceItem(
             piece_id="doc1:s:0#p1",
@@ -808,6 +810,7 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
             deny_roles=(),
             admin_only=False,
             authoritative=False,
+            own_allowed_roles=("hr",),
         )
         cut = doc_ingest.CutResult(mode="tokens", parents=(parent,), pieces=(p_pub, p_hr), gated_sha256="g" * 64)
         idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0], [1.0, 0.0]], model_hash="m1")
@@ -1307,6 +1310,9 @@ class TestFix1Item5AclNeverWidensStricterPiece(unittest.TestCase):
             deny_roles=("intern",),
             admin_only=True,
             authoritative=False,
+            own_allowed_roles=("hr",),
+            own_deny_roles=("intern",),
+            own_admin_only=True,
         )
         cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p_open, p_strict), gated_sha256="g" * 64)
         idx.add_passages_and_pieces(cut)
@@ -1430,6 +1436,9 @@ class TestFix2Item1OwnRightsColumns(unittest.TestCase):
             deny_roles=own_deny,
             admin_only=own_admin,
             authoritative=False,
+            own_allowed_roles=own_allowed,
+            own_deny_roles=own_deny,
+            own_admin_only=own_admin,
         )
         cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p_open, p_secret), gated_sha256="g" * 64)
         idx.add_passages_and_pieces(cut)
@@ -1614,6 +1623,55 @@ class TestFix2Item5Completeness(unittest.TestCase):
             covered_words = {w for p in cut.pieces for w in p.text.split()}
             missing = expected_words - covered_words
             self.assertEqual(missing, set(), f"Missing words in mode={cut.mode}: {sorted(missing)}")
+
+
+class TestFix2bPathLeakAndGateMark(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]})
+
+    def test_uncleaned_source_path_in_sources_pending_change_never_leaks_to_user(self) -> None:
+        secret_name = "UNMASKED_FILENAME_SECRET"
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        raw_path = self.tmp / f"{secret_name}.md"
+        doc = doc_ingest.ExtractedDocument(
+            source_path=raw_path,
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="Sec", text="normal searchable body"),),
+            text="normal searchable body",
+            raw_sha256="1" * 64,
+        )
+        gdoc = _gate_doc(doc, svc=self.svc, secret=secret_name)
+        cut = doc_ingest.cut_passages_and_pieces(gdoc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(cut, config=self.cfg, source_path=str(raw_path), content_hash=doc.raw_sha256)
+        idx.mark_model_unavailable("d2", source_path=str(raw_path), content_hash=doc.raw_sha256)
+
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        hits = idx.grouped_search("normal", analyst, limit=5)
+        self.assertEqual(len(hits), 1)
+        self.assertNotIn(secret_name, hits[0].text)
+        self.assertNotIn(secret_name, hits[0].section_label)
+        self.assertNotIn(secret_name, idx.parent_text("d1:s:0", analyst))
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+            idx.parent_text("d2:s:0", analyst)
+        self.assertNotIn(secret_name, str(ctx.exception))
+
+    def test_static_only_gate_extracted_document_creates_gated_doc_and_sets_mark(self) -> None:
+        import ast
+
+        for py_file in sorted(_ENGINE.glob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=py_file.name)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef):
+                    fn_name = node.name
+                    for sub in ast.walk(node):
+                        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "GatedDocument":
+                            self.assertEqual((py_file.name, fn_name), ("doc_ingest.py", "gate_extracted_document"))
+                        if isinstance(sub, ast.keyword) and sub.arg == "gated_sha256":
+                            self.assertIn((py_file.name, fn_name), {("doc_ingest.py", "gate_extracted_document"), ("doc_ingest.py", "cut_passages_and_pieces")})
 
 
 if __name__ == "__main__":
