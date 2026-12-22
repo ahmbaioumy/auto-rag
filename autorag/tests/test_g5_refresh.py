@@ -2342,7 +2342,7 @@ def test_g5_live_tds_source_columns_reach_classification_sqlexpress(tmp_path: Pa
 # ---- D1: "hidden" covers the VALUES, not only the field name ------------------------------------
 
 
-def _hidden_capture(coord, tmp_path: Path, *, owner_column: bool = False):
+def _hidden_capture(coord, tmp_path: Path, *, owner_column: bool = False, with_row: bool = False):
     """Real SQL capture of a 30-row table; the item builder reads only id and label."""
     from autorag.tests.test_g2_discovery import _attached_connector, _mini_world
 
@@ -2367,13 +2367,43 @@ def _hidden_capture(coord, tmp_path: Path, *, owner_column: bool = False):
             key_column="id",
             row_to_item=lambda r: km.KnowledgeItem(
                 item_id=f"sql-{r['id']}", kind="definition", authority="data_evidence", trust_level="verified",
-                owner="system", subject="facts", scope={"source_id": "src_h"}, content={"text": str(r["label"])},
+                owner="system", subject="facts", scope={"source_id": "src_h"},
+                content={"text": str(r["label"]), "row": dict(r)} if with_row else {"text": str(r["label"])},
                 source=km.ItemSource(kind="sql", locator="src_h"), provenance=km.Provenance(item_sha256="a" * 64), version=1,
             ),
             watermark_fn=lambda rows: "|".join(str(r["watermark"]) for r in rows),
         )
     finally:
         connector.close()
+
+
+def _walk_strings(obj, path=()):
+    """Every dict KEY and every string VALUE of a parsed item, with its path."""
+    if isinstance(obj, dict):
+        for key, inner in obj.items():
+            yield path, str(key), "key"
+            yield from _walk_strings(inner, (*path, str(key)))
+    elif isinstance(obj, (list, tuple)):
+        for n, inner in enumerate(obj):
+            yield from _walk_strings(inner, (*path, str(n)))
+    elif obj is not None:
+        yield path, str(obj), "value"
+
+
+def _assert_hidden_absent(items: list[dict], *, names: tuple[str, ...], values: tuple[str, ...], free_text_only: tuple[str, ...] = ()) -> None:
+    """In EVERY parsed item at EVERY level the hidden field's NAME and VALUE are missing (keys, values, ids, scope).
+
+    A value listed in free_text_only (a short value, the named limit) may appear only inside content.text.
+    """
+    import re as _re
+
+    for item in items:
+        for path, text, kind in _walk_strings(item):
+            for name in names:
+                assert not _re.search(rf"\b{_re.escape(name)}\b", text, _re.IGNORECASE), (item["item_id"], path, kind, name)
+            for value in values:
+                if _re.search(rf"\b{_re.escape(value)}\b", text) and not (value in free_text_only and path == ("content", "text")):
+                    raise AssertionError((item["item_id"], path, kind, value))
 
 
 def _hidden_setup(tmp_path: Path, hidden: list[str], *, owner_column: bool = False):
@@ -2559,8 +2589,9 @@ def test_g5_hidden_three_digit_value_is_skipped_and_recorded(tmp_path: Path) -> 
     content = {"text": "Order ref 482 is open", "row": {"customer_id": "482", "fact": "open"}}
     store, _, pub = _ready_world(tmp_path, content, column="fact", hidden=("customer_id",))
     with store.reader_for(pub.generation) as reader:
-        dumped = json.dumps([i.model_dump(mode="json") for i in reader.read_items()])
-    assert '"customer_id": ""' in dumped  # the hidden field's value is removed; the short value in free text stays (named limit)
+        stored = [i.model_dump(mode="json") for i in reader.read_items()]
+    assert "customer_id" not in json.dumps(stored)  # restored: the hidden NAME is not stored either
+    _assert_hidden_absent(stored, names=("customer_id",), values=("482",), free_text_only=("482",))
     skipped = [e for e in store.audit_events() if e["kind"] == "privacy_release_check_skipped"]
     assert skipped and skipped[-1]["details"]["field_names"] == ["customer_id"]
 
@@ -2716,3 +2747,49 @@ def test_g5_unauthorized_user_with_privacy_failure_gets_plain_acl_denial(tmp_pat
     denied_bad = orch.answer("Q?", "bob", source_ids=("src_bad",), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0)
     denied_ok = orch.answer("Q?", "bob", source_ids=("src_ok",), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0)
     assert denied_bad.message_id == "MSG-ACL-01" and shape(denied_bad) == shape(denied_ok)
+
+
+# ---- fix11 D/D+: a stored item has neither the VALUE nor the NAME of a hidden field, at every level ----
+
+
+def _stored_parsed(store, generation: int) -> list[dict]:
+    with store.reader_for(generation) as reader:
+        return [i.model_dump(mode="json") for i in reader.read_items()]
+
+
+def test_g5_hidden_field_name_and_value_are_in_no_stored_item_at_any_level(tmp_path: Path) -> None:
+    content = {
+        "text": "Queue Elm is open",
+        "row": {"customer_id": "CUST-77", "fact": "open", "notes": "", "nested": {"customer_id": "CUST-77", "ok": "yes"}},
+        "fields": [{"name": "customer_id", "values": ["CUST-77"]}, {"name": "fact", "values": ["open"]}],
+        "schema": {"customer_id": {"type": "text", "sample": "CUST-77"}, "fact": {"type": "text"}},
+    }
+    store, orch, pub = _ready_world(tmp_path, content, column="fact", hidden=("customer_id",))
+    parsed = _stored_parsed(store, pub.generation)
+    assert parsed
+    _assert_hidden_absent(parsed, names=("customer_id",), values=("CUST-77", "CUST77"))
+    row = parsed[0]["content"]["row"]
+    assert row["fact"] == "open" and row["nested"] == {"ok": "yes"}
+    assert "notes" in row and row["notes"] == ""  # counter-check: a field that is REALLY empty is kept as it is
+    res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
+    shown = " ".join([res.answer or "", res.historical_label or "", *res.evidence_ids, repr(res.handoff), repr(list(orch._cache))])  # noqa: SLF001
+    assert res.allowed and "customer_id" not in shown.casefold() and "cust-77" not in shown.casefold()
+
+
+def test_g5_item_about_a_hidden_field_is_not_stored(tmp_path: Path) -> None:
+    """An item whose scope names the hidden field only describes that field: it is dropped, never stored with a blank."""
+    store, _, pub = _ready_world(tmp_path, {"text": "Queue Elm", "row": {"fact": "x"}}, column="customer_id", hidden=("customer_id",))
+    assert all("customer_id" not in json.dumps(i) for i in _stored_parsed(store, pub.generation))
+
+
+def test_g5_sql_row_content_has_no_hidden_name_or_value(tmp_path: Path) -> None:
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    hidden = ["label", "id", "watermark"]
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: tuple(hidden))
+    pub = coord.publish([_hidden_capture(coord, tmp_path / "sql1", with_row=True)], "row-1")
+    assert pub.published
+    parsed = _stored_parsed(store, pub.generation)
+    assert len(parsed) == 30
+    _assert_hidden_absent(parsed, names=("label", "id", "watermark"), values=("Cedar", "9001", "9030"))
+    assert all(i["item_id"].startswith("sql-h") for i in parsed)  # the hidden key column stays h<n>, without its name

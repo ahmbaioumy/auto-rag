@@ -410,6 +410,23 @@ def _split_ready_items(
     return safe, selected, withheld
 
 
+def _strip_hidden_item(source_id: str, ordinal: int, item: km.KnowledgeItem, hidden: Collection[str]) -> km.KnowledgeItem | None:
+    """The item as it is stored: no hidden field name or value at any level. None when it only describes a hidden field."""
+    scope = sensitive.strip_hidden_names(dict(item.scope), hidden)
+    content = sensitive.strip_hidden_names(dict(item.content), hidden)
+    if scope is None or content is None:
+        return None
+    item_id = item.item_id
+    if sensitive.contains_hidden_name(item_id, hidden):
+        item_id = f"{source_id}-h{ordinal}"
+    subject = "" if sensitive.contains_hidden_name(item.subject, hidden) else item.subject
+    if scope == dict(item.scope) and content == dict(item.content) and item_id == item.item_id and subject == item.subject:
+        return item
+    return item.model_copy(update={
+        "item_id": item_id, "subject": subject, "scope": scope, "content": content, "content_sha256": "",
+    })
+
+
 class RefreshCoordinator:
     """Coordinates paginated source capture, completeness checks, and atomic publication."""
 
@@ -1004,7 +1021,9 @@ class RefreshCoordinator:
                 else:
                     own, selected, withheld = _split_ready_items(source_id, own, hide_now, min_length)
                     captured[source_id] = (hide_now, selected, withheld)
-                safe_items.extend(own)
+                # Last step before storage: neither the value nor the NAME of a hidden field stays in an item.
+                kept = (_strip_hidden_item(source_id, n, i, hide_now) for n, i in enumerate(own, start=1))
+                safe_items.extend(i for i in kept if i is not None)
             safe_items.extend(i for i in new_items if i.scope.get("source_id") not in updated_ids)
             merged_items = preserved + safe_items
             source_ids = set(new_marks) | updated_ids | {

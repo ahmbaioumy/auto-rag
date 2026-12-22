@@ -320,3 +320,51 @@ def contains_hidden_value(text: str, record: Mapping[str, Any]) -> bool:
         for size in record["lengths"]
         for start in range(len(tokens) - size + 1)
     )
+
+
+# ---- stored items carry neither the VALUE nor the NAME of a hidden field ----------------------------
+# split_hidden_row hands the item builder "" for a hidden field (builders may need the slot). Before an item is
+# stored, the slot is removed completely, at every level: "" cannot be told apart from a value that is really empty.
+
+_NAME_KEYS = ("name", "column", "field", "measure", "dimension")
+_DROP = object()
+
+
+def _clean_hidden(value: Any, hidden: frozenset[str]) -> Any:
+    if isinstance(value, str):
+        return _DROP if hidden_key(value.strip()) in hidden else value
+    if isinstance(value, Mapping):
+        if any(isinstance(value.get(k), str) and hidden_key(value[k].strip()) in hidden for k in _NAME_KEYS):
+            return _DROP  # an entry that describes a hidden field
+        out: dict[Any, Any] = {}
+        for key, inner in value.items():
+            if hidden_key(str(key)) in hidden:
+                continue
+            cleaned = _clean_hidden(inner, hidden)
+            if cleaned is not _DROP:
+                out[key] = cleaned
+        return out
+    if isinstance(value, (list, tuple)):
+        return [c for c in (_clean_hidden(v, hidden) for v in value) if c is not _DROP]
+    return value
+
+
+def strip_hidden_names(value: Any, hidden_names: Collection[str]) -> Any:
+    """`value` without any mapping key, field entry or exact string equal to a hidden field name (nested too).
+
+    Returns None when `value` itself describes a hidden field.
+    """
+    hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
+    cleaned = _clean_hidden(value, hidden)
+    return None if cleaned is _DROP else cleaned
+
+
+def contains_hidden_name(text: str, hidden_names: Collection[str]) -> bool:
+    """True when a hidden field name appears in `text` as whole words."""
+    tokens = _word_tokens(text)
+    for name in hidden_names:
+        name_tokens = _word_tokens(name)
+        size = len(name_tokens)
+        if size and any(tokens[i : i + size] == name_tokens for i in range(len(tokens) - size + 1)):
+            return True
+    return False
