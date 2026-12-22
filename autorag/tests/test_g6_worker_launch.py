@@ -157,6 +157,75 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
             self.assertIn(inp, revoked_paths)
             self.assertIn(rt, revoked_paths)
 
+    def test_teardown_continues_when_grant_1_of_3_fails_and_blocks_relaunch(self) -> None:
+        """F3: one icacls timeout/failure on grant 1 of 3 must not skip grants 2, 3, or profile delete, and blocks relaunch."""
+        acw.clear_pending_cleanup_failures()
+        self.addCleanup(acw.clear_pending_cleanup_failures)
+        attempted: list[Path] = []
+        deleted_profiles: list[str] = []
+
+        def _fake_revoke(grant, **_kw):
+            attempted.append(grant.path)
+            if len(attempted) == 1:
+                raise subprocess.TimeoutExpired(cmd=["icacls"], timeout=1.0)
+            return True
+
+        def _fake_delete(prof: str) -> int:
+            deleted_profiles.append(prof)
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p1, p2, p3 = root / "g1", root / "g2", root / "g3"
+            for p in (p1, p2, p3):
+                p.mkdir()
+            grants = [
+                acw.AclGrant(path=p1, sid_str="S-1-15-2-9", rights="(OI)(CI)(RX)", is_dir=True),
+                acw.AclGrant(path=p2, sid_str="S-1-15-2-9", rights="(OI)(CI)(R)", is_dir=True),
+                acw.AclGrant(path=p3, sid_str="S-1-15-2-9", rights="(OI)(CI)(M)", is_dir=True),
+            ]
+            wk = acw.AppContainerWorker(
+                profile_name="AutoRAG.G6.Worker.test-f3",
+                sid_str="S-1-15-2-9",
+                sid_ptr=None,
+                proc_handle=0,
+                thread_handle=0,
+                job_handle=0,
+                pid=0,
+                stdin_write=0,
+                stdout_read=0,
+                grants=grants,
+                svc=self.svc,
+            )
+            with (
+                mock.patch.object(acw, "_revoke_acl", side_effect=_fake_revoke),
+                mock.patch.object(acw, "has_sid_in_acl", return_value=False),
+                mock.patch.object(acw, "_delete_profile", side_effect=_fake_delete),
+            ):
+                rep = wk.teardown()
+
+            # Teardown iterates in reverse: p3 (1st, fails), p2 (2nd, ok), p1 (3rd, ok)
+            self.assertEqual(attempted, [p3, p2, p1])
+            self.assertEqual(rep["grants_revoked"], 2)
+            self.assertEqual(len(rep["cleanup_errors"]), 1)
+            self.assertTrue(rep["relaunch_blocked"])
+            self.assertEqual(deleted_profiles, ["AutoRAG.G6.Worker.test-f3"])
+            self.assertFalse(wk._torn_down)
+
+            # Relaunch must be blocked while pending cleanup failures remain.
+            with self.assertRaises(DocRefusal) as ctx:
+                acw.launch_worker(
+                    executable=self.python_exe,
+                    args=["-B", "-c", "pass"],
+                    runtime_dirs=[p1],
+                    model_dirs=[],
+                    input_dirs=[],
+                    work_dir=p3,
+                    svc=self.svc,
+                )
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
+            self.assertIn("pending_cleanup_failures", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,81 @@ from autorag.engine.config import ConfigService
 from autorag.engine.doc_ingest import DocRefusal, refuse
 
 
+_PENDING_CLEANUP_LOCK = threading.Lock()
+_PENDING_CLEANUP_FAILURES: list[dict[str, str]] = []
+
+
+def get_pending_cleanup_failures() -> list[dict[str, str]]:
+    """Return copies of recorded ACL/profile cleanup failures blocking relaunch."""
+    with _PENDING_CLEANUP_LOCK:
+        return [dict(item) for item in _PENDING_CLEANUP_FAILURES]
+
+
+def clear_pending_cleanup_failures() -> None:
+    """Clear recorded cleanup failures once an admin/audit step verifies clean ACLs."""
+    with _PENDING_CLEANUP_LOCK:
+        _PENDING_CLEANUP_FAILURES.clear()
+
+
+def _record_cleanup_failure(kind: str, target: str, detail: str) -> None:
+    with _PENDING_CLEANUP_LOCK:
+        _PENDING_CLEANUP_FAILURES.append({"kind": kind, "target": target, "detail": detail})
+
+
+def _revoke_grants_best_effort(
+    grants: Sequence[AclGrant],
+    sid_str: str,
+    *,
+    icacls_exe: str,
+    icacls_timeout: float,
+    check_remaining: bool,
+) -> tuple[int, list[str], list[dict[str, str]]]:
+    """Revoke every grant independently so one failure/timeout never skips the rest."""
+    revoked = 0
+    remaining: list[str] = []
+    errors: list[dict[str, str]] = []
+    for grant in reversed(grants):
+        try:
+            if _revoke_acl(grant, icacls_exe=icacls_exe, timeout_sec=icacls_timeout):
+                revoked += 1
+            else:
+                msg = f"revoke_rc_nonzero:{grant.path}"
+                errors.append({"kind": "revoke", "target": str(grant.path), "detail": msg})
+                _record_cleanup_failure("revoke", str(grant.path), msg)
+        except Exception as exc:
+            msg = f"{type(exc).__name__}: {exc}"
+            errors.append({"kind": "revoke", "target": str(grant.path), "detail": msg})
+            _record_cleanup_failure("revoke", str(grant.path), msg)
+        if check_remaining:
+            try:
+                if has_sid_in_acl(
+                    grant.path, sid_str, icacls_exe=icacls_exe, recursive=grant.is_dir
+                ):
+                    remaining.append(str(grant.path))
+                    _record_cleanup_failure("remaining_sid", str(grant.path), sid_str)
+            except Exception as exc:
+                msg = f"{type(exc).__name__}: {exc}"
+                errors.append({"kind": "acl_check", "target": str(grant.path), "detail": msg})
+                _record_cleanup_failure("acl_check", str(grant.path), msg)
+    return revoked, remaining, errors
+
+
+def _delete_profile_safe(profile_name: str) -> tuple[int, list[dict[str, str]]]:
+    errors: list[dict[str, str]] = []
+    try:
+        hr = _delete_profile(profile_name)
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {exc}"
+        errors.append({"kind": "profile_delete", "target": profile_name, "detail": msg})
+        _record_cleanup_failure("profile_delete", profile_name, msg)
+        return -1, errors
+    if hr != 0:
+        msg = f"hresult={hr}"
+        errors.append({"kind": "profile_delete", "target": profile_name, "detail": msg})
+        _record_cleanup_failure("profile_delete", profile_name, msg)
+    return hr, errors
+
+
 def _setting(svc: ConfigService, key: str) -> Any:
     return svc.engine_setting("appcontainer_worker", key)
 
@@ -449,22 +524,22 @@ class AppContainerWorker:
 
         icacls_exe = str(_setting(self._svc, "icacls_exe"))
         icacls_timeout = float(_setting(self._svc, "win32_icacls_timeout_sec"))
-        revoked = 0
-        remaining: list[str] = []
-        for grant in reversed(self.grants):
-            if _revoke_acl(grant, icacls_exe=icacls_exe, timeout_sec=icacls_timeout):
-                revoked += 1
-            if has_sid_in_acl(
-                grant.path, self.sid_str, icacls_exe=icacls_exe, recursive=grant.is_dir
-            ):
-                remaining.append(str(grant.path))
+        revoked, remaining, cleanup_errors = _revoke_grants_best_effort(
+            self.grants,
+            self.sid_str,
+            icacls_exe=icacls_exe,
+            icacls_timeout=icacls_timeout,
+            check_remaining=True,
+        )
 
-        hr = _delete_profile(self.profile_name)
+        hr, prof_errors = _delete_profile_safe(self.profile_name)
+        cleanup_errors.extend(prof_errors)
         _free_sid(self._sid_ptr)
         self._sid_ptr = None
 
+        clean = not remaining and not cleanup_errors and hr == 0
         with self._lock:
-            if not remaining and hr == 0:
+            if clean:
                 self._torn_down = True
 
         return {
@@ -472,6 +547,8 @@ class AppContainerWorker:
             "grants_total": len(self.grants),
             "grants_revoked": revoked,
             "remaining_acl_sids": remaining,
+            "cleanup_errors": cleanup_errors,
+            "relaunch_blocked": bool(get_pending_cleanup_failures()),
             "profile_name": self.profile_name,
             "sid_str": self.sid_str,
             "profile_delete_hresult": hr,
@@ -498,6 +575,10 @@ def launch_worker(
     svc = svc or ConfigService()
     if os.name != "nt":
         refuse(svc, "MSG-DOC-12", reason=_err(svc, "unsupported_os"))
+    pending = get_pending_cleanup_failures()
+    if pending:
+        targets = ",".join(item["target"] for item in pending)
+        refuse(svc, "MSG-DOC-12", reason=f"pending_cleanup_failures:{targets}")
 
     prof = profile_name or f"{_setting(svc, 'profile_prefix')}{uuid.uuid4().hex}"
     display_name = str(_setting(svc, "display_name"))
@@ -539,18 +620,18 @@ def launch_worker(
         _close_handle(proc_handle)
         if attr_initialized and attr_buf is not None:
             ctypes.windll.kernel32.DeleteProcThreadAttributeList(attr_buf)
-        for grant in reversed(grants):
-            try:
-                if not _revoke_acl(grant, icacls_exe=icacls_exe, timeout_sec=icacls_timeout):
-                    cleanup_issues.append(str(grant.path))
-            except Exception:
-                cleanup_issues.append(str(grant.path))
+        _rev, rem, rev_errors = _revoke_grants_best_effort(
+            grants,
+            sid_str,
+            icacls_exe=icacls_exe,
+            icacls_timeout=icacls_timeout,
+            check_remaining=False,
+        )
+        cleanup_issues.extend(rem)
+        cleanup_issues.extend(e["target"] for e in rev_errors)
         if profile_created:
-            try:
-                if _delete_profile(prof) != 0:
-                    cleanup_issues.append(prof)
-            except Exception:
-                cleanup_issues.append(prof)
+            _hr, prof_errors = _delete_profile_safe(prof)
+            cleanup_issues.extend(e["target"] for e in prof_errors)
         _free_sid(sid_ptr)
         return cleanup_issues
 
@@ -726,6 +807,8 @@ def launch_worker(
 __all__ = [
     "AclGrant",
     "AppContainerWorker",
+    "clear_pending_cleanup_failures",
+    "get_pending_cleanup_failures",
     "has_sid_in_acl",
     "launch_worker",
 ]
