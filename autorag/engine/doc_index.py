@@ -518,17 +518,21 @@ class DocIndex:
         deny_roles: Sequence[str],
         admin_only: bool,
     ) -> None:
-        a_json = json.dumps(list(allowed_roles))
-        d_json = json.dumps(list(deny_roles))
-        adm = int(admin_only)
-        self._conn.execute(
-            f"UPDATE {self._parents} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE doc_id = ?",
-            (a_json, d_json, adm, doc_id),
-        )
-        self._conn.execute(
-            f"UPDATE {self._vectors} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE doc_id = ?",
-            (a_json, d_json, adm, doc_id),
-        )
+        target_allowed = set(allowed_roles)
+        target_deny = set(deny_roles)
+        for tbl, key_col in ((self._parents, "parent_id"), (self._vectors, "piece_id")):
+            rows = self._conn.execute(
+                f"SELECT {key_col}, allowed_roles, deny_roles, admin_only FROM {tbl} WHERE doc_id = ?",
+                (doc_id,),
+            ).fetchall()
+            for row_key, cur_a, cur_d, cur_adm in rows:
+                narrowed_allowed = sorted(set(json.loads(cur_a)) & target_allowed)
+                widened_deny = sorted(set(json.loads(cur_d)) | target_deny)
+                strict_admin = int(bool(cur_adm) or bool(admin_only))
+                self._conn.execute(
+                    f"UPDATE {tbl} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE {key_col} = ?",
+                    (json.dumps(narrowed_allowed), json.dumps(widened_deny), strict_admin, row_key),
+                )
 
     def update_document_acl(
         self,
