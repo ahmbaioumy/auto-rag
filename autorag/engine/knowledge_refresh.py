@@ -1055,7 +1055,7 @@ class RefreshCoordinator:
                     assert isinstance(rec, km.KnowledgeItem)
                     new_items.append(rec)
 
-        def _merge_under_lock(
+        def _merge_inner(
             existing_items: list[km.KnowledgeItem],
             existing_marks: dict[str, str],
             read_active_file: Callable[[str], bytes | None],
@@ -1180,6 +1180,21 @@ class RefreshCoordinator:
                         discovery.read_snapshot(carried_bytes)
                     payload[carried] = carried_bytes
             return payload, new_marks
+
+        def _merge_under_lock(
+            existing_items: list[km.KnowledgeItem],
+            existing_marks: dict[str, str],
+            read_active_file: Callable[[str], bytes | None],
+        ) -> tuple[dict[str, list[km.KnowledgeItem] | bytes], dict[str, str]]:
+            # N1: the store boundary would turn any unexpected error here into the generic MSG-KNW-52; a failure while the
+            # privacy checks run must say MSG-PRV-01 instead. A refusal already made keeps its own message.
+            try:
+                return _merge_inner(existing_items, existing_marks, read_active_file)
+            except km.KnowledgeRefusedError:
+                raise
+            except Exception as exc:
+                _LOG.error("publish_merge_failed err=%s", type(exc).__name__)
+                raise ks.StoreRefusedError(_MSG_PRIVACY) from exc
 
         cursors = [c.cursor for c in captures]
         try:

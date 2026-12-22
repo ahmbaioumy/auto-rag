@@ -180,3 +180,64 @@ def test_gate_in_marks_the_gap_where_a_value_was_cut_out_and_flags_an_emptied_an
     [empty] = item_gate.gate_in([whole], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=record)
     assert "text" not in empty.content and not empty.usable and empty.unusable_reason == item_gate.EMPTIED
     assert "cedar" not in json.dumps(empty.model_dump(mode="json")).casefold()
+
+
+def _plain_item() -> km.KnowledgeItem:
+    return _rich_item().model_copy(update={
+        "item_id": "ev-1", "subject": "queue", "effective_from": None, "grain": km.Grain(keys=["fact"]),
+        "scope": {"source_id": "src_r"}, "source": km.ItemSource(kind="sql", locator="src_r"),
+        "provenance": km.Provenance(item_sha256="a" * 64), "content": {"text": "Queue open", "row": {"fact": "open"}},
+    })
+
+
+def test_publish_with_a_declared_field_without_a_rule_says_the_privacy_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """N1: the gate refusal used to come out of publish() as the generic MSG-KNW-52 (fails there: message_id == 'MSG-KNW-52')."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    cap = coord.build_capture("src_r", [_plain_item()], "wm-1", "c1", complete=True)
+    monkeypatch.delitem(item_gate.ITEM_RULES, next(iter(item_gate.ITEM_RULES)))
+    pub = coord.publish([cap], "n1-1")
+    assert not pub.published and pub.message_id == "MSG-PRV-01"
+
+
+def test_publish_with_an_unreadable_hide_list_inside_the_commit_says_the_privacy_message(tmp_path: Path) -> None:
+    """N1 (same cause): any unexpected error inside the commit step is a privacy refusal (fails on the old code: 'MSG-KNW-52')."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    state = {"calls": 0, "fail_on": 0}
+
+    def loader(cfg, reader):
+        state["calls"] += 1
+        if state["fail_on"] and state["calls"] >= state["fail_on"]:
+            raise ValueError("hide list unreadable")
+        return _HIDDEN
+
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    cap = coord.build_capture("src_r", [_plain_item()], "wm-1", "c1", complete=True)
+    state["calls"], state["fail_on"] = 0, 2  # 1st read: publish start (fine); 2nd read: inside the commit lock (fails)
+    pub = coord.publish([cap], "n1-2")
+    assert not pub.published and pub.message_id == "MSG-PRV-01"
+
+
+def test_publish_refuses_an_item_whose_scope_source_differs_or_is_missing(tmp_path: Path) -> None:
+    """N2: already refused since fix1 (_validate_capture); this pins it through publish()."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    for scope in ({"source_id": "src_other"}, {}):
+        item = _plain_item().model_copy(update={"scope": scope})
+        pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "n2-1")
+        assert not pub.published
+
+
+def test_publish_cleans_an_unknown_key_three_levels_deep(tmp_path: Path) -> None:
+    """Ruling: nested keys are CLEANED (name and value), not refused."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    deep = {"text": "Queue open", "row": {"fact": "open"}, "a": {"b": {"c": {"customer_id": "x", "note": "Cedar Desk"}}}}
+    item = _plain_item().model_copy(update={"content": deep})
+    pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "nest-1")
+    assert pub.published
+    _assert_hidden_absent(_stored_parsed(store, pub.generation), names=("customer_id", "birth"), values=("Cedar Desk",))

@@ -60,7 +60,7 @@ class Rule(NamedTuple):
     why: str
 
 
-class GateRefused(Exception):
+class GateRefused(km.KnowledgeRefusedError):
     """A stored model has a field this gate has no rule for, or an answer object holds a hidden name or value."""
 
     def __init__(self, message_id: str = MSG_REFUSED) -> None:
