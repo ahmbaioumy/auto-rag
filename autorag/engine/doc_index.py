@@ -101,6 +101,7 @@ class DocIndex:
         self._conn.execute(
             f"CREATE VIRTUAL TABLE IF NOT EXISTS {self._fts} USING fts5(search_text, tokenize = '{tokenizer}')"
         )
+        self._conn.execute(f"INSERT INTO {self._fts}({self._fts}, rank) VALUES('secure-delete', 1)")
         self._conn.execute(
             f"CREATE TABLE IF NOT EXISTS {self._parents} (parent_id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, "
             "section_label TEXT NOT NULL, ordinal INTEGER NOT NULL, text TEXT NOT NULL, "
@@ -117,6 +118,7 @@ class DocIndex:
         self._conn.execute(
             f"CREATE VIRTUAL TABLE IF NOT EXISTS {self._vectors_fts} USING fts5(search_text, tokenize = '{tokenizer}')"
         )
+        self._conn.execute(f"INSERT INTO {self._vectors_fts}({self._vectors_fts}, rank) VALUES('secure-delete', 1)")
         self._conn.execute(
             f"CREATE TABLE IF NOT EXISTS {self._meta} (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )

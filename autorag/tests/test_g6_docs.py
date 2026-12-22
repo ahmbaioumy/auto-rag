@@ -1550,5 +1550,35 @@ class TestFix2Item2RebuildSeqAndUpsert(unittest.TestCase):
         self.assertEqual([h.doc_id for h in idx.grouped_search("stable_old_word", analyst, limit=5)], ["d1"])
 
 
+class TestFix2Item4Fts5SecureDeleteRawBytes(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]})
+
+    def test_deleted_word_absent_from_raw_db_and_wal_journal_bytes(self) -> None:
+        db_path = self.tmp / "sec_del.sqlite"
+        idx = doc_index.DocIndex(db_path, svc=self.svc)
+        needle = "UNIQUE_DELETED_TOKEN_XYZ99"
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text=f"hello {needle} world"),),
+            text=f"hello {needle} world",
+            raw_sha256="1" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(_gate_doc(doc, svc=self.svc), doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        idx.add_passages_and_pieces(cut, config=self.cfg, source_path=str(doc.source_path), content_hash=doc.raw_sha256)
+        idx.delete_document("d1")
+        idx.close()
+
+        needle_bytes = needle.encode("utf-8")
+        for suffix in ("", "-wal", "-journal"):
+            fpath = Path(f"{db_path}{suffix}")
+            if fpath.is_file():
+                self.assertNotIn(needle_bytes, fpath.read_bytes(), f"Deleted token found in {fpath.name}")
+
+
 if __name__ == "__main__":
     unittest.main()
