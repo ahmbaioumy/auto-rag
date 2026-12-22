@@ -11,3 +11,4 @@ v3 (2026-12-22): top-PM rulings after Dr.RAG audit 20 applied (keyword mode a/b/
 Fix 1 (Dr.RAG audit 22 + PM, 2026-12-22): eb1e0df a57de4f d501bc6 95bbafd 0ce0758 9c6f127 + fix1b 01e2a9b. UNTESTED until the runner.
 Fix round 2 (Dr.RAG audit 23): 2ffad2a 915b1d2 79c1eac 949ec53 4125550 + plan-note 68fceca. UNTESTED until the runner.
 Fix 2b (Dr.RAG audit 24 + PM, 2026-12-22): 155163c. UNTESTED until the runner.
+Fix 2c (OWN-21 round 2 review, 2026-12-22): 53fb16e. UNTESTED until the runner.
