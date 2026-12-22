@@ -89,6 +89,7 @@ class DocIndex:
         self._db_path = str(path)
         self._word_re = re.compile(str(_setting(self._svc, "query_word_pattern")))
         self._conn = sqlite3.connect(str(path))
+        self._conn.execute("PRAGMA secure_delete = ON")
         tokenizer = str(_setting(self._svc, "tokenizer"))
         self._conn.execute(
             f"CREATE TABLE IF NOT EXISTS {self._chunks} (id INTEGER PRIMARY KEY, chunk_id TEXT UNIQUE NOT NULL, "
@@ -280,6 +281,8 @@ class DocIndex:
         import numpy as np
 
         with self._conn:
+            for did in {p.doc_id for p in cut.parents} | {p.doc_id for p in cut.pieces}:
+                self._delete_document_rows_in_tx(did)
             self._set_meta(mode_key, cut.mode)
             if model_hash is not None:
                 self._set_meta(hash_key, model_hash)
@@ -289,12 +292,12 @@ class DocIndex:
             if source_path is not None and content_hash is not None:
                 for doc_id in {p.doc_id for p in cut.parents}:
                     self._conn.execute(
-                        f"INSERT OR REPLACE INTO {self._sources} (doc_id, source_path, content_hash) VALUES (?, ?, ?)",
+                        f"INSERT INTO {self._sources} (doc_id, source_path, content_hash) VALUES (?, ?, ?)",
                         (doc_id, source_path, content_hash),
                     )
             for parent in cut.parents:
                 self._conn.execute(
-                    f"INSERT OR REPLACE INTO {self._parents} "
+                    f"INSERT INTO {self._parents} "
                     "(parent_id, doc_id, section_label, ordinal, text, allowed_roles, deny_roles, admin_only, authoritative) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
@@ -309,7 +312,7 @@ class DocIndex:
                 blob = arr.tobytes()
                 dim = int(arr.shape[0]) if arr.ndim == 1 else 0
                 cur = self._conn.execute(
-                    f"INSERT OR REPLACE INTO {self._vectors} "
+                    f"INSERT INTO {self._vectors} "
                     "(piece_id, parent_id, doc_id, ordinal, text, vector_blob, dim, "
                     "allowed_roles, deny_roles, admin_only, authoritative) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -321,7 +324,7 @@ class DocIndex:
                     ),
                 )
                 self._conn.execute(
-                    f"INSERT OR REPLACE INTO {self._vectors_fts} (rowid, search_text) VALUES (?, ?)",
+                    f"INSERT INTO {self._vectors_fts} (rowid, search_text) VALUES (?, ?)",
                     (cur.lastrowid, piece.search_text),
                 )
 
@@ -466,16 +469,20 @@ class DocIndex:
             )
             self._set_meta(notice_key, "MSG-DOC-03")
 
+    def _delete_document_rows_in_tx(self, doc_id: str) -> None:
+        rowids = self._conn.execute(
+            f"SELECT id FROM {self._vectors} WHERE doc_id = ?", (doc_id,)
+        ).fetchall()
+        for (rid,) in rowids:
+            self._conn.execute(f"DELETE FROM {self._vectors_fts} WHERE rowid = ?", (rid,))
+        self._conn.execute(f"DELETE FROM {self._vectors} WHERE doc_id = ?", (doc_id,))
+        self._conn.execute(f"DELETE FROM {self._parents} WHERE doc_id = ?", (doc_id,))
+        self._conn.execute(f"DELETE FROM {self._sources} WHERE doc_id = ?", (doc_id,))
+        self._conn.execute(f"DELETE FROM {self._pending} WHERE doc_id = ?", (doc_id,))
+
     def delete_document(self, doc_id: str) -> None:
         with self._conn:
-            rowids = self._conn.execute(
-                f"SELECT id FROM {self._vectors} WHERE doc_id = ?", (doc_id,)
-            ).fetchall()
-            for (rid,) in rowids:
-                self._conn.execute(f"DELETE FROM {self._vectors_fts} WHERE rowid = ?", (rid,))
-            self._conn.execute(f"DELETE FROM {self._vectors} WHERE doc_id = ?", (doc_id,))
-            self._conn.execute(f"DELETE FROM {self._parents} WHERE doc_id = ?", (doc_id,))
-            self._conn.execute(f"DELETE FROM {self._pending} WHERE doc_id = ?", (doc_id,))
+            self._delete_document_rows_in_tx(doc_id)
 
     def update_document_acl(
         self,

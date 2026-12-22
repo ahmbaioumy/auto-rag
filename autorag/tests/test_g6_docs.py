@@ -1005,5 +1005,59 @@ class TestFix1Item1GateRequired(unittest.TestCase):
         self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors").fetchone()[0], 0)  # noqa: SLF001
 
 
+class TestFix1Item2RereadAndSecureDelete(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]})
+
+    def test_secure_delete_on(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        val = idx._conn.execute("PRAGMA secure_delete").fetchone()[0]  # noqa: SLF001
+        self.assertEqual(val, 1)
+
+    def test_reread_long_then_short_removed_word_no_hit_and_zero_leftover_fts_rows(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+
+        long_text = " ".join(f"w{i}" for i in range(150)) + " vanished_keyword"
+        long_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "doc.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text=long_text),),
+            text=long_text,
+            raw_sha256="1" * 64,
+        )
+        long_cut = doc_ingest.cut_passages_and_pieces(long_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        self.assertGreater(len(long_cut.pieces), 1)
+        idx.add_passages_and_pieces(long_cut, config=self.cfg, source_path=str(long_doc.source_path), content_hash=long_doc.raw_sha256, gate=lambda c: c)
+        self.assertEqual(len(idx.grouped_search("vanished_keyword", analyst, limit=5)), 1)
+
+        short_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "doc.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="kept_keyword only"),),
+            text="kept_keyword only",
+            raw_sha256="2" * 64,
+        )
+        short_cut = doc_ingest.cut_passages_and_pieces(short_doc, doc_id="d1", folder="pub", config=self.cfg, svc=self.svc)
+        self.assertEqual(len(short_cut.pieces), 1)
+        idx.add_passages_and_pieces(short_cut, config=self.cfg, source_path=str(short_doc.source_path), content_hash=short_doc.raw_sha256, gate=lambda c: c)
+
+        self.assertEqual(idx.grouped_search("vanished_keyword", analyst, limit=5), [])
+        self.assertEqual(len(idx.grouped_search("kept_keyword", analyst, limit=5)), 1)
+        fts_count = idx._conn.execute("SELECT COUNT(*) FROM doc_vectors_fts").fetchone()[0]  # noqa: SLF001
+        vec_count = idx._conn.execute("SELECT COUNT(*) FROM doc_vectors").fetchone()[0]  # noqa: SLF001
+        self.assertEqual(fts_count, 1)
+        self.assertEqual(vec_count, 1)
+
+        idx.delete_document("d1")
+        self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_vectors_fts").fetchone()[0], 0)  # noqa: SLF001
+        self.assertEqual(idx._conn.execute("SELECT COUNT(*) FROM doc_sources").fetchone()[0], 0)  # noqa: SLF001
+
+
 if __name__ == "__main__":
     unittest.main()
