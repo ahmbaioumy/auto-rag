@@ -23,3 +23,11 @@ Sealed commit `0cc4780`, 51 questions. Hashes only; the files stay sealed.
 | oracle_manifest.json | `5480a98006a997c0653996a2455c06eb12e1a490eaf6bf46e1118ac42b526918` |
 | COVERAGE.md | `a5dd37e19ec2541bc98aee1bd1ffbe452090013cf21e7702a09fca40e4385a66` |
 | DERIVATION.md | `b93aaa4e5dd16ef5f8b44fac096e5cf689fefa785ece4e8b494eca5a9f072b13` |
+
+## Builder input rule (Dr.RAG audit 12)
+
+1. Product code receives only what the real app gets: question text, principal, pack, data rows, retrieved text, model draft. It never reads a question or fixture id, category, row id, or any verdict-like field from the builder pack (a field that states an outcome).
+2. The engine itself computes grounded, authorized, accepted join and actual count from grants, the SQL plan, rows and sources.
+3. A case that lacks the raw material to compute its outcome is reported as "NOT PROVEN END TO END" with the reason; its flag is not used.
+4. No branch in product code for a fixture case (no id, category or name matching).
+5. Tests may use the pack's question text and rows as inputs. They must not feed category or verdict fields into product code.

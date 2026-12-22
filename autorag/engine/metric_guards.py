@@ -58,6 +58,7 @@ REASON_UNKNOWN = "unknown_name"
 REASON_CANNOT = "cannot_plan"
 REASON_PERIOD = "bad_period"
 REASON_CONFLICT = kr.REASON_CONFLICT
+REASON_COLUMN_TYPE = "unknown_column_type"
 
 VALUE_COLUMN = "value"
 _SEMI_PREFIX = "semi_additive:"
@@ -74,6 +75,12 @@ _MEASURE_PREFIX = "m"
 _BLOCK_PREFIX = "b"
 _KEYS_ALIAS = "k"
 _DOUBLE = "DOUBLE"
+_BIGINT = "BIGINT"
+# declared source column types (lower case, size suffix removed); any other declared type fails closed
+_INTEGER_TYPES = frozenset({"int", "integer", "bigint", "smallint", "tinyint", "bit"})
+_NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "numeric", "money", "smallmoney"}
+_OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier"})
+_SUMMING = frozenset({"SUM", "AVG"})
 _TSQL_NAMES = frozenset({"tsql", "mssql"})
 _END_MARK = "# end:"
 _QUOTE_PAIRS = frozenset({("[", "]"), ("\"", "\""), ("`", "`")})
@@ -113,6 +120,7 @@ class Measure:
     column: str
     additivity: str = "additive"
     aggregate: str | None = None  # "distinct_count" for a field whose base aggregate is a distinct count
+    column_type: str | None = None  # declared source type; drives safe integer widening
 
 
 @dataclass(frozen=True)
@@ -120,6 +128,7 @@ class Dimension:
     id: str
     table: str
     column: str
+    column_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -161,6 +170,7 @@ class Request:
     sum_across_time: bool = False  # ... or across time
     filters: tuple[Filter, ...] = ()
     join_tables: tuple[str, ...] = ()  # tables a view or the planner joined without needing a column from them
+    require_column_types: bool = False  # the answer path: an undeclared type is as unknown as an unrecognised one
 
 
 @dataclass(frozen=True)
@@ -305,9 +315,14 @@ class _Names:
         return name
 
 
+def _base_type(declared: str) -> str:
+    return declared.split("(", 1)[0].strip().lower()
+
+
 class _World:
     def __init__(self, model: Model) -> None:
         self.model = model
+        self.widen = frozenset(m.id for m in model.measures if m.column_type is not None and _base_type(m.column_type) in _INTEGER_TYPES)
         self.names = _Names(model)
         self._aliases: dict[str, str] = {}
         self.tables = {t.name: t for t in model.tables}
@@ -516,11 +531,22 @@ def _paren(expression: exp.Expression) -> exp.Expression:
 
 
 class _Compiler:
-    def __init__(self, ref: Callable[[str], exp.Expression], hook: Callable[[dict[str, Any]], exp.Expression | None] | None = None) -> None:
-        self.ref, self.hook = ref, hook
+    def __init__(
+        self, ref: Callable[[str], exp.Expression], hook: Callable[[dict[str, Any]], exp.Expression | None] | None = None,
+        widen: frozenset[str] = frozenset(),
+    ) -> None:
+        self.ref, self.hook, self.widen = ref, hook, widen
 
     def inner(self) -> "_Compiler":
-        return _Compiler(self.ref)
+        return _Compiler(self.ref, widen=self.widen)
+
+    def _widened(self) -> "_Compiler":
+        """Inside SUM every integer measure is read as BIGINT, so neither the row arithmetic nor the total can overflow 32 bits."""
+        def ref(name: str) -> exp.Expression:
+            column = self.ref(name)
+            return exp.Cast(this=column, to=exp.DataType.build(_BIGINT)) if name in self.widen else column
+
+        return _Compiler(ref, widen=self.widen)
 
     def sql(self, node: dict[str, Any]) -> exp.Expression:
         tag = node["t"]
@@ -573,7 +599,8 @@ class _Compiler:
                 hooked = self.hook(node)
                 if hooked is not None:
                     return hooked
-            argument = self.inner().sql(node["a"][0])
+            inner = self._widened() if name == "SUM" and not node.get("d") else self.inner()
+            argument = inner.sql(node["a"][0])
             if node.get("d"):
                 return exp.Count(this=exp.Distinct(expressions=[argument]))
             return _AGGREGATES[name](this=_floating(argument) if name == "AVG" else argument)
@@ -630,6 +657,20 @@ def _metric_additivity(request: Request, world: _World, names: Iterable[str]) ->
         if kind.startswith(_SEMI_PREFIX):
             return kind
     return kinds[0] if kinds else ""
+
+
+def _check_column_types(world: _World, request: Request, ast: Any, where_ast: Any) -> None:
+    """Fail closed before any SQL is built: every measure and filter column has a recognised type; SUM / AVG need a numeric one."""
+    summed = {n for node in _walk_nodes(ast) if _is_aggregate(node) and node.get("n") in _SUMMING and not node.get("d") for n in _names(node)}
+    used = {*_names(ast), *_names(where_ast), *request.group_by, *(f.dimension for f in request.filters)}
+    for name in sorted(used):
+        item = world.measures.get(name) or world.dimensions.get(name)
+        if item is None or (item.column_type is None and not request.require_column_types):
+            continue
+        kind = _base_type(item.column_type or "")
+        allowed = _NUMERIC_TYPES if name in summed and name in world.measures else _NUMERIC_TYPES | _OTHER_TYPES
+        if kind not in allowed:
+            raise _refuse(REASON_COLUMN_TYPE, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_NOT_METRIC))
 
 
 def _finish(decision: Decision, hidden_names: Collection[str], *, message_done: bool = False) -> Decision:
@@ -697,6 +738,7 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
             raise _refuse(REASON_UNKNOWN, MSG_UNKNOWN_NAME, metric=request.metric, name=name)
 
     lifted = _lift(check.ast, world, request.metric, request.group_by)
+    _check_column_types(world, request, lifted, check.where_ast)
     blocks, terms = _blocks(world, request, lifted)
     where_ast = check.where_ast
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
@@ -858,10 +900,12 @@ class _Built:
         return outer.group_by(*[ref.copy() for ref in group_refs]) if group_refs else outer
 
     def single(self, lifted: Any) -> exp.Select:
-        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(lifted), VALUE_COLUMN)], self.request.group_by)
+        widen = self.world.widen
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref, widen=widen).sql(lifted), VALUE_COLUMN)], self.request.group_by)
 
     def blockwise(self, group_names: Sequence[str]) -> exp.Select:
-        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(t.node), t.alias) for t in self.block.terms], group_names)
+        widen = self.world.widen
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref, widen=widen).sql(t.node), t.alias) for t in self.block.terms], group_names)
 
 
 def _build_block(world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> _Built:
