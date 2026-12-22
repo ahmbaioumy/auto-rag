@@ -258,5 +258,172 @@ class TestF1ProductionEmbeddingLoad(unittest.TestCase):
             self.assertEqual(data["dim"], 384)
 
 
+class TestStep3DirectRuntimeAndPadFix(unittest.TestCase):
+    @staticmethod
+    def _minimal_tokenizer_json(*, max_length: int = 128, pad_id: int = 1, pad_token: str = "<pad>", include_limits: bool = True) -> str:
+        data: dict[str, object] = {
+            "version": "1.0",
+            "model": {
+                "type": "WordLevel",
+                "vocab": {"[UNK]": 0, "<pad>": 1, "<s>": 2, "</s>": 3, "short": 4, "a": 5, "much": 6, "longer": 7, "sentence": 8},
+                "unk_token": "[UNK]",
+            },
+            "pre_tokenizer": {"type": "Whitespace"},
+        }
+        if include_limits:
+            data["truncation"] = {"max_length": max_length}
+            data["padding"] = {"pad_id": pad_id, "pad_token": pad_token}
+        return json.dumps(data)
+
+    def test_tokenizers_no_deps_offline_without_hf_hub(self) -> None:
+        nodeps_path = _REPO_ROOT / "autorag" / "requirements-nodeps.txt"
+        self.assertTrue(nodeps_path.is_file())
+        text = nodeps_path.read_text(encoding="utf-8")
+        self.assertIn("tokenizers==0.23.3", text)
+        self.assertNotIn("huggingface_hub", "\n".join(l for l in text.splitlines() if not l.strip().startswith("#")))
+
+        from tokenizers import Tokenizer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tok_path = Path(tmp) / "tokenizer.json"
+            tok_path.write_text(self._minimal_tokenizer_json(), encoding="utf-8")
+            tok = Tokenizer.from_file(str(tok_path))
+            enc = tok.encode("short sentence")
+            self.assertEqual(enc.ids, [4, 8])
+
+    def test_embed_batch_padding_varied_lengths_matches_single_vectors(self) -> None:
+        import hashlib
+        import numpy as np
+        from autorag.engine import embedding_adapter
+
+        class _FakeInp:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+        class _FakeSession:
+            def get_inputs(self):
+                return [_FakeInp("input_ids"), _FakeInp("attention_mask")]
+
+            def run(self, _out, feeds):
+                ids = feeds["input_ids"]
+                # Deterministic non-trivial hidden state per token id (shape [B, T, 4])
+                hidden = np.stack(
+                    [
+                        (ids + 1).astype(np.float32),
+                        ((ids * 2) + 3).astype(np.float32),
+                        ((ids % 5) + 1).astype(np.float32),
+                        ((ids + 7) * 0.5).astype(np.float32),
+                    ],
+                    axis=-1,
+                )
+                return [hidden]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp) / "model"
+            mdir.mkdir()
+            tok_path = mdir / "tokenizer.json"
+            tok_path.write_text(self._minimal_tokenizer_json(max_length=128, pad_id=1, pad_token="<pad>"), encoding="utf-8")
+            onnx_path = mdir / "model_optimized.onnx"
+            onnx_path.write_bytes(b"fake-onnx")
+            pins = {
+                "tokenizer.json": hashlib.sha256(tok_path.read_bytes()).hexdigest(),
+                "model_optimized.onnx": hashlib.sha256(onnx_path.read_bytes()).hexdigest(),
+            }
+            (mdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "format": "onnx",
+                        "dimension": 4,
+                        "model_file": "model_optimized.onnx",
+                        "tokenizer_file": "tokenizer.json",
+                        "files": pins,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            svc = ConfigService()
+            artifacts = embedding_adapter.verify_model_manifest(mdir, expected_hashes=pins, svc=svc)
+            with mock.patch.object(embedding_adapter, "create_ort_session", return_value=_FakeSession()):
+                adapter = embedding_adapter.load_onnx_adapter(artifacts, svc=svc)
+
+            s_short = "short"
+            s_long = "a much longer sentence"
+            v_short = adapter.embed([s_short])[0]
+            v_long = adapter.embed([s_long])[0]
+            v_batch = adapter.embed([s_short, s_long])
+            for a, b in zip(v_short, v_batch[0]):
+                self.assertAlmostEqual(a, b, places=5)
+            for a, b in zip(v_long, v_batch[1]):
+                self.assertAlmostEqual(a, b, places=5)
+
+    def test_load_time_truncation_128_from_pinned_tokenizer_json(self) -> None:
+        import hashlib
+        from autorag.engine import embedding_adapter
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp) / "model"
+            mdir.mkdir()
+            tok_path = mdir / "tokenizer.json"
+            tok_path.write_text(self._minimal_tokenizer_json(max_length=128, pad_id=1, pad_token="<pad>"), encoding="utf-8")
+            onnx_path = mdir / "model_optimized.onnx"
+            onnx_path.write_bytes(b"fake-onnx")
+            pins = {
+                "tokenizer.json": hashlib.sha256(tok_path.read_bytes()).hexdigest(),
+                "model_optimized.onnx": hashlib.sha256(onnx_path.read_bytes()).hexdigest(),
+            }
+            (mdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "format": "onnx",
+                        "dimension": 4,
+                        "model_file": "model_optimized.onnx",
+                        "tokenizer_file": "tokenizer.json",
+                        "files": pins,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            svc = ConfigService()
+            artifacts = embedding_adapter.verify_model_manifest(mdir, expected_hashes=pins, svc=svc)
+            with mock.patch.object(embedding_adapter, "create_ort_session", return_value=mock.MagicMock()):
+                adapter = embedding_adapter.load_onnx_adapter(artifacts, svc=svc)
+            self.assertEqual(adapter._max_seq_length, 128)  # noqa: SLF001
+            self.assertEqual(adapter._tokenizer.truncation["max_length"], 128)  # noqa: SLF001
+            self.assertEqual(adapter._tokenizer.padding["pad_id"], 1)  # noqa: SLF001
+            self.assertEqual(adapter._tokenizer.padding["pad_token"], "<pad>")  # noqa: SLF001
+
+            # Missing truncation/padding in pinned tokenizer.json must fail closed with MSG-DOC-03
+            tok_path.write_text(self._minimal_tokenizer_json(include_limits=False), encoding="utf-8")
+            pins["tokenizer.json"] = hashlib.sha256(tok_path.read_bytes()).hexdigest()
+            (mdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "format": "onnx",
+                        "dimension": 4,
+                        "model_file": "model_optimized.onnx",
+                        "tokenizer_file": "tokenizer.json",
+                        "files": pins,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_artifacts = embedding_adapter.verify_model_manifest(mdir, expected_hashes=pins, svc=svc)
+            with self.assertRaises(embedding_adapter.DocRefusal) as ctx:
+                embedding_adapter.load_onnx_adapter(bad_artifacts, svc=svc)
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
+
+    def test_no_fastembed_or_network_clients(self) -> None:
+        from autorag.engine import embedding_adapter
+
+        svc = ConfigService()
+        forbidden = svc.engine_setting("embedding_verify", "forbidden_network_modules")
+        self.assertIn("fastembed", forbidden)
+        self.assertIn("huggingface_hub", forbidden)
+        with mock.patch.object(embedding_adapter, "check_forbidden_network_clients", return_value=["fastembed"]):
+            with self.assertRaises(embedding_adapter.DocRefusal) as ctx:
+                embedding_adapter.load_onnx_adapter(mock.MagicMock(), svc=svc)
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-09")
+
+
 if __name__ == "__main__":
     unittest.main()

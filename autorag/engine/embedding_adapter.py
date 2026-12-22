@@ -255,8 +255,6 @@ class OnnxEmbeddingAdapter:
         if not texts:
             return []
         np = self._np
-        self._tokenizer.enable_truncation(max_length=self._max_seq_length)
-        self._tokenizer.enable_padding(pad_id=0, pad_token="")
         encodings = self._tokenizer.encode_batch(list(texts))
         input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
         attention_mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
@@ -280,6 +278,42 @@ class OnnxEmbeddingAdapter:
         return [[float(x) for x in row] for row in normalized.tolist()]
 
 
+def _read_tokenizer_limits(
+    tokenizer_path: Path,
+    *,
+    model_dir: Path,
+    svc: ConfigService,
+) -> tuple[int, int, str]:
+    """Read truncation.max_length and padding.pad_id/pad_token from pinned tokenizer.json."""
+    try:
+        data = json.loads(tokenizer_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        refuse(svc, "MSG-DOC-03", path=str(model_dir))
+    if not isinstance(data, dict):
+        refuse(svc, "MSG-DOC-03", path=str(model_dir))
+
+    trunc = data.get(str(_setting(svc, "truncation_key")))
+    pad = data.get(str(_setting(svc, "padding_key")))
+    if not isinstance(trunc, dict) or not isinstance(pad, dict):
+        refuse(svc, "MSG-DOC-03", path=str(model_dir))
+
+    max_len = trunc.get(str(_setting(svc, "max_length_key")))
+    pad_id = pad.get(str(_setting(svc, "pad_id_key")))
+    pad_token = pad.get(str(_setting(svc, "pad_token_key")))
+    if (
+        not isinstance(max_len, int)
+        or isinstance(max_len, bool)
+        or max_len <= 0
+        or not isinstance(pad_id, int)
+        or isinstance(pad_id, bool)
+        or pad_id < 0
+        or not isinstance(pad_token, str)
+        or not pad_token
+    ):
+        refuse(svc, "MSG-DOC-03", path=str(model_dir))
+    return max_len, pad_id, pad_token
+
+
 def load_onnx_adapter(
     artifacts: VerifiedModelArtifacts,
     *,
@@ -297,10 +331,16 @@ def load_onnx_adapter(
         refuse(svc, "MSG-DOC-09")
 
     provider_name = str(_setting(svc, "cpu_provider"))
-    max_seq = int(_setting(svc, "max_seq_length"))
     eps = float(_setting(svc, "norm_epsilon"))
+    max_seq, pad_id, pad_token = _read_tokenizer_limits(
+        artifacts.tokenizer_file,
+        model_dir=artifacts.model_dir,
+        svc=svc,
+    )
     try:
         tokenizer = Tokenizer.from_file(str(artifacts.tokenizer_file))
+        tokenizer.enable_truncation(max_length=max_seq)
+        tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
         session = create_ort_session(ort, artifacts.model_file, providers=[provider_name])
     except Exception:
         refuse(svc, "MSG-DOC-03", path=str(artifacts.model_dir))

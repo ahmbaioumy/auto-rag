@@ -408,16 +408,20 @@ embedding_verify:
   tokenizer_filename: "tokenizer.json"
   truncation_key: "truncation"
   max_length_key: "max_length"
+  padding_key: "padding"
+  pad_id_key: "pad_id"
+  pad_token_key: "pad_token"
   allowed_formats: ["onnx"]
   hash_algorithm: "sha256"
   hash_chunk_bytes: 1048576
   min_dimension: 1
   cpu_provider: "CPUExecutionProvider"
-  max_seq_length: 256
+  max_seq_length: 128
   norm_epsilon: 1.0e-12
   sequence_tensor_ndim: 3
   telemetry_order_error: "disable_telemetry_events_not_before_first_session"
   forbidden_network_modules:
+    - "fastembed"
     - "huggingface_hub"
     - "hf_xet"
     - "httpx"
