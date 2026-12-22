@@ -1132,3 +1132,183 @@ def test_generated_short_fixed_words_and_schema_type_never_block_an_answer_word(
         if out.content.get("text") != "Per day read the text carefully" or plant.casefold() in shown or "customer_id" in shown:
             bad.append(seed)
     assert not bad, f"seeds that blocked 'day'/'text' or leaked: {bad}"
+
+
+# ---- fix19f (Dr.RAG audit 33, same cause as Neon B1): allow-list emptying of every non-kept field on refused items ----
+
+_FREE_TEXT_KINDS = frozenset({"text", "list", "map", "date", "id"})
+_SKIPPED_FREE_TEXT = frozenset({("ITEM_RULES", "content"), ("SOURCE_RULES", "kind")})
+
+
+def _free_text_fields() -> list[tuple[str, str]]:
+    """Every free-text/data field across ITEM_RULES, SOURCE_RULES, INPUT_RULES and GRAIN_RULES (content is tested separately;
+    SOURCE_RULES.kind is explicitly allow-listed as the app source kind)."""
+    out: list[tuple[str, str]] = []
+    for table_name in ("ITEM_RULES", "SOURCE_RULES", "INPUT_RULES", "GRAIN_RULES"):
+        rules = getattr(item_gate, table_name)
+        for field, rule in rules.items():
+            if rule.kind in _FREE_TEXT_KINDS and (table_name, field) not in _SKIPPED_FREE_TEXT:
+                out.append((table_name, field))
+    return out
+
+
+def _plant_in_field(
+    table_name: str, field: str, plant: str, *, source_kind: str = "sql", hidden_via: str = "content"
+) -> tuple[km.KnowledgeItem, str]:
+    """Build a valid KnowledgeItem with a unique value planted ONLY in `(table_name, field)`."""
+    scope: dict[str, str] = {"source_id": "src_r"}
+    content: dict = {"text": "Most frequent value"}
+    if hidden_via == "content":
+        content = {"name": "customer_id", "text": "Most frequent value"}
+    else:
+        scope["column"] = "customer_id"
+
+    item_updates: dict = {
+        "item_id": "ev-clean",
+        "kind": "definition",
+        "subject": "Queue summary",
+        "scope": scope,
+        "effective_from": None,
+        "effective_to": None,
+        "grain": km.Grain(keys=["fact"], time_grain=None),
+        "additivity": None,
+        "source": km.ItemSource(kind=source_kind, locator="src_r"),
+        "provenance": km.Provenance(item_sha256="a" * 64, inputs=[km.InputHash(name="export_ok", sha256="b" * 64)]),
+        "content": content,
+        "unusable_reason": None,
+    }
+    needle = plant
+    if table_name == "ITEM_RULES":
+        if field == "item_id":
+            item_updates["item_id"] = f"ev-{plant}"
+        elif field == "kind":
+            item_updates["kind"] = f"k-{plant}"
+        elif field == "subject":
+            item_updates["subject"] = f"Top: {plant}"
+        elif field == "scope":
+            item_updates["scope"] = {**scope, "segment": plant}
+        elif field == "effective_from":
+            d = date(1999, 7, 13)
+            item_updates["effective_from"] = d
+            needle = d.isoformat()
+        elif field == "effective_to":
+            d = date(2099, 8, 14)
+            item_updates["effective_to"] = d
+            needle = d.isoformat()
+        elif field == "additivity":
+            item_updates["additivity"] = f"non_additive:by {plant}"
+        elif field == "unusable_reason":
+            item_updates["unusable_reason"] = f"note-{plant}"
+        else:
+            raise AssertionError(f"Unhandled ITEM_RULES field: {field}")
+    elif table_name == "SOURCE_RULES":
+        src_updates: dict = {}
+        if field == "hidden_refs":
+            src_updates[field] = [f"ref-{plant}"]
+        else:
+            src_updates[field] = f"top/{plant}" if field == "locator" else f"{plant}"
+        item_updates["source"] = item_updates["source"].model_copy(update=src_updates)
+    elif table_name == "INPUT_RULES":
+        if field == "name":
+            item_updates["provenance"] = km.Provenance(
+                item_sha256="a" * 64, inputs=[km.InputHash(name=f"in-{plant}", sha256="b" * 64)]
+            )
+        else:
+            raise AssertionError(f"Unhandled INPUT_RULES field: {field}")
+    elif table_name == "GRAIN_RULES":
+        if field == "keys":
+            item_updates["grain"] = km.Grain(keys=[f"k_{plant}"], time_grain=None)
+        elif field == "time_grain":
+            item_updates["grain"] = km.Grain(keys=["fact"], time_grain=f"tg-{plant}")
+        else:
+            raise AssertionError(f"Unhandled GRAIN_RULES field: {field}")
+    else:
+        raise AssertionError(f"Unhandled rule table: {table_name}")
+
+    return _plain_item().model_copy(update=item_updates), needle
+
+
+@pytest.mark.parametrize("hidden_via", ["content", "scope"])
+def test_refused_item_allow_list_leaks_no_free_text_field_after_publish(tmp_path: Path, hidden_via: str) -> None:
+    """Fix19f (Dr.RAG audit 33): generated loop over EVERY free-text field of ITEM_RULES, SOURCE_RULES, INPUT_RULES and
+    GRAIN_RULES (fixed seeds). On 1ea61b2 every non-B1 field (ITEM_RULES.scope/kind/effective_from/effective_to, SOURCE_RULES.*,
+    INPUT_RULES.name, GRAIN_RULES.*) stays in items.jsonl and fails at `assert needle.casefold() not in everything.casefold()`."""
+    import random
+
+    kr = _kr()
+    fields = _free_text_fields()
+    assert fields, "expected free-text fields from rule tables"
+    rng = random.Random(190006)
+    failures: list[tuple[str, str, str]] = []
+    for idx, (table_name, field) in enumerate(fields):
+        plant = f"CedarFix19f_{idx}_{rng.randint(1000, 9999)}"
+        case_root = tmp_path / f"{hidden_via}_{table_name}_{field}"
+        store = ks.KnowledgeStore(_store_settings(case_root / "store"))
+        acl = kr.AclStore(case_root / "acl.sqlite")
+        acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_r",))
+        loader = lambda cfg, reader: _HIDDEN  # noqa: E731
+        coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+        orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+        item, needle = _plant_in_field(table_name, field, plant, source_kind="sql", hidden_via=hidden_via)
+        pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], f"fix19f-{idx}")
+        if not pub.published:
+            failures.append((table_name, field, f"not published: {pub.message_id}"))
+            continue
+        res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
+        stored_files: list[str] = []
+        for path in sorted(store.root.rglob("*")):
+            if path.is_file():
+                stored_files.append(path.read_bytes().decode("utf-8", errors="ignore"))
+        everything = "\n".join([
+            *stored_files,
+            json.dumps(store.audit_events(), default=str),
+            res.answer or "", res.historical_label or "", *res.evidence_ids, repr(res), repr(pub),
+        ])
+        if needle.casefold() in everything.casefold():
+            failures.append((table_name, field, f"leak:{needle}"))
+            continue
+        [stored] = _stored_parsed(store, pub.generation)
+        if (
+            stored["usable"]
+            or stored["unusable_reason"] != "MSG-PRV-01"
+            or stored["item_id"] != "src_r-h1"
+            or stored["scope"] != {"source_id": "src_r"}
+            or stored["source"]["kind"] != "sql"
+            or stored["version"] != item.version
+            or stored["content"] != {}
+        ):
+            failures.append((table_name, field, f"allow-list mismatch:{stored}"))
+    assert not failures, f"fix19f leaks/mismatches ({hidden_via}): {failures}"
+
+
+@pytest.mark.parametrize("hidden_via", ["content", "scope"])
+def test_pack_item_keeps_its_fields_across_all_free_text_rules(hidden_via: str) -> None:
+    """Fix19f twin: a pack / company-definition item (Rule 2a) keeps its non-hidden fields unchanged."""
+    import random
+
+    rng = random.Random(190007)
+    for idx, (table_name, field) in enumerate(_free_text_fields()):
+        if table_name == "ITEM_RULES" and field == "unusable_reason":
+            continue
+        plant = f"PackKeep_{idx}_{rng.randint(1000, 9999)}"
+        item, needle = _plant_in_field(table_name, field, plant, source_kind="pack", hidden_via=hidden_via)
+        [out] = _through_many([item])
+        assert out.usable, (table_name, field, out.unusable_reason)
+        assert needle in json.dumps(out.model_dump(mode="json"), default=str), (table_name, field)
+
+
+def test_empty_value_covers_every_gate_rule_kind() -> None:
+    """Fix19f: `_empty_value` handles every field of ITEM_RULES, SOURCE_RULES, PROVENANCE_RULES, INPUT_RULES and GRAIN_RULES
+    (except required enum/id fields explicitly supplied by the allow-list), so new optional fields empty automatically."""
+    for model, rules, skipped in (
+        (km.KnowledgeItem, item_gate.ITEM_RULES, {"item_id", "authority", "owner", "traceable", "version", "usable"}),
+        (km.ItemSource, item_gate.SOURCE_RULES, {"kind"}),
+        (km.Provenance, item_gate.PROVENANCE_RULES, set()),
+        (km.InputHash, item_gate.INPUT_RULES, {"sha256"}),
+        (km.Grain, item_gate.GRAIN_RULES, set()),
+    ):
+        for field, rule in rules.items():
+            if field in skipped:
+                continue
+            val = item_gate._empty_value(model, field, rule)  # noqa: SLF001
+            assert val in ("", None, [], {}, False, km.Grain(keys=[], time_grain=None)), (model.__name__, field, val)

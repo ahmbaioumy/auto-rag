@@ -282,12 +282,81 @@ def _check_app_formats(item: km.KnowledgeItem, cleaner: _Cleaner) -> None:
         raise GateRefused(MSG_REFUSED)
 
 
+def _empty_value(model: type[BaseModel], field: str, rule: Rule) -> Any:
+    """Empty form of one model field, driven by its gate rule so a field added later is emptied automatically."""
+    info = model.model_fields[field]
+    if rule.kind == _TEXT:
+        return "" if info.is_required() else None
+    if rule.kind == _LIST:
+        return []
+    if rule.kind == _MAP:
+        return {}
+    if rule.kind == _DATE:
+        return None
+    if rule.kind in (_ID, _HASH, _PROV):
+        return "" if info.is_required() else None
+    if rule.kind == _SUB:
+        if model is km.KnowledgeItem and field == "grain":
+            return _empty_model(km.Grain, GRAIN_RULES)
+        if model is km.Provenance and field == "inputs":
+            return []
+        if not info.is_required():
+            return info.get_default(call_default_factory=True)
+        raise GateRefused(MSG_REFUSED)
+    if rule.kind == _APP:
+        if not info.is_required():
+            return info.get_default(call_default_factory=True)
+        raise GateRefused(MSG_REFUSED)
+    raise GateRefused(MSG_REFUSED)
+
+
+def _empty_model(model: type[BaseModel], rules: Mapping[str, Rule], keep: Mapping[str, Any] | None = None) -> Any:
+    kept = keep or {}
+    values = {field: kept[field] if field in kept else _empty_value(model, field, rule) for field, rule in rules.items()}
+    return model(**values)
+
+
+def _refused_item(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cleaner) -> km.KnowledgeItem:
+    """Allow-list for a refused data item (Rule 2b / MSG-PRV-01): keep only what the app itself sets and needs
+    (source_id in scope, position id, usable=False, unusable_reason=MSG-PRV-01, source.kind, version, required fixed-enum /
+    invariant app fields authority/owner/traceable, and recomputed hashes). Every other field gets its empty form from
+    ITEM_RULES, SOURCE_RULES, PROVENANCE_RULES and GRAIN_RULES (and INPUT_RULES via an empty inputs list)."""
+    scope = {_JOIN_KEY: item.scope[_JOIN_KEY]} if _JOIN_KEY in item.scope else {}
+    source = (
+        _empty_model(km.ItemSource, SOURCE_RULES, {"kind": cleaner.text(item.source.kind, required=True)})
+        if item.source is not None
+        else None
+    )
+    provenance = _empty_model(km.Provenance, PROVENANCE_RULES) if item.provenance is not None else None
+    keep: dict[str, Any] = {
+        "item_id": f"{source_id}-h{ordinal}",
+        "scope": scope,
+        "usable": False,
+        "unusable_reason": MSG_REFUSED,
+        "source": source,
+        "provenance": provenance,
+        "version": item.version,
+        "authority": item.authority,
+        "owner": item.owner,
+        "traceable": item.traceable,
+    }
+    cleaned: km.KnowledgeItem = _empty_model(km.KnowledgeItem, ITEM_RULES, keep)
+    cleaned = cleaned.model_copy(update={"content_sha256": _content_hash(cleaned)})
+    return cleaned.model_copy(update={"provenance": _provenance(cleaned)})
+
+
 def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cleaner) -> km.KnowledgeItem:
     _check_app_formats(item, cleaner)
     if sensitive.has_hidden_table_form(item.content, item.scope, cleaner.names, item.grain.keys):
         raise GateRefused(MSG_REFUSED)
     about = sensitive.about_hidden_field(item.content, item.scope, cleaner.names)
     keep_text = sensitive.is_definition_source(item.source)
+    # Rule 2b decided EITHER here OR already by the split step (`knowledge_refresh._split_ready_items` strips the content's own
+    # name entry and marks the item `usable=False, unusable_reason=MSG-PRV-01`, so `about` can no longer be seen here; fix19e B1).
+    # An item that arrives refused with MSG-PRV-01 is emptied by the same allow-list helper (fix19f).
+    refused_before = not item.usable and item.unusable_reason == MSG_REFUSED
+    if (about is not None and not keep_text) or refused_before:
+        return _refused_item(item, source_id, ordinal, cleaner)
     cleaned_id = cleaner.redact(item.item_id)
     scope_rest = {k: v for k, v in item.scope.items() if k != _JOIN_KEY}
     scope = cleaner.mapping(scope_rest, describing_top=False, keep_about_text=keep_text)
@@ -307,19 +376,7 @@ def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cl
     }
     cleaner.emptied = False
     update["content"] = cleaner.mapping(item.content, about=about, keep_about_text=keep_text)
-    # Rule 2b decided EITHER here OR already by the split step (`knowledge_refresh._split_ready_items` strips the content's own
-    # name entry and marks the item `usable=False, unusable_reason=MSG-PRV-01`, so `about` can no longer be seen here; fix19e B1).
-    # An item that arrives refused with MSG-PRV-01 is treated the same way (only emptying, never un-refusing).
-    refused_before = not item.usable and item.unusable_reason == MSG_REFUSED
-    if (about is not None and not keep_text) or refused_before:
-        # Rule 2b + finding 10: the item-level free text of a data item about a hidden field can hold its values too
-        # ("Top customer_id: Cedar"): subject and additivity are emptied, the id becomes a position number.
-        update["usable"] = False
-        update["unusable_reason"] = MSG_REFUSED
-        update["subject"] = ""
-        update["additivity"] = None
-        update["item_id"] = f"{source_id}-h{ordinal}"
-    elif cleaner.emptied and _has_text(item.content.get("text")) and not _has_text(update["content"].get("text")):
+    if cleaner.emptied and _has_text(item.content.get("text")) and not _has_text(update["content"].get("text")):
         # Nothing is left of the answer text after cleaning: the item is marked so that no answer is built from it (refused at release).
         update["usable"] = False
         update["unusable_reason"] = EMPTIED
