@@ -323,5 +323,126 @@ class TestStartupDoesNotLockOut(_Rec):
         self.assertEqual(self.audit_kinds().count("ledger_redo"), 1)  # finished once, then consistent
 
 
+class _AutoRollbackConn:
+    """Connection proxy simulating SQLite auto-rollback on COMMIT (in_transaction becomes False before abort runs)."""
+
+    def __init__(self, conn: sqlite3.Connection, state: dict[str, Any]) -> None:
+        self._conn = conn
+        self._state = state
+
+    def execute(self, sql: str, *args: Any) -> Any:
+        norm = sql.strip().upper()
+        if norm == "BEGIN IMMEDIATE":
+            self._state["begin_count"] = self._state.get("begin_count", 0) + 1
+        if norm == "COMMIT" and self._state["rollback_once"]:
+            self._state["rollback_once"] = False
+            self._conn.execute("ROLLBACK")
+            raise sqlite3.OperationalError("simulated auto-rollback on commit")
+        return self._conn.execute(sql, *args)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
+class _AutoRollbackStore(AuthStore):
+    state: dict[str, Any] = {"rollback_once": False}
+
+    def _connect(self) -> sqlite3.Connection:
+        return _AutoRollbackConn(super()._connect(), self.state)  # type: ignore[return-value]
+
+
+class TestRedoAbort(_Rec):
+    """Row 6: abort entry re-takes BEGIN IMMEDIATE after auto-rollback; failed abort blocks writes and never redoes."""
+
+    def test_commit_autorollback_abort_written_under_write_lock_with_concurrent_writer(self) -> None:
+        import threading
+
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
+        self.store.create_user("u2", _PW, roles=("user",), must_change=False)
+        _AutoRollbackStore.state = {"rollback_once": True, "begin_count": 0}
+        rolling = self.reopen(cls=_AutoRollbackStore)
+        rolling._commit_wait_sec = 0.2
+        rolling._commit_interval_sec = 0.05
+        other = self.reopen()
+        seen_in_tx: list[int] = []
+        real_append = AuthStore._append_ledger
+
+        def _spy_append(store_self: AuthStore, kind: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            if kind == "aborted":
+                # Must have re-taken BEGIN IMMEDIATE after auto-rollback before appending the abort record.
+                seen_in_tx.append(int(_AutoRollbackStore.state.get("begin_count", 0)))
+            return real_append(store_self, kind, *args, **kwargs)
+
+        errors: list[BaseException] = []
+
+        def _concurrent() -> None:
+            try:
+                other.disable_user("u2")
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        with patch.object(AuthStore, "_append_ledger", _spy_append):
+            th = threading.Thread(target=_concurrent)
+            with self.assertRaises(AuthError) as ctx:
+                rolling.disable_user("u1")
+            th.start()
+            th.join(30)
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-13")
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(seen_in_tx[0], 2)  # initial BEGIN IMMEDIATE + re-acquired BEGIN IMMEDIATE for abort
+        self.assertTrue(self.reopen().verify_ledger())
+        self.assertTrue(self.reopen().sign_in("alice", _PW))
+        self.assertTrue(self.reopen().sign_in("u1", _PW))  # aborted change was never applied
+
+    def test_abort_write_failure_refuses_all_writes_never_redoes_after_sec_13(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
+        _FlakyStore.commit_state = {"fails": None, "attempts": 0}
+        flaky = self.reopen(cls=_FlakyStore)
+        flaky._commit_wait_sec = 0.1
+        flaky._commit_interval_sec = 0.05
+        real_append = flaky._append_ledger
+
+        def _fail_abort(kind: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            if kind == "aborted":
+                raise OSError("simulated disk full on abort")
+            return real_append(kind, *args, **kwargs)
+
+        with patch.object(flaky, "_append_ledger", side_effect=_fail_abort):
+            with self.assertRaises(AuthError) as ctx:
+                flaky.disable_user("u1")
+            self.assertEqual(ctx.exception.message_id, "MSG-SEC-13")
+            # While the abort cannot be written, every write refuses with MSG-SEC-13 and never redoes the intent.
+            with self.assertRaises(AuthError) as ctx2:
+                flaky.disable_user("root2")
+            self.assertEqual(ctx2.exception.message_id, "MSG-SEC-13")
+        # Once the disk is writable again, the pending abort is closed BEFORE any new write and u1 is NOT disabled.
+        _FlakyStore.commit_state = {"fails": 0, "attempts": 0}
+        flaky.disable_user("root2")
+        self.assertTrue(flaky.verify_ledger())
+        self.assertTrue(self.reopen().sign_in("u1", _PW))
+        self.assertIn(("aborted", "disable"), flaky.ledger_actions())
+
+    def test_failed_abort_entry_is_signed_and_chained(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",), must_change=False)
+        _FlakyStore.commit_state = {"fails": None, "attempts": 0}
+        flaky = self.reopen(cls=_FlakyStore)
+        flaky._commit_wait_sec = 0.1
+        flaky._commit_interval_sec = 0.05
+        with self.assertRaises(AuthError) as ctx:
+            flaky.disable_user("u1")
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-13")
+        recs = [json.loads(line) for line in self.ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(recs), 2)
+        intent, aborted = recs[0], recs[1]
+        self.assertEqual(intent["kind"], "intent")
+        self.assertEqual(aborted["kind"], "aborted")
+        self.assertEqual(aborted["prev_sha256"], intent["sha256"])
+        self.assertEqual(aborted["closes"], intent["sha256"])
+        self.assertTrue(flaky.verify_ledger())
+
+
 if __name__ == "__main__":
     unittest.main()

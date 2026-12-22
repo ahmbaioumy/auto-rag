@@ -119,6 +119,8 @@ class AuthStore:
         self._commit_interval_sec = float(self.svc.engine_setting(_SECTION, "commit_retry_interval_sec"))
         self._nonce_bytes = int(self.svc.engine_setting(_SECTION, "ledger_seal_nonce_bytes"))
         self._tl = threading.local()
+        self._abort_lock = threading.Lock()
+        self._unclosed_abort: dict[str, Any] | None = None
         self._fault_hook: Callable[[str], None] | None = None  # test seam: named points between ledger write and COMMIT
         self._init_schema()
         try:
@@ -165,10 +167,11 @@ class AuthStore:
                     self._reconcile(conn)
                 yield conn
             except BaseException:
-                self._abort_open_intent()
+                self._abort_open_intent(conn)
                 self._tl.audits = []
                 try:
-                    conn.execute("ROLLBACK")
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
                 except sqlite3.Error:
                     pass
                 raise
@@ -191,10 +194,11 @@ class AuthStore:
             if not conn.in_transaction or time.monotonic() >= give_up:
                 break
             time.sleep(self._commit_interval_sec)
-        self._abort_open_intent()
+        self._abort_open_intent(conn)
         self._tl.audits = []
         try:
-            conn.execute("ROLLBACK")
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
         except sqlite3.Error:
             pass
         raise refuse(self.svc, MSG_NOT_SAVED) from failure
@@ -443,20 +447,69 @@ class AuthStore:
         after = (self._epoch(conn), self._generation_seq(conn))
         self._tl.intent = self._append_ledger(_KIND_INTENT, principal_id, account_id, action, before, after, arg)
 
-    def _abort_open_intent(self) -> None:
-        """Close this transaction's ledger entry with a signed 'aborted' record (while the write lock is still held)."""
+    def _abort_open_intent(self, conn: sqlite3.Connection | None = None) -> None:
+        """Close this transaction's ledger entry with a signed 'aborted' record under the DB write lock.
+
+        If SQLite auto-rolled back during COMMIT (so ``conn.in_transaction`` is False), re-acquire ``BEGIN IMMEDIATE``
+        before appending the abort entry so no concurrent writer can interleave. If writing the abort fails, mark
+        ``self._unclosed_abort`` so all writes refuse with MSG-SEC-13 and the open intent is never silently redone.
+        """
         rec = getattr(self._tl, "intent", None)
         if rec is None:
             return
         self._tl.intent = None
         before = (int(rec["before_epoch"]), int(rec["before_gen_seq"]))
+        reacquired = False
+        if conn is not None and not conn.in_transaction:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                reacquired = True
+            except sqlite3.Error:
+                with self._abort_lock:
+                    self._unclosed_abort = rec
+                return
         try:
             self._append_ledger(_KIND_ABORTED, rec["principal_id"], rec["account_id"], rec["action"], before, before, {}, rec["sha256"])
-        except AuthError:
-            pass  # the entry stays open; a later start would finish it, which is only possible when the caller did not see a result
+        except (AuthError, OSError):
+            with self._abort_lock:
+                self._unclosed_abort = rec
+        finally:
+            if reacquired and conn is not None:
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+
+    def _close_unclosed_abort_or_refuse(self) -> None:
+        """If an earlier abort could not be written, try to write it first; refuse with MSG-SEC-13 until it succeeds."""
+        with self._abort_lock:
+            pending = self._unclosed_abort
+        if pending is None:
+            return
+        before = (int(pending["before_epoch"]), int(pending["before_gen_seq"]))
+        try:
+            self._append_ledger(
+                _KIND_ABORTED,
+                pending["principal_id"],
+                pending["account_id"],
+                pending["action"],
+                before,
+                before,
+                {},
+                pending["sha256"],
+            )
+        except (AuthError, OSError) as exc:
+            raise refuse(self.svc, MSG_NOT_SAVED) from exc
+        with self._abort_lock:
+            if self._unclosed_abort is pending:
+                self._unclosed_abort = None
 
     def _consistent_read_only(self, conn: sqlite3.Connection) -> bool:
         self._check_version(conn)
+        with self._abort_lock:
+            if self._unclosed_abort is not None:
+                return False
         records, torn = self._read_ledger()
         if torn is not None:
             return False
@@ -475,6 +528,7 @@ class AuthStore:
     def _reconcile(self, conn: sqlite3.Connection) -> None:
         """Called right after BEGIN IMMEDIATE: DB and ledger must agree, or exactly one valid entry is finished."""
         self._check_version(conn)
+        self._close_unclosed_abort_or_refuse()
         records, torn = self._read_ledger()
         if torn is not None:  # chain up to the torn line is valid (checked by _read_ledger): cut it off
             if not self._cut_to(torn):
