@@ -68,6 +68,10 @@ class ExtractedSection:
     text: str
     has_uncached_formula: bool = False
     uncached_formula_cells: tuple[str, ...] = ()
+    # Fix 2p table blocks: lines from the section start through the table's first used row (0 = no table head),
+    # and, for the 2nd+ block of a table, the index (in ExtractedDocument.sections) of its first block.
+    table_head_lines: int = 0
+    repeats_head_of: int | None = None
     unreadable: bool = False  # fixed "not read" marker page: kept out of keyword search, shown in parent text
 
 
@@ -327,11 +331,13 @@ def _table_cell_text(raw: Any, svc: ConfigService) -> str | None:
     return text or None
 
 
-def _render_table_rows(rows: Sequence[Sequence[str | None]], svc: ConfigService) -> list[str]:
+def _render_table_rows(
+    rows: Sequence[Sequence[str | None]], svc: ConfigService, *, cell_sep: str | None = None
+) -> list[str]:
     """One line per row. Every position up to the row's last used cell is written; an empty position gets the
     visible token (never an empty string: cutting is word based and would lose a leading or trailing tab).
     Wholly empty rows are dropped."""
-    sep = str(_setting(svc, "xlsx_cell_separator"))
+    sep = str(_setting(svc, "xlsx_cell_separator")) if cell_sep is None else cell_sep
     token = str(_setting(svc, "table_empty_cell_token"))
     lines: list[str] = []
     for row in rows:
@@ -342,33 +348,171 @@ def _render_table_rows(rows: Sequence[Sequence[str | None]], svc: ConfigService)
     return lines
 
 
-def _docx_table_lines(table: Any, svc: ConfigService) -> list[str]:
-    """One line per row; merged cells keep their width (text once at the first position, token elsewhere);
-    nested tables follow the row that holds them."""
+def _count_words(text: str, svc: ConfigService) -> int:
+    """Words exactly as the parent splitter counts them (same word rule as _split_words_into_parents)."""
+    return len(re.findall(str(_setting(svc, "word_pattern")), text))
+
+
+def _end_of_lines(text: str, count: int) -> int:
+    """Offset at the end of the first ``count`` lines (before the next line break); the whole text if shorter."""
+    if count <= 0:
+        return 0
+    pos = 0
+    for _ in range(count):
+        brk = text.find("\n", pos)
+        if brk < 0:
+            return len(text)
+        pos = brk + 1
+    return pos - 1
+
+
+@dataclass(frozen=True)
+class _TableBlock:
+    lines: tuple[str, ...]
+    row_ids: tuple[int, ...]  # indexes into the table's rendered rows (0 = the first used row)
+    head_lines: int  # lines from the block start through the (repeated) first row
+    is_first: bool
+
+
+def _table_blocks(
+    rows: Sequence[str], *, limit: int, svc: ConfigService, prefix: Sequence[str] = ()
+) -> list[_TableBlock]:
+    """Split a rendered table into blocks of WHOLE rows that each fit into one parent (``limit`` words).
+
+    The answer reads parents, so a row must never be torn by the parent splitter and every parent must know
+    its columns: every block starts with the table's first used row, from the second block on after the repeat
+    note (note and repeated row count towards the limit). A row that cannot fit even next to the repeated first
+    row gets its own block that starts with the 'too long' note; the parent splitter then cuts it (visible).
+    """
+    if not rows:
+        return []
+    note = str(_setting(svc, "table_repeat_note"))
+    long_note = str(_setting(svc, "table_row_too_long_note"))
+    head = rows[0]
+    prefix_lines = list(prefix)
+    first_head = sum(p.count("\n") + 1 for p in prefix_lines) + 1
+    all_ids = tuple(range(len(rows)))
+    if _count_words("\n".join(prefix_lines + list(rows)), svc) <= limit:
+        return [_TableBlock(tuple(prefix_lines + list(rows)), all_ids, first_head, True)]
+    rep_words = _count_words(note, svc) + _count_words(head, svc)
+    if rep_words >= limit:  # not one data row could follow a repeated first row: keep the table whole, say so
+        return [_TableBlock(tuple([long_note] + prefix_lines + list(rows)), all_ids, first_head + 1, True)]
+
+    blocks: list[_TableBlock] = []
+    cur_lines: list[str] = prefix_lines + [head]
+    cur_ids: list[int] = [0]
+    cur_head = first_head
+    cur_words = _count_words("\n".join(cur_lines), svc)
+    cur_data = False
+    cur_open = True
+    for idx in range(1, len(rows)):
+        words = _count_words(rows[idx], svc)
+        if cur_open and cur_words + words <= limit:
+            cur_lines.append(rows[idx])
+            cur_ids.append(idx)
+            cur_words += words
+            cur_data = True
+            continue
+        if cur_open and (cur_data or not blocks):
+            blocks.append(_TableBlock(tuple(cur_lines), tuple(cur_ids), cur_head, not blocks))
+        if rep_words + words <= limit:
+            cur_lines, cur_ids, cur_head = [note, head, rows[idx]], [0, idx], 2
+            cur_words, cur_data, cur_open = rep_words + words, True, True
+        else:
+            blocks.append(_TableBlock((long_note, note, head, rows[idx]), (0, idx), 3, not blocks))
+            cur_open = False
+    if cur_open and (cur_data or not blocks):
+        blocks.append(_TableBlock(tuple(cur_lines), tuple(cur_ids), cur_head, not blocks))
+    return blocks
+
+
+def _docx_cell_text(cell: Any, svc: ConfigService) -> str | None:
+    """A cell's paragraphs and nested tables in document order, on one line; nested tables stay INSIDE the cell."""
     from docx.table import Table
 
+    parts: list[str] = []
+    for inner in cell.iter_inner_content():
+        part = _docx_inline_table(inner, svc) if isinstance(inner, Table) else inner.text
+        if part:
+            parts.append(part)
+    return _table_cell_text(str(_setting(svc, "table_cell_break_replacement")).join(parts), svc)
+
+
+def _docx_table_matrix(table: Any, svc: ConfigService) -> list[list[str | None]]:
+    """Grid positions per row; a merged cell (horizontal or vertical, the same _tc repeated anywhere in THIS
+    table) keeps its width: text once at the first position, the token at every other position."""
     token = str(_setting(svc, "table_empty_cell_token"))
-    seen: list[Any] = []  # every cell already written in THIS table (horizontal and vertical merges repeat it)
-    lines: list[str] = []
+    seen: list[tuple[Any, bool]] = []
+    matrix: list[list[str | None]] = []
     for row in table.rows:
         entries: list[str | None] = [None] * int(row.grid_cols_before)
-        nested: list[str] = []
         for cell in row.cells:
-            text = _table_cell_text(cell.text, svc)
-            if any(cell._tc is prev for prev in seen):
-                entries.append(token if text is not None else None)
+            had_text = next((has for tc, has in seen if tc is cell._tc), None)
+            if had_text is not None:
+                entries.append(token if had_text else None)
                 continue
-            seen.append(cell._tc)
+            text = _docx_cell_text(cell, svc)
+            seen.append((cell._tc, text is not None))
             entries.append(text)
-            for inner in cell.iter_inner_content():
-                if isinstance(inner, Table):
-                    nested.extend(_docx_table_lines(inner, svc))
-        lines.extend(_render_table_rows([entries], svc))
-        lines.extend(nested)
-    return lines
+        matrix.append(entries)
+    return matrix
 
 
-def _extract_docx(path: Path, raw: bytes, svc: ConfigService) -> tuple[ExtractedSection, ...]:
+def _docx_inline_table(table: Any, svc: ConfigService) -> str | None:
+    """A nested table on one line: cells joined by the nested cell separator, rows by the nested row separator."""
+    rows = _render_table_rows(
+        _docx_table_matrix(table, svc), svc, cell_sep=str(_setting(svc, "nested_table_cell_separator"))
+    )
+    return str(_setting(svc, "nested_table_row_separator")).join(rows) or None
+
+
+def _content_blocks(
+    label: str, items: Sequence[str | list[str]], *, limit: int, svc: ConfigService, base: int
+) -> list[ExtractedSection]:
+    """One heading's content (paragraph lines and rendered table rows, in order) as sections (DOCX, Markdown).
+
+    The whole content fits into one parent -> one section, as before. Otherwise every table gets its own
+    block(s) (whole rows, first row repeated) and the paragraph directly above a table goes into its first block.
+    ``base`` is the index the first returned section will have in the document.
+    """
+    lines = [line for item in items for line in ([item] if isinstance(item, str) else item)]
+    if not lines:
+        return []
+    whole = "\n".join(lines)
+    if _count_words(whole, svc) <= limit:
+        return [ExtractedSection(label=label, text=whole)]
+    out: list[ExtractedSection] = []
+    prose: list[str] = []
+
+    def flush_prose() -> None:
+        if prose:
+            out.append(ExtractedSection(label=label, text="\n".join(prose)))
+            prose.clear()
+
+    for pos, item in enumerate(items):
+        if isinstance(item, str):
+            prose.append(item)
+            continue
+        prefix: list[str] = []
+        if prose and isinstance(items[pos - 1], str):  # e.g. "in thousands": the unit note belongs to the table
+            if _count_words(prose[-1], svc) + _count_words("\n".join(item[:2]), svc) <= limit:
+                prefix = [prose.pop()]
+        flush_prose()
+        first_idx = base + len(out)
+        for blk in _table_blocks(item, limit=limit, svc=svc, prefix=prefix):
+            out.append(
+                ExtractedSection(
+                    label=label,
+                    text="\n".join(blk.lines),
+                    table_head_lines=blk.head_lines,
+                    repeats_head_of=None if blk.is_first else first_idx,
+                )
+            )
+    flush_prose()
+    return out
+
+
+def _extract_docx(path: Path, raw: bytes, svc: ConfigService, *, limit: int) -> tuple[ExtractedSection, ...]:
     _validate_ooxml_archive(raw, path=path, svc=svc)
     try:
         import docx
@@ -380,30 +524,30 @@ def _extract_docx(path: Path, raw: bytes, svc: ConfigService) -> tuple[Extracted
 
     sections: list[ExtractedSection] = []
     current_label = path.stem
-    buf: list[str] = []
+    items: list[str | list[str]] = []
     for block in document.iter_inner_content():  # paragraphs and tables in document order
         if isinstance(block, Table):
-            buf.extend(_docx_table_lines(block, svc))
+            rows = _render_table_rows(_docx_table_matrix(block, svc), svc)
+            if rows:
+                items.append(rows)
             continue
         txt = block.text.strip()
         if not txt:
             continue
         style_name = getattr(getattr(block, "style", None), "name", "") or ""
         if style_name.startswith("Heading"):
-            if buf:
-                sections.append(ExtractedSection(label=current_label, text="\n".join(buf)))
-                buf = []
+            sections.extend(_content_blocks(current_label, items, limit=limit, svc=svc, base=len(sections)))
+            items = []
             current_label = txt
         else:
-            buf.append(txt)
-    if buf:
-        sections.append(ExtractedSection(label=current_label, text="\n".join(buf)))
+            items.append(txt)
+    sections.extend(_content_blocks(current_label, items, limit=limit, svc=svc, base=len(sections)))
     if not sections:
         refuse(svc, "MSG-DOC-05", name=path.name)
     return tuple(sections)
 
 
-def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService) -> tuple[ExtractedSection, ...]:
+def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService, *, limit: int) -> tuple[ExtractedSection, ...]:
     _validate_ooxml_archive(raw, path=path, svc=svc)
     import openpyxl
     from openpyxl.utils import column_index_from_string
@@ -450,13 +594,14 @@ def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService) -> tuple[Extracted
                     return None, False
                 return _table_cell_text(v_val, svc), False
 
-            uncached_cells: list[str] = []
             matrix: list[list[str | None]] = []
+            matrix_uncached: list[tuple[str, ...]] = []
             for r_idx in range(1, ws_val.max_row + 1):
                 r_dim = ws_val.row_dimensions.get(r_idx)
                 if r_dim is not None and bool(getattr(r_dim, "hidden", False)):
                     continue
                 entries: list[str | None] = []
+                row_uncached: list[str] = []
                 for c_idx in visible_cols:
                     anchor = merged_anchors.get((r_idx, c_idx), (r_idx, c_idx))
                     if anchor != (r_idx, c_idx):  # inside a merged cell: keeps its width, text only once
@@ -464,19 +609,31 @@ def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService) -> tuple[Extracted
                         continue
                     text, uncached = _value_of(r_idx, c_idx)
                     if uncached:
-                        uncached_cells.append(str(ws_val.cell(row=r_idx, column=c_idx).coordinate))
+                        row_uncached.append(str(ws_val.cell(row=r_idx, column=c_idx).coordinate))
                     entries.append(text)
                 matrix.append(entries)
+                matrix_uncached.append(tuple(row_uncached))
             # A column without any value in the visible part is left out for ALL rows alike (alignment stays).
             used_cols = [i for i in range(len(visible_cols)) if any(row[i] is not None for row in matrix)]
-            lines = _render_table_rows([[row[i] for i in used_cols] for row in matrix], svc)
-            if lines or uncached_cells:
+            lines: list[str] = []
+            line_uncached: list[tuple[str, ...]] = []
+            for entries, row_uncached in zip(matrix, matrix_uncached):
+                rendered = _render_table_rows([[entries[i] for i in used_cols]], svc)
+                if rendered:
+                    lines.extend(rendered)
+                    line_uncached.append(row_uncached)
+            # A sheet is one table: blocks of whole rows that each fit into one parent (first row repeated).
+            first_idx = len(sections)
+            for blk in _table_blocks(lines, limit=limit, svc=svc):
+                cells = tuple(coord for rid in blk.row_ids for coord in line_uncached[rid])
                 sections.append(
                     ExtractedSection(
                         label=sheet_name,
-                        text="\n".join(lines),
-                        has_uncached_formula=bool(uncached_cells),
-                        uncached_formula_cells=tuple(uncached_cells),
+                        text="\n".join(blk.lines),
+                        has_uncached_formula=bool(cells),
+                        uncached_formula_cells=cells,
+                        table_head_lines=blk.head_lines,
+                        repeats_head_of=None if blk.is_first else first_idx,
                     )
                 )
         if not sections:
@@ -539,14 +696,28 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[tuple[Extr
 
 
 def _split_markdown_sections(text: str, *, stem: str, svc: ConfigService) -> tuple[ExtractedSection, ...]:
-    """Split Markdown at headings (# to ###### and underlined), never inside fenced code.
+    """Split Markdown at headings, never inside fenced code, HTML blocks or YAML front matter.
 
+    ATX headings (# to ###### with up to 3 leading spaces) and setext headings (=== / --- under a PLAIN
+    paragraph: no list item, quote, table row, HTML line, indented code, heading or rule; a multi-line
+    paragraph is the whole heading text). A fence closes only on fence characters of the same kind, at least
+    as long, plus spaces. In doubt: NO heading (the label is coarser, the text stays complete).
     Every source line lands in exactly one section (the heading line opens its section), so nothing is lost
     and a heading without a body stays findable. Text before the first heading is labelled with the file name.
     """
-    heading_re = re.compile(str(_setting(svc, "heading_pattern")))
-    fence_re = re.compile(str(_setting(svc, "markdown_fence_pattern")))
-    setext_re = re.compile(str(_setting(svc, "markdown_setext_pattern")))
+
+    def _rx(key: str) -> re.Pattern[str]:
+        return re.compile(str(_setting(svc, key)))
+
+    atx_re = _rx("markdown_atx_pattern")
+    fence_open_re = _rx("markdown_fence_pattern")
+    fence_close_re = _rx("markdown_fence_close_pattern")
+    setext_re = _rx("markdown_setext_pattern")
+    non_para_re = _rx("markdown_non_paragraph_pattern")
+    code_re = _rx("markdown_indented_code_pattern")
+    html_re = _rx("markdown_html_start_pattern")
+    fm_open_re = _rx("markdown_front_matter_open_pattern")
+    fm_close_re = _rx("markdown_front_matter_close_pattern")
 
     sections: list[ExtractedSection] = []
     label = stem
@@ -558,39 +729,90 @@ def _split_markdown_sections(text: str, *, stem: str, svc: ConfigService) -> tup
             sections.append(ExtractedSection(label=label, text=body))
 
     lines = text.splitlines(keepends=True)
+    start = 0
+    if lines and fm_open_re.match(lines[0].rstrip("\r\n")):
+        # YAML front matter stays text of the first section and never creates a heading.
+        close = next((i for i in range(1, len(lines)) if fm_close_re.match(lines[i].rstrip("\r\n"))), None)
+        if close is not None:
+            buf.extend(lines[: close + 1])
+            start = close + 1
     fence: str | None = None
-    para_prev: str | None = None  # previous line when it can be a setext heading text
-    for line in lines:
+    para: list[str] = []  # the plain-text lines directly above (all at the end of buf)
+    in_html = False
+    for line in lines[start:]:
         body_line = line.rstrip("\r\n")
-        fence_match = fence_re.match(body_line)
         if fence is not None:
-            if fence_match and fence_match.group(1)[0] == fence[0] and len(fence_match.group(1)) >= len(fence):
+            close_m = fence_close_re.match(body_line)
+            if close_m and close_m.group(1)[0] == fence[0] and len(close_m.group(1)) >= len(fence):
                 fence = None
             buf.append(line)
-            para_prev = None
             continue
-        if fence_match:
-            fence = fence_match.group(1)
+        if not body_line.strip():
             buf.append(line)
-            para_prev = None
+            para, in_html = [], False
             continue
-        atx = heading_re.match(body_line)
+        if in_html:
+            buf.append(line)
+            continue
+        open_m = fence_open_re.match(body_line)
+        if open_m:
+            fence = open_m.group(1)
+            buf.append(line)
+            para = []
+            continue
+        if not para and (html_re.match(body_line) or code_re.match(body_line)):
+            in_html = html_re.match(body_line) is not None
+            buf.append(line)
+            continue
+        atx = atx_re.match(body_line)
         if atx:
             flush()
             label, buf = atx.group(2).strip(), [line]
-            para_prev = None
+            para = []
             continue
-        if para_prev is not None and setext_re.match(body_line):
-            # The previous line was plain text: it is the heading, this line its underline.
-            heading_line = buf.pop()
-            flush()
-            label, buf = heading_line.strip(), [heading_line, line]
-            para_prev = None
+        if setext_re.match(body_line):
+            if para and not any(non_para_re.match(p) for p in para):
+                head_lines = buf[-len(para):]
+                del buf[-len(para):]
+                flush()
+                label = " ".join(p.strip() for p in para)
+                buf = head_lines + [line]
+            else:
+                buf.append(line)  # a rule, or an underline below a list/quote/table/...: text, not a heading
+            para = []
             continue
         buf.append(line)
-        para_prev = line if body_line.strip() else None
+        para.append(body_line)
     flush()
     return tuple(sections) if sections else (ExtractedSection(label=stem, text=text),)
+
+
+def _split_long_markdown_tables(
+    sections: Sequence[ExtractedSection], *, limit: int, svc: ConfigService
+) -> tuple[ExtractedSection, ...]:
+    """A Markdown section that does not fit into one parent and holds a pipe table: the same block rule as DOCX
+    (whole rows, first row repeated, the line directly above goes with the table). Other sections stay as they are."""
+    row_re = re.compile(str(_setting(svc, "markdown_table_row_pattern")))
+    out: list[ExtractedSection] = []
+    for sec in sections:
+        lines = [line.rstrip("\r") for line in sec.text.split("\n")]
+        if _count_words(sec.text, svc) <= limit or not any(row_re.match(line) for line in lines):
+            out.append(sec)
+            continue
+        items: list[str | list[str]] = []
+        for line in lines:
+            if not line.strip():
+                continue
+            if row_re.match(line):
+                last = items[-1] if items else None
+                if isinstance(last, list):
+                    last.append(line)
+                else:
+                    items.append([line])
+            else:
+                items.append(line)
+        out.extend(_content_blocks(sec.label, items, limit=limit, svc=svc, base=len(out)))
+    return tuple(out)
 
 
 def extract_document(
@@ -623,7 +845,10 @@ def extract_document(
         except UnicodeDecodeError:
             refuse(svc, "MSG-DOC-05", name=path.name)
         if suffix in [str(e).lower() for e in _setting(svc, "markdown_extensions")]:
-            secs = _split_markdown_sections(txt, stem=path.stem, svc=svc)
+            limit = int(config.get("retrieval.parent_max_words"))
+            secs = _split_long_markdown_tables(
+                _split_markdown_sections(txt, stem=path.stem, svc=svc), limit=limit, svc=svc
+            )
         else:
             secs = (ExtractedSection(label=path.stem, text=txt),)
         return ExtractedDocument(
@@ -635,9 +860,9 @@ def extract_document(
         )
 
     if suffix == ".docx":
-        secs = _extract_docx(path, raw, svc)
+        secs = _extract_docx(path, raw, svc, limit=int(config.get("retrieval.parent_max_words")))
     elif suffix == ".xlsx":
-        secs = _extract_xlsx(path, raw, svc)
+        secs = _extract_xlsx(path, raw, svc, limit=int(config.get("retrieval.parent_max_words")))
     else:
         secs, unread_pages = _extract_pdf(path, raw, svc)
         return ExtractedDocument(
@@ -1044,7 +1269,18 @@ def cut_passages_and_pieces(
     parent_ord = 0
     piece_ord = 0
     for sec_idx, sec in enumerate(doc.sections):
-        sec_rights = section_piece_rights.get(sec_idx, ()) if section_piece_rights else ()
+        sec_rights = list(section_piece_rights.get(sec_idx, ())) if section_piece_rights else []
+        if section_piece_rights and sec.repeats_head_of is not None:
+            # A repeated first row is never more visible than the original: every rights span that touches the
+            # original block from its start through its first row also covers the repeat (note + row) here.
+            src = doc.sections[sec.repeats_head_of]
+            src_end = _end_of_lines(src.text, src.table_head_lines)
+            dst_end = _end_of_lines(sec.text, sec.table_head_lines)
+            sec_rights.extend(
+                replace(r, start=0, end=dst_end)
+                for r in section_piece_rights.get(sec.repeats_head_of, ())
+                if r.start < src_end and r.end > 0
+            )
         for p_start, p_end, p_text in _split_words_into_parents(sec.text, max_words=parent_max_words):
             parent_id = f"{doc_id}{parent_sep}{parent_ord}"
             parents.append(

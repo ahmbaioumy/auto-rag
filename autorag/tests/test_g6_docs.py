@@ -3028,7 +3028,9 @@ class TestFix2mExtractionDoesNotDropOrMisplaceContent(unittest.TestCase):
         doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
         by_label = {sec.label: sec.text for sec in doc.sections}
         sep = str(self.svc.engine_setting("doc_ingest", "xlsx_cell_separator"))
-        self.assertEqual(by_label.get("Revenue"), "outer-cell\n" + sep.join(["nested-a", "nested-b"]))
+        nested_sep = str(self.svc.engine_setting("doc_ingest", "nested_table_cell_separator"))
+        # fix 2p: a nested table stays INSIDE its cell, on the same line (was: a separate line after the row)
+        self.assertEqual(by_label.get("Revenue"), "outer-cell " + nested_sep.join(["nested-a", "nested-b"]))
         self.assertEqual(by_label.get("Expenses"), "20")
 
     def test_pdf_page_without_text_becomes_a_marker_section_not_a_silent_gap(self) -> None:
@@ -3331,6 +3333,297 @@ class TestFix2oTableColumnsStayAligned(unittest.TestCase):
             self._fill(table, [["x", "n"], ["a", "0"]])
 
         self.assertEqual(self._docx_text(build), "\n".join([self._row("x", "n"), self._row("a", 0)]))
+
+
+class TestFix2pTablesStayWholeAndStructureStaysTrue(unittest.TestCase):
+    """Fix 2p: long tables become blocks of whole rows (first row repeated), nested DOCX tables stay in their cell,
+    stricter Markdown headings. Tests named GUARD already pass on 279bdba; all others fail there."""
+
+    LIMIT = 100  # retrieval.parent_max_words: lowest allowed value
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, retrieval={"parent_max_words": self.LIMIT})
+        setting = lambda key: str(self.svc.engine_setting("doc_ingest", key))  # noqa: E731
+        self.sep = setting("xlsx_cell_separator")
+        self.tok = setting("table_empty_cell_token")
+        self.note = setting("table_repeat_note")
+        self.long_note = setting("table_row_too_long_note")
+        self.nsep = setting("nested_table_cell_separator")
+        self.nrow = setting("nested_table_row_separator")
+
+    def _row(self, *cells: object) -> str:
+        return self.sep.join(self.tok if c is None else str(c) for c in cells)
+
+    def _xlsx(self, rows: list[list[object]], name: str = "t.xlsx") -> doc_ingest.ExtractedDocument:
+        from autorag.tests.fixtures.g6 import builders
+
+        path = builders.make_xlsx(self.tmp / name, sheets={"Sheet": rows})
+        return doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+
+    def _cut(self, doc: doc_ingest.ExtractedDocument, **kw: object) -> doc_ingest.CutResult:
+        return doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="d", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc, **kw
+        )
+
+    # ---- 1) long tables ----
+    def test_xlsx_table_over_three_parents_keeps_whole_rows_and_the_first_row(self) -> None:
+        head = self._row("Region", "Jan", "Feb")  # 3 words; note 6 words
+        data = [self._row(f"R{i}", i, i * 2) for i in range(1, 71)]  # 3 words each
+        doc = self._xlsx([["Region", "Jan", "Feb"]] + [[f"R{i}", i, i * 2] for i in range(1, 71)])
+        expected = [
+            "\n".join([head] + data[0:32]),  # 3 + 32*3 = 99 words
+            "\n".join([self.note, head] + data[32:62]),  # 6 + 3 + 30*3 = 99
+            "\n".join([self.note, head] + data[62:70]),
+        ]
+        self.assertEqual([s.text for s in doc.sections], expected)
+        self.assertEqual([s.label for s in doc.sections], ["Sheet"] * 3)
+        cut = self._cut(doc)
+        self.assertEqual([p.text for p in cut.parents], expected)  # one parent per block: no row is torn
+        seen = [line for p in cut.parents for line in p.text.split("\n") if line not in (head, self.note)]
+        self.assertEqual(seen, data)  # every data row exactly once, in order
+        for parent in cut.parents:
+            first = parent.text.split("\n")[0]
+            self.assertIn(first, (head, self.note))
+            self.assertIn(head, parent.text.split("\n")[:2])
+
+    def test_xlsx_limit_exactly_reached_stays_one_block_GUARD(self) -> None:
+        rows = [["H1", "H2"]] + [[f"a{i}", f"b{i}"] for i in range(1, 50)]  # 2 + 49*2 = 100 words
+        doc = self._xlsx(rows)
+        self.assertEqual(len(doc.sections), 1)
+        self.assertEqual(len(doc.sections[0].text.split()), self.LIMIT)
+
+    def test_xlsx_limit_exceeded_by_one_word_moves_the_last_row(self) -> None:
+        rows = [["H1", "H2"]] + [[f"a{i}", f"b{i}"] for i in range(1, 49)] + [["x", "y", "z"]]  # 2 + 96 + 3 = 101
+        doc = self._xlsx(rows)
+        head = self._row("H1", "H2")
+        body = [self._row(f"a{i}", f"b{i}") for i in range(1, 49)]
+        self.assertEqual(
+            [s.text for s in doc.sections],
+            ["\n".join([head] + body), "\n".join([self.note, head, self._row("x", "y", "z")])],
+        )
+
+    def test_xlsx_row_too_long_gets_its_own_marked_block(self) -> None:
+        long_text = " ".join(f"w{i}" for i in range(1, 121))
+        doc = self._xlsx([["Name", "Note"], ["a", 1], ["b", long_text], ["c", 3]])
+        head = self._row("Name", "Note")
+        self.assertEqual(
+            [s.text for s in doc.sections],
+            [
+                "\n".join([head, self._row("a", 1)]),
+                "\n".join([self.long_note, self.note, head, self._row("b", long_text)]),
+                "\n".join([self.note, head, self._row("c", 3)]),
+            ],
+        )
+        cut = self._cut(doc)
+        self.assertTrue(any(p.text.startswith(self.long_note) for p in cut.parents))
+
+    def test_xlsx_uncached_formulas_are_reported_per_block(self) -> None:
+        import openpyxl
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Sheet"
+        ws.append(["Region", "Jan", "Feb"])
+        for i in range(1, 71):
+            ws.append([f"R{i}", i, i * 2])
+        ws["C70"] = "=SUM(1,2)"  # data row 69 -> third block (data rows 63..70)
+        path = self.tmp / "unc.xlsx"
+        wb.save(str(path))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual(len(doc.sections), 3)
+        self.assertEqual(
+            [(s.has_uncached_formula, s.uncached_formula_cells) for s in doc.sections],
+            [(False, ()), (False, ()), (True, ("C70",))],
+        )
+
+    def test_repeated_first_row_is_never_wider_visible_than_the_original(self) -> None:
+        doc = self._xlsx([["Region", "Jan", "Feb"]] + [[f"R{i}", i, i * 2] for i in range(1, 71)])
+        head = self._row("Region", "Jan", "Feb")
+        rights = {0: [doc_ingest.PieceRightsSpan(start=0, end=len(head), allowed_roles=("hr",))]}
+        cut = self._cut(doc, section_piece_rights=rights)
+        self.assertEqual(len(cut.parents), 3)
+        with_head = [p for p in cut.pieces if head in p.text]
+        self.assertEqual(len(with_head), 3)  # the original + two repeats
+        for piece in with_head:
+            self.assertEqual(piece.own_allowed_roles, ("hr",), piece.text)
+        repeats = [p for p in with_head if p.text.startswith(self.note)]
+        self.assertEqual([p.text for p in repeats], [f"{self.note}\n{head}"] * 2)
+
+    def test_docx_unit_note_above_a_long_table_goes_with_the_table(self) -> None:
+        import docx
+
+        document = docx.Document()
+        document.add_heading("Revenue", level=1)
+        document.add_paragraph("Intro text here.")
+        document.add_paragraph("in thousands")
+        table = document.add_table(rows=61, cols=2)
+        table.cell(0, 0).text, table.cell(0, 1).text = "Region", "Q1"
+        for i in range(1, 61):
+            table.cell(i, 0).text, table.cell(i, 1).text = f"R{i}", str(i)
+        document.add_paragraph("Closing remark.")
+        path = self.tmp / "unit.docx"
+        document.save(str(path))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        head = self._row("Region", "Q1")
+        rows = [self._row(f"R{i}", i) for i in range(1, 61)]
+        self.assertEqual(
+            [(s.label, s.text) for s in doc.sections],
+            [
+                ("Revenue", "Intro text here."),
+                ("Revenue", "\n".join(["in thousands", head] + rows[0:48])),  # 2 + 2 + 48*2 = 100
+                ("Revenue", "\n".join([self.note, head] + rows[48:60])),
+                ("Revenue", "Closing remark."),
+            ],
+        )
+        self.assertEqual(doc.sections[2].repeats_head_of, 1)
+
+    def test_docx_short_table_with_paragraphs_is_unchanged_GUARD(self) -> None:
+        import docx
+
+        document = docx.Document()
+        document.add_heading("Costs", level=1)
+        document.add_paragraph("in thousands")
+        table = document.add_table(rows=2, cols=2)
+        table.cell(0, 0).text, table.cell(0, 1).text = "Region", "Q1"
+        table.cell(1, 0).text, table.cell(1, 1).text = "East", "5"
+        document.add_paragraph("end")
+        path = self.tmp / "short.docx"
+        document.save(str(path))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual(
+            [(s.label, s.text) for s in doc.sections],
+            [("Costs", "\n".join(["in thousands", self._row("Region", "Q1"), self._row("East", 5), "end"]))],
+        )
+
+    def test_markdown_long_pipe_table_is_split_into_whole_rows(self) -> None:
+        head = "| Region | Q1 |"  # 5 words (the pipes count, as in the parent splitter)
+        rows = [f"| R{i} | {i} |" for i in range(1, 30)]  # 5 words each
+        body = "# Sales\n" + "in thousands\n" + head + "\n|---|---|\n" + "\n".join(rows) + "\n"
+        path = _write(self.tmp, "sales.md", body.encode("utf-8"))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        # section words: 2 + 2 + 5 + 1 + 29*5 = 155 > 100. Prose "# Sales", then the table with its unit note:
+        # block 1 = 2 + 5 + 1 + 18*5 = 98 words, block 2 = note 6 + head 5 + 11*5 = 66 words.
+        self.assertEqual(
+            [s.text for s in doc.sections],
+            [
+                "# Sales",
+                "\n".join(["in thousands", head, "|---|---|"] + rows[0:18]),
+                "\n".join([self.note, head] + rows[18:29]),
+            ],
+        )
+        self.assertEqual(doc.sections[1].text.split("\n")[:3], ["in thousands", head, "|---|---|"])
+        for sec in doc.sections[2:]:
+            self.assertEqual(sec.text.split("\n")[:2], [self.note, head])
+        kept = [ln for s in doc.sections[1:] for ln in s.text.split("\n") if ln.startswith("| R")]
+        self.assertEqual(kept, rows)  # every row exactly once, whole
+        for sec in doc.sections:
+            self.assertLessEqual(len(sec.text.split()), self.LIMIT)
+        self.assertEqual(doc.text, body)  # whole document text unchanged
+
+    # ---- 2) nested DOCX tables ----
+    def _docx_rows(self, build) -> list[str]:
+        import docx
+
+        document = docx.Document()
+        build(document)
+        path = self.tmp / "n.docx"
+        document.save(str(path))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual(len(doc.sections), 1)
+        return doc.sections[0].text.split("\n")
+
+    def test_docx_nested_table_stays_in_its_column(self) -> None:
+        def build(document) -> None:
+            outer = document.add_table(rows=2, cols=2)
+            outer.cell(0, 0).text, outer.cell(0, 1).text = "Region", "January"
+            outer.cell(1, 0).text = "East"
+            outer.cell(1, 1).add_table(rows=1, cols=1).cell(0, 0).text = "5"
+
+        self.assertEqual(self._docx_rows(build), [self._row("Region", "January"), self._row("East", 5)])
+
+    def test_docx_nested_table_between_paragraphs_keeps_document_order(self) -> None:
+        def build(document) -> None:
+            outer = document.add_table(rows=2, cols=2)
+            outer.cell(0, 0).text, outer.cell(0, 1).text = "Region", "Data"
+            outer.cell(1, 0).text = "East"
+            cell = outer.cell(1, 1)
+            cell.text = "before"
+            inner = cell.add_table(rows=2, cols=2)
+            inner.cell(0, 0).text, inner.cell(0, 1).text = "a", "b"
+            inner.cell(1, 1).text = "d"
+            cell.add_paragraph("after")
+
+        inline = self.nrow.join([self.nsep.join(["a", "b"]), self.nsep.join([self.tok, "d"])])
+        self.assertEqual(
+            self._docx_rows(build), [self._row("Region", "Data"), self._row("East", f"before {inline} after")]
+        )
+
+    def test_docx_nested_table_in_a_merged_cell(self) -> None:
+        def build(document) -> None:
+            outer = document.add_table(rows=2, cols=3)
+            outer.cell(0, 0).text, outer.cell(0, 1).text = "Region", "Q1"
+            outer.cell(1, 0).text = "East"
+            merged = outer.cell(1, 1).merge(outer.cell(1, 2))
+            inner = merged.add_table(rows=1, cols=2)
+            inner.cell(0, 0).text, inner.cell(0, 1).text = "x", "y"
+
+        self.assertEqual(
+            self._docx_rows(build), [self._row("Region", "Q1"), self._row("East", self.nsep.join(["x", "y"]), None)]
+        )
+
+    def test_docx_nested_table_two_levels_deep(self) -> None:
+        def build(document) -> None:
+            outer = document.add_table(rows=1, cols=2)
+            outer.cell(0, 0).text = "Region"
+            level1 = outer.cell(0, 1).add_table(rows=1, cols=2)
+            level1.cell(0, 0).text = "p"
+            level2 = level1.cell(0, 1).add_table(rows=1, cols=2)
+            level2.cell(0, 0).text, level2.cell(0, 1).text = "q", "r"
+
+        self.assertEqual(self._docx_rows(build), [self._row("Region", self.nsep.join(["p", self.nsep.join(["q", "r"])]))])
+
+    # ---- 3) Markdown (every example from Sol's recheck, plus HTML/quote/table) ----
+    def _md(self, body: str) -> list[tuple[str, str]]:
+        path = _write(self.tmp, "m.md", body.encode("utf-8"))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual(doc.text, body)
+        return [(s.label, s.text) for s in doc.sections]
+
+    def test_markdown_false_fence_closer_keeps_the_fence_open(self) -> None:
+        body = "Intro\n```\ncode line\n```not-a-close\n# code-only\n```\nafter\n"
+        self.assertEqual(self._md(body), [("m", body.strip())])
+
+    def test_markdown_atx_heading_with_three_leading_spaces(self) -> None:
+        body = "   # Revenue\nr body\n   # Expenses\ne body\n"
+        self.assertEqual(self._md(body), [("Revenue", "# Revenue\nr body"), ("Expenses", "# Expenses\ne body")])
+
+    def test_markdown_rule_after_list_item_is_no_heading(self) -> None:
+        body = "- item\n---\ntext\n"
+        self.assertEqual(self._md(body), [("m", body.strip())])
+
+    def test_markdown_underline_after_quote_or_table_row_is_no_heading(self) -> None:
+        for body in ("> quote\n---\ntext\n", "a | b\n---\ntext\n", "<b>x</b>\n===\ntext\n"):
+            with self.subTest(body=body):
+                self.assertEqual(self._md(body), [("m", body.strip())])
+
+    def test_markdown_yaml_front_matter_never_makes_a_heading(self) -> None:
+        body = "---\ntitle: x\n---\nbody\n# H\nh body\n"
+        self.assertEqual(self._md(body), [("m", "---\ntitle: x\n---\nbody"), ("H", "# H\nh body")])
+
+    def test_markdown_multi_line_paragraph_is_the_whole_setext_heading(self) -> None:
+        body = "Line one\nline two\n===\nbody\n"
+        self.assertEqual(self._md(body), [("Line one line two", body.strip())])
+
+    def test_markdown_html_block_hides_headings(self) -> None:
+        body = "<div>\n# not heading\n</div>\n\n# Real\nx\n"
+        self.assertEqual(self._md(body), [("m", "<div>\n# not heading\n</div>"), ("Real", "# Real\nx")])
+
+    def test_markdown_indented_code_is_no_heading_GUARD(self) -> None:
+        body = "text\n\n    # code\n"
+        self.assertEqual(self._md(body), [("m", body.strip())])
 
 
 if __name__ == "__main__":

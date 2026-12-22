@@ -369,21 +369,17 @@ class DocIndex:
         source_path: str | None = None,
         content_hash: str | None = None,
     ) -> None:
+        """Write one cut. The index never holds vectors of two models: vectors need the hash of the model that made
+        them, and if other documents already have pieces, the stored hash must equal it (MSG-DOC-16, before any
+        change). Mode, hash and fingerprint are read INSIDE the same write transaction as the insert."""
         if not isinstance(cut, CutResult) or not cut.gated_sha256:
             refuse(self._svc, "MSG-DOC-12", reason=str(self._svc.engine_setting("doc_ingest", "missing_gate_reason")))
         mode_key = str(_setting(self._svc, "meta_mode_key"))
         hash_key = str(_setting(self._svc, "meta_model_hash_key"))
         fp_key = str(_setting(self._svc, "meta_chunk_fingerprint_key"))
         ver_key = str(_setting(self._svc, "meta_adapter_version_key"))
-        existing_mode = self._get_meta(mode_key)
-        if existing_mode is not None and existing_mode != cut.mode:
-            refuse(self._svc, "MSG-DOC-09")
-        fp: str | None = None
-        if config is not None:
-            fp = self.chunk_settings_fingerprint(config, model_hash=model_hash)
-            existing_fp = self._get_meta(fp_key)
-            if existing_fp is not None and existing_fp != fp:
-                refuse(self._svc, "MSG-DOC-06")
+        if vectors is not None and model_hash is None:
+            refuse(self._svc, "MSG-DOC-16")
         if vectors is not None and len(vectors) != len(cut.pieces):
             refuse(self._svc, "MSG-DOC-03", path="")
 
@@ -412,8 +408,27 @@ class DocIndex:
 
         import numpy as np
 
-        with self._conn:
-            for did in {p.doc_id for p in cut.parents} | {p.doc_id for p in cut.pieces}:
+        doc_ids = {p.doc_id for p in cut.parents} | {p.doc_id for p in cut.pieces}
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing_mode = self._get_meta(mode_key)
+            if existing_mode is not None and existing_mode != cut.mode:
+                refuse(self._svc, "MSG-DOC-09")
+            if model_hash is not None:
+                other_row = self._conn.execute(
+                    f"SELECT COUNT(*) FROM {self._vectors} WHERE doc_id NOT IN (SELECT value FROM json_each(?))",
+                    (json.dumps(sorted(doc_ids)),),
+                ).fetchone()
+                if int(other_row[0]) > 0 and self._get_meta(hash_key) != model_hash:
+                    refuse(self._svc, "MSG-DOC-16")
+            fp: str | None = None
+            if config is not None:
+                fp = self.chunk_settings_fingerprint(config, model_hash=model_hash)
+                existing_fp = self._get_meta(fp_key)
+                if existing_fp is not None and existing_fp != fp:
+                    refuse(self._svc, "MSG-DOC-06")
+
+            for did in doc_ids:
                 self._delete_document_rows_in_tx(did)
             self._set_meta(mode_key, cut.mode)
             if model_hash is not None:
@@ -471,6 +486,11 @@ class DocIndex:
                     f"INSERT INTO {self._vectors_fts} (rowid, search_text) VALUES (?, ?)",
                     (cur.lastrowid, piece.search_text),
                 )
+            self._conn.commit()
+        except BaseException:
+            if self._conn.in_transaction:
+                self._conn.rollback()
+            raise
 
     def parent_text(self, parent_id: str, principal: Principal) -> str:
         """Visible text for one parent passage.

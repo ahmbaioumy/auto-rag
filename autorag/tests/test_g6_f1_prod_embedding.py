@@ -563,10 +563,92 @@ class TestStep3DirectRuntimeAndPadFix(unittest.TestCase):
             # A tokens index that stored no hash cannot be queried with a vector at all.
             idx_nohash = doc_index.DocIndex(":memory:", svc=svc)
             self.addCleanup(idx_nohash.close)
-            idx_nohash.add_passages_and_pieces(cut, vectors=vec)
+            # fix 2p: vectors without the hash of their model are refused on WRITE already ...
+            with self.assertRaises(DocRefusal) as ctx_add:
+                idx_nohash.add_passages_and_pieces(cut, vectors=vec)
+            self.assertEqual(ctx_add.exception.message_id, "MSG-DOC-16")
+            # ... so a tokens index without a stored hash can only hold pieces without vectors.
+            idx_nohash.add_passages_and_pieces(cut)
             with self.assertRaises(DocRefusal) as ctx_stored:
                 idx_nohash.grouped_search("short", analyst, limit=5, provider=model_a)
             self.assertEqual(ctx_stored.exception.message_id, "MSG-DOC-16")
+
+    def test_incremental_write_never_mixes_two_models_without_config(self) -> None:
+        """Fix 2p (Sol finding 4): two real adapters of the same dimension, `config` omitted on every call."""
+        from autorag.engine import doc_ingest
+
+        def tok_cut(doc_id: str, text: str, sha: str) -> doc_ingest.CutResult:
+            parent = doc_ingest.ParentPassage(
+                parent_id=f"{doc_id}:s:0", doc_id=doc_id, section_label="S", ordinal=0, text=text,
+                allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            )
+            piece = doc_ingest.PieceItem(
+                piece_id=f"{doc_id}:s:0#p0", parent_id=f"{doc_id}:s:0", doc_id=doc_id, ordinal=0, text=text,
+                search_text=text, structure="S", token_count=2, allowed_roles=("analyst",), deny_roles=(),
+                admin_only=False, authoritative=False, start_offset=0, end_offset=len(text),
+            )
+            return doc_ingest.CutResult(mode="tokens", parents=(parent,), pieces=(piece,), gated_sha256=sha)
+
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_a = self._fake_adapter(root, "a", b"fake-onnx-A", svc)
+            model_b = self._fake_adapter(root, "b", b"fake-onnx-B", svc)
+            self.assertEqual(model_a.dimension, model_b.dimension)
+            cut_a = tok_cut("dA", "short sentence", "1" * 64)
+            cut_b = tok_cut("dB", "a much longer sentence", "2" * 64)
+
+            idx = doc_index.DocIndex(":memory:", svc=svc)
+            self.addCleanup(idx.close)
+            idx.add_passages_and_pieces(cut_a, vectors=model_a.embed([cut_a.pieces[0].text]), model_hash=model_a.model_hash)
+
+            def rows() -> list[str]:
+                return [str(r[0]) for r in idx._conn.execute("SELECT doc_id FROM doc_vectors ORDER BY doc_id")]  # noqa: SLF001
+
+            # Different model, other document: refused BEFORE any change.
+            with self.assertRaises(DocRefusal) as ctx_mix:
+                idx.add_passages_and_pieces(
+                    cut_b, vectors=model_b.embed([cut_b.pieces[0].text]), model_hash=model_b.model_hash
+                )
+            self.assertEqual(ctx_mix.exception.message_id, "MSG-DOC-16")
+            self.assertEqual(idx.index_status()["model_hash"], model_a.model_hash)
+            self.assertEqual(rows(), ["dA"])
+            self.assertFalse(idx._conn.in_transaction)  # noqa: SLF001
+
+            # Vectors without a hash: refused.
+            with self.assertRaises(DocRefusal) as ctx_nohash:
+                idx.add_passages_and_pieces(cut_b, vectors=model_a.embed([cut_b.pieces[0].text]))
+            self.assertEqual(ctx_nohash.exception.message_id, "MSG-DOC-16")
+            self.assertEqual(rows(), ["dA"])
+
+            # The same model may add more documents.
+            idx.add_passages_and_pieces(
+                cut_b, vectors=model_a.embed([cut_b.pieces[0].text]), model_hash=model_a.model_hash
+            )
+            self.assertEqual(rows(), ["dA", "dB"])
+
+            # A tokens index with rows but no stored hash refuses vectors.
+            idx_bare = doc_index.DocIndex(":memory:", svc=svc)
+            self.addCleanup(idx_bare.close)
+            idx_bare.add_passages_and_pieces(cut_a)
+            with self.assertRaises(DocRefusal) as ctx_bare:
+                idx_bare.add_passages_and_pieces(
+                    cut_b, vectors=model_a.embed([cut_b.pieces[0].text]), model_hash=model_a.model_hash
+                )
+            self.assertEqual(ctx_bare.exception.message_id, "MSG-DOC-16")
+
+            # A full rebuild into the empty shadow index may switch the model.
+            idx.rebuild_index_atomic(
+                [
+                    (cut_a, model_b.embed([cut_a.pieces[0].text]), "a.md", "1" * 64),
+                    (cut_b, model_b.embed([cut_b.pieces[0].text]), "b.md", "2" * 64),
+                ],
+                config=svc.load(),
+                start_seq=idx.current_change_seq(),
+                model_hash=model_b.model_hash,
+            )
+            self.assertEqual(idx.index_status()["model_hash"], model_b.model_hash)
+            self.assertEqual(rows(), ["dA", "dB"])
 
     def test_no_fastembed_or_network_clients(self) -> None:
         from autorag.engine import embedding_adapter
