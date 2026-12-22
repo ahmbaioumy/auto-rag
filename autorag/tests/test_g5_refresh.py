@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import sqlite3
 import subprocess
 import sys
@@ -66,7 +67,7 @@ def _make_item(rec: dict[str, str], *, version: int = 1) -> km.KnowledgeItem:
         owner="system",
         subject="synthetic queue",
         scope={"source_id": rec["source_id"], "column": "queue_name"},
-        content={"text": rec["text"]},
+        content={"text": rec["text"], "value": rec["text"]},
         source=km.ItemSource(kind="sql", locator=rec["source_id"]),
         provenance=km.Provenance(item_sha256="a" * 64),
         version=version,
@@ -1368,7 +1369,7 @@ def _pack_store(tmp_path: Path, pack_name: str):
     t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
     item = km.KnowledgeItem(
         item_id="ev-1", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
-        subject="pack", scope={"source_id": "src_q", "column": "queue_name"}, content={"text": f"Customer {pack_name} owns queue"},
+        subject="pack", scope={"source_id": "src_q", "column": "queue_name"}, content={"text": f"Customer {pack_name} owns queue", "value": "Queue"},
         source=km.ItemSource(kind="sql", locator="src_q"), provenance=km.Provenance(item_sha256="c" * 64), version=1,
     )
     store.publish({
@@ -1913,6 +1914,7 @@ def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_p
         content={
             "text": f"Customer {pack_only_name} email is alice@example.com",
             "columns": ["customer_email", "order_id"],
+            "row": {"order_id": 1001},
         },
         source=km.ItemSource(kind="sql", locator="src_cust"),
         provenance=km.Provenance(item_sha256="d" * 64),
@@ -1966,7 +1968,7 @@ def test_source_with_zero_customer_fields_no_hidelist_answers(tmp_path: Path) ->
         owner="system",
         subject="order count",
         scope={"source_id": "src_clean", "column": "order_id"},
-        content={"text": "Total orders 42", "columns": ["order_id", "amount"]},
+        content={"text": "Total orders 42", "columns": ["order_id", "amount"], "row": {"order_id": 7, "amount": 42}},
         source=km.ItemSource(kind="sql", locator="src_clean"),
         provenance=km.Provenance(item_sha256="e" * 64),
         version=1,
@@ -2409,3 +2411,102 @@ def test_g5_hidden_value_repeated_in_an_allowed_column_is_refused_before_release
     _, _, orch, _ = _hidden_setup(tmp_path, ["owner"], owner_column=True)
     res = _privacy_answer(orch, ("src_h",), datetime.now(timezone.utc))
     assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()
+
+
+# ---- D1 exit items: ready-made items, no-values fields, short values, capture errors ------------
+
+
+def _ready_world(tmp_path: Path, content: dict, *, column: str, hidden: tuple[str, ...]):
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_r",))
+    loader = lambda cfg, reader: hidden  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    item = km.KnowledgeItem(
+        item_id="ev-cedar-desk", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
+        subject="Cedar Desk", scope={"source_id": "src_r", "column": column}, content=content,
+        source=km.ItemSource(kind="sql", locator="src_r"), provenance=km.Provenance(item_sha256="a" * 64), version=1,
+    )
+    pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "ready-1")
+    assert pub.published
+    return store, kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader), pub
+
+
+def test_g5_ready_made_items_lose_hidden_values_too(tmp_path: Path) -> None:
+    content = {"text": "Queue for Cedar Desk", "row": {"owner": "Cedar Desk", "fact": "open"}}
+    store, orch, pub = _ready_world(tmp_path, content, column="fact", hidden=("owner",))
+    with store.reader_for(pub.generation) as reader:
+        assert "cedar" not in json.dumps([i.model_dump(mode="json") for i in reader.read_items()]).casefold()
+    res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
+    assert res.allowed and res.answer == "" and "cedar" not in " ".join(res.evidence_ids).casefold()
+
+
+def test_g5_ready_made_field_without_values_is_unknown_and_refuses(tmp_path: Path) -> None:
+    store, orch, pub = _ready_world(tmp_path, {"text": "Queue Cedar"}, column="queue_name", hidden=())
+    res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
+    assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == ""
+    row = json.loads((store.gen_dir(pub.generation) / "source_classifications.json").read_text(encoding="utf-8"))["src_r"]
+    assert row["state"] == "unknown" and row["reason"] == "no_values"
+
+
+def test_g5_over_refusal_on_ordinary_clean_questions_is_zero(tmp_path: Path) -> None:
+    """Short or short-numeric hidden values (ids 1..30, a Y flag, a 2-letter code) must not block ordinary answers."""
+    from autorag.tests.test_g2_discovery import _attached_connector, _mini_world
+
+    (tmp_path / "sql").mkdir(parents=True)
+    statements = ["CREATE TABLE facts (id INTEGER PRIMARY KEY, label TEXT, watermark TEXT, flag TEXT, code TEXT)"]
+    for i in range(1, 31):
+        statements.append(f"INSERT INTO facts VALUES ({i}, 'Queue Cedar {i} is open, team Y or A1', '{9000 + i}', 'Y', 'A1')")
+    world = _mini_world(tmp_path / "sql", statements)
+    service = cfg_mod.ConfigService()
+    data = service.load().to_dict()
+    data["sources"]["max_rows_per_query"] = 100
+    config = service._validate_and_build(data, unlocked_proof_keys=frozenset({"sources.sql_server_enabled"}))
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_h",))
+    loader = lambda cfg, reader: ("id", "flag", "code")  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    connector = _attached_connector(world, ["facts"], config)
+    try:
+        assert connector.test_connection().ok
+        capture = coord.capture_sql_keyset(
+            "src_h", connector, table="facts", columns=("id", "label", "watermark", "flag", "code"), key_column="id",
+            row_to_item=lambda r: km.KnowledgeItem(
+                item_id=f"sql-{r['id']}", kind="definition", authority="data_evidence", trust_level="verified",
+                owner="system", subject="facts", scope={"source_id": "src_h"}, content={"text": str(r["label"])},
+                source=km.ItemSource(kind="sql", locator="src_h"), provenance=km.Provenance(item_sha256="a" * 64), version=1,
+            ),
+            watermark_fn=lambda rows: "|".join(str(r["watermark"]) for r in rows),
+        )
+    finally:
+        connector.close()
+    pub = coord.publish([capture], "over-refusal-1")
+    assert pub.published
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+    questions = ("Which queues are open?", "What is the synthetic queue?", "List the queues.", "Is Queue Cedar open?", "Show queue status.")
+    refused = [
+        q for q in questions
+        if not orch.answer(q, "alice", source_ids=("src_h",), mode=rc.FreshnessMode.HISTORICAL,
+                           now=datetime.now(timezone.utc), max_age_hours=4.0).allowed
+    ]
+    assert refused == []
+    events = [e for e in store.audit_events() if e["kind"] == "privacy_release_check_skipped"]
+    assert events and events[-1]["details"]["reason"] == "not release-checked: short/numeric"
+    assert set(events[-1]["details"]["field_names"]) == {"id", "flag", "code"}
+
+
+def test_g5_capture_error_type_reaches_the_admin_record(tmp_path: Path) -> None:
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+
+    def _broken(cursor):
+        raise ValueError("synthetic page failure with a secret value")
+
+    cap = kr.RefreshCoordinator(store).capture_paginated("src_x", _broken)
+    assert cap.completeness == rc.Completeness.INCOMPLETE
+    event = [e for e in store.audit_events() if e["kind"] == "source_capture_failed"][-1]
+    assert event["details"]["source_id"] == "src_x" and event["details"]["error_type"] == "ValueError"
+    assert "secret value" not in json.dumps(event["details"])
