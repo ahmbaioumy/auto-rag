@@ -532,6 +532,40 @@ class TestStoreVersion(_Base):
             self.store.sign_in("alice", _PW)
         self.assertEqual(ctx.exception.message_id, "MSG-SEC-11")
 
+    def test_marker_written_in_db_and_ledger(self) -> None:
+        expected = int(self.svc.engine_setting("g9_security", "store_version"))
+        with closing(sqlite3.connect(self.store.db_path)) as conn:
+            db_version = conn.execute("SELECT value FROM meta WHERE key = 'store_version'").fetchone()[0]
+        header = json.loads(self.store.ledger_header_path.read_text(encoding="utf-8"))
+        self.assertEqual(db_version, expected)
+        self.assertEqual(header["store_version"], expected)
+
+    def test_other_version_refused_msg_sec_11_before_schema_change(self) -> None:
+        other_version = int(self.svc.engine_setting("g9_security", "store_version")) + 1
+        other = self.root / "other_version.sqlite"
+        with closing(sqlite3.connect(other)) as conn:
+            conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+            conn.execute("INSERT INTO meta (key, value) VALUES ('store_version', ?)", (other_version,))
+            conn.commit()
+        before = other.read_bytes()
+        with self.assertRaises(AuthError) as ctx:
+            self._open(other, self.root / "other_version_ledger.jsonl")
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-11")
+        self.assertEqual(other.read_bytes(), before)
+
+    def test_marker_mismatch_refused_msg_sec_12(self) -> None:
+        other_version = int(self.svc.engine_setting("g9_security", "store_version")) + 1
+        self.store.ledger_header_path.write_text(
+            json.dumps({"store_version": other_version}) + "\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(AuthError) as ctx:
+            self._open(self.store.db_path)
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
+        with self.assertRaises(AuthError) as ctx2:
+            self.store.sign_in("nobody", _PW)
+        self.assertEqual(ctx2.exception.message_id, "MSG-SEC-12")
+
 
 _OWNER = "S-1-5-21-111-222-333-1001"
 _OTHER = "S-1-5-21-111-222-333-1002"

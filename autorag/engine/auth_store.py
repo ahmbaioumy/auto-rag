@@ -110,6 +110,7 @@ class AuthStore:
         self.codec = codec
         self.audit_store = audit_store
         self.ledger_path = Path(ledger_path) if ledger_path is not None else self.db_path.with_name("revocation_ledger.jsonl")
+        self.ledger_header_path = self.ledger_path.with_name(f"{self.ledger_path.name}.header")
         self.clock = clock
         self._dummy_hash: str | None = None
         self._store_version = int(self.svc.engine_setting(_SECTION, "store_version"))
@@ -198,6 +199,28 @@ class AuthStore:
             pass
         raise refuse(self.svc, MSG_NOT_SAVED) from failure
 
+    def _write_ledger_header(self) -> None:
+        """Persist the store_version marker in the ledger header companion file (idempotent on matching version)."""
+        self.ledger_header_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"store_version": self._store_version}, sort_keys=True).encode("utf-8") + b"\n"
+        with self.ledger_header_path.open("wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def _check_ledger_header(self, db_version: int) -> None:
+        """Verify the ledger header marker matches the DB version marker; mismatch is MSG-SEC-12."""
+        if not self.ledger_header_path.exists():
+            return
+        try:
+            data = json.loads(self.ledger_header_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise self._damaged(exc) from exc
+        if not isinstance(data, dict) or not _is_int(data.get("store_version")):
+            raise self._damaged()
+        if int(data["store_version"]) != db_version:
+            raise self._damaged()
+
     def _check_version(self, conn: sqlite3.Connection) -> None:
         """No migration code: a store without this app's version marker (older, newer or unmarked) is refused untouched."""
         try:
@@ -206,12 +229,15 @@ class AuthStore:
             row = None
         if row is None or int(row[0]) != self._store_version:
             raise refuse(self.svc, MSG_STORE_VERSION)
+        self._check_ledger_header(int(row[0]))
 
     def _init_schema(self) -> None:
         with self._tx(reconcile=False) as conn:
             known = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             if known:  # an existing store must carry exactly this version; nothing is created or altered in it
                 self._check_version(conn)
+            else:
+                self._check_ledger_header(self._store_version)
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS users (principal_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, password_hash TEXT NOT NULL, "
                 "active INTEGER NOT NULL, failed_attempts INTEGER NOT NULL, locked_until REAL NOT NULL, "
@@ -234,6 +260,8 @@ class AuthStore:
                         (str(item["name"]), int(bool(item.get("can_admin")))),
                     )
                 conn.execute("INSERT INTO meta (key, value) VALUES (?, 1)", (_SEEDED_KEY,))
+            if not self.ledger_header_path.exists():
+                self._write_ledger_header()
 
     def _audit(self, kind: str, principal_id: str, **extra: Any) -> None:
         if self.audit_store is None:
