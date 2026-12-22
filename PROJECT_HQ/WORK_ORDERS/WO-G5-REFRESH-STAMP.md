@@ -10,3 +10,14 @@
 - Gate rules: zero internet; bind 127.0.0.1; zero admin (`OWN-19`); no password in files; affected test modules locally, full suite on CI; never run build_golden.py, run_core_harness.py, build_v64_bundle.py (without --check).
 - Order with G4: G5 S-A freezes the shared contract first (plan §S0/contract artifact); G4 integrates against it; G5 closure needs the G4 answer path (or the frozen minimal entrypoint) in the integrated proof.
 - Approved to start: S-A now (after G3 push), then S-B.
+
+## Fix 19 rulings (top PM 2026-12-22, Dr.RAG audit 29)
+- Known limit (Rule 4): If a hidden value stands ONLY in free text, and nowhere under a hidden field, name, or value key of that source, the app cannot know that it is one (true for every item; not a gap in the walk) — now without the case in Rule 2b (items about a hidden field from non-definition sources such as `sql`, whose text and scalars except `unit`/`grain`/`variant`/`direction` are collected and removed, and the item is marked unusable with `MSG-PRV-01`).
+- Backlog: `BL-G5-13` (check `unit`/`grain` values at pack import).
+- Changed test lines (`old -> new`):
+  - `autorag/tests/test_g5_refresh.py:702` (`test_masking_all_outputs_and_cache_policy_isolation`, starts at `:671`):
+    - old: `scope={"source_id": src_id, "column": hidden},`
+    - new: `scope={"source_id": src_id, "column": "queue_name"},` (assertions unchanged)
+  - `autorag/tests/test_g5_refresh.py:2837` (`test_g5_item_scoped_to_a_hidden_field_loses_the_name_but_stays`):
+    - old: `{"text": "Value for customer_id", "row": {"fact": "x"}}`, asserts `parsed[0]["content"]["text"] == "Value for (hidden field)"` and `_assert_hidden_absent(parsed, names=("customer_id",), values=())`
+    - new: `{"text": "Most frequent: CedarDesk99", "row": {"fact": "CedarDesk99"}}`, asserts `not parsed[0]["usable"] and parsed[0]["unusable_reason"] == "MSG-PRV-01"`, `parsed[0]["content"] == {}`, `_assert_hidden_absent(parsed, names=("customer_id",), values=("CedarDesk99",))`, and `not res.allowed and res.message_id == "MSG-PRV-01"`. Added twin `test_g5_pack_item_scoped_to_a_hidden_field_stays_and_answers_placeholder` with `source_kind="pack"` asserting it stays usable and answers `"Value for (hidden field)"`.

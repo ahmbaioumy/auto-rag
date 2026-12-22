@@ -25,6 +25,10 @@
 - **`privacy.mask_customer_data`** (bool, default `true`, recommended `true`): Masks customer contact references in answers and evidence.
 - **`privacy.release_check_min_length`** (int `1..4`, highest allowed value 4, default `4`, recommended `4`, Settings > Privacy): Hidden fields are always removed from the text field by field. As a last check before release, the app also searches the answer for hidden values as whole words; values shorter than this many letters or digits are skipped, because small numbers and codes would block ordinary answers. Each skip is written to the admin record as "not release-checked: short/numeric" (source and field name, never the value). Lower it to check shorter values (more answers may be refused); raise it to skip longer ones (weaker last check).
   Values shorter than this are not checked. Limit: short customer ids are protected only by removing the hidden field.
+- **Items about a hidden field:** If an item built from data (for example `sql`) is about a hidden field, its text and other values (except short fixed words `unit`, `grain`, `variant`, `direction`) are collected and removed, and the item is marked unusable (`MSG-PRV-01`). Items from a company definition or pack (`pack`, `admin_edit`) keep their text after replacing hidden field names with `(hidden field)`.
+- **Table form:** If a knowledge object holds a list of names that includes a hidden field together with a list of lists (table rows), the app refuses the item with `MSG-PRV-01` rather than guessing columns by position.
+- **Known limit:** If a hidden value stands ONLY in free text, and nowhere under a hidden field, name, or value key of that source, the app cannot know that it is one (this is true for every item, not a gap in the walk; it no longer applies to data-built items about a hidden field, which are removed and marked unusable with `MSG-PRV-01`).
+- **Pack authoring rule:** No personal names in pack texts.
 - **English-Only Questions (`MSG-SEM-05`)**: Non-English questions are refused with `MSG-SEM-05`.
 
 ## Glossary
