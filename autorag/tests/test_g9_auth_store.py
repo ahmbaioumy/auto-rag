@@ -264,6 +264,7 @@ class TestRevocationLedger(_Base):
         with closing(sqlite3.connect(self.store.db_path)) as src, closing(sqlite3.connect(snapshot)) as dst:
             src.backup(dst)
         self.store.disable_user("u1")
+        self.store.revoke_policy("alice")  # two steps behind (one step is finished by redo)
         reopened = AuthStore(
             snapshot, self.cfg, config_service=self.svc, codec=self.codec,
             audit_store=self.audit, ledger_path=self.root / "revocation_ledger.jsonl", clock=self.clock,
@@ -346,6 +347,7 @@ class TestResetLedger(_Base):
         self.store.create_user("u1", _PW, roles=("user",))
         snap = self._snapshot()
         self.store.reset_password("u1", _PW2)
+        self.store.revoke_policy("alice")  # two steps behind: a one-step-old DB is finished by redo (test_g9_ledger_recovery)
         old = self._reopen(snap)
         for call in (lambda: old.sign_in("u1", _PW), lambda: old.validate(self.codec.issue("u1", 1))):
             with self.assertRaises(AuthError) as ctx:
@@ -359,6 +361,7 @@ class TestResetLedger(_Base):
         token = self.store.sign_in("u1", _PW)
         snap = self._snapshot()
         self.store.delete_user("u1")
+        self.store.revoke_policy("alice")  # two steps behind
         old = self._reopen(snap)
         with self.assertRaises(AuthError) as ctx:
             old.validate(token)
