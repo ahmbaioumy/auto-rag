@@ -396,3 +396,18 @@ config_guards:
     - "backup.folder"
   retired_path_migrations:
     "knowledge.embedding_model_path": "retrieval.embedding_model_path"
+embedding_verify:
+  manifest_name: "manifest.json"
+  allowed_formats: ["onnx"]
+  hash_algorithm: "sha256"
+  hash_chunk_bytes: 1048576
+  min_dimension: 1
+  forbidden_network_modules:
+    - "huggingface_hub"
+    - "hf_xet"
+    - "httpx"
+    - "httpcore"
+    - "requests"
+    - "urllib3"
+    - "aiohttp"
+    - "anyio"
