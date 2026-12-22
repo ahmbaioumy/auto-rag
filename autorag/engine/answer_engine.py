@@ -33,7 +33,7 @@ from autorag.engine.sql_connector import ReadOnlySqlConnector
 MSG_NOTHING_FOUND = "MSG-KNW-01"
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
 MSG_BREAKDOWN = "MSG-SEM-10"
-_SCOPE, _NO_FILTERS, _ALL_DATES = "MSG-SEM-11", "MSG-SEM-12", "MSG-SEM-13"
+_SCOPE, _NO_FILTERS, _ALL_DATES, _DEFAULT_PERIOD = "MSG-SEM-11", "MSG-SEM-12", "MSG-SEM-13", "MSG-SEM-14"
 _ADMIN_PARAMETER = "MSG-SEM-07-ADMIN"
 _ADMIN_TYPE = "MSG-SEM-08-ADMIN"
 # refusal ids whose catalogue text takes no field
@@ -68,7 +68,9 @@ class Answer:
     admin_message: str = ""  # the catalogue text of the admin record
     filters: tuple[tuple[str, str], ...] | None = None  # set on every released data answer: the filters the query applied
     period: tuple[str, str] | None = None  # the half-open period the query applied (None = all dates)
+    period_default: bool = False  # the app chose that period itself (a default), the user did not ask for it
     scope: str = ""  # the catalogue sentence that states them
+    refused_words: tuple[str, ...] = ()  # the words MSG-SEM-09 names (masked in the audit record)
 
 
 def _scope(out: Answer) -> str:
@@ -77,6 +79,8 @@ def _scope(out: Answer) -> str:
     if out.period:
         start, end = (_dt.date.fromisoformat(d) for d in out.period)
         period = f"{start.isoformat()} - {(end - _dt.timedelta(days=1)).isoformat()}"
+        if out.period_default:  # never say "all dates" or hide that the app chose the period
+            period = get_message(_DEFAULT_PERIOD, period=period)
     else:
         period = get_message(_ALL_DATES)
     return get_message(_SCOPE, filters=filters, period=period)
@@ -114,12 +118,14 @@ class AnswerEngine:
         self._sensitive = build_policy(config, service)
         self._resolve = kr.ResolveSettings.from_config(service)
         self._port = int(service.engine_setting("audit", "sentinel_no_port"))
+        language.load()  # start check: a missing or broken language file stops here with a clear message, never an empty list
 
     def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
-               filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None) -> Answer:
+               filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None, default_period: bool = False) -> Answer:
+        """`default_period`: the period was chosen by the app, not asked for; the answer says so."""
         try:
             self._egress.ensure_healthy()
-            out = self._answer(question, principal_id, period, filters, draft)
+            out = self._answer(question, principal_id, period, filters, draft, default_period and period is not None)
         except _Stop as stop:
             out = stop.answer
         except Exception as error:
@@ -154,13 +160,13 @@ class AnswerEngine:
         raise _Stop(Answer(ar.REFUSAL, message_id=route.message_id, admin_record=record))
 
     def _answer(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
-                filters: tuple[mg.Filter, ...], draft: Draft | None) -> Answer:
+                filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool) -> Answer:
         self._route(question, ())  # language and parameter refusals need no read at all
         span = (period[0].isoformat(), period[1].isoformat()) if period else None
         applied = {f.dimension: f.value for f in filters}
         # G5 SEAM: authorize first; the handoff carries the principal, the pinned generation and the cache identity. The key also
         # holds period, filters and today's date (a definition can expire overnight).
-        keyed = json.dumps([question, span, applied, self._today().isoformat()], ensure_ascii=False, sort_keys=True)
+        keyed = json.dumps([question, span, applied, default_period, self._today().isoformat()], ensure_ascii=False, sort_keys=True)
         handoff = self._entry.prepare(keyed, principal_id)
         with self._store.reader_for(handoff.pin.generation) as reader:
             items = reader.read_items()
@@ -184,7 +190,7 @@ class AnswerEngine:
         claims = self._claims(builds, span, applied)
         out = self._verified(route, claims, builds, found, draft)
         if builds:  # a data answer always states the filters and the period the query used
-            out = replace(out, filters=tuple(sorted((k, str(v)) for k, v in applied.items())), period=span)
+            out = replace(out, filters=tuple(sorted((k, str(v)) for k, v in applied.items())), period=span, period_default=default_period)
         self._recheck(route, handoff)
         if draft is not None:  # a model-worded answer is never stored
             latest, bypasses = True, True
@@ -258,7 +264,9 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         left = self._unexplained(question, route)
         if left:  # a word nothing accounts for may be a filter: never answer as if it were not there
-            raise _Stop(Answer(route.kind, message_id=MSG_UNKNOWN_WORD, message=get_message(MSG_UNKNOWN_WORD, words=", ".join(left))))
+            shown = language.load().show_words(left, self._sensitive.mask_text)
+            raise _Stop(Answer(route.kind, message_id=MSG_UNKNOWN_WORD, message=get_message(MSG_UNKNOWN_WORD, words=shown),
+                               refused_words=tuple(left)))
         if any(str(f.value) not in cat.dimension_values for f in filters):
             # a filter on a value the catalogue does not list exactly (or a catalogue that lists none) can not be confirmed: refuse,
             # never answer without it
@@ -320,7 +328,8 @@ class AnswerEngine:
         """An audit failure raises, so nothing is returned unrecorded."""
         self._write(_REFUSED if out.message_id else _RELEASED,
                     {"principal": principal_id, "route": out.kind, "message_id": out.message_id,
-                     "admin_record": dict(out.admin_record), "evidence_count": len(out.evidence)})
+                     "admin_record": dict(out.admin_record), "evidence_count": len(out.evidence),
+                     "refused_words": [self._sensitive.mask_text(w) for w in out.refused_words[: language.load().max_shown]]})
 
     def _record_failure(self, principal_id: str, error: Exception) -> None:
         """The error TYPE only: its text can carry SQL or values. Nothing was released."""

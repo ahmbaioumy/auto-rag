@@ -332,6 +332,9 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual((out.text, out.message_id), ("", ae.MSG_BREAKDOWN), question)
             self.assertEqual(out.message, get_message(ae.MSG_BREAKDOWN))
         self.assertEqual(world.sql, [])
+        # "one group at a time" really works: the same question for one listed value (a filter) is answered
+        one = world.ask("What is AHT for Tier1?", filters=(mg.Filter("team", "Tier1"),))
+        self.assertEqual((one.message_id, one.text), (None, "AHT: 90.000"))
         self.assertNotEqual(world.ask("What is QA score per cent?").message_id, ae.MSG_BREAKDOWN)  # "per cent" is a percentage, not a breakdown
 
     def test_a_word_nothing_explains_is_refused_naming_it(self) -> None:
@@ -342,6 +345,47 @@ class EndToEndTests(unittest.TestCase):
                 self.assertEqual((out.text, out.message_id), ("", ae.MSG_UNKNOWN_WORD), question)
                 self.assertIn("billing", out.message.casefold(), question)
             self.assertEqual(world.sql, [])
+
+    def test_unknown_words_are_limited_masked_cut_and_escaped(self) -> None:
+        world = World(self)
+        out = world.ask("What is AHT for alpha beta gamma delta epsilon zeta?")
+        self.assertEqual(out.message_id, ae.MSG_UNKNOWN_WORD)
+        self.assertIn("alpha, beta, gamma, delta, epsilon...", out.message)  # at most 5 words, then the cut mark
+        self.assertNotIn("zeta", out.message)
+        long = world.ask("What is AHT for " + "x" * 80 + "?")
+        self.assertIn("x" * 24 + "...", long.message)
+        self.assertNotIn("x" * 25, long.message)
+        escaped = world.ask("What is AHT for <script>?")
+        self.assertIn("script", escaped.message)
+        self.assertNotIn("<", escaped.message.replace(get_message(ae.MSG_UNKNOWN_WORD, words=""), ""))
+
+    def test_unknown_words_are_masked_in_the_audit_record(self) -> None:
+        world = World(self)
+        world.engine._sensitive = type("Masker", (), {"mask_text": staticmethod(lambda text: text.replace("billing", "***"))})()
+        out = world.ask("What is AHT for billing?")
+        self.assertNotIn("billing", out.message)
+        refused = [e for e in world.events() if e["kind"] == "answer_refused"][-1]
+        self.assertEqual(refused["refused_words"], ["***"])
+        self.assertNotIn("billing", json.dumps(world.events()))
+
+    def test_a_broken_language_file_stops_the_engine_at_start(self) -> None:
+        from unittest import mock
+        from autorag.engine import language as lang
+        from autorag.engine.config import ConfigError
+        with mock.patch.object(lang, "load", side_effect=ConfigError("missing")):
+            with self.assertRaises(ConfigError):
+                World(self)
+
+    def test_a_default_period_is_said_to_be_a_default(self) -> None:
+        world = World(self)
+        chosen = world.ask("What is AHT?", period=_PERIOD, default_period=True)
+        self.assertTrue(chosen.period_default)
+        period = "2026-12-01 - 2026-12-31"
+        self.assertEqual(chosen.scope, get_message("MSG-SEM-11", filters=get_message("MSG-SEM-12"), period=get_message("MSG-SEM-14", period=period)))
+        self.assertNotIn(get_message("MSG-SEM-13"), chosen.scope)
+        asked = world.ask("What is AHT?", period=_PERIOD)  # the same period asked for: no "(default)", and not served from the default's cache
+        self.assertEqual(asked.scope, get_message("MSG-SEM-11", filters=get_message("MSG-SEM-12"), period=period))
+        self.assertFalse(asked.period_default)
 
     def test_clean_questions_are_still_answered(self) -> None:
         world = World(self)
