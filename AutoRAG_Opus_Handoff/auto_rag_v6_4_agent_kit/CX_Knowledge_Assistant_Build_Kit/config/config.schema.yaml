@@ -2714,6 +2714,24 @@ answer:
     recommended: true
     group: answer
     tier: Basic
+  metric_ids:
+    type: list[string]
+    default: &answer_metric_ids
+    - AHT
+    - UTILISATION
+    - CES
+    - QA_SCORE
+    - IVR_CONTAINMENT
+    - ABSENTEEISM
+    - ADHERENCE
+    - RPC_RATE
+    screen: Settings > Answers > Advanced
+    help: The measures of the active pack that may be answered with a number. Each one must exist in the pack with a formula.
+    admin_label: Measures answered with a number
+    description: The measures of the active pack that may be answered with a number. Each one must exist in the pack with a formula.
+    recommended: *answer_metric_ids
+    group: answer
+    tier: Advanced
 retrieval:
   chunk_max_tokens:
     type: int
@@ -2811,6 +2829,19 @@ retrieval:
     admin_label: Final knowledge chunks sent to model
     description: Pieces of knowledge given to the model per question.
     recommended: 8
+    group: retrieval
+    tier: Advanced
+  text_match_share:
+    type: float
+    default: 1.0
+    range:
+    - 0.0
+    - 1.0
+    screen: Knowledge > Search
+    help: How many of the question's search words a passage must contain, compared with the best passage (1.0 = as many as the best one).
+    admin_label: Required share of matching search words
+    description: A passage is quoted only when it holds at least this share of the search words found in the best passage.
+    recommended: 1.0
     group: retrieval
     tier: Advanced
   context_tokens:
@@ -3132,6 +3163,32 @@ verifier:
     tier: Advanced
     recommended: 0.0005
     group: verifier
+  display_decimals:
+    type: int
+    default: 2
+    range:
+    - 0
+    - 6
+    screen: Settings > Answers > Advanced
+    help: Decimal places shown for a number that is not whole. Fewer places than the rounding tolerance allows makes answers refused.
+    admin_label: Decimal places shown
+    description: Decimal places shown for a number that is not whole (rounded half up).
+    recommended: 2
+    group: verifier
+    tier: Advanced
+  display_percent_decimals:
+    type: int
+    default: 2
+    range:
+    - 0
+    - 6
+    screen: Settings > Answers > Advanced
+    help: Decimal places shown for a percentage. Fewer places than the percent tolerance allows makes answers refused.
+    admin_label: Percentage decimal places shown
+    description: Decimal places shown for a percentage (rounded half up).
+    recommended: 2
+    group: verifier
+    tier: Advanced
 discovery:
   output_dir:
     type: path
