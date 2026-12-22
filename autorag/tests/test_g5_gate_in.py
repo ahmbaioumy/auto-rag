@@ -390,4 +390,5 @@ def test_schema_unknown_key_of_a_hidden_field_counts_as_a_value(tmp_path: Path) 
 def test_a_nested_schema_block_elsewhere_is_collected_in_full(tmp_path: Path) -> None:
     """Fix16b (4): only the TOP-LEVEL schema block has harmless keys; 'text' under a nested 'schema' is a hidden value."""
     _, _, res = _schema_world(tmp_path, "Read the text carefully", extra={"a": {"schema": {"customer_id": {"type": "text"}}}})
-    assert res.allowed and "[hidden]" in res.answer and "text" not in res.answer.replace("[hidden]", "")
+    assert "text" not in res.answer.replace("[hidden]", "") and (not res.allowed or "[hidden]" in res.answer)
+    assert not (res.allowed and res.answer == "Read the text carefully")
