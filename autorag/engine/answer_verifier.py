@@ -106,6 +106,7 @@ def bind(rows: Sequence[Mapping[str, Any]], *, metric_id: str, unit: str, label_
          filters: Mapping[str, object] | None = None, period: tuple[str, str] | None = None, row_ids: tuple[object, ...] = (),
          certificate_id: str = "") -> list[ClaimRecord]:
     """One claim per result row, straight from the query result."""
+    # G5 SEAM: masking. label_column must be an allowed column: the shared G5 function decides, after the merge.
     digest = filters_hash(filters or {})
     return [
         ClaimRecord(

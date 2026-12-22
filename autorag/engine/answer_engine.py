@@ -164,6 +164,8 @@ class AnswerEngine:
         self._recheck(route, handoff)
         if draft is not None:  # a model-worded answer is never stored
             latest, bypasses = True, True
+        # G5 SEAM: masking. Before release, the shared G5 check refuses (MSG-PRV-01) when any hidden or masked column VALUE is in the
+        # text, labels, evidence ids, citations or filenames. Not wired yet.
         released = pg.release(self._gate, self._cache, handoff, resources, out, latest=latest, latest_bypasses=bypasses)
         self._egress.ensure_healthy()
         if released.message_id is not None:
@@ -201,6 +203,7 @@ class AnswerEngine:
             if out.status == kr.STATUS_RESOLVED:
                 winners.update(out.winner_ids)
             elif re.search(rf"(?<!\w){re.escape(item.subject)}(?!\w)", question, re.IGNORECASE):
+                # G5 SEAM: masking. This cleans the resolver wording afterwards; replace with the shared build-from-allowed-fields function.
                 words = self._gate.mask_output(kr.render_message(out, hidden_names=hidden), hidden_names=hidden)
                 raise _Stop(Answer(route.kind, message_id=out.message_id, message=words))
         current = [p for p in passages if p.passage_id in winners]
@@ -254,6 +257,7 @@ class AnswerEngine:
 
     def _verified(self, route: ar.Route, claims: list[av.ClaimRecord], builds: Sequence[tuple[mb.MetricSpec, mb.Built]],
                   found: Sequence[tr.Passage], draft: Draft | None) -> Answer:
+        # G5 SEAM: masking. Text, labels, ids and citations must be built field by field from allowed columns (shared G5 function).
         settings = av.VerifierSettings.from_config(self._config)
         parts = [av.render(claims, settings)] if claims else []
         parts += [f"{p.text} [{p.passage_id}]" for p in found]

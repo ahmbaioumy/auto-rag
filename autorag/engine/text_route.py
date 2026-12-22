@@ -19,6 +19,7 @@ class Passage:
 
 def _permitted(passages: Sequence[Passage], gate: pg.PolicyGate, principal_id: str, hidden_names: Collection[str]) -> list[Passage]:
     allowed = set(gate.permitted(principal_id, [p.resource for p in passages], surface=pg.Surface.INDEX))
+    # G5 SEAM: masking. Cleaning text afterwards is not enough (hidden column VALUES); replace with the shared G5 function.
     return [replace(p, text=gate.mask_output(p.text, hidden_names=hidden_names)) for p in passages if p.resource in allowed]
 
 
