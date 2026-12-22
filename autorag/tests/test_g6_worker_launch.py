@@ -289,6 +289,7 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
             fake_k32.InitializeProcThreadAttributeList.return_value = True
             fake_k32.UpdateProcThreadAttribute.return_value = True
             fake_k32.CreateProcessW.return_value = True
+            fake_k32.GetDriveTypeW.return_value = 3
             with (
                 mock.patch.object(acw, "_create_or_derive_profile", return_value=(None, "S-1-15-2-41")),
                 mock.patch.object(acw, "_grant_acl", side_effect=lambda p, *_a, **_kw: acw.AclGrant(path=p, sid_str="S-1-15-2-41", rights="(M)", is_dir=True)),
@@ -337,6 +338,7 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
         self.addCleanup(acw.clear_pending_cleanup_failures)
         waited: list[int] = []
         fake_k32 = mock.MagicMock()
+        fake_k32.GetDriveTypeW.return_value = 3
 
         def _fake_exit_code(_h, ptr):
             ptr._obj.value = 259  # STILL_ACTIVE
@@ -418,6 +420,15 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
             ):
                 wk.teardown()
             self.assertEqual(seen_timeouts, [95.0])
+
+    def test_save_with_all_defaults_works(self) -> None:
+        """Real ConfigService.save with all defaults succeeds with no fakes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "user_cfg.yaml"
+            svc = ConfigService(user_config_path=cfg_path)
+            saved = svc.save({})
+            self.assertTrue(cfg_path.is_file())
+            self.assertIsNotNone(saved.doc_worker)
 
 
 if __name__ == "__main__":
