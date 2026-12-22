@@ -490,6 +490,53 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
         ):
             self.assertNotIn(blocked, filtered)
 
+    def test_build_child_env_mixed_case_names_preserved(self) -> None:
+        """Mixed-case allowed names are matched case-insensitively and deduplicated."""
+        caller = {
+            "SystemRoot": r"C:\Windows",
+            "windir": r"C:\Windows",
+            "Temp": r"C:\old_temp",
+            "TEMP": r"C:\new_temp",
+            "Tmp": r"C:\tmp",
+            "SystemDrive": "C:",
+            "Secret": "should-not-pass",
+        }
+        filtered = acw._build_child_env(caller, svc=self.svc)  # noqa: SLF001
+        upper_keys = [k.upper() for k in filtered]
+        self.assertEqual(len(upper_keys), len(set(upper_keys)))
+        by_upper = {k.upper(): v for k, v in filtered.items()}
+        self.assertEqual(by_upper["SYSTEMROOT"], r"C:\Windows")
+        self.assertEqual(by_upper["WINDIR"], r"C:\Windows")
+        self.assertEqual(by_upper["TEMP"], r"C:\new_temp")
+        self.assertEqual(by_upper["TMP"], r"C:\tmp")
+        self.assertEqual(by_upper["SYSTEMDRIVE"], "C:")
+        self.assertEqual(by_upper["PYTHONNOUSERSITE"], "1")
+        self.assertNotIn("SECRET", by_upper)
+        self.assertEqual(upper_keys, sorted(upper_keys))
+
+    def test_format_env_block_sorted_nul_separated_double_nul_end(self) -> None:
+        """CREATE_UNICODE_ENVIRONMENT block is case-insensitively sorted, NUL-separated, double-NUL terminated."""
+        block = acw._format_env_block(  # noqa: SLF001
+            {
+                "WINDIR": r"C:\Windows",
+                "SystemRoot": r"C:\Windows",
+                "TEMP": r"C:\t",
+                "PYTHONNOUSERSITE": "1",
+            }
+        )
+        self.assertTrue(block.endswith("\0\0"))
+        entries = block[:-2].split("\0")
+        self.assertEqual(
+            entries,
+            [
+                "PYTHONNOUSERSITE=1",
+                r"SystemRoot=C:\Windows",
+                r"TEMP=C:\t",
+                r"WINDIR=C:\Windows",
+            ],
+        )
+        self.assertEqual(acw._format_env_block({}), "\0\0")  # noqa: SLF001
+
     def test_child_cannot_import_planted_user_site_package(self) -> None:
         """A planted package under APPDATA/Python/Python312/site-packages is NOT importable in the worker child."""
         if os.name != "nt":

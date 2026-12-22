@@ -507,12 +507,23 @@ def _build_child_env(
     cfg = svc or ConfigService()
     allow = {str(name).upper() for name in _setting(cfg, "child_env_allowlist")}
     source = os.environ if env is None else env
-    child_env = {k: v for k, v in source.items() if k.upper() in allow}
-    for key in list(child_env):
-        if key.upper() == "PYTHONNOUSERSITE":
-            del child_env[key]
-    child_env["PYTHONNOUSERSITE"] = "1"
-    return child_env
+    by_upper: dict[str, tuple[str, str]] = {}
+    for key, value in source.items():
+        uk = key.upper()
+        if uk in allow and uk != "PYTHONNOUSERSITE":
+            by_upper[uk] = (key, value)
+    by_upper["PYTHONNOUSERSITE"] = ("PYTHONNOUSERSITE", "1")
+    return {by_upper[uk][0]: by_upper[uk][1] for uk in sorted(by_upper)}
+
+
+def _format_env_block(env: dict[str, str]) -> str:
+    """Format an environment dict into a sorted, NUL-separated, double-NUL-terminated block."""
+    if not env:
+        return "\0\0"
+    by_upper: dict[str, tuple[str, str]] = {}
+    for key, value in env.items():
+        by_upper[key.upper()] = (key, value)
+    return "".join(f"{by_upper[uk][0]}={by_upper[uk][1]}\0" for uk in sorted(by_upper)) + "\0"
 
 
 class AppContainerWorker:
@@ -818,7 +829,8 @@ def launch_worker(
             | int(_setting(svc, "win32_create_unicode_env"))
         )
         child_env = _build_child_env(env, svc=svc)
-        env_block = "".join(f"{k}={v}\0" for k, v in child_env.items()) + "\0"
+        env_block = _format_env_block(child_env)
+        env_buf = ctypes.create_unicode_buffer(env_block, len(env_block))
 
         kernel32.CreateProcessW.argtypes = [
             wintypes.LPCWSTR,
@@ -827,12 +839,13 @@ def launch_worker(
             ctypes.c_void_p,
             wintypes.BOOL,
             wintypes.DWORD,
-            wintypes.LPCWSTR,
+            ctypes.c_void_p,
             wintypes.LPCWSTR,
             ctypes.POINTER(_STARTUPINFOEXW),
             ctypes.POINTER(_PROCESS_INFORMATION),
         ]
         kernel32.CreateProcessW.restype = wintypes.BOOL
+        kernel32.GetLastError.restype = wintypes.DWORD
         ok = kernel32.CreateProcessW(
             str(executable),
             ctypes.create_unicode_buffer(cmd_line),
@@ -840,13 +853,13 @@ def launch_worker(
             None,
             True,
             flags,
-            env_block,
+            env_buf,
             str(work_dir),
             ctypes.byref(siex),
             ctypes.byref(pi),
         )
         if not ok:
-            raise OSError(ctypes.get_last_error(), _err(svc, "create_process"))
+            raise OSError(int(kernel32.GetLastError()), _err(svc, "create_process"))
 
         proc_handle = int(pi.hProcess)
         thread_handle = int(pi.hThread)

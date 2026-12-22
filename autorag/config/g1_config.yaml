@@ -494,8 +494,12 @@ appcontainer_worker:
   child_env_allowlist:
     - "SYSTEMROOT"
     - "WINDIR"
+    - "SYSTEMDRIVE"
     - "TEMP"
     - "TMP"
+    - "OS"
+    - "PROCESSOR_ARCHITECTURE"
+    - "NUMBER_OF_PROCESSORS"
   errors:
     sid_to_string: "ConvertSidToStringSidW failed"
     derive_sid: "DeriveAppContainerSidFromAppContainerName failed"
