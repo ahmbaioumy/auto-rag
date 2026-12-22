@@ -2617,3 +2617,46 @@ def test_g5_sql_capture_with_field_hidden_before_publish_is_refused(tmp_path: Pa
     pub = coord.publish([cap], "late-hide-sql")
     assert not pub.published and pub.message_id == "MSG-PRV-01"
     assert store.active_generation() is None
+
+
+# ---- A5: one automatic re-refresh after "captured column hidden after capture" ----
+
+
+def test_g5_late_hide_refreshes_once_by_itself(tmp_path: Path) -> None:
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    hidden: list[str] = []
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: tuple(hidden))
+    calls: list[int] = []
+
+    def runner(src_id: str):
+        calls.append(1)
+        cap = _hidden_capture(coord, tmp_path / f"sql{len(calls)}")
+        if len(calls) == 1:
+            hidden.append("label")  # hidden after the first capture
+        return cap
+
+    res = coord.catch_up_missed_runs(["src_h"], runner)
+    assert len(calls) == 2 and res["src_h"].published
+    assert "Cedar" not in _stored_items(store, res["src_h"].generation)
+
+
+def test_g5_late_hide_twice_stops_and_tells_the_admin_to_refresh_again(tmp_path: Path) -> None:
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    hidden: list[str] = []
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: tuple(hidden))
+    calls: list[int] = []
+
+    def runner(src_id: str):
+        calls.append(1)
+        cap = _hidden_capture(coord, tmp_path / f"sql{len(calls)}")
+        hidden.append(f"label{len(calls)}x")  # unrelated names first
+        if len(calls) >= 1:
+            hidden.append("label" if len(calls) == 1 else "watermark")
+        return cap
+
+    res = coord.catch_up_missed_runs(["src_h"], runner)
+    assert len(calls) == 2 and not res["src_h"].published and store.active_generation() is None
+    event = [e for e in store.audit_events() if e["kind"] == "privacy_publish_refused_late_hide"][-1]
+    assert "refresh again" in event["details"]["reason"] and event["details"]["source_id"] == "src_h"

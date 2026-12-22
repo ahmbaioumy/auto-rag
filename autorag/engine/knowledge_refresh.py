@@ -418,6 +418,8 @@ class RefreshCoordinator:
         self._capture_hidden: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
         # per source: the fields the watermark was declared to come from (publish re-checks them against the hide list)
         self._capture_wm_fields: dict[str, frozenset[str]] = {}
+        # sources whose last publish was refused because a captured column was hidden after capture
+        self._late_hidden: set[str] = set()
 
     def _hide_list(self, cfg: EngineConfig, read_file: Callable[[str], bytes | None]) -> frozenset[str]:
         """The admin hide list in force now: settings, the active generation's snapshot and pack file, the loader."""
@@ -978,6 +980,7 @@ class RefreshCoordinator:
                 if cap.source_id in self._capture_hidden:
                     used_then, cols, _ = self._capture_hidden[cap.source_id]
                     if (cols & hide_now) - used_then:
+                        self._late_hidden.add(cap.source_id)
                         # Items were built with a field that is hidden now; they cannot be re-split: capture again.
                         raise ks.StoreRefusedError(_MSG_PRIVACY)
             # SQL captures were split row by row already; ready-made items are split here, before storage.
@@ -1084,7 +1087,24 @@ class RefreshCoordinator:
                 self.store.record_refresh_run(run_id, _RUN_FAILED)
                 results[src_id] = rc.PublicationResult(False, self.store.active_generation(), (), run_id)
                 continue
-            results[src_id] = self.publish([capture], run_id)
+            result = self.publish([capture], run_id)
+            if not result.published and src_id in self._late_hidden:
+                # A captured column was hidden after capture: refresh ONCE more with the new hide list.
+                self._late_hidden.discard(src_id)
+                run_id = f"catchup-{src_id}-{uuid.uuid4().hex[:8]}"
+                try:
+                    result = self.publish([runner(src_id)], run_id)
+                except Exception:
+                    self.store.record_refresh_run(run_id, _RUN_FAILED)
+                    result = rc.PublicationResult(False, self.store.active_generation(), (), run_id)
+                if not result.published:
+                    # The admin record carries the plain instruction (field names are never written here).
+                    self.store._audit(
+                        "privacy_publish_refused_late_hide", "PRV-LATEHIDE-01", source_id=src_id,
+                        reason="A field was hidden while the data was being read; refresh again.",
+                    )
+            self._late_hidden.discard(src_id)
+            results[src_id] = result
         return results
 
 
