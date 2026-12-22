@@ -2559,7 +2559,8 @@ def test_g5_hidden_three_digit_value_is_skipped_and_recorded(tmp_path: Path) -> 
     content = {"text": "Order ref 482 is open", "row": {"customer_id": "482", "fact": "open"}}
     store, _, pub = _ready_world(tmp_path, content, column="fact", hidden=("customer_id",))
     with store.reader_for(pub.generation) as reader:
-        assert "customer_id" not in json.dumps([i.model_dump(mode="json") for i in reader.read_items()])
+        dumped = json.dumps([i.model_dump(mode="json") for i in reader.read_items()])
+    assert '"customer_id": ""' in dumped  # the hidden field's value is removed; the short value in free text stays (named limit)
     skipped = [e for e in store.audit_events() if e["kind"] == "privacy_release_check_skipped"]
     assert skipped and skipped[-1]["details"]["field_names"] == ["customer_id"]
 
