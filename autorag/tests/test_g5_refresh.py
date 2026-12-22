@@ -699,7 +699,7 @@ def test_masking_all_outputs_and_cache_policy_isolation(tmp_path: Path) -> None:
         trust_level="verified",
         owner="system",
         subject="mask test",
-        scope={"source_id": src_id, "column": hidden},
+        scope={"source_id": src_id, "column": "queue_name"},
         content={"text": f"Customer {hidden} owns queue"},
         source=km.ItemSource(kind="sql", locator=src_id),
         provenance=km.Provenance(item_sha256="a" * 64),
@@ -2487,7 +2487,7 @@ def test_g5_hidden_value_cut_out_of_a_longer_text_shows_the_neutral_marker(tmp_p
 # ---- D1 exit items: ready-made items, no-values fields, short values, capture errors ------------
 
 
-def _ready_world(tmp_path: Path, content: dict, *, column: str, hidden: tuple[str, ...]):
+def _ready_world(tmp_path: Path, content: dict, *, column: str, hidden: tuple[str, ...], source_kind: str = "sql"):
     kr = _kr()
     store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
     acl = kr.AclStore(tmp_path / "acl.sqlite")
@@ -2497,7 +2497,7 @@ def _ready_world(tmp_path: Path, content: dict, *, column: str, hidden: tuple[st
     item = km.KnowledgeItem(
         item_id="ev-cedar-desk", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
         subject="Cedar Desk", scope={"source_id": "src_r", "column": column}, content=content,
-        source=km.ItemSource(kind="sql", locator="src_r"), provenance=km.Provenance(item_sha256="a" * 64), version=1,
+        source=km.ItemSource(kind=source_kind, locator="src_r"), provenance=km.Provenance(item_sha256="a" * 64), version=1,
     )
     pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "ready-1")
     assert pub.published
@@ -2835,14 +2835,38 @@ def test_g5_really_empty_field_is_kept_as_empty(tmp_path: Path) -> None:
 
 
 def test_g5_item_scoped_to_a_hidden_field_loses_the_name_but_stays(tmp_path: Path) -> None:
-    """The item stays (the source still answers); its scope no longer names the hidden field, nor does its text."""
-    store, _, pub = _ready_world(
-        tmp_path, {"text": "Value for customer_id", "row": {"fact": "x"}}, column="customer_id", hidden=("customer_id",)
+    """Rule 2b (top PM 2026-12-22, Dr.RAG audit 29): a data (sql) item scoped to a hidden field is unusable with MSG-PRV-01;
+    text and every scalar except unit/grain/variant/direction are collected and removed; name and value are nowhere stored."""
+    store, orch, pub = _ready_world(
+        tmp_path,
+        {"text": "Most frequent: CedarDesk99", "row": {"fact": "CedarDesk99"}},
+        column="customer_id",
+        hidden=("customer_id",),
     )
     parsed = _stored_parsed(store, pub.generation)
     assert len(parsed) == 1 and parsed[0]["scope"] == {"source_id": "src_r"}
-    assert parsed[0]["content"]["text"] == "Value for (hidden field)"
+    assert not parsed[0]["usable"] and parsed[0]["unusable_reason"] == "MSG-PRV-01"
+    assert parsed[0]["content"] == {}
+    _assert_hidden_absent(parsed, names=("customer_id",), values=("CedarDesk99",))
+    res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
+    assert not res.allowed and res.message_id == "MSG-PRV-01"
+
+
+def test_g5_pack_item_scoped_to_a_hidden_field_stays_and_answers_placeholder(tmp_path: Path) -> None:
+    """Rule 2a twin: a pack item scoped to a hidden field keeps its cleaned text, stays usable, and answers 'Value for (hidden field)'."""
+    store, orch, pub = _ready_world(
+        tmp_path,
+        {"text": "Value for customer_id", "row": {"fact": "x"}},
+        column="customer_id",
+        hidden=("customer_id",),
+        source_kind="pack",
+    )
+    parsed = _stored_parsed(store, pub.generation)
+    assert len(parsed) == 1 and parsed[0]["scope"] == {"source_id": "src_r"}
+    assert parsed[0]["usable"] and parsed[0]["content"]["text"] == "Value for (hidden field)"
     _assert_hidden_absent(parsed, names=("customer_id",), values=())
+    res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
+    assert res.allowed and res.answer == "Value for (hidden field)"
 
 
 def test_g5_sql_row_content_has_no_hidden_name_or_value(tmp_path: Path) -> None:

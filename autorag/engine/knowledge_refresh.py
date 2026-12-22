@@ -420,17 +420,27 @@ def _split_ready_items(
     ONE walk does it (`sensitive.split_hidden_content`, the same walk the gate cleans with). The gate
     (`item_gate.gate_in`) then removes names and every other place that repeats a withheld value.
     """
-    hidden = {sensitive.hidden_key(n) for n in hidden_names}
     selected = frozenset(km.normalize_hidden_name(n) for n in _source_fields(items)[0])
     withheld: list[tuple[str, Any]] = []
     out: list[km.KnowledgeItem] = []
     for item in items:
-        about = next((str(item.scope[k]) for k in _SCOPE_NAME_KEYS if isinstance(item.scope.get(k), str) and sensitive.hidden_key(item.scope[k].strip()) in hidden), None)
-        content, taken = sensitive.split_hidden_content(item.content, hidden_names, about=about, known_fields=selected)
-        _, scope_taken = sensitive.split_hidden_content(item.scope, hidden_names, describing_top=False, known_fields=selected)  # scope is cleaned by the gate; only its values are collected here
+        if sensitive.has_hidden_table_form(item.content, hidden_names) or sensitive.has_hidden_table_form(item.scope, hidden_names):
+            raise item_gate.GateRefused(item_gate.MSG_REFUSED)
+        about = sensitive.about_hidden_field(item.content, item.scope, hidden_names)
+        keep_text = sensitive.is_definition_source(item.source)
+        content, taken = sensitive.split_hidden_content(
+            item.content, hidden_names, about=about, known_fields=selected, keep_about_text=keep_text
+        )
+        _, scope_taken = sensitive.split_hidden_content(
+            item.scope, hidden_names, describing_top=False, known_fields=selected
+        )  # scope is cleaned by the gate; only its values are collected here
         withheld.extend(taken)
         withheld.extend(scope_taken)
-        out.append(item.model_copy(update={"content": content}))
+        update: dict[str, Any] = {"content": content}
+        if about is not None and not keep_text:
+            update["usable"] = False
+            update["unusable_reason"] = _MSG_PRIVACY
+        out.append(item.model_copy(update=update))
     return out, selected, withheld
 
 
@@ -1755,8 +1765,8 @@ class AnswerOrchestrator:
         with self.acl.coordination_lock(), self._cache_lock:
             if not self.recheck_before_release(handoff, tuple(release.allowed_sources)).allowed:
                 outcome = _MSG_ACL_CHANGED  # access first: the same answer whatever else is wrong with the items
-            elif cached is None and any(i.unusable_reason == item_gate.EMPTIED for i in items):
-                outcome = _MSG_PRIVACY  # nothing is left of an item after cleaning: refuse, never "allowed but empty"
+            elif cached is None and any(i.unusable_reason in (item_gate.EMPTIED, _MSG_PRIVACY) for i in items):
+                outcome = _MSG_PRIVACY  # nothing is left of an item after cleaning, or data item about a hidden field: refuse
             else:
                 try:
                     cfg = self._config_service.load()

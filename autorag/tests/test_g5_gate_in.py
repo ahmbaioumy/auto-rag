@@ -559,19 +559,39 @@ def _dict_nodes(tree) -> list[dict]:
     return found
 
 
-def _through_the_gates(content: dict, scope: dict, plant: str | None):
+def _through_the_gates(content: dict, scope: dict, plant: str | None, *, source_kind: str = "sql"):
     kr = _kr()
-    item = _plain_item().model_copy(update={"subject": f"About {plant}" if plant else "About queues", "content": content, "scope": scope})
+    item = _plain_item().model_copy(update={
+        "subject": f"About {plant}" if plant else "About queues",
+        "content": content,
+        "scope": scope,
+        "source": km.ItemSource(kind=source_kind, locator="src_r"),
+    })
     [split], _, withheld = kr._split_ready_items([item], frozenset(_HIDDEN))
     record = sensitive.hidden_value_record([v for _, v in withheld], "gen-salt", min_length=4)
     [out] = item_gate.gate_in([split], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=record)
     return item, out
 
 
+def test_table_form_with_hidden_name_is_refused_with_msg_prv_01() -> None:
+    """Rule 3: if a list of names contains a hidden name and the same object holds a list of lists, refuse with MSG-PRV-01."""
+    content = {"text": "Queue open", "columns": ["fact", "customer_id"], "rows": [["open", "CedarDesk99"]]}
+    with pytest.raises(item_gate.GateRefused) as refused:
+        _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_table_form_with_only_visible_names_stays_unchanged() -> None:
+    """Rule 3 opposite: table form with only visible names passes unchanged."""
+    content = {"text": "Queue open", "columns": ["fact", "status"], "rows": [["open", "ok"]]}
+    item, out = _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert out.content == item.content and out.usable
+
+
 def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
-    """Fix18b/18c generated test: seeds 0..299 (plain `random.Random(seed)`), depth up to 4, 12 shapes of a hidden field (key, key with
-    nested / list / key-value, nested entry named by name/column/field, entry two levels deeper, schema entry, scope, top level that
-    describes it, scope that is about it). One planted value sits there AND in text and subject: it is nowhere after the gates."""
+    """Fix18b/18c/19 generated test: seeds 0..299 (plain `random.Random(seed)`), depth up to 4, 17 shapes of a hidden field (0..11 from
+    fix18b/18c, plus 12: technical keys in a nested entry, 13: entry inside a list, 14: value ONLY in top-level text/row/meaning on sql
+    (nowhere stored, unusable MSG-PRV-01), 15: value ONLY in top-level text/row/meaning on pack (only cleaned), 16: table form refused)."""
     import random
 
     failures = []
@@ -581,7 +601,9 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
         root = {"text": f"Call {plant}", "extra": _rand_tree(rng, 4), "other": _rand_tree(rng, 3)}
         scope = {"source_id": "src_r"}
         node = rng.choice(_dict_nodes(root))
-        shape = seed % 12
+        shape = seed % 17
+        source_kind = "sql"
+        top_key = None
         if shape == 0:
             node["customer_id"] = rng.choice([plant, {"k": plant}, [plant], {plant: 12}])
         elif shape == 1:
@@ -604,11 +626,40 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
             node["ent"] = {"name": "customer_id", rng.choice(["text", "where", "meaning"]): plant}
         elif shape == 10:  # a customer's NAME is a value (name is only skipped when it is a field name we know)
             node["customer_id"] = {"name": plant}
-        else:
+        elif shape == 11:
             node["customer_id"] = {"row": {"k": [plant]}, "text": [plant]}
-        _, out = _through_the_gates(root, scope, plant)
+        elif shape == 12:  # technical keys in a nested entry are collected as values (only top-level schema block skips them)
+            node["ent"] = {"name": "customer_id", rng.choice(["type", "nullable", "length", "precision", "scale"]): plant}
+        elif shape == 13:  # a hidden-field entry inside a list
+            node["entries"] = [{"name": "fact", "v": "open"}, {"column": "customer_id", rng.choice(["text", "where", "meaning", "example"]): plant}]
+        elif shape == 14:  # value ONLY in top-level text/row/meaning, source sql -> collected, removed, unusable MSG-PRV-01
+            top_key = rng.choice(["text", "row", "meaning"])
+            root = {"name": "customer_id", top_key: plant}
+        elif shape == 15:  # value ONLY in top-level text/row/meaning, source pack -> kept, only name cleaned
+            source_kind = "pack"
+            top_key = rng.choice(["text", "row", "meaning"])
+            root = {"name": "customer_id", top_key: f"customer_id {plant}"}
+        else:  # shape == 16: table form -> refused with MSG-PRV-01
+            node["tbl"] = {"columns": ["fact", "customer_id"], "rows": [["open", plant]]}
+        if shape == 16:
+            try:
+                _through_the_gates(root, scope, plant, source_kind=source_kind)
+            except item_gate.GateRefused as refused:
+                if refused.message_id != "MSG-PRV-01":
+                    failures.append((seed, shape))
+            else:
+                failures.append((seed, shape))
+            continue
+        _, out = _through_the_gates(root, scope, None if shape == 15 else plant, source_kind=source_kind)
         shown = json.dumps(out.model_dump(mode="json"), default=str).casefold()
-        if plant.casefold() in shown or "customer_id" in shown:
+        if shape == 15:
+            kept_val = str(out.content.get(top_key or "", ""))
+            if "customer_id" in shown or not out.usable or "(hidden field)" not in kept_val or plant.casefold() not in kept_val.casefold():
+                failures.append((seed, shape))
+        elif shape == 14:
+            if plant.casefold() in shown or "customer_id" in shown or out.usable or out.unusable_reason != "MSG-PRV-01":
+                failures.append((seed, shape))
+        elif plant.casefold() in shown or "customer_id" in shown:
             failures.append((seed, shape))
     assert not failures, f"seeds (seed, shape) that leaked: {failures}"
 

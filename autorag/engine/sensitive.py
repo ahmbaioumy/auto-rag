@@ -445,32 +445,99 @@ def _collect(
         taken.append((name, value))
 
 
+def definition_source_kinds() -> frozenset[str]:
+    """Item source.kind values from a pack or company definition (never from data rows)."""
+    return frozenset(str(k) for k in get_engine_setting("item_gate", "definition_source_kinds"))
+
+
+def is_definition_source(source: Any) -> bool:
+    """True only when `source.kind` is on `item_gate.definition_source_kinds` (pack / company definition)."""
+    return source is not None and str(getattr(source, "kind", "")) in definition_source_kinds()
+
+
+def _is_name_list(value: Any) -> bool:
+    return isinstance(value, (list, tuple)) and bool(value) and all(isinstance(v, str) for v in value)
+
+
+def _is_list_of_lists(value: Any) -> bool:
+    return isinstance(value, (list, tuple)) and bool(value) and all(isinstance(v, (list, tuple)) for v in value)
+
+
+def has_hidden_table_form(value: Any, hidden_names: Collection[str]) -> bool:
+    """True when any mapping holds both a list of names containing a hidden name and a list of lists (table form).
+
+    Nothing is guessed by position: callers refuse the item with MSG-PRV-01 (Rule 3, top PM 2026-12-22)."""
+    hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
+    if not hidden:
+        return False
+
+    def _scan(node: Any) -> bool:
+        if isinstance(node, Mapping):
+            vals = list(node.values())
+            names_has_hidden = any(
+                _is_name_list(v) and any(hidden_key(s.strip()) in hidden for s in v) for v in vals
+            )
+            has_rows = any(_is_list_of_lists(v) for v in vals)
+            if names_has_hidden and has_rows:
+                return True
+            return any(_scan(v) for v in vals)
+        if isinstance(node, (list, tuple)):
+            return any(_scan(v) for v in node)
+        return False
+
+    return _scan(value)
+
+
+def about_hidden_field(
+    content: Mapping[Any, Any], scope: Mapping[Any, Any], hidden_names: Collection[str]
+) -> str | None:
+    """The hidden field an item is about (from its content's own name entry or its scope), or None."""
+    hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
+    if not hidden:
+        return None
+    return _hidden_name_of(content, hidden) or _hidden_name_of(scope, hidden)
+
+
 def _clean_hidden(
     value: Any, hidden: frozenset[str], redact: Callable[[str], str | None], top: bool, taken: Taken | None = None,
     words: Words | None = None, *, about: str | None = None, describing_top: bool = True, in_schema: bool = False,
+    keep_about_text: bool = False,
 ) -> Any:
     """THE walk over a scope or content. With `taken` it also records the values of every hidden field it removes.
 
-    Removed (and, with `taken`, collected): keys equal to a hidden name; nested entries that describe a hidden field (walked
-    completely first); at the top level of a content that describes a hidden field (or whose scope does: `about`) every key that
-    is not a listed word. `in_schema`: `value` is the top-level schema block."""
+    - Rule 1: a dropped nested entry about a hidden field goes to `_collect` AS A WHOLE, without `technical_here`, and nothing else
+      happens with it. `keep_at_top` is NOT used for nested entries; technical words count only in the top-level schema block.
+    - Rule 2: at the top level of an item about a hidden field (own name entry or `about` from scope):
+        * `keep_about_text=True` (pack / company definition): listed words (`keep_at_top`) stay and are cleaned; other keys are
+          collected and removed.
+        * `keep_about_text=False` (data / anything else, default fail-closed): text and every other scalar except `words.fixed`
+          (unit/grain/variant/direction) are collected and removed.
+    `in_schema`: `value` is the top-level schema block."""
     words = words or key_words()
     if isinstance(value, str):
         cleaned_text = redact(value)
         return _DROP if cleaned_text is None else cleaned_text
     if isinstance(value, Mapping):
-        dropped = not top and _describes_hidden(value, hidden)  # a nested entry that describes a hidden field
+        if not top and _describes_hidden(value, hidden):
+            _collect(value, taken, _hidden_name_of(value, hidden) or "", hidden, words)
+            return _DROP
         out: dict[Any, Any] = {}
-        named = (_hidden_name_of(value, hidden) or about) if (top and describing_top) else (_hidden_name_of(value, hidden) if dropped else None)
+        named = (_hidden_name_of(value, hidden) or about) if (top and describing_top) else None
         for key, inner in value.items():
             if hidden_key(str(key)) in hidden:
                 _collect(inner, taken, str(key), hidden, words, words.technical if in_schema else frozenset())
                 continue
-            if named is not None and str(key) not in words.keep_at_top:
-                _collect({key: inner}, taken, named, hidden, words)  # the key text and what is under it
-                continue
             if top and key in _NAME_KEYS and isinstance(inner, str) and hidden_key(inner.strip()) in hidden:
                 continue
+            if named is not None:
+                if keep_about_text:
+                    if str(key) not in words.keep_at_top:
+                        _collect({key: inner}, taken, named, hidden, words)
+                        continue
+                else:
+                    if str(key) not in words.fixed:
+                        _collect({key: inner}, taken, named, hidden, words)
+                    continue
             new_key = key
             if isinstance(key, str):  # a name or a hidden value inside a key is cleaned like any other text
                 new_key = redact(key)
@@ -480,7 +547,7 @@ def _clean_hidden(
             cleaned = _clean_hidden(inner, hidden, redact, False, taken, words, in_schema=top and key == "schema")
             if cleaned is not _DROP:
                 out.setdefault(new_key, cleaned)
-        return _DROP if dropped else out
+        return out
     if isinstance(value, (list, tuple)):
         # A list entry that is just a hidden name (a column list) is dropped, not replaced by a placeholder.
         kept = [v for v in value if not (isinstance(v, str) and hidden_key(v.strip()) in hidden)]
@@ -491,18 +558,22 @@ def _clean_hidden(
 
 
 def strip_hidden_names(
-    value: Mapping[Any, Any], hidden_names: Collection[str], redact: Callable[[str], str | None], *, describing_top: bool = True
+    value: Mapping[Any, Any], hidden_names: Collection[str], redact: Callable[[str], str | None], *,
+    about: str | None = None, describing_top: bool = True, keep_about_text: bool = False,
 ) -> dict[Any, Any]:
     """A copy of `value` (an item's scope or content) with no hidden field name left, nested too.
 
     Removed: mapping keys equal to a hidden name, entries that describe a hidden field (name/column/field/...),
-    and, at the top level, the name/column/field entry itself (with `describing_top`, also every other key that is not a listed
-    word: those are the field's values). Every string goes through `redact`, so a name in free
-    text becomes the display placeholder. When `redact` returns None the text (or number) is a hidden VALUE: that
-    entry, list item or key is removed.
+    and, at the top level, the name/column/field entry itself (with `describing_top`, also every other key when
+    `keep_about_text=False`, or every key not in `keep_at_top` when `keep_about_text=True`). Every string goes through
+    `redact`, so a name in free text becomes the display placeholder. When `redact` returns None the text (or number)
+    is a hidden VALUE: that entry, list item or key is removed.
     """
     hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
-    return dict(_clean_hidden(value, hidden, redact, True, None, key_words(), describing_top=describing_top))
+    return dict(_clean_hidden(
+        value, hidden, redact, True, None, key_words(),
+        about=about, describing_top=describing_top, keep_about_text=keep_about_text,
+    ))
 
 
 def is_hashed_mark(text: str, prefix: str, no_key_label: str) -> bool:
@@ -526,16 +597,20 @@ def is_hashed_mark(text: str, prefix: str, no_key_label: str) -> bool:
 
 def split_hidden_content(
     value: Mapping[Any, Any], hidden_names: Collection[str], *, about: str | None = None, describing_top: bool = True,
-    known_fields: Collection[str] = (),
+    known_fields: Collection[str] = (), keep_about_text: bool = False,
 ) -> tuple[dict[Any, Any], Taken]:
     """(`value` without any hidden field, the withheld (field, value) pairs) - by the SAME walk as `strip_hidden_names`.
 
     Taken: everything that belongs to a hidden field (see `_collect`): below a hidden key, inside a nested entry that describes
-    one, and at the top level when it describes one or when `about` (the hidden field the item's SCOPE is about) says so.
+    one, and at the top level when it describes one or when `about` (the hidden field the item's SCOPE is about) says so
+    (with `keep_about_text=True` for pack/company definitions, listed words stay; with `False`, all except `words.fixed` are taken).
     `known_fields`: the field names we know (selected); a name/column/field entry holding one is a field name, not a value.
     Values are not searched for here; names stay as they are for the gate to clean."""
     hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
     taken: Taken = []
     words = key_words(known_fields)
-    cleaned = _clean_hidden(dict(value), hidden, lambda text: text, True, taken, words, about=about, describing_top=describing_top)
+    cleaned = _clean_hidden(
+        dict(value), hidden, lambda text: text, True, taken, words,
+        about=about, describing_top=describing_top, keep_about_text=keep_about_text,
+    )
     return dict(cleaned), taken

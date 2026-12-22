@@ -175,8 +175,12 @@ class _Cleaner:
                 out.append(cleaned)
         return out
 
-    def mapping(self, value: Mapping[Any, Any], *, describing_top: bool = True) -> dict[Any, Any]:
-        return sensitive.strip_hidden_names(value, self.names, self.redact, describing_top=describing_top)
+    def mapping(
+        self, value: Mapping[Any, Any], *, about: str | None = None, describing_top: bool = True, keep_about_text: bool = False
+    ) -> dict[Any, Any]:
+        return sensitive.strip_hidden_names(
+            value, self.names, self.redact, about=about, describing_top=describing_top, keep_about_text=keep_about_text
+        )
 
     def date(self, value: _dt.date | None) -> _dt.date | None:
         return None if value is not None and self.has_value(value.isoformat()) else value
@@ -280,9 +284,13 @@ def _check_app_formats(item: km.KnowledgeItem, cleaner: _Cleaner) -> None:
 
 def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cleaner) -> km.KnowledgeItem:
     _check_app_formats(item, cleaner)
+    if sensitive.has_hidden_table_form(item.content, cleaner.names) or sensitive.has_hidden_table_form(item.scope, cleaner.names):
+        raise GateRefused(MSG_REFUSED)
+    about = sensitive.about_hidden_field(item.content, item.scope, cleaner.names)
+    keep_text = sensitive.is_definition_source(item.source)
     cleaned_id = cleaner.redact(item.item_id)
     scope_rest = {k: v for k, v in item.scope.items() if k != _JOIN_KEY}
-    scope = cleaner.mapping(scope_rest, describing_top=False)
+    scope = cleaner.mapping(scope_rest, describing_top=False, keep_about_text=keep_text)
     if _JOIN_KEY in item.scope:
         scope = {_JOIN_KEY: item.scope[_JOIN_KEY], **scope}
     update: dict[str, Any] = {
@@ -298,8 +306,11 @@ def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cl
         "unusable_reason": cleaner.text(item.unusable_reason, required=False),
     }
     cleaner.emptied = False
-    update["content"] = cleaner.mapping(item.content)
-    if cleaner.emptied and _has_text(item.content.get("text")) and not _has_text(update["content"].get("text")):
+    update["content"] = cleaner.mapping(item.content, about=about, keep_about_text=keep_text)
+    if about is not None and not keep_text:
+        update["usable"] = False
+        update["unusable_reason"] = MSG_REFUSED
+    elif cleaner.emptied and _has_text(item.content.get("text")) and not _has_text(update["content"].get("text")):
         # Nothing is left of the answer text after cleaning: the item is marked so that no answer is built from it (refused at release).
         update["usable"] = False
         update["unusable_reason"] = EMPTIED
