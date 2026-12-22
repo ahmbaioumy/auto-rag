@@ -373,23 +373,63 @@ def cut_hidden_values(text: str, record: Mapping[str, Any], marker: str) -> str:
 # stored, the slot is removed completely, at every level: "" cannot be told apart from a value that is really empty.
 
 _NAME_KEYS = ("name", "column", "field", "measure", "dimension")
+_VALUE_KEYS = ("values", "value", "sample")
 _DROP = object()
 
 
+def _hidden_name_of(value: Mapping[Any, Any], hidden: frozenset[str]) -> str | None:
+    """The hidden field an entry describes (its name/column/field/... entry), or None."""
+    for k in _NAME_KEYS:
+        if isinstance(value.get(k), str) and hidden_key(value[k].strip()) in hidden:
+            return str(value[k])
+    return None
+
+
 def _describes_hidden(value: Mapping[Any, Any], hidden: frozenset[str]) -> bool:
-    return any(isinstance(value.get(k), str) and hidden_key(value[k].strip()) in hidden for k in _NAME_KEYS)
+    return _hidden_name_of(value, hidden) is not None
 
 
-def _clean_hidden(value: Any, hidden: frozenset[str], redact: Callable[[str], str | None], top: bool) -> Any:
+def _collect_scalars(value: Any, taken: list[tuple[str, Any]] | None, name: str) -> None:
+    """Every scalar below `value` is a withheld value of the hidden field `name` (the one place that collects them)."""
+    if taken is None:
+        return
+    if isinstance(value, Mapping):
+        for inner in value.values():
+            _collect_scalars(inner, taken, name)
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            _collect_scalars(inner, taken, name)
+    elif value is not None and not isinstance(value, bool):
+        taken.append((name, value))
+
+
+def _collect_value_keys(entry: Mapping[Any, Any], taken: list[tuple[str, Any]] | None, name: str) -> None:
+    """An entry that describes the hidden field `name`: what sits under its value keys is the field's values."""
+    for key in _VALUE_KEYS:
+        if key in entry:
+            _collect_scalars(entry[key], taken, name)
+
+
+def _clean_hidden(
+    value: Any, hidden: frozenset[str], redact: Callable[[str], str | None], top: bool, taken: list[tuple[str, Any]] | None = None
+) -> Any:
+    """THE walk over a scope or content. With `taken` it also records the values of every hidden field it removes."""
     if isinstance(value, str):
         cleaned_text = redact(value)
         return _DROP if cleaned_text is None else cleaned_text
     if isinstance(value, Mapping):
         if not top and _describes_hidden(value, hidden):
+            _collect_value_keys(value, taken, _hidden_name_of(value, hidden) or "")
             return _DROP  # a nested entry that describes a hidden field
         out: dict[Any, Any] = {}
+        top_name = _hidden_name_of(value, hidden) if top else None  # the whole top level describes a hidden field
+        if top_name is not None:
+            _collect_value_keys(value, taken, top_name)
         for key, inner in value.items():
+            if top_name is not None and key in _VALUE_KEYS:
+                continue  # its values were collected above
             if hidden_key(str(key)) in hidden:
+                _collect_scalars(inner, taken, str(key))
                 continue
             if top and key in _NAME_KEYS and isinstance(inner, str) and hidden_key(inner.strip()) in hidden:
                 continue
@@ -398,14 +438,14 @@ def _clean_hidden(value: Any, hidden: frozenset[str], redact: Callable[[str], st
                 new_key = redact(key)
                 if new_key is None:
                     continue
-            cleaned = _clean_hidden(inner, hidden, redact, False)
+            cleaned = _clean_hidden(inner, hidden, redact, False, taken)
             if cleaned is not _DROP:
                 out.setdefault(new_key, cleaned)
         return out
     if isinstance(value, (list, tuple)):
         # A list entry that is just a hidden name (a column list) is dropped, not replaced by a placeholder.
         kept = [v for v in value if not (isinstance(v, str) and hidden_key(v.strip()) in hidden)]
-        return [c for c in (_clean_hidden(v, hidden, redact, False) for v in kept) if c is not _DROP]
+        return [c for c in (_clean_hidden(v, hidden, redact, False, taken) for v in kept) if c is not _DROP]
     if value is not None and not isinstance(value, bool) and redact(str(value)) is None:
         return _DROP  # a number (or other scalar) that equals a hidden value
     return value
@@ -440,3 +480,20 @@ def is_hashed_mark(text: str, prefix: str, no_key_label: str) -> bool:
     if head == no_key_label:
         return _hex_of(tail, len(uuid.uuid4().hex))
     return _hex_of(head, len(mark_key_id(b""))) and _hex_of(tail, hashlib.sha256().digest_size * 2)
+
+
+def split_hidden_content(
+    value: Mapping[Any, Any], hidden_names: Collection[str], *, describes_hidden: str | None = None
+) -> tuple[dict[Any, Any], list[tuple[str, Any]]]:
+    """(`value` without any hidden field, the withheld (field, value) pairs) - by the SAME walk as `strip_hidden_names`.
+
+    Taken: every scalar below a hidden key, and the value keys of every entry that describes a hidden field, at any level.
+    `describes_hidden` names the hidden field the item's SCOPE is about (then the top-level value keys of its content are that
+    field's values). Values are not searched for here; names stay as they are for the gate to clean."""
+    hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
+    taken: list[tuple[str, Any]] = []
+    work = dict(value)
+    if describes_hidden is not None:
+        _collect_value_keys(work, taken, describes_hidden)
+        work = {k: v for k, v in work.items() if k not in _VALUE_KEYS}
+    return dict(_clean_hidden(work, hidden, lambda text: text, True, taken)), taken

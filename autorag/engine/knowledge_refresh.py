@@ -390,65 +390,30 @@ class DefaultFreshnessPolicy:
         return rc.FreshnessResult(rc.FreshnessDecision.HISTORICAL, snapshot_at, age_hours, None)
 
 
-_VALUE_KEYS = ("values", "value", "sample")
+_SCOPE_NAME_KEYS = ("field", "column", "measure", "dimension")
 
 
 def _split_ready_items(
     items: Sequence[km.KnowledgeItem], hidden_names: Collection[str]
 ) -> tuple[list[km.KnowledgeItem], frozenset[str], list[tuple[str, Any]]]:
-    """Take the values of hidden fields out of ready-made items (structured places only).
+    """Take the values of hidden fields out of ready-made items, wherever they sit (content, nested, scope).
 
     Returns (items without those values, field names the items carried, withheld (field, value) pairs - memory only).
-    The gate (`item_gate.gate_in`) then removes names and every other place that repeats a withheld value.
+    ONE walk does it (`sensitive.split_hidden_content`, the same walk the gate cleans with). The gate
+    (`item_gate.gate_in`) then removes names and every other place that repeats a withheld value.
     """
     hidden = {sensitive.hidden_key(n) for n in hidden_names}
     selected = frozenset(km.normalize_hidden_name(n) for n in _source_fields(items)[0])
     withheld: list[tuple[str, Any]] = []
-
-    def keep(name: Any, value: Any) -> None:
-        for one in value if isinstance(value, (list, tuple)) else [value]:
-            withheld.append((str(name), one))
-
-    def is_hidden(name: Any) -> bool:
-        return isinstance(name, str) and sensitive.hidden_key(name.strip()) in hidden
-
-    def strip_values(name: Any, holder: Mapping[str, Any]) -> dict[str, Any]:
-        out = dict(holder)
-        for key in _VALUE_KEYS:
-            if key in out:
-                keep(name, out.pop(key))
-        return out
-
-    contents: list[dict[str, Any]] = []
-    for ordinal, item in enumerate(items, start=1):
-        content = dict(item.content)
-        for key in ("row", "values"):
-            if isinstance(content.get(key), Mapping):
-                allowed, taken = sensitive.split_hidden_row(content[key], hidden_names, key_column="", ordinal=ordinal)
-                for name, value in taken.items():
-                    keep(name, value)
-                content[key] = allowed
-        if isinstance(content.get("schema"), Mapping):
-            content["schema"] = {
-                name: strip_values(name, meta) if is_hidden(name) and isinstance(meta, Mapping) else meta
-                for name, meta in content["schema"].items()
-            }
-        for key in ("fields", "columns", "dimensions"):
-            if isinstance(content.get(key), (list, tuple)):
-                entries = []
-                for entry in content[key]:
-                    if isinstance(entry, Mapping):
-                        name = entry.get("name") or entry.get("column") or entry.get("field")
-                        if is_hidden(name):
-                            entry = strip_values(name, entry)
-                    entries.append(entry)
-                content[key] = entries
-        for key in ("field", "column", "measure", "dimension"):
-            if is_hidden(item.scope.get(key)):
-                content = strip_values(item.scope[key], content)
-        contents.append(content)
-
-    return [item.model_copy(update={"content": content}) for item, content in zip(items, contents)], selected, withheld
+    out: list[km.KnowledgeItem] = []
+    for item in items:
+        about = next((str(item.scope[k]) for k in _SCOPE_NAME_KEYS if isinstance(item.scope.get(k), str) and sensitive.hidden_key(item.scope[k].strip()) in hidden), None)
+        content, taken = sensitive.split_hidden_content(item.content, hidden_names, describes_hidden=about)
+        _, scope_taken = sensitive.split_hidden_content(item.scope, hidden_names)  # scope is cleaned by the gate; only its values are collected here
+        withheld.extend(taken)
+        withheld.extend(scope_taken)
+        out.append(item.model_copy(update={"content": content}))
+    return out, selected, withheld
 
 
 class RefreshCoordinator:

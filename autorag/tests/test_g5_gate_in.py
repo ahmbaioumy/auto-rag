@@ -14,7 +14,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_store as ks
 from autorag.engine import sensitive
 from autorag.tests.fixtures.g5.refresh_cases import SYNTHETIC_PRINCIPALS
-from autorag.tests.test_g5_refresh import _assert_hidden_absent, _kr, _store_settings, _stored_parsed
+from autorag.tests.test_g5_refresh import _assert_hidden_absent, _kr, _privacy_answer, _store_settings, _stored_parsed
 
 _HIDDEN = ("customer_id", "birth")
 
@@ -236,7 +236,7 @@ def test_publish_cleans_an_unknown_key_three_levels_deep(tmp_path: Path) -> None
     kr = _kr()
     store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
     coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
-    deep = {"text": "Queue open", "row": {"fact": "open"}, "a": {"b": {"c": {"customer_id": "x", "note": "Cedar Desk"}}}}
+    deep = {"text": "Queue open", "row": {"fact": "open"}, "a": {"b": {"c": {"customer_id": "Cedar Desk", "note": "Call Cedar Desk"}}}}
     item = _plain_item().model_copy(update={"content": deep})
     pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "nest-1")
     assert pub.published
@@ -311,3 +311,41 @@ def test_publish_with_an_oserror_reading_an_active_generation_file_is_not_a_priv
     assert hit
     assert not pub.published and pub.message_id != "MSG-PRV-01"
     assert store.active_generation() == first.generation
+
+
+def _walk_world(tmp_path: Path, *, content: dict, scope: dict | None = None):
+    from datetime import datetime as _datetime
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_r",))
+    loader = lambda cfg, reader: _HIDDEN  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+    item = _plain_item().model_copy(update={"subject": "Call Cedar Desk", "content": content, **({"scope": scope} if scope else {})})
+    pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "walk-1")
+    assert pub.published
+    return store, orch, pub, _datetime
+
+
+@pytest.mark.parametrize("where", ["nested", "top_level", "scope"])
+def test_a_hidden_value_is_collected_wherever_its_field_sits_and_leaves_subject_and_notes(tmp_path: Path, where: str) -> None:
+    """Fix16 B. On 582696a the value was only collected from known places, so 'Cedar Desk' stayed in subject and note:
+    `_assert_hidden_absent` fails at the (item, ('subject',), value, 'Cedar Desk') check (scope variant: same)."""
+    from datetime import timezone as _tz
+
+    base = {"text": "Call Cedar Desk", "row": {"fact": "open"}, "note": "Call Cedar Desk"}
+    scope = None
+    if where == "nested":
+        content = {**base, "a": {"b": {"c": {"customer_id": "Cedar Desk", "note": "Call Cedar Desk"}}}}
+    elif where == "top_level":
+        content = {**base, "customer_id": "Cedar Desk"}
+    else:
+        content, scope = base, {"source_id": "src_r", "customer_id": "Cedar Desk"}
+    store, orch, pub, dt = _walk_world(tmp_path, content=content, scope=scope)
+    _assert_hidden_absent(_stored_parsed(store, pub.generation), names=("customer_id", "birth"), values=("Cedar Desk",))
+    res = _privacy_answer(orch, ("src_r",), dt.now(_tz.utc))
+    marker = cfg_mod.ConfigService().get_message("MSG-PRV-05")
+    assert "cedar" not in res.answer.casefold() and "cedar" not in " ".join(res.evidence_ids).casefold()  # answer(): refused or marked
+    assert not res.allowed or marker in res.answer
