@@ -161,6 +161,7 @@ class TestAdapterCounterHelpers(unittest.TestCase):
             "profile_delete_hresult": -2147024891,
         }
         teardowns = iter([clean_td, failed_retry_td])
+        teardown_calls: list[dict] = []
 
         class _FakeWorker:
             def __init__(self) -> None:
@@ -176,7 +177,9 @@ class TestAdapterCounterHelpers(unittest.TestCase):
                 return 0
 
             def teardown(self) -> dict:
-                return dict(self._td)
+                td = dict(self._td)
+                teardown_calls.append(td)
+                return td
 
         def _fake_outside(_script: Path, cmd: dict, _if_idx: int, _all_idx: list[int]) -> dict:
             mode = cmd["mode"]
@@ -209,20 +212,29 @@ class TestAdapterCounterHelpers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_path = Path(tmp) / "evidence.json"
             with (
-                mock.patch.object(acp, "find_route_interface_index", return_value=7),
-                mock.patch.object(acp, "list_all_adapter_indices", return_value=[7]),
+                mock.patch.object(acp, "find_active_adapter_index", autospec=True, return_value=7) as mock_find,
+                mock.patch.object(acp, "list_all_adapter_indices", autospec=True, return_value=[7]) as mock_list,
                 mock.patch.object(
                     acp,
-                    "read_adapter_meta",
+                    "read_adapter_counters",
+                    autospec=True,
                     return_value={"InterfaceIndex": 7, "Alias": "Eth", "Description": "Fake", "Type": 6, "OperStatus": 1},
-                ),
-                mock.patch.object(acp, "_run_outside", side_effect=_outside_wrapper),
-                mock.patch.object(acp, "_run_inside_batch", side_effect=_fake_inside),
-                mock.patch.object(acp.acw, "launch_worker", side_effect=lambda **_kw: _FakeWorker()),
+                ) as mock_read,
+                mock.patch.object(acp, "_run_outside", autospec=True, side_effect=_outside_wrapper) as mock_out,
+                mock.patch.object(acp, "_run_inside_batch", autospec=True, side_effect=_fake_inside) as mock_in,
+                mock.patch.object(acp.acw, "launch_worker", autospec=True, side_effect=lambda **_kw: _FakeWorker()) as mock_launch,
             ):
                 rc = acp.main(["--targets", "203.0.113.1", "--count", "2000", "--runs", "1", "--output", str(out_path)])
             rep = json.loads(out_path.read_text(encoding="utf-8"))
 
+        mock_find.assert_called()
+        mock_list.assert_called()
+        mock_read.assert_called()
+        mock_out.assert_called()
+        mock_in.assert_called()
+        mock_launch.assert_called()
+        self.assertEqual(mock_launch.call_count, 2)
+        self.assertEqual(len(teardown_calls), 2)
         self.assertNotEqual(rc, 0)
         self.assertEqual(len(rep["teardowns"]), 2)
         self.assertFalse(rep["teardown_clean"])
