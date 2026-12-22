@@ -94,9 +94,8 @@ class TestPathAllowLexicalRejection(unittest.TestCase):
     ]
 
     def test_lexical_rejects_all_forms_without_touching_filesystem(self) -> None:
+        # F5: NO warm-up call! Brand-new ConfigService + cold lexical rejection must touch ZERO files.
         svc = ConfigService()
-        # Warm config loader so the test monitors filesystem calls made by path validation itself.
-        path_allow._rules(svc)
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             for label, raw in self.BAD_CASES:

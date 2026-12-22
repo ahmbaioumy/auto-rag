@@ -16,6 +16,30 @@ import re
 from pathlib import Path
 from typing import Any
 
+from autorag.tools.config_loader import load_proof_config
+
+_G1_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
+_PATH_ALLOW_RULE_KEYS = (
+    "drive_fixed_type",
+    "reparse_point_attr",
+    "url_scheme_pattern",
+    "drive_abs_pattern",
+    "drive_rel_pattern",
+    "unc_prefix_pattern",
+    "device_nt_pattern",
+    "parent_segment",
+    "windows_drive_prefix_len",
+    "forbidden_chars",
+    "path_separator_fwd",
+    "path_separator_back",
+    "ads_separator",
+    "reasons",
+)
+# Loaded once at module import so cold first-call lexical rejection performs ZERO filesystem access.
+_STARTUP_RULES: dict[str, Any] = {
+    k: load_proof_config(_G1_CONFIG_PATH)["path_allow"][k] for k in _PATH_ALLOW_RULE_KEYS
+}
+
 
 class PathRejectedError(ValueError):
     """Raised when a candidate path fails the shared ALLOW validator."""
@@ -26,35 +50,16 @@ class PathRejectedError(ValueError):
         self.reason = reason
 
 
-def _rules(svc: Any) -> dict[str, Any]:
+def _rules(svc: Any | None) -> dict[str, Any]:
+    if svc is None:
+        return _STARTUP_RULES
     cached = getattr(svc, "_path_allow_rules", None)
     if cached is not None:
         return cached
-    keys = (
-        "drive_fixed_type",
-        "reparse_point_attr",
-        "url_scheme_pattern",
-        "drive_abs_pattern",
-        "drive_rel_pattern",
-        "unc_prefix_pattern",
-        "device_nt_pattern",
-        "parent_segment",
-        "windows_drive_prefix_len",
-        "forbidden_chars",
-        "path_separator_fwd",
-        "path_separator_back",
-        "ads_separator",
-        "reasons",
-    )
-    loaded = {k: svc.engine_setting("path_allow", k) for k in keys}
-    try:
-        setattr(svc, "_path_allow_rules", loaded)
-    except AttributeError:
-        pass
-    return loaded
+    return _STARTUP_RULES
 
 
-def _cfg(svc: Any, key: str) -> Any:
+def _cfg(svc: Any | None, key: str) -> Any:
     return _rules(svc)[key]
 
 
@@ -173,13 +178,17 @@ def validate_path(
     if is_unc:
         return Path(text)
 
-    candidate = Path(text)
-    is_relative = not candidate.is_absolute()
-    base_resolved = base.resolve()
-    joined = (base_resolved / candidate) if is_relative else candidate
-
     reparse_attr = int(_cfg(svc, "reparse_point_attr"))
     fixed_type = int(_cfg(svc, "drive_fixed_type"))
+
+    candidate = Path(text)
+    is_relative = not candidate.is_absolute()
+
+    # Check base reparse ancestors BEFORE calling base.resolve().
+    if is_relative:
+        _check_no_reparse_ancestors(Path(os.path.normpath(str(base))), reparse_attr, _reason(svc, "reparse_point"))
+    base_resolved = base.resolve()
+    joined = (base_resolved / candidate) if is_relative else candidate
 
     # Check lexical parent traversal / containment BEFORE resolving reparse points.
     parent_seg = str(_cfg(svc, "parent_segment"))
