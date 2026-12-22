@@ -2571,3 +2571,49 @@ def test_g5_ready_made_watermark_from_hidden_or_unknown_field_never_leaves(tmp_p
 def test_g5_ready_made_watermark_from_declared_clean_field_is_kept(tmp_path: Path) -> None:
     store, _, pub = _watermark_world(tmp_path, "wm-clean-1", watermark_fields=("updated_at",))
     assert store.watermarks(pub.generation)["src_w"] == "wm-clean-1"
+
+
+# ---- fix10d: the hide list in force at PUBLISH applies to the whole capture, watermark included ----
+
+
+def test_g5_field_hidden_between_capture_and_publish_ready_made(tmp_path: Path) -> None:
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_w",))
+    hidden: list[str] = []
+    loader = lambda cfg, reader: tuple(hidden)  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    item = km.KnowledgeItem(
+        item_id="ev-CUST-7731", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
+        subject="Queue for CUST-7731", scope={"source_id": "src_w", "column": "fact"},
+        content={"text": "Queue for CUST-7731", "row": {"customer_ref": "CUST-7731", "fact": "Queue Elm"}},
+        source=km.ItemSource(kind="sql", locator="src_w"), provenance=km.Provenance(item_sha256="a" * 64), version=1,
+    )
+    # The watermark is declared to come from customer_ref, which is NOT hidden yet.
+    cap = coord.build_capture("src_w", [item], "WM-7731", "c-7731", complete=True, watermark_fields=("customer_ref",))
+    assert cap.cursor.watermark == "WM-7731"
+    hidden.append("customer_ref")  # the admin hides it before publication
+    pub = coord.publish([cap], "late-hide")
+    assert pub.published
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+    res = _privacy_answer(orch, ("src_w",), datetime.now(timezone.utc))
+    shown = " ".join([res.answer or "", res.historical_label or "", *res.evidence_ids, repr(res.handoff)])
+    stored = _stored_items(store, pub.generation) + json.dumps(store.watermarks(pub.generation)) + json.dumps(store.source_cursors())
+    assert res.allowed
+    for text in (shown, stored):
+        assert "7731" not in text
+    row = json.loads((store.gen_dir(pub.generation) / "source_classifications.json").read_text(encoding="utf-8"))["src_w"]
+    assert "customer_ref" in row["hide_list"]  # the generation records the hide list it was built with
+
+
+def test_g5_sql_capture_with_field_hidden_before_publish_is_refused(tmp_path: Path) -> None:
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    hidden: list[str] = []
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: tuple(hidden))
+    cap = _hidden_capture(coord, tmp_path / "sql1")
+    hidden.append("label")  # items were built with label values: they cannot be re-split, so nothing is published
+    pub = coord.publish([cap], "late-hide-sql")
+    assert not pub.published and pub.message_id == "MSG-PRV-01"
+    assert store.active_generation() is None

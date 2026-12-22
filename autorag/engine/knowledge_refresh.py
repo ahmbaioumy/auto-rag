@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -29,6 +30,7 @@ _SNAPSHOTS_FILE_NAME = "source_snapshots.json"
 _DISCOVERY_SNAPSHOT_NAME = "snapshot.json"
 _SOURCE_CLASSIFICATIONS_NAME = "source_classifications.json"
 _HIDDEN_NAMES_NAME = "hidden_names.json"
+_HASHED_MARK = "wm-h-"
 _RUN_FAILED = "failed"
 _DEFAULT_ACL_VERSION = "v0"
 _MSG_PRIVACY = "MSG-PRV-01"
@@ -414,6 +416,8 @@ class RefreshCoordinator:
         self._capture_errors: dict[str, str] = {}
         # per source: (hide list used to build the items, captured columns, withheld values - memory only)
         self._capture_hidden: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
+        # per source: the fields the watermark was declared to come from (publish re-checks them against the hide list)
+        self._capture_wm_fields: dict[str, frozenset[str]] = {}
 
     def _hide_list(self, cfg: EngineConfig, read_file: Callable[[str], bytes | None]) -> frozenset[str]:
         """The admin hide list in force now: settings, the active generation's snapshot and pack file, the loader."""
@@ -436,6 +440,17 @@ class RefreshCoordinator:
         with self.store.reader_for(active) as reader:
             gen_dir = self.store.gen_dir(active)
             return self._hide_list(cfg, lambda name: reader.read_file(name) if (gen_dir / name).exists() else None)
+
+    def _scrub_capture_marks(self, cap: rc.SourceCapture, hide: frozenset[str]) -> rc.SourceCapture:
+        """Hash the watermark and cursor when a field they were built from is hidden at publish time."""
+        fields = self._capture_wm_fields.get(cap.source_id)
+        mark = cap.cursor.watermark
+        if fields is None or not (fields & hide) or mark is None or mark.startswith(_HASHED_MARK):
+            return cap
+        cursor = cap.cursor.cursor
+        new_cursor = None if cursor is None else "cur-h-" + hashlib.sha256(cursor.encode("utf-8")).hexdigest()
+        new_mark = _HASHED_MARK + hashlib.sha256(mark.encode("utf-8")).hexdigest()
+        return dataclasses.replace(cap, cursor=rc.SourceCursor(cap.source_id, new_cursor, new_mark))
 
     def _scrub_watermark(self, watermark: str, fields: Collection[str] | None) -> str:
         """Hash a caller-supplied watermark unless it is declared to come only from fields that are not hidden."""
@@ -467,6 +482,9 @@ class RefreshCoordinator:
         """
         ts: datetime | None = datetime.now(timezone.utc) if snapshot_at is _UNSET else snapshot_at  # type: ignore[assignment]
         watermark = self._scrub_watermark(watermark, watermark_fields)
+        self._capture_wm_fields.pop(source_id, None)
+        if watermark_fields is not None:
+            self._capture_wm_fields[source_id] = frozenset(km.normalize_hidden_name(str(f)) for f in watermark_fields)
         self._capture_discovery.pop(source_id, None)
         self._capture_hidden.pop(source_id, None)
         page = rc.CapturedPage(
@@ -667,6 +685,7 @@ class RefreshCoordinator:
             # The watermark may be built from a hidden column: keep change detection, drop the value.
             wm = "wm-h-" + hashlib.sha256(wm.encode("utf-8")).hexdigest()
         self._capture_hidden[source_id] = (hide, captured, withheld_values)
+        self._capture_wm_fields[source_id] = captured
         cur_val = f"cur-{len(all_rows)}-{wm}"
         result = rc.SourceCapture(
             source_id=cap.source_id,
@@ -908,6 +927,15 @@ class RefreshCoordinator:
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             return rc.PublicationResult(False, self.store.active_generation(), (), run_id)
 
+        # The hide list in force NOW applies to the whole capture, the watermark included.
+        try:
+            hide_at_publish = self._hide_list_for_capture(cfg)
+        except Exception as exc:  # fail closed
+            _LOG.error("hide list unreadable at publish: %s", type(exc).__name__)
+            self.store.record_refresh_run(run_id, _RUN_FAILED)
+            return rc.PublicationResult(False, self.store.active_generation(), (), run_id, message_id=_MSG_PRIVACY)
+        captures = [self._scrub_capture_marks(c, hide_at_publish) for c in captures]
+
         updated_ids = {c.source_id for c in captures}
         new_items: list[km.KnowledgeItem] = []
         for cap in captures:
@@ -942,6 +970,16 @@ class RefreshCoordinator:
                 else:
                     new_snaps.pop(cap.source_id, None)
             hide_now = self._hide_list(cfg, read_active_file)
+            for cap in captures:
+                fields = self._capture_wm_fields.get(cap.source_id)
+                raw_mark = cap.cursor.watermark
+                if fields is not None and fields & hide_now and not (raw_mark or "").startswith(_HASHED_MARK):
+                    raise ks.StoreRefusedError(_MSG_PRIVACY)  # hide list grew again during the commit wait
+                if cap.source_id in self._capture_hidden:
+                    used_then, cols, _ = self._capture_hidden[cap.source_id]
+                    if (cols & hide_now) - used_then:
+                        # Items were built with a field that is hidden now; they cannot be re-split: capture again.
+                        raise ks.StoreRefusedError(_MSG_PRIVACY)
             # SQL captures were split row by row already; ready-made items are split here, before storage.
             captured: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
             safe_items: list[km.KnowledgeItem] = []
