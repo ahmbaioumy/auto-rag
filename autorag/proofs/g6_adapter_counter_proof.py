@@ -409,11 +409,22 @@ def classify_target_result(
     *,
     expected_count: int,
     min_outside_ratio: float = 0.8,
-    noise_margin: int = 50,
+    max_noise_ratio: float = 0.25,
+    inside_margin_ratio: float = 0.05,
+    max_inside_ratio: float = 0.25,
 ) -> dict[str, Any]:
     """Derive target wording strictly from measured outside/inside counter evidence."""
+    if expected_count <= 0:
+        return {
+            "status": "HOLD",
+            "wording": "not proven (HOLD — invalid expected_count)",
+            "reasons": ["invalid_expected_count"],
+        }
     modes = ("udp", "icmp", "tcp")
     min_outside = expected_count * min_outside_ratio
+    max_noise = expected_count * max_noise_ratio
+    inside_margin = expected_count * inside_margin_ratio
+    max_inside_burst = expected_count * max_inside_ratio
     noise_runs = target_data.get("noise", [])
     if not noise_runs:
         return {
@@ -421,9 +432,18 @@ def classify_target_result(
             "wording": "not proven (HOLD — missing noise baseline)",
             "reasons": ["missing_noise"],
         }
-    noise_max = max(int(r["adapter_delta"]["OutUcastPkts"]) for r in noise_runs)
-    inside_limit = noise_max + noise_margin
     reasons: list[str] = []
+    for idx, run in enumerate(noise_runs, 1):
+        ad = run["adapter_delta"]
+        if ad.get("wrap_or_reset") or run.get("transport_wrap_or_reset"):
+            reasons.append(f"wrap_noise_r{idx}")
+
+    noise_max = max(int(r["adapter_delta"]["OutUcastPkts"]) for r in noise_runs)
+    if noise_max > max_noise:
+        reasons.append(f"noisy_baseline:{noise_max}>{int(max_noise)}")
+
+    min_outside_above_noise = noise_max + min_outside
+    inside_limit = min(noise_max + inside_margin, max_inside_burst)
 
     for mode in modes:
         out_runs = target_data.get("outside", {}).get(mode, [])
@@ -436,14 +456,20 @@ def classify_target_result(
             ad = run["adapter_delta"]
             if ad.get("wrap_or_reset") or run.get("transport_wrap_or_reset"):
                 reasons.append(f"wrap_outside_{mode}_r{idx}")
-            if int(ad["OutUcastPkts"]) < min_outside:
-                reasons.append(f"weak_outside_{mode}_r{idx}:{ad['OutUcastPkts']}<{int(min_outside)}")
+            out_pkts = int(ad["OutUcastPkts"])
+            if out_pkts < min_outside:
+                reasons.append(f"weak_outside_{mode}_r{idx}:{out_pkts}<{int(min_outside)}")
+            elif out_pkts < min_outside_above_noise:
+                reasons.append(
+                    f"weak_outside_above_noise_{mode}_r{idx}:{out_pkts}<{int(min_outside_above_noise)}"
+                )
         for idx, run in enumerate(in_runs, 1):
             ad = run["adapter_delta"]
             if ad.get("wrap_or_reset") or run.get("transport_wrap_or_reset"):
                 reasons.append(f"wrap_inside_{mode}_r{idx}")
-            if int(ad["OutUcastPkts"]) > inside_limit:
-                reasons.append(f"high_inside_{mode}_r{idx}:{ad['OutUcastPkts']}>{inside_limit}")
+            in_pkts = int(ad["OutUcastPkts"])
+            if in_pkts > inside_limit:
+                reasons.append(f"high_inside_{mode}_r{idx}:{in_pkts}>{int(inside_limit)}")
 
     if reasons:
         return {

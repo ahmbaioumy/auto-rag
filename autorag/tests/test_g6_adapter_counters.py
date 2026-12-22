@@ -36,15 +36,23 @@ class TestAdapterCounterHelpers(unittest.TestCase):
         self.assertIn("icmp_out_msgs", stats)
 
     @staticmethod
-    def _make_target_fixture(*, outside_ucast: int, inside_ucast: int, noise_ucast: int = 20, wrap: bool = False) -> dict:
-        def _run(val: int) -> dict:
+    def _make_target_fixture(
+        *,
+        outside_ucast: int,
+        inside_ucast: int,
+        noise_ucast: int = 20,
+        wrap: bool = False,
+        noise_wrap: bool = False,
+        noise_transport_wrap: bool = False,
+    ) -> dict:
+        def _run(val: int, *, run_wrap: bool = wrap, run_twrap: bool = False) -> dict:
             return {
-                "adapter_delta": {"OutUcastPkts": val, "wrap_or_reset": wrap},
-                "transport_wrap_or_reset": False,
+                "adapter_delta": {"OutUcastPkts": val, "wrap_or_reset": run_wrap},
+                "transport_wrap_or_reset": run_twrap,
             }
 
         return {
-            "noise": [_run(noise_ucast)],
+            "noise": [_run(noise_ucast, run_wrap=noise_wrap, run_twrap=noise_transport_wrap)],
             "outside": {m: [_run(outside_ucast)] for m in ("udp", "icmp", "tcp")},
             "inside": {m: [_run(inside_ucast)] for m in ("udp", "icmp", "tcp")},
         }
@@ -75,6 +83,37 @@ class TestAdapterCounterHelpers(unittest.TestCase):
         res = acp.classify_target_result(data, expected_count=2000)
         self.assertEqual(res["status"], "HOLD")
         self.assertTrue(any(r.startswith("wrap_") for r in res["reasons"]))
+
+    def test_classify_target_sol_noisy_baseline_counterexample_returns_not_proven(self) -> None:
+        # Sol's counterexample: expected 2000, noise 2500, outside 2000, inside 2000 -> must NOT be proven.
+        data = self._make_target_fixture(outside_ucast=2000, inside_ucast=2000, noise_ucast=2500)
+        res = acp.classify_target_result(data, expected_count=2000)
+        self.assertEqual(res["status"], "HOLD")
+        self.assertIn("not proven", res["wording"])
+        self.assertTrue(any(r.startswith("noisy_baseline:") for r in res["reasons"]))
+
+    def test_classify_target_noise_reset_flag_returns_not_proven(self) -> None:
+        data = self._make_target_fixture(outside_ucast=2010, inside_ucast=12, noise_ucast=20, noise_wrap=True)
+        res = acp.classify_target_result(data, expected_count=2000)
+        self.assertEqual(res["status"], "HOLD")
+        self.assertIn("not proven", res["wording"])
+        self.assertIn("wrap_noise_r1", res["reasons"])
+
+        data_tr = self._make_target_fixture(
+            outside_ucast=2010, inside_ucast=12, noise_ucast=20, noise_transport_wrap=True
+        )
+        res_tr = acp.classify_target_result(data_tr, expected_count=2000)
+        self.assertEqual(res_tr["status"], "HOLD")
+        self.assertIn("not proven", res_tr["wording"])
+        self.assertIn("wrap_noise_r1", res_tr["reasons"])
+
+    def test_classify_target_outside_must_rise_above_noise_returns_not_proven(self) -> None:
+        # Outside 1650 passes 0.8*2000=1600 alone, but 1650 - 450 = 1200 < 1600 above its own noise.
+        data = self._make_target_fixture(outside_ucast=1650, inside_ucast=20, noise_ucast=450)
+        res = acp.classify_target_result(data, expected_count=2000)
+        self.assertEqual(res["status"], "HOLD")
+        self.assertIn("not proven", res["wording"])
+        self.assertTrue(any(r.startswith("weak_outside_above_noise_") for r in res["reasons"]))
 
 
 if __name__ == "__main__":
