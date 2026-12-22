@@ -541,7 +541,7 @@ class AppContainerWorker:
         if self._stdout_read is None:
             raise OSError(_err(self._svc, "stdout_closed"))
         chunk_bytes = int(_setting(self._svc, "win32_read_chunk_bytes"))
-        sleep_sec = float(_setting(self._svc, "win32_pipe_read_sleep_ms")) / 1000.0
+        sleep_sec = float(_setting(self._svc, "wait_poll_sec"))
         deadline = time.monotonic() + timeout_sec
         while time.monotonic() < deadline:
             nl = self._read_buf.find(b"\n")

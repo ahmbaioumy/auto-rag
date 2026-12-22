@@ -262,28 +262,162 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
             self.assertEqual(cleared_calls, [p3])
             self.assertEqual(acw.get_pending_cleanup_failures(), [])
 
-    def test_doc_worker_saved_settings_change_runtime_values(self) -> None:
-        """F4: persisted doc_worker.* values from ConfigService must drive runtime behavior (not g1_config.yaml)."""
+    @staticmethod
+    def _svc_with_doc_worker(tmp_dir: str, overrides: dict[str, object]) -> ConfigService:
         import yaml
 
+        cfg_path = Path(tmp_dir) / "user_cfg.yaml"
+        cfg_path.write_text(yaml.safe_dump({"doc_worker": overrides}), encoding="utf-8")
+        return ConfigService(user_config_path=cfg_path)
+
+    def test_saved_active_process_limit_changes_job_limit(self) -> None:
+        """F4 (1/5): saved doc_worker.active_process_limit reaches _assign_job."""
+        acw.clear_pending_cleanup_failures()
+        self.addCleanup(acw.clear_pending_cleanup_failures)
+        seen: dict[str, object] = {}
+
+        def _capture_job(_proc, **kw):
+            seen["active_process_limit"] = kw["active_process_limit"]
+            raise OSError("stop_after_job")
+
         with tempfile.TemporaryDirectory() as tmp:
-            cfg_path = Path(tmp) / "user_cfg.yaml"
-            saved_updates = {
-                "doc_worker": {
-                    "active_process_limit": 3,
-                    "wait_poll_sec": 0.25,
-                    "teardown_wait_sec": 12.0,
-                    "pipe_buffer_bytes": 32768,
-                    "icacls_timeout_sec": 95.0,
-                }
-            }
-            cfg_path.write_text(yaml.safe_dump(saved_updates), encoding="utf-8")
-            svc = ConfigService(user_config_path=cfg_path)
-            self.assertEqual(acw._setting(svc, "active_process_limit"), 3)
-            self.assertAlmostEqual(acw._setting(svc, "wait_poll_sec"), 0.25)
-            self.assertAlmostEqual(acw._setting(svc, "teardown_wait_sec"), 12.0)
-            self.assertEqual(acw._setting(svc, "pipe_buffer_bytes"), 32768)
-            self.assertAlmostEqual(acw._setting(svc, "icacls_timeout_sec"), 95.0)
+            svc = self._svc_with_doc_worker(tmp, {"active_process_limit": 3})
+            root = Path(tmp)
+            work = root / "work"
+            work.mkdir()
+            fake_k32 = mock.MagicMock()
+            fake_k32.InitializeProcThreadAttributeList.return_value = True
+            fake_k32.UpdateProcThreadAttribute.return_value = True
+            fake_k32.CreateProcessW.return_value = True
+            with (
+                mock.patch.object(acw, "_create_or_derive_profile", return_value=(None, "S-1-15-2-41")),
+                mock.patch.object(acw, "_grant_acl", side_effect=lambda p, *_a, **_kw: acw.AclGrant(path=p, sid_str="S-1-15-2-41", rights="(M)", is_dir=True)),
+                mock.patch.object(acw, "_revoke_acl", return_value=True),
+                mock.patch.object(acw, "_delete_profile", return_value=0),
+                mock.patch.object(acw, "_create_inheritable_pipe", return_value=(10, 11)),
+                mock.patch.object(acw, "_set_non_inheritable"),
+                mock.patch.object(acw, "_close_handle"),
+                mock.patch.object(acw, "_assign_job", side_effect=_capture_job),
+                mock.patch("ctypes.windll.kernel32", fake_k32),
+            ):
+                with self.assertRaises(DocRefusal):
+                    acw.launch_worker(
+                        executable=self.python_exe,
+                        args=["-B", "-c", "pass"],
+                        runtime_dirs=[],
+                        model_dirs=[],
+                        input_dirs=[],
+                        work_dir=work,
+                        svc=svc,
+                    )
+            self.assertEqual(seen.get("active_process_limit"), 3)
+
+    def test_saved_wait_poll_sec_changes_read_poll_interval(self) -> None:
+        """F4 (2/5): saved doc_worker.wait_poll_sec drives time.sleep in read_line."""
+        sleeps: list[float] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = self._svc_with_doc_worker(tmp, {"wait_poll_sec": 0.25})
+            wk = acw.AppContainerWorker(
+                profile_name="p", sid_str="s", sid_ptr=None, proc_handle=0,
+                thread_handle=0, job_handle=0, pid=0, stdin_write=0, stdout_read=99,
+                grants=[], svc=svc,
+            )
+            with (
+                mock.patch.object(acw, "_read_available", return_value=b""),
+                mock.patch("time.sleep", side_effect=sleeps.append),
+                mock.patch("time.monotonic", side_effect=[0.0, 0.1, 1.0]),
+            ):
+                with self.assertRaises(TimeoutError):
+                    wk.read_line(timeout_sec=0.5)
+            self.assertEqual(sleeps, [0.25])
+
+    def test_saved_teardown_wait_sec_changes_wait_ms(self) -> None:
+        """F4 (3/5): saved doc_worker.teardown_wait_sec drives WaitForSingleObject ms in teardown."""
+        acw.clear_pending_cleanup_failures()
+        self.addCleanup(acw.clear_pending_cleanup_failures)
+        waited: list[int] = []
+        fake_k32 = mock.MagicMock()
+
+        def _fake_exit_code(_h, ptr):
+            ptr._obj.value = 259  # STILL_ACTIVE
+
+        fake_k32.GetExitCodeProcess.side_effect = _fake_exit_code
+        fake_k32.WaitForSingleObject.side_effect = lambda _h, ms: waited.append(int(ms))
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = self._svc_with_doc_worker(tmp, {"teardown_wait_sec": 12.0})
+            wk = acw.AppContainerWorker(
+                profile_name="p", sid_str="s", sid_ptr=None, proc_handle=42,
+                thread_handle=0, job_handle=0, pid=0, stdin_write=0, stdout_read=0,
+                grants=[], svc=svc,
+            )
+            with (
+                mock.patch("ctypes.windll.kernel32", fake_k32),
+                mock.patch.object(acw, "_close_handle"),
+                mock.patch.object(acw, "_delete_profile", return_value=0),
+            ):
+                wk.teardown()
+            self.assertEqual(waited, [12000])
+
+    def test_saved_pipe_buffer_bytes_changes_create_pipe_size(self) -> None:
+        """F4 (4/5): saved doc_worker.pipe_buffer_bytes reaches _create_inheritable_pipe."""
+        acw.clear_pending_cleanup_failures()
+        self.addCleanup(acw.clear_pending_cleanup_failures)
+        seen_bufs: list[int] = []
+
+        def _capture_pipe(buf_bytes, _inherit_flag, _err):
+            seen_bufs.append(int(buf_bytes))
+            raise OSError("stop_after_pipe")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = self._svc_with_doc_worker(tmp, {"pipe_buffer_bytes": 32768})
+            work = Path(tmp) / "work"
+            work.mkdir()
+            with (
+                mock.patch.object(acw, "_create_or_derive_profile", return_value=(None, "S-1-15-2-44")),
+                mock.patch.object(acw, "_grant_acl", side_effect=lambda p, *_a, **_kw: acw.AclGrant(path=p, sid_str="S-1-15-2-44", rights="(M)", is_dir=True)),
+                mock.patch.object(acw, "_revoke_acl", return_value=True),
+                mock.patch.object(acw, "_delete_profile", return_value=0),
+                mock.patch.object(acw, "_create_inheritable_pipe", side_effect=_capture_pipe),
+            ):
+                with self.assertRaises(DocRefusal):
+                    acw.launch_worker(
+                        executable=self.python_exe,
+                        args=["-B", "-c", "pass"],
+                        runtime_dirs=[],
+                        model_dirs=[],
+                        input_dirs=[],
+                        work_dir=work,
+                        svc=svc,
+                    )
+            self.assertEqual(seen_bufs, [32768])
+
+    def test_saved_icacls_timeout_sec_changes_revoke_timeout(self) -> None:
+        """F4 (5/5): saved doc_worker.icacls_timeout_sec reaches _revoke_acl during teardown."""
+        acw.clear_pending_cleanup_failures()
+        self.addCleanup(acw.clear_pending_cleanup_failures)
+        seen_timeouts: list[float] = []
+
+        def _capture_revoke(_grant, **kw):
+            seen_timeouts.append(float(kw["timeout_sec"]))
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = self._svc_with_doc_worker(tmp, {"icacls_timeout_sec": 95.0})
+            work = Path(tmp) / "work"
+            work.mkdir()
+            wk = acw.AppContainerWorker(
+                profile_name="p", sid_str="s", sid_ptr=None, proc_handle=0,
+                thread_handle=0, job_handle=0, pid=0, stdin_write=0, stdout_read=0,
+                grants=[acw.AclGrant(path=work, sid_str="s", rights="(OI)(CI)(M)", is_dir=True)],
+                svc=svc,
+            )
+            with (
+                mock.patch.object(acw, "_revoke_acl", side_effect=_capture_revoke),
+                mock.patch.object(acw, "has_sid_in_acl", return_value=False),
+                mock.patch.object(acw, "_delete_profile", return_value=0),
+            ):
+                wk.teardown()
+            self.assertEqual(seen_timeouts, [95.0])
 
 
 if __name__ == "__main__":
