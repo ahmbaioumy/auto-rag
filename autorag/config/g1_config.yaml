@@ -339,6 +339,10 @@ doc_ingest:
   xlsx_cell_separator: "\t"
   xlsx_uncached_formula_token: "[uncached_formula]"
   pdf_page_label_prefix: "Page "
+  pdf_unreadable_marker: "[This page has no readable text. It may be an image or a scan and was not read.]"
+  markdown_extensions: [".md", ".markdown"]
+  markdown_fence_pattern: "^ {0,3}(`{3,}|~{3,})"
+  markdown_setext_pattern: "^ {0,3}(=+|-+)[ \\t]*$"
   bytes_per_mb: 1048576
   heading_pattern: "^(#{1,6})[ \\t]+(.+?)[ \\t]*#*[ \\t]*$"
   word_pattern: "\\S+"
@@ -438,6 +442,7 @@ embedding_verify:
   pad_token_key: "pad_token"
   allowed_formats: ["onnx"]
   hash_algorithm: "sha256"
+  model_hash_separator: "\n"
   hash_chunk_bytes: 1048576
   min_dimension: 1
   cpu_provider: "CPUExecutionProvider"

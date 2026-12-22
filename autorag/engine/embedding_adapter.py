@@ -47,6 +47,18 @@ def _sha256_file(path: Path, chunk_bytes: int, algorithm: str) -> str:
     return h.hexdigest().lower()
 
 
+def model_hash_of(artifacts: VerifiedModelArtifacts, svc: ConfigService) -> str:
+    """The one model identity: SHA-256 over every verified artifact hash (model AND tokenizer), name-sorted.
+
+    The same value is stored in the index at rebuild (``model_hash=adapter.model_hash``) and compared at query time.
+    """
+    sep = str(_setting(svc, "model_hash_separator"))
+    digest = hashlib.new(str(_setting(svc, "hash_algorithm")))
+    for rel_name in sorted(artifacts.file_hashes):
+        digest.update(f"{rel_name}{sep}{artifacts.file_hashes[rel_name]}{sep}".encode("utf-8"))
+    return digest.hexdigest().lower()
+
+
 def _extract_entry_hash(entry: Any) -> str | None:
     if isinstance(entry, str):
         return entry.strip().lower()
@@ -272,6 +284,10 @@ class OnnxEmbeddingAdapter:
         return self._artifacts
 
     @property
+    def model_hash(self) -> str:
+        return model_hash_of(self._artifacts, self._svc)
+
+    @property
     def unbounded_tokenizer(self) -> Any:
         return self._unbounded_tokenizer
 
@@ -410,5 +426,6 @@ __all__ = [
     "create_ort_session",
     "load_onnx_adapter",
     "make_unbounded_tokenizer",
+    "model_hash_of",
     "verify_model_manifest",
 ]

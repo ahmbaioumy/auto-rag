@@ -38,6 +38,15 @@ def make_xlsx(path: Path, *, sheets: dict[str, list[list[object]]]) -> Path:
 
 def make_text_pdf(path: Path, *, pages: list[str]) -> Path:
     """Build a minimal valid PDF with Helvetica text streams (extractable by pypdfium2)."""
+    streams = []
+    for page_text in pages:
+        safe = page_text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        streams.append(f"BT /F1 12 Tf 72 720 Td ({safe}) Tj ET")
+    return make_pdf_streams(path, streams=streams)
+
+
+def make_pdf_streams(path: Path, *, streams: list[str]) -> Path:
+    """Build a minimal valid PDF, one page per raw content stream (text, drawing or empty)."""
     objects: list[bytes] = []
 
     def _add(obj_bytes: bytes) -> int:
@@ -49,9 +58,8 @@ def make_text_pdf(path: Path, *, pages: list[str]) -> Path:
     pages_id = 2  # reserved slot after font_id; we'll place Pages at index 1
     objects.append(b"")  # placeholder for pages_id = 2
 
-    for page_text in pages:
-        safe = page_text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        stream_data = f"BT /F1 12 Tf 72 720 Td ({safe}) Tj ET".encode("latin-1", errors="replace")
+    for stream in streams:
+        stream_data = stream.encode("latin-1", errors="replace")
         content_id = _add(
             b"<< /Length " + str(len(stream_data)).encode("ascii") + b" >>\nstream\n" + stream_data + b"\nendstream"
         )

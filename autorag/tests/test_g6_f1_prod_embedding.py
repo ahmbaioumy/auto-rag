@@ -448,6 +448,126 @@ class TestStep3DirectRuntimeAndPadFix(unittest.TestCase):
                 embedding_adapter.load_onnx_adapter(bad_artifacts, svc=svc)
             self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
 
+    def _fake_adapter(self, root: Path, name: str, onnx_bytes: bytes, svc: ConfigService):
+        """A real OnnxEmbeddingAdapter (mocked session) over verified artifacts; dimension 4."""
+        import numpy as np
+
+        class _FakeInp:
+            def __init__(self, n: str) -> None:
+                self.name = n
+
+        class _FakeSession:
+            def get_inputs(self):
+                return [_FakeInp("input_ids"), _FakeInp("attention_mask")]
+
+            def run(self, _out, feeds):
+                ids = feeds["input_ids"]
+                hidden = np.stack([ids + 1.0, ids * 2.0 + 3.0, ids % 5 + 1.0, ids + 7.0], axis=-1).astype(np.float32)
+                return [hidden]
+
+        mdir = root / name
+        mdir.mkdir()
+        tok_path = mdir / "tokenizer.json"
+        tok_path.write_text(self._minimal_tokenizer_json(), encoding="utf-8")
+        onnx_path = mdir / "model_optimized.onnx"
+        onnx_path.write_bytes(onnx_bytes)
+        pins = {
+            "tokenizer.json": hashlib.sha256(tok_path.read_bytes()).hexdigest(),
+            "model_optimized.onnx": hashlib.sha256(onnx_path.read_bytes()).hexdigest(),
+        }
+        (mdir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "format": "onnx",
+                    "dimension": 4,
+                    "model_file": "model_optimized.onnx",
+                    "tokenizer_file": "tokenizer.json",
+                    "files": pins,
+                }
+            ),
+            encoding="utf-8",
+        )
+        artifacts = embedding_adapter.verify_model_manifest(mdir, expected_hashes=pins, svc=svc)
+        with (
+            mock.patch.object(embedding_adapter, "check_forbidden_network_clients", return_value=[]),
+            mock.patch.object(embedding_adapter, "create_ort_session", return_value=_FakeSession()),
+        ):
+            return embedding_adapter.load_onnx_adapter(artifacts, svc=svc)
+
+    def test_index_and_query_must_use_the_same_model_hash_msg_doc_16(self) -> None:
+        """Two real adapters of the same dimension but different model bytes: only the index's own model may query."""
+        from autorag.engine import doc_ingest
+
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_a = self._fake_adapter(root, "a", b"fake-onnx-A", svc)
+            model_b = self._fake_adapter(root, "b", b"fake-onnx-B", svc)
+            self.assertEqual(model_a.dimension, model_b.dimension)
+            self.assertRegex(model_a.model_hash, r"^[0-9a-f]{64}$")
+            self.assertNotEqual(model_a.model_hash, model_b.model_hash)
+
+            text = "short sentence"
+            parent = doc_ingest.ParentPassage(
+                parent_id="d1:s:0", doc_id="d1", section_label="S", ordinal=0, text=text,
+                allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            )
+            piece = doc_ingest.PieceItem(
+                piece_id="d1:s:0#p0", parent_id="d1:s:0", doc_id="d1", ordinal=0, text=text, search_text=text,
+                structure="S", token_count=2, allowed_roles=("analyst",), deny_roles=(), admin_only=False,
+                authoritative=False, start_offset=0, end_offset=len(text),
+            )
+            cut = doc_ingest.CutResult(mode="tokens", parents=(parent,), pieces=(piece,), gated_sha256="1" * 64)
+            vec = model_a.embed([text])
+            analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+
+            idx = doc_index.DocIndex(":memory:", svc=svc)
+            self.addCleanup(idx.close)
+            idx.add_passages_and_pieces(cut, vectors=vec, model_hash=model_a.model_hash)
+            self.assertEqual(idx.index_status()["model_hash"], model_a.model_hash)
+
+            self.assertEqual([h.doc_id for h in idx.grouped_search("short", analyst, limit=5, provider=model_a)], ["d1"])
+
+            with mock.patch.object(model_b, "embed", wraps=model_b.embed) as b_embed:
+                with self.assertRaises(DocRefusal) as ctx_b:
+                    idx.grouped_search("short", analyst, limit=5, provider=model_b)
+            self.assertEqual(ctx_b.exception.message_id, "MSG-DOC-16")
+            b_embed.assert_not_called()
+
+            # A ready query vector needs its model hash too.
+            with self.assertRaises(DocRefusal) as ctx_none:
+                idx.grouped_search("short", analyst, limit=5, query_vector=vec[0])
+            self.assertEqual(ctx_none.exception.message_id, "MSG-DOC-16")
+            with self.assertRaises(DocRefusal) as ctx_other:
+                idx.grouped_search("short", analyst, limit=5, query_vector=vec[0], query_model_hash=model_b.model_hash)
+            self.assertEqual(ctx_other.exception.message_id, "MSG-DOC-16")
+            self.assertEqual(
+                [h.doc_id for h in idx.grouped_search(
+                    "short", analyst, limit=5, query_vector=vec[0], query_model_hash=model_a.model_hash)],
+                ["d1"],
+            )
+
+            # A provider without a hash is refused.
+            class _NoHashProvider(doc_index.EmbeddingProvider):
+                @property
+                def dimension(self) -> int:
+                    return 4
+
+                def embed(self, texts):
+                    return model_a.embed(list(texts))
+
+            with self.assertRaises(DocRefusal) as ctx_nohash:
+                idx.grouped_search("short", analyst, limit=5, provider=_NoHashProvider())
+            self.assertEqual(ctx_nohash.exception.message_id, "MSG-DOC-16")
+
+            # A tokens index that stored no hash cannot be queried with a vector at all.
+            idx_nohash = doc_index.DocIndex(":memory:", svc=svc)
+            self.addCleanup(idx_nohash.close)
+            idx_nohash.add_passages_and_pieces(cut, vectors=vec)
+            with self.assertRaises(DocRefusal) as ctx_stored:
+                idx_nohash.grouped_search("short", analyst, limit=5, provider=model_a)
+            self.assertEqual(ctx_stored.exception.message_id, "MSG-DOC-16")
+
     def test_no_fastembed_or_network_clients(self) -> None:
         from autorag.engine import embedding_adapter
 

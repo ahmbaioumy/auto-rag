@@ -68,6 +68,7 @@ class ExtractedSection:
     text: str
     has_uncached_formula: bool = False
     uncached_formula_cells: tuple[str, ...] = ()
+    unreadable: bool = False  # fixed "not read" marker page: kept out of keyword search, shown in parent text
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ class ExtractedDocument:
     sections: tuple[ExtractedSection, ...]
     text: str
     raw_sha256: str
+    unread_pages: tuple[int, ...] = ()  # 1-based PDF page numbers that held objects but no readable text
 
 
 @dataclass(frozen=True)
@@ -318,10 +320,36 @@ def _validate_ooxml_archive(raw: bytes, *, path: Path, svc: ConfigService) -> No
         refuse(svc, "MSG-DOC-05", name=path.name)
 
 
+def _docx_table_lines(table: Any, cell_sep: str) -> list[str]:
+    """One line per row (today's cell format); nested tables follow the row that holds them."""
+    from docx.table import Table
+
+    lines: list[str] = []
+    for row in table.rows:
+        cells: list[str] = []
+        nested: list[str] = []
+        seen: list[Any] = []
+        for cell in row.cells:
+            txt = cell.text.strip()
+            if txt:
+                cells.append(txt)
+            if any(cell._tc is prev for prev in seen):  # merged cells repeat the same cell
+                continue
+            seen.append(cell._tc)
+            for inner in cell.iter_inner_content():
+                if isinstance(inner, Table):
+                    nested.extend(_docx_table_lines(inner, cell_sep))
+        if cells:
+            lines.append(cell_sep.join(cells))
+        lines.extend(nested)
+    return lines
+
+
 def _extract_docx(path: Path, raw: bytes, svc: ConfigService) -> tuple[ExtractedSection, ...]:
     _validate_ooxml_archive(raw, path=path, svc=svc)
     try:
         import docx
+        from docx.table import Table
 
         document = docx.Document(io.BytesIO(raw))
     except Exception:
@@ -330,11 +358,15 @@ def _extract_docx(path: Path, raw: bytes, svc: ConfigService) -> tuple[Extracted
     sections: list[ExtractedSection] = []
     current_label = path.stem
     buf: list[str] = []
-    for para in document.paragraphs:
-        txt = para.text.strip()
+    cell_sep = str(_setting(svc, "xlsx_cell_separator"))
+    for block in document.iter_inner_content():  # paragraphs and tables in document order
+        if isinstance(block, Table):
+            buf.extend(_docx_table_lines(block, cell_sep))
+            continue
+        txt = block.text.strip()
         if not txt:
             continue
-        style_name = getattr(getattr(para, "style", None), "name", "") or ""
+        style_name = getattr(getattr(block, "style", None), "name", "") or ""
         if style_name.startswith("Heading"):
             if buf:
                 sections.append(ExtractedSection(label=current_label, text="\n".join(buf)))
@@ -342,12 +374,6 @@ def _extract_docx(path: Path, raw: bytes, svc: ConfigService) -> tuple[Extracted
             current_label = txt
         else:
             buf.append(txt)
-    cell_sep = str(_setting(svc, "xlsx_cell_separator"))
-    for table in document.tables:
-        for row in table.rows:
-            cells = [c.text.strip() for c in row.cells if c.text.strip()]
-            if cells:
-                buf.append(cell_sep.join(cells))
     if buf:
         sections.append(ExtractedSection(label=current_label, text="\n".join(buf)))
     if not sections:
@@ -428,7 +454,7 @@ def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService) -> tuple[Extracted
                     pass
 
 
-def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[ExtractedSection, ...]:
+def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[tuple[ExtractedSection, ...], tuple[int, ...]]:
     import pypdfium2
 
     pdf = None
@@ -438,15 +464,22 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[ExtractedS
         refuse(svc, "MSG-DOC-05", name=path.name)
 
     page_prefix = str(_setting(svc, "pdf_page_label_prefix"))
+    marker = str(_setting(svc, "pdf_unreadable_marker"))
     sections: list[ExtractedSection] = []
+    unread: list[int] = []  # 1-based numbers of pages with objects but no text
     try:
         for idx, page in enumerate(pdf):
             textpage = None
             try:
                 textpage = page.get_textpage()
                 txt = str(textpage.get_text_range() or "").strip()
+                label = f"{page_prefix}{idx + 1}"
                 if txt:
-                    sections.append(ExtractedSection(label=f"{page_prefix}{idx + 1}", text=txt))
+                    sections.append(ExtractedSection(label=label, text=txt))
+                elif next(iter(page.get_objects()), None) is not None:
+                    # An image, path or form without text is never dropped silently.
+                    sections.append(ExtractedSection(label=label, text=marker, unreadable=True))
+                    unread.append(idx + 1)
             finally:
                 if textpage is not None:
                     textpage.close()
@@ -459,9 +492,64 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[ExtractedS
         if pdf is not None:
             pdf.close()
 
-    if not sections:
+    if not any(not sec.unreadable for sec in sections):
         refuse(svc, "MSG-DOC-02", name=path.name)
-    return tuple(sections)
+    return tuple(sections), tuple(unread)
+
+
+def _split_markdown_sections(text: str, *, stem: str, svc: ConfigService) -> tuple[ExtractedSection, ...]:
+    """Split Markdown at headings (# to ###### and underlined), never inside fenced code.
+
+    Every source line lands in exactly one section (the heading line opens its section), so nothing is lost
+    and a heading without a body stays findable. Text before the first heading is labelled with the file name.
+    """
+    heading_re = re.compile(str(_setting(svc, "heading_pattern")))
+    fence_re = re.compile(str(_setting(svc, "markdown_fence_pattern")))
+    setext_re = re.compile(str(_setting(svc, "markdown_setext_pattern")))
+
+    sections: list[ExtractedSection] = []
+    label = stem
+    buf: list[str] = []
+
+    def flush() -> None:
+        body = "".join(buf).strip()
+        if body:
+            sections.append(ExtractedSection(label=label, text=body))
+
+    lines = text.splitlines(keepends=True)
+    fence: str | None = None
+    para_prev: str | None = None  # previous line when it can be a setext heading text
+    for line in lines:
+        body_line = line.rstrip("\r\n")
+        fence_match = fence_re.match(body_line)
+        if fence is not None:
+            if fence_match and fence_match.group(1)[0] == fence[0] and len(fence_match.group(1)) >= len(fence):
+                fence = None
+            buf.append(line)
+            para_prev = None
+            continue
+        if fence_match:
+            fence = fence_match.group(1)
+            buf.append(line)
+            para_prev = None
+            continue
+        atx = heading_re.match(body_line)
+        if atx:
+            flush()
+            label, buf = atx.group(2).strip(), [line]
+            para_prev = None
+            continue
+        if para_prev is not None and setext_re.match(body_line):
+            # The previous line was plain text: it is the heading, this line its underline.
+            heading_line = buf.pop()
+            flush()
+            label, buf = heading_line.strip(), [heading_line, line]
+            para_prev = None
+            continue
+        buf.append(line)
+        para_prev = line if body_line.strip() else None
+    flush()
+    return tuple(sections) if sections else (ExtractedSection(label=stem, text=text),)
 
 
 def extract_document(
@@ -493,7 +581,10 @@ def extract_document(
             txt = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             refuse(svc, "MSG-DOC-05", name=path.name)
-        secs = (ExtractedSection(label=path.stem, text=txt),)
+        if suffix in [str(e).lower() for e in _setting(svc, "markdown_extensions")]:
+            secs = _split_markdown_sections(txt, stem=path.stem, svc=svc)
+        else:
+            secs = (ExtractedSection(label=path.stem, text=txt),)
         return ExtractedDocument(
             source_path=path,
             format_name=suffix.lstrip("."),
@@ -507,7 +598,15 @@ def extract_document(
     elif suffix == ".xlsx":
         secs = _extract_xlsx(path, raw, svc)
     else:
-        secs = _extract_pdf(path, raw, svc)
+        secs, unread_pages = _extract_pdf(path, raw, svc)
+        return ExtractedDocument(
+            source_path=path,
+            format_name=suffix.lstrip("."),
+            sections=secs,
+            text="\n\n".join(s.text for s in secs if s.text),
+            raw_sha256=digest,
+            unread_pages=unread_pages,
+        )
     joined = "\n\n".join(s.text for s in secs if s.text)
     return ExtractedDocument(
         source_path=path,
@@ -954,6 +1053,8 @@ def cut_passages_and_pieces(
                         seg_overlap=seg_overlap,
                     )
                 for cs, ce, piece_txt, tok_count in slices:
+                    # The fixed "not read" marker is shown in the parent text but never matches a keyword search.
+                    search_body = "" if sec.unreadable else piece_txt
                     pieces.append(
                         PieceItem(
                             piece_id=f"{parent_id}{piece_sep}{piece_ord}",
@@ -961,7 +1062,7 @@ def cut_passages_and_pieces(
                             doc_id=doc_id,
                             ordinal=piece_ord,
                             text=piece_txt,
-                            search_text=normalize_digits(f"{structure}\n{piece_txt}"),
+                            search_text=normalize_digits(f"{structure}\n{search_body}"),
                             structure=structure,
                             token_count=tok_count,
                             allowed_roles=allowed_roles,

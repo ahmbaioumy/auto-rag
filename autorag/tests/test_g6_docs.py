@@ -788,7 +788,7 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
         idx.add_passages_and_pieces(c_hr, vectors=[[1.0, 0.0]] * len(c_hr.pieces), model_hash="m1")
 
         analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
-        hits = idx.grouped_search("budget", analyst, limit=5, query_vector=[1.0, 0.0])
+        hits = idx.grouped_search("budget", analyst, limit=5, query_vector=[1.0, 0.0], query_model_hash="m1")
         self.assertEqual([h.doc_id for h in hits], ["dp"])
         self.assertNotIn("salary", hits[0].text)
 
@@ -857,7 +857,7 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
         with self.assertRaises(doc_ingest.DocRefusal) as ctx_deny:
             idx.parent_text("doc1:s:0", intern)
         self.assertEqual(ctx_deny.exception.message_id, "MSG-DOC-11")
-        self.assertEqual(idx.grouped_search("public_part", intern, limit=5, query_vector=[1.0, 0.0]), [])
+        self.assertEqual(idx.grouped_search("public_part", intern, limit=5, query_vector=[1.0, 0.0], query_model_hash="m1"), [])
 
 
 class TestStep5QuestionLimit(unittest.TestCase):
@@ -2195,7 +2195,7 @@ class TestFix2dOriginalTextParentAndSpeed(unittest.TestCase):
 
         self.assertEqual(idx.grouped_search(secret, analyst, limit=5), [])
         hidden_ids = {p.piece_id for p in cut.pieces if p.own_allowed_roles is not None}
-        meaning_hits = idx.grouped_search(secret, analyst, limit=5, query_vector=[1.0, 0.0])
+        meaning_hits = idx.grouped_search(secret, analyst, limit=5, query_vector=[1.0, 0.0], query_model_hash="m1")
         for h in meaning_hits:
             self.assertNotIn(secret, h.text)
             self.assertTrue(hidden_ids.isdisjoint(h.piece_ids))
@@ -2668,6 +2668,8 @@ class TestFix2hReadTransactionsAndNoWrites(unittest.TestCase):
 
         # Error paths
         class _BoomProvider(doc_index.EmbeddingProvider):
+            model_hash = "tokens"  # the patched meta below answers "tokens" for every key, incl. the stored hash
+
             @property
             def dimension(self) -> int:
                 return 2
@@ -2979,6 +2981,127 @@ class TestFix2hReadTransactionsAndNoWrites(unittest.TestCase):
             idx_reader.grouped_search("gamma", analyst, limit=5, provider=_AlwaysFlipProvider())
         self.assertEqual(ctx_churn.exception.message_id, "MSG-DOC-16")
         self.assertEqual(churn_calls["n"], 2)
+
+
+class TestFix2mExtractionDoesNotDropOrMisplaceContent(unittest.TestCase):
+    """Fix 2m: DOCX document order, PDF pages without text, Markdown sections."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp)
+
+    def test_docx_table_belongs_to_the_heading_above_it(self) -> None:
+        import docx
+
+        document = docx.Document()
+        document.add_heading("Revenue", level=1)
+        table = document.add_table(rows=1, cols=1)
+        table.cell(0, 0).text = "100"
+        document.add_heading("Expenses", level=1)
+        document.add_paragraph("20")
+        path = self.tmp / "order.docx"
+        document.save(str(path))
+
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        by_label = {sec.label: sec.text for sec in doc.sections}
+        self.assertEqual(by_label.get("Revenue"), "100")
+        self.assertEqual(by_label.get("Expenses"), "20")
+
+    def test_docx_nested_table_text_is_read_in_place(self) -> None:
+        import docx
+
+        document = docx.Document()
+        document.add_heading("Revenue", level=1)
+        outer = document.add_table(rows=1, cols=1)
+        cell = outer.cell(0, 0)
+        cell.text = "outer-cell"
+        inner = cell.add_table(rows=1, cols=2)
+        inner.cell(0, 0).text = "nested-a"
+        inner.cell(0, 1).text = "nested-b"
+        document.add_heading("Expenses", level=1)
+        document.add_paragraph("20")
+        path = self.tmp / "nested.docx"
+        document.save(str(path))
+
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        by_label = {sec.label: sec.text for sec in doc.sections}
+        sep = str(self.svc.engine_setting("doc_ingest", "xlsx_cell_separator"))
+        self.assertEqual(by_label.get("Revenue"), "outer-cell\n" + sep.join(["nested-a", "nested-b"]))
+        self.assertEqual(by_label.get("Expenses"), "20")
+
+    def test_pdf_page_without_text_becomes_a_marker_section_not_a_silent_gap(self) -> None:
+        from autorag.tests.fixtures.g6 import builders
+
+        marker = str(self.svc.engine_setting("doc_ingest", "pdf_unreadable_marker"))
+        path = builders.make_pdf_streams(
+            self.tmp / "mixed.pdf",
+            streams=["BT /F1 12 Tf 72 720 Td (alpha words) Tj ET", "0 0 100 100 re f", ""],
+        )
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual([s.label for s in doc.sections], ["Page 1", "Page 2"])  # page 3 holds nothing: skipped
+        self.assertEqual(doc.sections[1].text, marker)
+        self.assertEqual(doc.unread_pages, (2,))
+        self.assertIn(marker, doc.text)
+
+        # Only pages without text (even with a drawing on them): MSG-DOC-02 as before.
+        scan_only = builders.make_pdf_streams(self.tmp / "scan.pdf", streams=["0 0 100 100 re f"])
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+            doc_ingest.extract_document(scan_only, config=self.cfg, svc=self.svc)
+        self.assertEqual(ctx.exception.message_id, "MSG-DOC-02")
+
+        # The marker is shown in the parent text but its words never match a keyword search.
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="dm", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc
+        )
+        marker_pieces = [p for p in cut.pieces if p.text == marker]
+        self.assertEqual(len(marker_pieces), 1)
+        self.assertNotIn("scan", marker_pieces[0].search_text.lower())
+        self.assertIn("page 2", marker_pieces[0].search_text.lower())
+        self.assertTrue(any(marker in par.text for par in cut.parents))
+
+    def test_markdown_is_split_at_headings_outside_code_and_loses_no_text(self) -> None:
+        body = (
+            "Intro line\n"
+            "# Alpha\n"
+            "alpha body\n"
+            "```\n"
+            "# not a heading\n"
+            "```\n"
+            "## Beta\n"
+            "## Empty heading\n"
+            "Setext Title\n"
+            "============\n"
+            "setext body\n"
+        )
+        path = _write(self.tmp, "notes.md", body)
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual(
+            [s.label for s in doc.sections], ["notes", "Alpha", "Beta", "Empty heading", "Setext Title"]
+        )
+        by_label = {s.label: s.text for s in doc.sections}
+        self.assertIn("# not a heading", by_label["Alpha"])
+        self.assertEqual(by_label["Beta"], "## Beta")  # a heading without a body stays findable
+        on_disk = path.read_bytes()  # (Windows writes CRLF; the document text must equal the file text exactly)
+        self.assertEqual(doc.text, on_disk.decode("utf-8"))  # whole text and hash unchanged
+        self.assertEqual(doc.raw_sha256, hashlib.sha256(on_disk).hexdigest())
+        joined = "\n".join(s.text for s in doc.sections)
+        for line in body.splitlines():
+            self.assertIn(line, joined)
+
+        # Parents never cross a section border.
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="dn", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc
+        )
+        self.assertEqual(len(cut.parents), len(doc.sections))
+        alpha_parent = next(p for p in cut.parents if p.section_label == "Alpha")
+        self.assertNotIn("setext body", alpha_parent.text)
+        self.assertNotIn("Intro line", alpha_parent.text)
+
+        # .txt stays one section.
+        txt = _write(self.tmp, "notes.txt", body)
+        self.assertEqual(len(doc_ingest.extract_document(txt, config=self.cfg, svc=self.svc).sections), 1)
 
 
 if __name__ == "__main__":
