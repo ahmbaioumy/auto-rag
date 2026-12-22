@@ -402,6 +402,7 @@ embedding_verify:
   hash_algorithm: "sha256"
   hash_chunk_bytes: 1048576
   min_dimension: 1
+  telemetry_order_error: "disable_telemetry_events_not_before_first_session"
   forbidden_network_modules:
     - "huggingface_hub"
     - "hf_xet"

@@ -171,9 +171,37 @@ def verify_model_manifest(
     )
 
 
+def assert_telemetry_disabled_first(
+    events: list[str] | tuple[str, ...],
+    *,
+    svc: ConfigService | None = None,
+) -> None:
+    """Assert disable_telemetry_events appears strictly before the first InferenceSession."""
+    disable_idx = next((i for i, name in enumerate(events) if name == "disable_telemetry_events"), None)
+    session_idx = next((i for i, name in enumerate(events) if name == "InferenceSession"), None)
+    if session_idx is not None and (disable_idx is None or disable_idx >= session_idx):
+        cfg = svc or ConfigService()
+        raise AssertionError(str(_setting(cfg, "telemetry_order_error")))
+
+
+def create_ort_session(
+    ort_module: Any,
+    model_path: str | Path,
+    *,
+    providers: list[str] | None = None,
+) -> Any:
+    """Disable ONNX Runtime telemetry events BEFORE creating the first InferenceSession."""
+    ort_module.disable_telemetry_events()
+    if providers is not None:
+        return ort_module.InferenceSession(str(model_path), providers=providers)
+    return ort_module.InferenceSession(str(model_path))
+
+
 __all__ = [
     "DocRefusal",
     "VerifiedModelArtifacts",
+    "assert_telemetry_disabled_first",
     "check_forbidden_network_clients",
+    "create_ort_session",
     "verify_model_manifest",
 ]
