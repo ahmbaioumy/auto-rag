@@ -520,19 +520,44 @@ class DocIndex:
     ) -> None:
         target_allowed = set(allowed_roles)
         target_deny = set(deny_roles)
-        for tbl, key_col in ((self._parents, "parent_id"), (self._vectors, "piece_id")):
-            rows = self._conn.execute(
-                f"SELECT {key_col}, allowed_roles, deny_roles, admin_only FROM {tbl} WHERE doc_id = ?",
-                (doc_id,),
-            ).fetchall()
-            for row_key, cur_a, cur_d, cur_adm in rows:
-                narrowed_allowed = sorted(set(json.loads(cur_a)) & target_allowed)
-                widened_deny = sorted(set(json.loads(cur_d)) | target_deny)
-                strict_admin = int(bool(cur_adm) or bool(admin_only))
-                self._conn.execute(
-                    f"UPDATE {tbl} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE {key_col} = ?",
-                    (json.dumps(narrowed_allowed), json.dumps(widened_deny), strict_admin, row_key),
-                )
+        parent_rows = self._conn.execute(
+            f"SELECT parent_id, allowed_roles, deny_roles, admin_only FROM {self._parents} WHERE doc_id = ?",
+            (doc_id,),
+        ).fetchall()
+        parent_rights: dict[str, tuple[set[str], set[str], bool]] = {}
+        for pid, p_a, p_d, p_adm in parent_rows:
+            parent_rights[str(pid)] = (set(json.loads(p_a)), set(json.loads(p_d)), bool(p_adm))
+            self._conn.execute(
+                f"UPDATE {self._parents} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE parent_id = ?",
+                (json.dumps(sorted(target_allowed)), json.dumps(sorted(target_deny)), int(admin_only), pid),
+            )
+
+        piece_rows = self._conn.execute(
+            f"SELECT piece_id, parent_id, allowed_roles, deny_roles, admin_only FROM {self._vectors} WHERE doc_id = ?",
+            (doc_id,),
+        ).fetchall()
+        for piece_id, pid, cur_a, cur_d, cur_adm in piece_rows:
+            cur_a_set = set(json.loads(cur_a))
+            cur_d_set = set(json.loads(cur_d))
+            cur_adm_bool = bool(cur_adm)
+            par_a, par_d, par_adm = parent_rights.get(str(pid), (cur_a_set, cur_d_set, cur_adm_bool))
+            has_stricter_rights = (
+                cur_a_set < par_a
+                or cur_d_set > par_d
+                or (cur_adm_bool and not par_adm)
+            )
+            if has_stricter_rights:
+                new_allowed = sorted(cur_a_set & target_allowed)
+                new_deny = sorted(cur_d_set | target_deny)
+                new_admin = int(cur_adm_bool or bool(admin_only))
+            else:
+                new_allowed = sorted(target_allowed)
+                new_deny = sorted(target_deny)
+                new_admin = int(admin_only)
+            self._conn.execute(
+                f"UPDATE {self._vectors} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE piece_id = ?",
+                (json.dumps(new_allowed), json.dumps(new_deny), new_admin, piece_id),
+            )
 
     def update_document_acl(
         self,
