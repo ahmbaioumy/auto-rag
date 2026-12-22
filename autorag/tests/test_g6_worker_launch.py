@@ -537,6 +537,55 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
         )
         self.assertEqual(acw._format_env_block({}), "\0\0")  # noqa: SLF001
 
+    def test_create_process_failure_logs_winerror_and_records_admin_detail_not_user_text(self) -> None:
+        """Forced CreateProcessW failure records GetLastError (e.g. 203) in log and admin record, not in user text."""
+        acw.clear_pending_cleanup_failures()
+        acw.clear_last_launch_failure()
+        self.addCleanup(acw.clear_pending_cleanup_failures)
+        self.addCleanup(acw.clear_last_launch_failure)
+
+        fake_k32 = mock.MagicMock()
+        fake_k32.InitializeProcThreadAttributeList.return_value = True
+        fake_k32.UpdateProcThreadAttribute.return_value = True
+        fake_k32.CreateProcessW.return_value = False
+        fake_k32.GetLastError.return_value = 203
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            work.mkdir()
+            with (
+                mock.patch.object(acw, "_create_or_derive_profile", return_value=(None, "S-1-15-2-99")),
+                mock.patch.object(
+                    acw,
+                    "_grant_acl",
+                    side_effect=lambda p, *_a, **_kw: acw.AclGrant(path=p, sid_str="S-1-15-2-99", rights="(M)", is_dir=True),
+                ),
+                mock.patch.object(acw, "_revoke_acl", return_value=True),
+                mock.patch.object(acw, "_delete_profile", return_value=0),
+                mock.patch.object(acw, "_create_inheritable_pipe", return_value=(10, 11)),
+                mock.patch.object(acw, "_set_non_inheritable"),
+                mock.patch.object(acw, "_close_handle"),
+                mock.patch("ctypes.windll.kernel32", fake_k32),
+                self.assertLogs(acw._LOG, level="ERROR") as log_ctx,  # noqa: SLF001
+            ):
+                with self.assertRaises(DocRefusal) as ctx:
+                    acw.launch_worker(
+                        executable=self.python_exe,
+                        args=["-B", "-c", "pass"],
+                        runtime_dirs=[],
+                        model_dirs=[],
+                        input_dirs=[],
+                        work_dir=work,
+                        svc=self.svc,
+                    )
+
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
+            self.assertNotIn("203", str(ctx.exception))
+            self.assertTrue(any("203" in line for line in log_ctx.output), log_ctx.output)
+            rec = acw.get_last_launch_failure()
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["winerror"], 203)
+
     def test_child_cannot_import_planted_user_site_package(self) -> None:
         """A planted package under APPDATA/Python/Python312/site-packages is NOT importable in the worker child."""
         if os.name != "nt":

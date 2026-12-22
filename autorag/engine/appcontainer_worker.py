@@ -12,6 +12,7 @@ Uses only Python stdlib + ctypes (no new dependencies, no admin rights / OWN-19)
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import subprocess
 import threading
@@ -26,8 +27,40 @@ from autorag.engine.config import ConfigService
 from autorag.engine.doc_ingest import DocRefusal, refuse
 
 
+_LOG = logging.getLogger(__name__)
 _PENDING_CLEANUP_LOCK = threading.Lock()
 _PENDING_CLEANUP_FAILURES: list[dict[str, Any]] = []
+_LAST_LAUNCH_FAILURE: dict[str, Any] | None = None
+
+
+def get_last_launch_failure() -> dict[str, Any] | None:
+    """Return a copy of the most recent worker launch failure admin record (includes winerror)."""
+    with _PENDING_CLEANUP_LOCK:
+        return dict(_LAST_LAUNCH_FAILURE) if _LAST_LAUNCH_FAILURE is not None else None
+
+
+def clear_last_launch_failure() -> None:
+    """Clear the recorded most recent worker launch failure."""
+    global _LAST_LAUNCH_FAILURE
+    with _PENDING_CLEANUP_LOCK:
+        _LAST_LAUNCH_FAILURE = None
+
+
+def _record_launch_failure(
+    *,
+    error_type: str,
+    winerror: int | None,
+    detail: str,
+    cleanup_issues: list[str],
+) -> None:
+    global _LAST_LAUNCH_FAILURE
+    with _PENDING_CLEANUP_LOCK:
+        _LAST_LAUNCH_FAILURE = {
+            "error_type": error_type,
+            "winerror": winerror,
+            "detail": detail,
+            "cleanup_issues": list(cleanup_issues),
+        }
 
 
 def get_pending_cleanup_failures() -> list[dict[str, Any]]:
@@ -859,7 +892,8 @@ def launch_worker(
             ctypes.byref(pi),
         )
         if not ok:
-            raise OSError(int(kernel32.GetLastError()), _err(svc, "create_process"))
+            winerr = int(kernel32.GetLastError())
+            raise OSError(winerr, _err(svc, "create_process"), None, winerr)
 
         proc_handle = int(pi.hProcess)
         thread_handle = int(pi.hThread)
@@ -903,16 +937,38 @@ def launch_worker(
         raise
     except Exception as exc:
         issues = _cleanup_partial()
+        raw_winerr = getattr(exc, "winerror", None)
+        winerror = int(raw_winerr) if raw_winerr is not None else (
+            int(exc.errno) if isinstance(exc, OSError) and exc.errno is not None else None
+        )
         detail = f"{type(exc).__name__}: {exc}"
+        if winerror is not None:
+            detail = f"{detail} (winerror={winerror})"
         if issues:
             detail = f"{detail}; cleanup={','.join(issues)}"
-        refuse(svc, "MSG-DOC-12", reason=detail)
+        _record_launch_failure(
+            error_type=type(exc).__name__,
+            winerror=winerror,
+            detail=detail,
+            cleanup_issues=issues,
+        )
+        _LOG.error("worker_launch_failed winerror=%s detail=%s", winerror, detail)
+        # Keep numeric winerror out of user-facing MSG-DOC-12 text.
+        if winerror is not None and isinstance(exc, OSError) and exc.strerror:
+            user_reason = str(exc.strerror)
+        else:
+            user_reason = f"{type(exc).__name__}: {exc}"
+        if issues:
+            user_reason = f"{user_reason}; cleanup={','.join(issues)}"
+        refuse(svc, "MSG-DOC-12", reason=user_reason)
 
 
 __all__ = [
     "AclGrant",
     "AppContainerWorker",
+    "clear_last_launch_failure",
     "clear_pending_cleanup_failures",
+    "get_last_launch_failure",
     "get_pending_cleanup_failures",
     "has_sid_in_acl",
     "launch_worker",
