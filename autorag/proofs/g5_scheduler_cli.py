@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
                 owner="system",
                 subject="wake catch-up",
                 scope={"source_id": src_id},
-                content={"text": f"Refreshed {src_id} on wake"},
+                content={"text": f"Refreshed {src_id} on wake", "row": {"fact": f"Refreshed {src_id} on wake"}},
                 source=km.ItemSource(kind="sql", locator=src_id),
                 provenance=km.Provenance(item_sha256="a" * 64),
                 version=1,

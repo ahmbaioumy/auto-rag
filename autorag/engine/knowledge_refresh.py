@@ -437,6 +437,18 @@ class RefreshCoordinator:
             gen_dir = self.store.gen_dir(active)
             return self._hide_list(cfg, lambda name: reader.read_file(name) if (gen_dir / name).exists() else None)
 
+    def _scrub_watermark(self, watermark: str, fields: Collection[str] | None) -> str:
+        """Hash a caller-supplied watermark unless it is declared to come only from fields that are not hidden."""
+        if fields is not None:
+            try:
+                hide = self._hide_list_for_capture(self._config_service.load())
+            except Exception as exc:  # fail closed: an unreadable hide list means "may be hidden"
+                _LOG.error("hide list unreadable while checking a watermark: %s", type(exc).__name__)
+            else:
+                if not any(km.normalize_hidden_name(str(f)) in hide for f in fields):
+                    return watermark
+        return "wm-h-" + hashlib.sha256(watermark.encode("utf-8")).hexdigest()
+
     def build_capture(
         self,
         source_id: str,
@@ -446,8 +458,15 @@ class RefreshCoordinator:
         *,
         complete: bool = True,
         snapshot_at: datetime | None | object = _UNSET,
+        watermark_fields: Collection[str] | None = None,
     ) -> rc.SourceCapture:
+        """Ready-made capture. `watermark_fields` names the source fields the watermark was built from.
+
+        A watermark that may come from a hidden field, or whose origin is unknown (None), is stored as a hash:
+        change detection stays, the caller's value never reaches a freshness line, citation or evidence.
+        """
         ts: datetime | None = datetime.now(timezone.utc) if snapshot_at is _UNSET else snapshot_at  # type: ignore[assignment]
+        watermark = self._scrub_watermark(watermark, watermark_fields)
         self._capture_discovery.pop(source_id, None)
         self._capture_hidden.pop(source_id, None)
         page = rc.CapturedPage(

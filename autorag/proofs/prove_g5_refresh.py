@@ -436,7 +436,7 @@ def _run_completeness_and_crash(tmp_path: Path) -> dict[str, Any]:
     store = ks.KnowledgeStore(_store_settings(tmp_path / "comp_store"))
     coord = kr.RefreshCoordinator(store)
     cap1 = coord.build_capture(_SOURCE_ID, [_make_item("c-1", _SOURCE_ID, "Item 1")], "wm-1", "c1", complete=True)
-    cap_opt = coord.build_capture(_OPTIONAL_SOURCE_ID, [_make_item("p-1", _OPTIONAL_SOURCE_ID, "Policy 1")], "wm-p1", "cp1", complete=True)
+    cap_opt = coord.build_capture(_OPTIONAL_SOURCE_ID, [_make_item("p-1", _OPTIONAL_SOURCE_ID, "Policy 1")], "wm-p1", "cp1", complete=True, watermark_fields=())
     coord.publish([cap1, cap_opt], "run-comp-1")
 
     # 1. Pagination truncation
@@ -487,7 +487,7 @@ def _run_completeness_and_crash(tmp_path: Path) -> dict[str, Any]:
             f"    s = ks.KnowledgeStore(ks.StoreSettings(store_folder=r'{crash_root}', commit_lock_wait_sec=2, rename_retry_count=2, rename_retry_wait_ms=10, process_time_tolerance_sec=5, versions_to_keep=3, max_build_hours=1))",
             "    c = kr.RefreshCoordinator(s)",
             "    item = km.KnowledgeItem(item_id='k-2', kind='definition', authority='data_evidence', trust_level='verified', owner='system', subject='s', scope={'source_id': 'src_sql_live'}, content={'text': 'K2'}, source=km.ItemSource(kind='sql', locator='src_sql_live'), provenance=km.Provenance(item_sha256='a'*64), version=1)",
-            "    cap = c.build_capture('src_sql_live', [item], 'wm-2', 'c2', complete=True)",
+            "    cap = c.build_capture('src_sql_live', [item], 'wm-2', 'c2', complete=True, watermark_fields=())",
             f"    s.kill_hook = lambda step: (Path(r'{ready}').write_text('ready'), time.sleep(60)) if step == {kill_step} else None",
             "    c.publish([cap], 'run-2')",
         ])
@@ -515,7 +515,7 @@ def _run_completeness_and_crash(tmp_path: Path) -> dict[str, Any]:
         fresh = ks.KnowledgeStore(_store_settings(crash_root))
         assert fresh.active_generation() == expect_gen
         fresh_coord = kr.RefreshCoordinator(fresh)
-        cap_replay = fresh_coord.build_capture(_SOURCE_ID, [_make_item("k-2", _SOURCE_ID, "K2")], "wm-2", "c2", complete=True)
+        cap_replay = fresh_coord.build_capture(_SOURCE_ID, [_make_item("k-2", _SOURCE_ID, "K2")], "wm-2", "c2", complete=True, watermark_fields=())
         r1 = fresh_coord.publish([cap_replay], "run-2")
         r2 = fresh_coord.publish([cap_replay], "run-2")
         assert r1.published and r1.generation == 2 and r2.published and r2.generation == 2
