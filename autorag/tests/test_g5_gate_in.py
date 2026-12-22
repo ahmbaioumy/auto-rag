@@ -436,8 +436,8 @@ def test_schema_unknown_key_of_a_hidden_field_counts_as_a_value(tmp_path: Path) 
 
 
 def test_a_nested_schema_block_elsewhere_is_collected_in_full(tmp_path: Path) -> None:
-    """Fix16b (4), form after fix18b: a nested schema block is collected in full; its UNKNOWN key (label) holds a hidden value."""
-    _, _, res = _schema_world(tmp_path, "Read the text carefully", extra={"a": {"schema": {"customer_id": {"label": "text"}}}})
+    """Fix16b (4): only the TOP-LEVEL schema block has harmless keys; 'text' under a nested 'schema' is a hidden value."""
+    _, _, res = _schema_world(tmp_path, "Read the text carefully", extra={"a": {"schema": {"customer_id": {"type": "text"}}}})
     assert "text" not in res.answer.replace("[hidden]", "") and ((not res.allowed and res.message_id == "MSG-PRV-01") or "[hidden]" in res.answer)
     assert not (res.allowed and res.answer == "Read the text carefully")
 
@@ -569,7 +569,7 @@ def _through_the_gates(content: dict, scope: dict, plant: str | None):
 
 
 def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
-    """Fix18b generated test: seeds 0..299 (plain `random.Random(seed)`), depth up to 4, 8 shapes of a hidden field (key, key with
+    """Fix18b/18c generated test: seeds 0..299 (plain `random.Random(seed)`), depth up to 4, 12 shapes of a hidden field (key, key with
     nested / list / key-value, nested entry named by name/column/field, entry two levels deeper, schema entry, scope, top level that
     describes it, scope that is about it). One planted value sits there AND in text and subject: it is nowhere after the gates."""
     import random
@@ -581,7 +581,7 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
         root = {"text": f"Call {plant}", "extra": _rand_tree(rng, 4), "other": _rand_tree(rng, 3)}
         scope = {"source_id": "src_r"}
         node = rng.choice(_dict_nodes(root))
-        shape = seed % 8
+        shape = seed % 12
         if shape == 0:
             node["customer_id"] = rng.choice([plant, {"k": plant}, [plant], {plant: 12}])
         elif shape == 1:
@@ -596,8 +596,16 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
             root["name"], root["example"] = "customer_id", plant
         elif shape == 6:
             scope["column"], root["example"] = "customer_id", plant
-        else:
+        elif shape == 7:
             node["customer_id"] = {plant: {"deeper": [plant]}}
+        elif shape == 8:  # listed words as KEYS below a hidden field: what stands under them is still its value
+            node["customer_id"] = {rng.choice(["text", "row", "where", "meaning", "measure_ref"]): plant}
+        elif shape == 9:
+            node["ent"] = {"name": "customer_id", rng.choice(["text", "where", "meaning"]): plant}
+        elif shape == 10:  # a customer's NAME is a value (name is only skipped when it is a field name we know)
+            node["customer_id"] = {"name": plant}
+        else:
+            node["customer_id"] = {"row": {"k": [plant]}, "text": [plant]}
         _, out = _through_the_gates(root, scope, plant)
         shown = json.dumps(out.model_dump(mode="json"), default=str).casefold()
         if plant.casefold() in shown or "customer_id" in shown:
@@ -621,3 +629,24 @@ def test_generated_contents_without_a_hidden_field_stay_unchanged() -> None:
         if out.content != item.content or out.scope != item.scope or out.subject != item.subject:
             changed.append(seed)
     assert not changed, f"seeds whose content changed: {changed}"
+
+
+def test_generated_short_fixed_words_and_schema_type_never_block_an_answer_word() -> None:
+    """Fix18c opposite: unit/grain content ('day') at their allowed place and `type` ('text') in the top-level schema entry of a
+    hidden field are not values: the answer text 'Per day read the text carefully' keeps both words. The planted value goes."""
+    import random
+
+    bad = []
+    for seed in _SEEDS:
+        rng = random.Random(seed)
+        plant = f"Zq{seed}Planted"
+        root = {
+            "text": "Per day read the text carefully", "extra": _rand_tree(rng, 3),
+            "ent": {"name": "customer_id", "unit": "day", "grain": "day", "example": plant},
+            "schema": {"customer_id": {"type": "text", "sample": plant}, "fact": {"type": "text"}},
+        }
+        _, out = _through_the_gates(root, {"source_id": "src_r"}, None)
+        shown = json.dumps(out.model_dump(mode="json"), default=str).casefold()
+        if out.content.get("text") != "Per day read the text carefully" or plant.casefold() in shown or "customer_id" in shown:
+            bad.append(seed)
+    assert not bad, f"seeds that blocked 'day'/'text' or leaked: {bad}"
