@@ -1,0 +1,76 @@
+Started runs 6..20 of the kill/recover tests under combined load (4 CPU burners + 4 fsync writers, PIDs: `8436,27872,22092,29148,10164,25720,18180,21012`) and waiting for completion.
+### 1) Load Runs 6..20 (Combined with Earlier Runs 1..5)
+
+**Tests executed** (in [test_g3_store.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/autorag/tests/test_g3_store.py#L322-L393)):
+- `test_kill_2_after_files_written_into_staging`
+- `test_kill_3_after_manifest_written_inside_staging`
+- `test_kill_4_with_a_reader_running`
+- `test_kill_5_after_the_meta_transaction_new_generation_is_active`
+- `test_kill_5_recovery_succeeds_with_8_readers_at_the_product_lock_wait`
+- `test_kill_6_after_release_no_lock_remains`
+
+**Verbatim output (runs 6..20 under 4 CPU busy loops + 4 `os.fsync` writers in `%TEMP%\g3load`):**
+```text
+STARTED_LOAD_PIDS=8436,27872,22092,29148,10164,25720,18180,21012
+RUN  6/20: PASS | 8 readers: recover() took 0.19 s, commit_lock_wait_sec=30 | elapsed=51.5s
+RUN  7/20: PASS | 8 readers: recover() took 1.11 s, commit_lock_wait_sec=30 | elapsed=87.0s
+RUN  8/20: PASS | 8 readers: recover() took 0.28 s, commit_lock_wait_sec=30 | elapsed=144.4s
+RUN  9/20: PASS | 8 readers: recover() took 1.81 s, commit_lock_wait_sec=30 | elapsed=202.0s
+RUN 10/20: PASS | 8 readers: recover() took 0.22 s, commit_lock_wait_sec=30 | elapsed=233.5s
+RUN 11/20: PASS | 8 readers: recover() took 0.09 s, commit_lock_wait_sec=30 | elapsed=265.3s
+RUN 12/20: PASS | 8 readers: recover() took 0.20 s, commit_lock_wait_sec=30 | elapsed=295.7s
+RUN 13/20: PASS | 8 readers: recover() took 0.19 s, commit_lock_wait_sec=30 | elapsed=338.4s
+RUN 14/20: PASS | 8 readers: recover() took 0.17 s, commit_lock_wait_sec=30 | elapsed=388.6s
+RUN 15/20: PASS | 8 readers: recover() took 0.41 s, commit_lock_wait_sec=30 | elapsed=438.1s
+RUN 16/20: PASS | 8 readers: recover() took 0.30 s, commit_lock_wait_sec=30 | elapsed=487.2s
+RUN 17/20: PASS | 8 readers: recover() took 0.05 s, commit_lock_wait_sec=30 | elapsed=529.0s
+RUN 18/20: PASS | 8 readers: recover() took 0.30 s, commit_lock_wait_sec=30 | elapsed=568.8s
+RUN 19/20: PASS | 8 readers: recover() took 0.05 s, commit_lock_wait_sec=30 | elapsed=612.5s
+RUN 20/20: PASS | 8 readers: recover() took 0.09 s, commit_lock_wait_sec=30 | elapsed=654.7s
+RUNS_6_TO_20_PASS: 15/15
+MAX_WAIT_6_TO_20: 1.81 s
+TOTAL_ELAPSED_6_TO_20: 654.74 s
+=== STOPPING LOAD PIDS ===
+STOPPED PID 8436
+STOPPED PID 27872
+STOPPED PID 22092
+STOPPED PID 29148
+STOPPED PID 10164
+STOPPED PID 25720
+STOPPED PID 18180
+STOPPED PID 21012
+REMAINING_PIDS=NONE
+```
+
+- **Total Summary (Runs 1..5 + Runs 6..20):** `20/20` PASS (`5/5` + `15/15`)
+- **Max measured wait over all 20 runs:** `1.81 s` (Run 9/20; runs 1..5 max was `0.97 s`)
+- **Load cleanup proof:** All 8 PIDs (`8436, 27872, 22092, 29148, 10164, 25720, 18180, 21012`) stopped; `REMAINING_PIDS=NONE`.
+
+---
+
+### 2) Kit Checks
+
+Working directory: `C:\Users\lenovo\Desktop\Auto_RAG\AutoRAG_Opus_Handoff\auto_rag_v6_4_agent_kit\CX_Knowledge_Assistant_Build_Kit`
+
+- [check_kit.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_kit.py):
+```text
+=== check_kit.py ===
+KIT_CHECK_OK schema_keys=248 locked_keys=22 profiles=2 map_rows=115 doc_refs=415 docs=3 scope="all active *.md (KIT_FILE_MAP HISTORICAL excluded)"
+EXIT_CODE=0
+```
+
+- [check_agent_skills.py](file:///C:/Users/lenovo/Desktop/Auto_RAG/AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/tools/check_agent_skills.py):
+```text
+=== check_agent_skills.py ===
+SKILL_AND_AGENT_FRONTMATTER_OK skills=23 profiles=13 subset=project-fields-only
+EXIT_CODE=0
+```
+
+---
+
+### 3) `git status --short`
+
+```text
+=== TRACKED CHANGES ===
+NONE (only pre-existing untracked ?? entries)
+```

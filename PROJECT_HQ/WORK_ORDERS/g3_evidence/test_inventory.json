@@ -327,7 +327,7 @@
   },
   "result": "PASS",
   "run_info": {
-    "generated": "2026-12-21T23:07:41+00:00",
+    "generated": "2026-12-22T01:51:55+00:00",
     "revision": {
       "bound_file_sha256": {
         "autorag/engine/knowledge_model.py": "00e59aba6bfb46236d727722ef820d718bf576de0ae759917a79fa4e792835ea",
@@ -343,7 +343,7 @@
         "autorag/proofs/prove_g3_knowledge.py": "99ae2696cd9b887fcd249e2cb0d83f3a17345cda5905f1b216c92d4366b91877"
       },
       "changed_tracked_files": 1,
-      "head": "cc8b0618e26f7298c4df535a3713f0206bee3599"
+      "head": "b5caf36b2b9f116ab0fd77530ae43fdd533ec0d6"
     }
   },
   "suites": [
