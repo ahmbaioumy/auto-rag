@@ -34,6 +34,7 @@ compares the tables with the models). Rules:
 from __future__ import annotations
 
 import datetime as _dt
+import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any, NamedTuple
 
@@ -41,7 +42,7 @@ from pydantic import BaseModel
 
 from autorag.engine import knowledge_model as km
 from autorag.engine import sensitive
-from autorag.engine.config import get_message
+from autorag.engine.config import get_engine_setting, get_message
 
 MSG_REFUSED = "MSG-PRV-01"
 # Counted from strings.en.yaml: PRV-01..03 exist, so 04 is the next free id. Text (top PM): "The privacy settings were just
@@ -246,7 +247,33 @@ def _has_text(value: Any) -> bool:
     return False
 
 
+def _is_hash(value: str | None) -> bool:
+    length = int(get_engine_setting("item_gate", "hash_hex_length"))
+    return value is not None and len(value) == length and set(value) <= frozenset("0123456789abcdef")
+
+
+def _check_app_formats(item: km.KnowledgeItem) -> None:
+    """APP fields of a stored item come from the item builder, but an item can be handed in ready-made (A3): they are checked by
+    FORMAT and refused (never cleaned, never copied on trust) when they do not look like what the app writes."""
+    prov = item.provenance
+    if prov is None:
+        return
+    labels = frozenset(str(x) for x in get_engine_setting("item_gate", "hash_source_labels"))
+    dialects = frozenset(str(x) for x in get_engine_setting("item_gate", "dialects"))
+    version = re.compile(str(get_engine_setting("item_gate", "version_pattern")))
+    ok = (
+        (prov.formula_hash is None or _is_hash(prov.formula_hash))
+        and (prov.dialect is None or prov.dialect in dialects)
+        and (prov.sqlglot_version is None or version.fullmatch(prov.sqlglot_version) is not None)
+        and (prov.hash_source is None or prov.hash_source in labels)
+        and all(_is_hash(h.sha256) and (h.hash_source is None or h.hash_source in labels) for h in prov.inputs)
+    )
+    if not ok:
+        raise GateRefused(MSG_REFUSED)
+
+
 def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cleaner) -> km.KnowledgeItem:
+    _check_app_formats(item)
     cleaned_id = cleaner.redact(item.item_id)
     scope_rest = {k: v for k, v in item.scope.items() if k != _JOIN_KEY}
     scope = cleaner.mapping(scope_rest)

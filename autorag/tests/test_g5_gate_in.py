@@ -255,3 +255,34 @@ def test_a_cursor_that_only_starts_like_a_hash_is_still_cleaned(tmp_path: Path) 
     cursor, mark, _ = store.source_cursors()["src_r"]
     assert "cedar" not in (cursor or "").casefold() and "cedar" not in (mark or "").casefold()
     assert "cedar" not in repr(pub).casefold()
+
+
+@pytest.mark.parametrize("prov", [
+    {"dialect": "Cedar Desk"},
+    {"formula_hash": "Cedar Desk"},
+    {"formula_hash": "A" * 64},
+    {"sqlglot_version": "Cedar Desk"},
+    {"hash_source": "Cedar Desk"},
+    {"inputs": [km.InputHash(name="f", sha256="Cedar Desk")]},
+    {"inputs": [km.InputHash(name="f", sha256="b" * 64, hash_source="Cedar Desk")]},
+])
+def test_publish_refuses_app_fields_that_do_not_have_the_app_format(tmp_path: Path, prov: dict) -> None:
+    """A3: these were copied unchecked. Fails on the old code at `assert not pub.published` (the item was stored)."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    item = _plain_item()
+    item = item.model_copy(update={"provenance": item.provenance.model_copy(update=prov)})
+    pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "a3-1")
+    assert not pub.published and pub.message_id == "MSG-PRV-01"
+
+
+def test_publish_accepts_app_fields_in_the_app_format(tmp_path: Path) -> None:
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    item = _plain_item()
+    good = {"dialect": "tsql", "formula_hash": "e" * 64, "sqlglot_version": "27.0.0", "hash_source": "scan",
+            "inputs": [km.InputHash(name="f", sha256="b" * 64, hash_source="computed")]}
+    item = item.model_copy(update={"provenance": item.provenance.model_copy(update=good)})
+    assert coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "a3-2").published
