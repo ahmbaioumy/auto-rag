@@ -28,3 +28,20 @@
 - Rule 2/3: `has_hidden_table_form(content, scope, hidden_names, known_fields)` refuses with `MSG-PRV-01` when (a) a hidden field is named anywhere in content or scope AND a list of lists appears anywhere with at least one element that is not a known field name (pure field-name key lists like `knowledge_import.py:329` stay allowed), OR (b) any mapping holds a list of names containing a hidden name plus another flat list of the same length holding anything other than known field names.
 - Rule 4: `_collect` treats mapping key text in `words.known` as no value (same as `hidden`).
 - Rule 5: `BL-G5-14` added to `PROJECT_HQ/BACKLOG.md` (owner G4, must before the G4 merge).
+
+## Fix 19c (PM decision 2026-12-22: Opus attack findings + K1/K2; author claude-alt Opus, owner exception until 2026-12-25)
+- Commit: `01c30cc` `wo-g5-fix19c-UNTESTED` (on top of `0855095`). Rulings unchanged (18c 1-4 as refined by fix19 1-5 and fix19b 1-2).
+- K1: generated test trees hold no list of lists; a refusal of a non-table shape is a failure; per-shape count of seeds that reached their check must equal all seeds of that shape; 30 shapes x 15 seeds.
+- K2: ONE `sensitive.name_list()` (strings or name entries) used by both table checks; flat values beside names as entries, or beside >= 2 field names in the scope, are refused.
+- Finding 1 (must-fix): field names the walk treats as names (`known`) never come from an item about a hidden field (`_split_ready_items`); `selected` unchanged.
+- Finding 2 (must-fix): pack/definition item about a hidden field keeps only `text` and single-scalar unit/grain/variant/direction.
+- Findings 3, 4, 5, 6, 7 (same length, anywhere), 9, 10: fixed (scope siblings collected; walk uses the display redaction's name test; entry about a hidden field via any direct string value; mixed row lists; technical keys skip only scalars; data item about a hidden field loses subject/additivity, id becomes `<source>-h<n>`).
+- Backlog: `BL-G5-15` (finding 7 different length), `BL-G5-16` (finding 8), `BL-G5-17` (finding 11), `BL-G5-18` (finding 12), `BL-G5-19` (finding 4 qualified names).
+- Changed test lines (`old -> new`, `autorag/tests/test_g5_gate_in.py`; no assert removed or loosened):
+  - `_rand_tree(rng, depth)` -> `_rand_tree(rng, depth, *, lists_of_lists=True, in_list=False)` (default draws unchanged).
+  - generated test: seeds `_SEEDS` (300) / `seed % 21` -> `_GEN_SEEDS` (450) / `seed % 30`; trees `_rand_tree(rng, 4)` / `(rng, 3)` -> same with `lists_of_lists=False`.
+  - shape 13 input: 2 entries -> 4 entries (3 x `{"name": "fact", ...}` + the hidden entry), so it is longer than any random list.
+  - shape 15 input: `top_key = rng.choice(["text", "row", "meaning"])` -> `top_key = "text"` (Rule 2a keeps only `text`; row/meaning under pack are now shape 22, value must be gone).
+  - refusal handling: `except GateRefused: if shape == 15 or message != MSG-PRV-01: fail; continue` (a refusal counted as pass) -> any refusal of a non-table shape = failure; `failures.append((seed, shape))` -> `(seed, shape, why)`; added `assert reached == expected`.
+  - `test_generated_short_fixed_words_and_schema_type_never_block_an_answer_word`: `"extra": _rand_tree(rng, 3)` -> `_rand_tree(rng, 3, lists_of_lists=False)` (the fix19b table rule could refuse the planted `ent` + a random list of lists; asserts unchanged).
+- Probable pre-existing break (not changed, sent to PM per Rule 3): `test_g5_refresh.py:1942` (sql item, scope column `customer_email` hidden) asserts `warm.allowed`; since fix19 Rule 2b such an item is unusable with MSG-PRV-01.
