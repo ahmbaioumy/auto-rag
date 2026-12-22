@@ -2907,5 +2907,5 @@ def test_ready_made_unhiding_a_hidden_field_refuses_until_next_refresh(tmp_path:
     assert not refused.allowed and refused.message_id == "MSG-PRV-01"
     pub2 = coord.publish([coord.build_capture("src_r", [item], "wm-2", "c2", complete=True)], "f2-unhide-2")
     assert pub2.published
-    after = _privacy_answer(orch, ("src_r",), now)
+    after = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
     assert after.allowed
