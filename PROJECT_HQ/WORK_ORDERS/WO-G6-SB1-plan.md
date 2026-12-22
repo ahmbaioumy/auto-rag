@@ -71,6 +71,7 @@ Documents must pass through G5's `item_gate.gate_in(items: Sequence[KnowledgeIte
 ### Step 8 — Wire `item_gate.gate_in` & Retire `SensitivePolicy.mask_text`
 - **Files:** `autorag/engine/doc_ingest.py`, `autorag/engine/doc_index.py`, `autorag/engine/item_gate.py` (merged from `g5`).
 - **Scope:** Require `gate_in` (no default; missing gate raises `GateRefused`/`MSG-PRV-01`) in `ingest_file` over `KnowledgeItem`s, recomputing `content_sha256` after gating, and **delete/replace** the `SensitivePolicy.mask_text` path (`doc_ingest.py:227-230`) so only one privacy path exists.
+- **Hidden names & values for documents:** Because documents have no database columns of their own, `item_gate.gate_in` receives `hidden_names` from the configured SQL/knowledge hidden column list (`sources.hidden_columns` / `knowledge` hidden schema names) to scrub matching identifier names in document text, file names, and section labels, plus `hidden_values` from `SensitivePolicy` (customer PII patterns and configured sensitive values when `privacy.mask_customer_data` is enabled) so no hidden column name or customer value can survive into `GatedDocument`, `CutResult`, or the index.
 - **Tests first (`autorag/tests/test_g6_docs.py`):** `test_ingest_fails_closed_when_gate_missing`, `test_documents_route_through_item_gate_and_mask_text_removed`, `test_gated_parent_text_excludes_pii_before_storage`.
 - **Exit:** Missing gate fails closed, `item_gate.gate_in` governs all document items, and zero duplicate masking remains.
 
