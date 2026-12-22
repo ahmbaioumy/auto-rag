@@ -24,7 +24,7 @@ from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine import refresh_contract as rc
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigService
+from autorag.engine.config import ConfigService, get_message
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
 from autorag.engine.sensitive import build_policy
@@ -92,7 +92,7 @@ class Entrypoint:
 
 class World:
     def __init__(self, case: unittest.TestCase, *, completeness: str = "complete", kind: str = "int", items: list | None = None,
-                 values: tuple[str, ...] = ("Tier1", "Tier2")) -> None:
+                 values: tuple[str, ...] = ("Tier1", "Tier2"), glossary: tuple[str, ...] = ()) -> None:
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         case.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -132,7 +132,7 @@ class World:
                    mb.MetricSpec("QA", "v", "points / possible", None, ("QA score",), "percent"),
                    mb.MetricSpec("ANSWERED", "v", "SUM(answered)", None, ("answered contacts",), "contacts"))
         catalogue = ae.Catalogue(metrics=metrics, model=model, parameters={"concurrency": 1}, pack_id="p", pack_version="1", source_id="src",
-                                   dimension_values=values)
+                                   dimension_values=values, glossary_terms=glossary)
         self.cache = pg.AnswerCache()
         self.engine = ae.AnswerEngine(
             gate=self.gate, cache=self.cache, entrypoint=self.entry, store=self.store, connector=self.connector, egress=self.egress,
@@ -329,8 +329,48 @@ class EndToEndTests(unittest.TestCase):
         world = World(self)
         for question in ("What is AHT by team?", "AHT per agent", "Give AHT for each team"):
             out = world.ask(question)
-            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
+            self.assertEqual((out.text, out.message_id), ("", ae.MSG_BREAKDOWN), question)
+            self.assertEqual(out.message, get_message(ae.MSG_BREAKDOWN))
         self.assertEqual(world.sql, [])
+        self.assertNotEqual(world.ask("What is QA score per cent?").message_id, ae.MSG_BREAKDOWN)  # "per cent" is a percentage, not a breakdown
+
+    def test_a_word_nothing_explains_is_refused_naming_it(self) -> None:
+        for values in (("Tier1", "Tier2"), ()):  # filled and empty catalogue
+            world = World(self, values=values)
+            for question in ("What is AHT for billing?", "What is AHT for Billing?", "what is aht for BILLING", "AHT for the billing queue"):
+                out = world.ask(question)
+                self.assertEqual((out.text, out.message_id), ("", ae.MSG_UNKNOWN_WORD), question)
+                self.assertIn("billing", out.message.casefold(), question)
+            self.assertEqual(world.sql, [])
+
+    def test_clean_questions_are_still_answered(self) -> None:
+        world = World(self)
+        for question, text in (("What is AHT?", "AHT: 82.000"), ("Give answered contacts", "ANSWERED: 15"),
+                               ("what is the aht", "AHT: 82.000"), ("Tell me AHT, please", "AHT: 82.000")):
+            out = world.ask(question)
+            self.assertEqual((out.message_id, out.text), (None, text), question)
+        december = world.ask("What was AHT in December?", period=_PERIOD)  # a month the query applied is explained
+        self.assertEqual((december.message_id, december.text), (None, "AHT: 82.000"))
+        both = world.ask("Give AHT and QA score")
+        self.assertIsNone(both.message_id)
+
+    def test_a_glossary_word_is_explained_and_an_unlisted_one_is_not(self) -> None:
+        asked = "What is AHT for the Tier1 queue?"
+        without = World(self).ask(asked, filters=(mg.Filter("team", "Tier1"),))
+        self.assertEqual((without.message_id, "queue" in without.message.casefold()), (ae.MSG_UNKNOWN_WORD, True))
+        withterm = World(self, glossary=("queue",)).ask(asked, filters=(mg.Filter("team", "Tier1"),))
+        self.assertEqual((withterm.message_id, withterm.text), (None, "AHT: 90.000"))
+
+    def test_every_data_answer_states_its_filters_and_period(self) -> None:
+        world = World(self)
+        filtered = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),), period=_PERIOD)
+        self.assertEqual(filtered.filters, (("team", "Tier1"),))
+        self.assertEqual(filtered.scope, get_message("MSG-SEM-11", filters="team = Tier1", period="2026-12-01 - 2026-12-31"))
+        plain = world.ask("What is AHT?")
+        self.assertEqual(plain.scope, get_message("MSG-SEM-11", filters=get_message("MSG-SEM-12"), period=get_message("MSG-SEM-13")))
+        cached = world.ask("What is AHT?")  # served from cache: still states its scope
+        self.assertEqual(cached.scope, plain.scope)
+        self.assertEqual(world.ask("What does the AHT guide say?").scope, "")  # a text answer has no filters or period
 
     def test_a_connector_error_is_audited_and_still_raised(self) -> None:
         world = World(self)

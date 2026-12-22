@@ -10,13 +10,15 @@ _FIELDS = {
     "MSG-SEM-03": ("metric_a", "metric_b", "table_a", "table_b"),
     "MSG-SEM-07-ADMIN": ("parameter_name", "pack_id", "pack_version"),
     "MSG-SEM-08-ADMIN": ("table", "column", "column_type"),
+    "MSG-SEM-09": ("words",),
+    "MSG-SEM-11": ("filters", "period"),
 }
 
 
 class G4MessageTests(unittest.TestCase):
     def test_every_new_id_has_a_text_with_its_fields(self) -> None:
         service = ConfigService()
-        for message_id in ("MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08", *_FIELDS):
+        for message_id in ("MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08", "MSG-SEM-10", "MSG-SEM-12", "MSG-SEM-13", *_FIELDS):
             values = {name: f"<{name}>" for name in _FIELDS.get(message_id, ())}
             text = service.get_message(message_id, **values)
             self.assertNotEqual(text, message_id)

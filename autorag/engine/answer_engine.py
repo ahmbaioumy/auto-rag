@@ -17,6 +17,7 @@ from typing import Any, Callable, Collection, Mapping, Sequence
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
 from autorag.engine import knowledge_resolve as kr
+from autorag.engine import language
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
@@ -30,15 +31,16 @@ from autorag.engine.sensitive import build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
 MSG_NOTHING_FOUND = "MSG-KNW-01"
+MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
+MSG_BREAKDOWN = "MSG-SEM-10"
+_SCOPE, _NO_FILTERS, _ALL_DATES = "MSG-SEM-11", "MSG-SEM-12", "MSG-SEM-13"
 _ADMIN_PARAMETER = "MSG-SEM-07-ADMIN"
 _ADMIN_TYPE = "MSG-SEM-08-ADMIN"
 # refusal ids whose catalogue text takes no field
-_PLAIN = frozenset({"MSG-ACC-01", "MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08"})
+_PLAIN = frozenset({"MSG-ACC-01", "MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08", MSG_BREAKDOWN})
 _RELEASED, _REFUSED, _FAILED = "answer_released", "answer_refused", "answer_failed"
 _AUDIT_RULE = "CORE-MIX-01"
-# Q26b: questions that ask for the newest data. A grouping word asks for a breakdown the engine does not apply here.
-_LATEST = re.compile(r"\b(?:latest|current|currently|now|newest|live|today)\b", re.IGNORECASE)
-_GROUPED = re.compile(r"\b(?:by|per|each)\s+(?!cent\b)\w+", re.IGNORECASE)
+# Q26b: the words that ask for the newest data, and the grouping words, come from the one language file (language.py).
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,7 @@ class Catalogue:
     pack_version: str
     source_id: str
     dimension_values: tuple[str, ...] = ()  # known member names, so an unapplied filter in a question is noticed
+    glossary_terms: tuple[str, ...] = ()  # pack glossary terms and their English synonyms: words the question may use
     hidden_names: tuple[str, ...] = ()
 
 
@@ -63,6 +66,20 @@ class Answer:
     labels: tuple[str, ...] = ()
     admin_record: Mapping[str, str] = field(default_factory=dict)
     admin_message: str = ""  # the catalogue text of the admin record
+    filters: tuple[tuple[str, str], ...] | None = None  # set on every released data answer: the filters the query applied
+    period: tuple[str, str] | None = None  # the half-open period the query applied (None = all dates)
+    scope: str = ""  # the catalogue sentence that states them
+
+
+def _scope(out: Answer) -> str:
+    """Every data answer states the filters and the period it used."""
+    filters = ", ".join(f"{k} = {v}" for k, v in (out.filters or ())) or get_message(_NO_FILTERS)
+    if out.period:
+        start, end = (_dt.date.fromisoformat(d) for d in out.period)
+        period = f"{start.isoformat()} - {(end - _dt.timedelta(days=1)).isoformat()}"
+    else:
+        period = get_message(_ALL_DATES)
+    return get_message(_SCOPE, filters=filters, period=period)
 
 
 class _Stop(Exception):
@@ -116,6 +133,8 @@ class AnswerEngine:
     def _worded(out: Answer) -> Answer:
         if not out.message and out.message_id in _PLAIN:
             out = replace(out, message=get_message(out.message_id))
+        if out.filters is not None:
+            out = replace(out, scope=_scope(out))
         if out.admin_record:
             fields = {k: v for k, v in out.admin_record.items() if k != "message_id"}
             out = replace(out, admin_message=get_message(out.admin_record["message_id"], **fields))
@@ -152,7 +171,7 @@ class AnswerEngine:
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
         if not resources or not self._gate.check(principal_id, resources).allowed:
             raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED if builds else MSG_NOTHING_FOUND))
-        latest = _LATEST.search(question) is not None
+        latest = language.load().asks_for_latest(question)
         bypasses = self._config.get("conversation.latest_bypasses_cache")
         if draft is None:
             hit = pg.cached(self._gate, self._cache, handoff, resources, latest=latest, latest_bypasses=bypasses)
@@ -164,6 +183,8 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=stale))
         claims = self._claims(builds, span, applied)
         out = self._verified(route, claims, builds, found, draft)
+        if builds:  # a data answer always states the filters and the period the query used
+            out = replace(out, filters=tuple(sorted((k, str(v)) for k, v in applied.items())), period=span)
         self._recheck(route, handoff)
         if draft is not None:  # a model-worded answer is never stored
             latest, bypasses = True, True
@@ -229,10 +250,15 @@ class AnswerEngine:
         cat = self._catalogue
         specs = [m for m in cat.metrics if m.metric_id in route.metrics]
         names = [alias for m in specs for alias in m.aliases]
-        if _GROUPED.search(question) or not av.qualifiers_ok(
+        if language.load().asks_for_breakdown(question):
+            raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))  # grouped answers are not built in G4
+        if not av.qualifiers_ok(
             question, period=span, filters=tuple(applied.items()), known_values=cat.dimension_values, names=names,
         ):
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+        left = self._unexplained(question, route)
+        if left:  # a word nothing accounts for may be a filter: never answer as if it were not there
+            raise _Stop(Answer(route.kind, message_id=MSG_UNKNOWN_WORD, message=get_message(MSG_UNKNOWN_WORD, words=", ".join(left))))
         if any(str(f.value) not in cat.dimension_values for f in filters):
             # a filter on a value the catalogue does not list exactly (or a catalogue that lists none) can not be confirmed: refuse,
             # never answer without it
@@ -252,6 +278,15 @@ class AnswerEngine:
                                    admin_record=details))
             builds.append((spec, built))
         return builds
+
+    def _unexplained(self, question: str, route: ar.Route) -> list[str]:
+        """Words of the question that are no metric name, glossary term/synonym, listed filter value, dimension, parameter, document
+        word, period word or filler word."""
+        cat, lang = self._catalogue, language.load()
+        phrases = [alias for m in cat.metrics for alias in m.aliases] + list(cat.glossary_terms) + list(cat.dimension_values)
+        phrases += [d.id for d in cat.model.dimensions] + [m.id for m in cat.model.measures] + list(cat.parameters) + list(route.identifiers)
+        words = (*lang.filler_words, *lang.document_words, *lang.latest_words, *self._router.text_cue_words, *self._router.exclusion_words, *self._ignore)
+        return language.unexplained_words(question, phrases=phrases, words=words, explained=av.is_period_word)
 
     def _claims(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], span: tuple[str, str] | None,
                 applied: Mapping[str, str]) -> list[av.ClaimRecord]:
