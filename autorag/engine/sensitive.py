@@ -7,9 +7,11 @@ Person names cannot be detected generically: that is a documented limit, not a b
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import re
-from collections.abc import Iterable, Sequence
+import unicodedata
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -245,3 +247,71 @@ def build_policy(config: EngineConfig, config_service: ConfigService | None = No
         )
     except re.error as exc:
         raise ConfigError(svc.get_message("MSG-DISC-02", error_type=type(exc).__name__)) from exc
+
+
+# ---- hidden fields: "hidden" covers the VALUES, not only the field name ---------------------------
+# Shared by every path that builds text from source rows or releases an answer (G5 refresh; G4 reuses it).
+# Free-text documents are NOT covered here (named limit; G9 patterns).
+
+_WORD_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+
+
+def hidden_key(name: str) -> str:
+    """Comparison form of a field name on a hide list."""
+    return unicodedata.normalize("NFKC", str(name)).casefold()
+
+
+def split_hidden_row(
+    row: Mapping[str, Any], hidden_names: Collection[str], *, key_column: str, ordinal: int
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split one source row BEFORE any text is built: (what the item builder may see, the withheld values).
+
+    A hidden field reaches the builder as "". A hidden key column becomes a position number (`h<ordinal>`),
+    so item ids stay unique without carrying a value.
+    """
+    hidden = {hidden_key(n) for n in hidden_names}
+    allowed: dict[str, Any] = {}
+    withheld: dict[str, Any] = {}
+    for name, value in row.items():
+        if hidden_key(name) not in hidden:
+            allowed[name] = value
+            continue
+        withheld[name] = value
+        allowed[name] = f"h{ordinal}" if hidden_key(name) == hidden_key(key_column) else ""
+    return allowed, withheld
+
+
+def _word_tokens(value: Any) -> list[str]:
+    return _WORD_TOKEN_RE.findall(unicodedata.normalize("NFKC", str(value)).casefold())
+
+
+def _digest(salt: str, tokens: Sequence[str]) -> str:
+    return hashlib.sha256((salt + " ".join(tokens)).encode("utf-8")).hexdigest()
+
+
+def hidden_value_record(values: Iterable[Any], salt: str) -> dict[str, Any]:
+    """Salted digests of withheld values, safe to store with a generation (no value is written)."""
+    digests: set[str] = set()
+    lengths: set[int] = set()
+    for value in values:
+        if value is None or isinstance(value, bool):
+            continue
+        tokens = _word_tokens(value)
+        if tokens:
+            lengths.add(len(tokens))
+            digests.add(_digest(salt, tokens))
+    return {"salt": salt, "lengths": sorted(lengths), "digests": sorted(digests)}
+
+
+def contains_hidden_value(text: str, record: Mapping[str, Any]) -> bool:
+    """True when a withheld value appears in `text` as whole words. Short values can over-refuse (fail closed)."""
+    digests = set(record["digests"])
+    if not digests:
+        return False
+    salt = str(record["salt"])
+    tokens = _word_tokens(text)
+    return any(
+        _digest(salt, tokens[start : start + size]) in digests
+        for size in record["lengths"]
+        for start in range(len(tokens) - size + 1)
+    )

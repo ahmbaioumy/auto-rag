@@ -678,7 +678,7 @@ def test_masking_all_outputs_and_cache_policy_isolation(tmp_path: Path) -> None:
         def load(self, overrides=None):
             return built
 
-    coord = kr.RefreshCoordinator(store)
+    coord = kr.RefreshCoordinator(store, config_service=_MaskSvc())
     orch = kr.AnswerOrchestrator(store, acl, config_service=_MaskSvc())
 
     t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
@@ -1542,7 +1542,8 @@ def _privacy_world(
     sources = tuple(source_items)
     acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], sources)
     now = datetime(2026, 12, 21, 8, tzinfo=timezone.utc)
-    coord = kr.RefreshCoordinator(store)
+    at_publish = tuple(sorted(set(hidden_names) | set(loader_names or ())))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: at_publish)
     captures = []
     index = 0
     for source_id, columns in source_items.items():
@@ -1917,7 +1918,7 @@ def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_p
         provenance=km.Provenance(item_sha256="d" * 64),
         version=1,
     )
-    coord = kr.RefreshCoordinator(store)
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: ("customer_email",))
     pub = coord.publish([coord.build_capture("src_cust", [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-cust-1")
     assert pub.published
 
@@ -2304,3 +2305,107 @@ def test_g5_live_tds_source_columns_reach_classification_sqlexpress(tmp_path: Pa
             assert answer.allowed and "Queue 1" in answer.answer
     finally:
         pgr._sqlcmd_exec(drop)
+
+
+# ---- D1: "hidden" covers the VALUES, not only the field name ------------------------------------
+
+
+def _hidden_capture(coord, tmp_path: Path, *, owner_column: bool = False):
+    """Real SQL capture of a 30-row table; the item builder reads only id and label."""
+    from autorag.tests.test_g2_discovery import _attached_connector, _mini_world
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    extra_decl = ", owner TEXT" if owner_column else ""
+    statements = [f"CREATE TABLE facts (id INTEGER PRIMARY KEY, label TEXT, watermark TEXT{extra_decl})"]
+    for i in range(1, 31):
+        label = "Queue for Cedar Desk" if owner_column else f"Queue Cedar {i}"
+        extra_value = ", 'Cedar Desk'" if owner_column else ""
+        statements.append(f"INSERT INTO facts VALUES ({i}, '{label}', '{9000 + i}'{extra_value})")
+    world = _mini_world(tmp_path, statements)
+    config_service = cfg_mod.ConfigService()
+    config_data = config_service.load().to_dict()
+    config_data["sources"]["max_rows_per_query"] = 100
+    config = config_service._validate_and_build(config_data, unlocked_proof_keys=frozenset({"sources.sql_server_enabled"}))
+    connector = _attached_connector(world, ["facts"], config)
+    try:
+        assert connector.test_connection().ok
+        return coord.capture_sql_keyset(
+            "src_h", connector, table="facts",
+            columns=("id", "label", "watermark") + (("owner",) if owner_column else ()),
+            key_column="id",
+            row_to_item=lambda r: km.KnowledgeItem(
+                item_id=f"sql-{r['id']}", kind="definition", authority="data_evidence", trust_level="verified",
+                owner="system", subject="facts", scope={"source_id": "src_h"}, content={"text": str(r["label"])},
+                source=km.ItemSource(kind="sql", locator="src_h"), provenance=km.Provenance(item_sha256="a" * 64), version=1,
+            ),
+            watermark_fn=lambda rows: "|".join(str(r["watermark"]) for r in rows),
+        )
+    finally:
+        connector.close()
+
+
+def _hidden_setup(tmp_path: Path, hidden: list[str], *, owner_column: bool = False):
+    """One published source; `hidden` is the live admin hide list, read at publish and at every answer."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_h",))
+    loader = lambda cfg, reader: tuple(hidden)  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+    pub = coord.publish([_hidden_capture(coord, tmp_path / "sql1", owner_column=owner_column)], "hidden-1")
+    assert pub.published
+    return store, coord, orch, pub
+
+
+def _stored_items(store, generation: int) -> str:
+    with store.reader_for(generation) as reader:
+        return "\n".join(f"{i.item_id} {i.content.get('text')} {i.subject}" for i in reader.read_items())
+
+
+def test_g5_hidden_label_value_queue_cedar_never_leaves(tmp_path: Path) -> None:
+    store, _, orch, pub = _hidden_setup(tmp_path, ["label"])
+    res = _privacy_answer(orch, ("src_h",), datetime.now(timezone.utc))
+    assert res.allowed and "Cedar" not in res.answer
+    assert "Cedar" not in _stored_items(store, pub.generation)
+
+
+def test_g5_hidden_label_id_and_watermark_values_are_nowhere(tmp_path: Path) -> None:
+    store, _, orch, pub = _hidden_setup(tmp_path, ["label", "id", "watermark"])
+    res = _privacy_answer(orch, ("src_h",), datetime.now(timezone.utc))
+    assert res.allowed and res.answer == ""
+    assert all(e.startswith("sql-h") for e in res.evidence_ids) and len(set(res.evidence_ids)) == 30
+    assert "Cedar" not in _stored_items(store, pub.generation)
+    assert "|" not in store.watermarks(pub.generation)["src_h"]  # raw values are joined with "|"; hidden ones are hashed
+
+
+def test_g5_field_hidden_after_publish_refuses_until_refresh_including_cache(tmp_path: Path) -> None:
+    hidden: list[str] = []
+    store, coord, orch, _ = _hidden_setup(tmp_path, hidden)
+    now = datetime.now(timezone.utc)
+    assert "Cedar" in _privacy_answer(orch, ("src_h",), now).answer
+    assert _privacy_answer(orch, ("src_h",), now).from_cache
+    hidden.append("label")
+    refused = _privacy_answer(orch, ("src_h",), now)
+    assert not refused.allowed and refused.message_id == "MSG-PRV-01" and not refused.from_cache
+    assert refused.answer == "" and refused.evidence_ids == ()
+    assert coord.publish([_hidden_capture(coord, tmp_path / "sql2")], "hidden-2").published
+    rebuilt = _privacy_answer(orch, ("src_h",), datetime.now(timezone.utc))
+    assert rebuilt.allowed and "Cedar" not in rebuilt.answer
+
+
+def test_g5_historical_answer_obeys_hidden_values(tmp_path: Path) -> None:
+    hidden = ["label"]
+    _, _, orch, _ = _hidden_setup(tmp_path, hidden)
+    later = datetime.now(timezone.utc) + timedelta(hours=2)
+    res = _privacy_answer(orch, ("src_h",), later)
+    assert res.allowed and res.historical_label and "Cedar" not in res.answer and "Cedar" not in res.historical_label
+    hidden.append("watermark")
+    refused = _privacy_answer(orch, ("src_h",), later)
+    assert not refused.allowed and refused.message_id == "MSG-PRV-01" and refused.answer == ""
+
+
+def test_g5_hidden_value_repeated_in_an_allowed_column_is_refused_before_release(tmp_path: Path) -> None:
+    _, _, orch, _ = _hidden_setup(tmp_path, ["owner"], owner_column=True)
+    res = _privacy_answer(orch, ("src_h",), datetime.now(timezone.utc))
+    assert not res.allowed and res.message_id == "MSG-PRV-01" and res.answer == "" and res.evidence_ids == ()

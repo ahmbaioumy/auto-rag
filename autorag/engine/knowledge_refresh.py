@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import sqlite3
 import threading
 import uuid
@@ -320,11 +321,37 @@ class RefreshCoordinator:
         store: ks.KnowledgeStore,
         *,
         config_service: ConfigService | None = None,
+        hidden_names_loader: Callable[[EngineConfig, ks.Reader | None], Collection[str]] | None = None,
     ) -> None:
         self.store = store
         self._config_service = config_service or ConfigService()
+        self._hidden_names_loader = hidden_names_loader
         self._capture_discovery: dict[str, tuple[discovery.Snapshot | None, str, bool]] = {}
         self._capture_errors: dict[str, str] = {}
+        # per source: (hide list used to build the items, captured columns, withheld values - memory only)
+        self._capture_hidden: dict[str, tuple[frozenset[str], frozenset[str], list[Any]]] = {}
+
+    def _hide_list(self, cfg: EngineConfig, read_file: Callable[[str], bytes | None]) -> frozenset[str]:
+        """The admin hide list in force now: settings, the active generation's snapshot and pack file, the loader."""
+        raw = read_file(_DISCOVERY_SNAPSHOT_NAME)
+        names = set(ki.hidden_names(cfg, discovery.read_snapshot(raw) if raw is not None else None))
+        raw = read_file(_HIDDEN_NAMES_NAME)
+        if raw is not None:
+            loaded = json.loads(raw.decode("utf-8"))
+            if not isinstance(loaded, list):
+                raise ks.StoreRefusedError(_MSG_PRIVACY)
+            names.update(str(n) for n in loaded)
+        if self._hidden_names_loader is not None:
+            names.update(str(n) for n in self._hidden_names_loader(cfg, None))
+        return frozenset(km.normalize_hidden_name(n) for n in names if str(n).strip())
+
+    def _hide_list_for_capture(self, cfg: EngineConfig) -> frozenset[str]:
+        active = self.store.active_generation()
+        if active is None:
+            return self._hide_list(cfg, lambda name: None)
+        with self.store.reader_for(active) as reader:
+            gen_dir = self.store.gen_dir(active)
+            return self._hide_list(cfg, lambda name: reader.read_file(name) if (gen_dir / name).exists() else None)
 
     def build_capture(
         self,
@@ -337,6 +364,8 @@ class RefreshCoordinator:
         snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
         ts: datetime | None = datetime.now(timezone.utc) if snapshot_at is _UNSET else snapshot_at  # type: ignore[assignment]
+        self._capture_discovery.pop(source_id, None)
+        self._capture_hidden.pop(source_id, None)
         page = rc.CapturedPage(
             source_id=source_id,
             records=tuple(items),
@@ -361,6 +390,8 @@ class RefreshCoordinator:
         max_records: int | None = None,
         snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
+        self._capture_discovery.pop(source_id, None)
+        self._capture_hidden.pop(source_id, None)
         cfg = self._config_service.load()
         page_limit = int(max_pages) if max_pages is not None else int(cfg.get("refresh_capture.default_max_pages"))
         rec_limit = int(max_records) if max_records is not None else int(cfg.get("refresh_capture.default_max_records"))
@@ -459,6 +490,8 @@ class RefreshCoordinator:
         all_rows: list[Mapping[str, Any]] = []
         fetch_limit = eff_page_size + lookahead
         dialect = getattr(connector, "_dialect", "sqlite")
+        hide = self._hide_list_for_capture(cfg)
+        withheld_values: list[Any] = []
 
         def _fetch(cur: str | None) -> rc.CapturedPage:
             if cur is None:
@@ -489,8 +522,14 @@ class RefreshCoordinator:
                     complete=False,
                 )
             page_rows = rows[:eff_page_size]
-            all_rows.extend(page_rows)
-            items = tuple(row_to_item(r) for r in page_rows)
+            built: list[km.KnowledgeItem] = []
+            for row in page_rows:
+                all_rows.append(row)
+                # Hidden values are removed before any text exists; the builder never receives them.
+                allowed, withheld = sensitive.split_hidden_row(row, hide, key_column=key_column, ordinal=len(all_rows))
+                withheld_values.extend(withheld.values())
+                built.append(row_to_item(allowed))
+            items = tuple(built)
             next_cur = str(page_rows[-1][key_column]) if has_more and page_rows else None
             return rc.CapturedPage(
                 source_id=source_id,
@@ -510,6 +549,11 @@ class RefreshCoordinator:
             self._capture_discovery[source_id] = (None, table, False)
             return cap
         wm = watermark_fn(all_rows)
+        captured = frozenset(km.normalize_hidden_name(str(c).strip().strip("[]`\"")) for c in columns)
+        if captured & hide:
+            # The watermark may be built from a hidden column: keep change detection, drop the value.
+            wm = "wm-h-" + hashlib.sha256(wm.encode("utf-8")).hexdigest()
+        self._capture_hidden[source_id] = (hide, captured, withheld_values)
         cur_val = f"cur-{len(all_rows)}-{wm}"
         result = rc.SourceCapture(
             source_id=cap.source_id,
@@ -713,6 +757,31 @@ class RefreshCoordinator:
             }
         return results
 
+    @staticmethod
+    def _record_hidden(
+        row: dict[str, Any],
+        items: Sequence[km.KnowledgeItem],
+        captured: tuple[frozenset[str], frozenset[str], list[Any]] | None,
+        hide_now: frozenset[str],
+    ) -> None:
+        """Store with the generation which hide list built the text, and what it left out."""
+        names = [str(field["name"]) for field in row["fields"]]
+        if captured is None:
+            # Ready-made items: their builder had to apply the hide list itself (sensitive.split_hidden_row).
+            used = hide_now
+            excluded = [n for n in names if km.normalize_hidden_name(n) in used]
+            columns, _ = _source_fields(items)
+            values = [v for n, vals in columns.items() if km.normalize_hidden_name(n) in used for v in vals]
+        else:
+            used, selected, values = captured
+            excluded = [
+                n for n in names
+                if km.normalize_hidden_name(n) in used or km.normalize_hidden_name(n) not in selected
+            ]
+        row["hide_list"] = sorted(used)
+        row["excluded_fields"] = excluded
+        row["hidden_values"] = sensitive.hidden_value_record(values, secrets.token_hex(16))
+
     def publish(self, captures: Sequence[rc.SourceCapture], run_id: str) -> rc.PublicationResult:
         cfg = self._config_service.load()
         page_limit = int(cfg.get("refresh_capture.default_max_pages"))
@@ -777,6 +846,14 @@ class RefreshCoordinator:
             classification_rows.update(
                 self._classify_published_sources(merged_items, updated_ids, cfg, refreshed_ids=updated_ids)
             )
+            hide_now = self._hide_list(cfg, read_active_file)
+            for source_id in updated_ids:
+                self._record_hidden(
+                    classification_rows[source_id],
+                    [i for i in new_items if i.scope.get("source_id") == source_id],
+                    self._capture_hidden.get(source_id),
+                    hide_now,
+                )
             payload: dict[str, list[km.KnowledgeItem] | bytes] = {
                 ks.ITEMS_FILE_NAME: merged_items,
                 _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
@@ -866,6 +943,7 @@ class AnswerOrchestrator:
         items: Sequence[km.KnowledgeItem],
         source_ids: Collection[str],
         effective_hidden: Collection[str],
+        published: Collection[str] = (),
     ) -> list[dict[str, Any]]:
         """One fail-closed judgement for file, loader, and cache-hit paths."""
         targets = {str(src) for src in source_ids if str(src).strip()}
@@ -878,8 +956,11 @@ class AnswerOrchestrator:
             src = str(item.scope.get("source_id") or "")
             if src in by_source:
                 by_source[src].append(item)
+        rendered = "; ".join(str(i.content.get("text", "")) for found in by_source.values() for i in found)
         for source_id in sorted(targets):
             row = classifications.get(source_id)
+            if row is None and not by_source[source_id] and source_id not in published:
+                continue  # never published: nothing to release; freshness refuses it (unknown age)
             if not isinstance(row, Mapping):
                 refusals.append({"source_id": source_id, "reason": "not_classified", "field_names": []})
                 continue
@@ -903,12 +984,27 @@ class AnswerOrchestrator:
                     if isinstance(field, Mapping) and field.get("sensitive") and field.get("name")
                 ]
                 uncovered = [name for name in fields if km.normalize_hidden_name(name) not in hidden]
+                excluded = {km.normalize_hidden_name(str(n)) for n in row.get("excluded_fields", [])}
+                hidden_since = [
+                    str(field["name"]) for field in row.get("fields", [])
+                    if km.normalize_hidden_name(str(field["name"])) in hidden
+                    and km.normalize_hidden_name(str(field["name"])) not in excluded
+                ]
+                record = row.get("hidden_values")
                 if row.get("state") == "has" and uncovered:
                     refusals.append({"source_id": source_id, "reason": "field_not_hidden", "field_names": uncovered})
                 elif row.get("state") == "has" and not fields:
                     refusals.append({"source_id": source_id, "reason": "incomplete", "field_names": []})
-            except Exception:
-                refusals.append({"source_id": source_id, "reason": "incomplete", "field_names": []})
+                elif hidden_since:
+                    # Hidden after this text was built: refuse until the next refresh rebuilds it.
+                    refusals.append({"source_id": source_id, "reason": "hidden_after_publish", "field_names": hidden_since})
+                elif record is not None and sensitive.contains_hidden_value(rendered, record):
+                    refusals.append({
+                        "source_id": source_id, "reason": "hidden_value_in_answer",
+                        "field_names": sorted(str(n) for n in row.get("excluded_fields", [])),
+                    })
+            except Exception as exc:
+                refusals.append({"source_id": source_id, "reason": f"judgement_failed:{type(exc).__name__}", "field_names": []})
         return refusals
 
     def _resolve_hidden_names(
@@ -923,6 +1019,9 @@ class AnswerOrchestrator:
         caller_set = {str(n) for n in caller_hidden_names if str(n).strip()}
         snapshot: discovery.Snapshot | None = None
         pack_names: set[str] = set()
+        published: set[str] = set()
+        if reader is not None:
+            published = set(self.store.watermarks(reader.gen_id)) | set(self._read_snapshots_from_reader(reader))
         classifications: dict[str, Any] = {}
         if reader is not None:
             gen_dir = reader._store.gen_dir(reader.gen_id)  # noqa: SLF001
@@ -943,14 +1042,14 @@ class AnswerOrchestrator:
         if self._hidden_names_loader is not None:
             loaded = {str(n) for n in self._hidden_names_loader(cfg, reader) if str(n).strip()}
             effective = loaded | caller_set
-            refusals = self._privacy_judgement(classifications, items, source_ids, effective)
+            refusals = self._privacy_judgement(classifications, items, source_ids, effective, published)
             if refusals:
                 self._record_privacy_refusals(reader, refusals)
                 raise ValueError(get_message("MSG-PRV-01"))
             return frozenset(effective)
         configured = set(ki.hidden_names(cfg, snapshot))
         effective = configured | pack_names | caller_set
-        refusals = self._privacy_judgement(classifications, items, source_ids, effective)
+        refusals = self._privacy_judgement(classifications, items, source_ids, effective, published)
         if refusals:
             self._record_privacy_refusals(reader, refusals)
             raise ValueError(get_message("MSG-PRV-01"))
@@ -1235,7 +1334,7 @@ class AnswerOrchestrator:
         if on_after_final_check is not None:
             on_after_final_check()
 
-        rendered = "; ".join(str(i.content.get("text", "")) for i in items)
+        rendered = "; ".join(t for t in (str(i.content.get("text", "")) for i in items) if t)
         ev_ids = tuple(i.item_id for i in items)
         m_ans, m_ev, m_hist = self._mask_outputs(
             rendered,
