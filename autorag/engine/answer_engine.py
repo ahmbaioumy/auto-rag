@@ -34,7 +34,7 @@ _ADMIN_PARAMETER = "MSG-SEM-07-ADMIN"
 _ADMIN_TYPE = "MSG-SEM-08-ADMIN"
 # refusal ids whose catalogue text takes no field
 _PLAIN = frozenset({"MSG-ACC-01", "MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08"})
-_RELEASED, _REFUSED = "answer_released", "answer_refused"
+_RELEASED, _REFUSED, _FAILED = "answer_released", "answer_refused", "answer_failed"
 _AUDIT_RULE = "CORE-MIX-01"
 # Q26b: questions that ask for the newest data. A grouping word asks for a breakdown the engine does not apply here.
 _LATEST = re.compile(r"\b(?:latest|current|currently|now|newest|live|today)\b", re.IGNORECASE)
@@ -100,11 +100,14 @@ class AnswerEngine:
 
     def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
                filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None) -> Answer:
-        self._egress.ensure_healthy()
         try:
+            self._egress.ensure_healthy()
             out = self._answer(question, principal_id, period, filters, draft)
         except _Stop as stop:
             out = stop.answer
+        except Exception as error:
+            self._record_failure(principal_id, error)  # a connector, egress or store failure is written down, then still raised
+            raise
         out = self._worded(out)
         self._record(principal_id, out)
         return out
@@ -230,6 +233,10 @@ class AnswerEngine:
             question, period=span, filters=tuple(applied.items()), known_values=cat.dimension_values, names=names,
         ):
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+        if any(str(f.value) not in cat.dimension_values for f in filters):
+            # a filter on a value the catalogue does not list exactly (or a catalogue that lists none) can not be confirmed: refuse,
+            # never answer without it
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         source = cat.source_id
         builds = []
         for spec in sorted(specs, key=lambda m: route.metrics.index(m.metric_id)):
@@ -276,10 +283,16 @@ class AnswerEngine:
 
     def _record(self, principal_id: str, out: Answer) -> None:
         """An audit failure raises, so nothing is returned unrecorded."""
+        self._write(_REFUSED if out.message_id else _RELEASED,
+                    {"principal": principal_id, "route": out.kind, "message_id": out.message_id,
+                     "admin_record": dict(out.admin_record), "evidence_count": len(out.evidence)})
+
+    def _record_failure(self, principal_id: str, error: Exception) -> None:
+        """The error TYPE only: its text can carry SQL or values. Nothing was released."""
+        self._write(_FAILED, {"principal": principal_id, "error_type": type(error).__name__, "released": False})
+
+    def _write(self, kind: str, details: dict[str, object]) -> None:
         self._audit.record_event(
-            kind=_REFUSED if out.message_id else _RELEASED, rule_id=_AUDIT_RULE, pid=os.getpid(),
-            protocol="SQLITE" if self._connector.dialect == "sqlite" else "TDS",
-            remote_ip=str(self._config.get("network.engine_host")), remote_port=self._port,
-            details={"principal": principal_id, "route": out.kind, "message_id": out.message_id,
-                     "admin_record": dict(out.admin_record), "evidence_count": len(out.evidence)},
+            kind=kind, rule_id=_AUDIT_RULE, pid=os.getpid(), protocol="SQLITE" if self._connector.dialect == "sqlite" else "TDS",
+            remote_ip=str(self._config.get("network.engine_host")), remote_port=self._port, details=details,
         )

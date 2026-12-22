@@ -91,7 +91,8 @@ class Entrypoint:
 
 
 class World:
-    def __init__(self, case: unittest.TestCase, *, completeness: str = "complete", kind: str = "int", items: list | None = None) -> None:
+    def __init__(self, case: unittest.TestCase, *, completeness: str = "complete", kind: str = "int", items: list | None = None,
+                 values: tuple[str, ...] = ("Tier1", "Tier2")) -> None:
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         case.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -130,7 +131,8 @@ class World:
         metrics = (mb.MetricSpec("AHT", "v", "talk / answered", None, ("AHT",), "seconds"),
                    mb.MetricSpec("QA", "v", "points / possible", None, ("QA score",), "percent"),
                    mb.MetricSpec("ANSWERED", "v", "SUM(answered)", None, ("answered contacts",), "contacts"))
-        catalogue = ae.Catalogue(metrics=metrics, model=model, parameters={"concurrency": 1}, pack_id="p", pack_version="1", source_id="src")
+        catalogue = ae.Catalogue(metrics=metrics, model=model, parameters={"concurrency": 1}, pack_id="p", pack_version="1", source_id="src",
+                                   dimension_values=values)
         self.cache = pg.AnswerCache()
         self.engine = ae.AnswerEngine(
             gate=self.gate, cache=self.cache, entrypoint=self.entry, store=self.store, connector=self.connector, egress=self.egress,
@@ -310,6 +312,46 @@ class EndToEndTests(unittest.TestCase):
             world.ask("What is AHT?")
         self.assertEqual(world.sql, [])
 
+    def test_a_filter_on_an_unlisted_value_is_refused_not_dropped(self) -> None:
+        world = World(self)
+        out = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier9"),))
+        self.assertEqual((out.text, out.message_id, world.sql), ("", "MSG-SEM-01", []))
+        self.assertEqual(world.ask("What is AHT?", filters=(mg.Filter("team", "tier1"),)).message_id, "MSG-SEM-01")  # exact spelling only
+        self.assertEqual(world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),)).text, "AHT: 90.000")
+
+    def test_a_catalogue_without_values_refuses_every_filter(self) -> None:
+        world = World(self, values=())
+        out = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),))
+        self.assertEqual((out.text, out.message_id, world.sql), ("", "MSG-SEM-01", []))
+        self.assertEqual(world.ask("What is AHT?").text, "AHT: 82.000")  # no filter asked: answered
+
+    def test_a_breakdown_question_is_refused_not_answered_as_a_total(self) -> None:
+        world = World(self)
+        for question in ("What is AHT by team?", "AHT per agent", "Give AHT for each team"):
+            out = world.ask(question)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
+        self.assertEqual(world.sql, [])
+
+    def test_a_connector_error_is_audited_and_still_raised(self) -> None:
+        world = World(self)
+
+        def broken(sql: str, *args: object) -> list:
+            raise RuntimeError("secret detail 12345")
+
+        world.connector.execute_query = broken  # type: ignore[method-assign]
+        with self.assertRaises(RuntimeError):
+            world.ask("What is AHT?")
+        failed = [e for e in world.events() if e["kind"] == "answer_failed"]
+        self.assertEqual([(e["error_type"], e["released"], e["principal"]) for e in failed], [("RuntimeError", False, "ann")])
+        self.assertNotIn("12345", json.dumps(failed))
+
+    def test_an_egress_halt_is_audited_and_still_raised(self) -> None:
+        world = World(self)
+        world.egress.is_healthy = lambda: False  # type: ignore[method-assign]
+        with self.assertRaises(RuntimeError):
+            world.ask("What is AHT?")
+        self.assertEqual([e["error_type"] for e in world.events() if e["kind"] == "answer_failed"], ["EgressBlockedError"])
+
     def test_every_outcome_is_audited(self) -> None:
         world = World(self)
         world.ask("What is AHT?")
@@ -364,10 +406,36 @@ class AssertionTests(unittest.TestCase):
         claim = _claim()
         for draft in ("4, or five", "4 and twenty-one more", "4 of a dozen", "4, half of all", "4 (\u00bd)", "4 hundred", "none of the 4"):
             self.assertFalse(_verify(draft, claim), draft)
+        self.assertFalse(_verify("4, or about a couple", claim))
         service = ConfigService()
         config = service.load()
         out = av.verify("There are five.", [], settings=av.VerifierSettings.from_config(config), sensitive=build_policy(config, service))
         self.assertFalse(out.ok)
+
+
+class NumberWordTests(unittest.TestCase):
+    """Plain cardinals that bind exactly to the claim are accepted; every other spelling is refused."""
+
+    def test_exact_cardinals_are_accepted(self) -> None:
+        self.assertTrue(_verify("There are four.", _claim(4)))
+        self.assertTrue(_verify("4 (four) contacts", _claim(4, "contacts")))
+        self.assertTrue(_verify("Twenty-one", _claim(21)))
+        self.assertTrue(_verify("One hundred and five tickets", _claim(105, "tickets")))
+        self.assertTrue(_verify("Two thousand five hundred", _claim(2500)))
+        self.assertTrue(_verify("Eighty-two seconds", _claim(Decimal("82"), "seconds")))
+        self.assertTrue(_verify("Ninety percent", _claim(Decimal("0.9"), "percent")))
+
+    def test_wrong_or_unitless_cardinals_are_refused(self) -> None:
+        self.assertFalse(_verify("There are five.", _claim(4)))
+        self.assertFalse(_verify("Eighty-two minutes", _claim(Decimal("82"), "seconds")))
+        self.assertFalse(_verify("Ninety percent", _claim(90, "count")))
+        self.assertFalse(_verify("Four hundred", _claim(4)))
+
+    def test_ambiguous_or_malformed_words_are_refused(self) -> None:
+        for draft in ("4 or one", "about a dozen", "hundreds of contacts", "4 and a half", "twenty thirty", "one one",
+                      "four and five", "twenty and one", "a couple of 4", "thousand thousand", "single 4"):
+            self.assertFalse(_verify(draft, _claim(4)), draft)
+            self.assertFalse(_verify(draft, _claim(21)), draft)
 
 
 # Own evaluation set (written by the builder, so the measured rates are optimistic).
