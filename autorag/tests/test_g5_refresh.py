@@ -2684,3 +2684,34 @@ def test_g5_late_hide_twice_stops_and_tells_the_admin_to_refresh_again(tmp_path:
     assert len(calls) == 2 and not res["src_h"].published and store.active_generation() is None
     event = [e for e in store.audit_events() if e["kind"] == "privacy_publish_refused_late_hide"][-1]
     assert "refresh again" in event["details"]["reason"] and event["details"]["source_id"] == "src_h"
+
+
+# ---- fix11 A: the access check comes first everywhere; a denial reveals nothing about the data state ----
+
+
+def test_g5_unauthorized_user_with_privacy_failure_gets_plain_acl_denial(tmp_path: Path) -> None:
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_bad", "src_ok"))
+    coord = kr.RefreshCoordinator(store)
+
+    def _item(source_id: str, content: dict) -> km.KnowledgeItem:
+        return km.KnowledgeItem(
+            item_id=f"ev-{source_id}", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
+            subject="queues", scope={"source_id": source_id, "column": "fact"}, content=content,
+            source=km.ItemSource(kind="sql", locator=source_id), provenance=km.Provenance(item_sha256="a" * 64), version=1,
+        )
+
+    captures = [
+        coord.build_capture("src_bad", [_item("src_bad", {"text": "Queue Elm"})], "wm", "c1", complete=True),  # no values: privacy refuses
+        coord.build_capture("src_ok", [_item("src_ok", {"text": "Queue Fir", "row": {"fact": "Queue Fir"}})], "wm", "c2", complete=True),
+    ]
+    assert coord.publish(captures, "acl-first").published
+    orch = kr.AnswerOrchestrator(store, acl)
+    now = datetime.now(timezone.utc)
+    assert _privacy_answer(orch, ("src_bad",), now).message_id == "MSG-PRV-01"  # authorized: privacy still fails closed
+    shape = lambda r: (r.allowed, r.answer, r.evidence_ids, r.message_id, r.from_cache, r.historical_label)  # noqa: E731
+    denied_bad = orch.answer("Q?", "bob", source_ids=("src_bad",), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0)
+    denied_ok = orch.answer("Q?", "bob", source_ids=("src_ok",), mode=rc.FreshnessMode.HISTORICAL, now=now, max_age_hours=4.0)
+    assert denied_bad.message_id == "MSG-ACL-01" and shape(denied_bad) == shape(denied_ok)
