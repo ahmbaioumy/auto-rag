@@ -31,6 +31,11 @@ from autorag.engine.model_adapter import (
 from autorag.proofs.prove_g1_model_swap import parse_args as parse_swap_args
 
 
+# Event waits only: these are safety caps for a hung test, never the thing the test measures. A slow or busy PC must
+# not turn "the event has not happened yet" into a pass or a failure (WO-G9 fix round 1, finding 8).
+_EVENT_WAIT_SEC = 180.0
+
+
 def _make_guard_and_audit(tmp_dir: Path) -> tuple[ConfigService, EgressGuard, AuditStore]:
     svc = ConfigService()
     cfg = svc.load()
@@ -222,7 +227,7 @@ class TestModelAdapter(unittest.TestCase):
 
             def _blocking_handler(request: httpx.Request) -> httpx.Response:
                 entered.set()
-                release.wait(timeout=5.0)
+                release.wait(timeout=_EVENT_WAIT_SEC)
                 return httpx.Response(
                     200,
                     json={
@@ -266,12 +271,15 @@ class TestModelAdapter(unittest.TestCase):
 
             t1 = threading.Thread(target=_worker)
             t1.start()
-            self.assertTrue(entered.wait(timeout=2.0))
+            self.assertTrue(entered.wait(timeout=_EVENT_WAIT_SEC))
 
             t2 = threading.Thread(target=_worker)
             t2.start()
-            # Give t2 a brief moment to enter the pending wait
-            time.sleep(0.05)
+            # Wait for the event "t2 is queued" (not a fixed sleep): saturation is then certain
+            deadline = time.monotonic() + _EVENT_WAIT_SEC
+            while adapter._waiting < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(adapter._waiting, 1)
 
             # 3rd request must be rejected immediately with MSG-OFF-06
             with self.assertRaises(ModelAdapterError) as ctx:
@@ -442,7 +450,7 @@ class TestModelAdapter(unittest.TestCase):
                 if length:
                     self.rfile.read(length)
                 entered.set()
-                allow_reply.wait(timeout=3.0)
+                allow_reply.wait(timeout=_EVENT_WAIT_SEC)
                 body = json.dumps(
                     {
                         "choices": [
@@ -482,16 +490,21 @@ class TestModelAdapter(unittest.TestCase):
                 )
                 adapter = LocalModelAdapter(slot, guard, audit_store=audit, config_service=svc)
 
+                halt_requested = threading.Event()
+
                 def _halt_when_inflight() -> None:
-                    if entered.wait(timeout=3.0):
+                    # wait for the real event (request is in flight); never give up silently
+                    if entered.wait(timeout=_EVENT_WAIT_SEC):
                         guard.halt(reason="r08_model_inflight_test")
-                        allow_reply.set()
+                        halt_requested.set()
+                    allow_reply.set()
 
                 halter = threading.Thread(target=_halt_when_inflight, daemon=True)
                 halter.start()
                 with self.assertRaises(EgressBlockedError):
                     adapter.complete_json("slow in-flight request", {"intent", "confidence"})
-                halter.join(timeout=2.0)
+                halter.join(timeout=_EVENT_WAIT_SEC)
+                self.assertTrue(halt_requested.is_set())  # the halt really was requested while in flight
         finally:
             allow_reply.set()
             srv.shutdown()

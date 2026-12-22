@@ -33,6 +33,9 @@ from autorag.engine.egress_guard import (
 )
 
 
+_CHILD_EXIT_WAIT_SEC = 180.0
+
+
 class TestEgressAndAudit(unittest.TestCase):
     """Covers all 9 mandatory OFF-* regression items from WO-G1 Plan Step 5."""
 
@@ -225,7 +228,7 @@ class TestEgressAndAudit(unittest.TestCase):
                     ],
                     capture_output=True,
                     text=True,
-                    timeout=10,
+                    timeout=_CHILD_EXIT_WAIT_SEC,  # wait for the child to exit; a cap only against a hung child
                 )
 
             self.assertEqual(res.returncode, 99)
