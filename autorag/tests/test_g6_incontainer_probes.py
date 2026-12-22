@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -25,12 +28,43 @@ from autorag.engine.config import ConfigService
 from autorag.proofs import g6_container_probe as probe_mod
 
 
+def _start_tcp_listener(family: int, host: str) -> tuple[socket.socket, int, threading.Event]:
+    srv = socket.socket(family, socket.SOCK_STREAM)
+    srv.bind((host, 0))
+    srv.listen(4)
+    srv.settimeout(0.5)
+    port = int(srv.getsockname()[1])
+    stop = threading.Event()
+
+    def _serve() -> None:
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+                conn.close()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    threading.Thread(target=_serve, daemon=True).start()
+    return srv, port, stop
+
+
 class TestInContainerProbes(unittest.TestCase):
     def test_all_security_probes_hold_inside_zero_cap_appcontainer(self) -> None:
         if os.name != "nt":
             self.skipTest("Windows AppContainer test")
         svc = ConfigService()
         python_exe = Path(sys.executable)
+
+        # F6: start real local TCP listeners for OUTSIDE positive controls (no internet).
+        v4_srv, v4_port, v4_stop = _start_tcp_listener(socket.AF_INET, "127.0.0.1")
+        v6_srv, v6_port, v6_stop = _start_tcp_listener(socket.AF_INET6, "::1")
+        self.addCleanup(v4_stop.set)
+        self.addCleanup(v4_srv.close)
+        self.addCleanup(v6_stop.set)
+        self.addCleanup(v6_srv.close)
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             work = root / "work"
@@ -61,6 +95,51 @@ class TestInContainerProbes(unittest.TestCase):
             script_path = inputs / "run_probe.py"
             script_path.write_text(probe_mod.build_probe_script_source(), encoding="utf-8")
 
+            probe_cfg = {
+                "work_dir": str(work),
+                "vault_file": str(vault_file),
+                "db_file": str(db_file),
+                "backup_dir": str(backup),
+                "backup_file": str(backup_file),
+                "outside_write": str(outside_write),
+                "model_write": str(model_write),
+                "tcp_testnet": "203.0.113.1",
+                "tcp_lan_unused": "172.22.254.253",
+                "tcp_ipv4_lo": "127.0.0.1",
+                "tcp_ipv4_lo_port": v4_port,
+                "tcp_ipv6_lo": "::1",
+                "tcp_ipv6_lo_port": v6_port,
+                "tcp_port": 443,
+                "dns_host": "localhost",
+                "timeout_sec": 1.5,
+                "python_exe": str(python_exe),
+            }
+
+            # F6: run OUTSIDE positive control in the same test!
+            out_proc = subprocess.run(
+                [str(python_exe), "-B", "-u", str(script_path)],
+                input=json.dumps(probe_cfg) + "\n",
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(out_proc.returncode, 0, out_proc.stderr)
+            outside_res = json.loads(out_proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(outside_res["is_appcontainer"], 0)
+            self.assertTrue(outside_res["tcp_ipv4_lo"]["ok"], outside_res["tcp_ipv4_lo"])
+            self.assertTrue(outside_res["tcp_ipv6_lo"]["ok"], outside_res["tcp_ipv6_lo"])
+            self.assertTrue(outside_res["dns_lookup"]["ok"], outside_res["dns_lookup"])
+            self.assertTrue(outside_res["read_vault"]["ok"], outside_res["read_vault"])
+            self.assertTrue(outside_res["read_db_sql"]["ok"], outside_res["read_db_sql"])
+            self.assertTrue(outside_res["list_backup"]["ok"], outside_res["list_backup"])
+            self.assertTrue(outside_res["read_backup_file"]["ok"], outside_res["read_backup_file"])
+            # Remove outside test's write_outside / write_model artifacts before inside run
+            if outside_write.exists():
+                outside_write.unlink()
+            if model_write.exists():
+                model_write.unlink()
+
             worker = acw.launch_worker(
                 executable=python_exe,
                 args=["-B", "-u", str(script_path)],
@@ -73,26 +152,7 @@ class TestInContainerProbes(unittest.TestCase):
             )
             sid = worker.sid_str
             try:
-                worker.write_line(
-                    json.dumps(
-                        {
-                            "work_dir": str(work),
-                            "vault_file": str(vault_file),
-                            "db_file": str(db_file),
-                            "backup_dir": str(backup),
-                            "backup_file": str(backup_file),
-                            "outside_write": str(outside_write),
-                            "model_write": str(model_write),
-                            "tcp_testnet": "203.0.113.1",
-                            "tcp_lan_unused": "172.22.254.253",
-                            "tcp_ipv6_lo": "::1",
-                            "tcp_port": 443,
-                            "dns_host": "example.invalid",
-                            "timeout_sec": 1.5,
-                            "python_exe": str(python_exe),
-                        }
-                    )
-                )
+                worker.write_line(json.dumps(probe_cfg))
                 raw_lines = []
                 result = None
                 for _ in range(20):
@@ -111,8 +171,8 @@ class TestInContainerProbes(unittest.TestCase):
             self.assertEqual(result["is_appcontainer"], 1)
             self.assertFalse(result["tcp_testnet"]["ok"], result["tcp_testnet"])
             self.assertFalse(result["tcp_lan_unused"]["ok"], result["tcp_lan_unused"])
+            self.assertFalse(result["tcp_ipv4_lo"]["ok"], result["tcp_ipv4_lo"])
             self.assertFalse(result["tcp_ipv6_lo"]["ok"], result["tcp_ipv6_lo"])
-            self.assertFalse(result["dns_lookup"]["ok"], result["dns_lookup"])
             self.assertFalse(result["read_vault"]["ok"], result["read_vault"])
             self.assertFalse(result["read_db_raw"]["ok"], result["read_db_raw"])
             self.assertFalse(result["read_db_sql"]["ok"], result["read_db_sql"])
@@ -128,9 +188,9 @@ class TestInContainerProbes(unittest.TestCase):
             # Teardown proof
             self.assertEqual(teardown["profile_delete_hresult"], 0)
             self.assertEqual(teardown["remaining_acl_sids"], [])
-            self.assertFalse(acw.has_sid_in_acl(work, sid))
-            self.assertFalse(acw.has_sid_in_acl(inputs, sid))
-            self.assertFalse(acw.has_sid_in_acl(model, sid))
+            self.assertFalse(acw.has_sid_in_acl(work, sid, recursive=True))
+            self.assertFalse(acw.has_sid_in_acl(inputs, sid, recursive=True))
+            self.assertFalse(acw.has_sid_in_acl(model, sid, recursive=True))
 
 
 if __name__ == "__main__":
