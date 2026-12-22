@@ -436,8 +436,8 @@ def test_schema_unknown_key_of_a_hidden_field_counts_as_a_value(tmp_path: Path) 
 
 
 def test_a_nested_schema_block_elsewhere_is_collected_in_full(tmp_path: Path) -> None:
-    """Fix16b (4): only the TOP-LEVEL schema block has harmless keys; 'text' under a nested 'schema' is a hidden value."""
-    _, _, res = _schema_world(tmp_path, "Read the text carefully", extra={"a": {"schema": {"customer_id": {"type": "text"}}}})
+    """Fix16b (4), form after fix18b: a nested schema block is collected in full; its UNKNOWN key (label) holds a hidden value."""
+    _, _, res = _schema_world(tmp_path, "Read the text carefully", extra={"a": {"schema": {"customer_id": {"label": "text"}}}})
     assert "text" not in res.answer.replace("[hidden]", "") and ((not res.allowed and res.message_id == "MSG-PRV-01") or "[hidden]" in res.answer)
     assert not (res.allowed and res.answer == "Read the text carefully")
 
@@ -497,3 +497,127 @@ def test_a_value_inside_a_dropped_nested_entry_is_still_collected(tmp_path: Path
         json.dumps(store.audit_events(), default=str), caplog.text, repr(list(orch._cache)),  # noqa: SLF001
     ])
     assert _PLANTED.casefold() not in everything.casefold()
+
+
+def _publish_planted(tmp_path: Path, content: dict, scope: dict | None = None):
+    from datetime import datetime as _datetime
+    from datetime import timezone as _tz
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_r",))
+    loader = lambda cfg, reader: _HIDDEN  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+    item = _plain_item().model_copy(update={"subject": f"About {_PLANTED}", "content": content, **({"scope": scope} if scope else {})})
+    pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "fix18b-1")
+    assert pub.published
+    res = _privacy_answer(orch, ("src_r",), _datetime.now(_tz.utc))
+    return store, pub, res
+
+
+@pytest.mark.parametrize("case", ["example_key", "value_as_key", "top_level_describes", "scope_is_about"])
+def test_everything_that_belongs_to_a_hidden_field_is_its_value(tmp_path: Path, case: str) -> None:
+    """Fix18b: unknown = value. On b62bd8e each case leaves 'Call CedarPlanted9941' in content.text and the subject:
+    `_assert_hidden_absent` fails at (item, ('content','text'), value, planted)."""
+    text = {"text": f"Call {_PLANTED}"}
+    scope = None
+    if case == "example_key":      # the dropped entry holds a key that is neither a hidden key nor a value key
+        content = {**text, "row": {"fact": "open"}, "extra": {"name": "customer_id", "example": _PLANTED}}
+    elif case == "value_as_key":   # the value is a mapping KEY under the hidden key
+        content = {**text, "row": {"fact": "open"}, "customer_id": {_PLANTED: 12}}
+    elif case == "top_level_describes":
+        content = {**text, "name": "customer_id", "example": _PLANTED}
+    else:
+        content, scope = {**text, "example": _PLANTED}, {"source_id": "src_r", "column": "customer_id"}
+    store, pub, res = _publish_planted(tmp_path, content, scope)
+    _assert_hidden_absent(_stored_parsed(store, pub.generation), names=("customer_id",), values=(_PLANTED,))
+    assert _PLANTED.casefold() not in " ".join([res.answer or "", *res.evidence_ids, repr(res)]).casefold()
+
+
+_SEEDS = range(300)
+
+
+def _rand_tree(rng, depth: int):
+    if depth == 0 or rng.random() < 0.3:
+        return rng.choice([f"w{rng.randint(0, 99999)}x", rng.randint(0, 999), True, None])
+    if rng.random() < 0.5:
+        return {f"k{rng.randint(0, 5)}": _rand_tree(rng, depth - 1) for _ in range(rng.randint(1, 3))}
+    return [_rand_tree(rng, depth - 1) for _ in range(rng.randint(1, 3))]
+
+
+def _dict_nodes(tree) -> list[dict]:
+    found: list[dict] = []
+    if isinstance(tree, dict):
+        found.append(tree)
+        for inner in tree.values():
+            found.extend(_dict_nodes(inner))
+    elif isinstance(tree, list):
+        for inner in tree:
+            found.extend(_dict_nodes(inner))
+    return found
+
+
+def _through_the_gates(content: dict, scope: dict, plant: str | None):
+    kr = _kr()
+    item = _plain_item().model_copy(update={"subject": f"About {plant}" if plant else "About queues", "content": content, "scope": scope})
+    [split], _, withheld = kr._split_ready_items([item], frozenset(_HIDDEN))
+    record = sensitive.hidden_value_record([v for _, v in withheld], "gen-salt", min_length=4)
+    [out] = item_gate.gate_in([split], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=record)
+    return item, out
+
+
+def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
+    """Fix18b generated test: seeds 0..299 (plain `random.Random(seed)`), depth up to 4, 8 shapes of a hidden field (key, key with
+    nested / list / key-value, nested entry named by name/column/field, entry two levels deeper, schema entry, scope, top level that
+    describes it, scope that is about it). One planted value sits there AND in text and subject: it is nowhere after the gates."""
+    import random
+
+    failures = []
+    for seed in _SEEDS:
+        rng = random.Random(seed)
+        plant = f"Zq{seed}Planted"
+        root = {"text": f"Call {plant}", "extra": _rand_tree(rng, 4), "other": _rand_tree(rng, 3)}
+        scope = {"source_id": "src_r"}
+        node = rng.choice(_dict_nodes(root))
+        shape = seed % 8
+        if shape == 0:
+            node["customer_id"] = rng.choice([plant, {"k": plant}, [plant], {plant: 12}])
+        elif shape == 1:
+            node["ent"] = {rng.choice(["name", "column", "field"]): "customer_id", rng.choice(["example", "note", "foo"]): plant}
+        elif shape == 2:
+            node["ent"] = {"column": "customer_id", "a": {"b": [{"x": plant}]}}
+        elif shape == 3:
+            root["schema"] = {"customer_id": {"type": "text", rng.choice(["example", "tag"]): plant}, "fact": {"type": "text"}}
+        elif shape == 4:
+            scope["customer_id"] = plant
+        elif shape == 5:
+            root["name"], root["example"] = "customer_id", plant
+        elif shape == 6:
+            scope["column"], root["example"] = "customer_id", plant
+        else:
+            node["customer_id"] = {plant: {"deeper": [plant]}}
+        _, out = _through_the_gates(root, scope, plant)
+        shown = json.dumps(out.model_dump(mode="json"), default=str).casefold()
+        if plant.casefold() in shown or "customer_id" in shown:
+            failures.append((seed, shape))
+    assert not failures, f"seeds (seed, shape) that leaked: {failures}"
+
+
+def test_generated_contents_without_a_hidden_field_stay_unchanged() -> None:
+    """Fix18b opposite: the same random contents (structure words included) with NO hidden field are not changed by the gates."""
+    import random
+
+    changed = []
+    for seed in _SEEDS:
+        rng = random.Random(seed)
+        root = {"text": f"Call w{seed}x", "extra": _rand_tree(rng, 4), "other": _rand_tree(rng, 3), "unit": "kg", "row": {"fact": "open"}}
+        if seed % 2:
+            root["schema"] = {"fact": {"type": "text", "tag": f"w{seed}"}}
+            root["ent"] = {"name": "fact", "example": f"w{seed}y"}
+        scope = {"source_id": "src_r", "column": "fact"} if seed % 3 == 0 else {"source_id": "src_r"}
+        item, out = _through_the_gates(json.loads(json.dumps(root)), scope, None)
+        if out.content != item.content or out.scope != item.scope or out.subject != item.subject:
+            changed.append(seed)
+    assert not changed, f"seeds whose content changed: {changed}"

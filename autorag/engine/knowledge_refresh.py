@@ -426,8 +426,8 @@ def _split_ready_items(
     out: list[km.KnowledgeItem] = []
     for item in items:
         about = next((str(item.scope[k]) for k in _SCOPE_NAME_KEYS if isinstance(item.scope.get(k), str) and sensitive.hidden_key(item.scope[k].strip()) in hidden), None)
-        content, taken = sensitive.split_hidden_content(item.content, hidden_names, describes_hidden=about)
-        _, scope_taken = sensitive.split_hidden_content(item.scope, hidden_names)  # scope is cleaned by the gate; only its values are collected here
+        content, taken = sensitive.split_hidden_content(item.content, hidden_names, about=about)
+        _, scope_taken = sensitive.split_hidden_content(item.scope, hidden_names, describing_top=False)  # scope is cleaned by the gate; only its values are collected here
         withheld.extend(taken)
         withheld.extend(scope_taken)
         out.append(item.model_copy(update={"content": content}))

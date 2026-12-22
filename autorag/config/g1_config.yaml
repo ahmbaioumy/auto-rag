@@ -344,7 +344,18 @@ item_gate:
   dialects: [tsql, sqlite]
   hash_source_labels: [scan, computed]
   version_pattern: '^[0-9]+\.[0-9][0-9A-Za-z.+-]*$'
-  schema_harmless_keys: [type, nullable, length, precision, scale]
+  # THE one list of structure words: keys that only describe the shape of a hidden field. Everything else that belongs to a
+  # hidden field is its VALUE (unknown = value). Evidence, file:line (autorag/engine/):
+  #   name column field measure dimension   knowledge_refresh.py:123,:133 (entry name keys); sensitive.py _NAME_KEYS
+  #   fields columns dimensions             knowledge_refresh.py:126
+  #   schema                                knowledge_refresh.py:137, :841
+  #   row                                   knowledge_refresh.py:144
+  #   text                                  knowledge_refresh.py:1311, :1748
+  #   unit grain meaning                    knowledge_import.py:239 (unit also :264)
+  #   where measure_ref                     knowledge_import.py:264, :448, :189
+  #   variant direction                     knowledge_import.py:266, :269
+  #   type nullable length precision scale  top PM ruling fix16b: technical schema keys (no builder writes them today)
+  structure_words: [name, column, field, measure, dimension, fields, columns, dimensions, schema, row, text, unit, grain, meaning, where, measure_ref, variant, direction, type, nullable, length, precision, scale]
 
 proof_runtime:
   child_ready_wait_sec: 300

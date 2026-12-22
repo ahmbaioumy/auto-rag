@@ -175,8 +175,8 @@ class _Cleaner:
                 out.append(cleaned)
         return out
 
-    def mapping(self, value: Mapping[Any, Any]) -> dict[Any, Any]:
-        return sensitive.strip_hidden_names(value, self.names, self.redact)
+    def mapping(self, value: Mapping[Any, Any], *, describing_top: bool = True) -> dict[Any, Any]:
+        return sensitive.strip_hidden_names(value, self.names, self.redact, describing_top=describing_top)
 
     def date(self, value: _dt.date | None) -> _dt.date | None:
         return None if value is not None and self.has_value(value.isoformat()) else value
@@ -282,7 +282,7 @@ def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cl
     _check_app_formats(item, cleaner)
     cleaned_id = cleaner.redact(item.item_id)
     scope_rest = {k: v for k, v in item.scope.items() if k != _JOIN_KEY}
-    scope = cleaner.mapping(scope_rest)
+    scope = cleaner.mapping(scope_rest, describing_top=False)
     if _JOIN_KEY in item.scope:
         scope = {_JOIN_KEY: item.scope[_JOIN_KEY], **scope}
     update: dict[str, Any] = {
