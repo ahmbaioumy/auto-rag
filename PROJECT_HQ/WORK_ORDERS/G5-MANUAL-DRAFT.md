@@ -23,7 +23,8 @@
 ### Privacy & Language Guardrails
 
 - **`privacy.mask_customer_data`** (bool, default `true`, recommended `true`): Masks customer contact references in answers and evidence.
-- **`privacy.release_check_min_length`** (int `1..12`, default `4`, recommended `4`, Settings > Privacy): Hidden fields are always removed from the text field by field. As a last check before release, the app also searches the answer for hidden values as whole words; values shorter than this many letters or digits are skipped, because small numbers and codes would block ordinary answers. Each skip is written to the admin record as "not release-checked: short/numeric" (source and field name, never the value). Lower it to check shorter values (more answers may be refused); raise it to skip longer ones (weaker last check).
+- **`privacy.release_check_min_length`** (int `1..4`, highest allowed value 4, default `4`, recommended `4`, Settings > Privacy): Hidden fields are always removed from the text field by field. As a last check before release, the app also searches the answer for hidden values as whole words; values shorter than this many letters or digits are skipped, because small numbers and codes would block ordinary answers. Each skip is written to the admin record as "not release-checked: short/numeric" (source and field name, never the value). Lower it to check shorter values (more answers may be refused); raise it to skip longer ones (weaker last check).
+  Values shorter than this are not checked. Limit: short customer ids are protected only by removing the hidden field.
 - **English-Only Questions (`MSG-SEM-05`)**: Non-English questions are refused with `MSG-SEM-05`.
 
 ## Glossary
