@@ -319,7 +319,9 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
                         work_dir=work,
                         svc=svc,
                     )
-                self.assertIn("stop_after_job", str(ctx.exception))
+                self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
+                self.assertIsInstance(ctx.exception.__context__, OSError)
+                self.assertIn("stop_after_job", str(ctx.exception.__context__))
             self.assertEqual(seen.get("active_process_limit"), 3)
 
     def test_saved_wait_poll_sec_changes_read_poll_interval(self) -> None:
