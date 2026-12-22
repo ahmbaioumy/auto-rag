@@ -1283,7 +1283,9 @@ def test_refused_item_allow_list_leaks_no_free_text_field_after_publish(tmp_path
 
 @pytest.mark.parametrize("hidden_via", ["content", "scope"])
 def test_pack_item_keeps_its_fields_across_all_free_text_rules(hidden_via: str) -> None:
-    """Fix19f twin: a pack / company-definition item (Rule 2a) keeps its non-hidden fields unchanged."""
+    """Fix19f twin: a pack / company-definition item (Rule 2a) keeps its non-hidden fields unchanged.
+    Fix19g: under `hidden_via='scope'`, fix19c Finding 3 collects scope siblings of a hidden name as values, so the planted
+    ITEM_RULES.scope sibling is expected GONE in [scope] and STAYS in [content]."""
     import random
 
     rng = random.Random(190007)
@@ -1294,21 +1296,43 @@ def test_pack_item_keeps_its_fields_across_all_free_text_rules(hidden_via: str) 
         item, needle = _plant_in_field(table_name, field, plant, source_kind="pack", hidden_via=hidden_via)
         [out] = _through_many([item])
         assert out.usable, (table_name, field, out.unusable_reason)
-        assert needle in json.dumps(out.model_dump(mode="json"), default=str), (table_name, field)
+        dumped = json.dumps(out.model_dump(mode="json"), default=str)
+        if hidden_via == "scope" and table_name == "ITEM_RULES" and field == "scope":
+            assert needle not in dumped, (table_name, field, dumped)
+        else:
+            assert needle in dumped, (table_name, field)
 
 
 def test_empty_value_covers_every_gate_rule_kind() -> None:
-    """Fix19f: `_empty_value` handles every field of ITEM_RULES, SOURCE_RULES, PROVENANCE_RULES, INPUT_RULES and GRAIN_RULES
-    (except required enum/id fields explicitly supplied by the allow-list), so new optional fields empty automatically."""
-    for model, rules, skipped in (
-        (km.KnowledgeItem, item_gate.ITEM_RULES, {"item_id", "authority", "owner", "traceable", "version", "usable"}),
-        (km.ItemSource, item_gate.SOURCE_RULES, {"kind"}),
-        (km.Provenance, item_gate.PROVENANCE_RULES, set()),
-        (km.InputHash, item_gate.INPUT_RULES, {"sha256"}),
-        (km.Grain, item_gate.GRAIN_RULES, set()),
-    ):
-        for field, rule in rules.items():
-            if field in skipped:
-                continue
-            val = item_gate._empty_value(model, field, rule)  # noqa: SLF001
-            assert val in ("", None, [], {}, False, km.Grain(keys=[], time_grain=None)), (model.__name__, field, val)
+    """Fix19f/19g: `_empty_value` produces values that BUILD and validate every stored model (KnowledgeItem and its nested
+    models), uses each optional field's own default, and refuses non-empty defaults."""
+    def _build(model, rules, keep):
+        values = {
+            field: keep[field] if field in keep else item_gate._empty_value(model, field, rule)  # noqa: SLF001
+            for field, rule in rules.items()
+        }
+        return model.model_validate(values)
+
+    grain = _build(km.Grain, item_gate.GRAIN_RULES, {})
+    source = _build(km.ItemSource, item_gate.SOURCE_RULES, {"kind": "sql"})
+    inp = _build(km.InputHash, item_gate.INPUT_RULES, {"sha256": "b" * 64})
+    prov = _build(km.Provenance, item_gate.PROVENANCE_RULES, {})
+    item = _build(
+        km.KnowledgeItem,
+        item_gate.ITEM_RULES,
+        {
+            "item_id": "src_r-h1", "scope": {"source_id": "src_r"}, "usable": False, "unusable_reason": "MSG-PRV-01",
+            "source": source, "provenance": prov, "version": 1, "authority": "data_evidence", "owner": "system",
+            "traceable": True,
+        },
+    )
+    assert grain == km.Grain()
+    assert source.kind == "sql" and source.locator == "" and source.hidden_refs == []
+    assert inp.name == "" and inp.sha256 == "b" * 64
+    assert prov.item_sha256 == "" and prov.inputs == []
+    assert item.content_sha256 == "" and item.content == {} and not item.usable
+    assert km.KnowledgeItem.model_validate(item.model_dump(mode="json")) == item
+    for non_empty_default_field in ("version", "traceable", "usable"):
+        with pytest.raises(item_gate.GateRefused) as refused:
+            item_gate._empty_value(km.KnowledgeItem, non_empty_default_field, item_gate.ITEM_RULES[non_empty_default_field])  # noqa: SLF001
+        assert refused.value.message_id == "MSG-PRV-01"

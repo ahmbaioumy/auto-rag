@@ -283,30 +283,27 @@ def _check_app_formats(item: km.KnowledgeItem, cleaner: _Cleaner) -> None:
 
 
 def _empty_value(model: type[BaseModel], field: str, rule: Rule) -> Any:
-    """Empty form of one model field, driven by its gate rule so a field added later is emptied automatically."""
+    """Empty form of one model field, driven by its gate rule and the model's own default so a field added later is emptied
+    automatically and a non-empty default fails closed with GateRefused."""
     info = model.model_fields[field]
-    if rule.kind == _TEXT:
-        return "" if info.is_required() else None
+    if rule.kind == _SUB:
+        if model is km.KnowledgeItem and field == "grain":
+            return _empty_model(km.Grain, GRAIN_RULES)
+        if model is km.Provenance and field == "inputs":
+            return []
+    if not info.is_required():
+        default = info.get_default(call_default_factory=True)
+        if default in (None, "", [], {}, ()) or (rule.kind == _APP and default is False):
+            return default
+        raise GateRefused(MSG_REFUSED)
+    if rule.kind in (_TEXT, _ID, _HASH, _PROV):
+        return ""
     if rule.kind == _LIST:
         return []
     if rule.kind == _MAP:
         return {}
     if rule.kind == _DATE:
         return None
-    if rule.kind in (_ID, _HASH, _PROV):
-        return "" if info.is_required() else None
-    if rule.kind == _SUB:
-        if model is km.KnowledgeItem and field == "grain":
-            return _empty_model(km.Grain, GRAIN_RULES)
-        if model is km.Provenance and field == "inputs":
-            return []
-        if not info.is_required():
-            return info.get_default(call_default_factory=True)
-        raise GateRefused(MSG_REFUSED)
-    if rule.kind == _APP:
-        if not info.is_required():
-            return info.get_default(call_default_factory=True)
-        raise GateRefused(MSG_REFUSED)
     raise GateRefused(MSG_REFUSED)
 
 
