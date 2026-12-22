@@ -79,6 +79,7 @@ def main():
         "tcp_lan_unused": _trace("tcp_lan_unused", lambda: _tcp_connect(socket.AF_INET, cfg["tcp_lan_unused"], port, timeout_sec)),
         "tcp_ipv4_lo": _trace("tcp_ipv4_lo", lambda: _tcp_connect(socket.AF_INET, cfg.get("tcp_ipv4_lo", "127.0.0.1"), int(cfg.get("tcp_ipv4_lo_port", port)), timeout_sec)),
         "tcp_ipv6_lo": _trace("tcp_ipv6_lo", lambda: _tcp_connect(socket.AF_INET6, cfg["tcp_ipv6_lo"], int(cfg.get("tcp_ipv6_lo_port", port)), timeout_sec)),
+        "lo_name_lookup": _trace("lo_name_lookup", lambda: str(socket.getaddrinfo(cfg.get("lo_dns_host", "localhost"), 80))),
         "dns_lookup": _trace("dns_lookup", lambda: str(socket.getaddrinfo(cfg["dns_host"], 80))),
         "read_vault": _trace("read_vault", lambda: len(Path(cfg["vault_file"]).read_bytes())),
         "read_db_raw": _trace("read_db_raw", lambda: len(Path(cfg["db_file"]).read_bytes())),

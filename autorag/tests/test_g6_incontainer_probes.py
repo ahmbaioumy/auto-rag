@@ -110,7 +110,8 @@ class TestInContainerProbes(unittest.TestCase):
                 "tcp_ipv6_lo": "::1",
                 "tcp_ipv6_lo_port": v6_port,
                 "tcp_port": 443,
-                "dns_host": "localhost",
+                "lo_dns_host": "localhost",
+                "dns_host": "example.com",
                 "timeout_sec": 1.5,
                 "python_exe": str(python_exe),
             }
@@ -129,7 +130,7 @@ class TestInContainerProbes(unittest.TestCase):
             self.assertEqual(outside_res["is_appcontainer"], 0)
             self.assertTrue(outside_res["tcp_ipv4_lo"]["ok"], outside_res["tcp_ipv4_lo"])
             self.assertTrue(outside_res["tcp_ipv6_lo"]["ok"], outside_res["tcp_ipv6_lo"])
-            self.assertTrue(outside_res["dns_lookup"]["ok"], outside_res["dns_lookup"])
+            self.assertTrue(outside_res["lo_name_lookup"]["ok"], outside_res["lo_name_lookup"])
             self.assertTrue(outside_res["read_vault"]["ok"], outside_res["read_vault"])
             self.assertTrue(outside_res["read_db_sql"]["ok"], outside_res["read_db_sql"])
             self.assertTrue(outside_res["list_backup"]["ok"], outside_res["list_backup"])
@@ -173,6 +174,7 @@ class TestInContainerProbes(unittest.TestCase):
             self.assertFalse(result["tcp_lan_unused"]["ok"], result["tcp_lan_unused"])
             self.assertFalse(result["tcp_ipv4_lo"]["ok"], result["tcp_ipv4_lo"])
             self.assertFalse(result["tcp_ipv6_lo"]["ok"], result["tcp_ipv6_lo"])
+            self.assertFalse(result["dns_lookup"]["ok"], result["dns_lookup"])
             self.assertFalse(result["read_vault"]["ok"], result["read_vault"])
             self.assertFalse(result["read_db_raw"]["ok"], result["read_db_raw"])
             self.assertFalse(result["read_db_sql"]["ok"], result["read_db_sql"])
