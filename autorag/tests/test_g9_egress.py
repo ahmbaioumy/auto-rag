@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import socket
 import unittest
+from unittest import mock
 
 from autorag.engine.egress_guard import EgressBlockedError, SocketGuard
 from autorag.engine.model_adapter import build_offline_env
+from autorag.testsupport.g3_netguard import NetworkBlockedError, sockets_blocked
 
 
 def _udp_sink() -> tuple[socket.socket, int]:
@@ -81,6 +83,60 @@ class TestG9Egress(unittest.TestCase):
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cli:
                     with self.assertRaises(EgressBlockedError):
                         cli.sendmsg([b"x"], [], 0, ("127.0.0.1", port))
+        finally:
+            sink.close()
+
+    def test_dns_resolver_calls_blocked_before_reaching_the_resolver(self) -> None:
+        reached: list[str] = []
+
+        def recorder(name: str, result: object):
+            def _fake(*_a: object, **_k: object) -> object:
+                reached.append(name)
+                return result
+
+            return _fake
+
+        fakes = {
+            "getaddrinfo": recorder("getaddrinfo", [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 9))]),
+            "gethostbyname": recorder("gethostbyname", "127.0.0.1"),
+            "gethostbyname_ex": recorder("gethostbyname_ex", ("h", [], ["127.0.0.1"])),
+            "gethostbyaddr": recorder("gethostbyaddr", ("h", [], ["127.0.0.1"])),
+            "getnameinfo": recorder("getnameinfo", ("h", "9")),
+        }
+        with mock.patch.multiple(socket, **fakes):
+            guard = SocketGuard(allowlist={("127.0.0.1", 9)})
+            with guard.intercept_sockets():
+                blocked = (
+                    lambda: socket.getaddrinfo("canary.example.invalid", 80),
+                    lambda: socket.getaddrinfo("::1", 80),
+                    lambda: socket.gethostbyname("canary.example.invalid"),
+                    lambda: socket.gethostbyname_ex("canary.example.invalid"),
+                    lambda: socket.gethostbyaddr("203.0.113.9"),
+                    lambda: socket.getnameinfo(("203.0.113.9", 80), 0),
+                )
+                for call in blocked:
+                    with self.assertRaises(EgressBlockedError):
+                        call()
+                self.assertEqual(reached, [])
+                socket.getaddrinfo("127.0.0.1", 9)  # an allowlisted IP literal is not a name lookup
+                self.assertEqual(reached, ["getaddrinfo"])
+            self.assertIs(socket.getaddrinfo, fakes["getaddrinfo"])  # patches removed on exit
+
+    def test_g3_proof_child_guard_blocks_udp_and_connect_ex(self) -> None:
+        sink, port = _udp_sink()
+        try:
+            with sockets_blocked():
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cli:
+                    with self.assertRaises(NetworkBlockedError):
+                        cli.sendto(b"x", ("127.0.0.1", port))
+                    if hasattr(cli, "sendmsg"):
+                        with self.assertRaises(NetworkBlockedError):
+                            cli.sendmsg([b"x"], [], 0, ("127.0.0.1", port))
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp:
+                    with self.assertRaises(NetworkBlockedError):
+                        tcp.connect_ex(("127.0.0.1", port))
+            with self.assertRaises(socket.timeout):
+                sink.recvfrom(16)
         finally:
             sink.close()
 

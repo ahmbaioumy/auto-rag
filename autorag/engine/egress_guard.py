@@ -77,6 +77,9 @@ def _is_ipv6_literal(host: str) -> bool:
         return False
 
 
+MSG_NAME_LOOKUP = "MSG-SEC-10"
+
+
 class SocketGuard:
     """Application-level outbound socket allow-list guard with real socket interception."""
 
@@ -133,9 +136,17 @@ class SocketGuard:
             self._audit_refusal(host, port, "not_in_allowlist")
             raise EgressBlockedError(get_message("MSG-EGR-04", ip_str=host, port=port))
 
+    def check_name_lookup(self, host: Any) -> None:
+        """Refuse every name lookup; only an allow-listed IPv4 literal may pass through a resolver call."""
+        text = host.decode("ascii", errors="replace") if isinstance(host, bytes) else str(host)
+        if text in {allowed_host for allowed_host, _port in self.allowlist}:
+            return
+        self._audit_refusal(text, 0, "dns_lookup_blocked")
+        raise EgressBlockedError(get_message(MSG_NAME_LOOKUP, host=text))
+
     @contextmanager
     def intercept_sockets(self) -> Iterator[None]:
-        """Monkey-patch socket.socket connect / connect_ex / sendto / sendmsg to intercept real Python traffic (TCP and UDP)."""
+        """Monkey-patch socket connect / connect_ex / sendto / sendmsg and the resolver calls (getaddrinfo, gethostbyname*, gethostbyaddr, getnameinfo)."""
         orig_connect = socket.socket.connect
         orig_connect_ex = socket.socket.connect_ex
         orig_sendto = socket.socket.sendto
@@ -159,14 +170,30 @@ class SocketGuard:
                 guard.check_target(args[2])
             return orig_sendmsg(sock_self, buffers, *args)  # type: ignore[misc]
 
+        resolver_names = ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo")
+        originals = {name: getattr(socket, name) for name in resolver_names}
+
+        def _wrap_resolver(name: str) -> Any:
+            real = originals[name]
+
+            def _guarded(first: Any, *args: Any, **kwargs: Any) -> Any:
+                guard.check_name_lookup(first[0] if name == "getnameinfo" else first)
+                return real(first, *args, **kwargs)
+
+            return _guarded
+
         socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
         socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
         socket.socket.sendto = _guarded_sendto  # type: ignore[method-assign]
         if orig_sendmsg is not None:
             socket.socket.sendmsg = _guarded_sendmsg  # type: ignore[method-assign]
+        for name in resolver_names:
+            setattr(socket, name, _wrap_resolver(name))
         try:
             yield
         finally:
+            for name, real in originals.items():
+                setattr(socket, name, real)
             socket.socket.connect = orig_connect  # type: ignore[method-assign]
             socket.socket.connect_ex = orig_connect_ex  # type: ignore[method-assign]
             socket.socket.sendto = orig_sendto  # type: ignore[method-assign]

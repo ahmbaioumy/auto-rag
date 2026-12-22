@@ -517,3 +517,4 @@ messages:
   MSG-SEC-07: "The account {principal_id} already exists or cannot be created."
   MSG-SEC-08: "The saved account data is older than the security log, so sign-in is blocked to keep removed access removed. Ask your administrator to restore the newest copy."
   MSG-SEC-09: "You must choose a new password before you can use the app. Open Change password and try again."
+  MSG-SEC-10: "Blocked a name lookup for {host}: this app works offline and does not look up host names."
