@@ -76,6 +76,7 @@ g9_security:
   audit_pii_pattern_ids: [email, phone_plus, phone_plain, digit_run]
   # Windows API protocol constants (token / ACL / security-descriptor calls), engine-internal.
   win32:
+    owner_security_information: 1
     token_query: 8
     token_user_class: 1
     se_file_object: 1
@@ -99,6 +100,37 @@ g9_security:
   llama_forbidden_flag_suffixes: ["-default"]
   llama_forbidden_env_prefixes: [LLAMA_ARG_, HF_, HUGGINGFACE_]
   ledger_genesis: "0000000000000000000000000000000000000000000000000000000000000000"
+  # Rows 1-4: separate ledger keys per id, recovery code KDF/backoff floors, and data identity (OWN-10).
+  ledger_key_bytes: 32
+  ledger_key_id_bytes: 16
+  data_identity_bytes: 32
+  keyring_service: autorag
+  ledger_key_prefix: "ledger_key:"
+  ledger_active_key_id_slot: ledger_key_id
+  session_key_slot: session_signing_key
+  session_key_pending_slot: session_key_pending
+  data_key_prefix: "data_key:"
+  recovery_code_bytes: 32
+  recovery_code_file: recovery_code.json
+  recovery_code_lock_file: recovery_code.lock
+  recovery_code_version: 1
+  recovery_kdf: scrypt
+  recovery_kdf_fallback: pbkdf2_hmac
+  recovery_salt_bytes: 32
+  recovery_scrypt_n: 16384
+  recovery_scrypt_r: 8
+  recovery_scrypt_p: 1
+  recovery_scrypt_dklen: 32
+  recovery_scrypt_min_n: 16384
+  recovery_scrypt_min_r: 8
+  recovery_scrypt_min_p: 1
+  recovery_scrypt_min_dklen: 32
+  recovery_pbkdf2_iterations: 210000
+  recovery_pbkdf2_min_iterations: 210000
+  recovery_backoff_base_sec: 1.0
+  recovery_backoff_max_sec: 300.0
+  recovery_lock_timeout_sec: 10.0
+  recovery_lock_poll_sec: 0.05
 
 pack_validator:
   formula_error_snippet_len: 25

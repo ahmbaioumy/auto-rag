@@ -92,6 +92,32 @@ def current_owner_sid(config_service: ConfigService | None = None) -> str:
     return _sid_to_string(advapi, kernel, sid_ptr, cfg)
 
 
+def path_owner_sid(path: Path, config_service: ConfigService | None = None) -> str:
+    """SID string of a file or folder owner via OWNER_SECURITY_INFORMATION (or numeric uid off Windows)."""
+    if not _IS_WINDOWS:
+        return str(os.stat(path).st_uid)
+    cfg = _w(config_service)
+    advapi, kernel = _apis()
+    owner_sid = ctypes.c_void_p()
+    sd = ctypes.c_void_p()
+    rc = advapi.GetNamedSecurityInfoW(
+        str(path),
+        cfg["se_file_object"],
+        cfg["owner_security_information"],
+        ctypes.byref(owner_sid),
+        None,
+        None,
+        None,
+        ctypes.byref(sd),
+    )
+    if rc != 0:
+        raise OSError(rc, str(path))
+    try:
+        return _sid_to_string(advapi, kernel, owner_sid.value, cfg)
+    finally:
+        kernel.LocalFree(sd)
+
+
 def restrict_to_owner(path: Path, config_service: ConfigService | None = None) -> None:
     """Replace the file DACL with a single allow entry for the owner SID and stop inheritance."""
     if not _IS_WINDOWS:

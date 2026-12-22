@@ -71,6 +71,8 @@ _CAUSE_LOCKED = "locked"
 _RESET_ACTION = "password_reset"
 _KIND_INTENT = "intent"
 _KIND_ABORTED = "aborted"
+_KIND_HANDOVER = "key_handover"
+_HANDOVER_ACTION = "ledger_key_change"
 _LEDGER_FIELDS = (
     "store_version", "kind", "principal_id", "account_id", "action", "before_epoch", "before_gen_seq",
     "acl_epoch", "gen_seq", "arg", "closes", "timestamp", "prev_sha256",
@@ -84,6 +86,66 @@ _ACTION_KINDS = {
     "policy_revoke": ("role_changed", True),
     _RESET_ACTION: ("password_reset", False),
 }
+
+
+def derive_key(secret: bytes, label: str) -> bytes:
+    """Domain-separated 32-byte key derived from a vault secret (matches SessionTokenCodec.derive)."""
+    return hmac.new(secret, b"derive\0" + label.encode("ascii"), hashlib.sha256).digest()
+
+
+def _write_owner_file(path: Path, data: bytes, svc: ConfigService) -> None:
+    """Write ``path`` atomically with owner-only DACL applied to the temp file BEFORE any bytes are written."""
+    tmp = path.with_name(f"{path.name}.tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
+    os.close(fd)
+    restrict_to_owner(tmp, svc)
+    with tmp.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+class InMemoryVault:
+    """In-memory key vault with the same get/set/delete interface as KeyringVault (used in offline tests)."""
+
+    def __init__(self) -> None:
+        self._data: dict[str, str] = {}
+
+    def get(self, slot: str) -> str | None:
+        return self._data.get(slot)
+
+    def set(self, slot: str, value: str) -> None:
+        self._data[slot] = value
+
+    def delete(self, slot: str) -> None:
+        self._data.pop(slot, None)
+
+
+class KeyringVault:
+    """OS keyring-backed key vault (service name from g9_security.keyring_service)."""
+
+    def __init__(self, service_name: str) -> None:
+        self._service = service_name
+
+    def get(self, slot: str) -> str | None:
+        import keyring
+
+        return keyring.get_password(self._service, slot)
+
+    def set(self, slot: str, value: str) -> None:
+        import keyring
+
+        keyring.set_password(self._service, slot, value)
+
+    def delete(self, slot: str) -> None:
+        import keyring
+
+        try:
+            keyring.delete_password(self._service, slot)
+        except Exception:
+            pass
 
 
 def _is_int(value: Any) -> bool:
@@ -102,6 +164,7 @@ class AuthStore:
         codec: SessionTokenCodec | None = None,
         audit_store: AuditStore | None = None,
         ledger_path: Path | None = None,
+        ledger_vault: Any | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.db_path = Path(db_path)
@@ -111,6 +174,11 @@ class AuthStore:
         self.audit_store = audit_store
         self.ledger_path = Path(ledger_path) if ledger_path is not None else self.db_path.with_name("revocation_ledger.jsonl")
         self.ledger_header_path = self.ledger_path.with_name(f"{self.ledger_path.name}.header")
+        self.ledger_vault = ledger_vault
+        self._ledger_key_prefix = str(self.svc.engine_setting(_SECTION, "ledger_key_prefix"))
+        self._active_key_slot = str(self.svc.engine_setting(_SECTION, "ledger_active_key_id_slot"))
+        self._ledger_key_bytes = int(self.svc.engine_setting(_SECTION, "ledger_key_bytes"))
+        self._ledger_key_id_bytes = int(self.svc.engine_setting(_SECTION, "ledger_key_id_bytes"))
         self.clock = clock
         self._dummy_hash: str | None = None
         self._store_version = int(self.svc.engine_setting(_SECTION, "store_version"))
@@ -122,6 +190,7 @@ class AuthStore:
         self._abort_lock = threading.Lock()
         self._unclosed_abort: dict[str, Any] | None = None
         self._fault_hook: Callable[[str], None] | None = None  # test seam: named points between ledger write and COMMIT
+        self._ensure_initial_ledger_key()
         self._init_schema()
         try:
             self._ensure_consistent()  # at start: finish a ledger entry that is exactly one step ahead
@@ -203,25 +272,48 @@ class AuthStore:
             pass
         raise refuse(self.svc, MSG_NOT_SAVED) from failure
 
-    def _write_ledger_header(self) -> None:
-        """Persist the store_version marker in the ledger header companion file (idempotent on matching version)."""
-        self.ledger_header_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps({"store_version": self._store_version}, sort_keys=True).encode("utf-8") + b"\n"
-        with self.ledger_header_path.open("wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-
-    def _check_ledger_header(self, db_version: int) -> None:
-        """Verify the ledger header marker matches the DB version marker; mismatch is MSG-SEC-12."""
-        if not self.ledger_header_path.exists():
+    def _ensure_initial_ledger_key(self) -> None:
+        """When a vault is attached to a fresh store, create the first per-id ledger key and active pointer."""
+        if self.ledger_vault is None:
             return
+        if self.ledger_vault.get(self._active_key_slot) is not None:
+            return
+        if self.ledger_header_path.exists() or self.ledger_path.exists():
+            return
+        key_id = secrets.token_hex(self._ledger_key_id_bytes)
+        key_hex = secrets.token_bytes(self._ledger_key_bytes).hex()
+        self.ledger_vault.set(f"{self._ledger_key_prefix}{key_id}", key_hex)
+        self.ledger_vault.set(self._active_key_slot, key_id)
+
+    def _read_header(self) -> dict[str, Any] | None:
+        if not self.ledger_header_path.exists():
+            return None
         try:
             data = json.loads(self.ledger_header_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise self._damaged(exc) from exc
         if not isinstance(data, dict) or not _is_int(data.get("store_version")):
             raise self._damaged()
+        return data
+
+    def _write_ledger_header(self, initial_key_id: str | None = None) -> None:
+        """Persist store_version (and immutable initial_key_id when using a vault) with owner-only DACL before bytes."""
+        doc: dict[str, Any] = {"store_version": self._store_version}
+        if initial_key_id is not None:
+            doc["initial_key_id"] = initial_key_id
+        elif self.ledger_vault is not None:
+            active = self.ledger_vault.get(self._active_key_slot)
+            if not active:
+                raise self._damaged()
+            doc["initial_key_id"] = str(active)
+        payload = json.dumps(doc, sort_keys=True).encode("utf-8") + b"\n"
+        _write_owner_file(self.ledger_header_path, payload, self.svc)
+
+    def _check_ledger_header(self, db_version: int) -> None:
+        """Verify the ledger header marker matches the DB version marker; mismatch is MSG-SEC-12."""
+        data = self._read_header()
+        if data is None:
+            return
         if int(data["store_version"]) != db_version:
             raise self._damaged()
 
@@ -287,23 +379,57 @@ class AuthStore:
     def _damaged(self, cause: BaseException | None = None) -> AuthError:
         return refuse(self.svc, MSG_LEDGER_DAMAGED)
 
-    def _mac_key(self) -> bytes:
+    def _ledger_secret(self, key_id: str | None = None) -> bytes:
+        assert self.ledger_vault is not None
+        kid = key_id if key_id is not None else self.ledger_vault.get(self._active_key_slot)
+        if not isinstance(kid, str) or not kid:
+            raise self._damaged()
+        raw_hex = self.ledger_vault.get(f"{self._ledger_key_prefix}{kid}")
+        if not isinstance(raw_hex, str) or not raw_hex:
+            raise self._damaged()
+        try:
+            secret = bytes.fromhex(raw_hex)
+        except ValueError as exc:
+            raise self._damaged(exc) from exc
+        if len(secret) < self._ledger_key_bytes:
+            raise self._damaged()
+        return secret
+
+    def active_ledger_key_id(self) -> str:
+        """Current active ledger key id from the vault (raises MSG-SEC-12 if missing)."""
+        if self.ledger_vault is None:
+            raise self._damaged()
+        kid = self.ledger_vault.get(self._active_key_slot)
+        if not isinstance(kid, str) or not kid:
+            raise self._damaged()
+        return kid
+
+    def _mac_key(self, key_id: str | None = None) -> bytes:
+        if self.ledger_vault is not None:
+            return derive_key(self._ledger_secret(key_id), "ledger-mac")
         if self.codec is None:
             raise deny(self.svc)
         return self.codec.derive("ledger-mac")
+
+    def _seal_key(self, key_id: str | None = None) -> bytes:
+        if self.ledger_vault is not None:
+            return derive_key(self._ledger_secret(key_id), "ledger-seal")
+        if self.codec is None:
+            raise deny(self.svc)
+        return self.codec.derive("ledger-seal")
 
     @staticmethod
     def _record_hash(rec: dict[str, Any]) -> str:
         body = {k: rec[k] for k in _LEDGER_FIELDS}
         return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
-    def _record_mac(self, sha256_hex: str) -> str:
-        return hmac.new(self._mac_key(), sha256_hex.encode("ascii"), hashlib.sha256).hexdigest()
+    def _record_mac(self, sha256_hex: str, key_id: str | None = None) -> str:
+        return hmac.new(self._mac_key(key_id), sha256_hex.encode("ascii"), hashlib.sha256).hexdigest()
 
-    def _verify_record(self, rec: Any, prev: str) -> None:
+    def _verify_record(self, rec: Any, prev: str, *, key_id: str | None = None) -> str | None:
         if not isinstance(rec, dict) or rec.get("store_version") != self._store_version:
             raise refuse(self.svc, MSG_STORE_VERSION)
-        if set(rec) != _LEDGER_KEYS or rec["prev_sha256"] != prev or rec["kind"] not in (_KIND_INTENT, _KIND_ABORTED):
+        if set(rec) != _LEDGER_KEYS or rec["prev_sha256"] != prev or rec["kind"] not in (_KIND_INTENT, _KIND_ABORTED, _KIND_HANDOVER):
             raise self._damaged()
         if not all(_is_int(rec[k]) for k in _INT_FIELDS) or not isinstance(rec["arg"], dict):
             raise self._damaged()
@@ -311,15 +437,38 @@ class AuthStore:
             raise self._damaged()
         if not hmac.compare_digest(rec["sha256"], self._record_hash(rec)):
             raise self._damaged()
-        if not hmac.compare_digest(rec["mac"], self._record_mac(rec["sha256"])):
+        if not hmac.compare_digest(rec["mac"], self._record_mac(rec["sha256"], key_id=key_id)):
             raise self._damaged()
+        if rec["kind"] == _KIND_HANDOVER:
+            if rec["before_epoch"] != rec["acl_epoch"] or rec["before_gen_seq"] != rec["gen_seq"]:
+                raise self._damaged()
+            old_id = rec["arg"].get("old_key_id")
+            new_id = rec["arg"].get("new_key_id")
+            if not isinstance(old_id, str) or not old_id or not isinstance(new_id, str) or not new_id:
+                raise self._damaged()
+            if key_id is not None and old_id != key_id:
+                raise self._damaged()
+            return new_id
+        return key_id
 
-    def _read_ledger(self) -> tuple[list[dict[str, Any]], int | None]:
+    def _read_ledger(self, *, allow_handover_promote: bool = False) -> tuple[list[dict[str, Any]], int | None]:
         """Valid records plus the byte offset of an unterminated last line (None if there is none).
 
         Raises on damage anywhere else. Pure read: cutting a torn tail happens only under the write lock (`_reconcile`).
+        When ``ledger_vault`` is attached, walks from ``header.initial_key_id`` through every signed ``key_handover``
+        and requires the final active key id to equal vault ``ledger_key_id`` (else MSG-SEC-12).
         """
+        active_key_id: str | None = None
+        if self.ledger_vault is not None:
+            header = self._read_header()
+            if header is not None and isinstance(header.get("initial_key_id"), str) and header["initial_key_id"]:
+                active_key_id = str(header["initial_key_id"])
+            else:
+                active_key_id = self.active_ledger_key_id()
         if not self.ledger_path.exists():
+            if self.ledger_vault is not None:
+                if active_key_id != self.active_ledger_key_id():
+                    raise self._damaged()
             return [], None
         try:
             raw = self.ledger_path.read_bytes()
@@ -338,10 +487,47 @@ class AuthStore:
                 rec = json.loads(line.decode("utf-8"))
             except (ValueError, UnicodeDecodeError) as exc:
                 raise self._damaged(exc) from exc
-            self._verify_record(rec, prev)
+            active_key_id = self._verify_record(rec, prev, key_id=active_key_id)
             prev = str(rec["sha256"])
             records.append(rec)
+        if self.ledger_vault is not None:
+            vault_active = self.active_ledger_key_id()
+            if active_key_id != vault_active:
+                if (
+                    allow_handover_promote
+                    and records
+                    and records[-1]["kind"] == _KIND_HANDOVER
+                    and records[-1]["arg"].get("old_key_id") == vault_active
+                    and records[-1]["arg"].get("new_key_id") == active_key_id
+                    and self.ledger_vault.get(f"{self._ledger_key_prefix}{active_key_id}") is not None
+                ):
+                    self.ledger_vault.set(self._active_key_slot, str(active_key_id))
+                else:
+                    raise self._damaged()
         return records, torn
+
+    def rotate_ledger_key(self) -> str:
+        """Planned ledger key change: stage new key in vault, fsync signed handover under old key, then switch pointer."""
+        if self.ledger_vault is None:
+            raise self._damaged()
+        with self._tx() as conn:
+            old_key_id = self.active_ledger_key_id()
+            new_key_id = secrets.token_hex(self._ledger_key_id_bytes)
+            new_key_hex = secrets.token_bytes(self._ledger_key_bytes).hex()
+            self.ledger_vault.set(f"{self._ledger_key_prefix}{new_key_id}", new_key_hex)
+            pinned = (self._epoch(conn), self._generation_seq(conn))
+            self._append_ledger(
+                _KIND_HANDOVER,
+                "",
+                "",
+                _HANDOVER_ACTION,
+                pinned,
+                pinned,
+                {"old_key_id": old_key_id, "new_key_id": new_key_id},
+            )
+            self._fault("after_handover_fsync")
+            self.ledger_vault.set(self._active_key_slot, new_key_id)
+        return new_key_id
 
     def verify_ledger(self) -> bool:
         """True when every complete ledger record hashes, chains and carries a valid MAC (a torn last line is not counted)."""
@@ -356,20 +542,18 @@ class AuthStore:
         records, _torn = self._read_ledger()
         return [(str(r["kind"]), str(r["action"])) for r in records]
 
-    # sealed password hash (only needed by a redo; as strong as the vault key and bound to the entry)
+    # sealed password hash (only needed by a redo; bound to the ledger key when a vault is attached)
     def _seal(self, account_id: str, action: str, epoch: int, plain: str) -> str:
-        assert self.codec is not None
         nonce = secrets.token_bytes(self._nonce_bytes)
         aad = f"{account_id}|{action}|{epoch}".encode("utf-8")
-        return base64.b64encode(nonce + AESGCM(self.codec.derive("ledger-seal")).encrypt(nonce, plain.encode("utf-8"), aad)).decode("ascii")
+        return base64.b64encode(nonce + AESGCM(self._seal_key()).encrypt(nonce, plain.encode("utf-8"), aad)).decode("ascii")
 
     def _unseal(self, rec: dict[str, Any]) -> str:
-        assert self.codec is not None
         try:
             blob = base64.b64decode(str(rec["arg"]["sealed_hash"]), validate=True)
             nonce, body = blob[: self._nonce_bytes], blob[self._nonce_bytes :]
             aad = f"{rec['account_id']}|{rec['action']}|{rec['acl_epoch']}".encode("utf-8")
-            return AESGCM(self.codec.derive("ledger-seal")).decrypt(nonce, body, aad).decode("utf-8")
+            return AESGCM(self._seal_key()).decrypt(nonce, body, aad).decode("utf-8")
         except (KeyError, TypeError, ValueError, binascii.Error, InvalidTag) as exc:
             raise self._damaged(exc) from exc
 
@@ -529,7 +713,7 @@ class AuthStore:
         """Called right after BEGIN IMMEDIATE: DB and ledger must agree, or exactly one valid entry is finished."""
         self._check_version(conn)
         self._close_unclosed_abort_or_refuse()
-        records, torn = self._read_ledger()
+        records, torn = self._read_ledger(allow_handover_promote=True)
         if torn is not None:  # chain up to the torn line is valid (checked by _read_ledger): cut it off
             if not self._cut_to(torn):
                 raise self._damaged()

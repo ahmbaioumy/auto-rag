@@ -12,7 +12,7 @@ from typing import Any
 from unittest.mock import patch
 
 from autorag.engine.auth_session import AuthError, SessionTokenCodec
-from autorag.engine.auth_store import AuthStore
+from autorag.engine.auth_store import AuthStore, InMemoryVault
 from autorag.tests.test_g9_auth_store import _PW, _PW2, _Base
 
 
@@ -442,6 +442,98 @@ class TestRedoAbort(_Rec):
         self.assertEqual(aborted["prev_sha256"], intent["sha256"])
         self.assertEqual(aborted["closes"], intent["sha256"])
         self.assertTrue(flaky.verify_ledger())
+
+
+class TestLedgerKey(_Rec):
+    """Row 1: per-key-id ledger keys in the vault, independent of the session key, with signed key_handover."""
+
+    def _vault_store(self, vault: InMemoryVault, codec: SessionTokenCodec | None = None) -> AuthStore:
+        return AuthStore(
+            self.store.db_path, self.cfg, config_service=self.svc, codec=codec or self.codec,
+            audit_store=self.audit, ledger_path=self.root / "vault_ledger.jsonl", ledger_vault=vault, clock=self.clock,
+        )
+
+    def test_session_key_rotation_keeps_ledger_valid(self) -> None:
+        vault = InMemoryVault()
+        store = self._vault_store(vault)
+        store.create_user("alice", _PW, roles=("admin",), must_change=False)
+        store.create_user("root2", _PW, roles=("admin",), must_change=False)
+        store.create_user("u1", _PW, roles=("user",), must_change=False)
+        store.disable_user("u1")
+        self.assertTrue(store.verify_ledger())
+        rotated_codec = SessionTokenCodec(b"s" * 32, self.cfg, config_service=self.svc, clock=self.clock)
+        reopened = self._vault_store(vault, codec=rotated_codec)
+        self.assertTrue(reopened.verify_ledger())
+        self.assertTrue(reopened.sign_in("alice", _PW))
+
+    def test_pending_redo_seal_survives_session_key_rotation(self) -> None:
+        vault = InMemoryVault()
+        store = self._vault_store(vault)
+        store.create_user("alice", _PW, roles=("admin",), must_change=False)
+        store.create_user("u1", _PW, roles=("user",), must_change=False)
+        snap = self.snapshot("pre_reset_vault.sqlite")
+        store.reset_password("u1", _PW2)
+        self.restore(snap)
+        rotated_codec = SessionTokenCodec(b"r" * 32, self.cfg, config_service=self.svc, clock=self.clock)
+        reopened = self._vault_store(vault, codec=rotated_codec)
+        self.assertTrue(reopened.sign_in("u1", _PW2))
+
+    def test_planned_key_change_writes_signed_handover_entry(self) -> None:
+        vault = InMemoryVault()
+        store = self._vault_store(vault)
+        store.create_user("alice", _PW, roles=("admin",), must_change=False)
+        store.create_user("root2", _PW, roles=("admin",), must_change=False)
+        store.create_user("u1", _PW, roles=("user",), must_change=False)
+        store.disable_user("u1")
+        old_id = store.active_ledger_key_id()
+        new_id = store.rotate_ledger_key()
+        self.assertNotEqual(old_id, new_id)
+        self.assertTrue(store.verify_ledger())
+        ledger_file = self.root / "vault_ledger.jsonl"
+        recs = [json.loads(line) for line in ledger_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        handover = recs[-1]
+        self.assertEqual(handover["kind"], "key_handover")
+        self.assertEqual(handover["arg"], {"old_key_id": old_id, "new_key_id": new_id})
+        self.assertEqual(handover["before_epoch"], handover["acl_epoch"])
+        self.assertEqual(handover["before_gen_seq"], handover["gen_seq"])
+        header = json.loads(store.ledger_header_path.read_text(encoding="utf-8"))
+        self.assertEqual(header["initial_key_id"], old_id)
+        # Subsequent entries signed under new key also verify cleanly from initial_key_id
+        store.disable_user("root2")
+        self.assertTrue(self._vault_store(vault).verify_ledger())
+
+    def test_key_change_without_handover_refuses_msg_sec_12(self) -> None:
+        vault = InMemoryVault()
+        store = self._vault_store(vault)
+        store.create_user("alice", _PW, roles=("admin",), must_change=False)
+        store.create_user("root2", _PW, roles=("admin",), must_change=False)
+        store.create_user("u1", _PW, roles=("user",), must_change=False)
+        store.disable_user("u1")
+        rogue_id = "f" * 32
+        vault.set(f"ledger_key:{rogue_id}", "ab" * 32)
+        vault.set("ledger_key_id", rogue_id)
+        with self.assertRaises(AuthError) as ctx:
+            self._vault_store(vault).sign_in("alice", _PW)
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-12")
+
+    def test_handover_crash_before_pointer_update_auto_promotes_on_reconcile(self) -> None:
+        vault = InMemoryVault()
+        store = self._vault_store(vault)
+        store.create_user("alice", _PW, roles=("admin",), must_change=False)
+        old_id = store.active_ledger_key_id()
+
+        def _crash(point: str) -> None:
+            if point == "after_handover_fsync":
+                raise RuntimeError("simulated power loss before vault pointer update")
+
+        store._fault_hook = _crash
+        with self.assertRaises(RuntimeError):
+            store.rotate_ledger_key()
+        self.assertEqual(store.active_ledger_key_id(), old_id)
+        reopened = self._vault_store(vault)
+        self.assertTrue(reopened.sign_in("alice", _PW))
+        self.assertNotEqual(reopened.active_ledger_key_id(), old_id)
+        self.assertTrue(reopened.verify_ledger())
 
 
 if __name__ == "__main__":
