@@ -41,11 +41,11 @@ from autorag.testsupport.g5_oracle import (
 )
 
 
-def _wm(raw: str) -> str:
-    """A ready-made capture without a declared watermark origin is stored hashed (origin unknown = may be hidden)."""
-    import hashlib
+def _wm(store_root, raw: str) -> str:
+    """A ready-made capture without a declared watermark origin is stored as a keyed hash (HMAC under the per-store secret)."""
+    from autorag.engine import sensitive
 
-    return "wm-h-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return sensitive.keyed_mark(_kr().MarkSecrets(store_root).get_or_create(), "wm-h-", raw)
 
 
 def _neutral(item_ids: tuple[str, ...]) -> tuple[str, ...]:
@@ -307,7 +307,7 @@ def test_completeness_and_paging_failure(tmp_path: Path) -> None:
     ok_exp, _ = expected_completeness(((("syn-cedar",), True),), max_pages=5, max_records=10)
     assert ok_exp
     assert store.active_generation() == pub_init.generation
-    assert store.watermarks(pub_init.generation)["src_queues"] == _wm("wm-1")
+    assert store.watermarks(pub_init.generation)["src_queues"] == _wm(store.root, "wm-1")
 
 
 def test_complete_empty_source(tmp_path: Path) -> None:
@@ -346,7 +346,7 @@ def test_two_source_preservation(tmp_path: Path) -> None:
     want = expected_source_merge({"src_queues": ("syn-cedar",), "src_policy": ("syn-policy-1",)}, "src_queues", ("syn-maple",), complete=True)
     assert ids == {x for vals in want.values() for x in vals}
     marks = store.watermarks(pub2.generation)
-    assert marks["src_queues"] == _wm("wm-a2") and marks["src_policy"] == _wm("wm-b1")
+    assert marks["src_queues"] == _wm(store.root, "wm-a2") and marks["src_policy"] == _wm(store.root, "wm-b1")
 
 
 def test_cursor_publication_run_status_crash_replay(tmp_path: Path) -> None:
@@ -386,7 +386,7 @@ def test_cursor_publication_run_status_crash_replay(tmp_path: Path) -> None:
     assert fresh.active_generation() == 1
     with closing(sqlite3.connect(store_root / ks.META_FILE_NAME)) as conn:
         cur_row = conn.execute("SELECT cursor, watermark, run_id FROM source_cursors WHERE source_id='src_queues'").fetchone()
-        assert cur_row == ("c1", _wm("wm-1"), "run-1")
+        assert cur_row == ("c1", _wm(store_root, "wm-1"), "run-1")
 
     # Replay run-2 cleanly in fresh process
     coord2 = kr.RefreshCoordinator(fresh)
@@ -396,7 +396,7 @@ def test_cursor_publication_run_status_crash_replay(tmp_path: Path) -> None:
     with closing(sqlite3.connect(store_root / ks.META_FILE_NAME)) as conn:
         cur_row2 = conn.execute("SELECT cursor, watermark, run_id FROM source_cursors WHERE source_id='src_queues'").fetchone()
         run_row2 = conn.execute("SELECT state FROM refresh_runs WHERE run_id='run-2'").fetchone()
-        assert cur_row2 == ("c2", _wm("wm-2"), "run-2")
+        assert cur_row2 == ("c2", _wm(store_root, "wm-2"), "run-2")
         assert run_row2 == ("succeeded",)
 
 
@@ -898,8 +898,8 @@ def test_concurrent_source_refreshes_preserve_both_updates(tmp_path: Path) -> No
 
     fresh = ks.KnowledgeStore(_store_settings(store_root))
     marks = fresh.watermarks(fresh.active_generation())
-    assert marks.get("src_a") == _wm("wm-a")
-    assert marks.get("src_b") == _wm("wm-b")
+    assert marks.get("src_a") == _wm(fresh.root, "wm-a")
+    assert marks.get("src_b") == _wm(fresh.root, "wm-b")
     with fresh.reader() as reader:
         ids = {i.item_id for i in reader.read_items()}
     assert {"init-1", "a-1", "b-1"} <= ids
@@ -957,7 +957,7 @@ def test_single_generation_pin_consistent_across_concurrent_publish(tmp_path: Pa
     assert ans.allowed
     assert ans.handoff is not None
     assert ans.handoff.pin.generation == 1
-    assert ans.handoff.source_watermarks == (("src_queues", _wm("wm-1")),)
+    assert ans.handoff.source_watermarks == (("src_queues", _wm(store.root, "wm-1")),)
     assert ans.evidence_ids == ("E1",)
     assert t_old.isoformat() in (ans.historical_label or "")
 
@@ -1003,7 +1003,7 @@ def test_replay_idempotent_kills_before_around_after_meta_commit(tmp_path: Path)
         assert r_a.published and r_a.generation == 2
         assert r_b.published and r_b.generation == 2
         assert fresh.active_generation() == 2
-        assert fresh.source_cursors()["src_queues"] == ("c2", _wm("wm-2"), "run-2")
+        assert fresh.source_cursors()["src_queues"] == ("c2", _wm(fresh.root, "wm-2"), "run-2")
         with fresh.reader() as reader:
             assert [i.item_id for i in reader.read_items()] == ["syn-maple"]
 

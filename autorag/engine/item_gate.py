@@ -34,8 +34,7 @@ compares the tables with the models). Rules:
 from __future__ import annotations
 
 import datetime as _dt
-import hashlib
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from pydantic import BaseModel
@@ -293,14 +292,21 @@ def gate_in(
     return [_gate_one(item, source_id, n, cleaner) for n, item in enumerate(items, start=1)]
 
 
-def gate_in_mark(text: str | None, *, hidden_names: Collection[str], record: Mapping[str, Any] | None, prefix: str) -> str | None:
+def gate_in_mark(
+    text: str | None,
+    *,
+    hidden_names: Collection[str],
+    record: Mapping[str, Any] | None,
+    prefix: str,
+    hasher: Callable[[str, str], str],
+) -> str | None:
     """A cursor or watermark: kept when it holds no hidden name or value, else replaced by `prefix` + its hash."""
     if text is None or text.startswith(prefix):
         return text
     cleaner = _Cleaner(hidden_names, record)
     if cleaner.redact(text) == text:
         return text
-    return prefix + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hasher(prefix, text)
 
 
 def gate_out(

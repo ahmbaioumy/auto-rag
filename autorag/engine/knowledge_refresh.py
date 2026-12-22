@@ -33,6 +33,9 @@ _SOURCE_CLASSIFICATIONS_NAME = "source_classifications.json"
 _HIDDEN_NAMES_NAME = "hidden_names.json"
 _HASHED_MARK = "wm-h-"
 _HASHED_CURSOR = "cur-h-"
+_MARK_NO_KEY = "nokey"
+_REASON_SECRET_MISSING = "secret_missing"
+_REASON_SECRET_CHANGED = "secret_changed"
 _RUN_FAILED = "failed"
 _DEFAULT_ACL_VERSION = "v0"
 _MSG_PRIVACY = "MSG-PRV-01"
@@ -52,6 +55,29 @@ def _new_salt() -> str:
     return secrets.token_hex(int(get_engine_setting("refresh_capture", "hidden_salt_bytes")))
 _UNSET = object()
 _LOG = logging.getLogger(__name__)
+
+
+class MarkSecrets:
+    """The per-store secret behind hashed watermarks and cursors, held in the OS vault (keyring) like the G9 signing keys.
+
+    Never written to disk or logs. `get_or_create()` returns None when the vault cannot be used (fail closed)."""
+
+    def __init__(self, store_root: Path | str) -> None:
+        self._service = str(get_engine_setting("refresh_capture", "mark_secret_service"))
+        self._name = "watermark-" + hashlib.sha256(str(Path(store_root).resolve()).encode("utf-8")).hexdigest()[:16]
+
+    def get_or_create(self) -> bytes | None:
+        try:
+            import keyring
+
+            stored = keyring.get_password(self._service, self._name)
+            if stored is None:
+                stored = secrets.token_hex(int(get_engine_setting("refresh_capture", "mark_secret_bytes")))
+                keyring.set_password(self._service, self._name, stored)
+            return bytes.fromhex(stored)
+        except Exception as exc:  # vault unavailable or unreadable: no secret
+            _LOG.error("mark_secret_unavailable err=%s", type(exc).__name__)
+            return None
 
 
 def _source_fields(items: Sequence[km.KnowledgeItem]) -> tuple[dict[str, list[Any]], bool]:
@@ -431,10 +457,12 @@ class RefreshCoordinator:
         *,
         config_service: ConfigService | None = None,
         hidden_names_loader: Callable[[EngineConfig, ks.Reader | None], Collection[str]] | None = None,
+        mark_secrets: MarkSecrets | None = None,
     ) -> None:
         self.store = store
         self._config_service = config_service or ConfigService()
         self._hidden_names_loader = hidden_names_loader
+        self._mark_secrets = mark_secrets or MarkSecrets(store.root)
         self._capture_discovery: dict[str, tuple[discovery.Snapshot | None, str, bool]] = {}
         self._capture_errors: dict[str, str] = {}
         # per source: (hide list used to build the items, captured columns, withheld values - memory only)
@@ -466,6 +494,19 @@ class RefreshCoordinator:
             gen_dir = self.store.gen_dir(active)
             return self._hide_list(cfg, lambda name: reader.read_file(name) if (gen_dir / name).exists() else None)
 
+    def _mark_key_id(self) -> str | None:
+        """Id of the secret in force now (None when the vault gives none)."""
+        secret = self._mark_secrets.get_or_create()
+        return None if secret is None else sensitive.mark_key_id(secret)
+
+    def _hash_mark(self, prefix: str, text: str) -> str:
+        """Keyed hash (HMAC) of a mark. Without a secret the result is unique every time: it never equals a stored mark, so
+        the next refresh is a full one (the watermark is INVALID, never "nothing new")."""
+        secret = self._mark_secrets.get_or_create()
+        if secret is None:
+            return f"{prefix}{_MARK_NO_KEY}-{uuid.uuid4().hex}"
+        return sensitive.keyed_mark(secret, prefix, text)
+
     def _scrub_capture_marks(self, cap: rc.SourceCapture, hide: frozenset[str]) -> rc.SourceCapture:
         """Hash the watermark and cursor when a field they were built from is hidden at publish time."""
         fields = self._capture_wm_fields.get(cap.source_id)
@@ -474,8 +515,8 @@ class RefreshCoordinator:
         # Each mark is judged on its own: an already hashed watermark must not keep a raw cursor (no early return).
         cursor = cap.cursor.cursor
         mark = cap.cursor.watermark
-        new_cursor = cursor if cursor is None or cursor.startswith(_HASHED_CURSOR) else _HASHED_CURSOR + hashlib.sha256(cursor.encode("utf-8")).hexdigest()
-        new_mark = mark if mark is None or mark.startswith(_HASHED_MARK) else _HASHED_MARK + hashlib.sha256(mark.encode("utf-8")).hexdigest()
+        new_cursor = cursor if cursor is None or cursor.startswith(_HASHED_CURSOR) else self._hash_mark(_HASHED_CURSOR, cursor)
+        new_mark = mark if mark is None or mark.startswith(_HASHED_MARK) else self._hash_mark(_HASHED_MARK, mark)
         return dataclasses.replace(cap, cursor=rc.SourceCursor(cap.source_id, new_cursor, new_mark))
 
     def _scrub_watermark(self, watermark: str, fields: Collection[str] | None) -> str:
@@ -488,7 +529,32 @@ class RefreshCoordinator:
             else:
                 if not any(km.normalize_hidden_name(str(f)) in hide for f in fields):
                     return watermark
-        return "wm-h-" + hashlib.sha256(watermark.encode("utf-8")).hexdigest()
+        return self._hash_mark(_HASHED_MARK, watermark)
+
+    def _check_mark_secret(
+        self, existing_marks: Mapping[str, str], captures: Sequence[rc.SourceCapture], invalid: list[tuple[str, str]]
+    ) -> None:
+        """A stored hashed watermark made with another secret (or no secret now) can not be compared: it is INVALID.
+
+        The new watermark then differs from the stored one, so the refresh is a full one; the admin record keeps the reason."""
+        invalid.clear()
+        current = self._mark_key_id()
+        for cap in captures:
+            old = existing_marks.get(cap.source_id) or ""
+            if not old.startswith(_HASHED_MARK):
+                continue
+            stored = old[len(_HASHED_MARK):].split("-", 1)[0]
+            if current is None:
+                invalid.append((cap.source_id, _REASON_SECRET_MISSING))
+            elif stored != current:
+                invalid.append((cap.source_id, _REASON_SECRET_CHANGED))
+
+    def _audit_invalid_marks(self, invalid: Sequence[tuple[str, str]]) -> None:
+        for source_id, reason in invalid:
+            try:
+                self.store._audit("watermark_invalid", "PRV-WATERMARK-01", source_id=source_id, reason=reason)  # noqa: SLF001
+            except (OSError, sqlite3.Error, ks.StoreRefusedError) as exc:
+                _LOG.error("watermark_invalid_unrecorded err=%s", type(exc).__name__)
 
     def build_capture(
         self,
@@ -978,6 +1044,7 @@ class RefreshCoordinator:
         captures = [self._scrub_capture_marks(c, hide_at_publish) for c in captures]
 
         updated_ids = {c.source_id for c in captures}
+        invalid_marks: list[tuple[str, str]] = []  # (source id, reason) of stored watermarks the current secret cannot vouch for
         new_items: list[km.KnowledgeItem] = []
         for cap in captures:
             for page in cap.pages:
@@ -1056,15 +1123,16 @@ class RefreshCoordinator:
             for cap in captures:
                 record = records[cap.source_id]
                 mark = item_gate.gate_in_mark(
-                    cap.cursor.watermark, hidden_names=hide_now, record=record, prefix=_HASHED_MARK
+                    cap.cursor.watermark, hidden_names=hide_now, record=record, prefix=_HASHED_MARK, hasher=self._hash_mark
                 )
                 cursor = item_gate.gate_in_mark(
-                    cap.cursor.cursor, hidden_names=hide_now, record=record, prefix=_HASHED_CURSOR
+                    cap.cursor.cursor, hidden_names=hide_now, record=record, prefix=_HASHED_CURSOR, hasher=self._hash_mark
                 )
                 gated_cursors.append(rc.SourceCursor(cap.source_id, cursor, mark))
                 if mark is not None:
                     new_marks[cap.source_id] = mark
             cursors[:] = gated_cursors
+            self._check_mark_secret(existing_marks, captures, invalid_marks)
             merged_items = preserved + safe_items
             source_ids = set(new_marks) | updated_ids | {
                 str(item.scope["source_id"]) for item in merged_items if item.scope.get("source_id")
@@ -1122,6 +1190,7 @@ class RefreshCoordinator:
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             msg_id = exc.message_id if isinstance(exc, (ks.StoreRefusedError, item_gate.GateRefused)) and exc.message_id else _MSG_PRIVACY
             return rc.PublicationResult(False, self.store.active_generation(), (), run_id, message_id=msg_id)
+        self._audit_invalid_marks(invalid_marks)
         try:
             with self.store.reader_for(pub.gen_id) as reader:
                 raw_classifications = json.loads(reader.read_file(_SOURCE_CLASSIFICATIONS_NAME).decode("utf-8"))

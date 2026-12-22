@@ -8,6 +8,7 @@ Person names cannot be detected generically: that is a documented limit, not a b
 from __future__ import annotations
 
 import hashlib
+import hmac
 import itertools
 import re
 import unicodedata
@@ -254,6 +255,7 @@ def build_policy(config: EngineConfig, config_service: ConfigService | None = No
 # Free-text documents are NOT covered here (named limit; G9 patterns).
 
 _WORD_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+_KEY_ID_LABEL = b"autorag-mark-key-id"
 
 
 def hidden_key(name: str) -> str:
@@ -287,6 +289,19 @@ def _word_tokens(value: Any) -> list[str]:
 
 def _digest(salt: str, tokens: Sequence[str]) -> str:
     return hashlib.sha256((salt + " ".join(tokens)).encode("utf-8")).hexdigest()
+
+
+def mark_key_id(secret: bytes) -> str:
+    """Public id of a mark secret (an HMAC of a fixed label): tells which secret made a stored mark without revealing it."""
+    return hmac.new(secret, _KEY_ID_LABEL, hashlib.sha256).hexdigest()[:16]
+
+
+def keyed_mark(secret: bytes, prefix: str, text: str) -> str:
+    """`prefix` + key id + HMAC-SHA256 of `text` under the per-store secret.
+
+    Same keyed-hash mechanism as the G9 signed tokens (stdlib `hmac` + sha256, vault-held key): WO-G9-SEC-plan-v2.md:38,57.
+    A guess at a raw value cannot be checked without the secret."""
+    return f"{prefix}{mark_key_id(secret)}-{hmac.new(secret, text.encode('utf-8'), hashlib.sha256).hexdigest()}"
 
 
 def is_below_release_check(value: Any, min_length: int) -> bool:

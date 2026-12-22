@@ -334,6 +334,8 @@ refresh_capture:
   cron_field_count: 5
   hidden_salt_bytes: 16
   hidden_salt_bytes_min: 16
+  mark_secret_service: autorag
+  mark_secret_bytes: 32
 
 proof_runtime:
   child_ready_wait_sec: 300
