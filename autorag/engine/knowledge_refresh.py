@@ -410,16 +410,15 @@ def _split_ready_items(
     return safe, selected, withheld
 
 
-def _strip_hidden_item(source_id: str, ordinal: int, item: km.KnowledgeItem, hidden: Collection[str]) -> km.KnowledgeItem | None:
+def _strip_hidden_item(source_id: str, ordinal: int, item: km.KnowledgeItem, hidden: Collection[str]) -> km.KnowledgeItem:
     """The item as it is stored: no hidden field name or value at any level. None when it only describes a hidden field."""
-    scope = sensitive.strip_hidden_names(dict(item.scope), hidden)
-    content = sensitive.strip_hidden_names(dict(item.content), hidden)
-    if scope is None or content is None:
-        return None
-    item_id = item.item_id
-    if sensitive.contains_hidden_name(item_id, hidden):
-        item_id = f"{source_id}-h{ordinal}"
-    subject = "" if sensitive.contains_hidden_name(item.subject, hidden) else item.subject
+    def redact(text: str) -> str:
+        return km.redact_hidden(text, hidden)
+
+    scope = sensitive.strip_hidden_names(item.scope, hidden, redact)
+    content = sensitive.strip_hidden_names(item.content, hidden, redact)
+    item_id = f"{source_id}-h{ordinal}" if redact(item.item_id) != item.item_id else item.item_id
+    subject = redact(item.subject)
     if scope == dict(item.scope) and content == dict(item.content) and item_id == item.item_id and subject == item.subject:
         return item
     return item.model_copy(update={
@@ -832,13 +831,23 @@ class RefreshCoordinator:
         *,
         refreshed_ids: Collection[str] = (),
         hidden_names: Collection[str] = (),
+        stored_items: Sequence[km.KnowledgeItem] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        """Classify the exact item set that will be installed in a generation."""
+        """Classify the item set that will be installed in a generation.
+
+        `items` is judged (fields and values, hidden names still present); the hashes that bind the judgement to the
+        stored text are taken from `stored_items` (hidden names removed), because that is what an answer re-reads.
+        """
         grouped: dict[str, list[km.KnowledgeItem]] = {str(src): [] for src in source_ids}
         for item in items:
             src = str(item.scope.get("source_id") or "")
             if src in grouped:
                 grouped[src].append(item)
+        stored_grouped: dict[str, list[km.KnowledgeItem]] = {src: [] for src in grouped}
+        for item in (items if stored_items is None else stored_items):
+            src = str(item.scope.get("source_id") or "")
+            if src in stored_grouped:
+                stored_grouped[src].append(item)
         results: dict[str, dict[str, Any]] = {}
         try:
             policy = sensitive.build_policy(cfg, self._config_service)
@@ -847,7 +856,8 @@ class RefreshCoordinator:
             policy = None
             policy_error = type(exc).__name__
         for source_id, source_items in grouped.items():
-            content_hash, schema_hash, columns, complete = _classification_hashes(source_id, source_items)
+            content_hash, schema_hash, _, _ = _classification_hashes(source_id, stored_grouped[source_id])
+            _, _, columns, complete = _classification_hashes(source_id, source_items)
             fields: list[dict[str, Any]] = []
             sampling: dict[str, Any] | None = None
             reason = None
@@ -887,7 +897,11 @@ class RefreshCoordinator:
                                 fields.append({"name": col.name, "sensitive": bool(col.sensitive), "reason": col.sensitive_reason})
                             state = "has" if any(row["sensitive"] for row in fields) else "clean"
                             schema_hash = hashlib.sha256(json.dumps(
-                                {"source_id": source_id, "columns": sorted((row["name"] for row in fields), key=km.normalize_hidden_name)},
+                                # Hidden fields are not stored in items, so they are not part of the stored schema either.
+                                {"source_id": source_id, "columns": sorted(
+                                    (row["name"] for row in fields if km.normalize_hidden_name(row["name"]) not in hidden_names),
+                                    key=km.normalize_hidden_name,
+                                )},
                                 sort_keys=True, separators=(",", ":"), ensure_ascii=False,
                             ).encode("utf-8")).hexdigest()
                 elif source_id not in refreshed_ids:
@@ -1014,6 +1028,7 @@ class RefreshCoordinator:
             # SQL captures were split row by row already; ready-made items are split here, before storage.
             captured: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
             safe_items: list[km.KnowledgeItem] = []
+            judged_items: list[km.KnowledgeItem] = []  # same items before the hidden names are removed
             for source_id in sorted(updated_ids):
                 own = [i for i in new_items if i.scope.get("source_id") == source_id]
                 if source_id in self._capture_hidden:
@@ -1022,9 +1037,11 @@ class RefreshCoordinator:
                     own, selected, withheld = _split_ready_items(source_id, own, hide_now, min_length)
                     captured[source_id] = (hide_now, selected, withheld)
                 # Last step before storage: neither the value nor the NAME of a hidden field stays in an item.
-                kept = (_strip_hidden_item(source_id, n, i, hide_now) for n, i in enumerate(own, start=1))
-                safe_items.extend(i for i in kept if i is not None)
-            safe_items.extend(i for i in new_items if i.scope.get("source_id") not in updated_ids)
+                judged_items.extend(own)
+                safe_items.extend(_strip_hidden_item(source_id, n, i, hide_now) for n, i in enumerate(own, start=1))
+            other_new = [i for i in new_items if i.scope.get("source_id") not in updated_ids]
+            safe_items.extend(other_new)
+            judged_items.extend(other_new)
             merged_items = preserved + safe_items
             source_ids = set(new_marks) | updated_ids | {
                 str(item.scope["source_id"]) for item in merged_items if item.scope.get("source_id")
@@ -1047,7 +1064,8 @@ class RefreshCoordinator:
             }
             classification_rows.update(
                 self._classify_published_sources(
-                    merged_items, updated_ids, cfg, refreshed_ids=updated_ids, hidden_names=hide_now
+                    preserved + judged_items, updated_ids, cfg, refreshed_ids=updated_ids, hidden_names=hide_now,
+                    stored_items=merged_items,
                 )
             )
             for source_id in updated_ids:

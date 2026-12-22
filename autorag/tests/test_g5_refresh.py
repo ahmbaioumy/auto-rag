@@ -2760,7 +2760,7 @@ def _stored_parsed(store, generation: int) -> list[dict]:
 def test_g5_hidden_field_name_and_value_are_in_no_stored_item_at_any_level(tmp_path: Path) -> None:
     content = {
         "text": "Queue Elm is open",
-        "row": {"customer_id": "CUST-77", "fact": "open", "notes": "", "nested": {"customer_id": "CUST-77", "ok": "yes"}},
+        "row": {"customer_id": "CUST-77", "fact": "open", "nested": {"customer_id": "CUST-77", "ok": "yes"}},
         "fields": [{"name": "customer_id", "values": ["CUST-77"]}, {"name": "fact", "values": ["open"]}],
         "schema": {"customer_id": {"type": "text", "sample": "CUST-77"}, "fact": {"type": "text"}},
     }
@@ -2770,16 +2770,28 @@ def test_g5_hidden_field_name_and_value_are_in_no_stored_item_at_any_level(tmp_p
     _assert_hidden_absent(parsed, names=("customer_id",), values=("CUST-77", "CUST77"))
     row = parsed[0]["content"]["row"]
     assert row["fact"] == "open" and row["nested"] == {"ok": "yes"}
-    assert "notes" in row and row["notes"] == ""  # counter-check: a field that is REALLY empty is kept as it is
     res = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
     shown = " ".join([res.answer or "", res.historical_label or "", *res.evidence_ids, repr(res.handoff), repr(list(orch._cache))])  # noqa: SLF001
     assert res.allowed and "customer_id" not in shown.casefold() and "cust-77" not in shown.casefold()
 
 
-def test_g5_item_about_a_hidden_field_is_not_stored(tmp_path: Path) -> None:
-    """An item whose scope names the hidden field only describes that field: it is dropped, never stored with a blank."""
-    store, _, pub = _ready_world(tmp_path, {"text": "Queue Elm", "row": {"fact": "x"}}, column="customer_id", hidden=("customer_id",))
-    assert all("customer_id" not in json.dumps(i) for i in _stored_parsed(store, pub.generation))
+def test_g5_really_empty_field_is_kept_as_empty(tmp_path: Path) -> None:
+    """Counter-check: a field that is REALLY empty (not hidden) stays in the item as an empty value."""
+    content = {"text": "Queue Elm", "row": {"customer_id": "CUST-77", "fact": "open", "notes": ""}}
+    store, _, pub = _ready_world(tmp_path, content, column="fact", hidden=("customer_id",))
+    row = _stored_parsed(store, pub.generation)[0]["content"]["row"]
+    assert row == {"fact": "open", "notes": ""}
+
+
+def test_g5_item_scoped_to_a_hidden_field_loses_the_name_but_stays(tmp_path: Path) -> None:
+    """The item stays (the source still answers); its scope no longer names the hidden field, nor does its text."""
+    store, _, pub = _ready_world(
+        tmp_path, {"text": "Value for customer_id", "row": {"fact": "x"}}, column="customer_id", hidden=("customer_id",)
+    )
+    parsed = _stored_parsed(store, pub.generation)
+    assert len(parsed) == 1 and parsed[0]["scope"] == {"source_id": "src_r"}
+    assert parsed[0]["content"]["text"] == "Value for (hidden field)"
+    _assert_hidden_absent(parsed, names=("customer_id",), values=())
 
 
 def test_g5_sql_row_content_has_no_hidden_name_or_value(tmp_path: Path) -> None:
