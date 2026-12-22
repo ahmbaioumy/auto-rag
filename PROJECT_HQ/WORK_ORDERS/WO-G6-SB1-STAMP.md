@@ -1,0 +1,9 @@
+---
+# WO-G6-SB1 STAMP
+PM (gates PM, Opus) approves WO-G6-SB1-plan.md v2 for implementation, 2026-12-22.
+Plan sha256: e4d5914bfa89900e701bb02b791c4c918ec8abd84e22e85082928350fc14409b
+Base: g6-build d982775 (step 0 green: 10 files, 158 tests, 0 skipped).
+Reviews: v1 Neon FAIL + claude-alt Sonnet FAIL; v2 Neon verify PASS (no new blocker).
+Rulings applied: top PM rulings 2026-12-22 (Q1-Q3, a-e).
+Conditions: Phase A pure functions only until G5's item_gate is merged; a missing gate refuses; the 9 G7 files are opened by the runner only and never given to the builder; tests first per step; PROCESS RULE 2; one writer.
+---
