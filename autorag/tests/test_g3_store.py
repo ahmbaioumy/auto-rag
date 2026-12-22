@@ -289,23 +289,31 @@ class TestKillPointsKNWATOM001(StoreCase):
                 errors.append(repr(exc))
             time.sleep(0.001)
 
-    def _run(self, step: int) -> ks.KnowledgeStore:
+    def _run(self, step: int, readers: int = 1) -> ks.KnowledgeStore:
+        # A live reader competes for the meta file, so these runs use the product's own wait, not the short base one.
+        wait_sec = int(ConfigService().load().get("knowledge.commit_lock_wait_sec"))
+        self.settings = replace(self.settings, commit_lock_wait_sec=wait_sec)
+        self.store = self.new_store()
         _publish_multi(self.store, "one")
         stop = threading.Event()
         seen: list[set[str]] = []
         errors: list[str] = []
-        thread = threading.Thread(target=self._reader_loop, args=(stop, seen, errors))
-        thread.start()
+        threads = [threading.Thread(target=self._reader_loop, args=(stop, seen, errors)) for _ in range(readers)]
+        for thread in threads:
+            thread.start()
         try:
             self._kill_at(step)
             if step < 6:
                 self.write_stale_lock(_dead_marker())
             fresh = self.new_store()
+            started = time.monotonic()
             report = fresh.recover()
+            self.recover_sec = time.monotonic() - started
             self.report = report
         finally:
             stop.set()
-            thread.join()
+            for thread in threads:
+                thread.join()
         self.assertEqual(errors, [])
         for markers in seen:
             self.assertIn(markers, ({"one"}, {"two"}))
@@ -368,6 +376,13 @@ class TestKillPointsKNWATOM001(StoreCase):
         self.assertTrue(fresh.verify_audit_chain())
         published = [e["details"]["gen_id"] for e in fresh.audit_events() if e["kind"] == "knowledge_publish"]
         self.assertEqual(published, [1, 2])
+
+    def test_kill_5_recovery_succeeds_with_8_readers_at_the_product_lock_wait(self) -> None:
+        fresh = self._run(5, readers=8)
+        print(f"8 readers: recover() took {self.recover_sec:.2f} s, commit_lock_wait_sec={self.settings.commit_lock_wait_sec}", flush=True)
+        self.assertEqual(self.report.lock_takeovers, 1)
+        self.assertEqual(fresh.active_generation(), 2)
+        self.assertTrue(fresh.verify_audit_chain())
 
     def test_kill_6_after_release_no_lock_remains(self) -> None:
         fresh = self._run(6)

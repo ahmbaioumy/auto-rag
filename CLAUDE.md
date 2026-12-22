@@ -8,7 +8,7 @@
 - **Kit policy:** Build only from `ALLOWED` kit files (or `RESTRICTED` with condition met); never build from `HISTORICAL` files; back up before kit edits.
 - **Sources & skills per brief:** Every brief names kit sources used + required kit/installed skills; workers read `SKILL.md` and report steps applied; auditors verify.
 - **Two-tier review (`OWN-09`):** Tier-S (5 AI steps) for small/use-case tasks; Tier-F (Full Q28) for data, ACL/security, dependencies, offline, UI, or gate exits.
-- **Family independence & read-only review:** No model reviews its own work; auditor/challenger must be different model families from worker. Reviewers/auditors/challengers only read & judge — all command runs go to GPT Luna or agy Hydrogen via RUN REQUESTS.
+- **Family independence & read-only review:** No model reviews its own work (any model that did part of the work is excluded). Tiny/Normal: any different model may review, same family allowed. Big/risky (security/TLS, ACL, privacy, SQL/data, money, user-facing numbers, gate exits): at least one of the 2 auditors + challenger must be a different family than the worker; others may be different same-family models (owner 2026-12-22, hybrid). Reviewers/auditors/challengers only read & judge — all command runs go to GPT Luna or agy Hydrogen via RUN REQUESTS.
 - **OWN-10:** App is run by a non-technical admin: zero hard-coded values (all settings editable on an in-app settings page), built-in manual + glossary, simple UI.
 - **Core first:** Domain-agnostic core engine (P2) and design contracts (`WO-K2`) come before use-case work.
 - **Owner boundary:** Owner is final judge of correctness/definitions; escalate only target/end-state changes to the owner.

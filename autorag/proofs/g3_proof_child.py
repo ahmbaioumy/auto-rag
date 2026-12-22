@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out")
     args = parser.parse_args(argv)
     with common.offline_guard() as guard:
-        if not guard["active"] or not guard["standard_user"]:
+        if not common.guard_ok(guard):
             return 2
         return _publish(args, guard) if args.mode == "publish" else _recover(args, guard)
 

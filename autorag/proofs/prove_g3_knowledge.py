@@ -302,7 +302,7 @@ def run_part(name: str, out_dir: Path) -> int:
     checks, clock = common.Checks(), common.Clock()
     data: dict[str, Any] = {}
     with common.offline_guard() as guard, common.strings_read_once():
-        checks.add("offline_guards", guard["active"] and guard["standard_user"], **guard)
+        checks.add("offline_guards", common.guard_ok(guard), **guard)
         try:
             data = runners[name](checks, clock, out_dir)
         except Exception as exc:  # noqa: BLE001 - recorded by class only: a message could carry a name
@@ -339,6 +339,8 @@ def run_all(out_dir: Path) -> int:
             problems.append({"part": name, "problem": "stale_revision"})
         if not doc["run_info"]["within_cap"]:
             problems.append({"part": name, "problem": "over_time_cap"})
+        if common.ci_only_part(doc):  # CI_ELEVATED: recorded, but never gate evidence
+            problems.append({"part": name, "problem": "ci_elevated_not_gate_evidence"})
         parts[name] = {"result": doc["result"], "checks": len(ids), "expected_checks": len(doc["expected_check_ids"]), "missing": missing, "stale": stale,
                        "command": doc["run_info"]["command"], "within_cap": doc["run_info"]["within_cap"], "file": f"proof_part_{name}.json"}
     inv_path = out_dir / "test_inventory.json"
