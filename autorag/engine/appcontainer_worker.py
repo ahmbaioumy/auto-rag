@@ -722,6 +722,7 @@ def launch_worker(
     prof = profile_name or f"{_setting(svc, 'profile_prefix')}{uuid.uuid4().hex}"
     display_name = str(_setting(svc, "display_name"))
     description = str(_setting(svc, "description"))
+    log_launch_failed = str(_setting(svc, "log_launch_failed"))  # read before launching: logging a failure cannot fail
     already_exists_hr = int(_setting(svc, "win32_hresult_already_exists"))
     buf_bytes = int(_setting(svc, "pipe_buffer_bytes", cfg=cfg))
     inherit_flag = int(_setting(svc, "win32_handle_flag_inherit"))
@@ -952,7 +953,7 @@ def launch_worker(
             detail=detail,
             cleanup_issues=issues,
         )
-        _LOG.error("worker_launch_failed winerror=%s detail=%s", winerror, detail)
+        _LOG.error(log_launch_failed, winerror, detail)
         # Keep numeric winerror out of user-facing MSG-DOC-12 text.
         if winerror is not None and isinstance(exc, OSError) and exc.strerror:
             user_reason = str(exc.strerror)

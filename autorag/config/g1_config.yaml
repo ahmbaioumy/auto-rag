@@ -464,6 +464,7 @@ appcontainer_worker:
   profile_prefix: "AutoRAG.G6.Worker."
   display_name: "AutoRAG G6 Isolated Worker"
   description: "Zero-capability AppContainer worker for offline document processing and embeddings."
+  log_launch_failed: "worker_launch_failed winerror=%s detail=%s"
   active_process_limit: 1
   wait_poll_sec: 0.05
   teardown_wait_sec: 5.0
