@@ -282,7 +282,7 @@ class TestG1OfflineManifestAndRequirements(unittest.TestCase):
         overlap = set(ci_entries) & set(nodeps_entries)
         self.assertFalse(overlap, f"Packages duplicated across requirements-ci.txt and requirements-nodeps.txt: {sorted(overlap)}")
         self.assertNotIn("tokenizers", ci_entries, "tokenizers must NOT be in requirements-ci.txt")
-        self.assertIn("tokenizers", nodeps_entries, "tokenizers must be in requirements-nodeps.txt")
+        self.assertEqual(set(nodeps_entries), {"tokenizers"}, "requirements-nodeps.txt must hold ONLY tokenizers")
 
         for pkg in self.REQUIRED_G1_PACKAGES:
             norm_pkg = pkg.replace("-", "_")

@@ -139,15 +139,20 @@ class TestCIWorkflow(unittest.TestCase):
         for line in pip_lines:
             self.assertIn("--require-hashes", line)
             self.assertIn("--only-binary=:all:", line)
+            self.assertTrue(
+                "-r autorag/requirements-ci.txt" in line or "-r autorag/requirements-nodeps.txt" in line,
+                f"Every pip install line must target autorag/requirements-ci.txt or autorag/requirements-nodeps.txt: {line}",
+            )
         ci_lines = [line for line in pip_lines if "-r autorag/requirements-ci.txt" in line]
         nodeps_lines = [line for line in pip_lines if "-r autorag/requirements-nodeps.txt" in line]
         self.assertTrue(ci_lines, "Expected a pip install line for -r autorag/requirements-ci.txt")
         for line in ci_lines:
             self.assertNotIn("--no-deps", line, "Main requirements-ci.txt install must not use --no-deps")
-        self.assertTrue(
-            any("--no-deps" in line for line in nodeps_lines),
-            "Expected a pip install line with BOTH --no-deps and -r autorag/requirements-nodeps.txt",
-        )
+        self.assertTrue(nodeps_lines, "Expected a pip install line for -r autorag/requirements-nodeps.txt")
+        for line in nodeps_lines:
+            self.assertIn("--no-deps", line, "Every requirements-nodeps.txt install line must use --no-deps")
+            self.assertIn("--require-hashes", line, "Every requirements-nodeps.txt install line must use --require-hashes")
+            self.assertIn("--only-binary=:all:", line, "Every requirements-nodeps.txt install line must use --only-binary=:all:")
 
     def _parse_pinned_requirements(self, path: Path) -> dict[tuple[str, str], str]:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -190,7 +195,7 @@ class TestCIWorkflow(unittest.TestCase):
         self.assertGreater(len(ci_reqs), 0)
         self.assertGreater(len(nodeps_reqs), 0)
         self.assertFalse(any(pkg == "tokenizers" for pkg, _ in ci_reqs), "requirements-ci.txt must hold no tokenizers")
-        self.assertTrue(any(pkg == "tokenizers" for pkg, _ in nodeps_reqs), "requirements-nodeps.txt must hold tokenizers")
+        self.assertEqual({pkg for pkg, _ in nodeps_reqs}, {"tokenizers"}, "requirements-nodeps.txt must hold ONLY tokenizers")
 
         overlap = set(ci_reqs) & set(nodeps_reqs)
         self.assertFalse(overlap, f"Wheels duplicated across requirements-ci.txt and requirements-nodeps.txt: {sorted(overlap)}")
