@@ -284,19 +284,23 @@ class TestKillPointsKNWATOM001(StoreCase):
 
     def _reader_loop(
         self, stop: threading.Event, seen: list[set[str]], errors: list[str],
-        publishing: threading.Event | None = None, during: list[set[str]] | None = None,
+        mid_publish: threading.Event | None = None, read_done: threading.Event | None = None,
+        during: list[set[str]] | None = None,
     ) -> None:
         reader_store = self.new_store()
         while not stop.is_set():
-            overlaps = publishing is not None and publishing.is_set()  # sampled before the read starts
+            # True only while the publisher is held inside publish(), and it stays held until this read is over.
+            held = mid_publish is not None and mid_publish.is_set()
             try:
                 with reader_store.reader() as rd:
                     markers, hashes_ok = _generation_view(rd.read_file)
                     seen.append(markers)
-                    if overlaps and during is not None:
-                        during.append(markers)
                     if len(markers) != 1 or not hashes_ok:
                         errors.append(f"mixed {markers} hashes_ok={hashes_ok}")
+                if held:
+                    during.append(markers)
+                    mid_publish.clear()  # one read per hold
+                    read_done.set()  # releases the publisher
             except Exception as exc:  # noqa: BLE001
                 errors.append(repr(exc))
             time.sleep(0.001)
@@ -437,26 +441,31 @@ class TestKillPointsKNWATOM001(StoreCase):
         stop = threading.Event()
         seen: list[set[str]] = []
         errors: list[str] = []
-        publishing = threading.Event()
+        mid_publish, read_done = threading.Event(), threading.Event()
         during: list[set[str]] = []
-        thread = threading.Thread(target=self._reader_loop, args=(stop, seen, errors, publishing, during))
+        overlapped: list[bool] = []
+
+        def hold_until_a_read_completes(step: int) -> None:
+            if step == 4:  # new version folder in place, meta not yet committed
+                read_done.clear()
+                mid_publish.set()
+                overlapped.append(read_done.wait(self.settings.commit_lock_wait_sec))
+
+        self.store.kill_hook = hold_until_a_read_completes  # the kill tests' hook point; None in the product
+        thread = threading.Thread(target=self._reader_loop, args=(stop, seen, errors, mid_publish, read_done, during))
         thread.start()
         try:
-            # Publish only once the reader is live, else it can miss all three publishes on a loaded PC.
-            deadline = time.monotonic() + self.settings.commit_lock_wait_sec
-            while not seen and not errors and time.monotonic() < deadline:
-                time.sleep(0.01)
-            publishing.set()
             for n in range(1, 4):
                 _publish_multi(self.store, f"m{n}", 20)
-            publishing.clear()
         finally:
             stop.set()
             thread.join()
+            self.store.kill_hook = None
         self.assertEqual(errors, [])
         self.assertTrue(all(len(m) == 1 for m in seen))
         self.assertGreater(len(seen), 0)
-        self.assertGreater(len(during), 0)  # at least one read started while the publishes were running
+        self.assertEqual(overlapped, [True, True, True], "no read started and finished while a publish was held mid-way")
+        self.assertEqual(during, [{"m0"}, {"m1"}, {"m2"}])  # each such read still saw the generation before that publish
 
     def _assert_previous_live(self, store: ks.KnowledgeStore) -> None:
         self.assertEqual(store.active_generation(), 1)
@@ -680,16 +689,18 @@ class TestPinsAndGC(StoreCase):
         pinned_on_1 = threading.Event()
         release = threading.Event()
 
+        released: list[bool] = []
+
         def hold() -> None:
             with store2.reader_for(1) as rd:
                 self.assertEqual(rd.gen_id, 1)
                 pinned_on_1.set()
-                release.wait(30)
+                released.append(release.wait(30))
 
         t = threading.Thread(target=hold)
         t.start()
-        pinned_on_1.wait(30)
         try:
+            self.assertTrue(pinned_on_1.wait(30), "the reader thread never pinned generation 1")
             deleted = store2.gc()
             self.assertEqual(sorted(deleted), [2, 3])
             self.assertEqual(store2.generation_ids(), [1, 4, 5])
@@ -699,6 +710,7 @@ class TestPinsAndGC(StoreCase):
         finally:
             release.set()
             t.join()
+        self.assertEqual(released, [True], "the pin was dropped before gc finished")
         self.assertIn("knowledge_gc_deleted", self.kinds(store2))
 
     def test_gc_never_deletes_the_active_generation_even_when_keep_is_tiny(self) -> None:
