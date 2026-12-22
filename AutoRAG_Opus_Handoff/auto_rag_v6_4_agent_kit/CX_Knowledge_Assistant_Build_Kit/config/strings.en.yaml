@@ -43,6 +43,7 @@ messages:
   MSG-CFG-28: "Invalid SQL connection item at '{setting_path}': {detail}"
   MSG-CFG-29: "Invalid proof override '{config_key}': locked proof key must be boolean true."
   MSG-CFG-30: "Invalid proof override '{config_key}': key is not in the proof override allowlist."
+  MSG-CFG-31: "Conflicting settings: retired '{old_key}' ({old_val}) and current '{new_key}' ({new_val}) disagree. '{new_key}' is the setting that counts; remove '{old_key}' from your config file and keep the value you want in '{new_key}'."
   MSG-ACC-01: "MSG-ACC-01: Access denied for principal."
   MSG-ACC-04-DETAIL: "MSG-ACC-04: The secure credential store on this computer is unavailable or missing key."
   MSG-OFF-03-SSL: "MSG-OFF-03: Injected ssl_context must require verify_mode=CERT_REQUIRED and check_hostname=True."

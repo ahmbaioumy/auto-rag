@@ -414,7 +414,6 @@ config_guards:
     - "documents.folder_scopes[].folder"
     - "auto_build.report_sql_folder"
     - "knowledge.domain_packs_folder"
-    - "knowledge.embedding_model_path"
     - "knowledge.store_folder"
     - "model.model_file"
     - "model.prompts_folder"
@@ -427,6 +426,8 @@ config_guards:
     - "backup.folder"
   retired_path_migrations:
     "knowledge.embedding_model_path": "retrieval.embedding_model_path"
+  retired_path_former_defaults:
+    "knowledge.embedding_model_path": "models/bge-m3"
 embedding_verify:
   manifest_name: "manifest.json"
   tokenizer_filename: "tokenizer.json"

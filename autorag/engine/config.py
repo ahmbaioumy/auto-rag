@@ -147,6 +147,15 @@ def _set_overlay_value(overlay: dict[str, Any], dotted: str, value: Any) -> None
     overlay.setdefault(group, {})[key] = value
 
 
+def _pop_overlay_value(overlay: dict[str, Any], dotted: str) -> None:
+    group, key = dotted.split(".", 1)
+    section = overlay.get(group)
+    if isinstance(section, dict) and key in section:
+        del section[key]
+        if not section:
+            del overlay[group]
+
+
 def is_unsafe_local_path(raw: str, pattern: str = "") -> bool:
     """True when the shared lexical path ALLOW validator rejects ``raw``; never touches disk."""
     from autorag.engine.path_allow import PathRejectedError, check_lexical_path
@@ -652,22 +661,33 @@ class ConfigService:
         return cfg
 
     def _apply_retired_path_migrations(self, overlay: dict[str, Any]) -> dict[str, Any]:
-        """Migrate retired path keys to canonical keys; conflicting explicit values fail closed."""
+        """Migrate retired path keys to canonical keys and remove them; conflicts fail closed."""
         migrations = self.engine_setting("config_guards", "retired_path_migrations") or {}
+        former_defaults = self.engine_setting("config_guards", "retired_path_former_defaults") or {}
         result = copy.deepcopy(overlay)
         for old_key, new_key in migrations.items():
-            has_old, old_val = _get_overlay_value(result, str(old_key))
-            has_new, new_val = _get_overlay_value(result, str(new_key))
-            if has_old and has_new and old_val != new_val:
+            old_name = str(old_key)
+            new_name = str(new_key)
+            has_old, old_val = _get_overlay_value(result, old_name)
+            if not has_old:
+                continue
+            has_new, new_val = _get_overlay_value(result, new_name)
+            if old_name in former_defaults and old_val == former_defaults[old_name]:
+                _pop_overlay_value(result, old_name)
+                continue
+            if has_new and old_val != new_val:
                 raise ConfigError(
                     self.get_message(
-                        "MSG-DOC-08",
-                        setting=self.setting_label(str(new_key)),
-                        path=f"{old_key}={old_val} vs {new_key}={new_val}",
+                        "MSG-CFG-31",
+                        old_key=old_name,
+                        old_val=old_val,
+                        new_key=new_name,
+                        new_val=new_val,
                     )
                 )
-            if has_old and not has_new and old_val is not None:
-                _set_overlay_value(result, str(new_key), old_val)
+            if not has_new and old_val is not None:
+                _set_overlay_value(result, new_name, old_val)
+            _pop_overlay_value(result, old_name)
         return result
 
     def load(self) -> EngineConfig:

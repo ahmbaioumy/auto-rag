@@ -25,7 +25,7 @@
 
 ### Isolated Document Workers (`doc_worker.*`)
 
-- **`doc_worker.active_process_limit`** (int `1..4`, default `1`, Settings > Documents > Isolation, Advanced): Maximum number of processes allowed inside each zero-capability AppContainer worker Job Object. Default `1` blocks child-process spawning.
+- **`doc_worker.active_process_limit`** (locked `1`, Settings > Documents > Isolation, Advanced): Security limit — maximum number of processes allowed inside each zero-capability AppContainer worker Job Object. Locked at `1` to block child-process spawning.
 - **`doc_worker.wait_poll_sec`** (float `0.01..5.0`, default `0.05`, Settings > Documents > Isolation, Advanced): Poll interval while waiting for pipe output from an isolated worker.
 - **`doc_worker.teardown_wait_sec`** (float `1.0..60.0`, default `5.0`, Settings > Documents > Isolation, Advanced): Maximum wait for worker exit during teardown before revoking ACL grants and deleting the profile.
 - **`doc_worker.pipe_buffer_bytes`** (int `4096..1048576`, default `65536`, Settings > Documents > Isolation, Advanced): Buffer size for the anonymous parent-worker communication pipes.

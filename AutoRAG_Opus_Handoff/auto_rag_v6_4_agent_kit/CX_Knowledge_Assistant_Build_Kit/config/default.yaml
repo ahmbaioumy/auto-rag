@@ -1,6 +1,6 @@
 # =============================================================================
 # CX Knowledge Assistant - default configuration values
-# Generated in sync with config/config.schema.yaml (249 settings, 25 locked).
+# Generated in sync with config/config.schema.yaml (254 settings, 26 locked).
 # =============================================================================
 
 app:
@@ -129,7 +129,6 @@ knowledge:
   model_draft_max_kpis: 60
   format_version: ossie-0.3+cx1
   subject_area_max_tables: 10
-  embedding_model_path: models/bge-m3
   arabic_normalisation: true
   summary_grains:
   - day

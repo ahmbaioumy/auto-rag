@@ -1225,16 +1225,6 @@ knowledge:
     recommended: 10
     group: knowledge
     tier: Advanced
-  embedding_model_path:
-    type: path
-    default: models/bge-m3
-    screen: Settings > Model
-    help: Local embedding model folder.
-    admin_label: Local embedding model folder
-    description: Folder on this computer where the local text-search embedding model is stored. Change only if you move the model files to a different folder.
-    recommended: models/bge-m3
-    group: knowledge
-    tier: Basic
   arabic_normalisation:
     type: bool
     default: true
@@ -3122,15 +3112,16 @@ doc_worker:
     type: int
     default: 1
     recommended: 1
+    locked: true
     range:
     - 1
-    - 4
+    - 1
     screen: Settings > Documents > Isolation
     group: doc_worker
     tier: Advanced
     admin_label: Isolated worker process limit
     description: Maximum number of processes allowed inside each isolated document worker Job Object.
-    help: Keeps document and embedding workers from spawning child processes (default 1).
+    help: Locked at 1 as a security limit so document and embedding workers cannot spawn child processes.
   wait_poll_sec:
     type: float
     default: 0.05

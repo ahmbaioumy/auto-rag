@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from autorag.engine.config import ConfigService
+from autorag.engine.config import ConfigError, ConfigService
 from autorag.engine.doc_ingest import DocRefusal
 from autorag.engine import appcontainer_worker as acw
 
@@ -271,7 +271,7 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
         return ConfigService(user_config_path=cfg_path)
 
     def test_saved_active_process_limit_changes_job_limit(self) -> None:
-        """F4 (1/5): saved doc_worker.active_process_limit reaches _assign_job."""
+        """F4 (1/5) + fix2f: doc_worker.active_process_limit is locked at 1 and reaches _assign_job."""
         acw.clear_pending_cleanup_failures()
         self.addCleanup(acw.clear_pending_cleanup_failures)
         seen: dict[str, object] = {}
@@ -281,7 +281,12 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
             raise OSError("stop_after_job")
 
         with tempfile.TemporaryDirectory() as tmp:
-            svc = self._svc_with_doc_worker(tmp, {"active_process_limit": 3})
+            locked_svc = self._svc_with_doc_worker(tmp, {"active_process_limit": 3})
+            with self.assertRaises(ConfigError) as lock_ctx:
+                locked_svc.load()
+            self.assertIn("doc_worker.active_process_limit", str(lock_ctx.exception))
+
+            svc = self._svc_with_doc_worker(tmp, {"active_process_limit": 1})
             root = Path(tmp)
             work = root / "work"
             work.mkdir()
@@ -322,7 +327,7 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
                 self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
                 self.assertIsInstance(ctx.exception.__context__, OSError)
                 self.assertIn("stop_after_job", str(ctx.exception.__context__))
-            self.assertEqual(seen.get("active_process_limit"), 3)
+            self.assertEqual(seen.get("active_process_limit"), 1)
 
     def test_saved_wait_poll_sec_changes_read_poll_interval(self) -> None:
         """F4 (2/5): saved doc_worker.wait_poll_sec drives time.sleep in read_line."""

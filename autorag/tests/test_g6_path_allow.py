@@ -30,7 +30,6 @@ EXPECTED_LOCAL_ONLY_KEYS = {
     "documents.folder_scopes[].folder",
     "auto_build.report_sql_folder",
     "knowledge.domain_packs_folder",
-    "knowledge.embedding_model_path",
     "knowledge.store_folder",
     "model.model_file",
     "model.prompts_folder",
