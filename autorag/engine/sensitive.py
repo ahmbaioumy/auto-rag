@@ -12,6 +12,7 @@ import hmac
 import itertools
 import re
 import unicodedata
+import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -420,3 +421,22 @@ def strip_hidden_names(value: Mapping[Any, Any], hidden_names: Collection[str], 
     """
     hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
     return dict(_clean_hidden(value, hidden, redact, True))
+
+
+def is_hashed_mark(text: str, prefix: str, no_key_label: str) -> bool:
+    """True only for the EXACT form a mark hash has: `prefix` + key id + `-` + lowercase hex MAC, or `prefix` + `no_key_label` + `-` +
+    a uuid hex. The prefix alone proves nothing: a source can hand over any text that starts with it (A4)."""
+    if not text.startswith(prefix):
+        return False
+    body = text[len(prefix):]
+    lower_hex = frozenset("0123456789abcdef")
+
+    def _hex_of(part: str, length: int) -> bool:
+        return len(part) == length and set(part) <= lower_hex
+
+    head, sep, tail = body.partition("-")
+    if not sep:
+        return False
+    if head == no_key_label:
+        return _hex_of(tail, len(uuid.uuid4().hex))
+    return _hex_of(head, len(mark_key_id(b""))) and _hex_of(tail, hashlib.sha256().digest_size * 2)

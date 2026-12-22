@@ -518,8 +518,8 @@ class RefreshCoordinator:
         # Each mark is judged on its own: an already hashed watermark must not keep a raw cursor (no early return).
         cursor = cap.cursor.cursor
         mark = cap.cursor.watermark
-        new_cursor = cursor if cursor is None or cursor.startswith(_HASHED_CURSOR) else self._hash_mark(_HASHED_CURSOR, cursor)
-        new_mark = mark if mark is None or mark.startswith(_HASHED_MARK) else self._hash_mark(_HASHED_MARK, mark)
+        new_cursor = cursor if cursor is None or sensitive.is_hashed_mark(cursor, _HASHED_CURSOR, _MARK_NO_KEY) else self._hash_mark(_HASHED_CURSOR, cursor)
+        new_mark = mark if mark is None or sensitive.is_hashed_mark(mark, _HASHED_MARK, _MARK_NO_KEY) else self._hash_mark(_HASHED_MARK, mark)
         return dataclasses.replace(cap, cursor=rc.SourceCursor(cap.source_id, new_cursor, new_mark))
 
     def _scrub_watermark(self, watermark: str, fields: Collection[str] | None) -> str:
@@ -1090,7 +1090,7 @@ class RefreshCoordinator:
             for cap in captures:
                 fields = self._capture_wm_fields.get(cap.source_id)
                 raw_mark = cap.cursor.watermark
-                if fields is not None and fields & hide_now and not (raw_mark or "").startswith(_HASHED_MARK):
+                if fields is not None and fields & hide_now and not sensitive.is_hashed_mark(raw_mark or "", _HASHED_MARK, _MARK_NO_KEY):
                     raise ks.StoreRefusedError(_MSG_PRIVACY)  # hide list grew again during the commit wait
                 if cap.source_id in self._capture_hidden:
                     used_then, cols, _ = self._capture_hidden[cap.source_id]
@@ -1126,10 +1126,10 @@ class RefreshCoordinator:
             for cap in captures:
                 record = records[cap.source_id]
                 mark = item_gate.gate_in_mark(
-                    cap.cursor.watermark, hidden_names=hide_now, record=record, prefix=_HASHED_MARK, hasher=self._hash_mark
+                    cap.cursor.watermark, hidden_names=hide_now, record=record, prefix=_HASHED_MARK, hasher=self._hash_mark, no_key_label=_MARK_NO_KEY
                 )
                 cursor = item_gate.gate_in_mark(
-                    cap.cursor.cursor, hidden_names=hide_now, record=record, prefix=_HASHED_CURSOR, hasher=self._hash_mark
+                    cap.cursor.cursor, hidden_names=hide_now, record=record, prefix=_HASHED_CURSOR, hasher=self._hash_mark, no_key_label=_MARK_NO_KEY
                 )
                 gated_cursors.append(rc.SourceCursor(cap.source_id, cursor, mark))
                 if mark is not None:

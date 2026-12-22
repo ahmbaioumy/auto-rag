@@ -241,3 +241,17 @@ def test_publish_cleans_an_unknown_key_three_levels_deep(tmp_path: Path) -> None
     pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "nest-1")
     assert pub.published
     _assert_hidden_absent(_stored_parsed(store, pub.generation), names=("customer_id", "birth"), values=("Cedar Desk",))
+
+
+def test_a_cursor_that_only_starts_like_a_hash_is_still_cleaned(tmp_path: Path) -> None:
+    """A4: 'cur-h-Cedar Desk' / 'wm-h-Cedar Desk' passed the gate unchanged (prefix check). Fails on the old code at the
+    assertion that the stored cursor holds no 'cedar'."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    cap = coord.build_capture("src_r", [_rich_item()], "wm-h-Cedar Desk", "cur-h-Cedar Desk", complete=True)
+    pub = coord.publish([cap], "a4-1")
+    assert pub.published
+    cursor, mark, _ = store.source_cursors()["src_r"]
+    assert "cedar" not in (cursor or "").casefold() and "cedar" not in (mark or "").casefold()
+    assert "cedar" not in repr(pub).casefold()

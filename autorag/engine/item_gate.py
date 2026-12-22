@@ -299,9 +299,10 @@ def gate_in_mark(
     record: Mapping[str, Any] | None,
     prefix: str,
     hasher: Callable[[str, str], str],
+    no_key_label: str,
 ) -> str | None:
-    """A cursor or watermark: kept when it holds no hidden name or value, else replaced by `prefix` + its hash."""
-    if text is None or text.startswith(prefix):
+    """A cursor or watermark: kept when it is an exact mark hash, or holds no hidden name or value; else replaced by `prefix` + its hash."""
+    if text is None or sensitive.is_hashed_mark(text, prefix, no_key_label):
         return text
     cleaner = _Cleaner(hidden_names, record)
     if cleaner.redact(text) == text:
