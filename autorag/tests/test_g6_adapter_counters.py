@@ -35,6 +35,47 @@ class TestAdapterCounterHelpers(unittest.TestCase):
         self.assertIn("tcp_active_opens", stats)
         self.assertIn("icmp_out_msgs", stats)
 
+    @staticmethod
+    def _make_target_fixture(*, outside_ucast: int, inside_ucast: int, noise_ucast: int = 20, wrap: bool = False) -> dict:
+        def _run(val: int) -> dict:
+            return {
+                "adapter_delta": {"OutUcastPkts": val, "wrap_or_reset": wrap},
+                "transport_wrap_or_reset": False,
+            }
+
+        return {
+            "noise": [_run(noise_ucast)],
+            "outside": {m: [_run(outside_ucast)] for m in ("udp", "icmp", "tcp")},
+            "inside": {m: [_run(inside_ucast)] for m in ("udp", "icmp", "tcp")},
+        }
+
+    def test_classify_target_positive_requires_measured_outside_burst_and_quiet_inside(self) -> None:
+        data = self._make_target_fixture(outside_ucast=2010, inside_ucast=12, noise_ucast=20)
+        res = acp.classify_target_result(data, expected_count=2000)
+        self.assertEqual(res["status"], "OBSERVED_SUPPRESSED")
+        self.assertEqual(res["wording"], "no packets seen leaving the adapter")
+        self.assertEqual(res["reasons"], [])
+
+    def test_classify_target_weak_outside_burst_returns_hold(self) -> None:
+        # Even for a non-172.22 IP, missing outside burst MUST return HOLD.
+        data = self._make_target_fixture(outside_ucast=15, inside_ucast=5, noise_ucast=20)
+        res = acp.classify_target_result(data, expected_count=2000)
+        self.assertEqual(res["status"], "HOLD")
+        self.assertIn("blocked by Windows design, not observed", res["wording"])
+        self.assertTrue(any(r.startswith("weak_outside_") for r in res["reasons"]))
+
+    def test_classify_target_high_inside_delta_returns_hold(self) -> None:
+        data = self._make_target_fixture(outside_ucast=2005, inside_ucast=500, noise_ucast=20)
+        res = acp.classify_target_result(data, expected_count=2000)
+        self.assertEqual(res["status"], "HOLD")
+        self.assertTrue(any(r.startswith("high_inside_") for r in res["reasons"]))
+
+    def test_classify_target_counter_wrap_returns_hold(self) -> None:
+        data = self._make_target_fixture(outside_ucast=2005, inside_ucast=5, noise_ucast=20, wrap=True)
+        res = acp.classify_target_result(data, expected_count=2000)
+        self.assertEqual(res["status"], "HOLD")
+        self.assertTrue(any(r.startswith("wrap_") for r in res["reasons"]))
+
 
 if __name__ == "__main__":
     unittest.main()

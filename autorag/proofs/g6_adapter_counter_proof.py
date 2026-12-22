@@ -404,6 +404,63 @@ def _adapter_diff_fields(a0: dict[str, Any], a1: dict[str, Any]) -> dict[str, An
     return {**res["delta"], "wrap_or_reset": res["wrap_or_reset"], "wrapped_fields": res["wrapped_fields"]}
 
 
+def classify_target_result(
+    target_data: dict[str, Any],
+    *,
+    expected_count: int,
+    min_outside_ratio: float = 0.8,
+    noise_margin: int = 50,
+) -> dict[str, Any]:
+    """Derive target wording strictly from measured outside/inside counter evidence."""
+    modes = ("udp", "icmp", "tcp")
+    min_outside = expected_count * min_outside_ratio
+    noise_runs = target_data.get("noise", [])
+    if not noise_runs:
+        return {
+            "status": "HOLD",
+            "wording": "blocked by Windows design, not observed (HOLD — missing noise baseline)",
+            "reasons": ["missing_noise"],
+        }
+    noise_max = max(int(r["adapter_delta"]["OutUcastPkts"]) for r in noise_runs)
+    inside_limit = noise_max + noise_margin
+    reasons: list[str] = []
+
+    for mode in modes:
+        out_runs = target_data.get("outside", {}).get(mode, [])
+        in_runs = target_data.get("inside", {}).get(mode, [])
+        if not out_runs:
+            reasons.append(f"missing_outside_{mode}")
+        if not in_runs:
+            reasons.append(f"missing_inside_{mode}")
+        for idx, run in enumerate(out_runs, 1):
+            ad = run["adapter_delta"]
+            if ad.get("wrap_or_reset") or run.get("transport_wrap_or_reset"):
+                reasons.append(f"wrap_outside_{mode}_r{idx}")
+            if int(ad["OutUcastPkts"]) < min_outside:
+                reasons.append(f"weak_outside_{mode}_r{idx}:{ad['OutUcastPkts']}<{int(min_outside)}")
+        for idx, run in enumerate(in_runs, 1):
+            ad = run["adapter_delta"]
+            if ad.get("wrap_or_reset") or run.get("transport_wrap_or_reset"):
+                reasons.append(f"wrap_inside_{mode}_r{idx}")
+            if int(ad["OutUcastPkts"]) > inside_limit:
+                reasons.append(f"high_inside_{mode}_r{idx}:{ad['OutUcastPkts']}>{inside_limit}")
+
+    if reasons:
+        return {
+            "status": "HOLD",
+            "wording": (
+                "blocked by Windows design, not observed "
+                f"(HOLD — unproven: {', '.join(reasons)})"
+            ),
+            "reasons": reasons,
+        }
+    return {
+        "status": "OBSERVED_SUPPRESSED",
+        "wording": "no packets seen leaving the adapter",
+        "reasons": [],
+    }
+
+
 def _run_outside(
     script_path: Path,
     cmd: dict[str, Any],
@@ -550,14 +607,10 @@ def run_proof(
                             all_indices,
                         )
                     )
-            is_local_unused = target.startswith("172.22.")
             report["targets"][target] = {
                 "route_if_index": tgt_if,
-                "wording": (
-                    "blocked by Windows design, not observed (HOLD — unresolved ARP may suppress IP packets even outside)"
-                    if is_local_unused
-                    else "no packets seen leaving the adapter"
-                ),
+                "status": "PENDING",
+                "wording": "pending_classification",
                 "noise": noise_runs,
                 "outside": outside_by_mode,
                 "inside": {"udp": [], "icmp": [], "tcp": []},
@@ -590,6 +643,13 @@ def run_proof(
             worker.wait(timeout_sec=15.0)
         finally:
             report["teardown"] = worker.teardown()
+
+    # Classify strictly from measured per-target evidence (never by IP prefix).
+    for target in targets:
+        verdict = classify_target_result(report["targets"][target], expected_count=count)
+        report["targets"][target]["status"] = verdict["status"]
+        report["targets"][target]["wording"] = verdict["wording"]
+        report["targets"][target]["classification_reasons"] = verdict["reasons"]
 
     return report
 
