@@ -162,8 +162,19 @@ class EmbeddingProvider(ABC):
     def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 
 
-def load_embedding_provider(model_path: str | Path, svc: ConfigService | None = None) -> EmbeddingProvider:
-    """Fail closed: unsafe path, missing/empty folder or missing manifest -> refusal. No engine exists yet -> refusal."""
+def load_embedding_provider(
+    model_path: str | Path,
+    svc: ConfigService | None = None,
+    *,
+    expected_hashes: dict[str, str] | None = None,
+) -> EmbeddingProvider:
+    """Load real offline ONNX embedding provider with mandatory trusted SHA-256 pins.
+
+    Fail closed: unsafe path -> MSG-DOC-08; missing/unpinned/tampered/incompatible -> MSG-DOC-03;
+    missing runtime packages or forbidden network clients present -> MSG-DOC-09.
+    """
+    from autorag.engine import embedding_adapter
+
     svc = svc or ConfigService()
     try:
         folder = validate_path(model_path, base=_REPO_ROOT, allow_lan=False, svc=svc)
@@ -172,7 +183,13 @@ def load_embedding_provider(model_path: str | Path, svc: ConfigService | None = 
     manifest = folder / str(_setting(svc, "embedding_manifest_name"))
     if not folder.is_dir() or not manifest.is_file():
         refuse(svc, "MSG-DOC-03", path=str(model_path))
-    refuse(svc, "MSG-DOC-09")
+    artifacts = embedding_adapter.verify_model_manifest(
+        folder,
+        expected_hashes=expected_hashes,
+        require_trusted_pins=True,
+        svc=svc,
+    )
+    return embedding_adapter.load_onnx_adapter(artifacts, svc=svc)  # type: ignore[return-value]
 
 
 __all__ = [

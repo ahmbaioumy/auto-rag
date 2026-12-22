@@ -1,0 +1,161 @@
+"""WO-G6-DOCS S-B1 Step 0 FIX1 F1: failing-first tests for production embedding load path."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from autorag.engine import doc_index, embedding_adapter
+from autorag.engine.config import ConfigService
+from autorag.engine.doc_ingest import DocRefusal
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1048576), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _find_real_model_dir() -> Path | None:
+    cache = Path(
+        os.path.expandvars(
+            r"%LOCALAPPDATA%\Temp\g6-measure\models_cache\models--Qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx-Q\snapshots"
+        )
+    )
+    if cache.is_dir():
+        snaps = sorted(p for p in cache.iterdir() if p.is_dir())
+        if snaps:
+            return snaps[0]
+    return None
+
+
+class TestF1ProductionEmbeddingLoad(unittest.TestCase):
+    def test_load_embedding_provider_requires_trusted_pins(self) -> None:
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            onnx = root / "model_optimized.onnx"
+            tok = root / "tokenizer.json"
+            onnx.write_bytes(b"fake-onnx")
+            tok.write_bytes(b"{}")
+            manifest = {
+                "model_file": "model_optimized.onnx",
+                "tokenizer_file": "tokenizer.json",
+                "format": "onnx",
+                "dimension": 384,
+                "files": {
+                    "model_optimized.onnx": {"sha256": _sha256_file(onnx)},
+                    "tokenizer.json": {"sha256": _sha256_file(tok)},
+                },
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaises(DocRefusal) as ctx:
+                doc_index.load_embedding_provider(root, svc=svc, expected_hashes=None)
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
+
+    def test_verify_model_manifest_rejects_missing_trusted_pins_by_default(self) -> None:
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            onnx = root / "model_optimized.onnx"
+            tok = root / "tokenizer.json"
+            onnx.write_bytes(b"fake-onnx")
+            tok.write_bytes(b"{}")
+            manifest = {
+                "model_file": "model_optimized.onnx",
+                "tokenizer_file": "tokenizer.json",
+                "format": "onnx",
+                "dimension": 384,
+                "files": {
+                    "model_optimized.onnx": {"sha256": _sha256_file(onnx)},
+                    "tokenizer.json": {"sha256": _sha256_file(tok)},
+                },
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaises(DocRefusal) as ctx:
+                embedding_adapter.verify_model_manifest(root, svc=svc)
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
+
+    def test_real_cold_and_warm_embedding_via_production_entry_point(self) -> None:
+        venv_py = Path(os.path.expandvars(r"%TEMP%\g6-step0-venv\Scripts\python.exe"))
+        model_dir = _find_real_model_dir()
+        if not venv_py.is_file() or model_dir is None:
+            self.skipTest("Isolated venv or cached MiniLM ONNX model not available")
+
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        # Copy minimal model metadata + symlink/copy? Use real model files in temp dir with manifest.
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "model"
+            stage.mkdir()
+            onnx_src = model_dir / "model_optimized.onnx"
+            tok_src = model_dir / "tokenizer.json"
+            if not onnx_src.is_file() or not tok_src.is_file():
+                self.skipTest("Expected ONNX or tokenizer missing in cache")
+            # Hardlink or copy? Copy avoids touching cache metadata; use os.link for speed (same drive)
+            onnx_dst = stage / "model_optimized.onnx"
+            tok_dst = stage / "tokenizer.json"
+            os.link(onnx_src.resolve(), onnx_dst)
+            os.link(tok_src.resolve(), tok_dst)
+            pins = {
+                "model_optimized.onnx": _sha256_file(onnx_dst),
+                "tokenizer.json": _sha256_file(tok_dst),
+            }
+            manifest = {
+                "model_file": "model_optimized.onnx",
+                "tokenizer_file": "tokenizer.json",
+                "format": "onnx",
+                "dimension": 384,
+                "files": {k: {"sha256": v} for k, v in pins.items()},
+            }
+            (stage / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            # Run inside isolated venv using PYTHONPATH=repo_root + site-packages from autorag_staging for yaml/pydantic
+            staging_sp = Path(r"C:\Users\lenovo\Desktop\Auto_RAG\autorag_staging\python\Lib\site-packages")
+            code = (
+                "import importlib.util, json, math, sys\n"
+                "for m in ('huggingface_hub','hf_xet','httpx','httpcore','requests','urllib3','aiohttp','anyio'):\n"
+                "    assert importlib.util.find_spec(m) is None, f'venv has forbidden {m}'\n"
+                # Pre-load yaml/pydantic from staging then drop staging from sys.path so the real guard checks only the isolated venv.
+                f"sys.path.append({str(staging_sp)!r})\n"
+                f"sys.path.insert(0, {str(repo_root)!r})\n"
+                "from autorag.engine import doc_index, embedding_adapter\n"
+                # Warm ConfigService while staging deps are available, then drop staging so the forbidden-client check inspects ONLY the isolated venv.
+                "svc = doc_index.ConfigService()\n"
+                "svc.engine_setting('embedding_verify', 'forbidden_network_modules')\n"
+                f"sys.path.remove({str(staging_sp)!r})\n"
+                "import onnxruntime as ort\n"
+                "events = []\n"
+                "orig_disable = ort.disable_telemetry_events\n"
+                "orig_sess = ort.InferenceSession\n"
+                "def wrap_disable(): events.append('disable_telemetry_events'); return orig_disable()\n"
+                "def wrap_sess(*a, **kw): events.append('InferenceSession'); return orig_sess(*a, **kw)\n"
+                "ort.disable_telemetry_events = wrap_disable\n"
+                "ort.InferenceSession = wrap_sess\n"
+                f"pins = {pins!r}\n"
+                f"provider = doc_index.load_embedding_provider({str(stage)!r}, svc=svc, expected_hashes=pins)\n"
+                "embedding_adapter.assert_telemetry_disabled_first(events)\n"
+                "v1 = provider.embed(['hello local offline retrieval'])\n"
+                "v2 = provider.embed(['hello local offline retrieval'])\n"
+                "assert provider.dimension == 384\n"
+                "assert len(v1) == 1 and len(v1[0]) == 384\n"
+                "norm = math.sqrt(sum(x*x for x in v1[0]))\n"
+                "assert 0.99 <= norm <= 1.01, f'bad norm {norm}'\n"
+                "assert max(abs(a-b) for a,b in zip(v1[0], v2[0])) < 1e-5\n"
+                "print(json.dumps({'events': events, 'dim': len(v1[0]), 'norm': round(norm, 6)}))\n"
+            )
+            proc = subprocess.run([str(venv_py), "-B", "-c", code], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            data = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(data["events"], ["disable_telemetry_events", "InferenceSession"])
+            self.assertEqual(data["dim"], 384)
+
+
+if __name__ == "__main__":
+    unittest.main()

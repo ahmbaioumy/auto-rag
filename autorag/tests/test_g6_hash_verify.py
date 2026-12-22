@@ -149,7 +149,7 @@ class TestModelHashVerify(unittest.TestCase):
             manifest["model_file"] = "../escape.onnx"
             (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             with self.assertRaises(DocRefusal) as ctx:
-                embedding_adapter.verify_model_manifest(root, svc=self.svc)
+                embedding_adapter.verify_model_manifest(root, require_trusted_pins=False, svc=self.svc)
             self.assertIn(ctx.exception.message_id, ("MSG-DOC-03", "MSG-DOC-08"))
 
     def test_no_fallback_download_on_missing_or_tampered(self) -> None:

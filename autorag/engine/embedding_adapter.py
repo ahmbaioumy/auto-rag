@@ -72,12 +72,15 @@ def verify_model_manifest(
     model_path: str | Path,
     *,
     expected_hashes: Mapping[str, str] | None = None,
+    require_trusted_pins: bool = True,
     svc: ConfigService | None = None,
 ) -> VerifiedModelArtifacts:
     """Validate model folder, manifest compatibility, and pinned SHA-256 hashes.
 
     Refuses with ``DocRefusal('MSG-DOC-03')`` for missing, tampered, or incompatible
-    files/manifests, or ``DocRefusal('MSG-DOC-08')`` for unsafe paths. Zero downloads.
+    files/manifests (including missing trusted ``expected_hashes`` when
+    ``require_trusted_pins=True``), or ``DocRefusal('MSG-DOC-08')`` for unsafe paths.
+    Zero downloads.
     """
     svc = svc or ConfigService()
     raw_str = str(model_path)
@@ -85,6 +88,9 @@ def verify_model_manifest(
         folder = validate_path(raw_str, base=_REPO_ROOT, allow_lan=False, svc=svc)
     except PathRejectedError:
         refuse(svc, "MSG-DOC-08", path=raw_str)
+
+    if require_trusted_pins and not expected_hashes:
+        refuse(svc, "MSG-DOC-03", path=raw_str)
 
     if not folder.is_dir():
         refuse(svc, "MSG-DOC-03", path=raw_str)
@@ -197,11 +203,109 @@ def create_ort_session(
     return ort_module.InferenceSession(str(model_path))
 
 
+class OnnxEmbeddingAdapter:
+    """Offline ONNX Runtime + tokenizers (from_file only) + NumPy mean-pool embedding adapter."""
+
+    def __init__(
+        self,
+        *,
+        artifacts: VerifiedModelArtifacts,
+        session: Any,
+        tokenizer: Any,
+        np_module: Any,
+        max_seq_length: int,
+        norm_epsilon: float,
+        svc: ConfigService,
+    ) -> None:
+        self._artifacts = artifacts
+        self._session = session
+        self._tokenizer = tokenizer
+        self._np = np_module
+        self._max_seq_length = max_seq_length
+        self._norm_epsilon = norm_epsilon
+        self._svc = svc
+        self._input_names = {inp.name for inp in session.get_inputs()}
+
+    @property
+    def dimension(self) -> int:
+        return self._artifacts.dimension
+
+    @property
+    def artifacts(self) -> VerifiedModelArtifacts:
+        return self._artifacts
+
+    def embed(self, texts: list[str] | tuple[str, ...]) -> list[list[float]]:
+        if not texts:
+            return []
+        np = self._np
+        self._tokenizer.enable_truncation(max_length=self._max_seq_length)
+        self._tokenizer.enable_padding(pad_id=0, pad_token="")
+        encodings = self._tokenizer.encode_batch(list(texts))
+        input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
+        attention_mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
+        feeds: dict[str, Any] = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+        }
+        if "token_type_ids" in self._input_names:
+            feeds["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
+        outputs = self._session.run(None, feeds)
+        hidden = np.asarray(outputs[0], dtype=np.float32)
+        if hidden.ndim == int(_setting(self._svc, "sequence_tensor_ndim")):
+            mask = np.expand_dims(attention_mask.astype(np.float32), axis=-1)
+            pooled = (hidden * mask).sum(axis=1) / np.maximum(mask.sum(axis=1), self._norm_epsilon)
+        else:
+            pooled = hidden
+        if pooled.shape[-1] != self._artifacts.dimension:
+            refuse(self._svc, "MSG-DOC-03", path=str(self._artifacts.model_dir))
+        norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+        normalized = pooled / np.maximum(norms, self._norm_epsilon)
+        return [[float(x) for x in row] for row in normalized.tolist()]
+
+
+def load_onnx_adapter(
+    artifacts: VerifiedModelArtifacts,
+    *,
+    svc: ConfigService | None = None,
+) -> OnnxEmbeddingAdapter:
+    """Load verified artifacts with telemetry disabled BEFORE the first InferenceSession."""
+    svc = svc or ConfigService()
+    if check_forbidden_network_clients(svc):
+        refuse(svc, "MSG-DOC-09")
+    try:
+        import numpy as np
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+    except ImportError:
+        refuse(svc, "MSG-DOC-09")
+
+    provider_name = str(_setting(svc, "cpu_provider"))
+    max_seq = int(_setting(svc, "max_seq_length"))
+    eps = float(_setting(svc, "norm_epsilon"))
+    try:
+        tokenizer = Tokenizer.from_file(str(artifacts.tokenizer_file))
+        session = create_ort_session(ort, artifacts.model_file, providers=[provider_name])
+    except Exception:
+        refuse(svc, "MSG-DOC-03", path=str(artifacts.model_dir))
+
+    return OnnxEmbeddingAdapter(
+        artifacts=artifacts,
+        session=session,
+        tokenizer=tokenizer,
+        np_module=np,
+        max_seq_length=max_seq,
+        norm_epsilon=eps,
+        svc=svc,
+    )
+
+
 __all__ = [
     "DocRefusal",
+    "OnnxEmbeddingAdapter",
     "VerifiedModelArtifacts",
     "assert_telemetry_disabled_first",
     "check_forbidden_network_clients",
     "create_ort_session",
+    "load_onnx_adapter",
     "verify_model_manifest",
 ]
