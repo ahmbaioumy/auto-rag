@@ -286,3 +286,28 @@ def test_publish_accepts_app_fields_in_the_app_format(tmp_path: Path) -> None:
             "inputs": [km.InputHash(name="f", sha256="b" * 64, hash_source="computed")]}
     item = item.model_copy(update={"provenance": item.provenance.model_copy(update=good)})
     assert coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "a3-2").published
+
+
+def test_publish_with_an_oserror_reading_an_active_generation_file_is_not_a_privacy_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """N1 narrow mapping: a damaged file or full disk stays the store's general refusal and nothing new is published."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    first = coord.publish([coord.build_capture("src_r", [_plain_item()], "wm-1", "c1", complete=True)], "n1-4")
+    assert first.published
+    active = store.gen_dir(store.active_generation())
+    hit: list[str] = []
+    real = Path.read_bytes
+
+    def failing(self: Path) -> bytes:
+        if self.parent == active and self.name == kr._SNAPSHOTS_FILE_NAME:
+            hit.append(self.name)
+            raise OSError("disk error")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", failing)
+    cap = coord.build_capture("src_r", [_plain_item()], "wm-2", "c2", complete=True)
+    pub = coord.publish([cap], "n1-5")
+    assert hit
+    assert not pub.published and pub.message_id != "MSG-PRV-01"
+    assert store.active_generation() == first.generation

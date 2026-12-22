@@ -476,17 +476,33 @@ class RefreshCoordinator:
         self._late_hidden: set[str] = set()
 
     def _hide_list(self, cfg: EngineConfig, read_file: Callable[[str], bytes | None]) -> frozenset[str]:
-        """The admin hide list in force now: settings, the active generation's snapshot and pack file, the loader."""
+        """The admin hide list in force now: settings, the active generation's snapshot and pack file, the loader.
+
+        Each step that PARSES or CALLS something privacy-bearing maps an unexpected error to MSG-PRV-01 at that step only
+        (snapshot parse, hidden-names parse, loader). Reading the generation files (OSError) is not mapped: it stays the store's
+        general failure, so a full disk or damaged file is not reported as a privacy problem."""
         raw = read_file(_DISCOVERY_SNAPSHOT_NAME)
-        names = set(ki.hidden_names(cfg, discovery.read_snapshot(raw) if raw is not None else None))
+        try:
+            names = set(ki.hidden_names(cfg, discovery.read_snapshot(raw) if raw is not None else None))
+        except Exception as exc:
+            _LOG.error("hide_snapshot_unreadable err=%s", type(exc).__name__)
+            raise ks.StoreRefusedError(_MSG_PRIVACY) from exc
         raw = read_file(_HIDDEN_NAMES_NAME)
         if raw is not None:
-            loaded = json.loads(raw.decode("utf-8"))
+            try:
+                loaded = json.loads(raw.decode("utf-8"))
+            except ValueError as exc:  # includes UnicodeDecodeError
+                _LOG.error("hidden_names_unreadable err=%s", type(exc).__name__)
+                raise ks.StoreRefusedError(_MSG_PRIVACY) from exc
             if not isinstance(loaded, list):
                 raise ks.StoreRefusedError(_MSG_PRIVACY)
             names.update(str(n) for n in loaded)
         if self._hidden_names_loader is not None:
-            names.update(str(n) for n in self._hidden_names_loader(cfg, None))
+            try:
+                names.update(str(n) for n in self._hidden_names_loader(cfg, None))
+            except Exception as exc:
+                _LOG.error("hidden_names_loader_failed err=%s", type(exc).__name__)
+                raise ks.StoreRefusedError(_MSG_PRIVACY) from exc
         return frozenset(km.normalize_hidden_name(n) for n in names if str(n).strip())
 
     def _hide_list_for_capture(self, cfg: EngineConfig) -> frozenset[str]:
@@ -1055,7 +1071,7 @@ class RefreshCoordinator:
                     assert isinstance(rec, km.KnowledgeItem)
                     new_items.append(rec)
 
-        def _merge_inner(
+        def _merge_under_lock(
             existing_items: list[km.KnowledgeItem],
             existing_marks: dict[str, str],
             read_active_file: Callable[[str], bytes | None],
@@ -1181,20 +1197,6 @@ class RefreshCoordinator:
                     payload[carried] = carried_bytes
             return payload, new_marks
 
-        def _merge_under_lock(
-            existing_items: list[km.KnowledgeItem],
-            existing_marks: dict[str, str],
-            read_active_file: Callable[[str], bytes | None],
-        ) -> tuple[dict[str, list[km.KnowledgeItem] | bytes], dict[str, str]]:
-            # N1: the store boundary would turn any unexpected error here into the generic MSG-KNW-52; a failure while the
-            # privacy checks run must say MSG-PRV-01 instead. A refusal already made keeps its own message.
-            try:
-                return _merge_inner(existing_items, existing_marks, read_active_file)
-            except km.KnowledgeRefusedError:
-                raise
-            except Exception as exc:
-                _LOG.error("publish_merge_failed err=%s", type(exc).__name__)
-                raise ks.StoreRefusedError(_MSG_PRIVACY) from exc
 
         cursors = [c.cursor for c in captures]
         try:
