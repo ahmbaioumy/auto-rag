@@ -110,7 +110,9 @@ class DocIndex:
             f"CREATE TABLE IF NOT EXISTS {self._vectors} (id INTEGER PRIMARY KEY, piece_id TEXT UNIQUE NOT NULL, "
             "parent_id TEXT NOT NULL, doc_id TEXT NOT NULL, ordinal INTEGER NOT NULL, text TEXT NOT NULL, "
             "vector_blob BLOB NOT NULL, dim INTEGER NOT NULL, "
-            "allowed_roles TEXT NOT NULL, deny_roles TEXT NOT NULL, admin_only INTEGER NOT NULL, authoritative INTEGER NOT NULL)"
+            "allowed_roles TEXT NOT NULL, deny_roles TEXT NOT NULL, admin_only INTEGER NOT NULL, "
+            "own_allowed_roles TEXT NOT NULL, own_deny_roles TEXT NOT NULL, own_admin_only INTEGER NOT NULL, "
+            "authoritative INTEGER NOT NULL)"
         )
         self._conn.execute(
             f"CREATE VIRTUAL TABLE IF NOT EXISTS {self._vectors_fts} USING fts5(search_text, tokenize = '{tokenizer}')"
@@ -324,13 +326,16 @@ class DocIndex:
                 cur = self._conn.execute(
                     f"INSERT INTO {self._vectors} "
                     "(piece_id, parent_id, doc_id, ordinal, text, vector_blob, dim, "
-                    "allowed_roles, deny_roles, admin_only, authoritative) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, authoritative) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         piece.piece_id, piece.parent_id, piece.doc_id, piece.ordinal, piece.text,
                         sqlite3.Binary(blob), dim,
                         json.dumps(list(piece.allowed_roles)), json.dumps(list(piece.deny_roles)),
-                        int(piece.admin_only), int(piece.authoritative),
+                        int(piece.admin_only),
+                        json.dumps(list(piece.allowed_roles)), json.dumps(list(piece.deny_roles)),
+                        int(piece.admin_only),
+                        int(piece.authoritative),
                     ),
                 )
                 self._conn.execute(
@@ -347,8 +352,8 @@ class DocIndex:
         if prow is None or not may_see(principal, json.loads(prow[1]), json.loads(prow[2]), bool(prow[3])):
             refuse(self._svc, "MSG-DOC-11")
         piece_rows = self._conn.execute(
-            f"SELECT text, allowed_roles, deny_roles, admin_only FROM {self._vectors} "
-            "WHERE parent_id = ? ORDER BY ordinal",
+            f"SELECT text, allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only "
+            f"FROM {self._vectors} WHERE parent_id = ? ORDER BY ordinal",
             (parent_id,),
         ).fetchall()
         if not piece_rows:
@@ -357,6 +362,7 @@ class DocIndex:
             str(r[0])
             for r in piece_rows
             if may_see(principal, json.loads(r[1]), json.loads(r[2]), bool(r[3]))
+            and may_see(principal, json.loads(r[4]), json.loads(r[5]), bool(r[6]))
         ]
         if not visible:
             refuse(self._svc, "MSG-DOC-11")
@@ -385,11 +391,14 @@ class DocIndex:
 
         rows = self._conn.execute(
             f"SELECT id, piece_id, parent_id, doc_id, text, vector_blob, dim, "
-            "allowed_roles, deny_roles, admin_only FROM "
+            "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only FROM "
             f"{self._vectors}"
         ).fetchall()
         allowed_rows = [
-            r for r in rows if may_see(principal, json.loads(r[7]), json.loads(r[8]), bool(r[9]))
+            r
+            for r in rows
+            if may_see(principal, json.loads(r[7]), json.loads(r[8]), bool(r[9]))
+            and may_see(principal, json.loads(r[10]), json.loads(r[11]), bool(r[12]))
         ]
         if not allowed_rows:
             return []
@@ -518,46 +527,17 @@ class DocIndex:
         deny_roles: Sequence[str],
         admin_only: bool,
     ) -> None:
-        target_allowed = set(allowed_roles)
-        target_deny = set(deny_roles)
-        parent_rows = self._conn.execute(
-            f"SELECT parent_id, allowed_roles, deny_roles, admin_only FROM {self._parents} WHERE doc_id = ?",
-            (doc_id,),
-        ).fetchall()
-        parent_rights: dict[str, tuple[set[str], set[str], bool]] = {}
-        for pid, p_a, p_d, p_adm in parent_rows:
-            parent_rights[str(pid)] = (set(json.loads(p_a)), set(json.loads(p_d)), bool(p_adm))
-            self._conn.execute(
-                f"UPDATE {self._parents} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE parent_id = ?",
-                (json.dumps(sorted(target_allowed)), json.dumps(sorted(target_deny)), int(admin_only), pid),
-            )
-
-        piece_rows = self._conn.execute(
-            f"SELECT piece_id, parent_id, allowed_roles, deny_roles, admin_only FROM {self._vectors} WHERE doc_id = ?",
-            (doc_id,),
-        ).fetchall()
-        for piece_id, pid, cur_a, cur_d, cur_adm in piece_rows:
-            cur_a_set = set(json.loads(cur_a))
-            cur_d_set = set(json.loads(cur_d))
-            cur_adm_bool = bool(cur_adm)
-            par_a, par_d, par_adm = parent_rights.get(str(pid), (cur_a_set, cur_d_set, cur_adm_bool))
-            has_stricter_rights = (
-                cur_a_set < par_a
-                or cur_d_set > par_d
-                or (cur_adm_bool and not par_adm)
-            )
-            if has_stricter_rights:
-                new_allowed = sorted(cur_a_set & target_allowed)
-                new_deny = sorted(cur_d_set | target_deny)
-                new_admin = int(cur_adm_bool or bool(admin_only))
-            else:
-                new_allowed = sorted(target_allowed)
-                new_deny = sorted(target_deny)
-                new_admin = int(admin_only)
-            self._conn.execute(
-                f"UPDATE {self._vectors} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE piece_id = ?",
-                (json.dumps(new_allowed), json.dumps(new_deny), new_admin, piece_id),
-            )
+        a_json = json.dumps(list(allowed_roles))
+        d_json = json.dumps(list(deny_roles))
+        adm = int(admin_only)
+        self._conn.execute(
+            f"UPDATE {self._parents} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE doc_id = ?",
+            (a_json, d_json, adm, doc_id),
+        )
+        self._conn.execute(
+            f"UPDATE {self._vectors} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE doc_id = ?",
+            (a_json, d_json, adm, doc_id),
+        )
 
     def update_document_acl(
         self,

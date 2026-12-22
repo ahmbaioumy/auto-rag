@@ -1368,5 +1368,96 @@ class TestFix1Item6ParentTextNoPiecesRefuses(unittest.TestCase):
         self.assertEqual(ctx.exception.message_id, "MSG-DOC-11")
 
 
+class TestFix2Item1OwnRightsColumns(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst", "hr"]}]})
+
+    def _add_mixed_doc(
+        self,
+        idx: doc_index.DocIndex,
+        *,
+        own_allowed: tuple[str, ...] = ("analyst", "hr"),
+        own_deny: tuple[str, ...] = (),
+        own_admin: bool = False,
+    ) -> None:
+        parent = doc_ingest.ParentPassage(
+            parent_id="d1:s:0",
+            doc_id="d1",
+            section_label="Mixed",
+            ordinal=0,
+            text="open_word secret_word",
+            allowed_roles=("analyst", "hr"),
+            deny_roles=(),
+            admin_only=False,
+            authoritative=False,
+        )
+        p_open = doc_ingest.PieceItem(
+            piece_id="d1:s:0#p0",
+            parent_id="d1:s:0",
+            doc_id="d1",
+            ordinal=0,
+            text="open_word",
+            search_text="open_word",
+            structure="Mixed",
+            token_count=3,
+            allowed_roles=("analyst", "hr"),
+            deny_roles=(),
+            admin_only=False,
+            authoritative=False,
+        )
+        p_secret = doc_ingest.PieceItem(
+            piece_id="d1:s:0#p1",
+            parent_id="d1:s:0",
+            doc_id="d1",
+            ordinal=1,
+            text="secret_word",
+            search_text="secret_word",
+            structure="Mixed",
+            token_count=3,
+            allowed_roles=own_allowed,
+            deny_roles=own_deny,
+            admin_only=own_admin,
+            authoritative=False,
+        )
+        cut = doc_ingest.CutResult(mode="words", parents=(parent,), pieces=(p_open, p_secret))
+        idx.add_passages_and_pieces(cut, gate=_RecordingGate())
+
+    def test_narrow_then_widen_never_opens_piece_with_own_allowed_roles(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        self._add_mixed_doc(idx, own_allowed=("hr",))
+        idx.update_document_acl("d1", allowed_roles=("hr",), deny_roles=(), admin_only=False)
+        idx.update_document_acl("d1", allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False)
+
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        self.assertEqual(idx.grouped_search("secret_word", analyst, limit=5), [])
+        self.assertNotIn("secret_word", idx.parent_text("d1:s:0", analyst))
+
+    def test_narrow_then_widen_never_opens_piece_with_own_deny_roles(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        self._add_mixed_doc(idx, own_deny=("intern",))
+        idx.update_document_acl("d1", allowed_roles=("analyst", "hr"), deny_roles=("intern",), admin_only=False)
+        idx.update_document_acl("d1", allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False)
+
+        intern = doc_index.Principal(user="i", roles=frozenset({"analyst", "intern"}), is_admin=False)
+        self.assertEqual(idx.grouped_search("secret_word", intern, limit=5), [])
+        self.assertNotIn("secret_word", idx.parent_text("d1:s:0", intern))
+
+    def test_narrow_then_widen_never_opens_piece_with_own_admin_only(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        self._add_mixed_doc(idx, own_admin=True)
+        idx.update_document_acl("d1", allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=True)
+        idx.update_document_acl("d1", allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False)
+
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        self.assertEqual(idx.grouped_search("secret_word", analyst, limit=5), [])
+        self.assertNotIn("secret_word", idx.parent_text("d1:s:0", analyst))
+
+
 if __name__ == "__main__":
     unittest.main()
