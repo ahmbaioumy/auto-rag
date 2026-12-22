@@ -349,3 +349,45 @@ def test_a_hidden_value_is_collected_wherever_its_field_sits_and_leaves_subject_
     marker = cfg_mod.ConfigService().get_message("MSG-PRV-05")
     assert "cedar" not in res.answer.casefold() and "cedar" not in " ".join(res.evidence_ids).casefold()  # answer(): refused or marked
     assert not res.allowed or marker in res.answer
+
+
+def _schema_world(tmp_path: Path, text: str, *, schema: dict | None = None, extra: dict | None = None):
+    from datetime import datetime as _datetime
+    from datetime import timezone as _tz
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_r",))
+    loader = lambda cfg, reader: _HIDDEN  # noqa: E731
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=loader)
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
+    content = {"text": text, "row": {"fact": "open"}, **({"schema": schema} if schema is not None else {}), **(extra or {})}
+    item = _plain_item().model_copy(update={"content": content})
+    pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "sch-1")
+    assert pub.published
+    return store, pub, _privacy_answer(orch, ("src_r",), _datetime.now(_tz.utc))
+
+
+def test_schema_technical_keys_of_a_hidden_field_are_no_values_but_its_sample_is(tmp_path: Path) -> None:
+    """Fix16b (2): type 'text' is harmless (answer with 'text' allowed), sample 'Cedar Desk' is a value (cut). Entry fully removed."""
+    schema = {"customer_id": {"type": "text", "sample": "Cedar Desk"}, "fact": {"type": "text"}}
+    store, pub, ok = _schema_world(tmp_path / "ok", "Read the text carefully", schema=schema)
+    assert ok.allowed and ok.answer == "Read the text carefully"
+    stored = json.dumps(_stored_parsed(store, pub.generation))
+    assert "customer_id" not in stored and "Cedar" not in stored
+    _, _, bad = _schema_world(tmp_path / "bad", "Call Cedar Desk now", schema=schema)
+    assert "cedar" not in bad.answer.casefold() and (not bad.allowed or "[hidden]" in bad.answer)
+
+
+def test_schema_unknown_key_of_a_hidden_field_counts_as_a_value(tmp_path: Path) -> None:
+    """Fix16b (3): a key not on the harmless list is a value, so its text is cut out of the answer text."""
+    schema = {"customer_id": {"type": "text", "owner_hint": "Cedar Desk"}, "fact": {"type": "text"}}
+    _, _, res = _schema_world(tmp_path, "Call Cedar Desk now", schema=schema)
+    assert "cedar" not in res.answer.casefold() and (not res.allowed or "[hidden]" in res.answer)
+
+
+def test_a_nested_schema_block_elsewhere_is_collected_in_full(tmp_path: Path) -> None:
+    """Fix16b (4): only the TOP-LEVEL schema block has harmless keys; 'text' under a nested 'schema' is a hidden value."""
+    _, _, res = _schema_world(tmp_path, "Read the text carefully", extra={"a": {"schema": {"customer_id": {"type": "text"}}}})
+    assert res.allowed and "[hidden]" in res.answer and "text" not in res.answer.replace("[hidden]", "")

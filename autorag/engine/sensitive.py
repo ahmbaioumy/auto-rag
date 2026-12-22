@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from autorag.engine.config import ConfigError, ConfigService, EngineConfig
+from autorag.engine.config import ConfigError, ConfigService, EngineConfig, get_engine_setting
 
 _ARABIC_INDIC_START = ord("٠")
 _EXT_ARABIC_INDIC_START = ord("۰")
@@ -411,7 +411,8 @@ def _collect_value_keys(entry: Mapping[Any, Any], taken: list[tuple[str, Any]] |
 
 
 def _clean_hidden(
-    value: Any, hidden: frozenset[str], redact: Callable[[str], str | None], top: bool, taken: list[tuple[str, Any]] | None = None
+    value: Any, hidden: frozenset[str], redact: Callable[[str], str | None], top: bool, taken: list[tuple[str, Any]] | None = None,
+    schema_harmless: frozenset[str] = frozenset(),
 ) -> Any:
     """THE walk over a scope or content. With `taken` it also records the values of every hidden field it removes."""
     if isinstance(value, str):
@@ -426,6 +427,18 @@ def _clean_hidden(
         if top_name is not None:
             _collect_value_keys(value, taken, top_name)
         for key, inner in value.items():
+            if top and key == "schema" and isinstance(inner, Mapping) and taken is not None:
+                # The app's own schema block: for a HIDDEN field's entry the technical keys (type, length, ...) are no values;
+                # every other key there, unknown ones included, is. The entry itself is removed completely. Only this exact place.
+                rest: dict[Any, Any] = {}
+                for entry_name, meta in inner.items():
+                    if hidden_key(str(entry_name)) not in hidden:
+                        rest[entry_name] = meta
+                    elif isinstance(meta, Mapping):
+                        _collect_scalars({k: v for k, v in meta.items() if k not in schema_harmless}, taken, str(entry_name))
+                    else:
+                        _collect_scalars(meta, taken, str(entry_name))
+                inner = rest
             if top_name is not None and key in _VALUE_KEYS:
                 continue  # its values were collected above
             if hidden_key(str(key)) in hidden:
@@ -496,4 +509,5 @@ def split_hidden_content(
     if describes_hidden is not None:
         _collect_value_keys(work, taken, describes_hidden)
         work = {k: v for k, v in work.items() if k not in _VALUE_KEYS}
-    return dict(_clean_hidden(work, hidden, lambda text: text, True, taken)), taken
+    harmless = frozenset(str(k) for k in get_engine_setting("item_gate", "schema_harmless_keys"))
+    return dict(_clean_hidden(work, hidden, lambda text: text, True, taken, harmless)), taken

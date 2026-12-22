@@ -343,6 +343,7 @@ item_gate:
   dialects: [tsql, sqlite]
   hash_source_labels: [scan, computed]
   version_pattern: '^[0-9][0-9A-Za-z.+-]*$'
+  schema_harmless_keys: [type, nullable, length, precision, scale]
 
 proof_runtime:
   child_ready_wait_sec: 300
