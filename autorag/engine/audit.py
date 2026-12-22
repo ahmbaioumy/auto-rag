@@ -212,6 +212,33 @@ def redact_mapping(
     )
 
 
+def _mask_released(value: Any, known: _Known | None) -> Any:
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            _put_unique(out, _mask_key(str(k), known), _mask_released(v, known))
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_mask_released(item, known) for item in value]
+    if isinstance(value, str):
+        text = redact_string(value)
+        return known.mask_text(text) if known is not None else text
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if known is not None and str(value) in known.values:
+            return _pii_patterns()[1]
+        return _mask_numeric_id(value)
+    return value
+
+
+def mask_released(value: Any, known_values: Iterable[Any] = ()) -> Any:
+    """Deep-mask an object that is about to be released to a user: keys and every nested string/number.
+
+    Same PII/secret/known-value rules as the audit redactor but WITHOUT blanking whole fields by their key name, so a
+    legitimate answer field keeps its content (and ordinary numbers stay unchanged).
+    """
+    return _mask_released(value, _make_known(known_values))
+
+
 def make_redacting_processor(
     log_sensitive_text: bool = False, known_values: Iterable[Any] = ()
 ) -> Callable[..., dict[str, Any]]:
@@ -341,6 +368,10 @@ class AuditStore:
     def add_sensitive_values(self, values: Iterable[Any]) -> None:
         """Register exact values (hidden table/document names, short customer IDs) that must never be written."""
         self._known_sensitive.update(str(v) for v in values if str(v))
+
+    def mask_released(self, value: Any) -> Any:
+        """Mask an answer object right before release (registered hidden names and short IDs included)."""
+        return mask_released(value, self._known_sensitive)
 
     def scrub(self, text: str) -> str:
         """Scrub free text (exception strings) with the same rules as audit details."""

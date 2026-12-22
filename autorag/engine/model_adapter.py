@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from autorag.engine.audit import AuditStore, scrub_text
+from autorag.engine.audit import AuditStore, mask_released, scrub_text
 from autorag.engine.config import ConfigService, EngineConfig, get_message, get_prompt
 from autorag.engine.egress_guard import (
     EgressBlockedError,
@@ -437,6 +437,15 @@ class LocalModelAdapter:
             with self._gate_lock:
                 yield False
 
+    def _mask_final(self, result: dict[str, Any]) -> dict[str, Any]:
+        """Mask the ONE object that is released (parsed answer included): keys, strings and ID-like numbers."""
+        if self.audit_store is not None:
+            masked = self.audit_store.mask_released(result)
+        else:
+            masked = mask_released(result)
+        assert isinstance(masked, dict)
+        return masked
+
     def _scrub(self, text: str) -> str:
         if self.audit_store is not None:
             return self.audit_store.scrub(text)
@@ -572,15 +581,17 @@ class LocalModelAdapter:
                                 details={"correlation_id": correlation_id, "reason": stop_now},
                             )
                             raise self._stopped(stop_now, port)
-                        return {
-                            "slot_name": active.slot_name,
-                            "engine_type": active.engine_type,
-                            "endpoint": base_url,
-                            "parsed": parsed_json,
-                            "usage": body.get("usage", {}),
-                            "attempts": attempt + 1,
-                            "db_credentials_in_payload": False,
-                        }
+                        return self._mask_final(
+                            {
+                                "slot_name": active.slot_name,
+                                "engine_type": active.engine_type,
+                                "endpoint": base_url,
+                                "parsed": parsed_json,
+                                "usage": body.get("usage", {}),
+                                "attempts": attempt + 1,
+                                "db_credentials_in_payload": False,
+                            }
+                        )
                     except ModelStoppedError:
                         raise
                     except (httpx.HTTPError, ModelAdapterError, KeyError, IndexError, TypeError, ValueError) as exc:
