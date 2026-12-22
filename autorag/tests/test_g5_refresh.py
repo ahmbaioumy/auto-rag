@@ -1554,7 +1554,7 @@ def _privacy_world(
             items.append(km.KnowledgeItem(
                 item_id=f"ev-{index}", kind="definition", authority="data_evidence", trust_level="verified",
                 owner="system", subject="synthetic field", scope={"source_id": source_id, "column": column},
-                content={"text": f"Value for {column}"}, source=km.ItemSource(kind="sql", locator=source_id),
+                content={"text": f"Value for {column}", "value": "open"}, source=km.ItemSource(kind="sql", locator=source_id),
                 provenance=km.Provenance(item_sha256=f"{index:x}" * 64), version=1,
             ))
         captures.append(coord.build_capture(source_id, items, f"wm-{source_id}", f"c-{source_id}", complete=True, snapshot_at=now))

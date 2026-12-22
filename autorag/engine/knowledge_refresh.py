@@ -679,6 +679,7 @@ class RefreshCoordinator:
         cfg: EngineConfig,
         *,
         refreshed_ids: Collection[str] = (),
+        hidden_names: Collection[str] = (),
     ) -> dict[str, dict[str, Any]]:
         """Classify the exact item set that will be installed in a generation."""
         grouped: dict[str, list[km.KnowledgeItem]] = {str(src): [] for src in source_ids}
@@ -741,6 +742,13 @@ class RefreshCoordinator:
                     reason = "not_classified"
                 elif not complete or not columns:
                     reason = "not_classified"
+                elif unvalued := [
+                    name for name, values in columns.items()
+                    if km.normalize_hidden_name(name) not in hidden_names and not any(str(v).strip() for v in values)
+                ]:
+                    # Same rule as SQL scans: nothing was judged, so nothing is clean. Hidden fields have no values by design.
+                    reason = "no_values"
+                    fields = [{"name": name, "sensitive": False, "reason": "no_values"} for name in unvalued]
                 else:
                     sampling = {
                         "method": "sensitive.classify_column over published item fields",
@@ -853,10 +861,12 @@ class RefreshCoordinator:
                 for source_id in source_ids - updated_ids
                 if source_id in prior_classifications
             }
-            classification_rows.update(
-                self._classify_published_sources(merged_items, updated_ids, cfg, refreshed_ids=updated_ids)
-            )
             hide_now = self._hide_list(cfg, read_active_file)
+            classification_rows.update(
+                self._classify_published_sources(
+                    merged_items, updated_ids, cfg, refreshed_ids=updated_ids, hidden_names=hide_now
+                )
+            )
             for source_id in updated_ids:
                 self._record_hidden(
                     classification_rows[source_id],

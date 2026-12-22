@@ -33,7 +33,7 @@ def _setup(tmp_path: Path):
         owner="system",
         subject="synthetic queue",
         scope={"source_id": "src_queues"},
-        content={"text": SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0]["text"]},
+        content={"text": SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0]["text"], "row": {"queue_name": SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0]["text"]}},
         source=km.ItemSource(kind="sql", locator="src_queues"),
         provenance=km.Provenance(item_sha256="a" * 64),
         version=1,
