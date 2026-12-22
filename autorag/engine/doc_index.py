@@ -13,11 +13,11 @@ import sqlite3
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from autorag.engine.config import ConfigService, _REPO_ROOT
 from autorag.engine.path_allow import PathRejectedError, validate_path
-from autorag.engine.doc_ingest import Chunk, DocRefusal, refuse
+from autorag.engine.doc_ingest import Chunk, CutResult, DocRefusal, refuse
 from autorag.engine.sensitive import normalize_digits
 
 
@@ -37,6 +37,16 @@ class Hit:
     chunk_id: str
     score: float  # higher is better
     rank: int  # 1 = best
+
+
+@dataclass(frozen=True)
+class ParentHit:
+    parent_id: str
+    doc_id: str
+    section_label: str
+    score: float
+    piece_ids: tuple[str, ...]
+    text: str
 
 
 def may_see(principal: Principal, allowed_roles: Sequence[str], deny_roles: Sequence[str], admin_only: bool) -> bool:
@@ -66,6 +76,11 @@ class DocIndex:
             refuse(self._svc, "MSG-DOC-07")
         self._chunks = str(_setting(self._svc, "chunk_table"))
         self._fts = str(_setting(self._svc, "fts_table"))
+        self._parents = str(_setting(self._svc, "parent_table"))
+        self._vectors = str(_setting(self._svc, "vector_table"))
+        self._vectors_fts = str(_setting(self._svc, "vector_fts_table"))
+        self._meta = str(_setting(self._svc, "meta_table"))
+        self._pending = str(_setting(self._svc, "pending_table"))
         self._word_re = re.compile(str(_setting(self._svc, "query_word_pattern")))
         self._conn = sqlite3.connect(str(path))
         tokenizer = str(_setting(self._svc, "tokenizer"))
@@ -77,6 +92,27 @@ class DocIndex:
         )
         self._conn.execute(
             f"CREATE VIRTUAL TABLE IF NOT EXISTS {self._fts} USING fts5(search_text, tokenize = '{tokenizer}')"
+        )
+        self._conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {self._parents} (parent_id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, "
+            "section_label TEXT NOT NULL, ordinal INTEGER NOT NULL, text TEXT NOT NULL, "
+            "allowed_roles TEXT NOT NULL, deny_roles TEXT NOT NULL, admin_only INTEGER NOT NULL, authoritative INTEGER NOT NULL)"
+        )
+        self._conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {self._vectors} (id INTEGER PRIMARY KEY, piece_id TEXT UNIQUE NOT NULL, "
+            "parent_id TEXT NOT NULL, doc_id TEXT NOT NULL, ordinal INTEGER NOT NULL, text TEXT NOT NULL, "
+            "vector_blob BLOB NOT NULL, dim INTEGER NOT NULL, "
+            "allowed_roles TEXT NOT NULL, deny_roles TEXT NOT NULL, admin_only INTEGER NOT NULL, authoritative INTEGER NOT NULL)"
+        )
+        self._conn.execute(
+            f"CREATE VIRTUAL TABLE IF NOT EXISTS {self._vectors_fts} USING fts5(search_text, tokenize = '{tokenizer}')"
+        )
+        self._conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {self._meta} (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        self._conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {self._pending} (doc_id TEXT PRIMARY KEY, source_path TEXT NOT NULL, "
+            "content_hash TEXT NOT NULL, status TEXT NOT NULL)"
         )
         self._conn.execute("CREATE TEMP TABLE IF NOT EXISTS allowed_ids (id INTEGER PRIMARY KEY)")
         self._conn.commit()
@@ -136,6 +172,261 @@ class DocIndex:
         ).fetchall()
         self._conn.execute("DELETE FROM temp.allowed_ids")
         return [Hit(chunk_id=str(cid), score=-float(raw), rank=pos) for pos, (cid, raw) in enumerate(found, start=1)]
+
+    def _get_meta(self, key: str) -> str | None:
+        row = self._conn.execute(f"SELECT value FROM {self._meta} WHERE key = ?", (key,)).fetchone()
+        return str(row[0]) if row is not None else None
+
+    def _set_meta(self, key: str, value: str) -> None:
+        self._conn.execute(
+            f"INSERT INTO {self._meta} (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    def index_status(self) -> dict[str, Any]:
+        mode_key = str(_setting(self._svc, "meta_mode_key"))
+        hash_key = str(_setting(self._svc, "meta_model_hash_key"))
+        notice_key = str(_setting(self._svc, "meta_notice_key"))
+        pending_row = self._conn.execute(f"SELECT COUNT(*) FROM {self._pending}").fetchone()
+        return {
+            "mode": self._get_meta(mode_key),
+            "model_hash": self._get_meta(hash_key),
+            "pending_count": int(pending_row[0]) if pending_row else 0,
+            "notice": self._get_meta(notice_key),
+        }
+
+    def add_passages_and_pieces(
+        self,
+        cut: CutResult,
+        *,
+        vectors: Sequence[Sequence[float]] | None = None,
+        model_hash: str | None = None,
+    ) -> None:
+        mode_key = str(_setting(self._svc, "meta_mode_key"))
+        hash_key = str(_setting(self._svc, "meta_model_hash_key"))
+        existing_mode = self._get_meta(mode_key)
+        if existing_mode is not None and existing_mode != cut.mode:
+            refuse(self._svc, "MSG-DOC-09")
+        if vectors is not None and len(vectors) != len(cut.pieces):
+            refuse(self._svc, "MSG-DOC-03", path="")
+
+        import numpy as np
+
+        with self._conn:
+            self._set_meta(mode_key, cut.mode)
+            if model_hash is not None:
+                self._set_meta(hash_key, model_hash)
+            for parent in cut.parents:
+                self._conn.execute(
+                    f"INSERT OR REPLACE INTO {self._parents} "
+                    "(parent_id, doc_id, section_label, ordinal, text, allowed_roles, deny_roles, admin_only, authoritative) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        parent.parent_id, parent.doc_id, parent.section_label, parent.ordinal, parent.text,
+                        json.dumps(list(parent.allowed_roles)), json.dumps(list(parent.deny_roles)),
+                        int(parent.admin_only), int(parent.authoritative),
+                    ),
+                )
+            for idx, piece in enumerate(cut.pieces):
+                vec = vectors[idx] if vectors is not None else ()
+                arr = np.asarray(vec, dtype=np.float32)
+                blob = arr.tobytes()
+                dim = int(arr.shape[0]) if arr.ndim == 1 else 0
+                cur = self._conn.execute(
+                    f"INSERT OR REPLACE INTO {self._vectors} "
+                    "(piece_id, parent_id, doc_id, ordinal, text, vector_blob, dim, "
+                    "allowed_roles, deny_roles, admin_only, authoritative) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        piece.piece_id, piece.parent_id, piece.doc_id, piece.ordinal, piece.text,
+                        sqlite3.Binary(blob), dim,
+                        json.dumps(list(piece.allowed_roles)), json.dumps(list(piece.deny_roles)),
+                        int(piece.admin_only), int(piece.authoritative),
+                    ),
+                )
+                self._conn.execute(
+                    f"INSERT OR REPLACE INTO {self._vectors_fts} (rowid, search_text) VALUES (?, ?)",
+                    (cur.lastrowid, piece.search_text),
+                )
+
+    def parent_text(self, parent_id: str, principal: Principal) -> str:
+        """Visible text for one parent passage, excluding any piece the principal cannot see."""
+        prow = self._conn.execute(
+            f"SELECT text, allowed_roles, deny_roles, admin_only FROM {self._parents} WHERE parent_id = ?",
+            (parent_id,),
+        ).fetchone()
+        if prow is None or not may_see(principal, json.loads(prow[1]), json.loads(prow[2]), bool(prow[3])):
+            refuse(self._svc, "MSG-DOC-11")
+        piece_rows = self._conn.execute(
+            f"SELECT text, allowed_roles, deny_roles, admin_only FROM {self._vectors} "
+            "WHERE parent_id = ? ORDER BY ordinal",
+            (parent_id,),
+        ).fetchall()
+        if not piece_rows:
+            return str(prow[0])
+        visible = [
+            str(r[0])
+            for r in piece_rows
+            if may_see(principal, json.loads(r[1]), json.loads(r[2]), bool(r[3]))
+        ]
+        if not visible:
+            refuse(self._svc, "MSG-DOC-11")
+        return "\n".join(visible)
+
+    def grouped_search(
+        self,
+        query: str,
+        principal: Principal,
+        *,
+        limit: int,
+        query_vector: Sequence[float] | None = None,
+        provider: EmbeddingProvider | None = None,
+    ) -> list[ParentHit]:
+        if limit < 1:
+            return []
+        mode = self._get_meta(str(_setting(self._svc, "meta_mode_key")))
+        words_mode = str(self._svc.engine_setting("doc_ingest", "index_mode_words"))
+        if (query_vector is not None or provider is not None) and mode == words_mode:
+            refuse(self._svc, "MSG-DOC-09")
+
+        if query_vector is None and provider is not None:
+            query_vector = provider.embed([query])[0]
+
+        rows = self._conn.execute(
+            f"SELECT id, piece_id, parent_id, doc_id, text, vector_blob, dim, "
+            "allowed_roles, deny_roles, admin_only FROM "
+            f"{self._vectors}"
+        ).fetchall()
+        allowed_rows = [
+            r for r in rows if may_see(principal, json.loads(r[7]), json.loads(r[8]), bool(r[9]))
+        ]
+        if not allowed_rows:
+            return []
+
+        allowed_by_id = {int(r[0]): r for r in allowed_rows}
+        allowed_by_pid = {str(r[1]): r for r in allowed_rows}
+
+        rankings: list[list[str]] = []
+        match = self._match_query(query)
+        if match:
+            self._conn.execute("DELETE FROM temp.allowed_ids")
+            self._conn.executemany("INSERT INTO temp.allowed_ids (id) VALUES (?)", [(rid,) for rid in allowed_by_id])
+            kw_found = self._conn.execute(
+                f"SELECT v.piece_id FROM {self._vectors_fts} JOIN {self._vectors} v ON v.id = {self._vectors_fts}.rowid "
+                f"WHERE {self._vectors_fts} MATCH ? AND {self._vectors_fts}.rowid IN (SELECT id FROM temp.allowed_ids) "
+                f"ORDER BY bm25({self._vectors_fts}), v.id",
+                (match,),
+            ).fetchall()
+            self._conn.execute("DELETE FROM temp.allowed_ids")
+            if kw_found:
+                rankings.append([str(r[0]) for r in kw_found])
+
+        if query_vector is not None:
+            import numpy as np
+
+            q_vec = np.asarray(query_vector, dtype=np.float32)
+            scored_vecs: list[tuple[str, float]] = []
+            for r in allowed_rows:
+                dim = int(r[6])
+                if dim <= 0 or dim != int(q_vec.shape[0]):
+                    continue
+                v_arr = np.frombuffer(r[5], dtype=np.float32)
+                scored_vecs.append((str(r[1]), float(np.dot(q_vec, v_arr))))
+            scored_vecs.sort(key=lambda item: -item[1])
+            if scored_vecs:
+                rankings.append([pid for pid, _ in scored_vecs])
+
+        if not rankings:
+            return []
+
+        fusion_k = int(self._svc.load().get("retrieval.fusion_k"))
+        fused = rrf_fuse(rankings, k=fusion_k)
+
+        parent_meta_rows = self._conn.execute(
+            f"SELECT parent_id, doc_id, section_label FROM {self._parents}"
+        ).fetchall()
+        parent_meta = {str(r[0]): (str(r[1]), str(r[2])) for r in parent_meta_rows}
+
+        grouped: dict[str, dict[str, Any]] = {}
+        for piece_id, score in fused:
+            prow = allowed_by_pid.get(piece_id)
+            if prow is None:
+                continue
+            parent_id = str(prow[2])
+            if parent_id not in grouped:
+                doc_id, sec_label = parent_meta.get(parent_id, (str(prow[3]), ""))
+                grouped[parent_id] = {
+                    "doc_id": doc_id,
+                    "section_label": sec_label,
+                    "score": score,
+                    "piece_ids": [],
+                    "texts": [],
+                }
+            grouped[parent_id]["piece_ids"].append(piece_id)
+            grouped[parent_id]["texts"].append(str(prow[4]))
+
+        hits = [
+            ParentHit(
+                parent_id=pid,
+                doc_id=str(info["doc_id"]),
+                section_label=str(info["section_label"]),
+                score=float(info["score"]),
+                piece_ids=tuple(info["piece_ids"]),
+                text="\n".join(info["texts"]),
+            )
+            for pid, info in grouped.items()
+        ]
+        return hits[:limit]
+
+    def mark_model_unavailable(self, doc_id: str, *, source_path: str, content_hash: str) -> None:
+        notice_key = str(_setting(self._svc, "meta_notice_key"))
+        with self._conn:
+            self._conn.execute(
+                f"INSERT OR REPLACE INTO {self._pending} (doc_id, source_path, content_hash, status) "
+                "VALUES (?, ?, ?, ?)",
+                (doc_id, source_path, content_hash, "MSG-DOC-03"),
+            )
+            self._set_meta(notice_key, "MSG-DOC-03")
+
+    def delete_document(self, doc_id: str) -> None:
+        with self._conn:
+            rowids = self._conn.execute(
+                f"SELECT id FROM {self._vectors} WHERE doc_id = ?", (doc_id,)
+            ).fetchall()
+            for (rid,) in rowids:
+                self._conn.execute(f"DELETE FROM {self._vectors_fts} WHERE rowid = ?", (rid,))
+            self._conn.execute(f"DELETE FROM {self._vectors} WHERE doc_id = ?", (doc_id,))
+            self._conn.execute(f"DELETE FROM {self._parents} WHERE doc_id = ?", (doc_id,))
+            self._conn.execute(f"DELETE FROM {self._pending} WHERE doc_id = ?", (doc_id,))
+
+    def update_document_acl(
+        self,
+        doc_id: str,
+        *,
+        allowed_roles: Sequence[str],
+        deny_roles: Sequence[str],
+        admin_only: bool,
+    ) -> None:
+        a_json = json.dumps(list(allowed_roles))
+        d_json = json.dumps(list(deny_roles))
+        adm = int(admin_only)
+        with self._conn:
+            self._conn.execute(
+                f"UPDATE {self._parents} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE doc_id = ?",
+                (a_json, d_json, adm, doc_id),
+            )
+            self._conn.execute(
+                f"UPDATE {self._vectors} SET allowed_roles = ?, deny_roles = ?, admin_only = ? WHERE doc_id = ?",
+                (a_json, d_json, adm, doc_id),
+            )
+
+    def reconcile_model_return(self, model_hash: str) -> str:
+        mode = self._get_meta(str(_setting(self._svc, "meta_mode_key")))
+        tokens_mode = str(self._svc.engine_setting("doc_ingest", "index_mode_tokens"))
+        stored_hash = self._get_meta(str(_setting(self._svc, "meta_model_hash_key")))
+        if mode == tokens_mode and stored_hash == model_hash:
+            return str(_setting(self._svc, "mode_change_catchup"))
+        return str(_setting(self._svc, "mode_change_reread"))
 
 
 def rrf_fuse(rankings: Sequence[Sequence[str]], *, k: int) -> list[tuple[str, float]]:

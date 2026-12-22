@@ -553,5 +553,260 @@ class TestStep1PureExtractors(unittest.TestCase):
         self.assertEqual(ctx_docx.exception.message_id, "MSG-DOC-05")
 
 
+class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        scopes = [{"folder": "pub", "roles": ["analyst"]}, {"folder": "hr", "roles": ["hr"]}]
+        self.svc, self.cfg = _config(self.tmp, documents={"folder_scopes": scopes})
+
+    @staticmethod
+    def _build_word_tokenizer(tmp: Path, words: list[str], *, max_length: int = 128):
+        import json
+        from tokenizers import Tokenizer
+        from tokenizers.models import WordLevel
+        from tokenizers.pre_tokenizers import Whitespace
+        from tokenizers.processors import TemplateProcessing
+
+        vocab = {"[UNK]": 0, "<pad>": 1, "<s>": 2, "</s>": 3}
+        for w in words:
+            if w not in vocab:
+                vocab[w] = len(vocab)
+        tok = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+        tok.pre_tokenizer = Whitespace()
+        tok.post_processor = TemplateProcessing(
+            single="<s> $A </s>",
+            pair="<s> $A </s> $B:1 </s>:1",
+            special_tokens=[("<s>", 2), ("</s>", 3)],
+        )
+        tok.enable_truncation(max_length=max_length)
+        tok.enable_padding(pad_id=1, pad_token="<pad>")
+        p = tmp / "tok.json"
+        tok.save(str(p))
+        return Tokenizer.from_file(str(p))
+
+    def test_pieces_incl_special_tokens_never_exceed_128(self) -> None:
+        words = [f"tok{i}" for i in range(260)]
+        tok = self._build_word_tokenizer(self.tmp, words, max_length=128)
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="Sec1", text=" ".join(words)),),
+            text=" ".join(words),
+            raw_sha256="a" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            doc, doc_id="d1", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc
+        )
+        self.assertEqual(cut.mode, "tokens")
+        self.assertGreaterEqual(len(cut.pieces), 3)
+        for piece in cut.pieces:
+            enc = tok.encode(piece.text, add_special_tokens=True)
+            self.assertLessEqual(len(enc.ids), 128)
+            self.assertEqual(piece.allowed_roles, ("analyst",))
+
+    def test_parent_350_words_never_crosses_section_or_sheet_border(self) -> None:
+        s1 = " ".join(f"alpha{i}" for i in range(120))
+        s2 = " ".join(f"beta{i}" for i in range(420))
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "multi.xlsx",
+            format_name="xlsx",
+            sections=(
+                doc_ingest.ExtractedSection(label="Sheet1", text=s1),
+                doc_ingest.ExtractedSection(label="Sheet2", text=s2),
+            ),
+            text=f"{s1}\n\n{s2}",
+            raw_sha256="b" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            doc, doc_id="d2", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc
+        )
+        self.assertEqual(len(cut.parents), 3)  # 1 from Sheet1 (120w), 2 from Sheet2 (350w + 70w)
+        self.assertEqual(cut.parents[0].section_label, "Sheet1")
+        self.assertEqual(cut.parents[1].section_label, "Sheet2")
+        self.assertEqual(cut.parents[2].section_label, "Sheet2")
+        for parent in cut.parents:
+            self.assertLessEqual(len(parent.text.split()), 350)
+
+    def test_keyword_mode_a_no_model_cuts_by_words_and_never_loads_bad_hash(self) -> None:
+        from autorag.engine import embedding_adapter
+
+        bad_dir = self.tmp / "bad_model"
+        bad_dir.mkdir()
+        (bad_dir / "manifest.json").write_text('{"format":"onnx","dimension":4}', encoding="utf-8")
+        with mock.patch.object(embedding_adapter, "load_onnx_adapter") as mock_load:
+            with self.assertRaises(doc_ingest.DocRefusal) as ctx:
+                doc_index.load_embedding_provider(bad_dir, svc=self.svc, expected_hashes={"model_optimized.onnx": "0" * 64})
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
+            mock_load.assert_not_called()
+
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "k.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="quarterly revenue growth summary"),),
+            text="quarterly revenue growth summary",
+            raw_sha256="c" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(doc, doc_id="dk", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc)
+        self.assertEqual(cut.mode, "words")
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut)
+        self.assertEqual(idx.index_status()["mode"], "words")
+
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+        hits = idx.grouped_search("revenue", analyst, limit=5)
+        self.assertEqual(len(hits), 1)
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx_m:
+            idx.grouped_search("revenue", analyst, limit=5, query_vector=[1.0, 0.0, 0.0, 0.0])
+        self.assertEqual(ctx_m.exception.message_id, "MSG-DOC-09")
+
+    def test_keyword_mode_b_existing_meaning_index_keeps_search_waits_new_applies_deletes_acl(self) -> None:
+        words = ["alpha", "revenue", "beta", "delete_me", "policy"]
+        tok = self._build_word_tokenizer(self.tmp, words)
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+
+        for did, txt in (("d1", "alpha revenue"), ("d2", "delete_me policy")):
+            doc = doc_ingest.ExtractedDocument(
+                source_path=self.tmp / f"{did}.md",
+                format_name="md",
+                sections=(doc_ingest.ExtractedSection(label="S", text=txt),),
+                text=txt,
+                raw_sha256="d" * 64,
+            )
+            cut = doc_ingest.cut_passages_and_pieces(doc, doc_id=did, folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
+            idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0]] * len(cut.pieces), model_hash="mhash1")
+
+        # Model goes missing/damaged: keep index & keyword search, queue new doc, apply delete & ACL immediately
+        idx.mark_model_unavailable("d3", source_path=str(self.tmp / "d3.md"), content_hash="e" * 64)
+        self.assertEqual(idx.index_status()["pending_count"], 1)
+        idx.delete_document("d2")
+        idx.update_document_acl("d1", allowed_roles=("hr",), deny_roles=(), admin_only=False)
+
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+        hr_user = doc_index.Principal(user="h", roles=frozenset({"hr"}), is_admin=False)
+        self.assertEqual(idx.grouped_search("delete_me", hr_user, limit=5), [])
+        self.assertEqual(idx.grouped_search("revenue", analyst, limit=5), [])
+        self.assertEqual(len(idx.grouped_search("revenue", hr_user, limit=5)), 1)
+
+    def test_keyword_mode_c_model_returns_full_reread_or_catchup_never_mixed_modes(self) -> None:
+        words = ["alpha", "beta"]
+        tok = self._build_word_tokenizer(self.tmp, words)
+        idx_a = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx_a.close)
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "a.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="alpha beta"),),
+            text="alpha beta",
+            raw_sha256="a" * 64,
+        )
+        cut_words = doc_ingest.cut_passages_and_pieces(doc, doc_id="d1", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc)
+        cut_tokens = doc_ingest.cut_passages_and_pieces(doc, doc_id="d2", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
+        idx_a.add_passages_and_pieces(cut_words)
+        # Never allow mixing modes in one index
+        with self.assertRaises(doc_ingest.DocRefusal):
+            idx_a.add_passages_and_pieces(cut_tokens, vectors=[[1.0, 0.0]], model_hash="mhash1")
+        self.assertEqual(idx_a.reconcile_model_return("mhash1"), "full_reread")
+
+        idx_b = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx_b.close)
+        idx_b.add_passages_and_pieces(cut_tokens, vectors=[[1.0, 0.0]], model_hash="mhash1")
+        self.assertEqual(idx_b.reconcile_model_return("mhash1"), "catchup")
+        self.assertEqual(idx_b.reconcile_model_return("mhash2"), "full_reread")
+
+    def test_vector_and_fts5_rrf_grouped_by_parent_after_acl_prefilter(self) -> None:
+        words = ["budget", "forecast", "salary", "bonus"]
+        tok = self._build_word_tokenizer(self.tmp, words)
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+
+        pub_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "p.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="Pub", text="budget forecast"),),
+            text="budget forecast",
+            raw_sha256="1" * 64,
+        )
+        hr_doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "h.md",
+            format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="HR", text="budget salary bonus"),),
+            text="budget salary bonus",
+            raw_sha256="2" * 64,
+        )
+        c_pub = doc_ingest.cut_passages_and_pieces(pub_doc, doc_id="dp", folder="pub", config=self.cfg, tokenizer=tok, svc=self.svc)
+        c_hr = doc_ingest.cut_passages_and_pieces(hr_doc, doc_id="dh", folder="hr", config=self.cfg, tokenizer=tok, svc=self.svc)
+        idx.add_passages_and_pieces(c_pub, vectors=[[0.9, 0.1]] * len(c_pub.pieces), model_hash="m1")
+        idx.add_passages_and_pieces(c_hr, vectors=[[1.0, 0.0]] * len(c_hr.pieces), model_hash="m1")
+
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+        hits = idx.grouped_search("budget", analyst, limit=5, query_vector=[1.0, 0.0])
+        self.assertEqual([h.doc_id for h in hits], ["dp"])
+        self.assertNotIn("salary", hits[0].text)
+
+    def test_parent_with_mixed_role_pieces_and_deny_role_never_leaks_restricted_piece(self) -> None:
+        words = ["public_part", "secret_part"]
+        tok = self._build_word_tokenizer(self.tmp, words)
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+
+        parent = doc_ingest.ParentPassage(
+            parent_id="doc1:s:0",
+            doc_id="doc1",
+            section_label="Mixed",
+            ordinal=0,
+            text="public_part secret_part",
+            allowed_roles=("analyst", "hr"),
+            deny_roles=(),
+            admin_only=False,
+            authoritative=False,
+        )
+        p_pub = doc_ingest.PieceItem(
+            piece_id="doc1:s:0#p0",
+            parent_id="doc1:s:0",
+            doc_id="doc1",
+            ordinal=0,
+            text="public_part",
+            search_text="public_part",
+            structure="Mixed",
+            token_count=3,
+            allowed_roles=("analyst",),
+            deny_roles=("intern",),
+            admin_only=False,
+            authoritative=False,
+        )
+        p_hr = doc_ingest.PieceItem(
+            piece_id="doc1:s:0#p1",
+            parent_id="doc1:s:0",
+            doc_id="doc1",
+            ordinal=1,
+            text="secret_part",
+            search_text="secret_part",
+            structure="Mixed",
+            token_count=3,
+            allowed_roles=("hr",),
+            deny_roles=(),
+            admin_only=False,
+            authoritative=False,
+        )
+        cut = doc_ingest.CutResult(mode="tokens", parents=(parent,), pieces=(p_pub, p_hr))
+        idx.add_passages_and_pieces(cut, vectors=[[1.0, 0.0], [1.0, 0.0]], model_hash="m1")
+
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        intern = doc_index.Principal(user="i", roles=frozenset({"analyst", "intern"}), is_admin=False)
+
+        pt_analyst = idx.parent_text("doc1:s:0", analyst)
+        self.assertIn("public_part", pt_analyst)
+        self.assertNotIn("secret_part", pt_analyst)
+
+        with self.assertRaises(doc_ingest.DocRefusal) as ctx_deny:
+            idx.parent_text("doc1:s:0", intern)
+        self.assertEqual(ctx_deny.exception.message_id, "MSG-DOC-11")
+        self.assertEqual(idx.grouped_search("public_part", intern, limit=5, query_vector=[1.0, 0.0]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

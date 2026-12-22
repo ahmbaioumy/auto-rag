@@ -78,6 +78,42 @@ class ExtractedDocument:
     raw_sha256: str
 
 
+@dataclass(frozen=True)
+class ParentPassage:
+    parent_id: str
+    doc_id: str
+    section_label: str
+    ordinal: int
+    text: str
+    allowed_roles: tuple[str, ...]
+    deny_roles: tuple[str, ...]
+    admin_only: bool
+    authoritative: bool
+
+
+@dataclass(frozen=True)
+class PieceItem:
+    piece_id: str
+    parent_id: str
+    doc_id: str
+    ordinal: int
+    text: str
+    search_text: str
+    structure: str
+    token_count: int
+    allowed_roles: tuple[str, ...]
+    deny_roles: tuple[str, ...]
+    admin_only: bool
+    authoritative: bool
+
+
+@dataclass(frozen=True)
+class CutResult:
+    mode: str
+    parents: tuple[ParentPassage, ...]
+    pieces: tuple[PieceItem, ...]
+
+
 def chunk_text(
     text: str,
     *,
@@ -454,6 +490,148 @@ def extract_document(
         text=joined,
         raw_sha256=digest,
     )
+
+
+def _split_words_into_parents(text: str, *, max_words: int) -> list[str]:
+    words = text.split()
+    if not words:
+        return []
+    return [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
+
+
+def cut_passages_and_pieces(
+    doc: ExtractedDocument,
+    *,
+    doc_id: str,
+    folder: str,
+    config: EngineConfig,
+    tokenizer: Any | None = None,
+    svc: ConfigService | None = None,
+    deny_roles: tuple[str, ...] = (),
+    allowed_roles: tuple[str, ...] | None = None,
+    admin_only: bool | None = None,
+    authoritative: bool | None = None,
+) -> CutResult:
+    """Pure cutter: splits each section into <= parent_max_words parents and <= chunk_max_tokens pieces."""
+    svc = svc or ConfigService()
+    norm_folder = normalise_folder(svc, folder)
+    if allowed_roles is None or admin_only is None:
+        resolved_allowed, resolved_admin = resolve_acl(norm_folder, config, svc)
+        allowed_roles = resolved_allowed if allowed_roles is None else allowed_roles
+        admin_only = resolved_admin if admin_only is None else admin_only
+    if authoritative is None:
+        authoritative = _is_authoritative(norm_folder, config, svc)
+
+    parent_max_words = int(config.get("retrieval.parent_max_words"))
+    piece_cap = int(config.get("retrieval.chunk_max_tokens"))
+    overlap = int(config.get("retrieval.chunk_overlap_tokens"))
+    if overlap >= piece_cap or piece_cap < 1 or overlap < 0:
+        refuse(svc, "MSG-DOC-06")
+
+    parent_sep = str(_setting(svc, "parent_id_separator"))
+    piece_sep = str(_setting(svc, "piece_id_separator"))
+    struct_sep = str(_setting(svc, "structure_separator"))
+
+    parents: list[ParentPassage] = []
+    pieces: list[PieceItem] = []
+
+    if tokenizer is not None:
+        mode = str(_setting(svc, "index_mode_tokens"))
+        trunc_cfg = getattr(tokenizer, "truncation", None)
+        if isinstance(trunc_cfg, dict) and isinstance(trunc_cfg.get("max_length"), int):
+            piece_cap = min(piece_cap, int(trunc_cfg["max_length"]))
+        reserve = int(_setting(svc, "special_token_reserve"))
+        body_budget = piece_cap - reserve
+        if body_budget < 1 or overlap >= body_budget:
+            refuse(svc, "MSG-DOC-06")
+    else:
+        mode = str(_setting(svc, "index_mode_words"))
+        body_budget = piece_cap
+
+    parent_ord = 0
+    piece_ord = 0
+    for sec in doc.sections:
+        for p_text in _split_words_into_parents(sec.text, max_words=parent_max_words):
+            parent_id = f"{doc_id}{parent_sep}{parent_ord}"
+            parents.append(
+                ParentPassage(
+                    parent_id=parent_id,
+                    doc_id=doc_id,
+                    section_label=sec.label,
+                    ordinal=parent_ord,
+                    text=p_text,
+                    allowed_roles=allowed_roles,
+                    deny_roles=deny_roles,
+                    admin_only=admin_only,
+                    authoritative=authoritative,
+                )
+            )
+            structure = f"{doc.source_path.stem}{struct_sep}{sec.label}" if sec.label else doc.source_path.stem
+            if tokenizer is not None:
+                enc = tokenizer.encode(p_text, add_special_tokens=False)
+                tok_ids = list(enc.ids)
+                step = body_budget - overlap
+                for start_i in range(0, len(tok_ids), step):
+                    win_ids = tok_ids[start_i : start_i + body_budget]
+                    if not win_ids:
+                        continue
+                    piece_txt = str(tokenizer.decode(win_ids)).strip()
+                    if not piece_txt:
+                        continue
+                    full_len = len(tokenizer.encode(piece_txt, add_special_tokens=True).ids)
+                    while full_len > piece_cap and len(win_ids) > 1:
+                        win_ids = win_ids[:-1]
+                        piece_txt = str(tokenizer.decode(win_ids)).strip()
+                        full_len = len(tokenizer.encode(piece_txt, add_special_tokens=True).ids)
+                    pieces.append(
+                        PieceItem(
+                            piece_id=f"{parent_id}{piece_sep}{piece_ord}",
+                            parent_id=parent_id,
+                            doc_id=doc_id,
+                            ordinal=piece_ord,
+                            text=piece_txt,
+                            search_text=normalize_digits(f"{structure}\n{piece_txt}"),
+                            structure=structure,
+                            token_count=full_len,
+                            allowed_roles=allowed_roles,
+                            deny_roles=deny_roles,
+                            admin_only=admin_only,
+                            authoritative=authoritative,
+                        )
+                    )
+                    piece_ord += 1
+                    if start_i + body_budget >= len(tok_ids):
+                        break
+            else:
+                p_words = p_text.split()
+                step = body_budget - overlap
+                for start_i in range(0, len(p_words), step):
+                    win_words = p_words[start_i : start_i + body_budget]
+                    if not win_words:
+                        continue
+                    piece_txt = " ".join(win_words)
+                    pieces.append(
+                        PieceItem(
+                            piece_id=f"{parent_id}{piece_sep}{piece_ord}",
+                            parent_id=parent_id,
+                            doc_id=doc_id,
+                            ordinal=piece_ord,
+                            text=piece_txt,
+                            search_text=normalize_digits(f"{structure}\n{piece_txt}"),
+                            structure=structure,
+                            token_count=len(win_words),
+                            allowed_roles=allowed_roles,
+                            deny_roles=deny_roles,
+                            admin_only=admin_only,
+                            authoritative=authoritative,
+                        )
+                    )
+                    piece_ord += 1
+                    if start_i + body_budget >= len(p_words):
+                        break
+            parent_ord += 1
+
+    return CutResult(mode=mode, parents=tuple(parents), pieces=tuple(pieces))
 
 
 def ingest_file(

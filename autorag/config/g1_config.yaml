@@ -345,6 +345,12 @@ doc_ingest:
   structure_separator: " > "
   admin_role_name: "admin"
   chunk_id_separator: ":"
+  parent_id_separator: ":s:"
+  piece_id_separator: "#p"
+  special_token_reserve: 2
+  max_heading_prefix_tokens: 16
+  index_mode_tokens: "tokens"
+  index_mode_words: "words"
   path_separator: "/"
   parent_segment: ".."
   current_segment: "."
@@ -352,6 +358,16 @@ doc_ingest:
 doc_retrieval:
   fts_table: doc_chunks_fts
   chunk_table: doc_chunks
+  parent_table: doc_parents
+  vector_table: doc_vectors
+  vector_fts_table: doc_vectors_fts
+  meta_table: doc_index_meta
+  pending_table: doc_pending
+  meta_mode_key: "mode"
+  meta_model_hash_key: "model_hash"
+  meta_notice_key: "notice"
+  mode_change_catchup: "catchup"
+  mode_change_reread: "full_reread"
   query_word_pattern: "\\w+"
   tokenizer: "unicode61 remove_diacritics 2"
   embedding_manifest_name: "manifest.json"
