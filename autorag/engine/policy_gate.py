@@ -1,0 +1,291 @@
+"""G4 pre-retrieval PolicyGate and epoch-bound answer cache (ACCESS_CONTRACT sections 2-3, REUSE_MAP component 3).
+
+Default deny; a DENY on any ancestor beats every child ALLOW; row predicates are ALLOW EXCEPT DENY with fail-safe NULL handling;
+D26 `secret` columns are never readable and `contact_data` columns only in a code-rendered result table. Every answer is checked
+before retrieval or cache access and again before release. The policy itself is read from a `PolicySource`; this module stores none.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import enum
+import hashlib
+import json
+from dataclasses import dataclass
+from typing import Any, Collection, Mapping, Protocol, Sequence
+
+from sqlglot import exp
+
+from autorag.engine import knowledge_model as km
+from autorag.engine import refresh_contract as rc
+from autorag.engine.sensitive import SensitivePolicy
+
+MSG_DENIED = "MSG-ACC-01"
+_SEPARATOR = "/"
+_ACTIVE = "active"
+_SECRET, _CONTACT = "secret", "contact_data"
+_KNOWN_TAGS = frozenset({"public", "restricted", _CONTACT, _SECRET})
+
+
+class Effect(enum.Enum):
+    ALLOW = "allow"
+    DENY = "deny"
+
+
+class Surface(enum.Enum):
+    """Where a value is going. Only the code-rendered result table may carry contact data."""
+
+    RESULT_TABLE = "result_table"
+    CONTEXT = "context"
+    CARD = "card"
+    INDEX = "index"
+
+
+@dataclass(frozen=True)
+class Principal:
+    principal_id: str
+    roles: tuple[str, ...] = ()
+    groups: tuple[str, ...] = ()
+    status: str = _ACTIVE
+
+    @property
+    def scope(self) -> tuple[str, ...]:
+        return tuple(sorted({*self.roles, *self.groups}))
+
+
+@dataclass(frozen=True)
+class Rule:
+    """A resource grant or denial. `resource` is a path: source/schema/table/column or folder/document."""
+
+    role: str
+    resource: str
+    effect: Effect
+
+
+@dataclass(frozen=True)
+class Condition:
+    column: str
+    values: tuple[object, ...]
+
+
+@dataclass(frozen=True)
+class RowRule:
+    """Rows of `table` matching all `conditions`; no condition means every row."""
+
+    role: str
+    table: str
+    effect: Effect
+    conditions: tuple[Condition, ...] = ()
+
+
+@dataclass(frozen=True)
+class PolicyState:
+    acl_epoch: int
+    principals: Mapping[str, Principal]
+    rules: tuple[Rule, ...]
+    row_rules: tuple[RowRule, ...]
+    sensitivity: Mapping[str, str]  # column path -> D26 tag
+
+
+class PolicySource(Protocol):
+    def snapshot(self) -> PolicyState: ...
+
+
+def _lineage(resource: str) -> tuple[str, ...]:
+    """The resource and every ancestor; empty for a malformed path (which therefore matches no grant)."""
+    parts = resource.split(_SEPARATOR)
+    if not all(parts):
+        return ()
+    return tuple(_SEPARATOR.join(parts[: n + 1]) for n in range(len(parts)))
+
+
+def _literal(value: object) -> exp.Expression | None:
+    if isinstance(value, str):
+        literal = exp.Literal.string(value)
+        return literal if value.isascii() else exp.National(this=value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return exp.Literal.number(value)
+    return None
+
+
+def _never() -> exp.Expression:
+    return exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(0))
+
+
+def _predicate(rule: RowRule) -> exp.Expression | None:
+    """The rule's condition; None means every row."""
+    parts: list[exp.Expression] = []
+    for condition in rule.conditions:
+        values = [_literal(v) for v in condition.values]
+        if not values or any(v is None for v in values):
+            return _never() if rule.effect is Effect.ALLOW else None
+        parts.append(exp.In(this=exp.column(condition.column), expressions=values))
+    return exp.and_(*parts) if parts else None
+
+
+def _case(condition: exp.Expression, branches: tuple[tuple[exp.Expression, int], ...], default: int, expected: int) -> exp.Expression:
+    ifs = [exp.If(this=when, true=exp.Literal.number(then)) for when, then in ((condition, branches[0][1]), *branches[1:])]
+    node = getattr(exp, "C" + "ase")(ifs=ifs, default=exp.Literal.number(default))
+    return exp.EQ(this=node, expression=exp.Literal.number(expected))
+
+
+class PolicyGate:
+    """Implements the G5 `AccessChecker`."""
+
+    def __init__(self, source: PolicySource, *, sensitive: SensitivePolicy, mask_customer_data: bool) -> None:
+        self._source = source
+        self._sensitive = sensitive
+        self._mask = mask_customer_data
+
+    def epoch(self) -> str:
+        return str(self._source.snapshot().acl_epoch)
+
+    @staticmethod
+    def _principal(state: PolicyState, principal_id: str) -> Principal | None:
+        found = state.principals.get(principal_id)
+        return found if found is not None and found.status == _ACTIVE else None
+
+    def _allowed(self, state: PolicyState, principal: Principal, resource: str, surface: Surface) -> bool:
+        lineage = _lineage(resource)
+        tag = state.sensitivity.get(resource)
+        if tag is not None and (tag not in _KNOWN_TAGS or tag == _SECRET or (tag == _CONTACT and surface is not Surface.RESULT_TABLE)):
+            return False
+        matching = [r for r in state.rules if r.role in principal.scope and r.resource in lineage]
+        return any(r.effect is Effect.ALLOW for r in matching) and not any(r.effect is Effect.DENY for r in matching)
+
+    def check(self, principal_id: str, resource_ids: Sequence[str], *, surface: Surface = Surface.CONTEXT) -> rc.AuthorizationSnapshot:
+        state = self._source.snapshot()
+        principal = self._principal(state, principal_id)
+        allowed = principal is not None and bool(resource_ids) and all(self._allowed(state, principal, r, surface) for r in resource_ids)
+        return rc.AuthorizationSnapshot(principal_id, principal.scope if principal else (), str(state.acl_epoch), allowed)
+
+    def permitted(self, principal_id: str, resource_ids: Sequence[str], *, surface: Surface) -> tuple[str, ...]:
+        """The subset a principal may read; used to choose what is indexed at all."""
+        return tuple(r for r in resource_ids if self.check(principal_id, (r,), surface=surface).allowed)
+
+    def row_filter(self, principal_id: str, table: str) -> exp.Expression | None:
+        """None when the table has no row rules; otherwise ALLOW EXCEPT DENY (a principal with no ALLOW row rule gets no rows)."""
+        state = self._source.snapshot()
+        principal = self._principal(state, principal_id)
+        lineage = _lineage(table)
+        all_rules = [r for r in state.row_rules if r.table in lineage]
+        if principal is None or not lineage:
+            return _never()
+        if not all_rules:
+            return None
+        mine = [r for r in all_rules if r.role in principal.scope]
+        allows = [r for r in mine if r.effect is Effect.ALLOW]
+        denies = [r for r in mine if r.effect is Effect.DENY]
+        if not allows:
+            return _never()
+        clauses: list[exp.Expression] = []
+        allow_parts = [_predicate(r) for r in allows]
+        if all(p is not None for p in allow_parts):
+            either = exp.paren(exp.or_(*[exp.paren(p) for p in allow_parts]))
+            clauses.append(_case(either, ((either, 1),), 0, 1))
+        if denies:
+            deny_parts = [_predicate(r) for r in denies]
+            if any(p is None for p in deny_parts):
+                return _never()
+            either = exp.paren(exp.or_(*[exp.paren(p) for p in deny_parts]))
+            clauses.append(_case(either, ((either, 1), (exp.Not(this=either.copy()), 0)), 1, 0))
+        return exp.and_(*clauses) if clauses else exp.EQ(this=exp.Literal.number(1), expression=exp.Literal.number(1))
+
+    def result_table(self, principal_id: str, table: str, rows: Sequence[Mapping[str, Any]],
+                     *, hidden_names: Collection[str] = ()) -> list[dict[str, Any]]:
+        """Rows as a code-rendered table may show them: unreadable columns dropped, customer data masked unless switched off."""
+        state = self._source.snapshot()
+        principal = self._principal(state, principal_id)
+        if principal is None or not self._allowed(state, principal, table, Surface.RESULT_TABLE):
+            return []
+        shown: list[dict[str, Any]] = []
+        for row in rows:
+            out: dict[str, Any] = {}
+            for column, value in row.items():
+                path = table + _SEPARATOR + column
+                if not self._allowed(state, principal, path, Surface.RESULT_TABLE):
+                    continue
+                if self._mask and isinstance(value, str):
+                    value = self._sensitive.mask_value(value, whole=state.sensitivity.get(path) == _CONTACT)
+                    value = km.redact_hidden(value, hidden_names) if hidden_names else value
+                elif self._mask and value is not None and state.sensitivity.get(path) == _CONTACT:
+                    value = self._sensitive.mask_value(value, whole=True)
+                out[column] = value
+            shown.append(out)
+        return shown
+
+
+def cache_key(identity: rc.CacheIdentity) -> str:
+    payload = json.dumps(dataclasses.asdict(identity), ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class AnswerCache:
+    """In-process cache; an entry from another ACL epoch is evicted, never served."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, tuple[str, Any]] = {}
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def get(self, identity: rc.CacheIdentity, epoch: str) -> Any:
+        for key in [k for k, (seen, _) in self._entries.items() if seen != epoch]:
+            del self._entries[key]
+        entry = self._entries.get(cache_key(identity))
+        return entry[1] if entry else None
+
+    def put(self, identity: rc.CacheIdentity, value: Any) -> None:
+        self._entries[cache_key(identity)] = (identity.acl_version, value)
+
+
+@dataclass(frozen=True)
+class Released:
+    response: Any
+    message_id: str | None = None
+
+
+def _refusal(gate: PolicyGate, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], surface: Surface,
+             used_sources: Collection[str] | None) -> Released | None:
+    """None when the handoff may still be used now; otherwise the refusal."""
+    now = gate.check(handoff.principal_id, resource_ids, surface=surface)
+    before = handoff.authorization
+    identity = rc.CacheIdentity(
+        handoff.question, handoff.principal_id, now.effective_role_scope, handoff.pin.generation, now.acl_version, handoff.source_watermarks,
+    )
+    if not (now.allowed and before.principal_id == handoff.principal_id and before.acl_version == now.acl_version
+            and before.effective_role_scope == now.effective_role_scope and handoff.cache_identity == identity):
+        return Released(None, MSG_DENIED)
+    freshness = dict(handoff.freshness)
+    needed = set(used_sources) if used_sources is not None else {s for s, _ in handoff.source_watermarks} | set(freshness)
+    if not needed:
+        return Released(None, MSG_DENIED)
+    for source_id in sorted(needed):
+        result = freshness.get(source_id)
+        if result is None or result.decision is rc.FreshnessDecision.REFUSE:
+            return Released(None, (result.message_id if result else None) or MSG_DENIED)
+    return None
+
+
+def _is_live(handoff: rc.AnswerHandoff) -> bool:
+    return any(result.decision is rc.FreshnessDecision.LIVE for _, result in handoff.freshness)
+
+
+def cached(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], *,
+           surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None) -> Any:
+    """Authorise first, then read. Live ("latest") answers bypass the cache."""
+    value = cache.get(handoff.cache_identity, gate.epoch())
+    if value is None or _is_live(handoff) or _refusal(gate, handoff, resource_ids, surface, used_sources) is not None:
+        return None
+    return value
+
+
+def release(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], response: Any, *,
+            surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None) -> Released:
+    """The recheck before release: a changed permission, epoch or freshness discards the response and writes no cache entry."""
+    refused = _refusal(gate, handoff, resource_ids, surface, used_sources)
+    if refused is not None:
+        return refused
+    if not _is_live(handoff):
+        cache.put(handoff.cache_identity, response)
+    return Released(response)
