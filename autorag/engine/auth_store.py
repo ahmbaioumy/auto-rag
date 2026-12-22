@@ -29,6 +29,7 @@ from autorag.engine.auth_session import (
     MSG_LOCKED,
     MSG_PASSWORD_CHANGE,
     MSG_ROLLBACK,
+    MSG_STORE_VERSION,
     MSG_REVOKED,
     MSG_ROLE_IN_USE,
     AuthError,
@@ -37,6 +38,7 @@ from autorag.engine.auth_session import (
     check_new_password,
     deny,
     hash_password,
+    refuse,
     verify_password,
 )
 from autorag.engine.win_owner import current_owner_sid, restrict_to_owner
@@ -46,10 +48,11 @@ _SECTION = "g9_security"
 _EPOCH_KEY = "acl_epoch"
 _SEEDED_KEY = "roles_seeded"
 _GEN_KEY = "gen_seq"
+_VERSION_KEY = "store_version"
 _RULE_ID = "CORE-AUTH-01"
 _CAUSE_LOCKED = "locked"
 _RESET_ACTION = "password_reset"
-_LEDGER_FIELDS = ("principal_id", "account_id", "action", "acl_epoch", "gen_seq", "timestamp", "prev_sha256")
+_LEDGER_FIELDS = ("store_version", "principal_id", "account_id", "action", "acl_epoch", "gen_seq", "timestamp", "prev_sha256")
 
 
 class AuthStore:
@@ -74,6 +77,7 @@ class AuthStore:
         self.ledger_path = Path(ledger_path) if ledger_path is not None else self.db_path.with_name("revocation_ledger.jsonl")
         self.clock = clock
         self._dummy_hash: str | None = None
+        self._store_version = int(self.svc.engine_setting(_SECTION, "store_version"))
         self._init_schema()
 
     # ---- plumbing -------------------------------------------------------------------------------------------
@@ -93,8 +97,20 @@ class AuthStore:
                 raise
             conn.execute("COMMIT")
 
+    def _check_version(self, conn: sqlite3.Connection) -> None:
+        """No migration code: a store without this app's version marker (older, newer or unmarked) is refused untouched."""
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key = ?", (_VERSION_KEY,)).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if row is None or int(row[0]) != self._store_version:
+            raise refuse(self.svc, MSG_STORE_VERSION, "MSG-ACC-01")
+
     def _init_schema(self) -> None:
         with self._tx() as conn:
+            known = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            if known:  # an existing store must carry exactly this version; nothing is created or altered in it
+                self._check_version(conn)
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS users (principal_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, password_hash TEXT NOT NULL, "
                 "active INTEGER NOT NULL, failed_attempts INTEGER NOT NULL, locked_until REAL NOT NULL, "
@@ -108,6 +124,7 @@ class AuthStore:
             conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
             conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, 0)", (_EPOCH_KEY,))
             conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, 0)", (_GEN_KEY,))
+            conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", (_VERSION_KEY, self._store_version))
             seeded = conn.execute("SELECT value FROM meta WHERE key = ?", (_SEEDED_KEY,)).fetchone()
             if seeded is None:
                 for item in self.cfg.get("roles.definitions") or []:
@@ -143,6 +160,10 @@ class AuthStore:
         except (OSError, ValueError) as exc:
             raise deny(self.svc) from exc
 
+    def _check_record_version(self, rec: dict[str, Any]) -> None:
+        if not isinstance(rec, dict) or rec.get("store_version") != self._store_version:
+            raise refuse(self.svc, MSG_STORE_VERSION, "MSG-ACC-01")
+
     @staticmethod
     def _record_hash(rec: dict[str, Any]) -> str:
         body = {k: rec[k] for k in _LEDGER_FIELDS}
@@ -156,6 +177,8 @@ class AuthStore:
             return False
         prev = str(self.svc.engine_setting(_SECTION, "ledger_genesis"))
         for rec in records:
+            if rec.get("store_version") != self._store_version:
+                return False
             if set(rec) != set(_LEDGER_FIELDS) | {"sha256"} or rec["prev_sha256"] != prev:
                 return False
             if not hmac.compare_digest(str(rec["sha256"]), self._record_hash(rec)):
@@ -168,6 +191,7 @@ class AuthStore:
             records = self._ledger_records()
             prev = str(records[-1]["sha256"]) if records else str(self.svc.engine_setting(_SECTION, "ledger_genesis"))
             rec: dict[str, Any] = {
+                "store_version": self._store_version,
                 "principal_id": principal_id,
                 "account_id": account_id,
                 "action": action,
@@ -186,9 +210,11 @@ class AuthStore:
 
     def _check_rollback(self, conn: sqlite3.Connection) -> None:
         """A database older than the revocation ledger cannot be trusted: refuse everything."""
+        self._check_version(conn)
         records = self._ledger_records()
         if not records:
             return
+        self._check_record_version(records[-1])
         newest_gen = int(conn.execute("SELECT value FROM meta WHERE key = ?", (_GEN_KEY,)).fetchone()[0])
         if int(records[-1]["acl_epoch"]) > self._epoch(conn) or int(records[-1]["gen_seq"]) > newest_gen:
             raise AuthError(MSG_ROLLBACK, self.svc.get_message(MSG_ROLLBACK))

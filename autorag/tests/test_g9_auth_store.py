@@ -209,7 +209,7 @@ class TestRevocationLedger(_Base):
         recs = [json.loads(x) for x in lines]
         self.assertEqual([r["action"] for r in recs], ["disable", "policy_revoke"])
         for r in recs:
-            self.assertEqual(sorted(r), ["account_id", "acl_epoch", "action", "gen_seq", "prev_sha256", "principal_id", "sha256", "timestamp"])
+            self.assertEqual(sorted(r), ["account_id", "acl_epoch", "action", "gen_seq", "prev_sha256", "principal_id", "sha256", "store_version", "timestamp"])
         self.assertEqual(recs[1]["prev_sha256"], recs[0]["sha256"])
         self.assertTrue(self.store.verify_ledger())
         tampered = lines[0].replace("u1", "u9")
@@ -397,6 +397,58 @@ class TestRestrictedSessions(_Base):
         with self.assertRaises(AuthError) as ctx:
             self.store.validate(token2)
         self.assertEqual(ctx.exception.message_id, "MSG-ACC-02")
+
+
+class TestStoreVersion(_Base):
+    """N2: no migration code; a store without this app's version marker is refused and left untouched."""
+
+    def _open(self, db: Path, ledger: Path | None = None) -> AuthStore:
+        return AuthStore(
+            db, self.cfg, config_service=self.svc, codec=self.codec, audit_store=self.audit,
+            ledger_path=ledger or self.root / "revocation_ledger.jsonl", clock=self.clock,
+        )
+
+    def test_new_store_carries_the_version_marker(self) -> None:
+        with closing(sqlite3.connect(self.store.db_path)) as conn:
+            value = conn.execute("SELECT value FROM meta WHERE key = 'store_version'").fetchone()[0]
+        self.assertEqual(value, int(self.svc.engine_setting("g9_security", "store_version")))
+
+    def test_old_store_without_marker_is_refused_and_not_touched(self) -> None:
+        old = self.root / "old_store.sqlite"
+        with closing(sqlite3.connect(old)) as conn:  # the pre-fix layout: no account_id, no marker
+            conn.execute("CREATE TABLE users (principal_id TEXT PRIMARY KEY, password_hash TEXT NOT NULL, active INTEGER NOT NULL, "
+                         "failed_attempts INTEGER NOT NULL, locked_until REAL NOT NULL, session_generation INTEGER NOT NULL, must_change INTEGER NOT NULL)")
+            conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+            conn.execute("INSERT INTO meta (key, value) VALUES ('acl_epoch', 3)")
+            conn.commit()
+        before = old.read_bytes()
+        with self.assertRaises(AuthError) as ctx:
+            self._open(old)
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-11")
+        self.assertEqual(old.read_bytes(), before)
+
+    def test_store_with_unknown_version_is_refused_at_open_and_on_later_use(self) -> None:
+        with closing(sqlite3.connect(self.store.db_path)) as conn:
+            conn.execute("UPDATE meta SET value = 99 WHERE key = 'store_version'")
+            conn.commit()
+        with self.assertRaises(AuthError) as ctx:
+            self._open(self.store.db_path)
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-11")
+        with self.assertRaises(AuthError) as ctx2:  # the already open store notices the swap too
+            self.store.sign_in("nobody", _PW)
+        self.assertEqual(ctx2.exception.message_id, "MSG-SEC-11")
+
+    def test_ledger_record_of_another_version_is_refused(self) -> None:
+        self.two_admins()
+        self.store.create_user("u1", _PW, roles=("user",))
+        self.store.disable_user("u1")
+        ledger = self.root / "revocation_ledger.jsonl"
+        recs = [json.loads(x) for x in ledger.read_text(encoding="utf-8").splitlines()]
+        recs[0].pop("store_version")  # what an old-format ledger looks like
+        ledger.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+        with self.assertRaises(AuthError) as ctx:
+            self.store.sign_in("alice", _PW)
+        self.assertEqual(ctx.exception.message_id, "MSG-SEC-11")
 
 
 _OWNER = "S-1-5-21-111-222-333-1001"

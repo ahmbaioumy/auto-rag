@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.config import ConfigError, ConfigService, EngineConfig
 
 _CLAIM_KEYS = frozenset({"principal_id", "session_generation", "issued_at", "last_seen_at"})
 _SECTION = "g9_security"
@@ -33,6 +33,9 @@ MSG_LAST_ADMIN = "MSG-SEC-04"
 MSG_EXISTS = "MSG-SEC-07"
 MSG_ROLLBACK = "MSG-SEC-08"
 MSG_PASSWORD_CHANGE = "MSG-SEC-09"
+MSG_STORE_VERSION = "MSG-SEC-11"
+MSG_LEDGER_DAMAGED = "MSG-SEC-12"
+MSG_NOT_SAVED = "MSG-SEC-13"
 
 
 class AuthError(RuntimeError):
@@ -50,6 +53,16 @@ def _svc(config_service: ConfigService | None) -> ConfigService:
 def deny(config_service: ConfigService | None = None) -> AuthError:
     """Generic access-denied error (MSG-ACC-01)."""
     return AuthError("MSG-ACC-01", _svc(config_service).get_message("MSG-ACC-01"))
+
+
+def refuse(config_service: ConfigService | None, message_id: str, fallback_id: str, **kwargs: Any) -> AuthError:
+    """Refusal with a new catalogue id; until the kit catalogue carries it, the text of `fallback_id` is shown."""
+    svc = _svc(config_service)
+    try:
+        text = svc.get_message(message_id, **kwargs)
+    except ConfigError:
+        text = svc.get_message(fallback_id)
+    return AuthError(message_id, text)
 
 
 def _b64e(raw: bytes) -> str:
@@ -116,6 +129,10 @@ class SessionTokenCodec:
     def _sign(self, doc: dict[str, Any]) -> str:
         body = _b64e(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8"))
         return body + self._sep + _b64e(self._mac(body))
+
+    def derive(self, label: str) -> bytes:
+        """Domain-separated 32-byte key derived from the vault signing key (ledger MAC and password-hash sealing)."""
+        return hmac.new(self._key, b"derive\0" + label.encode("ascii"), hashlib.sha256).digest()
 
     def sign_payload_for_test(self, doc: dict[str, Any]) -> str:
         """Sign an arbitrary payload (tests only: proves the verifier enforces the exact claim shape)."""

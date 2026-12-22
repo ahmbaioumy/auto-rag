@@ -61,6 +61,13 @@ g9_security:
   password_salt_bytes: 32
   bootstrap_token_bytes: 32
   account_id_bytes: 16
+  # Version of the auth_acl.sqlite + revocation ledger layout. No migration code: another version is refused (MSG-SEC-11).
+  store_version: 2
+  # Waiting limits for the database lock and for a COMMIT that cannot finish yet (seconds); then the action fails cleanly.
+  db_busy_timeout_sec: 5.0
+  commit_wait_limit_sec: 10.0
+  commit_retry_interval_sec: 0.25
+  ledger_seal_nonce_bytes: 12
   hash_scheme: pbkdf2_sha256
   hash_digest: sha256
   hash_separator: "$"
