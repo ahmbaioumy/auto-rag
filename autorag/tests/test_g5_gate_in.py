@@ -539,12 +539,14 @@ def test_everything_that_belongs_to_a_hidden_field_is_its_value(tmp_path: Path, 
 _SEEDS = range(300)
 
 
-def _rand_tree(rng, depth: int):
+def _rand_tree(rng, depth: int, *, lists_of_lists: bool = True, in_list: bool = False):
+    """Random content. `lists_of_lists=False`: no list ever holds a list (K1: a shape that must NOT be refused cannot be refused by
+    accident through the table rule). The random draws are the same as before, so the default trees are unchanged."""
     if depth == 0 or rng.random() < 0.3:
         return rng.choice([f"w{rng.randint(0, 99999)}x", rng.randint(0, 999), True, None])
-    if rng.random() < 0.5:
-        return {f"k{rng.randint(0, 5)}": _rand_tree(rng, depth - 1) for _ in range(rng.randint(1, 3))}
-    return [_rand_tree(rng, depth - 1) for _ in range(rng.randint(1, 3))]
+    if rng.random() < 0.5 or (in_list and not lists_of_lists):
+        return {f"k{rng.randint(0, 5)}": _rand_tree(rng, depth - 1, lists_of_lists=lists_of_lists) for _ in range(rng.randint(1, 3))}
+    return [_rand_tree(rng, depth - 1, lists_of_lists=lists_of_lists, in_list=True) for _ in range(rng.randint(1, 3))]
 
 
 def _dict_nodes(tree) -> list[dict]:
@@ -670,20 +672,233 @@ def test_discovery_key_list_of_known_field_names_still_passes() -> None:
     assert out.content == {"keys": [["order_id", "line_id"]]} and out.usable
 
 
+# ---- fix19c: one named test per attack finding (each fails on 0855095 at the assert named in its docstring) ----
+
+_MARKER_TEXT = cfg_mod.ConfigService().get_message("MSG-PRV-05")  # the neutral gap marker
+
+
+def _through_many(items: list[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
+    """Several items of ONE source through the same two steps publish uses (split, then gate_in with the source's record)."""
+    kr = _kr()
+    split, _, withheld = kr._split_ready_items(items, frozenset(_HIDDEN))
+    record = sensitive.hidden_value_record([v for _, v in withheld], "gen-salt", min_length=4)
+    return item_gate.gate_in(split, source_id="src_r", hidden_names=frozenset(_HIDDEN), record=record)
+
+
+def _shown(out: km.KnowledgeItem) -> str:
+    return json.dumps(out.model_dump(mode="json"), default=str).casefold()
+
+
+def test_values_map_keys_of_an_item_about_a_hidden_field_are_values() -> None:
+    """Finding 1 (must-fix). On 0855095 `_source_fields` (knowledge_refresh.py:144) read the `values` map as a row, so 'CedarTop77'
+    became a KNOWN field name and `_collect` did not record it: fails at `assert "cedartop77" not in _shown(pack_out)`."""
+    scope = {"source_id": "src_r", "field": "customer_id"}
+    content = {"text": "Most frequent: CedarTop77", "values": {"CedarTop77": 12}}
+    pack = _plain_item().model_copy(update={"scope": scope, "content": content, "source": km.ItemSource(kind="pack", locator="src_r")})
+    [pack_out] = _through_many([pack])
+    assert "cedartop77" not in _shown(pack_out)
+    assert pack_out.usable and pack_out.content == {"text": f"Most frequent: {_MARKER_TEXT}"}
+    # sql: the item about the hidden field is emptied, and the same value in a second item of that source is cut too.
+    sql_about = pack.model_copy(update={"item_id": "ev-a", "source": km.ItemSource(kind="sql", locator="src_r")})
+    other = _plain_item().model_copy(update={"item_id": "ev-b", "content": {"text": "Top account: CedarTop77", "row": {"fact": "open"}}})
+    outs = _through_many([sql_about, other])
+    assert all("cedartop77" not in _shown(o) for o in outs)
+    assert outs[1].content["text"] == f"Top account: {_MARKER_TEXT}"
+
+
+def test_values_map_keys_of_a_plain_item_stay_field_names() -> None:
+    """Finding 1 twin: in an item NOT about a hidden field a row's keys stay field names ('status' is no value, answer allowed)."""
+    content = {"text": "Queue status open", "row": {"status": "ok", "fact": "x"}, "customer_id": {"row": {"status": "open"}}}
+    item, out = _through_the_gates(content, {"source_id": "src_r"}, "open")
+    assert out.content["text"].startswith("Queue status") and out.usable
+
+
+def test_pack_item_about_a_hidden_field_keeps_only_text() -> None:
+    """Finding 2 (must-fix, Rule 2a + fix19b-1 top-level branch). On 0855095 keep mode kept every listed word (unit dict, row,
+    meaning, type ...): fails at `assert out.content == {"text": "Queue open"}`."""
+    content = {
+        "name": "customer_id", "text": "Queue open", "unit": {"top": "CedarU1"}, "row": {"CedarR2": "z9"},
+        "meaning": "CedarM3 is the main one", "type": "CedarT4", "where": "region = 'CedarW5'",
+    }
+    item = _plain_item().model_copy(update={"subject": "About CedarU1", "content": content, "source": km.ItemSource(kind="pack", locator="src_r")})
+    [out] = _through_many([item])
+    assert out.content == {"text": "Queue open"}
+    assert out.usable
+    shown = _shown(out)
+    assert not any(v in shown for v in ("cedaru1", "cedarr2", "cedarm3", "cedart4", "cedarw5", "customer_id"))
+
+
+def test_pack_item_about_a_hidden_field_keeps_a_single_fixed_word_and_its_answer_word() -> None:
+    """Finding 2 twin: a single scalar under unit stays, and the answer word 'day' stays allowed."""
+    content = {"name": "customer_id", "text": "Per day", "unit": "day"}
+    item = _plain_item().model_copy(update={"content": content, "source": km.ItemSource(kind="pack", locator="src_r")})
+    [out] = _through_many([item])
+    assert out.content == {"text": "Per day", "unit": "day"} and out.usable
+
+
+def test_scope_siblings_of_a_hidden_name_entry_are_values() -> None:
+    """Finding 3. On 0855095 the scope was walked with `describing_top=False`, so 'example' beside the hidden column stayed and was
+    not recorded: fails at `assert "cedarscope5" not in _shown(out)` (scope and text keep it)."""
+    scope = {"source_id": "src_r", "column": "customer_id", "example": "CedarScope5"}
+    _, out = _through_the_gates({"text": "Top: CedarScope5"}, scope, "CedarScope5", source_kind="pack")
+    assert "cedarscope5" not in _shown(out) and "customer_id" not in _shown(out)
+    assert out.scope == {"source_id": "src_r"}
+
+
+def test_scope_siblings_of_a_visible_column_stay() -> None:
+    """Finding 3 twin: a scope about a VISIBLE column keeps its other keys."""
+    scope = {"source_id": "src_r", "column": "fact", "example": "w1"}
+    item, out = _through_the_gates({"text": "Queue open"}, scope, None)
+    assert out.scope == item.scope and out.content == item.content and out.usable
+
+
+@pytest.mark.parametrize("spelled", ["customer_id\u200b", "[customer_id]"])
+def test_a_hidden_name_in_another_spelling_still_names_the_field(spelled: str) -> None:
+    """Finding 4. On 0855095 the walk compared names exactly while the display redaction matched any spelling, so the entry was
+    not seen as hidden and 'CedarZw6' stayed beside a masked name: fails at `assert "cedarzw6" not in _shown(out)`."""
+    content = {"text": "Call CedarZw6", "ent": {"name": spelled, "value": "CedarZw6"}}
+    _, out = _through_the_gates(content, {"source_id": "src_r"}, "CedarZw6")
+    assert "cedarzw6" not in _shown(out)
+
+
+def test_a_visible_name_in_brackets_stays() -> None:
+    """Finding 4 twin: a visible field name in another spelling is not a hidden name; the entry stays."""
+    content = {"text": "Queue open", "ent": {"name": "[fact]", "value": "open"}}
+    item, out = _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert out.content == item.content and out.usable
+
+
+def test_an_entry_naming_the_hidden_field_under_another_key_is_its_value() -> None:
+    """Finding 5. On 0855095 only name/column/field/measure/dimension made an entry about a field, so 'value' stayed: fails at
+    `assert "cedarkey7" not in _shown(out)`."""
+    content = {"text": "Call CedarKey7", "filters": [{"key": "customer_id", "value": "CedarKey7"}]}
+    _, out = _through_the_gates(content, {"source_id": "src_r"}, "CedarKey7")
+    assert "cedarkey7" not in _shown(out) and "customer_id" not in _shown(out)
+
+
+def test_an_entry_naming_a_visible_field_under_another_key_stays() -> None:
+    """Finding 5 twin."""
+    content = {"text": "Queue open", "filters": [{"key": "fact", "value": "open"}]}
+    item, out = _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert out.content == item.content and out.usable
+
+
+def test_table_form_with_rows_mixed_with_other_elements_is_refused() -> None:
+    """Finding 6. On 0855095 a list counted as rows only when ALL its elements were lists: `pytest.raises` fails (no refusal)."""
+    content = {"columns": ["customer_id", "fact"], "rows": [["CedarMix8", "open"], ["Oak1", "x"], "end"]}
+    with pytest.raises(item_gate.GateRefused) as refused:
+        _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_table_form_with_mixed_rows_and_visible_names_stays() -> None:
+    """Finding 6 twin."""
+    content = {"columns": ["status", "fact"], "rows": [["ok", "open"], ["no", "x"], "end"]}
+    item, out = _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert out.content == item.content and out.usable
+
+
+def test_parallel_flat_list_at_another_level_is_refused() -> None:
+    """Finding 7. On 0855095 the parallel list was looked for only in the SAME object: `pytest.raises` fails (no refusal)."""
+    content = {"text": "Queue open", "cols": {"columns": ["customer_id", "fact"]}, "data": {"values": ["CedarFar9", "open"]}}
+    with pytest.raises(item_gate.GateRefused) as refused:
+        _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_parallel_flat_list_at_another_level_with_visible_names_stays() -> None:
+    """Finding 7 twin."""
+    content = {"text": "Queue open", "cols": {"columns": ["status", "fact"]}, "data": {"values": ["ok", "open"]}}
+    item, out = _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert out.content == item.content and out.usable
+
+
+def test_schema_technical_key_holding_a_dict_is_collected() -> None:
+    """Finding 9. On 0855095 `technical_here` skipped the whole content under `type`, so 'CedarTech10' was not recorded and stayed
+    in the answer text: fails at `assert "cedartech10" not in _shown(out)`."""
+    content = {"text": "Call CedarTech10", "schema": {"customer_id": {"type": {"top": "CedarTech10"}}, "fact": {"type": "text"}}}
+    _, out = _through_the_gates(content, {"source_id": "src_r"}, "CedarTech10")
+    assert "cedartech10" not in _shown(out) and "customer_id" not in _shown(out)
+
+
+def test_data_item_about_a_hidden_field_keeps_no_subject_or_id_text() -> None:
+    """Finding 10 (Rule 2b). On 0855095 only `content` was collected; subject and id kept 'CedarSubj11':
+    fails at `assert "cedarsubj11" not in _shown(out)`."""
+    item = _plain_item().model_copy(update={
+        "item_id": "ev-CedarSubj11", "subject": "Top customer_id: CedarSubj11",
+        "scope": {"source_id": "src_r", "column": "customer_id"}, "content": {"text": "Most frequent value"},
+    })
+    [out] = _through_many([item])
+    assert "cedarsubj11" not in _shown(out)
+    assert out.subject == "" and out.item_id == "src_r-h1" and not out.usable and out.unusable_reason == "MSG-PRV-01"
+
+
+def test_pack_item_about_a_hidden_field_keeps_its_subject() -> None:
+    """Finding 10 twin: a pack item (Rule 2a) keeps its subject and id."""
+    item = _plain_item().model_copy(update={
+        "subject": "Queue owner", "scope": {"source_id": "src_r", "column": "customer_id"}, "content": {"text": "Queue owner"},
+        "source": km.ItemSource(kind="pack", locator="src_r"),
+    })
+    [out] = _through_many([item])
+    assert out.subject == "Queue owner" and out.item_id == item.item_id and out.usable
+
+
+def test_table_form_flat_values_with_names_as_entries_is_refused() -> None:
+    """K2. On 0855095 the flat rule took only lists of plain strings as names: `pytest.raises` fails (no refusal)."""
+    content = {"columns": [{"name": "customer_id"}, {"name": "fact"}], "values": ["CedarEnt12", "open"]}
+    with pytest.raises(item_gate.GateRefused) as refused:
+        _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_table_form_flat_values_with_visible_names_as_entries_stays() -> None:
+    """K2 twin."""
+    content = {"columns": [{"name": "status"}, {"name": "fact"}], "values": ["ok", "open"]}
+    item, out = _through_the_gates(content, {"source_id": "src_r"}, None)
+    assert out.content == item.content and out.usable
+
+
+def test_table_form_flat_values_with_names_in_the_scope_is_refused() -> None:
+    """K2. On 0855095 names in the scope were never compared with a flat list: `pytest.raises` fails (no refusal)."""
+    scope = {"source_id": "src_r", "c1": "customer_id", "c2": "fact"}
+    with pytest.raises(item_gate.GateRefused) as refused:
+        _through_the_gates({"text": "Queue open", "values": ["CedarSc13", "open"]}, scope, None)
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_table_form_flat_values_with_visible_names_in_the_scope_stays() -> None:
+    """K2 twin (`fact` is the item's grain key, `queue_name` a scope note; no hidden name)."""
+    scope = {"source_id": "src_r", "c1": "fact", "c2": "queue_name"}
+    item, out = _through_the_gates({"text": "Queue open", "values": ["ok", "open"]}, scope, None)
+    assert out.scope == item.scope and out.content == item.content and out.usable
+
+
+_GEN_SHAPES = 30
+_GEN_SEEDS = range(_GEN_SHAPES * 15)  # 15 seeds per shape (fix19b had 300 seeds for 21 shapes)
+_REFUSED_SHAPES = frozenset({16, 18, 19, 20, 25, 26, 28, 29})  # table forms: MSG-PRV-01 is the only right outcome
+
+
 def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
-    """Fix18b/18c/19/19b generated test: seeds 0..299 (plain `random.Random(seed)`), depth up to 4, 21 shapes of a hidden field
-    (0..16 from fix18b/18c/19, plus 17: dict/list under words.fixed, 18: table form with names as entries, 19: hidden name in scope
-    with rows in content, 20: flat parallel list)."""
+    """Fix18b/18c/19/19b/19c generated test: seeds `_GEN_SEEDS` (plain `random.Random(seed)`), depth up to 4, 30 shapes of a hidden
+    field. Fix19c (K1): the random trees hold no list of lists, so a refusal of a non-table shape is a FAILURE (it can only come
+    from the planted shape); table shapes must be refused with MSG-PRV-01. Every shape must reach its check with ALL its seeds.
+    New shapes: 21 finding 1, 22 finding 2, 23 finding 3, 24 finding 5, 25 finding 6, 26 finding 7, 27 finding 9, 28/29 K2."""
     import random
+    from collections import Counter
 
     failures = []
-    for seed in _SEEDS:
+    reached: Counter[int] = Counter()
+    for seed in _GEN_SEEDS:
         rng = random.Random(seed)
         plant = f"Zq{seed}Planted"
-        root = {"text": f"Call {plant}", "extra": _rand_tree(rng, 4), "other": _rand_tree(rng, 3)}
+        root = {
+            "text": f"Call {plant}",
+            "extra": _rand_tree(rng, 4, lists_of_lists=False),
+            "other": _rand_tree(rng, 3, lists_of_lists=False),
+        }
         scope = {"source_id": "src_r"}
         node = rng.choice(_dict_nodes(root))
-        shape = seed % 21
+        shape = seed % _GEN_SHAPES
         source_kind = "sql"
         top_key = None
         if shape == 0:
@@ -712,14 +927,17 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
             node["customer_id"] = {"row": {"k": [plant]}, "text": [plant]}
         elif shape == 12:  # technical keys in a nested entry are collected as values (only top-level schema block skips them)
             node["ent"] = {"name": "customer_id", rng.choice(["type", "nullable", "length", "precision", "scale"]): plant}
-        elif shape == 13:  # a hidden-field entry inside a list
-            node["entries"] = [{"name": "fact", "v": "open"}, {"column": "customer_id", rng.choice(["text", "where", "meaning", "example"]): plant}]
+        elif shape == 13:  # a hidden-field entry inside a list (4 entries: longer than any random list, so no parallel list)
+            node["entries"] = [
+                {"name": "fact", "v": "open"}, {"name": "fact", "v": "x"}, {"name": "fact", "v": "y"},
+                {"column": "customer_id", rng.choice(["text", "where", "meaning", "example"]): plant},
+            ]
         elif shape == 14:  # value ONLY in top-level text/row/meaning, source sql -> collected, removed, unusable MSG-PRV-01
             top_key = rng.choice(["text", "row", "meaning"])
             root = {"name": "customer_id", top_key: plant}
-        elif shape == 15:  # value ONLY in top-level text/row/meaning, source pack -> kept, only name cleaned
+        elif shape == 15:  # value ONLY in top-level text, source pack -> kept, only name cleaned (Rule 2a keeps only `text`)
             source_kind = "pack"
-            top_key = rng.choice(["text", "row", "meaning"])
+            top_key = "text"
             root = {"name": "customer_id", top_key: f"customer_id {plant}"}
         elif shape == 16:  # table form -> refused with MSG-PRV-01
             node["tbl"] = {"columns": ["fact", "customer_id"], "rows": [["open", plant]]}
@@ -730,34 +948,71 @@ def test_generated_contents_never_keep_a_planted_hidden_value() -> None:
         elif shape == 19:  # fix19b Rule 2/3: hidden name in scope + rows in content -> refused with MSG-PRV-01
             scope["column"] = "customer_id"
             node["rows"] = [[plant, "open"]]
-        else:  # shape == 20: fix19b Rule 3: flat parallel list -> refused with MSG-PRV-01
+        elif shape == 20:  # fix19b Rule 3: flat parallel list -> refused with MSG-PRV-01
             node["tbl"] = {"columns": ["customer_id", "fact"], "values": [plant, "open"]}
-        if shape in (16, 18, 19, 20):
+        elif shape == 21:  # finding 1: keys of a values map in an item about a hidden field (scope) are its values
+            source_kind = "pack"
+            scope["field"] = "customer_id"
+            root["text"] = f"Most frequent: {plant}"
+            root["values"] = {plant: rng.randint(1, 99)}
+        elif shape == 22:  # finding 2: a pack item about a hidden field keeps only `text`
+            source_kind = "pack"
+            key, value = rng.choice([
+                ("row", {plant: "z9"}), ("meaning", plant), ("where", plant), ("unit", [plant]),
+                ("unit", {"top": plant}), ("type", plant), ("columns", [plant]),
+            ])
+            root = {"name": "customer_id", "text": "Queue open", key: value}
+        elif shape == 23:  # finding 3: a scope sibling of the hidden column is its value
+            source_kind = rng.choice(["sql", "pack"])
+            scope["column"] = "customer_id"
+            scope[rng.choice(["example", "value", "note"])] = plant
+        elif shape == 24:  # finding 5: an entry naming the hidden field under another key
+            node["filters"] = [{rng.choice(["key", "attribute", "col"]): "customer_id", "value": plant}]
+        elif shape == 25:  # finding 6: rows mixed with other elements -> refused
+            node["tbl"] = {"columns": ["customer_id", "fact"], "rows": [[plant, "open"], ["Oak1", "x"], "end"]}
+        elif shape == 26:  # finding 7: the parallel list at another level -> refused
+            node["tbl"] = {"columns": ["customer_id", "fact"]}
+            root["far"] = {"values": [plant, "open"]}
+        elif shape == 27:  # finding 9: a dict or list under a technical key of the top-level schema block is collected
+            root["schema"] = {"customer_id": {"type": rng.choice([{"top": plant}, [plant]])}, "fact": {"type": "text"}}
+        elif shape == 28:  # K2: flat values beside names as entries -> refused
+            node["tbl"] = {"columns": [{"name": "customer_id"}, {"name": "fact"}], "values": [plant, "open"]}
+        else:  # shape == 29: K2: names in the scope + flat values in the content -> refused
+            scope["c1"], scope["c2"] = "customer_id", "fact"
+            node["values"] = [plant, "open"]
+        if shape in _REFUSED_SHAPES:
             try:
                 _through_the_gates(root, scope, plant, source_kind=source_kind)
             except item_gate.GateRefused as refused:
-                if refused.message_id != "MSG-PRV-01":
-                    failures.append((seed, shape))
+                if refused.message_id == "MSG-PRV-01":
+                    reached[shape] += 1
+                else:
+                    failures.append((seed, shape, "wrong message"))
             else:
-                failures.append((seed, shape))
+                failures.append((seed, shape, "not refused"))
             continue
         try:
             _, out = _through_the_gates(root, scope, None if shape == 15 else plant, source_kind=source_kind)
-        except item_gate.GateRefused as refused:
-            if shape == 15 or refused.message_id != "MSG-PRV-01":
-                failures.append((seed, shape))
+        except item_gate.GateRefused:
+            failures.append((seed, shape, "refused"))  # K1: a refusal of a non-table shape is a failure, never a pass
             continue
+        reached[shape] += 1
         shown = json.dumps(out.model_dump(mode="json"), default=str).casefold()
         if shape == 15:
             kept_val = str(out.content.get(top_key or "", ""))
             if "customer_id" in shown or not out.usable or "(hidden field)" not in kept_val or plant.casefold() not in kept_val.casefold():
-                failures.append((seed, shape))
+                failures.append((seed, shape, "pack text"))
         elif shape == 14:
             if plant.casefold() in shown or "customer_id" in shown or out.usable or out.unusable_reason != "MSG-PRV-01":
-                failures.append((seed, shape))
+                failures.append((seed, shape, "leak"))
+        elif shape == 22:
+            if plant.casefold() in shown or "customer_id" in shown or out.content != {"text": "Queue open"} or not out.usable:
+                failures.append((seed, shape, "leak"))
         elif plant.casefold() in shown or "customer_id" in shown:
-            failures.append((seed, shape))
-    assert not failures, f"seeds (seed, shape) that leaked: {failures}"
+            failures.append((seed, shape, "leak"))
+    assert not failures, f"seeds (seed, shape, why) that failed: {failures}"
+    expected = Counter(seed % _GEN_SHAPES for seed in _GEN_SEEDS)
+    assert reached == expected, f"shapes that did not reach their check with all seeds: {expected - reached}"
 
 
 def test_generated_contents_without_a_hidden_field_stay_unchanged() -> None:
@@ -788,7 +1043,7 @@ def test_generated_short_fixed_words_and_schema_type_never_block_an_answer_word(
         rng = random.Random(seed)
         plant = f"Zq{seed}Planted"
         root = {
-            "text": "Per day read the text carefully", "extra": _rand_tree(rng, 3),
+            "text": "Per day read the text carefully", "extra": _rand_tree(rng, 3, lists_of_lists=False),
             "ent": {"name": "customer_id", "unit": "day", "grain": "day", "example": plant},
             "schema": {"customer_id": {"type": "text", "sample": plant}, "fact": {"type": "text"}},
         }

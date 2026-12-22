@@ -359,11 +359,11 @@ item_gate:
   structure_words: [name, column, field, measure, dimension, fields, columns, dimensions, schema, row, text, unit, grain, meaning, where, measure_ref, variant, direction]
   # short_fixed_words: their CONTENT is not collected either (short fixed words; "day" must not block every answer); removed with the entry.
   short_fixed_words: [unit, grain, variant, direction]
-  # schema_technical_keys: skipped ONLY inside a hidden field's entry of the top-level schema block (top PM ruling fix16b; no builder
+  # schema_technical_keys: a single scalar under them is skipped ONLY inside a hidden field's entry of the top-level schema block (top PM ruling fix16b; no builder
   # writes them today).
   schema_technical_keys: [type, nullable, length, precision, scale]
   # definition_source_kinds: item source.kind values that come from a pack or a company definition (never from data rows).
-  # Only these keep and clean free text on an item about a hidden field (Rule 2a, top PM 2026-12-22, Dr.RAG audit 29).
+  # Only these keep and clean free text (`text` only, plus single-scalar short_fixed_words) on an item about a hidden field (Rule 2a, top PM 2026-12-22, Dr.RAG audit 29; fix19c).
   # Everything else (above all sql) collects and removes text and every scalar except short_fixed_words, and marks the item
   # unusable with MSG-PRV-01 (Rule 2b).
   #   pack        autorag/engine/knowledge_import.py:42, :228; autorag/engine/knowledge_report.py:30

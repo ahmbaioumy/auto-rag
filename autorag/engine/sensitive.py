@@ -374,6 +374,8 @@ def cut_hidden_values(text: str, record: Mapping[str, Any], marker: str) -> str:
 
 _NAME_KEYS = ("name", "column", "field", "measure", "dimension")
 _VALUE_KEYS = ("values", "value", "sample")  # words for "the values": never a value themselves, what is under them is
+_ANSWER_TEXT_KEY = "text"  # the one content key an answer is built from (knowledge_refresh._release); Rule 2a keeps only it
+_SCOPE_JOIN_KEY = "source_id"  # the join key of a scope: app-set, never a value
 _DROP = object()
 Taken = list[tuple[str, Any]]
 
@@ -385,10 +387,6 @@ class Words(NamedTuple):
     fixed: frozenset[str]      # short_fixed_words: the content under them is not collected either (removed with the entry)
     technical: frozenset[str]  # schema_technical_keys: skipped only inside a hidden field's entry of the top-level schema block
     known: frozenset[str]      # field names we know (hidden and selected): the content of a name/column/field key that is one
-
-    @property
-    def keep_at_top(self) -> frozenset[str]:
-        return self.key | self.fixed | self.technical
 
     @property
     def key_text_free(self) -> frozenset[str]:
@@ -405,16 +403,41 @@ def key_words(known_fields: Collection[str] = ()) -> Words:
     )
 
 
+def _is_hidden_text(text: Any, hidden: frozenset[str]) -> bool:
+    """True when `text` is a hidden field name, in ANY spelling the display redaction (`knowledge_model.redact_hidden`) treats
+    as that name (invisible characters, brackets, case ...): nothing alphanumeric is left once the hidden names are cut out.
+    The walk and the display use the SAME test, so a name that is masked on screen is also a name for the walk (finding 4)."""
+    if not isinstance(text, str) or not hidden:
+        return False
+    if hidden_key(text.strip()) in hidden:
+        return True
+    if not any(ch.isalnum() for ch in text):
+        return False
+    from autorag.engine import knowledge_model as km  # lazy: knowledge_model is the display-side owner of the redaction
+
+    # No cache on purpose: a cache would keep raw source strings (hidden values among them) in memory after the walk.
+    return not any(ch.isalnum() for ch in km.redact_hidden(text, sorted(hidden), placeholder=""))
+
+
 def _hidden_name_of(value: Mapping[Any, Any], hidden: frozenset[str]) -> str | None:
     """The hidden field an entry describes (its name/column/field/... entry), or None."""
     for k in _NAME_KEYS:
-        if isinstance(value.get(k), str) and hidden_key(value[k].strip()) in hidden:
+        if isinstance(value.get(k), str) and _is_hidden_text(value[k], hidden):
             return str(value[k])
     return None
 
 
-def _describes_hidden(value: Mapping[Any, Any], hidden: frozenset[str]) -> bool:
-    return _hidden_name_of(value, hidden) is not None
+def _entry_hidden_name(value: Mapping[Any, Any], hidden: frozenset[str]) -> str | None:
+    """The hidden field a NESTED entry is about: its name/column/field/... entry, or any other direct string value that is a
+    hidden field name ({"key": "customer_id", "value": "Cedar"}; finding 5). Not used at the top level (a scope note naming a
+    field does not make the whole item about it)."""
+    named = _hidden_name_of(value, hidden)
+    if named is not None:
+        return named
+    for inner in value.values():
+        if _is_hidden_text(inner, hidden):
+            return str(inner)
+    return None
 
 
 def _is_scalar(value: Any) -> bool:
@@ -429,23 +452,27 @@ def _collect(
       - key TEXT that is a listed word or a known field name (`words.known`);
       - a single scalar under unit / grain / variant / direction (short fixed words; dicts/lists under them are collected);
       - the content of name / column / field / measure / dimension when it is a field name we know (`words.known`);
-      - `technical_here` (type, nullable, ...): only the keys of a hidden field's entry in the top-level schema block."""
+      - `technical_here` (type, nullable, ...): only a single scalar under the keys of a hidden field's entry in the top-level
+        schema block (dicts/lists under them are collected, finding 9)."""
     if taken is None:
         return
     if isinstance(value, Mapping):
         for key, inner in value.items():
             text = str(key)
-            if text in technical_here or (text in words.fixed and _is_scalar(inner)):
+            if (text in technical_here or text in words.fixed) and _is_scalar(inner):
                 continue
-            if text in _NAME_KEYS and isinstance(inner, str) and hidden_key(inner.strip()) in (words.known | hidden):
+            if text in _NAME_KEYS and isinstance(inner, str) and (hidden_key(inner.strip()) in words.known or _is_hidden_text(inner, hidden)):
                 continue
-            if text not in words.key_text_free and hidden_key(text) not in (words.known | hidden) and not isinstance(key, bool):
+            if (
+                text not in words.key_text_free and hidden_key(text.strip()) not in words.known and not _is_hidden_text(text, hidden)
+                and not isinstance(key, bool)
+            ):
                 taken.append((name, key))
             _collect(inner, taken, name, hidden, words)
     elif isinstance(value, (list, tuple)):
         for inner in value:
             _collect(inner, taken, name, hidden, words)
-    elif value is not None and not isinstance(value, bool):
+    elif value is not None and not isinstance(value, bool) and not _is_hidden_text(value, hidden):  # a hidden NAME is no value
         taken.append((name, value))
 
 
@@ -459,64 +486,109 @@ def is_definition_source(source: Any) -> bool:
     return source is not None and str(getattr(source, "kind", "")) in definition_source_kinds()
 
 
-def _is_name_list(value: Any) -> bool:
-    return isinstance(value, (list, tuple)) and bool(value) and all(isinstance(v, str) for v in value)
+def _element_name(value: Any) -> str | None:
+    """The field name a list element stands for: a plain string, or an entry with a name/column/field/... string."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, Mapping):
+        for k in _NAME_KEYS:
+            if isinstance(value.get(k), str):
+                return str(value[k])
+    return None
 
 
-def _is_known_field(value: Any, known: frozenset[str]) -> bool:
-    return isinstance(value, str) and hidden_key(value.strip()) in known
+def name_list(value: Any) -> list[str] | None:
+    """THE one "list of names" (K2): a non-empty list whose every element is a string or a name entry ({"name": ...}).
+    Returns the names in order, else None. Used by both table checks, for content and scope alike."""
+    if not isinstance(value, (list, tuple)) or not value:
+        return None
+    names = [_element_name(v) for v in value]
+    return None if any(n is None for n in names) else [str(n) for n in names]
+
+
+def _is_field_element(value: Any, known: frozenset[str], hidden: frozenset[str]) -> bool:
+    """True when a list element is a field name we know (or a name entry holding one), never a value."""
+    name = _element_name(value)
+    return name is not None and (hidden_key(name.strip()) in known or _is_hidden_text(name, hidden))
 
 
 def _names_hidden(node: Any, hidden: frozenset[str]) -> bool:
     if isinstance(node, str):
-        return hidden_key(node.strip()) in hidden
+        return _is_hidden_text(node, hidden)
     if isinstance(node, Mapping):
-        if any(hidden_key(str(k).strip()) in hidden for k in node):
+        if any(_is_hidden_text(str(k), hidden) for k in node):
             return True
         if _hidden_name_of(node, hidden) is not None:
             return True
         return any(_names_hidden(v, hidden) for v in node.values())
     if isinstance(node, (list, tuple)):
+        names = name_list(node)
+        if names is not None and any(_is_hidden_text(n, hidden) for n in names):
+            return True
         return any(_names_hidden(v, hidden) for v in node)
     return False
 
 
-def _has_data_list_of_lists(node: Any, known: frozenset[str]) -> bool:
+def _has_data_list_of_lists(node: Any, known: frozenset[str], hidden: frozenset[str]) -> bool:
+    """A list that holds at least one list (rows), and a row element that is not a known field name (finding 6: a row list
+    mixed with other elements counts too)."""
     if isinstance(node, Mapping):
-        return any(_has_data_list_of_lists(v, known) for v in node.values())
+        return any(_has_data_list_of_lists(v, known, hidden) for v in node.values())
     if isinstance(node, (list, tuple)):
-        if (
-            node
-            and all(isinstance(row, (list, tuple)) for row in node)
-            and any(not _is_known_field(el, known) for row in node for el in row)
-        ):
+        rows = [row for row in node if isinstance(row, (list, tuple))]
+        if rows and any(not _is_field_element(el, known, hidden) for row in rows for el in row):
             return True
-        return any(_has_data_list_of_lists(v, known) for v in node)
+        return any(_has_data_list_of_lists(v, known, hidden) for v in node)
     return False
 
 
-def _has_flat_parallel_list(node: Any, hidden: frozenset[str], known: frozenset[str]) -> bool:
+def _collect_lists(
+    node: Any, hidden: frozenset[str], names_out: list[tuple[Any, list[str]]], flat_out: list[Any], in_hidden_entry: bool = False
+) -> None:
+    """Every list of names and every flat list (not made only of lists) anywhere below `node`. A list that stands directly inside
+    an entry ABOUT a hidden field is collected with that entry by the walk, so it is not counted as a parallel list."""
     if isinstance(node, Mapping):
-        vals = list(node.values())
-        name_lists = [
-            v for v in vals
-            if _is_name_list(v) and any(hidden_key(s.strip()) in hidden for s in v)
-        ]
-        for nl in name_lists:
-            length = len(nl)
-            for other in vals:
-                if other is nl:
-                    continue
-                if (
-                    isinstance(other, (list, tuple))
-                    and len(other) == length
-                    and not all(isinstance(el, (list, tuple)) for el in other)
-                    and any(not _is_known_field(el, known) for el in other)
-                ):
-                    return True
-        return any(_has_flat_parallel_list(v, hidden, known) for v in vals)
-    if isinstance(node, (list, tuple)):
-        return any(_has_flat_parallel_list(v, hidden, known) for v in node)
+        about_hidden = _hidden_name_of(node, hidden) is not None
+        for v in node.values():
+            _collect_lists(v, hidden, names_out, flat_out, about_hidden)
+    elif isinstance(node, (list, tuple)):
+        names = name_list(node)
+        if names is not None:
+            names_out.append((node, names))
+        if node and not in_hidden_entry and not all(isinstance(el, (list, tuple)) for el in node):
+            flat_out.append(node)
+        for v in node:
+            _collect_lists(v, hidden, names_out, flat_out)
+
+
+def _scope_names(scope: Mapping[Any, Any], known: frozenset[str], hidden: frozenset[str]) -> list[str]:
+    """The field names a scope lists in its string values (join key left out): K2 "names in the scope". Only counted as a list of
+    names when it has at least two field names (one name entry is the scope's own subject, handled by the walk)."""
+    names = [v for k, v in scope.items() if k != _SCOPE_JOIN_KEY and _is_field_element(v, known, hidden)]
+    return names if len(names) >= 2 else []
+
+
+def _has_flat_parallel_list(
+    content: Mapping[Any, Any], scope: Mapping[Any, Any], hidden: frozenset[str], known: frozenset[str]
+) -> bool:
+    """Rule 3 (fix19b) + K2 + finding 7: a list of names holding a hidden name (strings or entries, in content or scope, or the
+    scope's own field names) plus a flat list of the SAME length ANYWHERE in content or scope that holds anything other than
+    known field names."""
+    names_out: list[tuple[Any, list[str]]] = []
+    flat_out: list[Any] = []
+    _collect_lists(content, hidden, names_out, flat_out)  # each on its own: the two top-level objects are not a list themselves
+    _collect_lists(scope, hidden, names_out, flat_out)
+    scope_list = _scope_names(scope, known, hidden)
+    if scope_list:
+        names_out.append((None, scope_list))
+    for owner, names in names_out:
+        if not any(_is_hidden_text(n, hidden) for n in names):
+            continue
+        for other in flat_out:
+            if other is owner or len(other) != len(names):
+                continue
+            if any(not _is_field_element(el, known, hidden) for el in other):
+                return True
     return False
 
 
@@ -526,20 +598,20 @@ def has_hidden_table_form(
     hidden_names: Collection[str],
     known_fields: Collection[str] = (),
 ) -> bool:
-    """True when an item has an unsafe table form (Rule 2 + Rule 3, top PM 2026-12-22, Dr.RAG audit 30):
-    - a hidden field is named anywhere (string, key, or name entry) in `content` or `scope`, AND either `content` or `scope`
-      contains anywhere a list of lists with at least one element that is not a known field name; OR
-    - any mapping holds a list of names containing a hidden name plus another flat list of the same length holding anything
-      other than known field names.
+    """True when an item has an unsafe table form (Rule 2 + Rule 3, top PM 2026-12-22, Dr.RAG audit 30; K2; findings 6, 7):
+    - a hidden field is named anywhere (string, key, list of names or name entry) in `content` or `scope`, AND a list anywhere
+      holds a list (a row) with at least one element that is not a known field name; OR
+    - a list of names (strings or entries, in content or scope, or the scope's own field names) contains a hidden name, and a
+      flat list of the same length anywhere in content or scope holds anything other than known field names.
     Nothing is guessed by position: callers refuse the item with MSG-PRV-01."""
     hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
     if not hidden:
         return False
     known = frozenset(hidden_key(str(n).strip()) for n in known_fields if str(n).strip()) | hidden
     both = (content, scope)
-    if _names_hidden(both, hidden) and _has_data_list_of_lists(both, known):
+    if _names_hidden(both, hidden) and _has_data_list_of_lists(both, known, hidden):
         return True
-    return _has_flat_parallel_list(both, hidden, known)
+    return _has_flat_parallel_list(content, scope, hidden, known)
 
 
 def about_hidden_field(
@@ -559,33 +631,44 @@ def _clean_hidden(
 ) -> Any:
     """THE walk over a scope or content. With `taken` it also records the values of every hidden field it removes.
 
-    - Rule 1: a dropped nested entry about a hidden field goes to `_collect` AS A WHOLE, without `technical_here`, and nothing else
-      happens with it. `keep_at_top` is NOT used for nested entries; technical words count only in the top-level schema block.
+    - Rule 1: a dropped nested entry about a hidden field (its name/column/field/... entry, or any direct string value that is a
+      hidden name, finding 5) goes to `_collect` AS A WHOLE, without `technical_here`, and nothing else happens with it.
+      Technical words count only in the top-level schema block.
     - Rule 2: at the top level of an item about a hidden field (own name entry or `about` from scope):
-        * `keep_about_text=True` (pack / company definition): listed words (`keep_at_top`) stay and are cleaned; other keys are
-          collected and removed.
+        * `keep_about_text=True` (pack / company definition): only `text` and a single scalar under `words.fixed`
+          (unit/grain/variant/direction) stay and are cleaned; every other key is collected and removed (finding 2).
         * `keep_about_text=False` (data / anything else, default fail-closed): text and every other scalar except `words.fixed`
           (unit/grain/variant/direction) are collected and removed.
+    - Scope (`describing_top=False`): when the scope's own name entry names a hidden field, every other scope key (the join key
+      left out) is collected and removed; a single scalar under `words.fixed` is removed without being collected (finding 3).
     `in_schema`: `value` is the top-level schema block."""
     words = words or key_words()
     if isinstance(value, str):
         cleaned_text = redact(value)
         return _DROP if cleaned_text is None else cleaned_text
     if isinstance(value, Mapping):
-        if not top and _describes_hidden(value, hidden):
-            _collect(value, taken, _hidden_name_of(value, hidden) or "", hidden, words)
-            return _DROP
+        if not top:
+            entry_name = _entry_hidden_name(value, hidden)
+            if entry_name is not None:
+                _collect(value, taken, entry_name, hidden, words)
+                return _DROP
         out: dict[Any, Any] = {}
         named = (_hidden_name_of(value, hidden) or about) if (top and describing_top) else None
+        scope_named = _hidden_name_of(value, hidden) if (top and not describing_top) else None
         for key, inner in value.items():
-            if hidden_key(str(key)) in hidden:
+            if _is_hidden_text(str(key), hidden):
                 _collect(inner, taken, str(key), hidden, words, words.technical if in_schema else frozenset())
                 continue
-            if top and key in _NAME_KEYS and isinstance(inner, str) and hidden_key(inner.strip()) in hidden:
+            if top and key in _NAME_KEYS and _is_hidden_text(inner, hidden):
+                continue
+            if scope_named is not None and key != _SCOPE_JOIN_KEY:
+                if not (str(key) in words.fixed and _is_scalar(inner)):
+                    _collect({key: inner}, taken, scope_named, hidden, words)
                 continue
             if named is not None:
+                kept_here = _is_scalar(inner) and (str(key) == _ANSWER_TEXT_KEY or str(key) in words.fixed)
                 if keep_about_text:
-                    if str(key) not in words.keep_at_top:
+                    if not kept_here:
                         _collect({key: inner}, taken, named, hidden, words)
                         continue
                 else:
@@ -604,7 +687,7 @@ def _clean_hidden(
         return out
     if isinstance(value, (list, tuple)):
         # A list entry that is just a hidden name (a column list) is dropped, not replaced by a placeholder.
-        kept = [v for v in value if not (isinstance(v, str) and hidden_key(v.strip()) in hidden)]
+        kept = [v for v in value if not _is_hidden_text(v, hidden)]
         return [c for c in (_clean_hidden(v, hidden, redact, False, taken, words) for v in kept) if c is not _DROP]
     if value is not None and not isinstance(value, bool) and redact(str(value)) is None:
         return _DROP  # a number (or other scalar) that equals a hidden value
@@ -619,7 +702,7 @@ def strip_hidden_names(
 
     Removed: mapping keys equal to a hidden name, entries that describe a hidden field (name/column/field/...),
     and, at the top level, the name/column/field entry itself (with `describing_top`, also every other key when
-    `keep_about_text=False`, or every key not in `keep_at_top` when `keep_about_text=True`). Every string goes through
+    `keep_about_text=False`, or every key except `text` and single-scalar short fixed words when `keep_about_text=True`). Every string goes through
     `redact`, so a name in free text becomes the display placeholder. When `redact` returns None the text (or number)
     is a hidden VALUE: that entry, list item or key is removed.
     """
@@ -657,8 +740,10 @@ def split_hidden_content(
 
     Taken: everything that belongs to a hidden field (see `_collect`): below a hidden key, inside a nested entry that describes
     one, and at the top level when it describes one or when `about` (the hidden field the item's SCOPE is about) says so
-    (with `keep_about_text=True` for pack/company definitions, listed words stay; with `False`, all except `words.fixed` are taken).
-    `known_fields`: the field names we know (selected); a name/column/field entry holding one is a field name, not a value.
+    (with `keep_about_text=True` for pack/company definitions, only `text` and single-scalar `words.fixed` stay; with `False`, all
+    except single-scalar `words.fixed` are taken).
+    `known_fields`: the field names we know (never taken from an item about a hidden field, finding 1); a name/column/field
+    entry holding one is a field name, not a value.
     Values are not searched for here; names stay as they are for the gate to clean."""
     hidden = frozenset(hidden_key(n) for n in hidden_names if str(n).strip())
     taken: Taken = []

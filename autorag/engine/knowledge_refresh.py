@@ -409,6 +409,7 @@ class DefaultFreshnessPolicy:
 
 
 _SCOPE_NAME_KEYS = ("field", "column", "measure", "dimension")
+_SCOPE_JOIN_KEY = "source_id"
 
 
 def _split_ready_items(
@@ -421,18 +422,24 @@ def _split_ready_items(
     (`item_gate.gate_in`) then removes names and every other place that repeats a withheld value.
     """
     selected = frozenset(km.normalize_hidden_name(n) for n in _source_fields(items)[0])
+    # Finding 1: the names the walk treats as FIELD NAMES (not values) never come from an item about a hidden field: there the
+    # keys of a `values`/`row` map are that field's values ({"values": {"Cedar": 12}}). `selected` itself stays as it was
+    # (it is the list of captured columns for the classification row).
+    plain_items = [i for i in items if sensitive.about_hidden_field(i.content, i.scope, hidden_names) is None]
+    known = frozenset(km.normalize_hidden_name(n) for n in _source_fields(plain_items)[0])
     withheld: list[tuple[str, Any]] = []
     out: list[km.KnowledgeItem] = []
     for item in items:
-        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names, selected | frozenset(item.grain.keys)):
+        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names, known | frozenset(item.grain.keys)):
             raise item_gate.GateRefused(item_gate.MSG_REFUSED)
         about = sensitive.about_hidden_field(item.content, item.scope, hidden_names)
         keep_text = sensitive.is_definition_source(item.source)
         content, taken = sensitive.split_hidden_content(
-            item.content, hidden_names, about=about, known_fields=selected, keep_about_text=keep_text
+            item.content, hidden_names, about=about, known_fields=known, keep_about_text=keep_text
         )
+        scope_rest = {k: v for k, v in item.scope.items() if k != _SCOPE_JOIN_KEY}  # the join key is app-set, never a value
         _, scope_taken = sensitive.split_hidden_content(
-            item.scope, hidden_names, describing_top=False, known_fields=selected
+            scope_rest, hidden_names, describing_top=False, known_fields=known
         )  # scope is cleaned by the gate; only its values are collected here
         withheld.extend(taken)
         withheld.extend(scope_taken)

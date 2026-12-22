@@ -308,8 +308,13 @@ def _gate_one(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner: _Cl
     cleaner.emptied = False
     update["content"] = cleaner.mapping(item.content, about=about, keep_about_text=keep_text)
     if about is not None and not keep_text:
+        # Rule 2b + finding 10: the item-level free text of a data item about a hidden field can hold its values too
+        # ("Top customer_id: Cedar"): subject and additivity are emptied, the id becomes a position number.
         update["usable"] = False
         update["unusable_reason"] = MSG_REFUSED
+        update["subject"] = ""
+        update["additivity"] = None
+        update["item_id"] = f"{source_id}-h{ordinal}"
     elif cleaner.emptied and _has_text(item.content.get("text")) and not _has_text(update["content"].get("text")):
         # Nothing is left of the answer text after cleaning: the item is marked so that no answer is built from it (refused at release).
         update["usable"] = False
