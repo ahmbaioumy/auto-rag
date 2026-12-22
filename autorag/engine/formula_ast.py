@@ -7,6 +7,7 @@ The allow-list is closed: any node not named here is refused with a single-token
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
@@ -195,6 +196,11 @@ def normalized_formula_text(tree: dict[str, Any] | None) -> str:
     return ""
 
 
+def _is_number(value: object) -> bool:
+    """Only a finite int or float (never bool or text) may be written into a formula."""
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 class _Walker:
     def __init__(
         self, measures: frozenset[str], dimensions: frozenset[str], parameters: frozenset[str], allowed: frozenset[str],
@@ -235,7 +241,7 @@ class _Walker:
                 raise _Refuse(REASON_DIMENSION_OUTSIDE_PREDICATE, name)
             self.refs.add(name)
             return {"t": "col", "n": name}
-        if name in self.parameters and name in self.values:
+        if name in self.parameters and _is_number(self.values.get(name)):
             text = repr(self.values[name])
             return {"t": "num", "v": text, "k": "dec" if any(mark in text for mark in _DECIMAL_MARKS) else "int"}
         if name in self.parameters:

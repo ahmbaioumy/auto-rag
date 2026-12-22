@@ -166,7 +166,7 @@ class CacheAndReleaseTests(unittest.TestCase):
         handoff = _handoff(self.gate, "ann", (_TABLE,))
         self.source.change(acl_epoch=8)
         out = pg.release(self.gate, self.cache, handoff, (_TABLE,), "A")
-        self.assertEqual((out.response, out.message_id), (None, "MSG-ACC-01"))
+        self.assertEqual((out.response, out.message_id), (None, "MSG-ACC-02"))
         self.assertEqual(len(self.cache), 0)
 
     def test_old_epoch_entries_are_evicted(self) -> None:
@@ -175,6 +175,38 @@ class CacheAndReleaseTests(unittest.TestCase):
         self.source.change(acl_epoch=8)
         self.assertIsNone(pg.cached(self.gate, self.cache, handoff, (_TABLE,)))
         self.assertEqual(len(self.cache), 0)
+
+    def _logged(self, principal: str, resources: tuple[str, ...]) -> list[str]:
+        handoff = _handoff(self.gate, principal, (_TABLE,))
+        log: list[str] = []
+        real_check, real_get = self.gate.check, self.cache.get
+
+        def check(*args: object, **kwargs: object) -> object:
+            log.append("authorize")
+            return real_check(*args, **kwargs)
+
+        def get(*args: object) -> object:
+            log.append("cache_read")
+            return real_get(*args)
+
+        self.gate.check, self.cache.get = check, get  # type: ignore[method-assign]
+        pg.cached(self.gate, self.cache, handoff, resources)
+        return log
+
+    def test_authorization_comes_before_the_cache_read(self) -> None:
+        self.assertEqual(self._logged("ann", (_TABLE,)), ["authorize", "cache_read"])
+
+    def test_a_denied_request_never_touches_the_cache_read(self) -> None:
+        self.assertEqual(self._logged("ann", ("src/dbo/other",)), ["authorize"])
+
+    def test_principal_disabled_in_flight_without_epoch_change(self) -> None:
+        handoff = _handoff(self.gate, "ann", (_TABLE,))
+        self.source.change(principals={"ann": pg.Principal("ann", roles=("analyst",), status="disabled")})
+        self.assertEqual(pg.release(self.gate, self.cache, handoff, (_TABLE,), "A").message_id, "MSG-ACC-02")
+
+    def test_never_permitted_is_the_plain_denial(self) -> None:
+        handoff = _handoff(self.gate, "ann", ("src/dbo/other",))
+        self.assertEqual(pg.release(self.gate, self.cache, handoff, ("src/dbo/other",), "A").message_id, "MSG-ACC-01")
 
     def test_forged_identity_is_refused(self) -> None:
         handoff = _handoff(self.gate, "ann", (_TABLE,))

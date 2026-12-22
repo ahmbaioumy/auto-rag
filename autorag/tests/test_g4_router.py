@@ -72,7 +72,21 @@ class RouteTests(unittest.TestCase):
             self.assertEqual((out.kind, out.message_id), (ar.REFUSAL, "MSG-SEM-05"))
 
     def test_a_quoted_name_in_another_script_is_still_english(self) -> None:
-        self.assertEqual(_route('What is AHT for queue "\u5317\u4eac\u5317\u4eac\u5317\u4eac"?').kind, ar.METRIC)
+        name = "\u5317\u4eac" * 20  # far more letters than the rest of the question: only the quoting keeps it English
+        self.assertEqual(_route(f'What is AHT for queue "{name}"?').kind, ar.METRIC)
+
+    def test_a_document_word_before_the_measure_asks_for_text(self) -> None:
+        out = _route("Quote the definition of AHT")
+        self.assertEqual((out.kind, out.metrics), (ar.TEXT, ()))
+
+    def test_a_decimal_is_refused_for_a_whole_number_parameter(self) -> None:
+        out = _route("What is AHT with concurrency=1.5")
+        self.assertEqual((out.kind, out.message_id), (ar.REFUSAL, "MSG-SEM-07"))
+
+    def test_an_alias_shared_by_two_metrics_names_neither(self) -> None:
+        variants = {"active_variant": "v", "formula_variants": {"v": {"formula": "SUM(answered)"}}}
+        specs = mb.load_metrics({"kpis": [{"id": "A_ONE", "name": "Shared name", **variants}, {"id": "B_TWO", "name": "shared name", **variants}]})
+        self.assertEqual([s.aliases for s in specs], [("A_ONE", "A ONE"), ("B_TWO", "B TWO")])
 
     def test_pack_metrics_are_found_by_name_and_id(self) -> None:
         cases = {
@@ -258,6 +272,37 @@ class MixedScopeTests(unittest.TestCase):
         self.assertEqual(len(found), 2)
         for value in ("alice@example.com", "bob@example.com", "971501234567", "202-555-0147"):
             self.assertNotIn(value, " ".join(p.text for p in found))
+
+    def test_search_words_that_are_query_syntax_are_quoted(self) -> None:
+        passages = [tr.Passage("K-1", "docs/kpi/K-1", "near the queue and not the agent")]
+        found = tr.search("NEAR AND NOT OR queue", passages, _gate(), "ann", ignore_words=(), limit=5)
+        self.assertEqual([p.passage_id for p in found], ["K-1"])
+
+    def test_ignored_words_match_nothing_and_the_limit_is_kept(self) -> None:
+        passages = [tr.Passage(f"K-{n}", f"docs/kpi/K-{n}", "the queue report") for n in (1, 2, 3)]
+        self.assertEqual(tr.search("the", passages, _gate(), "ann", ignore_words=("the",), limit=5), [])
+        self.assertEqual(len(tr.search("queue", passages, _gate(), "ann", ignore_words=(), limit=2)), 2)
+
+    def test_a_row_restricted_table_reached_by_a_join_is_refused(self) -> None:
+        base = _model()
+        model = mg.Model(
+            tables=(*base.tables, mg.Table("queues", ("queue",), label="queue")), measures=base.measures,
+            dimensions=(mg.Dimension("site", "queues", "site", column_type="nvarchar"),),
+            links=(mg.Link("obs", "queue", "queues", "queue"),),
+        )
+        rule = pg.RowRule("analyst", "src/queues", pg.Effect.ALLOW, (pg.Condition("site", ("north",)),))
+        gate = _gate((rule,))
+        built = mb.build(_spec("AHT"), model, group_by=("site",), row_filter=lambda t: gate.row_filter("ann", "src/" + t))
+        self.assertEqual((built.decision.allowed, built.decision.plan), (False, None))
+
+    def test_a_non_ascii_row_rule_runs_on_sqlite_and_is_unicode_on_sql_server(self) -> None:
+        conn = _db()
+        self.addCleanup(conn.close)
+        conn.execute("UPDATE obs SET queue = '\u5317' WHERE row_id = 'R1'")
+        rule = pg.RowRule("analyst", "src/obs", pg.Effect.ALLOW, (pg.Condition("queue", ("\u5317",)),))
+        built = mb.build(_spec("AHT"), _model(), row_filter=lambda t: _gate((rule,)).row_filter("ann", "src/" + t))
+        self.assertIn("N'\u5317'", built.decision.sql("tsql"))
+        self.assertEqual(_value(built, conn), 90.0)
 
     def test_hidden_names_leave_no_label_filename_or_link(self) -> None:
         gate = _gate()

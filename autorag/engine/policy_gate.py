@@ -23,6 +23,7 @@ from autorag.engine.config import get_message
 from autorag.engine.sensitive import SensitivePolicy
 
 MSG_DENIED = "MSG-ACC-01"
+MSG_CHANGED = "MSG-ACC-02"  # permissions changed in flight; its catalogue text is part of the pending kit strings step
 _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
 _SEPARATOR = "/"
 _ACTIVE = "active"
@@ -249,9 +250,13 @@ class AnswerCache:
     def __len__(self) -> int:
         return len(self._entries)
 
-    def get(self, identity: rc.CacheIdentity, epoch: str) -> Any:
+    def evict_stale(self, epoch: str) -> None:
+        """Drop entries of any other ACL epoch; reads no value."""
         for key in [k for k, (seen, _) in self._entries.items() if seen != epoch]:
             del self._entries[key]
+
+    def get(self, identity: rc.CacheIdentity, epoch: str) -> Any:
+        self.evict_stale(epoch)
         entry = self._entries.get(cache_key(identity))
         return entry[1] if entry else None
 
@@ -273,8 +278,9 @@ def _refusal(gate: PolicyGate, handoff: rc.AnswerHandoff, resource_ids: Sequence
     identity = rc.CacheIdentity(
         handoff.question, handoff.principal_id, now.effective_role_scope, handoff.pin.generation, now.acl_version, handoff.source_watermarks,
     )
-    if not (now.allowed and before.principal_id == handoff.principal_id and before.acl_version == now.acl_version
-            and before.effective_role_scope == now.effective_role_scope and handoff.cache_identity == identity):
+    if before.acl_version != now.acl_version or before.effective_role_scope != now.effective_role_scope:
+        return Released(None, MSG_CHANGED)
+    if not (now.allowed and before.principal_id == handoff.principal_id and handoff.cache_identity == identity):
         return Released(None, MSG_DENIED)
     freshness = dict(handoff.freshness)
     needed = set(used_sources) if used_sources is not None else {s for s, _ in handoff.source_watermarks} | set(freshness)
@@ -293,11 +299,12 @@ def _is_live(handoff: rc.AnswerHandoff) -> bool:
 
 def cached(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], *,
            surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None) -> Any:
-    """Authorise first, then read. Live ("latest") answers bypass the cache."""
-    value = cache.get(handoff.cache_identity, gate.epoch())
-    if value is None or _is_live(handoff) or _refusal(gate, handoff, resource_ids, surface, used_sources) is not None:
+    """Authorise first, then read (ACCESS_CONTRACT section 3). Live ("latest") answers bypass the cache."""
+    refused = _refusal(gate, handoff, resource_ids, surface, used_sources)
+    cache.evict_stale(gate.epoch())
+    if refused is not None or _is_live(handoff):
         return None
-    return value
+    return cache.get(handoff.cache_identity, gate.epoch())
 
 
 def release(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], response: Any, *,

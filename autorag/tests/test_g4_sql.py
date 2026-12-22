@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 import unittest
 
+from autorag.engine import formula_ast as fa
 from autorag.engine import metric_guards as mg
 from autorag.engine.sql_guard import SqlSafetyError, validate_and_bound_sql
 from autorag.testsupport import g3_netguard
@@ -84,6 +85,24 @@ class WideningTests(unittest.TestCase):
     def test_unknown_filter_column_type_builds_no_sql(self) -> None:
         out = mg.plan_metric(_model("int", "sql_variant"), mg.Request(metric="m", formula="SUM(talk)", filters=(mg.Filter("team", "a"),)))
         self.assertEqual((out.allowed, out.reason), (False, mg.REASON_COLUMN_TYPE))
+
+
+class ParameterGuardTests(unittest.TestCase):
+    def test_only_finite_numbers_are_substituted(self) -> None:
+        def check(value: object) -> bool:
+            return fa.check_formula("SUM(a) / c", measures=("a",), parameters=("c",), parameter_values={"c": value}).ok
+
+        self.assertTrue(check(2))
+        self.assertTrue(check(1.5))
+        for value in ("1); DROP TABLE facts; --", True, None, float("inf"), float("nan")):
+            self.assertFalse(check(value), repr(value))
+
+
+class UnicodeFilterTests(unittest.TestCase):
+    def test_non_ascii_filter_value_is_a_unicode_literal_on_sql_server_only(self) -> None:
+        out = _plan("int", "SUM(talk)", filters=(mg.Filter("team", "\u5317"),))
+        self.assertIn("N'\u5317'", out.sql("tsql"))
+        self.assertNotIn("N'", out.sql("sqlite"))
 
 
 if __name__ == "__main__":
