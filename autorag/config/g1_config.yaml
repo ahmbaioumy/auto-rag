@@ -334,3 +334,9 @@ refresh_capture:
   cron_field_count: 5
   hidden_salt_bytes: 16
   hidden_salt_bytes_min: 16
+
+proof_runtime:
+  child_ready_wait_sec: 300
+  child_exit_wait_sec: 120
+  thread_signal_wait_sec: 60
+  poll_interval_sec: 0.05

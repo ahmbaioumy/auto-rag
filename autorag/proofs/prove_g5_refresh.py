@@ -50,6 +50,7 @@ from autorag.tests.fixtures.g5.refresh_cases import (
     SYNTHETIC_PRINCIPALS,
     UNICODE_HIDDEN_NAMES,
 )
+from autorag.testsupport import child_signal
 from autorag.testsupport.g5_oracle import (
     expected_completeness,
     expected_freshness,
@@ -409,10 +410,10 @@ def _run_freshness_and_acl(tmp_path: Path) -> dict[str, Any]:
 
     def _on_after_final_check() -> None:
         entered.set()
-        proceed.wait(timeout=5.0)
+        proceed.wait(timeout=child_signal.signal_limit())
 
     def _mutator() -> None:
-        entered.wait(timeout=5.0)
+        entered.wait(timeout=child_signal.signal_limit())
         acl.revoke("alice", (_SOURCE_ID,))
         proceed.set()
 
@@ -420,7 +421,7 @@ def _run_freshness_and_acl(tmp_path: Path) -> dict[str, Any]:
     t.start()
     cache_keys_before = set(orch._cache)  # the cache was warmed earlier: compare keys, not emptiness
     r_inflight = orch.answer("In-flight Q?", "alice", source_ids=(_SOURCE_ID,), mode=rc.FreshnessMode.HISTORICAL, now=t0, on_after_final_check=_on_after_final_check)
-    t.join(timeout=5.0)
+    t.join(timeout=child_signal.signal_limit())
     assert not r_inflight.allowed and r_inflight.message_id == "MSG-ACL-02" and r_inflight.handoff is None
     assert set(orch._cache) == cache_keys_before  # nothing new was cached by the revoked answer
     acl_checks.append("post_check_revoke_race")
@@ -497,14 +498,11 @@ def _run_completeness_and_crash(tmp_path: Path) -> dict[str, Any]:
         ])
         proc = subprocess.Popen([sys.executable, "-B", "-c", child_code], cwd=_REPO_ROOT, env=env)
         try:
-            deadline = time.monotonic() + 60.0
-            while time.monotonic() < deadline and not ready.exists():
-                time.sleep(0.05)
-            assert ready.exists()
+            child_signal.wait_for_ready_file(ready, proc)
         finally:
             if proc.poll() is None:
                 proc.kill()
-            proc.wait(timeout=5.0)
+            proc.wait(timeout=child_signal.child_exit_limit())
         assert not psutil.pid_exists(proc.pid)
 
         rec_code = "\n".join([

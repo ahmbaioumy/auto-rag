@@ -28,6 +28,7 @@ from autorag.tests.fixtures.g5.refresh_cases import (
     UNICODE_HIDDEN_NAMES,
     VALID_SOURCE_REFRESH_OVERRIDES,
 )
+from autorag.testsupport import child_signal
 from autorag.testsupport.g5_oracle import (
     EXPECTED_DELETE,
     EXPECTED_INSERT,
@@ -370,13 +371,9 @@ def test_cursor_publication_run_status_crash_replay(tmp_path: Path) -> None:
         "c.publish([cap], 'run-2')",
     ])
     proc = subprocess.Popen([sys.executable, "-B", "-c", script], cwd=repo_root)
-    import time as _time
-    deadline = _time.monotonic() + 10.0
-    while not ready_file.exists() and _time.monotonic() < deadline:
-        _time.sleep(0.05)
-    assert ready_file.exists()
+    child_signal.wait_for_ready_file(ready_file, proc)
     proc.kill()
-    proc.wait(timeout=10)
+    proc.wait(timeout=child_signal.child_exit_limit())
     assert proc.returncode != 0
 
     fresh = ks.KnowledgeStore(_store_settings(store_root))
@@ -891,8 +888,8 @@ def test_concurrent_source_refreshes_preserve_both_updates(tmp_path: Path) -> No
 
     p1 = _spawn("src_a", "a-1", "Alpha", "wm-a", "run-a")
     p2 = _spawn("src_b", "b-1", "Beta", "wm-b", "run-b")
-    assert p1.wait(timeout=15) == 0
-    assert p2.wait(timeout=15) == 0
+    assert p1.wait(timeout=child_signal.child_exit_limit()) == 0
+    assert p2.wait(timeout=child_signal.child_exit_limit()) == 0
 
     fresh = ks.KnowledgeStore(_store_settings(store_root))
     marks = fresh.watermarks(fresh.active_generation())
@@ -985,12 +982,9 @@ def test_replay_idempotent_kills_before_around_after_meta_commit(tmp_path: Path)
             "c.publish([cap], 'run-2')"
         )
         proc = subprocess.Popen([sys.executable, "-B", "-c", child_code], cwd=repo_root, env=env)
-        deadline = __import__("time").monotonic() + 10.0
-        while __import__("time").monotonic() < deadline and not ready.exists():
-            __import__("time").sleep(0.05)
-        assert ready.exists()
+        child_signal.wait_for_ready_file(ready, proc)
         proc.kill()
-        proc.wait(timeout=5.0)
+        proc.wait(timeout=child_signal.child_exit_limit())
 
         fresh = ks.KnowledgeStore(_store_settings(sub_root))
         fresh.recover()

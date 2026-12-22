@@ -9,6 +9,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_store as ks
 from autorag.engine import refresh_contract as rc
 from autorag.tests.fixtures.g5.refresh_cases import SYNTHETIC_PRINCIPALS, SYNTHETIC_SOURCE_RECORDS
+from autorag.testsupport import child_signal
 from autorag.testsupport.g5_oracle import EXPECTED_INSERT, expected_acl_allowed, expected_cache_key
 
 
@@ -107,7 +108,7 @@ def test_answer_assembly_recheck(tmp_path: Path) -> None:
 
     def _on_before_release() -> None:
         entered.set()
-        proceed.wait(timeout=5)
+        proceed.wait(timeout=child_signal.signal_limit())
 
     result_box: list[object] = []
 
@@ -122,13 +123,13 @@ def test_answer_assembly_recheck(tmp_path: Path) -> None:
 
     t = threading.Thread(target=_worker)
     t.start()
-    assert entered.wait(timeout=5)
+    assert entered.wait(timeout=child_signal.signal_limit())
     # Real concurrent revoke + delete while request is in-flight!
     acl.revoke("alice", ("src_queues",))
     cap_del = coord.build_capture("src_queues", [], "wm-del", "c2", complete=True)
     coord.publish([cap_del], "run-del")
     proceed.set()
-    t.join(timeout=5)
+    t.join(timeout=child_signal.signal_limit())
 
     ans = result_box[0]
     assert not ans.allowed
@@ -168,7 +169,7 @@ def test_post_check_revoke_race_window(tmp_path: Path) -> None:
 
     def _on_after_final_check() -> None:
         entered.set()
-        proceed.wait(timeout=5)
+        proceed.wait(timeout=child_signal.signal_limit())
 
     box: list[object] = []
 
@@ -183,10 +184,10 @@ def test_post_check_revoke_race_window(tmp_path: Path) -> None:
 
     t = threading.Thread(target=_worker)
     t.start()
-    assert entered.wait(timeout=5)
+    assert entered.wait(timeout=child_signal.signal_limit())
     acl.revoke("alice", ("src_queues",))
     proceed.set()
-    t.join(timeout=5)
+    t.join(timeout=child_signal.signal_limit())
 
     ans = box[0]
     assert not ans.allowed
