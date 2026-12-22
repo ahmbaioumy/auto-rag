@@ -6,6 +6,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -63,7 +64,9 @@ class MarkSecrets:
     Never written to disk or logs. `get_or_create()` returns None when the vault cannot be used (fail closed)."""
 
     def __init__(self, store_root: Path | str) -> None:
-        self._service = str(get_engine_setting("refresh_capture", "mark_secret_service"))
+        # The environment variable named by the setting replaces the service name: the test namespace (tests delete their entries).
+        override = os.environ.get(str(get_engine_setting("refresh_capture", "mark_secret_service_env")))
+        self._service = override or str(get_engine_setting("refresh_capture", "mark_secret_service"))
         self._name = "watermark-" + hashlib.sha256(str(Path(store_root).resolve()).encode("utf-8")).hexdigest()[:16]
 
     def get_or_create(self) -> bytes | None:

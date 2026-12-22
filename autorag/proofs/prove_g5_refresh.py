@@ -638,7 +638,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run WO-G5-REFRESH integrated closure proof")
     parser.add_argument("--out", type=Path, default=_DEFAULT_OUT)
     args = parser.parse_args(argv)
-    report = run_proof(args.out)
+    from autorag.testsupport import mark_keyring
+
+    with mark_keyring.isolated():  # the proof's watermark secrets live in a test service and are deleted at the end
+        report = run_proof(args.out)
     print(
         "G5_REFRESH_PROOF_PASS "
         f"sql_steps={report['sql_mutations']['asserted_steps']} "

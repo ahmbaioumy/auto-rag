@@ -515,3 +515,5 @@ messages:
   MSG-PRV-01: "Customer-data masking is required, but the hidden-names registry could not be loaded, so the answer was blocked."
   MSG-PRV-02: "A field was hidden while the data was being read, so this refresh was not saved. Please refresh again."
   MSG-PRV-03: "Some hidden values were too short to be searched for in the final answer check. Their fields were removed, but if such a value also appears in free text, it could still be shown. See the setting 'Shortest hidden value checked before release'."
+  MSG-PRV-04: "The privacy settings were just changed, so this answer was not given. Please ask again."
+  MSG-PRV-05: "[hidden]"

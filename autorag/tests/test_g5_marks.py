@@ -73,3 +73,17 @@ def test_missing_secret_invalidates_the_watermark_full_refresh_and_audit(tmp_pat
     assert _invalid(store) == ["secret_missing"]
     third = _refresh(store, None, "run-3")
     assert third.generation > second.generation  # without a secret every refresh stays a full one
+
+
+def test_a_coordinator_test_leaves_no_keyring_entries(tmp_path: Path) -> None:
+    """The helper deletes what a coordinator made in the OS vault: entries with the test prefix are equal before and after."""
+    from autorag.testsupport import mark_keyring
+
+    before = mark_keyring.count()
+    with mark_keyring.isolated() as service:
+        store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+        coord = _kr().RefreshCoordinator(store)  # real vault secret, created on first use
+        item = _make_item(SYNTHETIC_SOURCE_RECORDS["src_queues_v1"][0])
+        assert coord.publish([coord.build_capture("src_queues", [item], "wm-1", "c1", complete=True)], "run-1").published
+        assert mark_keyring.count(service) == 1  # it really was created
+    assert mark_keyring.count() == before

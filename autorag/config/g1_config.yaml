@@ -336,6 +336,7 @@ refresh_capture:
   hidden_salt_bytes_min: 16
   mark_secret_service: autorag
   mark_secret_bytes: 32
+  mark_secret_service_env: AUTORAG_TEST_KEYRING_SERVICE
 
 proof_runtime:
   child_ready_wait_sec: 300
