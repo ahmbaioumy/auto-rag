@@ -242,11 +242,20 @@ def _revoke_acl(grant: AclGrant, *, icacls_exe: str, timeout_sec: float) -> bool
     return proc.returncode == 0
 
 
-def has_sid_in_acl(path: Path, sid_str: str, *, icacls_exe: str = "icacls") -> bool:
-    """Return True if ``sid_str`` appears in ``icacls <path>`` output."""
+def has_sid_in_acl(
+    path: Path,
+    sid_str: str,
+    *,
+    icacls_exe: str = "icacls",
+    recursive: bool = False,
+) -> bool:
+    """Return True if ``sid_str`` appears in ``icacls <path>`` (or descendants when ``recursive=True``)."""
     if not path.exists():
         return False
-    proc = subprocess.run([icacls_exe, str(path)], capture_output=True, text=True, check=False)
+    cmd = [icacls_exe, str(path)]
+    if recursive and path.is_dir():
+        cmd.append("/T")
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     return sid_str.lower() in (proc.stdout + proc.stderr).lower()
 
 
@@ -411,7 +420,6 @@ class AppContainerWorker:
         with self._lock:
             if self._torn_down:
                 return {"already_torn_down": True}
-            self._torn_down = True
 
         kernel32 = ctypes.windll.kernel32
         still_active = int(_setting(self._svc, "win32_still_active"))
@@ -446,12 +454,18 @@ class AppContainerWorker:
         for grant in reversed(self.grants):
             if _revoke_acl(grant, icacls_exe=icacls_exe, timeout_sec=icacls_timeout):
                 revoked += 1
-            if has_sid_in_acl(grant.path, self.sid_str, icacls_exe=icacls_exe):
+            if has_sid_in_acl(
+                grant.path, self.sid_str, icacls_exe=icacls_exe, recursive=grant.is_dir
+            ):
                 remaining.append(str(grant.path))
 
         hr = _delete_profile(self.profile_name)
         _free_sid(self._sid_ptr)
         self._sid_ptr = None
+
+        with self._lock:
+            if not remaining and hr == 0:
+                self._torn_down = True
 
         return {
             "exit_code": int(code.value),
@@ -509,7 +523,8 @@ def launch_worker(
     attr_initialized = False
     profile_created = False
 
-    def _cleanup_partial() -> None:
+    def _cleanup_partial() -> list[str]:
+        cleanup_issues: list[str] = []
         _close_handle(stdin_r)
         _close_handle(stdin_w)
         _close_handle(stdout_r)
@@ -526,15 +541,18 @@ def launch_worker(
             ctypes.windll.kernel32.DeleteProcThreadAttributeList(attr_buf)
         for grant in reversed(grants):
             try:
-                _revoke_acl(grant, icacls_exe=icacls_exe, timeout_sec=icacls_timeout)
+                if not _revoke_acl(grant, icacls_exe=icacls_exe, timeout_sec=icacls_timeout):
+                    cleanup_issues.append(str(grant.path))
             except Exception:
-                pass
+                cleanup_issues.append(str(grant.path))
         if profile_created:
             try:
-                _delete_profile(prof)
+                if _delete_profile(prof) != 0:
+                    cleanup_issues.append(prof)
             except Exception:
-                pass
+                cleanup_issues.append(prof)
         _free_sid(sid_ptr)
+        return cleanup_issues
 
     try:
         sid_ptr, sid_str = _create_or_derive_profile(
@@ -547,41 +565,26 @@ def launch_worker(
         dir_m, file_m = str(_setting(svc, "dir_grant_m")), str(_setting(svc, "file_grant_m"))
         grant_err = _err(svc, "icacls_grant")
 
-        for target in (*runtime_dirs, *model_dirs):
-            grants.append(
-                _grant_acl(
-                    Path(target),
-                    sid_str,
-                    dir_rights=dir_rx,
-                    file_rights=file_rx,
-                    icacls_exe=icacls_exe,
-                    timeout_sec=icacls_timeout,
-                    grant_err=grant_err,
-                )
-            )
-        for target in input_dirs:
-            grants.append(
-                _grant_acl(
-                    Path(target),
-                    sid_str,
-                    dir_rights=dir_r,
-                    file_rights=file_r,
-                    icacls_exe=icacls_exe,
-                    timeout_sec=icacls_timeout,
-                    grant_err=grant_err,
-                )
-            )
-        grants.append(
+        def _record_and_grant(target: Path, dir_rights: str, file_rights: str) -> None:
+            # Record BEFORE calling icacls so a mid-tree /T failure is always rolled back.
+            is_dir = target.is_dir()
+            rights = dir_rights if is_dir else file_rights
+            grants.append(AclGrant(path=target, sid_str=sid_str, rights=rights, is_dir=is_dir))
             _grant_acl(
-                Path(work_dir),
+                target,
                 sid_str,
-                dir_rights=dir_m,
-                file_rights=file_m,
+                dir_rights=dir_rights,
+                file_rights=file_rights,
                 icacls_exe=icacls_exe,
                 timeout_sec=icacls_timeout,
                 grant_err=grant_err,
             )
-        )
+
+        for target in (*runtime_dirs, *model_dirs):
+            _record_and_grant(Path(target), dir_rx, file_rx)
+        for target in input_dirs:
+            _record_and_grant(Path(target), dir_r, file_r)
+        _record_and_grant(Path(work_dir), dir_m, file_m)
 
         pipe_err = _err(svc, "create_pipe")
         handle_err = _err(svc, "set_handle_info")
@@ -713,8 +716,11 @@ def launch_worker(
         _cleanup_partial()
         raise
     except Exception as exc:
-        _cleanup_partial()
-        refuse(svc, "MSG-DOC-12", reason=f"{type(exc).__name__}: {exc}")
+        issues = _cleanup_partial()
+        detail = f"{type(exc).__name__}: {exc}"
+        if issues:
+            detail = f"{detail}; cleanup={','.join(issues)}"
+        refuse(svc, "MSG-DOC-12", reason=detail)
 
 
 __all__ = [

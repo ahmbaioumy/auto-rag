@@ -114,6 +114,49 @@ class TestAppContainerWorkerLaunch(unittest.TestCase):
         self.assertEqual(caps.CapabilityCount, 0)
         self.assertIsNone(caps.Capabilities)
 
+    def test_partial_grant_failure_still_rolls_back_failing_directory(self) -> None:
+        """F3: a mid-tree /T icacls failure must still trigger /remove on that exact path."""
+        revoked_paths: list[Path] = []
+        calls = {"grant": 0}
+
+        def _fake_grant(path, *_a, **_kw):
+            calls["grant"] += 1
+            if calls["grant"] == 2:
+                raise OSError(5, "partial /T failure mid-tree")
+            return acw.AclGrant(path=path, sid_str="S-1-15-2-1", rights="(OI)(CI)(RX)", is_dir=True)
+
+        def _fake_revoke(grant, **_kw):
+            revoked_paths.append(grant.path)
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rt = root / "rt"
+            inp = root / "inp"
+            work = root / "work"
+            rt.mkdir()
+            inp.mkdir()
+            work.mkdir()
+            with (
+                mock.patch.object(acw, "_create_or_derive_profile", return_value=(None, "S-1-15-2-1")),
+                mock.patch.object(acw, "_grant_acl", side_effect=_fake_grant),
+                mock.patch.object(acw, "_revoke_acl", side_effect=_fake_revoke),
+                mock.patch.object(acw, "_delete_profile", return_value=0),
+            ):
+                with self.assertRaises(DocRefusal) as ctx:
+                    acw.launch_worker(
+                        executable=self.python_exe,
+                        args=["-B", "-c", "pass"],
+                        runtime_dirs=[rt],
+                        model_dirs=[],
+                        input_dirs=[inp],
+                        work_dir=work,
+                        svc=self.svc,
+                    )
+                self.assertEqual(ctx.exception.message_id, "MSG-DOC-12")
+            self.assertIn(inp, revoked_paths)
+            self.assertIn(rt, revoked_paths)
+
 
 if __name__ == "__main__":
     unittest.main()
