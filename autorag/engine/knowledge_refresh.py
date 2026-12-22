@@ -990,6 +990,12 @@ class RefreshCoordinator:
             existing_marks: dict[str, str],
             read_active_file: Callable[[str], bytes | None],
         ) -> tuple[dict[str, list[km.KnowledgeItem] | bytes], dict[str, str]]:
+            try:  # A5: the settings in force NOW, read under the commit lock (not the copy loaded when publish began)
+                cfg_now = self._config_service.load()
+                min_length_now = int(cfg_now.get("privacy.release_check_min_length"))
+            except Exception as exc:
+                _LOG.error("settings_unreadable_at_commit err=%s", type(exc).__name__)
+                raise ks.StoreRefusedError(_MSG_PRIVACY) from exc
             preserved = [i for i in existing_items if i.scope.get("source_id") not in updated_ids]
             new_marks = dict(existing_marks)
             existing_snaps: dict[str, str] = {}
@@ -1010,7 +1016,7 @@ class RefreshCoordinator:
                     new_snaps[cap.source_id] = cap.snapshot_at.isoformat()
                 else:
                     new_snaps.pop(cap.source_id, None)
-            hide_now = self._hide_list(cfg, read_active_file)
+            hide_now = self._hide_list(cfg_now, read_active_file)
             for cap in captures:
                 fields = self._capture_wm_fields.get(cap.source_id)
                 raw_mark = cap.cursor.watermark
@@ -1037,7 +1043,7 @@ class RefreshCoordinator:
                 # GATE IN: the one checkpoint before storage. Neither the value nor the NAME of a hidden field stays in an
                 # item, at any level; hashes are recomputed after cleaning.
                 record = sensitive.hidden_value_record(
-                    [v for _, v in captured[source_id][2]], _new_salt(), min_length=min_length
+                    [v for _, v in captured[source_id][2]], _new_salt(), min_length=min_length_now
                 )
                 records[source_id] = record
                 judged_items.extend(own)
@@ -1081,12 +1087,12 @@ class RefreshCoordinator:
             }
             classification_rows.update(
                 self._classify_published_sources(
-                    preserved + judged_items, updated_ids, cfg, refreshed_ids=updated_ids, hidden_names=hide_now,
+                    preserved + judged_items, updated_ids, cfg_now, refreshed_ids=updated_ids, hidden_names=hide_now,
                     stored_items=merged_items,
                 )
             )
             for source_id in updated_ids:
-                self._record_hidden(classification_rows[source_id], captured[source_id], min_length)
+                self._record_hidden(classification_rows[source_id], captured[source_id], min_length_now)
             payload: dict[str, list[km.KnowledgeItem] | bytes] = {
                 ks.ITEMS_FILE_NAME: merged_items,
                 _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
