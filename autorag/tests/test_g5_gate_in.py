@@ -1,0 +1,169 @@
+"""Gate IN (autorag/engine/item_gate.py): one checkpoint every item passes before it is stored (Astra findings 2-6, top-PM design)."""
+
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from autorag.engine import config as cfg_mod
+from autorag.engine import item_gate
+from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_store as ks
+from autorag.engine import sensitive
+from autorag.tests.fixtures.g5.refresh_cases import SYNTHETIC_PRINCIPALS
+from autorag.tests.test_g5_refresh import _assert_hidden_absent, _kr, _store_settings, _stored_parsed
+
+_HIDDEN = ("customer_id", "birth")
+
+
+def _rich_item() -> km.KnowledgeItem:
+    """Every level an item has carries a hidden NAME or VALUE: scope, grain, dates, source, provenance, content."""
+    return km.KnowledgeItem(
+        item_id="ev-Cedar Desk", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
+        subject="Queue of Cedar Desk", scope={"source_id": "src_r", "column": "fact", "region": "Cedar Desk", "customer_id": "x"},
+        grain=km.Grain(keys=["customer_id", "fact"], time_grain="day"),
+        effective_from=date(1990, 5, 17), effective_to=date(2030, 1, 1),
+        source=km.ItemSource(kind="sql", locator="src_r", file="customer_id Cedar Desk.csv", hidden_refs=["customer_id", "ref-1"]),
+        provenance=km.Provenance(item_sha256="a" * 64, inputs=[km.InputHash(name="customer_id export", sha256="b" * 64)]),
+        content={"text": "Queue Elm", "row": {"customer_id": "Cedar Desk", "birth": "1990-05-17", "fact": "open"}},
+    )
+
+
+def _record(*values: str) -> dict:
+    return sensitive.hidden_value_record(values, "test-salt", min_length=4)
+
+
+def test_gate_rules_name_every_model_field() -> None:
+    assert set(item_gate.ITEM_RULES) == set(km.KnowledgeItem.model_fields)
+    assert set(item_gate.SOURCE_RULES) == set(km.ItemSource.model_fields)
+    assert set(item_gate.PROVENANCE_RULES) == set(km.Provenance.model_fields)
+    assert set(item_gate.INPUT_RULES) == set(km.InputHash.model_fields)
+    assert set(item_gate.GRAIN_RULES) == set(km.Grain.model_fields)
+
+
+@pytest.mark.parametrize("table", ["ITEM_RULES", "SOURCE_RULES", "PROVENANCE_RULES", "INPUT_RULES", "GRAIN_RULES"])
+def test_gate_in_refuses_a_model_field_without_a_rule(monkeypatch: pytest.MonkeyPatch, table: str) -> None:
+    rules = getattr(item_gate, table)
+    monkeypatch.delitem(rules, next(iter(rules)))
+    with pytest.raises(item_gate.GateRefused) as refused:
+        item_gate.gate_in([_rich_item()], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=_record("Cedar Desk"))
+    assert refused.value.message_id == "MSG-PRV-01"
+
+
+def test_gate_in_cleans_every_level_name_and_value() -> None:
+    [out] = item_gate.gate_in([_rich_item()], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=_record("Cedar Desk", "1990-05-17"))
+    parsed = out.model_dump(mode="json")
+    _assert_hidden_absent([parsed], names=("customer_id", "birth"), values=("Cedar Desk", "1990-05-17"))
+    assert out.effective_from is None  # a date that came from a data column and matches a hidden value is a data value
+    assert out.effective_to == date(2030, 1, 1)  # another date stays
+    assert out.scope["source_id"] == "src_r" and out.scope["column"] == "fact"  # the join key and clean scope stay
+    assert out.item_id == "src_r-h1" and out.kind == "definition" and out.version == 1  # app-assigned fields stay
+    assert out.grain.keys == ["fact"] and out.grain.time_grain == "day"
+    assert out.source is not None and out.source.hidden_refs == ["ref-1"] and out.source.kind == "sql"
+    assert out.content["row"] == {"fact": "open"}
+
+
+def test_gate_in_recomputes_hashes_after_cleaning() -> None:
+    item = _rich_item()
+    [out] = item_gate.gate_in([item], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=_record("Cedar Desk", "1990-05-17"))
+    expected = km.item_sha256({
+        "kind": out.kind, "subject": out.subject, "scope": out.scope, "grain": out.grain.model_dump(mode="json"),
+        "additivity": out.additivity, "authority": out.authority, "owner": out.owner, "trust_level": out.trust_level,
+        "content": out.content,
+    })
+    assert out.content_sha256 == expected and out.content_sha256 != item.content_sha256
+    assert out.provenance is not None and out.provenance.item_sha256 != "a" * 64  # a hash over the old raw data is not kept
+    assert [h.sha256 for h in out.provenance.inputs] == ["b" * 64]  # an input hash the app computed itself is kept
+
+
+def test_gate_in_leaves_a_clean_item_untouched() -> None:
+    item = _rich_item().model_copy(update={
+        "item_id": "ev-1", "subject": "queue", "effective_from": None, "grain": km.Grain(keys=["fact"]),
+        "scope": {"source_id": "src_r"}, "source": km.ItemSource(kind="sql", locator="src_r"),
+        "provenance": km.Provenance(item_sha256="a" * 64),
+        "content": {"text": "Queue Elm", "row": {"fact": "open"}},
+    })
+    [out] = item_gate.gate_in([item], source_id="src_r", hidden_names=frozenset(_HIDDEN), record=_record("Cedar Desk"))
+    assert out == item
+
+
+def test_published_ready_made_item_passes_the_gate_at_every_level(tmp_path: Path) -> None:
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    pub = coord.publish([coord.build_capture("src_r", [_rich_item()], "wm-1", "c1", complete=True)], "gate-1")
+    assert pub.published
+    parsed = _stored_parsed(store, pub.generation)
+    _assert_hidden_absent(parsed, names=("customer_id", "birth"), values=("Cedar Desk", "1990-05-17"))
+
+
+def test_cursor_is_cleaned_even_when_the_watermark_is_already_hashed(tmp_path: Path) -> None:
+    """Astra finding 4: a hashed watermark used to end the clean-up early, so the cursor kept the raw hidden value."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: _HIDDEN)
+    cap = coord.build_capture("src_r", [_rich_item()], "wm-1", "page after Cedar Desk", complete=True)  # origin unknown: hashed
+    assert cap.cursor.watermark.startswith("wm-h-")
+    assert coord.publish([cap], "gate-2").published
+    cursor, mark, _ = store.source_cursors()["src_r"]
+    assert "cedar" not in (cursor or "").casefold() and "cedar" not in (mark or "").casefold()
+
+
+def test_unauthorized_caller_is_denied_when_an_item_has_no_source(tmp_path: Path) -> None:
+    """Astra finding 5: the denial path used to read items and dereference item.source.kind (None) before refusing."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_r",))
+    coord = kr.RefreshCoordinator(store, hidden_names_loader=lambda cfg, reader: ())
+    loose = km.KnowledgeItem(
+        item_id="ev-loose", kind="definition", authority="data_evidence", trust_level="verified", owner="system", subject="loose",
+        scope={"source_id": "src_r"}, content={"text": "Queue Elm", "row": {"fact": "open"}}, traceable=False,
+    )
+    assert coord.publish([coord.build_capture("src_r", [loose], "wm-1", "c1", complete=True)], "gate-3").published
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=lambda cfg, reader: ())
+    from autorag.engine import refresh_contract as rc
+
+    ask = lambda caller: orch.answer(  # noqa: E731
+        "Q?", caller, source_ids=("src_r",), mode=rc.FreshnessMode.HISTORICAL, now=datetime.now(timezone.utc), max_age_hours=4.0
+    )
+    denied = ask("bob")  # no permission: the plain denial, whatever the items look like
+    assert not denied.allowed and denied.message_id == "MSG-ACL-01" and denied.handoff is None
+    ask("alice")  # an allowed caller does not crash on an item without a source either
+
+
+class _FlipConfig(cfg_mod.ConfigService):
+    """The first load is the stock config; every later load has the table `cedar_table` hidden (the admin just did it)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+
+    def load(self):  # type: ignore[override]
+        self.calls += 1
+        config = super().load()
+        if self.calls == 1:
+            return config
+        data = config.to_dict()
+        data["auto_build"]["excluded_tables"] = ["cedar_table"]
+        return self._validate_and_build(data, unlocked_proof_keys=frozenset())
+
+
+def test_publish_reads_the_hide_list_fresh_inside_the_commit_lock(tmp_path: Path) -> None:
+    """Astra finding 6 / A5: publish loaded the config once at its top, so a hide made during the commit wait was missed."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    service = _FlipConfig()
+    coord = kr.RefreshCoordinator(store, config_service=service)
+    item = _rich_item().model_copy(update={
+        "item_id": "ev-1", "subject": "queue", "effective_from": None, "grain": km.Grain(keys=["fact"]),
+        "scope": {"source_id": "src_r"}, "source": km.ItemSource(kind="sql", locator="src_r"),
+        "provenance": km.Provenance(item_sha256="a" * 64),
+        "content": {"text": "Queue in cedar_table", "row": {"fact": "open"}},
+    })
+    pub = coord.publish([coord.build_capture("src_r", [item], "wm-1", "c1", complete=True)], "gate-4")
+    assert pub.published and service.calls >= 2
+    assert "cedar_table" not in json.dumps(_stored_parsed(store, pub.generation))
