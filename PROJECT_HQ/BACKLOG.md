@@ -41,7 +41,7 @@ Review findings outside the gate-blocking quality bar are tracked here with file
 | BL-G8-01 | post-POC | Chat uploads / Attach button | `WO-G8-UI-plan-v3.md` (OUT); `ACCESS_CONTRACT.md:145` | top PM, Dr.RAG audit 6 | open |
 | BL-G8-02 | post-POC | Charts (bundled Chart.js) | `WO-G8-UI-plan-v3.md` (OUT); `REUSE_MAP.md:28` | top PM, Dr.RAG audit 6 | open |
 | BL-G8-03 | post-POC | Full knowledge explorer (POC keeps the read-only summary) | `WO-G8-UI-plan-v3.md` (OUT); `ACCESS_CONTRACT.md:147` | top PM, Dr.RAG audit 6 | open |
-| BL-G9-02 | G8/G10 | 5 wrong passwords end the session: note for G8 UI and G10 manual (session-end behaviour) | G9 rulings, top PM 2026-12-22 | top PM | open |
+| BL-G9-08 | G8/G10 | 5 wrong passwords end the session: note for G8 UI and G10 manual (session-end behaviour; renumbered from duplicate BL-G9-02, HOLD-G9-7-NATIVE-CHILD keeps BL-G9-02) | G9 rulings, top PM 2026-12-22 | top PM | open |
 | BL-G4-01 | G4 | Later G4 test ideas after the oracle freeze go to builder tests or this list; no more oracle rounds unless one shows a wrong expected answer | G4 freeze rule, top PM 2026-12-22 | top PM | open |
 | BL-G5-07 | G5 | If the "refused after hide: auto re-refresh once" rule is large, ship the admin message "refresh again" only and keep the auto re-refresh here | G5 rulings, top PM 2026-12-22 | top PM | open |
 | BL-G5-08 | G5 | Named limits (not blocking): exit items 2, 6, 8 of the G5 limits ruling; free-text documents are a named limit owned by G9 | G5 limits, top PM 2026-12-22 | top PM | open |
