@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
+from sqlalchemy import inspect as sqlalchemy_inspect
+
 from autorag.engine import discovery
 from autorag.engine import knowledge_import as ki
 from autorag.engine import knowledge_model as km
@@ -21,14 +23,82 @@ from autorag.engine import knowledge_store as ks
 from autorag.engine import refresh_contract as rc
 from autorag.engine import sensitive
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig, get_engine_setting, get_message
+from autorag.engine.sql_connector import ReadOnlySqlConnector
 
 _SNAPSHOTS_FILE_NAME = "source_snapshots.json"
 _DISCOVERY_SNAPSHOT_NAME = "snapshot.json"
+_SOURCE_CLASSIFICATIONS_NAME = "source_classifications.json"
 _HIDDEN_NAMES_NAME = "hidden_names.json"
 _RUN_FAILED = "failed"
 _DEFAULT_ACL_VERSION = "v0"
 _MSG_PRIVACY = "MSG-PRV-01"
 _UNSET = object()
+
+
+def _source_fields(items: Sequence[km.KnowledgeItem]) -> tuple[dict[str, list[Any]], bool]:
+    """Extract the declared source columns and sampled values from published items."""
+    fields: dict[str, list[Any]] = {}
+    complete = True
+
+    def add(name: Any, values: Any = None) -> None:
+        nonlocal complete
+        if not isinstance(name, str) or not name.strip():
+            complete = False
+            return
+        bucket = fields.setdefault(name.strip(), [])
+        if isinstance(values, (list, tuple)):
+            bucket.extend(v for v in values if v is not None)
+        elif values is not None:
+            bucket.append(values)
+
+    for item in items:
+        scope = item.scope
+        content = item.content
+        for key in ("field", "column", "measure", "dimension"):
+            if scope.get(key):
+                add(scope[key], content.get("value", content.get("sample")))
+        for key in ("fields", "columns", "dimensions"):
+            raw = scope.get(key, content.get(key))
+            if raw is None:
+                continue
+            entries = raw if isinstance(raw, (list, tuple)) else [raw]
+            for entry in entries:
+                if isinstance(entry, Mapping):
+                    name = entry.get("name") or entry.get("column") or entry.get("field")
+                    add(name, entry.get("values", entry.get("value", entry.get("sample"))))
+                else:
+                    add(entry)
+        schema = content.get("schema")
+        if isinstance(schema, Mapping):
+            for name, meta in schema.items():
+                if isinstance(meta, Mapping):
+                    add(name, meta.get("values", meta.get("value", meta.get("sample"))))
+                else:
+                    add(name)
+        row = content.get("row") or content.get("values")
+        if isinstance(row, Mapping):
+            for name, value in row.items():
+                add(name, value)
+    return fields, complete
+
+
+def _classification_hashes(source_id: str, items: Sequence[km.KnowledgeItem]) -> tuple[str, str, dict[str, list[Any]], bool]:
+    fields, complete = _source_fields(items)
+    schema_doc = {"source_id": source_id, "columns": sorted(fields, key=km.normalize_hidden_name)}
+    normalized_items = []
+    for item in sorted(items, key=lambda it: it.item_id):
+        item_doc = item.model_dump(mode="json")
+        # The store assigns its own monotonically increasing version during
+        # publish. Version is generation metadata, not source content.
+        item_doc.pop("version", None)
+        normalized_items.append(item_doc)
+    content_doc = {
+        "source_id": source_id,
+        "items": normalized_items,
+    }
+    schema_hash = hashlib.sha256(json.dumps(schema_doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+    content_hash = hashlib.sha256(json.dumps(content_doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+    return content_hash, schema_hash, fields, complete
 
 
 @dataclass(frozen=True)
@@ -253,6 +323,8 @@ class RefreshCoordinator:
     ) -> None:
         self.store = store
         self._config_service = config_service or ConfigService()
+        self._capture_discovery: dict[str, tuple[discovery.Snapshot | None, str, bool]] = {}
+        self._capture_sql_schema: dict[str, tuple[list[dict[str, Any]], dict[str, Any], bool]] = {}
 
     def build_capture(
         self,
@@ -364,6 +436,7 @@ class RefreshCoordinator:
         snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
         """Capture a SQL table using keyset pagination with limit+1 truncation detection."""
+        self._capture_sql_schema.pop(source_id, None)
         cfg = self._config_service.load()
         eff_page_size = int(page_size) if page_size is not None else int(cfg.get("refresh_capture.default_sql_page_size"))
         lookahead = int(cfg.get("refresh_capture.lookahead_rows"))
@@ -434,16 +507,171 @@ class RefreshCoordinator:
             snapshot_at=snapshot_at,
         )
         if cap.completeness != rc.Completeness.COMPLETE:
+            self._capture_discovery[source_id] = (None, table, False)
             return cap
         wm = watermark_fn(all_rows)
         cur_val = f"cur-{len(all_rows)}-{wm}"
-        return rc.SourceCapture(
+        result = rc.SourceCapture(
             source_id=cap.source_id,
             pages=cap.pages,
             cursor=rc.SourceCursor(source_id=source_id, cursor=cur_val, watermark=wm),
             completeness=rc.Completeness.COMPLETE,
             snapshot_at=cap.snapshot_at,
         )
+        try:
+            schema_fields, schema_sampling = self._discover_sql_schema(connector, table, cfg, len(all_rows))
+            self._capture_sql_schema[source_id] = (schema_fields, schema_sampling, True)
+        except Exception:
+            self._capture_sql_schema[source_id] = ([], {}, False)
+        try:
+            catalog_tables: Collection[str] = ()
+            catalog_page_rows: int | None = None
+            # The catalog is read over the source's own connection, so that connection's settings gate and
+            # cap it. The coordinator's settings can differ (e.g. SQL Server not enabled there).
+            conn_cfg = getattr(connector, "_config", cfg)
+            if getattr(connector, "_dialect", "sqlite") != "sqlite":
+                catalog_tables = tuple(str(t) for t in self._config_service.engine_setting("discovery_catalog", "sqlserver_tables"))
+                # A page larger than the connection's row cap would be cut silently and read as complete.
+                catalog_page_rows = min(
+                    int(self._config_service.engine_setting("discovery_catalog", "catalog_page_rows")),
+                    int(conn_cfg.get("sources.max_rows_per_query")),
+                )
+            catalog = ReadOnlySqlConnector(
+                engine=connector._engine,
+                dialect=connector._dialect,
+                allowed_tables=catalog_tables,
+                config=conn_cfg,
+                egress_guard=connector._egress_guard,
+                config_service=self._config_service,
+                audit_store=getattr(connector, "_audit_store", None),
+                executor=getattr(connector, "_executor", None) if connector._engine is None else None,
+            )
+            catalog_status = catalog.test_connection()
+            if not catalog_status.ok:
+                raise ValueError("SQL catalog connector verification failed")
+            snap = discovery.scan(
+                catalog,
+                data_connector_factory=lambda allowed: connector,
+                config_service=self._config_service,
+                config=cfg,
+                catalog_page_rows=catalog_page_rows,
+            )
+            self._capture_discovery[source_id] = (snap, table, True)
+            direct_schema = self._capture_sql_schema.get(source_id)
+            # The items must list every column of the source table, not only the captured ones: the
+            # schema hash written at publish is rebuilt from this list when an answer is checked.
+            leaf = table.split(".")[-1].strip("[]`\"").casefold()
+            scanned = [t for t in snap.tables if t.name.casefold() == leaf]
+            if direct_schema and direct_schema[2]:
+                schema_names = [str(field["name"]) for field in direct_schema[0]]
+            elif len(scanned) == 1:
+                schema_names = [col.name for col in scanned[0].columns]
+            else:
+                schema_names = [str(name) for name in columns]
+            schema = {name: None for name in schema_names}
+            updated_pages: list[rc.CapturedPage] = []
+            for page in result.pages:
+                enriched: list[km.KnowledgeItem] = []
+                for raw_item in page.records:
+                    item = raw_item
+                    if isinstance(item, km.KnowledgeItem):
+                        content = dict(item.content)
+                        content["schema"] = schema
+                        item = item.model_copy(update={"content": content})
+                    enriched.append(item)
+                updated_pages.append(rc.CapturedPage(
+                    source_id=page.source_id, records=tuple(enriched), next_cursor=page.next_cursor, complete=page.complete
+                ))
+            result = rc.SourceCapture(
+                source_id=result.source_id, pages=tuple(updated_pages), cursor=result.cursor,
+                completeness=result.completeness, snapshot_at=result.snapshot_at,
+            )
+        except Exception:
+            self._capture_discovery[source_id] = (None, table, False)
+            direct_schema = self._capture_sql_schema.get(source_id)
+            if direct_schema is not None and direct_schema[2] and direct_schema[0]:
+                schema = {str(field["name"]): None for field in direct_schema[0]}
+                updated_pages = []
+                for page in result.pages:
+                    enriched = []
+                    for raw_item in page.records:
+                        item = raw_item
+                        if isinstance(item, km.KnowledgeItem):
+                            content = dict(item.content)
+                            content["schema"] = schema
+                            item = item.model_copy(update={"content": content})
+                        enriched.append(item)
+                    updated_pages.append(rc.CapturedPage(
+                        source_id=page.source_id, records=tuple(enriched), next_cursor=page.next_cursor, complete=page.complete
+                    ))
+                result = rc.SourceCapture(
+                    source_id=result.source_id, pages=tuple(updated_pages), cursor=result.cursor,
+                    completeness=result.completeness, snapshot_at=result.snapshot_at,
+                )
+        return result
+
+    def _discover_sql_schema(
+        self,
+        connector: Any,
+        table: str,
+        cfg: EngineConfig,
+        population_rows: int,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Read checked column metadata and bounded value samples through the verified SQL connector."""
+        engine = getattr(connector, "_engine", None)
+        if engine is None or not getattr(connector, "_connection_verified", False):
+            raise ValueError("SQL connector is not verified")
+        parts = [part.strip().strip("[]`\"") for part in str(table).split(".")]
+        if not parts or len(parts) > 2 or any(not part or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", part) for part in parts):
+            raise ValueError("Unidentifiable SQL table")
+        table_name = parts[-1]
+        schema_name = parts[-2] if len(parts) == 2 else None
+        inspected = sqlalchemy_inspect(engine).get_columns(table_name, schema=schema_name)
+        if not inspected:
+            raise ValueError("SQL table has no readable columns")
+        quote = (lambda name: "[" + name.replace("]", "]]" ) + "]") if connector._dialect != "sqlite" else (lambda name: '"' + name.replace('"', '""') + '"')
+        table_ref = ".".join(quote(part) for part in parts)
+        sample_cap = int(self._config_service.engine_setting("discovery_catalog", "value_check_rows"))
+        min_rows = int(cfg.get("auto_build.min_value_check_rows"))
+        if connector._dialect == "tsql":
+            sql = f"SELECT TOP {sample_cap} * FROM {table_ref}"
+        else:
+            sql = f"SELECT * FROM {table_ref} LIMIT {sample_cap}"
+        sampled_rows = connector.execute_query(sql)
+        policy = sensitive.build_policy(cfg, self._config_service)
+        fields: list[dict[str, Any]] = []
+        for column in inspected:
+            name = str(column.get("name") or "")
+            if not name:
+                raise ValueError("SQL column name unreadable")
+            values: list[Any] = []
+            for row in sampled_rows:
+                found = next((value for key, value in row.items() if str(key).casefold() == name.casefold()), None)
+                if found is not None:
+                    values.append(found)
+            if policy.name_match(name):
+                verdict_sensitive, reason = True, "name"
+            elif values and len(values) < min_rows:
+                verdict_sensitive, reason = True, "too_few_values"
+            else:
+                verdict = policy.classify_column(name, values)
+                verdict_sensitive, reason = bool(verdict.sensitive), verdict.reason
+            fields.append({
+                "name": name,
+                "type_name": str(column.get("type") or "unknown"),
+                "checked": True,
+                "unreadable": False,
+                "sensitive": verdict_sensitive,
+                "reason": reason,
+            })
+        return fields, {
+            "method": "read-only SQL connector schema and bounded sample",
+            "sampled_rows": len(sampled_rows),
+            "population_rows": int(population_rows),
+            "sample_limit": sample_cap,
+            "minimum_non_null_rows": min_rows,
+            "rule": "name match is sensitive; fewer than minimum non-null sample rows is sensitive; otherwise SensitivePolicy value classification",
+        }
 
     @staticmethod
     def _validate_capture(
@@ -478,6 +706,101 @@ class RefreshCoordinator:
                 if page.next_cursor is not None or not page.complete:
                     return False
         return True
+
+    def _classify_published_sources(
+        self,
+        items: Sequence[km.KnowledgeItem],
+        source_ids: Collection[str],
+        cfg: EngineConfig,
+        *,
+        refreshed_ids: Collection[str] = (),
+    ) -> dict[str, dict[str, Any]]:
+        """Classify the exact item set that will be installed in a generation."""
+        grouped: dict[str, list[km.KnowledgeItem]] = {str(src): [] for src in source_ids}
+        for item in items:
+            src = str(item.scope.get("source_id") or "")
+            if src in grouped:
+                grouped[src].append(item)
+        results: dict[str, dict[str, Any]] = {}
+        try:
+            policy = sensitive.build_policy(cfg, self._config_service)
+            policy_error = False
+        except Exception:
+            policy = None
+            policy_error = True
+        for source_id, source_items in grouped.items():
+            content_hash, schema_hash, columns, complete = _classification_hashes(source_id, source_items)
+            fields: list[dict[str, Any]] = []
+            sampling: dict[str, Any] | None = None
+            reason = None
+            state = "unknown"
+            try:
+                if policy_error:
+                    raise RuntimeError("classification policy unavailable")
+                discovery_entry = self._capture_discovery.get(source_id) if source_id in refreshed_ids else None
+                if discovery_entry is not None:
+                    snap, target_table, scan_ok = discovery_entry
+                    matches = [] if snap is None else [t for t in snap.tables if t.name.casefold() == target_table.split(".")[-1].strip("[]`\"").casefold()]
+                    blocked = {"not_checked", "limit_reached", "scan_possibly_incomplete", "catalog_query_denied"}
+                    if not scan_ok or len(matches) != 1 or any(b.reason_id in blocked for b in (snap.blind_spots if snap else [])):
+                        reason = "incomplete"
+                    else:
+                        source_columns = matches[0].columns
+                        if not source_columns or any(not col.checked or col.unreadable for col in source_columns):
+                            reason = "incomplete"
+                        else:
+                            sampling = {
+                                "method": "discovery.scan",
+                                "sampled_rows": len(matches[0].samples),
+                                "population_rows": matches[0].row_count,
+                            }
+                            for col in source_columns:
+                                fields.append({"name": col.name, "sensitive": bool(col.sensitive), "reason": col.sensitive_reason})
+                            state = "has" if any(row["sensitive"] for row in fields) else "clean"
+                            schema_hash = hashlib.sha256(json.dumps(
+                                {"source_id": source_id, "columns": sorted((row["name"] for row in fields), key=km.normalize_hidden_name)},
+                                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                            ).encode("utf-8")).hexdigest()
+                    if state == "unknown":
+                        direct = self._capture_sql_schema.get(source_id)
+                        if direct is not None and direct[2] and direct[0]:
+                            fields = direct[0]
+                            sampling = direct[1]
+                            state = "has" if any(row["sensitive"] for row in fields) else "clean"
+                            reason = None
+                            schema_hash = hashlib.sha256(json.dumps(
+                                {"source_id": source_id, "columns": sorted((row["name"] for row in fields), key=km.normalize_hidden_name)},
+                                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                            ).encode("utf-8")).hexdigest()
+                elif source_id not in refreshed_ids:
+                    reason = "not_classified"
+                elif not complete or not columns:
+                    reason = "not_classified"
+                else:
+                    sampling = {
+                        "method": "sensitive.classify_column over published item fields",
+                        "sampled_values": sum(len(values) for values in columns.values()),
+                    }
+                    for name, values in columns.items():
+                        assert policy is not None
+                        verdict = policy.classify_column(name, values)
+                        fields.append({"name": name, "sensitive": bool(verdict.sensitive), "reason": verdict.reason})
+                    sensitive_names = [row["name"] for row in fields if row["sensitive"]]
+                    state = "has" if sensitive_names else "clean"
+            except Exception:
+                fields = []
+                state = "unknown"
+                reason = "classification_failed"
+            results[source_id] = {
+                "source_id": source_id,
+                "state": state,
+                "reason": reason,
+                "fields": fields,
+                "sampling": sampling,
+                "content_sha256": content_hash,
+                "schema_sha256": schema_hash,
+            }
+        return results
 
     def publish(self, captures: Sequence[rc.SourceCapture], run_id: str) -> rc.PublicationResult:
         cfg = self._config_service.load()
@@ -520,9 +843,30 @@ class RefreshCoordinator:
                 else:
                     new_snaps.pop(cap.source_id, None)
             merged_items = preserved + new_items
+            source_ids = set(new_marks) | updated_ids | {
+                str(item.scope["source_id"]) for item in merged_items if item.scope.get("source_id")
+            }
+            prior_classifications: dict[str, Any] = {}
+            raw_classifications = read_active_file(_SOURCE_CLASSIFICATIONS_NAME)
+            if raw_classifications is not None:
+                try:
+                    loaded = json.loads(raw_classifications.decode("utf-8"))
+                    if isinstance(loaded, dict):
+                        prior_classifications = loaded
+                except Exception:
+                    prior_classifications = {}
+            classification_rows = {
+                source_id: prior_classifications[source_id]
+                for source_id in source_ids - updated_ids
+                if source_id in prior_classifications
+            }
+            classification_rows.update(
+                self._classify_published_sources(merged_items, updated_ids, cfg, refreshed_ids=updated_ids)
+            )
             payload: dict[str, list[km.KnowledgeItem] | bytes] = {
                 ks.ITEMS_FILE_NAME: merged_items,
                 _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
+                _SOURCE_CLASSIFICATIONS_NAME: json.dumps(classification_rows, sort_keys=True, ensure_ascii=False).encode("utf-8"),
             }
             for carried in (_DISCOVERY_SNAPSHOT_NAME, _HIDDEN_NAMES_NAME):
                 carried_bytes = read_active_file(carried)
@@ -548,6 +892,18 @@ class RefreshCoordinator:
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             msg_id = exc.message_id if isinstance(exc, ks.StoreRefusedError) and exc.message_id else "MSG-PRV-01"
             return rc.PublicationResult(False, self.store.active_generation(), (), run_id, message_id=msg_id)
+        try:
+            with self.store.reader_for(pub.gen_id) as reader:
+                raw_classifications = json.loads(reader.read_file(_SOURCE_CLASSIFICATIONS_NAME).decode("utf-8"))
+            for source_id, row in raw_classifications.items():
+                if row.get("state") == "unknown":
+                    self.store._audit(
+                        "privacy_source_classification_refused", "PRV-CLASSIFY-01",
+                        source_id=source_id, reason=row.get("reason") or "incomplete",
+                        field_names=[f.get("name") for f in row.get("fields", []) if f.get("name")],
+                    )
+        except Exception:
+            pass
         return rc.PublicationResult(True, pub.gen_id, tuple(cursors), run_id)
 
     def catch_up_missed_runs(
@@ -590,83 +946,55 @@ class AnswerOrchestrator:
         self._cache_lock = threading.Lock()
 
     @staticmethod
-    def _source_customer_classification(
-        policy: sensitive.SensitivePolicy,
-        snapshot: discovery.Snapshot | None,
+    def _privacy_judgement(
+        classifications: Mapping[str, Any],
         items: Sequence[km.KnowledgeItem],
         source_ids: Collection[str],
-        covered_source_ids: Collection[str] = (),
-    ) -> dict[str, tuple[str, frozenset[str]]]:
-        """Classify each requested source as has-fields, clean, or unknown.
-
-        A discovery snapshot has no source identifier in its schema, so it can
-        prove coverage only for a single-source request. Incomplete discovery
-        is unknown; a caller or loader cannot turn it into clean.
-        """
+        effective_hidden: Collection[str],
+    ) -> list[dict[str, Any]]:
+        """One fail-closed judgement for file, loader, and cache-hit paths."""
         targets = {str(src) for src in source_ids if str(src).strip()}
+        hidden = {km.normalize_hidden_name(str(name)) for name in effective_hidden if str(name).strip()}
+        refusals: list[dict[str, Any]] = []
         if not targets:
-            return {}
-        detected: dict[str, set[str]] = {src: set() for src in targets}
+            return [{"source_id": "", "reason": "not_classified", "field_names": []}]
+        by_source: dict[str, list[km.KnowledgeItem]] = {src: [] for src in targets}
         for item in items:
             src = str(item.scope.get("source_id") or "")
-            if src not in targets:
+            if src in by_source:
+                by_source[src].append(item)
+        for source_id in sorted(targets):
+            row = classifications.get(source_id)
+            if not isinstance(row, Mapping):
+                refusals.append({"source_id": source_id, "reason": "not_classified", "field_names": []})
                 continue
-            if not item.usable and item.unusable_reason == get_message(ki.MSG_HIDDEN):
-                detected[src].add(str(item.scope.get("column") or item.subject or ""))
-            for key in ("field", "fields", "column", "columns", "measure", "dimension", "dimensions"):
-                val = item.scope.get(key)
-                if val and policy.name_match(str(val)):
-                    detected[src].add(str(val))
-            content = item.content
-            if content.get("sensitive") is True or content.get("hidden_refs"):
-                detected[src].update(str(v) for v in content.get("hidden_refs", ()) if v)
-            for key in ("field", "column", "measure_ref"):
-                val = content.get(key)
-                if val and policy.name_match(str(val)):
-                    detected[src].add(str(val))
-            for key in ("fields", "columns", "dimensions", "keys"):
-                seq = content.get(key)
-                if isinstance(seq, (list, tuple)):
-                    for entry in seq:
-                        if isinstance(entry, Mapping):
-                            if entry.get("sensitive") is True:
-                                detected[src].add(str(entry.get("name") or entry.get("column") or entry.get("field") or ""))
-                            name = entry.get("name") or entry.get("column") or entry.get("field")
-                            if name and policy.name_match(str(name)):
-                                detected[src].add(str(name))
-                        elif entry is not None and policy.name_match(str(entry)):
-                            detected[src].add(str(entry))
-            schema = content.get("schema")
-            if isinstance(schema, Mapping):
-                for col_name, col_meta in schema.items():
-                    if policy.name_match(str(col_name)):
-                        detected[src].add(str(col_name))
-                    if isinstance(col_meta, Mapping) and col_meta.get("sensitive") is True:
-                        detected[src].add(str(col_name))
-
-        snapshot_valid = False
-        snapshot_fields: set[str] = set()
-        covered = {str(src) for src in covered_source_ids}
-        blocking_spots = {"not_checked", "limit_reached", "scan_possibly_incomplete", "catalog_query_denied"}
-        if snapshot is not None and len(targets) == 1 and covered == targets and not any(
-            spot.reason_id in blocking_spots for spot in snapshot.blind_spots
-        ):
-            cols = [col for table in snapshot.tables for col in table.columns]
-            snapshot_valid = bool(cols) and all(col.checked and not col.unreadable for col in cols)
-            snapshot_fields = {
-                str(col.name) for col in cols if col.sensitive or policy.name_match(col.name)
-            }
-        result: dict[str, tuple[str, frozenset[str]]] = {}
-        for src in targets:
-            fields = set(detected[src])
-            if snapshot_valid:
-                fields.update(snapshot_fields)
-                result[src] = ("has" if fields else "clean", frozenset(fields))
-            elif fields:
-                result[src] = ("has", frozenset(fields))
-            else:
-                result[src] = ("unknown", frozenset())
-        return result
+            try:
+                content_hash, schema_hash, _, complete = _classification_hashes(source_id, by_source[source_id])
+                if not complete or not by_source[source_id] or row.get("state") == "unknown":
+                    refusals.append({
+                        "source_id": source_id,
+                        "reason": str(row.get("reason") or "incomplete"),
+                        "field_names": [f.get("name") for f in row.get("fields", []) if isinstance(f, Mapping) and f.get("name")],
+                    })
+                    continue
+                if row.get("content_sha256") != content_hash or row.get("schema_sha256") != schema_hash:
+                    refusals.append({"source_id": source_id, "reason": "incomplete", "field_names": []})
+                    continue
+                if row.get("state") not in {"clean", "has"}:
+                    refusals.append({"source_id": source_id, "reason": "not_classified", "field_names": []})
+                    continue
+                fields = [
+                    str(field["name"]) for field in row.get("fields", [])
+                    if isinstance(field, Mapping) and field.get("sensitive") and field.get("name")
+                ]
+                uncovered = [name for name in fields if km.normalize_hidden_name(name) not in hidden]
+                if row.get("state") == "has" and uncovered:
+                    refusals.append({"source_id": source_id, "reason": "field_not_hidden", "field_names": uncovered})
+                elif row.get("state") == "has" and not fields:
+                    refusals.append({"source_id": source_id, "reason": "incomplete", "field_names": []})
+            except Exception:
+                refusals.append({"source_id": source_id, "reason": "incomplete", "field_names": []})
+        return refusals
 
     def _resolve_hidden_names(
         self,
@@ -678,23 +1006,19 @@ class AnswerOrchestrator:
         source_ids: Collection[str] = (),
     ) -> frozenset[str]:
         caller_set = {str(n) for n in caller_hidden_names if str(n).strip()}
-        policy = sensitive.build_policy(cfg, self._config_service)
         snapshot: discovery.Snapshot | None = None
-        covered_source_ids: set[str] = set()
         pack_names: set[str] = set()
+        classifications: dict[str, Any] = {}
         if reader is not None:
             gen_dir = reader._store.gen_dir(reader.gen_id)  # noqa: SLF001
             manifest = json.loads((gen_dir / ks.MANIFEST_NAME).read_text(encoding="utf-8"))
             listed = set(manifest.get("files", {}))
             if _DISCOVERY_SNAPSHOT_NAME in listed or (gen_dir / _DISCOVERY_SNAPSHOT_NAME).exists():
                 snapshot = discovery.read_snapshot(reader.read_file(_DISCOVERY_SNAPSHOT_NAME))
-            if _SNAPSHOTS_FILE_NAME in listed or (gen_dir / _SNAPSHOTS_FILE_NAME).exists():
-                try:
-                    raw_sources = json.loads(reader.read_file(_SNAPSHOTS_FILE_NAME).decode("utf-8"))
-                    if isinstance(raw_sources, dict):
-                        covered_source_ids = {str(src) for src in raw_sources if raw_sources[src] is not None}
-                except Exception:
-                    covered_source_ids = set()
+            if _SOURCE_CLASSIFICATIONS_NAME in listed:
+                raw_classifications = json.loads(reader.read_file(_SOURCE_CLASSIFICATIONS_NAME).decode("utf-8"))
+                if isinstance(raw_classifications, dict):
+                    classifications = raw_classifications
             has_hide_list_file = _HIDDEN_NAMES_NAME in listed or (gen_dir / _HIDDEN_NAMES_NAME).exists()
             if has_hide_list_file:
                 loaded_json = json.loads(reader.read_file(_HIDDEN_NAMES_NAME).decode("utf-8"))
@@ -703,21 +1027,33 @@ class AnswerOrchestrator:
                 pack_names.update(str(n) for n in loaded_json if str(n).strip())
         if self._hidden_names_loader is not None:
             loaded = {str(n) for n in self._hidden_names_loader(cfg, reader) if str(n).strip()}
-            classifications = self._source_customer_classification(policy, snapshot, items, source_ids, covered_source_ids)
             effective = loaded | caller_set
-            if not classifications or any(status == "unknown" or (status == "has" and not fields) or
-                   (status == "has" and not all(any(km.normalize_hidden_name(n) == km.normalize_hidden_name(f) for n in effective) for f in fields))
-                   for status, fields in classifications.values()):
+            refusals = self._privacy_judgement(classifications, items, source_ids, effective)
+            if refusals:
+                self._record_privacy_refusals(reader, refusals)
                 raise ValueError(get_message("MSG-PRV-01"))
             return frozenset(effective)
-        classifications = self._source_customer_classification(policy, snapshot, items, source_ids, covered_source_ids)
         configured = set(ki.hidden_names(cfg, snapshot))
         effective = configured | pack_names | caller_set
-        if not classifications or any(status == "unknown" or (status == "has" and (not fields or not all(
-            any(km.normalize_hidden_name(n) == km.normalize_hidden_name(f) for n in effective) for f in fields
-        ))) for status, fields in classifications.values()):
+        refusals = self._privacy_judgement(classifications, items, source_ids, effective)
+        if refusals:
+            self._record_privacy_refusals(reader, refusals)
             raise ValueError(get_message("MSG-PRV-01"))
         return frozenset(effective)
+
+    @staticmethod
+    def _record_privacy_refusals(reader: ks.Reader | None, refusals: Sequence[Mapping[str, Any]]) -> None:
+        if reader is None:
+            return
+        for row in refusals:
+            try:
+                reader._store._audit(  # noqa: SLF001
+                    "privacy_answer_refused", "PRV-ANSWER-01",
+                    source_id=str(row.get("source_id") or ""), reason=str(row.get("reason") or "not_classified"),
+                    field_names=[str(name) for name in row.get("field_names", []) if str(name)],
+                )
+            except Exception:
+                pass
 
     def pin(self, generation: int | None) -> rc.GenerationPin:
         active = generation if generation is not None else (self.store.active_generation() or 0)
@@ -783,11 +1119,7 @@ class AnswerOrchestrator:
         try:
             cfg = self._config_service.load()
             mask_enabled = bool(cfg.get("privacy.mask_customer_data"))
-            effective_hidden = (
-                self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
-                if mask_enabled
-                else frozenset(str(n) for n in hidden_names if str(n).strip())
-            )
+            effective_hidden = self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
         except Exception:
             return None, items, set(), None, "MSG-PRV-01", True, frozenset()
 

@@ -65,7 +65,7 @@ def _make_item(rec: dict[str, str], *, version: int = 1) -> km.KnowledgeItem:
         trust_level="verified",
         owner="system",
         subject="synthetic queue",
-        scope={"source_id": rec["source_id"]},
+        scope={"source_id": rec["source_id"], "column": "queue_name"},
         content={"text": rec["text"]},
         source=km.ItemSource(kind="sql", locator=rec["source_id"]),
         provenance=km.Provenance(item_sha256="a" * 64),
@@ -689,7 +689,7 @@ def test_masking_all_outputs_and_cache_policy_isolation(tmp_path: Path) -> None:
         trust_level="verified",
         owner="system",
         subject="mask test",
-        scope={"source_id": src_id},
+        scope={"source_id": src_id, "column": hidden},
         content={"text": f"Customer {hidden} owns queue"},
         source=km.ItemSource(kind="sql", locator=src_id),
         provenance=km.Provenance(item_sha256="a" * 64),
@@ -1368,7 +1368,7 @@ def _pack_store(tmp_path: Path, pack_name: str):
     t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
     item = km.KnowledgeItem(
         item_id="ev-1", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
-        subject="pack", scope={"source_id": "src_q"}, content={"text": f"Customer {pack_name} owns queue"},
+        subject="pack", scope={"source_id": "src_q", "column": "queue_name"}, content={"text": f"Customer {pack_name} owns queue"},
         source=km.ItemSource(kind="sql", locator="src_q"), provenance=km.Provenance(item_sha256="c" * 64), version=1,
     )
     store.publish({
@@ -1573,6 +1573,132 @@ def _privacy_answer(orch, source_ids: tuple[str, ...], now: datetime, **kwargs):
                        now=now, max_age_hours=4.0, **kwargs)
 
 
+def _real_sql_capture(coord, source_id: str, tmp_path: Path, *, add_customer: bool = False, total: int = 3):
+    from autorag.tests.test_g2_discovery import _attached_connector, _cfg, _mini_world
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    customer_col = ", customer_email TEXT" if add_customer else ""
+    insert_cols = "order_id, total, customer_email" if add_customer else "order_id, total"
+    statements = [f"CREATE TABLE orders (order_id INTEGER PRIMARY KEY, total INTEGER{customer_col})"]
+    for row_id in range(1, 31):
+        if add_customer:
+            statements.append(
+                f"INSERT INTO orders({insert_cols}) VALUES ({row_id}, {total + row_id}, 'user{row_id}@example.invalid')"
+            )
+        else:
+            statements.append(f"INSERT INTO orders({insert_cols}) VALUES ({row_id}, {total + row_id})")
+    world = _mini_world(tmp_path, statements)
+    config_service = cfg_mod.ConfigService()
+    config_data = config_service.load().to_dict()
+    config_data["sources"]["max_rows_per_query"] = 100
+    config = config_service._validate_and_build(
+        config_data, unlocked_proof_keys=frozenset({"sources.sql_server_enabled"})
+    )
+    connector = _attached_connector(world, ["orders"], config)
+    try:
+        assert connector.test_connection().ok
+        return coord.capture_sql_keyset(
+            source_id, connector, table="orders",
+            columns=("order_id", "total", "customer_email") if add_customer else ("order_id", "total"),
+            key_column="order_id",
+            row_to_item=lambda row: km.KnowledgeItem(
+                item_id=f"{source_id}-{row['order_id']}", kind="definition", authority="data_evidence",
+                trust_level="verified", owner="system", subject="orders",
+                scope={"source_id": source_id}, content={"text": f"Total {row['total']}"},
+                source=km.ItemSource(kind="sql", locator=source_id),
+                provenance=km.Provenance(item_sha256="b" * 64), version=1,
+            ),
+            watermark_fn=lambda rows: "|".join(str(row["total"]) for row in rows),
+        )
+    finally:
+        connector.close()
+
+
+def test_g5_real_clean_refreshes_and_new_customer_column_is_source_local(tmp_path: Path) -> None:
+    import json
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_a", "src_b"))
+    coord = kr.RefreshCoordinator(store)
+    orch = kr.AnswerOrchestrator(store, acl)
+
+    first = [
+        _real_sql_capture(coord, "src_a", tmp_path / "a1", total=3),
+        _real_sql_capture(coord, "src_b", tmp_path / "b1", total=5),
+    ]
+    assert coord.publish(first, "classification-run-1").published
+    proof = json.loads((store.gen_dir(store.active_generation()) / "source_classifications.json").read_text(encoding="utf-8"))
+    assert proof["src_a"]["state"] == "clean"
+    assert proof["src_a"]["sampling"]["method"] == "discovery.scan"
+    assert proof["src_a"]["sampling"]["sampled_rows"] <= proof["src_a"]["sampling"]["population_rows"]
+    for source_id in ("src_a", "src_b"):
+        answer = _privacy_answer(orch, (source_id,), datetime.now(timezone.utc))
+        assert answer.allowed
+
+    second = [
+        _real_sql_capture(coord, "src_a", tmp_path / "a2", total=7),
+        _real_sql_capture(coord, "src_b", tmp_path / "b2", total=9),
+    ]
+    assert coord.publish(second, "classification-run-2").published
+    for source_id in ("src_a", "src_b"):
+        answer = _privacy_answer(orch, (source_id,), datetime.now(timezone.utc))
+        assert answer.allowed
+
+    third = [
+        _real_sql_capture(coord, "src_a", tmp_path / "a3", add_customer=True, total=11),
+        _real_sql_capture(coord, "src_b", tmp_path / "b3", total=13),
+    ]
+    assert coord.publish(third, "classification-run-3").published
+    refused = _privacy_answer(orch, ("src_a",), datetime.now(timezone.utc))
+    released = _privacy_answer(orch, ("src_b",), datetime.now(timezone.utc))
+    assert not refused.allowed and refused.message_id == "MSG-PRV-01" and not refused.answer and not refused.evidence_ids
+    assert released.allowed
+
+
+def test_g5_failed_classification_is_source_local_and_preserves_other_source_proof(tmp_path: Path, monkeypatch) -> None:
+    from autorag.engine import sensitive
+
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_a", "src_b"))
+    coord = kr.RefreshCoordinator(store)
+    a = coord.build_capture("src_a", [
+        km.KnowledgeItem(item_id="a-1", kind="definition", authority="data_evidence", trust_level="verified",
+                         owner="system", subject="a", scope={"source_id": "src_a", "column": "queue_name"},
+                         content={"text": "Queue A", "value": "Queue A"}, source=km.ItemSource(kind="sql", locator="src_a"),
+                         provenance=km.Provenance(item_sha256="a" * 64), version=1)
+    ], "a1", "a1", complete=True)
+    b = coord.build_capture("src_b", [
+        km.KnowledgeItem(item_id="b-1", kind="definition", authority="data_evidence", trust_level="verified",
+                         owner="system", subject="b", scope={"source_id": "src_b", "column": "queue_name"},
+                         content={"text": "Queue B", "value": "Queue B"}, source=km.ItemSource(kind="sql", locator="src_b"),
+                         provenance=km.Provenance(item_sha256="b" * 64), version=1)
+    ], "b1", "b1", complete=True)
+    assert coord.publish([a, b], "classification-seed").published
+
+    original = sensitive.SensitivePolicy.classify_column
+    def fail_b(self, name, values):
+        if name == "queue_name" and list(values) == ["Queue B2"]:
+            raise RuntimeError("synthetic classification failure")
+        return original(self, name, values)
+    monkeypatch.setattr(sensitive.SensitivePolicy, "classify_column", fail_b)
+    b2 = coord.build_capture("src_b", [
+        km.KnowledgeItem(item_id="b-2", kind="definition", authority="data_evidence", trust_level="verified",
+                         owner="system", subject="b", scope={"source_id": "src_b", "column": "queue_name"},
+                         content={"text": "Queue B2", "value": "Queue B2"}, source=km.ItemSource(kind="sql", locator="src_b"),
+                         provenance=km.Provenance(item_sha256="c" * 64), version=1)
+    ], "b2", "b2", complete=True)
+    assert coord.publish([b2], "classification-failure").published
+    orch = kr.AnswerOrchestrator(store, acl)
+    prior = _privacy_answer(orch, ("src_a",), datetime.now(timezone.utc))
+    unknown = _privacy_answer(orch, ("src_b",), datetime.now(timezone.utc))
+    assert prior.allowed
+    assert not unknown.allowed and unknown.message_id == "MSG-PRV-01" and not unknown.answer and not unknown.evidence_ids
+
+
 def test_g5_astra_unclassified_free_text_refuses_empty_output(tmp_path: Path) -> None:
     """Astra regression: an unclassified free-text source never releases its values."""
     kr, store, orch, now, _ = _privacy_world(tmp_path, {"src_cust": ()})
@@ -1649,31 +1775,108 @@ def test_g5_fully_covered_customer_source_still_answers(tmp_path: Path, path: st
 
 @pytest.mark.parametrize("path", ["file", "loader"])
 def test_g5_real_discovery_clean_source_answers(tmp_path: Path, path: str) -> None:
-    """A normal product discovery scan supplies the clean proof used by refresh."""
-    snapshot = _real_privacy_snapshot(tmp_path / "scan")
-    assert snapshot.tables and all(c.checked and not c.unreadable for t in snapshot.tables for c in t.columns)
-    _, _, orch, now, _ = _privacy_world(
-        tmp_path / "world", {"src_clean": ()}, snapshot=snapshot, loader_names=() if path == "loader" else None
-    )
+    """Normal SQL source setup and refresh classification supply the clean proof."""
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_clean",))
+    coord = kr.RefreshCoordinator(store)
+    capture = _real_sql_capture(coord, "src_clean", tmp_path / "sql", total=17)
+    assert coord.publish([capture], "real-clean-source").published
+    now = datetime.now(timezone.utc)
+    loader = (lambda cfg, reader: ()) if path == "loader" else None
+    orch = kr.AnswerOrchestrator(store, acl, hidden_names_loader=loader)
     res = _privacy_answer(orch, ("src_clean",), now)
-    assert res.allowed and res.answer == ""
+    assert res.allowed and "Total" in res.answer
+
+
+def test_g5_production_sql_loader_uses_connector_schema_when_catalog_scan_fails(tmp_path: Path, monkeypatch) -> None:
+    """SQL loader classifies real table columns even if catalog discovery cannot enumerate them."""
+    import keyring
+    from autorag.engine import discovery
+    from autorag.engine import refresh_scheduler as rs
+
+    clean_db = tmp_path / "clean.sqlite"
+    customer_db = tmp_path / "customer.sqlite"
+    for path, include_customer in ((clean_db, False), (customer_db, True)):
+        with closing(sqlite3.connect(path)) as conn:
+            customer_decl = ", customer_email TEXT" if include_customer else ""
+            conn.execute(f"CREATE TABLE facts(id INTEGER PRIMARY KEY, label TEXT NOT NULL, watermark TEXT NOT NULL{customer_decl})")
+            for row_id in range(1, 31):
+                values = (row_id, f"Queue {row_id}", f"wm-{row_id}")
+                if include_customer:
+                    conn.execute(
+                        "INSERT INTO facts(id, label, watermark, customer_email) VALUES (?, ?, ?, ?)",
+                        (*values, f"person{row_id}@example.invalid"),
+                    )
+                else:
+                    conn.execute("INSERT INTO facts(id, label, watermark) VALUES (?, ?, ?)", values)
+            conn.commit()
+
+    base_svc = cfg_mod.ConfigService()
+    base_cfg = base_svc.load().to_dict()
+    base_cfg["sources"]["sql_connections"] = [
+        {"id": "src_sql_clean", "dialect": "sqlite", "server": "127.0.0.1", "database": str(clean_db), "username": "fixture"},
+        {"id": "src_sql_customer", "dialect": "sqlite", "server": "127.0.0.1", "database": str(customer_db), "username": "fixture"},
+    ]
+    built = base_svc._validate_and_build(base_cfg)
+
+    class _SqlLoaderSvc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            return built
+
+    svc = _SqlLoaderSvc()
+    kr = _kr()
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    coord = kr.RefreshCoordinator(store, config_service=svc)
+    monkeypatch.setattr(keyring, "get_password", lambda service, username: "fixture-password")
+    def catalog_unavailable(*args, **kwargs):
+        raise RuntimeError("catalog listing unavailable")
+    monkeypatch.setattr(discovery, "scan", catalog_unavailable)
+
+    runner = rs._default_source_runner(coord, svc)
+    captures = [runner("src_sql_clean"), runner("src_sql_customer")]
+    published = coord.publish(captures, "sql-loader-schema-regression")
+    assert published.published
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_sql_clean", "src_sql_customer"))
+    orch = kr.AnswerOrchestrator(store, acl, config_service=svc)
+    now = datetime.now(timezone.utc)
+    clean = _privacy_answer(orch, ("src_sql_clean",), now)
+    customer = _privacy_answer(orch, ("src_sql_customer",), now)
+    assert clean.allowed and "Queue" in clean.answer
+    assert not customer.allowed and customer.message_id == "MSG-PRV-01" and not customer.answer and not customer.evidence_ids
 
 
 @pytest.mark.parametrize("path", ["file", "loader"])
 def test_g5_classification_is_rechecked_on_warm_cache(tmp_path: Path, path: str) -> None:
+    import json
+
     _, store, orch, now, loader_values = _privacy_world(
-        tmp_path, {"src_cust": ("customer_email",)}, hidden_names=("customer_email",),
-        loader_names=("customer_email",) if path == "loader" else None,
+        tmp_path, {"src_cust": ("customer_email", "email_address")},
+        hidden_names=("customer_email", "email_address"),
+        loader_names=("customer_email", "email_address") if path == "loader" else None,
     )
     first = _privacy_answer(orch, ("src_cust",), now)
     assert first.allowed and not first.from_cache
     if path == "loader":
         assert loader_values is not None
-        loader_values.clear()
+        loader_values.remove("email_address")
     else:
-        (store.gen_dir(first.handoff.pin.generation) / "hidden_names.json").write_text("[]", encoding="utf-8")
+        (store.gen_dir(first.handoff.pin.generation) / "hidden_names.json").write_text(
+            json.dumps(["customer_email"]), encoding="utf-8"
+        )
     second = _privacy_answer(orch, ("src_cust",), now)
     assert not second.allowed and second.message_id == "MSG-PRV-01" and second.answer == "" and second.evidence_ids == ()
+
+
+def test_g5_old_global_snapshot_does_not_prove_source(tmp_path: Path) -> None:
+    """A clean global discovery snapshot without per-source classification is not proof."""
+    snapshot = _real_privacy_snapshot(tmp_path / "unrelated-scan")
+    _, store, orch, now, _ = _privacy_world(tmp_path / "world", {"src_unclassified": ()}, snapshot=snapshot)
+    gen_dir = store.gen_dir(store.active_generation())
+    assert (gen_dir / "snapshot.json").exists()
+    assert not _privacy_answer(orch, ("src_unclassified",), now).allowed
 
 
 def test_g5_empty_source_set_is_unknown_and_refuses(tmp_path: Path) -> None:
@@ -1717,7 +1920,7 @@ def test_new_source_with_customer_field_no_hidelist_refused_incl_cache_hit(tmp_p
 
     hide_path = store.gen_dir(pub.generation) / "hidden_names.json"
     # (1) Valid hide-list first so the orchestrator cache is genuinely warm.
-    hide_path.write_text(_json.dumps([pack_only_name]), encoding="utf-8")
+    hide_path.write_text(_json.dumps([pack_only_name, "customer_email"]), encoding="utf-8")
     orch = kr.AnswerOrchestrator(store, acl)
     warm = orch.answer("Q?", "alice", source_ids=("src_cust",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
     assert warm.allowed and not warm.from_cache
@@ -1793,15 +1996,17 @@ def test_classification_unreadable_refused(tmp_path: Path) -> None:
         version=1,
     )
     coord = kr.RefreshCoordinator(store)
-    coord.publish([coord.build_capture("src_clean", [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-clean-2")
+    from autorag.engine import sensitive
+    original = sensitive.SensitivePolicy.classify_column
+    def broken_policy(self, name, values):
+        raise RuntimeError("classification floor unreadable")
+    sensitive.SensitivePolicy.classify_column = broken_policy
+    try:
+        coord.publish([coord.build_capture("src_clean", [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-clean-2")
+    finally:
+        sensitive.SensitivePolicy.classify_column = original
 
-    class _BrokenPolicySvc(cfg_mod.ConfigService):
-        def engine_setting(self, section: str, key: str):
-            if section == "sensitive_floor":
-                raise RuntimeError("classification floor unreadable")
-            return super().engine_setting(section, key)
-
-    orch = kr.AnswerOrchestrator(store, acl, config_service=_BrokenPolicySvc())
+    orch = kr.AnswerOrchestrator(store, acl)
     res = orch.answer("Q?", "alice", source_ids=("src_clean",), mode=rc.FreshnessMode.HISTORICAL, now=t0, max_age_hours=4.0)
     assert not res.allowed and res.message_id == "MSG-PRV-01"
     assert res.answer == "" and res.evidence_ids == ()
@@ -1994,5 +2199,105 @@ def test_bind_named_params_bound_percent_values_sqlexpress() -> None:
                 assert [r["id"] for r in rows_all] == [1, 2, 3, 4, 5]
             finally:
                 conn.close()
+    finally:
+        pgr._sqlcmd_exec(drop)
+
+
+@pytest.mark.parametrize("customer_column", [False, True])
+def test_g5_live_tds_source_columns_reach_classification_sqlexpress(tmp_path: Path, customer_column: bool) -> None:
+    """Real TDS path: a coordinator on default settings must get the source's columns from the SQL Server catalog."""
+    import json
+    import keyring
+    from autorag.engine import egress_guard as eg
+    from autorag.engine.sql_connector import ReadOnlySqlConnector
+    from autorag.proofs import prove_g5_refresh as pgr
+
+    base_svc = cfg_mod.ConfigService()
+    base_cfg = base_svc.load().to_dict()
+    base_cfg["sources"]["sql_server_enabled"] = True
+    base_cfg["sources"]["python_tds_enabled"] = True
+    base_cfg["sources"]["sql_driver"] = "python-tds"
+    base_cfg["network"]["allowed_hosts"] = ["127.0.0.1"]
+    built = base_svc._validate_and_build(
+        base_cfg,
+        unlocked_proof_keys=frozenset({"sources.sql_server_enabled", "sources.python_tds_enabled", "sources.sql_driver"}),
+    )
+
+    class _Svc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            return built
+
+    svc = _Svc()
+    try:
+        settings = pgr.live._load_proof_settings(svc)
+        ro_user = str(settings["username"])
+        ro_pw = keyring.get_password(str(settings["keyring_service"]), ro_user)
+        cafile = pgr._resolve_cafile(str(settings["tls_cafile"]))
+        pgr._sqlcmd_exec("SELECT 1")
+    except Exception as exc:
+        pytest.skip(f"NO-SQL-SERVER: {type(exc).__name__}")
+    if not ro_pw:
+        pytest.skip("NO-SQL-SERVER: missing keyring credential for SQLEXPRESS dummy DB")
+    host, port = str(settings["host"]), int(settings["port"])
+    db_name = "autorag_g5_columns_test"
+    tbl = "dbo.column_facts"
+    drop = (
+        f"IF DB_ID(N'{db_name}') IS NOT NULL "
+        f"BEGIN ALTER DATABASE [{db_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{db_name}]; END;"
+    )
+    extra_decl = ", customer_email NVARCHAR(200) NOT NULL" if customer_column else ""
+    inserts = " ".join(
+        f"INSERT INTO {tbl} VALUES ({i}, N'Queue {i}', N'{i}'"
+        + (f", N'person{i}@example.invalid'" if customer_column else "")
+        + ");"
+        for i in range(1, 31)
+    )
+    pgr._sqlcmd_exec(drop + f" CREATE DATABASE [{db_name}];")
+    try:
+        pgr._sqlcmd_exec(
+            f"CREATE TABLE {tbl} (id INT NOT NULL PRIMARY KEY, label NVARCHAR(200) NOT NULL, watermark NVARCHAR(64) NOT NULL{extra_decl}); "
+            f"CREATE USER [{ro_user}] FOR LOGIN [{ro_user}]; ALTER ROLE [db_datareader] ADD MEMBER [{ro_user}]; "
+            f"GRANT SELECT ON {tbl} TO [{ro_user}]; " + inserts,
+            database=db_name,
+        )
+        kr = _kr()
+        store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+        acl = kr.AclStore(tmp_path / "acl.sqlite")
+        acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], ("src_tds",))
+        coord = kr.RefreshCoordinator(store)  # default settings, as the G5 proof builds it
+        guard = eg.EgressGuard.from_config(svc.load(), config_service=svc)
+        guard.allow_loopback_port(port)
+        with eg.LoopbackForwarder(host, port, config_service=svc, egress_guard=guard) as fwd:
+            guard.allow_loopback_port(fwd.listen_port)
+            conn = ReadOnlySqlConnector.for_sql_server(
+                host=fwd.listen_host, port=fwd.listen_port, database=db_name, username=ro_user, password=ro_pw,
+                allowed_tables=(tbl, "column_facts"), tls_cafile=cafile,
+                expected_hostname=str(settings["expected_hostname"]), config_service=svc, egress_guard=guard,
+            )
+            try:
+                assert conn.test_connection().ok
+                cap = coord.capture_sql_keyset(
+                    "src_tds", conn, table=tbl, columns=("id", "label", "watermark"), key_column="id",
+                    row_to_item=lambda r: pgr._make_item(f"sql-{r['id']}", "src_tds", str(r["label"])),
+                    watermark_fn=lambda rows: str(rows[-1]["watermark"]),
+                )
+                pub = coord.publish([cap], "run-tds-columns")
+                assert pub.published
+            finally:
+                conn.close()
+        row = json.loads((store.gen_dir(pub.generation) / "source_classifications.json").read_text(encoding="utf-8"))["src_tds"]
+        names = [field["name"] for field in row["fields"]]
+        assert names == ["id", "label", "watermark"] + (["customer_email"] if customer_column else []), row
+        assert row["sampling"]["population_rows"] == 30
+        assert row["state"] == ("has" if customer_column else "clean"), row
+        orch = kr.AnswerOrchestrator(store, acl)
+        answer = _privacy_answer(orch, ("src_tds",), datetime.now(timezone.utc))
+        if customer_column:
+            assert not answer.allowed and answer.message_id == "MSG-PRV-01" and not answer.answer
+            # The column the capture did not select is refused by name, and hiding it is enough to release.
+            hidden = _privacy_answer(orch, ("src_tds",), datetime.now(timezone.utc), hidden_names=("customer_email",))
+            assert hidden.allowed and "Queue 1" in hidden.answer and "@example.invalid" not in hidden.answer
+        else:
+            assert answer.allowed and "Queue 1" in answer.answer
     finally:
         pgr._sqlcmd_exec(drop)
