@@ -22,6 +22,15 @@
 - **`retrieval.contextual_prefix`** (locked `false`): Not available in this version. Each piece carries its title and heading path from fixed rules; no model writes extra text.
 - **`retrieval.rerank_enabled`** (bool, default `false`): Stays off until G7 proves quality and speed.
 
+### Isolated Document Workers (`doc_worker.*`)
+
+- **`doc_worker.active_process_limit`** (int `1..4`, default `1`, Settings > Documents > Isolation, Advanced): Maximum number of processes allowed inside each zero-capability AppContainer worker Job Object. Default `1` blocks child-process spawning.
+- **`doc_worker.wait_poll_sec`** (float `0.01..5.0`, default `0.05`, Settings > Documents > Isolation, Advanced): Poll interval while waiting for pipe output from an isolated worker.
+- **`doc_worker.teardown_wait_sec`** (float `1.0..60.0`, default `5.0`, Settings > Documents > Isolation, Advanced): Maximum wait for worker exit during teardown before revoking ACL grants and deleting the profile.
+- **`doc_worker.pipe_buffer_bytes`** (int `4096..1048576`, default `65536`, Settings > Documents > Isolation, Advanced): Buffer size for the anonymous parent-worker communication pipes.
+- **`doc_worker.icacls_timeout_sec`** (float `5.0..300.0`, default `60.0`, Settings > Documents > Isolation, Advanced): Timeout for each `icacls` grant/revoke call during setup and teardown.
+- If the isolated worker cannot start safely, the app refuses with **`MSG-DOC-12`** and never falls back to an unconfined process.
+
 ### Behaviour to know
 
 - A person only ever searches documents they may see; the access check happens before ranking, so restricted pieces and their counts never appear.

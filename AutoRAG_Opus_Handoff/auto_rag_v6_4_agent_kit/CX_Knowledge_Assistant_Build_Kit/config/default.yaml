@@ -347,3 +347,9 @@ verifier:
   percent_abs_tol: 0.0005
 discovery:
   output_dir: null
+doc_worker:
+  active_process_limit: 1
+  wait_poll_sec: 0.05
+  teardown_wait_sec: 5.0
+  pipe_buffer_bytes: 65536
+  icacls_timeout_sec: 60.0

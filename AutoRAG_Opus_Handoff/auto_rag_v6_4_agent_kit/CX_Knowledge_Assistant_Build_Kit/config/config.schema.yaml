@@ -3104,3 +3104,69 @@ discovery:
     recommended: null
     group: discovery
     tier: Advanced
+doc_worker:
+  active_process_limit:
+    type: int
+    default: 1
+    recommended: 1
+    range:
+    - 1
+    - 4
+    screen: Settings > Documents > Isolation
+    group: doc_worker
+    tier: Advanced
+    admin_label: Isolated worker process limit
+    description: Maximum number of processes allowed inside each isolated document worker Job Object.
+    help: Keeps document and embedding workers from spawning child processes (default 1).
+  wait_poll_sec:
+    type: float
+    default: 0.05
+    recommended: 0.05
+    range:
+    - 0.01
+    - 5.0
+    screen: Settings > Documents > Isolation
+    group: doc_worker
+    tier: Advanced
+    admin_label: Worker wait poll interval (seconds)
+    description: Polling interval while waiting for isolated worker output on anonymous pipes.
+    help: Lower values respond faster; higher values reduce idle CPU polling.
+  teardown_wait_sec:
+    type: float
+    default: 5.0
+    recommended: 5.0
+    range:
+    - 1.0
+    - 60.0
+    screen: Settings > Documents > Isolation
+    group: doc_worker
+    tier: Advanced
+    admin_label: Worker teardown wait (seconds)
+    description: Time to wait for an isolated worker to exit during teardown before cleanup finishes.
+    help: Used after TerminateProcess before revoking temporary ACL grants and deleting the profile.
+  pipe_buffer_bytes:
+    type: int
+    default: 65536
+    recommended: 65536
+    range:
+    - 4096
+    - 1048576
+    screen: Settings > Documents > Isolation
+    group: doc_worker
+    tier: Advanced
+    admin_label: Worker pipe buffer size (bytes)
+    description: Buffer size requested for anonymous parent-worker communication pipes.
+    help: Larger buffers help when workers return large JSON payloads.
+  icacls_timeout_sec:
+    type: float
+    default: 60.0
+    recommended: 60.0
+    range:
+    - 5.0
+    - 300.0
+    screen: Settings > Documents > Isolation
+    group: doc_worker
+    tier: Advanced
+    admin_label: Worker ACL command timeout (seconds)
+    description: Maximum time allowed for each icacls grant or revoke command during worker setup and teardown.
+    help: Raise only if the runtime or model directory contains very many files on slow storage.
