@@ -139,10 +139,26 @@ def verify_model_manifest(
         else None
     )
 
+    if require_trusted_pins and not normalized_pins:
+        refuse(svc, "MSG-DOC-03", path=raw_str)
+
     if normalized_pins is not None:
-        for pinned_name in normalized_pins:
-            if pinned_name not in files_map:
-                refuse(svc, "MSG-DOC-03", path=raw_str)
+        # Full-set comparison: reject missing pinned files AND any manifest entry missing from trusted pins.
+        if set(files_map.keys()) != set(normalized_pins.keys()):
+            refuse(svc, "MSG-DOC-03", path=raw_str)
+        if model_rel not in normalized_pins or tok_rel not in normalized_pins:
+            refuse(svc, "MSG-DOC-03", path=raw_str)
+        # Reject any extra unpinned file sitting in the model directory (only manifest.json + pinned files allowed).
+        allowed_disk_rels = {manifest_name.replace("\\", "/")} | {
+            k.replace("\\", "/") for k in normalized_pins
+        }
+        actual_disk_rels = {
+            str(p.relative_to(folder)).replace("\\", "/")
+            for p in folder.rglob("*")
+            if p.is_file() or p.is_symlink()
+        }
+        if actual_disk_rels != allowed_disk_rels:
+            refuse(svc, "MSG-DOC-03", path=raw_str)
 
     verified_hashes: dict[str, str] = {}
     resolved_files: dict[str, Path] = {}
@@ -161,7 +177,7 @@ def verify_model_manifest(
         actual_digest = _sha256_file(target, chunk_bytes, algorithm)
         if not hmac.compare_digest(actual_digest, manifest_digest):
             refuse(svc, "MSG-DOC-03", path=raw_str)
-        if normalized_pins is not None and rel_name in normalized_pins:
+        if normalized_pins is not None:
             if not hmac.compare_digest(actual_digest, normalized_pins[rel_name]):
                 refuse(svc, "MSG-DOC-03", path=raw_str)
         verified_hashes[rel_name] = actual_digest

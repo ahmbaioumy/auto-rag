@@ -83,6 +83,107 @@ class TestF1ProductionEmbeddingLoad(unittest.TestCase):
                 embedding_adapter.verify_model_manifest(root, svc=svc)
             self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
 
+    def test_verify_model_manifest_rejects_empty_pins(self) -> None:
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            onnx = root / "model_optimized.onnx"
+            tok = root / "tokenizer.json"
+            onnx.write_bytes(b"fake-onnx")
+            tok.write_bytes(b"{}")
+            manifest = {
+                "model_file": "model_optimized.onnx",
+                "tokenizer_file": "tokenizer.json",
+                "format": "onnx",
+                "dimension": 384,
+                "files": {
+                    "model_optimized.onnx": {"sha256": _sha256_file(onnx)},
+                    "tokenizer.json": {"sha256": _sha256_file(tok)},
+                },
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaises(DocRefusal) as ctx:
+                embedding_adapter.verify_model_manifest(root, expected_hashes={}, svc=svc)
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
+
+    def test_verify_model_manifest_rejects_partial_pins_missing_model_hash(self) -> None:
+        """Tokenizer-only pin set leaves model unpinned and must FAIL closed."""
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            onnx = root / "model_optimized.onnx"
+            tok = root / "tokenizer.json"
+            onnx.write_bytes(b"fake-onnx")
+            tok.write_bytes(b"{}")
+            tok_hash = _sha256_file(tok)
+            manifest = {
+                "model_file": "model_optimized.onnx",
+                "tokenizer_file": "tokenizer.json",
+                "format": "onnx",
+                "dimension": 384,
+                "files": {
+                    "model_optimized.onnx": {"sha256": _sha256_file(onnx)},
+                    "tokenizer.json": {"sha256": tok_hash},
+                },
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaises(DocRefusal) as ctx:
+                embedding_adapter.verify_model_manifest(
+                    root, expected_hashes={"tokenizer.json": tok_hash}, svc=svc
+                )
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
+
+    def test_verify_model_manifest_rejects_extra_unpinned_file_on_disk(self) -> None:
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            onnx = root / "model_optimized.onnx"
+            tok = root / "tokenizer.json"
+            extra = root / "extra_unpinned.bin"
+            onnx.write_bytes(b"fake-onnx")
+            tok.write_bytes(b"{}")
+            extra.write_bytes(b"sneaky")
+            pins = {
+                "model_optimized.onnx": _sha256_file(onnx),
+                "tokenizer.json": _sha256_file(tok),
+            }
+            manifest = {
+                "model_file": "model_optimized.onnx",
+                "tokenizer_file": "tokenizer.json",
+                "format": "onnx",
+                "dimension": 384,
+                "files": {k: {"sha256": v} for k, v in pins.items()},
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaises(DocRefusal) as ctx:
+                embedding_adapter.verify_model_manifest(root, expected_hashes=pins, svc=svc)
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
+
+    def test_verify_model_manifest_rejects_missing_pinned_file_on_disk(self) -> None:
+        svc = ConfigService()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            onnx = root / "model_optimized.onnx"
+            tok = root / "tokenizer.json"
+            onnx.write_bytes(b"fake-onnx")
+            tok.write_bytes(b"{}")
+            pins = {
+                "model_optimized.onnx": _sha256_file(onnx),
+                "tokenizer.json": _sha256_file(tok),
+                "missing.json": "0" * 64,
+            }
+            manifest = {
+                "model_file": "model_optimized.onnx",
+                "tokenizer_file": "tokenizer.json",
+                "format": "onnx",
+                "dimension": 384,
+                "files": {k: {"sha256": v} for k, v in pins.items()},
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaises(DocRefusal) as ctx:
+                embedding_adapter.verify_model_manifest(root, expected_hashes=pins, svc=svc)
+            self.assertEqual(ctx.exception.message_id, "MSG-DOC-03")
+
     def test_real_cold_and_warm_embedding_via_production_entry_point(self) -> None:
         venv_py = Path(os.path.expandvars(r"%TEMP%\g6-step0-venv\Scripts\python.exe"))
         model_dir = _find_real_model_dir()
