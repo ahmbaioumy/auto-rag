@@ -272,122 +272,9 @@ class RefreshScheduler:
         )
 
 
-def _default_source_runner(
-    coord: kr.RefreshCoordinator,
-    svc: ConfigService,
-) -> Callable[[str], rc.SourceCapture]:
-    """Production source runner resolving credentials from keyring and capturing via ReadOnlySqlConnector."""
-    import keyring
-    from autorag.engine import egress_guard as eg
-    from autorag.engine import knowledge_model as km
-    from autorag.engine.sql_connector import ReadOnlySqlConnector
-
-    def _run(src_id: str) -> rc.SourceCapture:
-        cfg = svc.load()
-        conns = cfg.get("sources.sql_connections") or []
-        match = next(
-            (c for c in conns if isinstance(c, dict) and (c.get("id") == src_id or c.get("name") == src_id)),
-            None,
-        )
-        if match is None:
-            raise CredentialVaultError(_MSG_ACC_04)
-        username = str(match.get("username") or "").strip()
-        if not username:
-            raise CredentialVaultError(_MSG_ACC_04)
-        service_name = f"AutoRAG:{match.get('server')}:{match.get('database')}"
-        try:
-            password = keyring.get_password(service_name, username)
-        except Exception as exc:
-            raise CredentialVaultError(_MSG_ACC_04) from exc
-        if not password:
-            raise CredentialVaultError(_MSG_ACC_04)
-
-        dialect = str(match.get("dialect") or "sql_server")
-        if dialect == "sqlite":
-            guard = eg.EgressGuard.from_config(cfg, config_service=svc)
-            conn = ReadOnlySqlConnector.for_sqlite(
-                db_path=str(match["database"]),
-                allowed_tables=("g5_synthetic_facts", "facts"),
-                config_service=svc,
-                egress_guard=guard,
-            )
-            try:
-                status = conn.test_connection()
-                if not status.ok:
-                    raise CredentialVaultError(_MSG_ACC_04)
-                return coord.capture_sql_keyset(
-                    src_id,
-                    conn,
-                    table="facts",
-                    columns=("id", "label", "watermark"),
-                    key_column="id",
-                    row_to_item=lambda r: km.KnowledgeItem(
-                        item_id=f"sql-{r['id']}",
-                        kind="definition",
-                        authority="data_evidence",
-                        trust_level="verified",
-                        owner="system",
-                        subject=src_id,
-                        scope={"source_id": src_id},
-                        content={"text": str(r["label"])},
-                        source=km.ItemSource(kind="sql", locator=src_id),
-                        provenance=km.Provenance(item_sha256="a" * 64),
-                        version=1,
-                    ),
-                    watermark_fn=lambda rows: "|".join(str(r["watermark"]) for r in rows) if rows else "wm-empty",
-                )
-            finally:
-                conn.close()
-
-        host = str(match["server"])
-        port = int(match.get("port") or cfg.get("sources.port"))
-        cafile = Path(str(match.get("tls_cafile") or ""))
-        expected_host = str(match.get("expected_hostname") or host)
-        guard = eg.EgressGuard.from_config(cfg, config_service=svc)
-        guard.allow_loopback_port(port)
-        with eg.LoopbackForwarder(host, port, config_service=svc, egress_guard=guard) as fwd:
-            guard.allow_loopback_port(fwd.listen_port)
-            conn = ReadOnlySqlConnector.for_sql_server(
-                host=fwd.listen_host,
-                port=fwd.listen_port,
-                database=str(match["database"]),
-                username=username,
-                password=password,
-                allowed_tables=("dbo.g5_synthetic_facts", "g5_synthetic_facts"),
-                tls_cafile=cafile,
-                expected_hostname=expected_host,
-                config_service=svc,
-                egress_guard=guard,
-            )
-            try:
-                status = conn.test_connection()
-                if not status.ok:
-                    raise CredentialVaultError(_MSG_ACC_04)
-                return coord.capture_sql_keyset(
-                    src_id,
-                    conn,
-                    table="dbo.g5_synthetic_facts",
-                    columns=("id", "label", "watermark"),
-                    key_column="id",
-                    row_to_item=lambda r: km.KnowledgeItem(
-                        item_id=f"sql-{r['id']}",
-                        kind="definition",
-                        authority="data_evidence",
-                        trust_level="verified",
-                        owner="system",
-                        subject=src_id,
-                        scope={"source_id": src_id},
-                        content={"text": str(r["label"])},
-                        source=km.ItemSource(kind="sql", locator=src_id),
-                        provenance=km.Provenance(item_sha256="a" * 64),
-                        version=1,
-                    ),
-                    watermark_fn=lambda rows: "|".join(str(r["watermark"]) for r in rows) if rows else "wm-empty",
-                )
-            finally:
-                conn.close()
-
-    return _run
+def _no_runner_configured(source_id: str) -> rc.SourceCapture:
+    """Fail closed: no source runner was given, so nothing is read; the source stays stale (MSG-REF-04), never 'ok'."""
+    raise RuntimeError("no source runner configured")
 
 
 def run_startup_or_wake(
@@ -404,5 +291,5 @@ def run_startup_or_wake(
     store = ks.KnowledgeStore(settings)
     coord = kr.RefreshCoordinator(store)
     sched = RefreshScheduler(store, coord, config_service=svc)
-    runner = source_runner if source_runner is not None else _default_source_runner(coord, svc)
+    runner = source_runner if source_runner is not None else _no_runner_configured
     return sched.on_startup_or_wake(runner, now=now, poll_wait_hours=poll_wait_hours)

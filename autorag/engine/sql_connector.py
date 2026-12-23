@@ -1,4 +1,4 @@
-"""Synthetic read-only SQL connector & least-privilege identity (CORE-DB-01/02, OI-13)."""
+"""Read-only SQL connector & least-privilege identity (CORE-DB-01/02, OI-13)."""
 
 from __future__ import annotations
 
@@ -153,7 +153,7 @@ def _verify_sqlite_read_only_conn(conn: Any, config_service: ConfigService) -> b
 
 
 class SqliteSqlAlchemyExecutor:
-    """Internal executor backed by SQLAlchemy (SQLite mode=ro and synthetic SQLAlchemy mocks)."""
+    """Internal executor backed by SQLAlchemy (SQLite mode=ro and SQLAlchemy mocks)."""
 
     def __init__(
         self,

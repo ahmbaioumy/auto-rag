@@ -1323,6 +1323,7 @@ def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> Non
     child_script = "\n".join([
         "import json",
         "from autorag.engine import config as cfg_mod, egress_guard as eg, refresh_scheduler as rs",
+        "from autorag.testsupport import g5_proof_sources as gps",
         "base_svc = cfg_mod.ConfigService()",
         "base_cfg = base_svc.load().to_dict()",
         f"base_cfg['sources']['sql_connections'] = [{{'id': 'src_wake_sqlite', 'dialect': 'sqlite', 'server': '127.0.0.1', 'database': r'{db_path}', 'username': '{user}'}}]",
@@ -1332,7 +1333,7 @@ def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> Non
         "svc = Svc()",
         "g = eg.EgressGuard.from_config(svc.load(), config_service=svc)",
         "with g.socket_guard.intercept_sockets():",
-        f"    res = rs.run_startup_or_wake(r'{store_root}', config_service=svc)",
+        f"    res = gps.run_startup_with_facts_runner(r'{store_root}', svc, sqlite_table='facts', sql_server_table='dbo.facts', key_column='id', text_column='label', watermark_column='watermark')",
         f"    gen = rs.ks.KnowledgeStore(rs.ks.StoreSettings(r'{store_root}', 2, 2, 10, 5, 3, 1)).active_generation()",
         "    print(json.dumps({'status': res.states['src_wake_sqlite'].status, 'err': res.states['src_wake_sqlite'].last_error_id, 'gen': gen}))",
     ])
@@ -1356,6 +1357,23 @@ def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> Non
             keyring.delete_password(svc_name, user)
         except Exception:
             pass
+
+
+def test_run_startup_or_wake_without_runner_fails_closed(tmp_path: Path) -> None:
+    """No injected source_runner: a DUE source is not refreshed, becomes stale with MSG-REF-04, no generation, never 'ok'."""
+    from autorag.engine import refresh_scheduler as rs
+
+    store_root = tmp_path / "no_runner_store"
+    store = ks.KnowledgeStore(_store_settings(store_root))
+    coord = _kr().RefreshCoordinator(store)
+    sched = rs.RefreshScheduler(store, coord)
+    t0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+    sched.register_schedule("src_x", next_due_at=t0 - timedelta(hours=2))
+    res = rs.run_startup_or_wake(store_root, now=t0)
+    st = res.states["src_x"]
+    assert st.status == "stale" and st.last_error_id == "MSG-REF-04" and st.missed_count >= 1
+    assert not res.publications["src_x"].published
+    assert ks.KnowledgeStore(_store_settings(store_root)).active_generation() is None
 
 
 def _fixture_snapshot_file() -> Path:
@@ -1884,7 +1902,12 @@ def test_g5_production_sql_loader_refuses_when_catalog_scan_fails(tmp_path: Path
         raise RuntimeError("catalog listing unavailable")
     monkeypatch.setattr(discovery, "scan", catalog_unavailable)
 
-    runner = rs._default_source_runner(coord, svc)
+    from autorag.testsupport import g5_proof_sources as gps
+
+    runner = gps.make_facts_source_runner(
+        coord, svc, sqlite_table="facts", sql_server_table="dbo.facts",
+        key_column="id", text_column="label", watermark_column="watermark",
+    )
     captures = [runner("src_sql_clean"), runner("src_sql_customer")]
     published = coord.publish(captures, "sql-loader-schema-regression")
     assert published.published

@@ -62,7 +62,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_OUT = _REPO_ROOT / "PROJECT_HQ" / "WORK_ORDERS" / "g5_evidence" / "proof_g5_refresh.json"
 _DUMMY_DB = "AutoRAG_G5_Test"
 _DUMMY_TABLE = "dbo.g5_synthetic_facts"
-_DUMMY_ACL_TABLE = "dbo.g5_synthetic_acl"
 _SQL_SERVER_INSTANCE = r"lpc:.\SQLEXPRESS"
 _SOURCE_ID = "src_sql_live"
 _OPTIONAL_SOURCE_ID = "src_policy"
@@ -183,22 +182,12 @@ def _run_sql_mutations(
             "label NVARCHAR(200) NOT NULL, "
             "watermark NVARCHAR(64) NOT NULL"
             "); "
-            f"CREATE TABLE {_DUMMY_ACL_TABLE} ("
-            "principal_id NVARCHAR(64) NOT NULL, "
-            "role_name NVARCHAR(64) NOT NULL, "
-            "resource_id NVARCHAR(64) NOT NULL, "
-            "allowed BIT NOT NULL, "
-            "PRIMARY KEY(principal_id, resource_id)"
-            "); "
             f"CREATE USER [{ro_user}] FOR LOGIN [{ro_user}]; "
             f"ALTER ROLE [db_datareader] ADD MEMBER [{ro_user}]; "
             f"GRANT SELECT ON {_DUMMY_TABLE} TO [{ro_user}]; "
-            f"GRANT SELECT ON {_DUMMY_ACL_TABLE} TO [{ro_user}]; "
             f"INSERT INTO {_DUMMY_TABLE}(id, label, watermark) VALUES "
             "(1, N'Queue Cedar', N'101'), (3, N'Queue Elm', N'103'), (4, N'Queue Fir', N'104'), "
-            "(5, N'Queue Oak', N'105'), (6, N'Queue Pine', N'106'), (7, N'Queue Ash', N'107'); "
-            f"INSERT INTO {_DUMMY_ACL_TABLE}(principal_id, role_name, resource_id, allowed) "
-            f"VALUES (N'alice', N'role_analyst', N'{_SOURCE_ID}', 1), (N'bob', N'role_guest', N'{_SOURCE_ID}', 0);",
+            "(5, N'Queue Oak', N'105'), (6, N'Queue Pine', N'106'), (7, N'Queue Ash', N'107');",
             database=_DUMMY_DB,
         )
 
@@ -218,7 +207,7 @@ def _run_sql_mutations(
                 database=_DUMMY_DB,
                 username=ro_user,
                 password=ro_pw,
-                allowed_tables=(_DUMMY_TABLE, "g5_synthetic_facts", _DUMMY_ACL_TABLE, "g5_synthetic_acl"),
+                allowed_tables=(_DUMMY_TABLE, "g5_synthetic_facts"),
                 tls_cafile=cafile,
                 expected_hostname=str(settings["expected_hostname"]),
                 config_service=svc,
@@ -228,8 +217,8 @@ def _run_sql_mutations(
                 conn_status = conn.test_connection()
                 assert conn_status.ok, f"ReadOnlySqlConnector probe failed: {conn_status}"
 
-                # Sync initial ACL from dummy DB via production refresh path
-                kr.sync_acl_from_sql(conn, acl, table=_DUMMY_ACL_TABLE)
+                # Initial access: the admin grants alice in the app (AclStore.grant stands in for the Users screen); bob has none.
+                acl.grant("alice", ("role_analyst",), (_SOURCE_ID,))
 
                 # 0. Positive before mutation (HISTORICAL + label with time & age)
                 pub0 = _observe_and_publish(conn, coord, "run-sql-0")
@@ -298,12 +287,8 @@ def _run_sql_mutations(
                 _sqlcmd_exec(f"DELETE FROM {_DUMMY_TABLE} WHERE id >= 10;", database=_DUMMY_DB)
                 outcomes.append({"step": "sql_above_cap_incomplete", "expected": "published=False", "observed": f"published={pub_cap.published}", "gen": store.active_generation()})
 
-                # 5. F16: GRANT bob via synthetic ACL table + production refresh + warm cache
-                _sqlcmd_exec(
-                    f"UPDATE {_DUMMY_ACL_TABLE} SET allowed = 1 WHERE principal_id = N'bob' AND resource_id = N'{_SOURCE_ID}';",
-                    database=_DUMMY_DB,
-                )
-                kr.sync_acl_from_sql(conn, acl, table=_DUMMY_ACL_TABLE)
+                # 5. F16: GRANT bob via AclStore.grant + warm cache
+                acl.grant("bob", ("role_guest",), (_SOURCE_ID,))
                 ans4 = orch.answer(
                     "What is the synthetic queue?", "bob",
                     source_ids=(_SOURCE_ID,), mode=rc.FreshnessMode.HISTORICAL,
@@ -315,12 +300,8 @@ def _run_sql_mutations(
                 assert ans4.allowed and ans4.answer == _labels("Queue Maple") and ans4_warm.from_cache
                 outcomes.append({"step": "grant_and_warm_cache", "expected": f"allowed:{_labels('Queue Maple')}", "observed": f"allowed:{ans4.answer},warm={ans4_warm.from_cache}", "evidence": list(ans4.evidence_ids)})
 
-                # 6. F16: REVOKE bob via synthetic ACL table + production refresh -> warm cache denied (MSG-ACL-01) + SQL DENY SELECT
-                _sqlcmd_exec(
-                    f"UPDATE {_DUMMY_ACL_TABLE} SET allowed = 0 WHERE principal_id = N'bob' AND resource_id = N'{_SOURCE_ID}';",
-                    database=_DUMMY_DB,
-                )
-                kr.sync_acl_from_sql(conn, acl, table=_DUMMY_ACL_TABLE)
+                # 6. F16: REVOKE bob via AclStore.revoke -> warm cache denied (MSG-ACL-01) + SQL DENY SELECT
+                acl.revoke("bob", (_SOURCE_ID,))
                 ans5_acl = orch.answer(
                     "What is the synthetic queue?", "bob",
                     source_ids=(_SOURCE_ID,), mode=rc.FreshnessMode.HISTORICAL,
@@ -344,7 +325,7 @@ def _run_sql_mutations(
                 outcomes.append({"step": "revoke_via_acl_refresh", "expected": "MSG-ACL-01 + sql_permission_denied", "observed": f"{ans5_acl.message_id} + {sql_perm_err}", "evidence": []})
             finally:
                 conn.close()
-        return {"passed": True, "asserted_steps": len(outcomes), "outcomes": outcomes, "db": _DUMMY_DB, "table": _DUMMY_TABLE, "acl_table": _DUMMY_ACL_TABLE}
+        return {"passed": True, "asserted_steps": len(outcomes), "outcomes": outcomes, "db": _DUMMY_DB, "table": _DUMMY_TABLE}
     finally:
         _sqlcmd_exec(
             f"IF DB_ID(N'{_DUMMY_DB}') IS NOT NULL "

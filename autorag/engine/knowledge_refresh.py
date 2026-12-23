@@ -371,19 +371,6 @@ class AclStore:
         )
 
 
-def sync_acl_from_sql(
-    connector: Any,
-    acl_store: AclStore,
-    *,
-    table: str = "dbo.g5_synthetic_acl",
-) -> str:
-    """Read authoritative ACL rows via ReadOnlySqlConnector and sync into AclStore."""
-    rows = connector.execute_query(
-        f"SELECT principal_id, role_name, resource_id, allowed FROM {table} ORDER BY principal_id, resource_id"
-    )
-    return acl_store.sync_from_records(rows)
-
-
 class DefaultFreshnessPolicy:
     """Implements the frozen G5 freshness decision table (OD-05: latest always refused in POC)."""
 

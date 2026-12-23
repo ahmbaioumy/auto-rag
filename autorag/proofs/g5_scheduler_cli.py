@@ -7,13 +7,13 @@ import json
 from pathlib import Path
 
 from autorag.engine import egress_guard as eg
-from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kr
 from autorag.engine import knowledge_store as ks
 from autorag.engine import refresh_contract as rc
 from autorag.engine import refresh_scheduler as rs
 from autorag.engine.config import ConfigService
 from autorag.engine.sql_connector import CredentialVaultError
+from autorag.testsupport import g5_proof_sources
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,18 +43,10 @@ def main(argv: list[str] | None = None) -> int:
         def _runner(src_id: str) -> rc.SourceCapture:
             if args.mode == "missing_credentials":
                 raise CredentialVaultError("MSG-ACC-04")
-            item = km.KnowledgeItem(
-                item_id=f"wake-{src_id}",
-                kind="definition",
-                authority="data_evidence",
-                trust_level="verified",
-                owner="system",
-                subject="wake catch-up",
-                scope={"source_id": src_id},
-                content={"text": f"Refreshed {src_id} on wake", "row": {"fact": f"Refreshed {src_id} on wake"}},
-                source=km.ItemSource(kind="sql", locator=src_id),
-                provenance=km.Provenance(item_sha256="a" * 64),
-                version=1,
+            fact = f"Refreshed {src_id} on wake"
+            item = g5_proof_sources.proof_item(
+                item_id=f"wake-{src_id}", source_id=src_id, text=fact, row={"fact": fact},
+                subject="wake catch-up", extra_content={"row": {"fact": fact}},
             )
             return coord.build_capture(src_id, [item], f"wm-wake-{src_id}", f"cur-wake-{src_id}", complete=True)
 
