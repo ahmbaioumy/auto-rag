@@ -357,6 +357,38 @@ def is_loopback_server(server: str) -> bool:
         return False
 
 
+# Windows GetDriveTypeW: 2 removable, 3 fixed, 5 CD-ROM, 6 RAM disk are local.
+# 0 unknown, 1 no root, 4 remote (mapped network drive) are refused.
+_LOCAL_DRIVE_TYPES = frozenset({2, 3, 5, 6})
+
+
+def _windows_drive_type(root: str) -> int:
+    """Return the Windows drive type of a root such as 'C:\\'; 0 (unknown) when it cannot be read."""
+    try:
+        import ctypes
+
+        return int(ctypes.windll.kernel32.GetDriveTypeW(root))  # type: ignore[attr-defined]
+    except Exception:
+        return 0
+
+
+def _is_local_sqlite_file(conn: SqlConnectionItem) -> bool:
+    """Accept only an explicit SQLite source backed by a local drive file."""
+    if conn.dialect != "sqlite" or conn.server.strip().casefold() != "local":
+        return False
+    if conn.port is not None or conn.username is not None or conn.password is not None:
+        return False
+    database = conn.database.strip()
+    if not database or any(marker in database for marker in (";", "://", "?", "=")):
+        return False
+    if database.startswith(("\\\\", "//")) or not Path(database).is_absolute():
+        return False
+    drive, _ = os.path.splitdrive(database)
+    if not re.fullmatch(r"[A-Za-z]:", drive):
+        return False
+    return _windows_drive_type(drive + "\\") in _LOCAL_DRIVE_TYPES
+
+
 def is_owner_sql_02_verified(config_service: ConfigService) -> bool:
     """Return True only when OWNER-SQL-02 proof is PASS and anchored in the trust-anchored manifest."""
     try:
@@ -577,7 +609,9 @@ class ConfigService:
                         max_port=max_port,
                     )
                 )
-            if not is_loopback_server(item.server) and not is_owner_sql_02_verified(self):
+            if item.dialect == "sqlite" and not _is_local_sqlite_file(item):
+                raise ConfigError(self.get_message("MSG-SQL-32", server=item.server))
+            if item.dialect != "sqlite" and not is_loopback_server(item.server) and not is_owner_sql_02_verified(self):
                 raise ConfigError(self.get_message("MSG-SQL-32", server=item.server))
 
     def _validate_per_source_overrides(self, overrides: list[dict[str, Any]]) -> None:

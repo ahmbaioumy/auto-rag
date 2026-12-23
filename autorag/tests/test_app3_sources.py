@@ -46,7 +46,7 @@ class SourceFromSettings(unittest.TestCase):
         self.assertEqual(caught.exception.message_id, "MSG-REP-CLI-need-source")
 
     def test_sqlite_entry_reads_the_file(self) -> None:
-        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "localhost", "database": str(self.db)}
+        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(self.db)}
         source = src.knowledge_source(_Cfg(**{"sources.sql_connections": [entry]}), _SVC, audit=self.audit, egress=None)  # type: ignore[arg-type]
         self.assertEqual(source.source_id, "cc_poc")
         connector = source.connect(["calls"])
@@ -54,7 +54,7 @@ class SourceFromSettings(unittest.TestCase):
         self.assertEqual(connector.execute_query("SELECT COUNT(*) AS c FROM calls")[0]["c"], 0)
 
     def test_missing_file_is_refused(self) -> None:
-        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "localhost", "database": str(self.root / "none.sqlite")}
+        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(self.root / "none.sqlite")}
         with self.assertRaises(src.SourceRefused) as caught:
             src.knowledge_source(_Cfg(**{"sources.sql_connections": [entry]}), _SVC, audit=self.audit, egress=None)  # type: ignore[arg-type]
         self.assertEqual(caught.exception.message_id, "MSG-REP-CLI-file-missing")

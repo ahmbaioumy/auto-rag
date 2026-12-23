@@ -319,11 +319,10 @@ def _refused_item(item: km.KnowledgeItem, source_id: str, ordinal: int, cleaner:
     invariant app fields authority/owner/traceable, and recomputed hashes). Every other field gets its empty form from
     ITEM_RULES, SOURCE_RULES, PROVENANCE_RULES and GRAIN_RULES (and INPUT_RULES via an empty inputs list)."""
     scope = {_JOIN_KEY: item.scope[_JOIN_KEY]} if _JOIN_KEY in item.scope else {}
-    source = (
-        _empty_model(km.ItemSource, SOURCE_RULES, {"kind": cleaner.text(item.source.kind, required=True)})
-        if item.source is not None
-        else None
-    )
+    keep_source: dict[str, Any] = {"kind": cleaner.text(item.source.kind, required=True)} if item.source is not None else {}
+    if item.source is not None and item.source.kind in km.STRUCTURE_SOURCE_KINDS and item.source.file == source_id:
+        keep_source["file"] = source_id  # the owning SQL source id (app-set), so the refused item is still replaced by its source
+    source = _empty_model(km.ItemSource, SOURCE_RULES, keep_source) if item.source is not None else None
     provenance = _empty_model(km.Provenance, PROVENANCE_RULES) if item.provenance is not None else None
     keep: dict[str, Any] = {
         "item_id": f"{source_id}-h{ordinal}",

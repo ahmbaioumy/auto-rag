@@ -128,6 +128,7 @@ class ForeignKeyInfo(_SnapModel):
 
 
 SNAPSHOT_SCHEMA_VERSION = 2
+SELECTED_TABLE_MISSING = "selected_table_missing"
 _HASH_FIELDS = {"content_sha256", "hash_source"}
 
 
@@ -298,8 +299,13 @@ class _Scanner:
         config: EngineConfig,
         audit_store: AuditStore | None,
         catalog_page_rows: int | None,
+        selected_tables: Sequence[str] | None = None,
+        write_output: bool = True,
     ) -> None:
         self.catalog, self.factory, self.svc, self.cfg, self.audit = catalog, factory, svc, config, audit_store
+        # Selection acts before profiling: a table outside it is never assembled, so it is never profiled or sampled.
+        self.selected = [str(t).strip() for t in (selected_tables or []) if str(t).strip()]
+        self.write_output = write_output
         self.dialect = "sqlite" if catalog.dialect == "sqlite" else "tsql"
         self.policy: SensitivePolicy = build_policy(config, svc)
         self.budget = _Budget(int(config.get("auto_build.max_discovery_queries")))
@@ -340,6 +346,21 @@ class _Scanner:
         self.spots.append(
             BlindSpot(reason_id=reason, message=msg, schema_name=schema, table=table, column=column, count=count, error_type=error_type)
         )
+
+    @staticmethod
+    def _sel_match(sel: str, schema: str, name: str) -> bool:
+        """A "schema.name" entry matches exactly; a bare name matches that table name in any schema."""
+        return _norm_ident(sel) in (_norm_ident(f"{schema}.{name}"), _norm_ident(name))
+
+    def is_selected(self, schema: str, name: str) -> bool:
+        return not self.selected or any(self._sel_match(s, schema, name) for s in self.selected)
+
+    def spot_missing_selection(self, tables: list[TableInfo]) -> None:
+        """A selected table that is not a table with visible columns for this login is a blind spot (refresh: incomplete)."""
+        for sel in self.selected:
+            if not any(self._sel_match(sel, t.schema_name, t.name) and t.columns for t in tables):
+                # Engine reason code; the admin wording is a kit gap (G5-STEP2-MESSAGES.md).
+                self.spots.append(BlindSpot(reason_id=SELECTED_TABLE_MISSING, message=SELECTED_TABLE_MISSING, table=sel))
 
     def is_hidden(self, schema: str, name: str) -> bool:
         return _norm_ident(name) in self.hidden_leaves or _norm_ident(f"{schema}.{name}") in self.hidden
@@ -936,6 +957,7 @@ class _Scanner:
         if not raw.comments_supported:
             self.spot("comments_not_supported")
         tables = self._assemble(raw)
+        self.spot_missing_selection(tables)
         values: dict[tuple[str, str, str], list[Any]] = {}
         exempt: set[tuple[str, str, str]] = set()
         if not stopped and tables:
@@ -985,6 +1007,8 @@ class _Scanner:
         for o in raw.objects:
             if self.is_hidden(o.schema, o.name):
                 self.hidden_count += 1
+                continue
+            if not self.is_selected(o.schema, o.name):
                 continue
             key = (o.schema, o.name)
             cols = raw.columns.get(key, [])
@@ -1109,7 +1133,7 @@ class _Scanner:
 
     def _write(self) -> None:
         out = self.cfg.get("discovery.output_dir")
-        if not out:
+        if not out or not self.write_output:
             return
         target = Path(str(out))
         target.mkdir(parents=True, exist_ok=True)
@@ -1124,8 +1148,27 @@ def scan(
     config: EngineConfig | None = None,
     audit_store: AuditStore | None = None,
     catalog_page_rows: int | None = None,
+    selected_tables: Sequence[str] | None = None,
+    write_output: bool = True,
 ) -> Snapshot:
-    """Run the two-phase structure scan and return a snapshot that holds no sensitive value."""
+    """Run the two-phase structure scan and return a snapshot that holds no sensitive value.
+
+    `selected_tables` (None/empty = all) limits the tables BEFORE profiling; `write_output=False` writes no file
+    (the refresh path stores the snapshot only inside a published generation)."""
     svc = config_service or ConfigService()
     cfg = config or svc.load()
-    return _Scanner(catalog_connector, data_connector_factory, svc, cfg, audit_store, catalog_page_rows).run()
+    return _Scanner(
+        catalog_connector, data_connector_factory, svc, cfg, audit_store, catalog_page_rows, selected_tables, write_output
+    ).run()
+
+
+def without_values(snap: Snapshot) -> Snapshot:
+    """The snapshot as a generation stores it (PM ruling 2): structure, types, keys and counts; no samples, no min/max."""
+    doc = snap.model_dump(mode="json")
+    for table in doc["tables"]:
+        table["samples"] = []
+        for col in table["columns"]:
+            col["min_value"] = col["max_value"] = None
+    out = Snapshot.model_validate(doc)
+    out.content_sha256, out.hash_source = snapshot_content_sha256(out), "computed"
+    return out

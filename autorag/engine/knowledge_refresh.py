@@ -49,6 +49,93 @@ _REASON_NOT_CLASSIFIED = "not_classified"
 _SAMPLING_METHOD_ITEMS = "sensitive.classify_column:published_item_fields"
 _ERR_CATALOG_UNVERIFIED = "catalog_verification_failed"
 _ERR_POLICY_UNAVAILABLE = "classification_policy_unavailable"
+_STRUCTURE_SNAPSHOTS_NAME = "structure_snapshots.json"  # {source_id: scan snapshot without values}
+_BASIS_STRUCTURE = "structure"
+TAG_PUBLIC, TAG_PERSONAL, TAG_SECRET, TAG_UNCHECKED = "public", "contact_data", "secret", "unchecked"
+COLUMN_TAGS = frozenset({TAG_PUBLIC, "restricted", TAG_PERSONAL, TAG_SECRET, TAG_UNCHECKED})  # G4 policy_gate tags + unchecked
+COLUMN_PATH_SEPARATOR = "/"
+
+
+def sql_source_ids(cfg: EngineConfig) -> frozenset[str]:
+    """Ids of the configured SQL sources: `id`, else `name`, of each sources.sql_connections entry."""
+    conns = cfg.get("sources.sql_connections") or []
+    return frozenset(str(c.get("id") or c.get("name")) for c in conns if isinstance(c, Mapping) and (c.get("id") or c.get("name")))
+
+
+def item_owner(item: km.KnowledgeItem, sql_sources: Collection[str]) -> str:
+    """The ONE rule for which source owns an item (PM ruling 1): scope.source_id; else, for a structure item only (scan grain,
+    relationship), its source.file when that names a configured SQL source. Pack, admin and document items never fall back."""
+    owner = str(item.scope.get("source_id") or "")
+    if owner:
+        return owner
+    src = item.source
+    if src is not None and src.kind in km.STRUCTURE_SOURCE_KINDS and src.file and src.file in sql_sources:
+        return str(src.file)
+    return ""
+
+
+def _structure_snapshots(raw: bytes | None) -> dict[str, discovery.Snapshot]:
+    """The stored structure snapshots of a generation (a damaged file raises: the callers fail closed)."""
+    if raw is None:
+        return {}
+    loaded = json.loads(raw.decode("utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError(_MSG_PRIVACY)
+    return {str(k): discovery.read_snapshot(v) for k, v in loaded.items()}
+
+
+def _structure_columns(
+    snap: discovery.Snapshot, hidden_names: Collection[str], svc: ConfigService
+) -> tuple[dict[str, dict[str, str]], bool]:
+    """Exactly one result per column of the structure (PM ruling 4): {"<schema>.<table>/<column>": {"tag", "why"}}.
+
+    `why` tells empty, hidden, unreadable and unchecked apart. Returns (columns, scan_incomplete)."""
+    personal = {str(r) for r in svc.engine_setting("column_tags", "contact_data")}
+    secret = {str(r) for r in svc.engine_setting("column_tags", "secret")}
+    blocking = {str(r) for r in svc.engine_setting("column_tags", "incomplete_blind_spots")}
+    incomplete = any(b.reason_id in blocking for b in snap.blind_spots)
+    hidden = {km.normalize_hidden_name(str(n)) for n in hidden_names}
+    out: dict[str, dict[str, str]] = {}
+    for t in snap.tables:
+        for c in t.columns:
+            reason = re.sub(r"_\d+$", "", c.sensitive_reason or "")  # admin_value_<n> -> admin_value
+            if incomplete:
+                tag, why = TAG_UNCHECKED, "scan_incomplete"
+            elif c.sensitive and reason in personal:
+                tag, why = TAG_PERSONAL, reason
+            elif c.sensitive and reason in secret:
+                tag, why = TAG_SECRET, reason
+            elif c.unreadable:
+                tag, why = TAG_UNCHECKED, "not_readable"
+            elif c.sensitive:
+                tag, why = TAG_UNCHECKED, reason or "not_checked"
+            elif km.normalize_hidden_name(c.name) in hidden:
+                tag, why = TAG_UNCHECKED, "hidden"
+            elif not c.checked:
+                tag, why = TAG_UNCHECKED, "not_checked"
+            elif not c.fill_rate:
+                tag, why = TAG_UNCHECKED, "empty"
+            else:
+                tag, why = TAG_PUBLIC, "checked"
+            out[f"{t.schema_name}.{t.name}{COLUMN_PATH_SEPARATOR}{c.name}"] = {"tag": tag, "why": why}
+    return out, incomplete
+
+
+def read_column_tags(store: ks.KnowledgeStore, generation: int, source_id: str) -> dict[str, str]:
+    """G4 seam: the complete column -> tag map of one SQL source in the pinned generation. A column missing from it is
+    `unchecked`; a source whose classification is not usable gives `unchecked` for every column."""
+    with store.reader_for(generation) as reader:
+        if not (store.gen_dir(generation) / _SOURCE_CLASSIFICATIONS_NAME).exists():
+            return {}
+        rows = json.loads(reader.read_file(_SOURCE_CLASSIFICATIONS_NAME).decode("utf-8"))
+    row = rows.get(source_id) if isinstance(rows, dict) else None
+    if not isinstance(row, Mapping) or not isinstance(row.get("columns"), Mapping):
+        return {}
+    usable = row.get("state") in ("clean", "has")
+    return {
+        str(path): str(entry["tag"]) if usable and isinstance(entry, Mapping) and entry.get("tag") in COLUMN_TAGS else TAG_UNCHECKED
+        for path, entry in row["columns"].items()
+    }
 
 
 def _new_salt() -> str:
@@ -463,6 +550,8 @@ class RefreshCoordinator:
         self._capture_wm_fields: dict[str, frozenset[str]] = {}
         # sources whose last publish was refused because a captured column was hidden after capture
         self._late_hidden: set[str] = set()
+        # per source: the scan snapshot (without values) behind a structure capture
+        self._capture_structure: dict[str, discovery.Snapshot] = {}
 
     def _hide_list(self, cfg: EngineConfig, read_file: Callable[[str], bytes | None]) -> frozenset[str]:
         """The admin hide list in force now: settings, the active generation's snapshot and pack file, the loader.
@@ -587,6 +676,7 @@ class RefreshCoordinator:
             self._capture_wm_fields[source_id] = frozenset(km.normalize_hidden_name(str(f)) for f in watermark_fields)
         self._capture_discovery.pop(source_id, None)
         self._capture_hidden.pop(source_id, None)
+        self._capture_structure.pop(source_id, None)
         page = rc.CapturedPage(
             source_id=source_id,
             records=tuple(items),
@@ -600,6 +690,21 @@ class RefreshCoordinator:
             completeness=rc.Completeness.COMPLETE if complete else rc.Completeness.INCOMPLETE,
             snapshot_at=ts,
         )
+
+    def build_structure_capture(
+        self,
+        source_id: str,
+        snapshot: discovery.Snapshot,
+        items: Sequence[km.KnowledgeItem],
+        watermark: str,
+        *,
+        snapshot_at: datetime | None | object = _UNSET,
+    ) -> rc.SourceCapture:
+        """Capture of a SQL source's STRUCTURE: the items `import_knowledge` built from `snapshot` (owner: source.file) plus the
+        snapshot, which the generation stores without samples or min/max. The watermark is stored hashed."""
+        cap = self.build_capture(source_id, items, watermark, None, complete=True, snapshot_at=snapshot_at)
+        self._capture_structure[source_id] = discovery.without_values(snapshot)
+        return cap
 
     def _record_capture_error(self, source_id: str, exc: Exception) -> None:
         """Keep the error type (never the message: it can carry values) in the admin record."""
@@ -622,6 +727,7 @@ class RefreshCoordinator:
     ) -> rc.SourceCapture:
         self._capture_discovery.pop(source_id, None)
         self._capture_hidden.pop(source_id, None)
+        self._capture_structure.pop(source_id, None)
         cfg = self._config_service.load()
         page_limit = int(max_pages) if max_pages is not None else int(cfg.get("refresh_capture.default_max_pages"))
         rec_limit = int(max_records) if max_records is not None else int(cfg.get("refresh_capture.default_max_records"))
@@ -866,6 +972,7 @@ class RefreshCoordinator:
         *,
         max_pages: int,
         max_records: int,
+        sql_sources: Collection[str] = (),
     ) -> bool:
         if cap.completeness != rc.Completeness.COMPLETE:
             return False
@@ -883,7 +990,7 @@ class RefreshCoordinator:
             for rec in page.records:
                 if not isinstance(rec, km.KnowledgeItem):
                     return False
-                if rec.scope.get("source_id") != cap.source_id:
+                if item_owner(rec, sql_sources) != cap.source_id:
                     return False
             is_last = idx == len(cap.pages) - 1
             if not is_last:
@@ -910,14 +1017,15 @@ class RefreshCoordinator:
         `items` is judged (fields and values, hidden names still present); the hashes that bind the judgement to the
         stored text are taken from `stored_items` (hidden names removed), because that is what an answer re-reads.
         """
+        sql_ids = sql_source_ids(cfg)
         grouped: dict[str, list[km.KnowledgeItem]] = {str(src): [] for src in source_ids}
         for item in items:
-            src = str(item.scope.get("source_id") or "")
+            src = item_owner(item, sql_ids)
             if src in grouped:
                 grouped[src].append(item)
         stored_grouped: dict[str, list[km.KnowledgeItem]] = {src: [] for src in grouped}
         for item in (items if stored_items is None else stored_items):
-            src = str(item.scope.get("source_id") or "")
+            src = item_owner(item, sql_ids)
             if src in stored_grouped:
                 stored_grouped[src].append(item)
         results: dict[str, dict[str, Any]] = {}
@@ -934,11 +1042,22 @@ class RefreshCoordinator:
             sampling: dict[str, Any] | None = None
             reason = None
             state = "unknown"
+            structure = self._capture_structure.get(source_id) if source_id in refreshed_ids else None
+            structure_columns: dict[str, dict[str, str]] | None = None
             try:
                 if policy_error:
                     raise RuntimeError(_ERR_POLICY_UNAVAILABLE)
                 discovery_entry = self._capture_discovery.get(source_id) if source_id in refreshed_ids else None
-                if discovery_entry is not None:
+                if structure is not None:
+                    # Structure items carry names and keys only, never a value (ruling 2): the item side is clean; the
+                    # per-column result is what G4 reads (read_column_tags). An incomplete scan publishes nothing as checked.
+                    structure_columns, incomplete = _structure_columns(structure, hidden_names, self._config_service)
+                    sampling = {"method": _BASIS_STRUCTURE}
+                    if incomplete:
+                        reason = "incomplete"
+                    else:
+                        state = "clean"
+                elif discovery_entry is not None:
                     snap, target_table, scan_ok = discovery_entry
                     matches = [] if snap is None else [t for t in snap.tables if t.name.casefold() == target_table.split(".")[-1].strip("[]`\"").casefold()]
                     blocked = {"not_checked", "limit_reached", "scan_possibly_incomplete", "catalog_query_denied"}
@@ -1013,6 +1132,7 @@ class RefreshCoordinator:
                 fields = []
                 state = "unknown"
                 reason = f"classification_failed:{type(exc).__name__}"
+                structure_columns = None if structure is None else {}
             results[source_id] = {
                 "source_id": source_id,
                 "state": state,
@@ -1022,6 +1142,8 @@ class RefreshCoordinator:
                 "content_sha256": content_hash,
                 "schema_sha256": schema_hash,
             }
+            if structure_columns is not None:
+                results[source_id]["columns"] = structure_columns
         return results
 
     @staticmethod
@@ -1050,7 +1172,10 @@ class RefreshCoordinator:
         page_limit = int(cfg.get("refresh_capture.default_max_pages"))
         rec_limit = int(cfg.get("refresh_capture.default_max_records"))
         min_length = int(cfg.get("privacy.release_check_min_length"))
-        if not captures or not all(self._validate_capture(c, max_pages=page_limit, max_records=rec_limit) for c in captures):
+        sql_ids = sql_source_ids(cfg)
+        if not captures or not all(
+            self._validate_capture(c, max_pages=page_limit, max_records=rec_limit, sql_sources=sql_ids) for c in captures
+        ):
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             return rc.PublicationResult(False, self.store.active_generation(), (), run_id)
 
@@ -1083,7 +1208,8 @@ class RefreshCoordinator:
             except Exception as exc:
                 _LOG.error("settings_unreadable_at_commit err=%s", type(exc).__name__)
                 raise ks.StoreRefusedError(_MSG_PRIVACY) from exc
-            preserved = [i for i in existing_items if i.scope.get("source_id") not in updated_ids]
+            sql_now = sql_source_ids(cfg_now)
+            preserved = [i for i in existing_items if item_owner(i, sql_now) not in updated_ids]
             new_marks = dict(existing_marks)
             existing_snaps: dict[str, str] = {}
             raw_snap = read_active_file(_SNAPSHOTS_FILE_NAME)
@@ -1104,6 +1230,15 @@ class RefreshCoordinator:
                 else:
                     new_snaps.pop(cap.source_id, None)
             hide_now = self._hide_list(cfg_now, read_active_file)
+            structures = {k: v.model_dump(mode="json") for k, v in _structure_snapshots(read_active_file(_STRUCTURE_SNAPSHOTS_NAME)).items()}
+            for cap in captures:
+                snap = self._capture_structure.get(cap.source_id)
+                if snap is None:
+                    structures.pop(cap.source_id, None)
+                else:
+                    # Not added to the global hide list: a scan-sensitive column is table-qualified, import_knowledge already left
+                    # it out of the items, and G4 reads its tag (a bare name such as "id" would block every other table).
+                    structures[cap.source_id] = snap.model_dump(mode="json")
             for cap in captures:
                 fields = self._capture_wm_fields.get(cap.source_id)
                 raw_mark = cap.cursor.watermark
@@ -1122,7 +1257,7 @@ class RefreshCoordinator:
             judged_items: list[km.KnowledgeItem] = []  # same items before the hidden names are removed
             hidden_field_names: dict[str, list[str]] = {}  # field NAMES only (from unstripped items, never values)
             for source_id in sorted(updated_ids):
-                own = [i for i in new_items if i.scope.get("source_id") == source_id]
+                own = [i for i in new_items if item_owner(i, sql_now) == source_id]
                 if source_id in self._capture_hidden:
                     captured[source_id] = self._capture_hidden[source_id]
                 else:
@@ -1140,7 +1275,7 @@ class RefreshCoordinator:
                 records[source_id] = record
                 judged_items.extend(own)
                 safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=hide_now, record=record))
-            other_new = [i for i in new_items if i.scope.get("source_id") not in updated_ids]
+            other_new = [i for i in new_items if item_owner(i, sql_now) not in updated_ids]
             safe_items.extend(item_gate.gate_in(other_new, source_id="", hidden_names=hide_now, record=None))
             judged_items.extend(other_new)
             # Cursor and watermark pass the same gate: a hidden value in them is replaced by a hash.
@@ -1159,9 +1294,7 @@ class RefreshCoordinator:
             cursors[:] = gated_cursors
             self._check_mark_secret(existing_marks, captures, invalid_marks)
             merged_items = preserved + safe_items
-            source_ids = set(new_marks) | updated_ids | {
-                str(item.scope["source_id"]) for item in merged_items if item.scope.get("source_id")
-            }
+            source_ids = set(new_marks) | updated_ids | ({item_owner(item, sql_now) for item in merged_items} - {""})
             prior_classifications: dict[str, Any] = {}
             raw_classifications = read_active_file(_SOURCE_CLASSIFICATIONS_NAME)
             if raw_classifications is not None:
@@ -1191,6 +1324,8 @@ class RefreshCoordinator:
                 _SNAPSHOTS_FILE_NAME: json.dumps(new_snaps, sort_keys=True).encode("utf-8"),
                 _SOURCE_CLASSIFICATIONS_NAME: json.dumps(classification_rows, sort_keys=True, ensure_ascii=False).encode("utf-8"),
             }
+            if structures:
+                payload[_STRUCTURE_SNAPSHOTS_NAME] = json.dumps(structures, sort_keys=True, ensure_ascii=False).encode("utf-8")
             for carried in (_DISCOVERY_SNAPSHOT_NAME, _HIDDEN_NAMES_NAME):
                 carried_bytes = read_active_file(carried)
                 if carried_bytes is not None:
@@ -1302,6 +1437,7 @@ class AnswerOrchestrator:
         source_ids: Collection[str],
         effective_hidden: Collection[str],
         published: Collection[str] = (),
+        sql_sources: Collection[str] = (),
     ) -> list[dict[str, Any]]:
         """One fail-closed judgement for file, loader, and cache-hit paths."""
         targets = {str(src) for src in source_ids if str(src).strip()}
@@ -1311,7 +1447,7 @@ class AnswerOrchestrator:
             return [{"source_id": "", "reason": _REASON_NOT_CLASSIFIED, "field_names": []}]
         by_source: dict[str, list[km.KnowledgeItem]] = {src: [] for src in targets}
         for item in items:
-            src = str(item.scope.get("source_id") or "")
+            src = item_owner(item, sql_sources)
             if src in by_source:
                 by_source[src].append(item)
         rendered = "; ".join(str(i.content.get("text", "")) for found in by_source.values() for i in found)
@@ -1324,7 +1460,9 @@ class AnswerOrchestrator:
                 continue
             try:
                 content_hash, schema_hash, _, complete = _classification_hashes(source_id, by_source[source_id])
-                if not complete or not by_source[source_id] or row.get("state") == "unknown":
+                # A published structure may have no items (only keyless, unrelated tables): its row, not an item, is the proof.
+                structure = isinstance(row.get("sampling"), Mapping) and row["sampling"].get("method") == _BASIS_STRUCTURE
+                if not complete or (not by_source[source_id] and not structure) or row.get("state") == "unknown":
                     refusals.append({
                         "source_id": source_id,
                         "reason": str(row.get("reason") or "incomplete"),
@@ -1410,7 +1548,9 @@ class AnswerOrchestrator:
     ) -> frozenset[str]:
         inputs = self._privacy_inputs(reader)
         effective = self._effective_hidden(cfg, reader, inputs, caller_hidden_names)
-        refusals = self._privacy_judgement(inputs.classifications, items, source_ids, effective, inputs.published)
+        refusals = self._privacy_judgement(
+            inputs.classifications, items, source_ids, effective, inputs.published, sql_source_ids(cfg)
+        )
         if refusals:
             self._record_privacy_refusals(reader, refusals)
             raise ValueError(get_message("MSG-PRV-01"))
@@ -1503,14 +1643,10 @@ class AnswerOrchestrator:
         relevant_marks = tuple(sorted((k, v) for k, v in marks.items() if k in source_ids)) if source_ids else ()
         snaps = self._read_snapshots_from_reader(reader)
         items = reader.read_items() if reader is not None else []
-        source_kinds = {
-            str(i.scope.get("source_id")): i.source.kind
-            for i in items
-            if i.scope.get("source_id") and i.source is not None  # an item without a source (traceable=False) has no kind
-        }
 
         try:
             cfg = self._config_service.load()
+            sql_ids = sql_source_ids(cfg)
             mask_enabled = bool(cfg.get(str(self._config_service.engine_setting("discovery_catalog", "mask_config_key"))))
             # Privacy stays fail-closed for authorized callers (an unauthorized caller was refused above).
             effective_hidden = self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
@@ -1519,6 +1655,11 @@ class AnswerOrchestrator:
             _LOG.error("privacy_check_refused err=%s", type(exc).__name__)
             return None, items, set(), None, "MSG-PRV-01", True, frozenset()
 
+        source_kinds = {
+            item_owner(i, sql_ids): i.source.kind
+            for i in items
+            if item_owner(i, sql_ids) and i.source is not None  # an item without a source (traceable=False) has no kind
+        }
         eval_now = now or datetime.now(timezone.utc)
 
         freshness_pairs: list[tuple[str, rc.FreshnessResult]] = []
@@ -1712,7 +1853,12 @@ class AnswerOrchestrator:
 
             if trace is not None:
                 trace.append("retrieval")
-            items = [i for i in pinned_items if i.scope.get("source_id") in allowed_sources]
+            try:
+                sql_ids = sql_source_ids(self._config_service.load())
+            except Exception as exc:
+                _LOG.error("settings_unreadable_at_retrieval err=%s", type(exc).__name__)
+                return AnswerResponse(False, "", (), _MSG_PRIVACY, False, None, None)
+            items = [i for i in pinned_items if item_owner(i, sql_ids) in allowed_sources]
 
         if on_before_release is not None:
             on_before_release()

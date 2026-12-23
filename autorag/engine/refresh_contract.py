@@ -125,6 +125,16 @@ class AccessChecker(Protocol):
 
 
 class AnswerEntrypoint(Protocol):
-    def prepare(self, question: str, principal_id: str) -> AnswerHandoff: ...
+    """Answer-side boundary (G4/G6 call this). Empty source_ids is refused with MSG-ACL-01; required_sources None = all required."""
 
-    def recheck_before_release(self, handoff: AnswerHandoff) -> AuthorizationSnapshot: ...
+    def prepare(
+        self,
+        question: str,
+        principal_id: str,
+        *,
+        source_ids: Sequence[str],
+        required_sources: Sequence[str] | None = None,
+        mode: FreshnessMode = FreshnessMode.HISTORICAL,
+    ) -> AnswerHandoff: ...
+
+    def recheck_before_release(self, handoff: AnswerHandoff, resource_ids: Sequence[str] = ()) -> AuthorizationSnapshot: ...

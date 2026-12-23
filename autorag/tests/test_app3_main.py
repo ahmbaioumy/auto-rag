@@ -82,7 +82,7 @@ class AppMainTests(unittest.TestCase):
         conn.executemany("INSERT INTO calls VALUES (?, ?)", [(i, i % 3) for i in range(1, 30)])
         conn.commit()
         conn.close()
-        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "localhost", "database": str(db)}
+        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
         code, steps, _ = self._run(cfg)
         self.assertEqual((code, steps), (0, list(app_main.STEPS)))
