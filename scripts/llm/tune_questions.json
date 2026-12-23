@@ -1,0 +1,130 @@
+[
+ {
+  "id": "TQ1",
+  "type": "why",
+  "q": "Why did the SLA drop on 2026-12-04?",
+  "fam": [
+   [
+    "contribution",
+    "break_down",
+    "compare_periods"
+   ],
+   [
+    "search_documents"
+   ]
+  ],
+  "facts": {
+   "n": [
+    78.6
+   ],
+   "w": [
+    [
+     "Alex-North",
+     "Alex North"
+    ],
+    [
+     "update",
+     "software"
+    ]
+   ]
+  },
+  "expect": "answer"
+ },
+ {
+  "id": "TQ2",
+  "type": "why",
+  "q": "What explains the NPS fall on 2026-12-04?",
+  "fam": [
+   [
+    "contribution",
+    "break_down",
+    "compare_periods"
+   ],
+   [
+    "search_documents"
+   ]
+  ],
+  "facts": {
+   "n": [
+    39.5
+   ],
+   "w": [
+    [
+     "Alex-North",
+     "Alex North"
+    ],
+    [
+     "update",
+     "software"
+    ]
+   ]
+  },
+  "expect": "answer"
+ },
+ {
+  "id": "TQ3",
+  "type": "why",
+  "q": "Why was the answer rate lower on 2026-12-04 than the day before?",
+  "fam": [
+   [
+    "contribution",
+    "break_down",
+    "compare_periods"
+   ],
+   [
+    "search_documents"
+   ]
+  ],
+  "facts": {
+   "n": [
+    91.1,
+    93.8
+   ],
+   "w": [
+    [
+     "Alex-North",
+     "Alex North"
+    ],
+    [
+     "update",
+     "software"
+    ]
+   ]
+  },
+  "expect": "answer"
+ },
+ {
+  "id": "TQ4",
+  "type": "ambiguous",
+  "q": "How is Cairo doing?",
+  "fam": [],
+  "facts": {},
+  "expect": "ask"
+ },
+ {
+  "id": "TQ5",
+  "type": "ambiguous",
+  "q": "Is it better now?",
+  "fam": [],
+  "facts": {},
+  "expect": "ask"
+ },
+ {
+  "id": "TQ6",
+  "type": "simple",
+  "q": "How many calls were offered on 2026-12-03?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "n": [
+    7256.0
+   ]
+  },
+  "expect": "answer"
+ }
+]

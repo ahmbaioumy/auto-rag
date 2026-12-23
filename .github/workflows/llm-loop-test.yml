@@ -1,0 +1,221 @@
+name: llm-loop-test
+
+# Test of the model + tool loop on an INVENTED database. Runs only on ci/llm-* branches. Nothing private is used.
+on:
+  push:
+    branches:
+      - 'ci/llm-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  llm:
+    name: ${{ matrix.id }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: "tune-A-v1"
+            model: "qwen3-8b"
+            repo: "Qwen/Qwen3-8B-GGUF"
+            file: "Qwen3-8B-Q4_K_M.gguf"
+            rev: "7c41481f57cb95916b40956ab2f0b139b296d974"
+            sha: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+            size: "5027783488"
+            licence: "Apache-2.0"
+            variant: "1"
+            think: "off"
+            budget: "0"
+            rule: "A"
+            qset: "tune_questions"
+            types: ""
+            reps: "1"
+            bmin: "30"
+          - id: "tune-A-v2"
+            model: "qwen3-8b"
+            repo: "Qwen/Qwen3-8B-GGUF"
+            file: "Qwen3-8B-Q4_K_M.gguf"
+            rev: "7c41481f57cb95916b40956ab2f0b139b296d974"
+            sha: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+            size: "5027783488"
+            licence: "Apache-2.0"
+            variant: "2"
+            think: "off"
+            budget: "0"
+            rule: "A"
+            qset: "tune_questions"
+            types: ""
+            reps: "1"
+            bmin: "30"
+          - id: "tune-B-v1"
+            model: "qwen3-8b"
+            repo: "Qwen/Qwen3-8B-GGUF"
+            file: "Qwen3-8B-Q4_K_M.gguf"
+            rev: "7c41481f57cb95916b40956ab2f0b139b296d974"
+            sha: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+            size: "5027783488"
+            licence: "Apache-2.0"
+            variant: "1"
+            think: "off"
+            budget: "0"
+            rule: "B"
+            qset: "tune_questions"
+            types: ""
+            reps: "1"
+            bmin: "30"
+          - id: "tune-B-v2"
+            model: "qwen3-8b"
+            repo: "Qwen/Qwen3-8B-GGUF"
+            file: "Qwen3-8B-Q4_K_M.gguf"
+            rev: "7c41481f57cb95916b40956ab2f0b139b296d974"
+            sha: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+            size: "5027783488"
+            licence: "Apache-2.0"
+            variant: "2"
+            think: "off"
+            budget: "0"
+            rule: "B"
+            qset: "tune_questions"
+            types: ""
+            reps: "1"
+            bmin: "30"
+          - id: "tune-C-v1"
+            model: "qwen3-8b"
+            repo: "Qwen/Qwen3-8B-GGUF"
+            file: "Qwen3-8B-Q4_K_M.gguf"
+            rev: "7c41481f57cb95916b40956ab2f0b139b296d974"
+            sha: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+            size: "5027783488"
+            licence: "Apache-2.0"
+            variant: "1"
+            think: "off"
+            budget: "0"
+            rule: "C"
+            qset: "tune_questions"
+            types: ""
+            reps: "1"
+            bmin: "30"
+          - id: "tune-C-v2"
+            model: "qwen3-8b"
+            repo: "Qwen/Qwen3-8B-GGUF"
+            file: "Qwen3-8B-Q4_K_M.gguf"
+            rev: "7c41481f57cb95916b40956ab2f0b139b296d974"
+            sha: "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+            size: "5027783488"
+            licence: "Apache-2.0"
+            variant: "2"
+            think: "off"
+            budget: "0"
+            rule: "C"
+            qset: "tune_questions"
+            types: ""
+            reps: "1"
+            bmin: "30"
+    env:
+      LLAMA_TAG: b13269
+      LLAMA_ZIP: llama-b13269-bin-win-cpu-x64.zip
+      LLAMA_SHA256: a3e2427a5b3ad338328836e5a1567b3b93a0ac03a80551a3dc129255c45e5a8a
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install hash-pinned httpx
+        shell: pwsh
+        run: "python -m pip install --require-hashes --only-binary=:all: -r scripts/llm/requirements.txt"
+
+      - name: Tests of the scorer and of the loop rules
+        shell: pwsh
+        run: |
+          python -I scripts/llm/test_scorer.py
+          if ($LASTEXITCODE -ne 0) { throw "scorer tests failed" }
+          python -I scripts/llm/test_loop.py
+          if ($LASTEXITCODE -ne 0) { throw "loop tests failed" }
+
+      - name: Fetch llama.cpp release (pinned tag, SHA-256 checked)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $d = Join-Path $env:RUNNER_TEMP "llama"; New-Item -ItemType Directory -Force $d | Out-Null
+          curl.exe -fsSL --retry 3 -o "$d\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/$env:LLAMA_TAG/$env:LLAMA_ZIP"
+          $h = (Get-FileHash "$d\llama.zip" -Algorithm SHA256).Hash.ToLower()
+          "llama.cpp $env:LLAMA_TAG zip sha256 $h"
+          if ($h -ne $env:LLAMA_SHA256) { throw "llama.cpp SHA-256 mismatch" }
+          Expand-Archive "$d\llama.zip" -DestinationPath "$d\bin"
+          $exe = Get-ChildItem "$d\bin" -Recurse -Filter llama-server.exe | Select-Object -First 1
+          if (-not $exe) { throw "llama-server.exe not found in the zip" }
+          "LLAMA_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Fetch model (publisher page, fixed revision, SHA-256 checked)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $m = Join-Path $env:RUNNER_TEMP "model"; New-Item -ItemType Directory -Force $m | Out-Null
+          $url = "https://huggingface.co/${{ matrix.repo }}/resolve/${{ matrix.rev }}/${{ matrix.file }}"
+          curl.exe -fsSL --retry 3 -o "$m\model.gguf" $url
+          $sz = (Get-Item "$m\model.gguf").Length
+          $h = (Get-FileHash "$m\model.gguf" -Algorithm SHA256).Hash.ToLower()
+          "model ${{ matrix.model }} licence ${{ matrix.licence }} size $sz sha256 $h (revision ${{ matrix.rev }})"
+          if ($h -ne "${{ matrix.sha }}" -or "$sz" -ne "${{ matrix.size }}") { throw "model SHA-256 or size mismatch" }
+          "MODEL_PATH=$m\model.gguf" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "MODEL_SHA256=$h" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Start llama-server on 127.0.0.1 and run the questions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force llm_out | Out-Null
+          $help = (& $env:LLAMA_EXE --help 2>&1 | Out-String); $help | Out-File llm_out\server-help.txt -Encoding utf8
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 Name, NumberOfCores, NumberOfLogicalProcessors
+          $ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
+          $srvArgs = @("-m", $env:MODEL_PATH, "--host", "127.0.0.1", "--port", "8080", "--jinja", "-c", "8192", "-t", "4", "--parallel", "1")
+          $budgetFlag = "none"
+          if ("${{ matrix.think }}" -ne "off" -and $help -match "reasoning-budget") { $srvArgs += @("--reasoning-budget", "${{ matrix.budget }}"); $budgetFlag = "--reasoning-budget ${{ matrix.budget }}" }
+          @{ id = "${{ matrix.id }}"; model = "${{ matrix.model }}"; licence = "${{ matrix.licence }}"; size_bytes = [int64]"${{ matrix.size }}"; sha256 = $env:MODEL_SHA256; revision = "${{ matrix.rev }}"; llama_cpp = $env:LLAMA_TAG;
+             cpu = $cpu.Name; cores = $cpu.NumberOfCores; logical = $cpu.NumberOfLogicalProcessors; threads_used = 4; ram_gb = $ram; reasoning_budget_flag = $budgetFlag; variant = "${{ matrix.variant }}"; think = "${{ matrix.think }}"; rule = "${{ matrix.rule }}" } | ConvertTo-Json | Out-File llm_out\facts.json -Encoding utf8
+          $log = Join-Path $env:RUNNER_TEMP "llama-server.log"
+          $srv = Start-Process -FilePath $env:LLAMA_EXE -ArgumentList $srvArgs -RedirectStandardOutput $log -RedirectStandardError "$log.err" -WindowStyle Hidden -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 180; $i++) {
+              Start-Sleep -Seconds 5
+              if ($srv.HasExited) { Get-Content "$log.err" -Tail 40; throw "llama-server exited" }
+              try { if ((Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8080/health" -TimeoutSec 5).StatusCode -eq 200) { $ok = $true; break } } catch {}
+            }
+            if (-not $ok) { Get-Content "$log.err" -Tail 40; throw "llama-server did not become ready" }
+            "server ready"
+            $a = @("-I", "scripts/llm/loop_test.py", "--base", "http://127.0.0.1:8080", "--model", "${{ matrix.model }}", "--out", "llm_out", "--summary", $env:GITHUB_STEP_SUMMARY, "--variant", "${{ matrix.variant }}",
+                   "--think", "${{ matrix.think }}", "--think-budget", "${{ matrix.budget }}", "--rule", "${{ matrix.rule }}", "--qset", "${{ matrix.qset }}", "--reps", "${{ matrix.reps }}", "--budget-min", "${{ matrix.bmin }}", "--mem", "--max-tokens", "600")
+            if ("${{ matrix.types }}" -ne "") { $a += @("--types", "${{ matrix.types }}") }
+            python @a
+            if ($LASTEXITCODE -ne 0) { throw "loop_test failed or the run is INVALID (exit $LASTEXITCODE)" }
+          } finally {
+            if (-not $srv.HasExited) { Stop-Process -Id $srv.Id -Force }
+            if (Test-Path "$log.err") { Get-Content "$log.err" -Tail 200 | Out-File llm_out\llama-server-tail.txt -Encoding utf8 }
+          }
+
+      - name: Upload results and transcripts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: llm-${{ matrix.id }}
+          path: |
+            llm_out/result.json
+            llm_out/transcripts.json
+            llm_out/facts.json
+            llm_out/server-help.txt
+            llm_out/llama-server-tail.txt
+
