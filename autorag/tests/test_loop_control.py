@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import logging
 import sqlite3
 import tempfile
 import unittest
@@ -425,10 +426,23 @@ class ThinkingTests(unittest.TestCase):
     def test_thoughts_stay_out_of_answer_and_audit_and_a_hidden_name_drops_them(self) -> None:
         w = World(self)
         policy = al.ThinkingPolicy(admin_level="automatic", max_level="deep")
-        result = w.run(Scripted(step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}")), thinking=policy)
+        records: list[str] = []
+        handler = logging.Handler()
+        handler.emit = lambda record: records.append(handler.format(record))  # type: ignore[method-assign]
+        root = logging.getLogger()
+        old_level = root.level
+        root.setLevel(logging.DEBUG)
+        root.addHandler(handler)
+        try:
+            result = w.run(Scripted(step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="{r1.1}")), thinking=policy)
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(old_level)
         self.assertIn(_THOUGHT_MARK, result.thoughts)
         self.assertNotIn(_THOUGHT_MARK, result.answer.text + result.answer.scope)
         self.assertNotIn(_THOUGHT_MARK, w.raw_audit())
+        self.assertEqual(w.cache_puts, [])
+        self.assertNotIn(_THOUGHT_MARK, "\n".join(records))
         hidden = World(self, hidden=("Zebra",))
         dropped = hidden.run(Scripted(step("query", measure="ANSWERED", period="2026-12-01", thought="look at Zebra"),
                                       step("finish", text="{r1.1}", thought="done")), thinking=policy)

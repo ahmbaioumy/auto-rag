@@ -41,13 +41,18 @@ _SCHEMA_NAME = "loop_step"
 MSG_NUMBER, MSG_LIMIT, MSG_STOPPED, MSG_UNKNOWN_REF = "MSG-LOOP-01", "MSG-LOOP-02", "MSG-LOOP-03", "MSG-LOOP-04"
 MSG_CLAIM, MSG_NO_DOCS, MSG_BAD_STEP, MSG_TABLE = "MSG-LOOP-05", "MSG-LOOP-06", "MSG-LOOP-07", "MSG-LOOP-08"
 MSG_PERIODS, MSG_NEWEST, MSG_ALL_ASSUMED = "MSG-LOOP-14", "MSG-LOOP-15", "MSG-LOOP-16"
+WHY_FIELDS, WHY_UNKNOWN_TOOL = "fields", "unknown_tool"
+WHY_ARGS_NOT_JSON, WHY_ARGS_NOT_OBJECT = "args_not_json", "args_not_object"
+WHY_ARGS_KEYS, WHY_ARGS_TYPES = "args_keys", "args_types"
+CLAIM_ALL_SCOPE, CLAIM_MEASURE, CLAIM_GROUP = "all_scope", "measure", "group"
+CLAIM_TWO_DIRECTIONS, CLAIM_DIRECTION = "two_directions", "direction"
+CLAIM_EXTREME, CLAIM_CITATION, CLAIM_CAUSE = "extreme", "citation", "cause"
 _ROW_LIMITED = "MSG-SEM-16"
 _REF = re.compile(r"\{(r\d+\.\d+)\}")
 _BRACES = re.compile(r"[{}]")
 _LIMIT_STEPS, _LIMIT_TIME, _LIMIT_QUERIES = "answer.max_llm_calls_per_question", "conversation.max_answer_sec", \
     "answer.max_queries_per_question"
 # LOOP-SPEC 2: the draft goes back ONCE; LOOP-SPEC 6: the cause reminder comes ONCE; S3: one repair try for a bad step
-_RETRIES = 1
 
 # argument schema of every tool: name -> (required, optional), each argument with its JSON type
 _STR, _LIST = str, list
@@ -145,25 +150,25 @@ class _Remind(_Bounce):
 def parse_step(reply: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """The step checked against the schema: the three fields, a known tool, its arguments with their types and nothing else."""
     if not isinstance(reply, Mapping) or set(reply) != set(_STEP_KEYS):
-        raise StepError("fields")
+        raise StepError(WHY_FIELDS)
     tool = reply.get("tool")
     if not isinstance(tool, str) or tool not in TOOL_ARGS:
-        raise StepError("unknown_tool")
+        raise StepError(WHY_UNKNOWN_TOOL)
     raw = reply.get("args")
     if isinstance(raw, str):
         try:
             raw = json.loads(raw) if raw.strip() else {}
         except json.JSONDecodeError:
-            raise StepError("args_not_json") from None
+            raise StepError(WHY_ARGS_NOT_JSON) from None
     if not isinstance(raw, dict):
-        raise StepError("args_not_object")
+        raise StepError(WHY_ARGS_NOT_OBJECT)
     required, optional = TOOL_ARGS[tool]
     if not set(required) <= set(raw) or not set(raw) <= set(required) | set(optional):
-        raise StepError("args_keys")
+        raise StepError(WHY_ARGS_KEYS)
     for key, value in raw.items():
         kind = {**required, **optional}[key]
         if not isinstance(value, kind) or (kind is _STR and not value.strip()):
-            raise StepError("args_types")
+            raise StepError(WHY_ARGS_TYPES)
     return tool, raw
 
 
@@ -251,7 +256,7 @@ class AnswerLoop:
         transcript: list[dict[str, Any]] = [{"question": question}]
         seen: set[str] = set()
         thoughts: list[str] = []
-        repairs = bounces = reminders = 0
+        repair_available = bounce_available = reminder_available = True
         steps = 0
         while steps < settings.max_steps:
             remaining = settings.max_seconds - (self._clock() - started)
@@ -269,9 +274,9 @@ class AnswerLoop:
             try:
                 tool, args = parse_step(reply)
             except StepError as error:
-                if repairs >= _RETRIES:
+                if not repair_available:
                     return self._stopped(box), steps, thoughts
-                repairs += 1
+                repair_available = False
                 transcript.append({"error": _message(MSG_BAD_STEP, why=error.why)})
                 continue
             key = lt.dumps([tool, args])
@@ -281,15 +286,15 @@ class AnswerLoop:
             transcript.append({"step": {"tool": tool, "args": args}})
             if tool == FINISH:
                 try:
-                    if reminders < _RETRIES and self._needs_documents(question, box):
-                        reminders += 1
+                    if reminder_available and self._needs_documents(question, box):
+                        reminder_available = False
                         raise _Remind(_message(MSG_NO_DOCS))
                     return self._finish(args["text"], box), steps, thoughts
                 except _Bounce as bounce:
                     if not isinstance(bounce, _Remind):
-                        if bounces >= _RETRIES:
+                        if not bounce_available:
                             return self._table(box), steps, thoughts
-                        bounces += 1
+                        bounce_available = False
                     seen.discard(key)  # a corrected draft may repeat the same text only once more (then stopped as repetition)
                     transcript.append({"error": bounce.text})
                     continue
@@ -377,30 +382,30 @@ class AnswerLoop:
             return _Bounce(_message(MSG_CLAIM, sentence=self.e._clean(bare.strip())[: language.load().max_length], why=why))  # noqa: SLF001
 
         if _has(language.load().all_scope_words, bare) and (not cells or any(c.filters for c in cells)):
-            raise no("all_scope")
+            raise no(CLAIM_ALL_SCOPE)
         for metric in box.cat.metrics:  # a measure named in the sentence must be the measure of a referenced figure
             if _has([metric.name, *metric.aliases], bare) and not any(c.measure_id == metric.metric_id for c in cells):
-                raise no("measure")
+                    raise no(CLAIM_MEASURE)
         named = {v for _, v in box.s.members} | {v for c in box.s.cells.values() for _, v in c.filters}
         for member in named:
             if _has([member], bare) and not any(member in dict(c.filters).values() for c in cells):
-                raise no("group")
+                raise no(CLAIM_GROUP)
         up, down = bool(_has(words.increase, bare)), bool(_has(words.decrease, bare))
         if up and down:
-            raise no("two_directions")
+            raise no(CLAIM_TWO_DIRECTIONS)
         if up or down:
             sign = self._direction(cells)
             if sign is None or sign == 0 or (sign > 0) != up:
-                raise no("direction")
+                raise no(CLAIM_DIRECTION)
         high, low = bool(_has(words.highest, bare)), bool(_has(words.lowest, bare))
         if high or low:
             if high and low or not self._extreme(cells, box, high):
-                raise no("extreme")
+                raise no(CLAIM_EXTREME)
         cited = {m for m in av._MARKER.findall(bare) if m in box.s.passages}  # noqa: SLF001
         if av._MARKER.findall(bare) and len(cited) != len(set(av._MARKER.findall(bare))):  # noqa: SLF001
-            raise no("citation")
+            raise no(CLAIM_CITATION)
         if _has(words.cause_claim, bare) and not cited:
-            raise no("cause")
+            raise no(CLAIM_CAUSE)
         return cited
 
     @staticmethod

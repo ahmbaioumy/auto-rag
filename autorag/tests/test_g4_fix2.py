@@ -68,13 +68,17 @@ def _tickets(**more: Any) -> dict:
 
 
 class _Setting:
-    """A config service that answers only the metric setting (the factory reads nothing else to build a catalogue)."""
+    """A config service with a metric override and the normal engine settings."""
 
     def __init__(self, override: list[str]) -> None:
         self.override = override
+        self.service = ConfigService()
 
     def load(self) -> dict:
         return {"answer.metric_ids": self.override}
+
+    def engine_setting(self, section: str, key: str) -> Any:
+        return self.service.engine_setting(section, key)
 
 
 class ResolveTests(unittest.TestCase):

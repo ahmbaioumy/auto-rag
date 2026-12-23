@@ -48,6 +48,22 @@ _ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ISO_MONTH = re.compile(r"(\d{4})-(\d{2})")
 _ISO_YEAR = re.compile(r"\d{4}")
 _TOOL_AUDIT = "loop_tool_call"
+WHY_BAD_PERIOD = "bad_period"
+WHY_COMPARE_NEEDS_PERIOD = "compare_needs_period"
+WHY_PERIODS_OVERLAP = "periods_overlap"
+WHY_PERIODS_DIFFER_IN_LENGTH = "periods_differ_in_length"
+WHY_BAD_TREND = "bad_trend"
+WHY_UNKNOWN_MEASURE = "unknown_measure"
+WHY_UNKNOWN_DIMENSION = "unknown_dimension"
+WHY_BAD_FILTERS = "bad_filters"
+WHY_UNKNOWN_MEMBER = "unknown_member"
+WHY_TWO_MEMBERS_ONE_DIMENSION = "two_members_one_dimension"
+WHY_EMPTY_TEXT = "empty_text"
+WHY_TOO_MANY_POINTS = "too_many_points"
+WHY_BREAKDOWN_DIMENSION_IS_FILTERED = "breakdown_dimension_is_filtered"
+WHY_DATA_CHANGED_WHILE_READING = "data_changed_while_reading"
+WHY_CANNOT_PLAN = "cannot_plan"
+WHY_QUERY_LIMIT = "query_limit"
 _OK = "ok"
 _SETTING_WEEK_START = "app.week_start"
 _SETTING_TODAY = "app.today_override"
@@ -129,7 +145,7 @@ def _unit_period(unit: str, anchor: _dt.date, back: int, week_start: int) -> Per
 def resolve_period(raw: Any, today: _dt.date, week_start: int) -> Period:
     """A named or written period -> exact dates, by code (the model never computes a date)."""
     if not isinstance(raw, str) or not raw.strip():
-        raise ToolError("bad_period")
+        raise ToolError(WHY_BAD_PERIOD)
     text = raw.strip().casefold()
     try:
         if text == ALL:
@@ -140,10 +156,10 @@ def resolve_period(raw: Any, today: _dt.date, week_start: int) -> Period:
         if _RANGE_SEP in text:
             first, _, last = text.partition(_RANGE_SEP)
             if not (_ISO_DAY.fullmatch(first.strip()) and _ISO_DAY.fullmatch(last.strip())):
-                raise ToolError("bad_period")
+                raise ToolError(WHY_BAD_PERIOD)
             start, end = _dt.date.fromisoformat(first.strip()), _dt.date.fromisoformat(last.strip())
             if end < start:
-                raise ToolError("bad_period")
+                raise ToolError(WHY_BAD_PERIOD)
             return Period(start, end + _dt.timedelta(days=1), RANGE)
         if _ISO_DAY.fullmatch(text):
             day = _dt.date.fromisoformat(text)
@@ -156,14 +172,14 @@ def resolve_period(raw: Any, today: _dt.date, week_start: int) -> Period:
             start = _dt.date(int(text), 1, 1)
             return Period(start, _dt.date(start.year + 1, 1, 1), YEAR)
     except ValueError:
-        raise ToolError("bad_period") from None
-    raise ToolError("bad_period")
+        raise ToolError(WHY_BAD_PERIOD) from None
+    raise ToolError(WHY_BAD_PERIOD)
 
 
 def resolve_compare(raw: Any, current: Period, today: _dt.date, week_start: int) -> tuple[Period, bool]:
     """The period compared with `current`: never overlapping; the same length, or both whole months / years (then a note, True)."""
     if current.bounds is None:
-        raise ToolError("compare_needs_period")
+        raise ToolError(WHY_COMPARE_NEEDS_PERIOD)
     if isinstance(raw, str) and raw.strip().casefold() == SAME_PERIOD_BEFORE:
         if current.unit in (DAY, WEEK, MONTH, YEAR):
             other = _unit_period(current.unit, current.start, 1, week_start)
@@ -172,12 +188,12 @@ def resolve_compare(raw: Any, current: Period, today: _dt.date, week_start: int)
     else:
         other = resolve_period(raw, today, week_start)
     if other.bounds is None:
-        raise ToolError("compare_needs_period")
+        raise ToolError(WHY_COMPARE_NEEDS_PERIOD)
     if other.start < current.end and current.start < other.end:
-        raise ToolError("periods_overlap")
+        raise ToolError(WHY_PERIODS_OVERLAP)
     if other.days() != current.days():
         if not (other.unit == current.unit and current.unit in (MONTH, YEAR)):
-            raise ToolError("periods_differ_in_length")
+            raise ToolError(WHY_PERIODS_DIFFER_IN_LENGTH)
         return other, True
     return other, False
 
@@ -185,7 +201,7 @@ def resolve_compare(raw: Any, current: Period, today: _dt.date, week_start: int)
 def buckets(period: Period, unit: str, week_start: int) -> list[Period]:
     """The trend points of `period` by `unit` (each point cut to the period)."""
     if period.bounds is None or unit not in (DAY, WEEK, MONTH):
-        raise ToolError("bad_trend")
+        raise ToolError(WHY_BAD_TREND)
     out: list[Period] = []
     point = _unit_period(unit, period.start, 0, week_start)
     while point.start < period.end:
@@ -314,20 +330,20 @@ class Toolbox:
         self.s.calls += 1
         ref = f"r{self.s.calls}"
         before = self.s.queries
-        outcome, count = _OK, 0
+        status, count = _OK, 0
         try:
             result = self.tools[name](args, ref)
             count = len(result.get("cells", ()))
             return {"tool": name, "data": result}
         except ToolError as error:
-            outcome = error.why
+            status = error.why
             raise
         except BudgetSpent:
-            outcome = "query_limit"
+            status = WHY_QUERY_LIMIT
             raise
         finally:
             ids = {k: str(v) for k, v in args.items() if k in ("measure", "dimension", "unit") and isinstance(v, str)}
-            self.e._write(_TOOL_AUDIT, {"principal": self.s.principal_id, "tool": name, "outcome": outcome,  # noqa: SLF001
+            self.e._write(_TOOL_AUDIT, {"principal": self.s.principal_id, "tool": name, "status": status,  # noqa: SLF001
                                         "cells": count, "queries": self.s.queries - before,
                                         "ids": {k: self.e._clean(v) for k, v in ids.items()}})  # noqa: SLF001
 
@@ -341,30 +357,30 @@ class Toolbox:
         wanted = args.get("measure")
         spec = next((m for m in self.cat.metrics if m.metric_id == wanted), None)
         if spec is None:
-            raise ToolError("unknown_measure")
+            raise ToolError(WHY_UNKNOWN_MEASURE)
         return spec
 
     def _dimension(self, raw: Any) -> mg.Dimension:
         found = next((d for d in self.cat.model.dimensions if d.id == raw), None)
         if found is None:
-            raise ToolError("unknown_dimension")
+            raise ToolError(WHY_UNKNOWN_DIMENSION)
         return found
 
     def _filters(self, raw: Any) -> tuple[mg.Filter, ...]:
         if raw in (None, ALL):
             return ()
         if not isinstance(raw, list):
-            raise ToolError("bad_filters")
+            raise ToolError(WHY_BAD_FILTERS)
         out: dict[str, str] = {}
         for item in raw:
             if not isinstance(item, Mapping) or set(item) != {"dimension", "member"}:
-                raise ToolError("bad_filters")
+                raise ToolError(WHY_BAD_FILTERS)
             dimension, member = item["dimension"], item["member"]
             self._dimension(dimension)
             if (dimension, member) not in self.s.members:
-                raise ToolError("unknown_member")  # only members this principal may see (row rule applied, hidden never listed)
+                raise ToolError(WHY_UNKNOWN_MEMBER)  # only members this principal may see (row rule applied, hidden never listed)
             if dimension in out and out[dimension] != member:
-                raise ToolError("two_members_one_dimension")
+                raise ToolError(WHY_TWO_MEMBERS_ONE_DIMENSION)
             out[dimension] = member
         return tuple(mg.Filter(d, v) for d, v in out.items())
 
@@ -393,7 +409,7 @@ class Toolbox:
         built = mb.build(spec, self.cat.model, declared=self.cat.parameters, overrides={}, period=period.bounds, group_by=group_by,
                          filters=filters, source_id=self.cat.source_id, row_filter=self._row_filter)
         if not built.decision.allowed:
-            raise ToolError(built.decision.message_id or "cannot_plan", built.decision.message)
+            raise ToolError(built.decision.message_id or WHY_CANNOT_PLAN, built.decision.message)
         if not self.e._gate.check(self.s.principal_id, built.resources).allowed:  # noqa: SLF001
             raise ToolError(pg.MSG_DENIED, _message(pg.MSG_DENIED))
         if any(pg.lets_no_row(rows) for rows in self.e._row_rules([(spec, built)], self.s.principal_id).values()):  # noqa: SLF001
@@ -487,7 +503,7 @@ class Toolbox:
     def find(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
         words = [w.casefold() for w in re.findall(r"\w+", str(args.get("text", ""))) if w]
         if not words:
-            raise ToolError("empty_text")
+            raise ToolError(WHY_EMPTY_TEXT)
         limit = int(self.e._config.get(_SETTING_MAX_SHOWN))  # noqa: SLF001
 
         def hit(*names: str) -> bool:
@@ -528,14 +544,14 @@ class Toolbox:
         period = self._period(args.get("period"))
         points = buckets(period, str(args.get("unit", "")), self.s.week_start)
         if len(points) > self.s.max_queries - self.s.queries:
-            raise ToolError("too_many_points")
+            raise ToolError(WHY_TOO_MANY_POINTS)
         return self._out([self._value_cell(ref, spec, point, filters, group=ref) for point in points])
 
     def breakdown(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
         spec, filters = self._spec(args), self._filters(args.get("filters"))
         dimension = self._dimension(args.get("dimension"))
         if any(f.dimension == dimension.id for f in filters):
-            raise ToolError("breakdown_dimension_is_filtered")
+            raise ToolError(WHY_BREAKDOWN_DIMENSION_IS_FILTERED)
         period = self._period(args.get("period"))
         total_rows, total_built = self._run(spec, period, filters)
         parts, built = self._run(spec, period, filters, group_by=(dimension.id,))
@@ -545,7 +561,7 @@ class Toolbox:
             parts, built = self._run(spec, period, filters, group_by=(dimension.id,))
             again, _ = self._run(spec, period, filters)
             if _value(total_rows) != _value(again):
-                raise ToolError("data_changed_while_reading")
+                raise ToolError(WHY_DATA_CHANGED_WHILE_READING)
         cells: list[Cell] = []
         seen: set[str] = set()
         for row in parts:
@@ -604,7 +620,7 @@ class Toolbox:
     def search_documents(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
         text = str(args.get("text", ""))
         if not text.strip():
-            raise ToolError("empty_text")
+            raise ToolError(WHY_EMPTY_TEXT)
         engine = self.e
         found = tr.search(text, self._documents(), engine._gate, self.s.principal_id, ignore_words=engine._search_ignore(),  # noqa: SLF001
                           limit=int(engine._config.get(_SETTING_MAX_SHOWN)), hidden_names=self.cat.hidden_names,  # noqa: SLF001

@@ -39,8 +39,8 @@ class TestConfigService(unittest.TestCase):
         self.assertFalse(cfg.get("sources.python_tds_enabled"))
         self.assertEqual(cfg.get("model.source"), "local")
         self.assertFalse(cfg.get("model.company_api_enabled"))
-        # app join: 248 base + 7 (G4, was 255) + 5 (G5, was 253) + 6 (G6, was 254) = 266
-        self.assertEqual(len(self.service.schema_keys), 266)
+        # app join: 248 base + 7 (G4) + 5 (G5) + 6 (G6) + 1 (model-led loop) = 267
+        self.assertEqual(len(self.service.schema_keys), 267)
 
 
     def test_get_message_loads_msg_off_and_msg_acc(self) -> None:
