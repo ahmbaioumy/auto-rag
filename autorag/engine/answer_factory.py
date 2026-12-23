@@ -152,11 +152,22 @@ def bound_metric_ids(pack: Mapping[str, Any], metric_ids: Sequence[str], metrics
 def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], model: mg.Model, source_id: str,
                     connector: ReadOnlySqlConnector, gate: pg.PolicyGate, hidden_names: Sequence[str] = (),
                     members: Sequence[tuple[str, str]] | None = None, audit: AuditStore | None = None,
-                    fingerprint: str | None = None) -> ae.Catalogue:
+                    fingerprint: str | None = None, pending_fields: Collection[str] = ()) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
-    principal on every answer."""
+    principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review): the words
+    of an unbound measure that reads one of them are refused with MSG-KNW-04, never answered and never "unknown"."""
     answerable = mb.resolve_metric_ids(pack, tuple(config_service.load().get(_METRICS_KEY) or ()))  # setting overrides, else the pack's list
-    metric_ids = bound_metric_ids(pack, answerable.ids, mb.load_metrics(pack, answerable.ids), model)
+    candidates = mb.load_metrics(pack, answerable.ids)
+    metric_ids = bound_metric_ids(pack, answerable.ids, candidates, model)
+    waiting = set(pending_fields)
+    answered = {str(t).casefold() for spec in candidates if spec.metric_id in metric_ids
+                for t in (spec.name, spec.metric_id, *spec.aliases) if t}  # a word of a measure that answers is never held back
+    pending_terms = tuple(
+        (term, spec.name or spec.metric_id)
+        for spec in candidates if spec.metric_id not in metric_ids
+        and waiting & set(re.findall(r"[A-Za-z_]\w*", f"{spec.formula} {spec.where or ''}"))
+        for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in answered
+    )
     metrics = mb.load_metrics(pack, metric_ids)
     known = tuple(members) if members is not None else ()
     hidden = tuple(hidden_names)
@@ -179,6 +190,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         hidden_names=hidden, members=known,
         member_reader=None if members is not None else reader, admin_notices=answerable.notices,
         model_fingerprint=fingerprint if fingerprint is not None else model_fingerprint(model),
+        pending_terms=pending_terms,
     )
 
 
@@ -205,20 +217,24 @@ class GenerationModels:
     def empty(self) -> ae.Catalogue:
         return self._catalogue(_empty_model(self._service), None)
 
-    def _catalogue(self, model: mg.Model, fingerprint: str | None) -> ae.Catalogue:
+    def _catalogue(self, model: mg.Model, fingerprint: str | None, pending: Collection[str] = ()) -> ae.Catalogue:
         return build_catalogue(config_service=self._service, pack=self._pack, model=model, source_id=self._source_id,
                                connector=self._connector, gate=self._gate, hidden_names=self._hidden, members=self._members,
-                               audit=self._audit, fingerprint=fingerprint)
+                               audit=self._audit, fingerprint=fingerprint, pending_fields=pending)
 
-    def _snapshot(self, generation: int, reader: Any) -> discovery.Snapshot | None:
-        """G5 STEP-2 SEAM: the generation's discovery snapshot; missing or unreadable = None (empty model, fail closed)."""
-        name = kref._DISCOVERY_SNAPSHOT_NAME  # noqa: SLF001 - the one stored name; g5-step2 replaces this with per-source snapshots
-        if not (self._store.gen_dir(generation) / name).exists():
-            return None
+    def _snapshot(self, generation: int, reader: Any) -> tuple[discovery.Snapshot | None, bool]:
+        """(snapshot, from the G5 structure): this source's structure snapshot (g5-step2, no values); else the older single
+        `snapshot.json`; missing or unreadable = None (empty model, fail closed)."""
+        folder = self._store.gen_dir(generation)
         try:
-            return discovery.read_snapshot(reader.read_file(name))
+            if (folder / kref._STRUCTURE_SNAPSHOTS_NAME).exists():  # noqa: SLF001 - the one stored name
+                found = kref._structure_snapshots(reader.read_file(kref._STRUCTURE_SNAPSHOTS_NAME)).get(self._source_id)  # noqa: SLF001
+                return found, found is not None
+            if (folder / kref._DISCOVERY_SNAPSHOT_NAME).exists():  # noqa: SLF001
+                return discovery.read_snapshot(reader.read_file(kref._DISCOVERY_SNAPSHOT_NAME)), False  # noqa: SLF001
         except Exception:  # a damaged snapshot proves nothing: no model, never a partial one
-            return None
+            return None, False
+        return None, False
 
     def __call__(self, generation: int) -> ae.Catalogue:
         metric_ids = tuple(self._service.load().get(_METRICS_KEY) or ())
@@ -228,19 +244,25 @@ class GenerationModels:
         if found is not None:
             return found
         from autorag.engine import knowledge_build as kb  # late import: the build module imports the factory's neighbours
+        from autorag.engine import source_review as sr
 
         with self._store.reader_for(generation) as reader:
             items = reader.read_items()
-            snapshot = self._snapshot(generation, reader)
+            snapshot, structured = self._snapshot(generation, reader)
         if snapshot is None:
             catalogue = self.empty()
         else:
-            classes = am.classes_from_column_info(snapshot)  # G5 STEP-2 SEAM: read_column_tags replaces this map
-            stored = kb.confirmations_from_items(items)  # admin items of this generation win over passed-in ones (later wins)
+            accepted = sr.accepted(items, self._source_id)  # the admin's confirmed review of this source (carried across builds)
+            if structured:  # the G5 per-column tags, `unchecked` replaced only by the admin's accepted tags
+                classes = sr.classes(self._store, generation, self._source_id, snapshot, accepted.get("columns"))
+            else:
+                classes = am.classes_from_column_info(snapshot)  # older generation without a G5 structure
+            review = sr.read_reviews(self._store, generation).get(self._source_id) or {}
+            stored = (*sr.confirmations(accepted), *kb.confirmations_from_items(items))  # admin items win over passed-in ones
             build = am.build_answer_model(items, snapshot, classes, self._pack, (*self._confirmations, *stored),
                                           config_service=self._service, hidden_names=self._hidden,
                                           proof=kb.read_proof(self._store, generation))
-            catalogue = self._catalogue(build.model, build.fingerprint)
+            catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_fields(review, accepted))
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
             self._memo[key] = catalogue

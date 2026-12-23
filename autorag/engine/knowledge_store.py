@@ -43,6 +43,7 @@ _LOCK_BYTE_OFFSET = 1 << 24
 _MSG_NONE_USABLE = "MSG-KNW-46"
 _MSG_LOCK_LOST = "MSG-KNW-47"
 _MSG_BAD_NAME = "MSG-KNW-48"
+_MSG_CHANGED_MEANWHILE = "MSG-SEC-13"  # nearest kit text: "could not confirm that your change was saved ... try again"
 _MSG_BACK_REFUSED = "MSG-KNW-06"
 _MSG_STORE_VERSION = "MSG-KNW-07"
 _MSG_LOCK_BUSY = "MSG-KNW-39"
@@ -751,12 +752,17 @@ class KnowledgeStore:
         build_started_at: float | None = None,
         hidden_names: Collection[str] | None = None,
         files: Mapping[str, bytes] | None = None,
+        expected_generation: int | None = None,
     ) -> PublishResult:
         """`hidden_names` redacts the item id in a refusal message; left out (None), the id is hidden altogether (fail closed).
-        `files`: extra named files of the same generation (e.g. the discovery snapshot); names are checked like every payload name."""
+        `files`: extra named files of the same generation (e.g. the discovery snapshot); names are checked like every payload name.
+        `expected_generation`: the generation the caller read; another one active at commit time (checked under the commit lock)
+        refuses with MSG-SEC-13 and changes nothing, so a concurrent build or confirmation is never overwritten."""
         from autorag.engine import knowledge_import as ki  # late import: keeps the store free of the import module's load cost
 
         def carry(previous: list[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
+            if expected_generation is not None and self.active_generation() != expected_generation:
+                raise StoreRefusedError(_MSG_CHANGED_MEANWHILE)
             try:
                 carried = ki.carry_admin_items(previous, items)
             except ki.AdminIdClash as clash:

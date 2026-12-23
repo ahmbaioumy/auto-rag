@@ -29,12 +29,13 @@ from autorag.engine import discovery
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import pack_validator
+from autorag.engine import source_review as src_review
 from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
 from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.egress_guard import EgressGuard
-from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.rights import AuthAcl, AuthPolicySource
 
 _LOG = logging.getLogger("autorag.app")
@@ -190,14 +191,27 @@ def _under(root: Path, value: Any) -> Path:
     return path if path.is_absolute() else root / path
 
 
-def _active_snapshot(store: KnowledgeStore, generation: int | None) -> discovery.Snapshot | None:
-    if generation is None or not (store.gen_dir(generation) / kb.SNAPSHOT_FILE).exists():
-        return None
+def confirm_source_review(config_service: ConfigService | None = None, *, data_dir: Path | None = None,
+                          expected_fingerprint: str | None = None) -> str:
+    """THE documented admin call for WO-APP5 point 2: accept the build's proposal (one review per source) for the configured source
+    of this app, in the app's own store. Takes effect without a build (new generation) and survives every rebuild.
+    Returns "confirmed" or a message id: MSG-SEC-13 when the knowledge changed meanwhile (read again and repeat; nothing is lost),
+    `source_review.MSG_NO_REVIEW` when there is no proposal. A server route must call this same function."""
+    svc = config_service or ConfigService()
+    cfg = svc.load()
+    root = Path(data_dir) if data_dir is not None else app_root(svc)
+    settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))
+    store = KnowledgeStore(settings)
+    entry = src.configured_entry(cfg)
+    if entry is None:
+        return src_review.MSG_NO_REVIEW
     try:
-        with store.reader_for(generation) as reader:
-            return discovery.read_snapshot(reader.read_file(kb.SNAPSHOT_FILE))
-    except Exception:
-        return None
+        src_review.confirm(store, src.source_id_of(entry), expected_fingerprint=expected_fingerprint)
+    except src_review.ReviewMissing:
+        return src_review.MSG_NO_REVIEW
+    except StoreRefusedError as exc:
+        return exc.message_id
+    return "confirmed"
 
 
 def run(server_factory: ServerFactory, *, config_service: ConfigService | None = None, config: EngineConfig | None = None,
@@ -236,7 +250,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             store = KnowledgeStore(settings)
             step_done(step)
             step = STEPS[4]
-            pack, pack_dir = pack_loader(cfg)
+            pack, _pack_dir = pack_loader(cfg)
             source, refusal = None, None
             try:
                 source = src.knowledge_source(cfg, svc, audit=audit, egress=egress)
@@ -245,13 +259,12 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                 _LOG.warning("source_refused message_id=%s", exc.message_id)
             if source is not None and store.active_generation() is None:  # first start: build once; a failure keeps nothing half-made
                 try:
-                    kb.build_knowledge(source, store=store, config_service=svc, config=cfg, audit_store=audit,
-                                       pack_dirs=[pack_dir] if pack_dir else (), pack=pack or None)
+                    kb.build_knowledge(source, store=store, config_service=svc, config=cfg, audit_store=audit, pack=pack or None)
                 except kb.BuildFailed as exc:
                     _LOG.error("build_failed step=%s error_type=%s", exc.step, exc.error_type)
             generation = store.active_generation()
             hidden = kb.read_hidden_names(store, generation) if generation is not None else ()
-            snapshot = _active_snapshot(store, generation)
+            snapshot = kb.read_structure(store, generation, source.source_id) if source is not None else None
             step_done(step)
             step = STEPS[5]
             gate = af.make_gate(svc, AuthPolicySource(auth))
@@ -285,6 +298,11 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
     return 0
 
 
-if __name__ == "__main__":  # python -m autorag.app_main ; no secret on the command line, settings come from the settings file
+if __name__ == "__main__":  # python -m autorag.app_main [--confirm-review] ; no secret on the command line (settings file only)
+    import sys
+
     logging.basicConfig(level=logging.INFO)
+    if sys.argv[1:] == ["--confirm-review"]:  # the admin accepts the build's proposal for the configured source (WO-APP5 point 2)
+        _LOG.info("confirm_review result=%s", confirm_source_review())
+        raise SystemExit(0)
     raise SystemExit(run(web_server_factory))

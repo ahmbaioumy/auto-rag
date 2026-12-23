@@ -45,6 +45,7 @@ MSG_NOTHING_FOUND = "MSG-KNW-01"
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
 MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_NO_DATA = "MSG-SEM-15"
+MSG_UNCONFIRMED = "MSG-KNW-04"  # {subject}: "... nobody has confirmed it. Ask your admin to confirm it." (nearest kit text)
 _SCOPE, _NO_FILTERS, _ALL_DATES, _DEFAULT_PERIOD = "MSG-SEM-11", "MSG-SEM-12", "MSG-SEM-13", "MSG-SEM-14"
 _ROW_LIMITED = "MSG-SEM-16"
 # point G: one readable line per measure. PROPOSED id, not yet in the kit catalogue (kit step postponed): until the kit carries it, the
@@ -94,6 +95,8 @@ class Catalogue:
     dimension_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # dimension id -> pack terms/synonyms
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
     model_fingerprint: str = ""  # M1: sha256 of the answer model; part of the answer cache key
+    # (word, measure name) of measures that wait for the admin's source review (WO-APP5 2): asked = MSG-KNW-04, never a number
+    pending_terms: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -346,6 +349,14 @@ class AnswerEngine:
                 call.left_out, call.members, call.consumed, call.masked = 0, (), [], []
         raise _Stop(Answer(ar.REFUSAL, message_id=pg.MSG_CHANGED))
 
+    def _waiting(self, kind: str, question: str) -> Answer | None:
+        """A measure the question names that waits for the admin's confirmation of the source review: MSG-KNW-04 with its name."""
+        for term, name in self._catalogue.pending_terms:
+            if re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", question, re.IGNORECASE):
+                shown = language.load().show_words([self._clean(name)], lambda text: text)
+                return Answer(kind, message_id=MSG_UNCONFIRMED, message=get_message(MSG_UNCONFIRMED, subject=shown))
+        return None
+
     def _nothing_found(self, kind: str, question: str) -> Answer:
         """MSG-KNW-01 names its subject: the question as the user wrote it, cleaned like any user text (contact values masked, hidden
         names replaced) and cut to the refusal text limits of the language file."""
@@ -386,6 +397,9 @@ class AnswerEngine:
     def _answer(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call,
                 generation: int | None = None) -> Answer:
+        waiting = self._waiting(ar.REFUSAL, question)  # a measure that waits for the admin's source review (WO-APP5 2): never
+        if waiting is not None:  # routed (it is not in the measure list), never "unknown word"; the same text for every user
+            raise _Stop(waiting)
         first = self._route(question, ())  # language and parameter refusals need no read at all
         if self._definition_request(question, first):
             first = self._definition_text_route(question, ())
@@ -410,7 +424,12 @@ class AnswerEngine:
         # M1: the answer model's fingerprint is part of the key, so an answer made on another model is never served
         keyed = json.dumps([question, span, applied, default_period, self._today().isoformat(), self._gate.masking(), hidden_key,
                             self._catalogue.model_fingerprint], ensure_ascii=False, sort_keys=True)
-        handoff = self._prepare(keyed, principal_id, self._plan_sources(first))
+        sources = self._plan_sources(first)
+        if self._scoped_prepare and not sources:
+            # seam 2: no data source matches the question. Honest "no saved fact / no matching data" (MSG-KNW-01), never the
+            # access refusal the coordinator gives an empty source list.
+            raise _Stop(self._nothing_found(first.kind, question))
+        handoff = self._prepare(keyed, principal_id, sources)
         if self._catalogue_for is not None and handoff.pin.generation != generation:
             raise _Moved(handoff.pin.generation)
         with self._store.reader_for(handoff.pin.generation) as reader:

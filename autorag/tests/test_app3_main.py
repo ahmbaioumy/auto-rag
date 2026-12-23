@@ -32,6 +32,16 @@ def _with(cfg: Any, **sections: dict[str, Any]) -> Any:
     return cfg.model_copy(update=update)
 
 
+def _fixed(cfg: Any) -> ConfigService:
+    """A settings service whose saved settings are `cfg` (the build's G5 owner rule reads the configured source from load())."""
+
+    class _Svc(ConfigService):
+        def load(self, overrides: Any = None):  # type: ignore[override]
+            return cfg
+
+    return _Svc()
+
+
 class AppMainTests(unittest.TestCase):
     def setUp(self) -> None:
         net = g3_netguard.sockets_blocked()
@@ -50,11 +60,11 @@ class AppMainTests(unittest.TestCase):
         self.servers.append(server)
         return server
 
-    def _run(self, cfg: Any) -> tuple[int, list[str], list[str]]:
+    def _run(self, cfg: Any, svc: ConfigService | None = None) -> tuple[int, list[str], list[str]]:
         steps: list[str] = []
         with self.assertLogs("autorag.app", level="INFO") as logs:
             logging.getLogger("autorag.app").info("start")
-            code = app_main.run(self._factory, config_service=self.svc, config=cfg, data_dir=self.root, vault=self.vault,
+            code = app_main.run(self._factory, config_service=svc or self.svc, config=cfg, data_dir=self.root, vault=self.vault,
                                 pack_loader=lambda _cfg: ({}, None), watchdog=False, on_step=steps.append)
         return code, steps, logs.output
 
@@ -84,11 +94,16 @@ class AppMainTests(unittest.TestCase):
         conn.close()
         entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
-        code, steps, _ = self._run(cfg)
+        svc = _fixed(cfg)
+        code, steps, _ = self._run(cfg, svc)
         self.assertEqual((code, steps), (0, list(app_main.STEPS)))
         parts = self.servers[0].parts
-        self.assertIsNotNone(parts.store.active_generation())
+        built = parts.store.active_generation()
+        self.assertIsNotNone(built)
         self.assertEqual(parts.source.source_id, "cc_poc")
+        # WO-APP5 point 2: the documented admin call accepts the build's review in the app's own store, without a new build
+        self.assertEqual(app_main.confirm_source_review(svc, data_dir=self.root), "confirmed")
+        self.assertGreater(parts.store.active_generation(), built)
 
     def test_a_failing_server_factory_stops_with_1_and_logs_only_the_step(self) -> None:
         def broken(_parts: app_main.AppParts) -> _Server:
