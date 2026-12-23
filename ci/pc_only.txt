@@ -1,0 +1,34 @@
+# STAYS-ON-PC deny list for .github/workflows/gate-branch-ci.yml
+# Files listed here are NEVER run on GitHub Actions even if explicitly listed in ci/files.txt.
+# Missing ci/pc_only.txt fails closed. One repo-relative file path per line (no directories).
+# Blank lines and # comments are ignored.
+
+# --- Real model / llama child process (no GGUF / ONNX / local model on CI) ---
+autorag/tests/test_g6_f1_prod_embedding.py
+autorag/tests/test_g9_llama_child.py
+
+# --- Worker launch / AppContainer (stays on PC until the trial) ---
+autorag/tests/test_g6_worker_launch.py
+autorag/tests/test_g6_incontainer_probes.py
+
+# --- Windows lifecycle (stays on PC until the trial) ---
+autorag/tests/test_g9_windows_lifecycle.py
+# Reads PROJECT_HQ files that may differ from origin/master on gate branches
+autorag/tests/test_g9_restamp_members.py
+
+# --- Live SQL / standard-user-rights / vault notes ---
+# None of the files on 2d985e1 are live-SQL-only, standard-user-rights-only, or real-vault-only:
+#   autorag/tests/test_live_sql_proof.py   : offline unit tests; live test self-skips (LIVE_SQL_NOT_CONFIGURED -> NOT RUN)
+#   autorag/tests/test_g3_tsql_parity.py   : 347 static parity tests; 11 live tests self-skip (LIVE_SQL_NOT_CONFIGURED -> NOT RUN)
+#   autorag/tests/test_g2_fixture_static.py: offline static tests; live SQL check gated on AUTORAG_LIVE_SQL=1
+#   autorag/tests/test_native_tools.py     : offline helper tests; sqlcmd check self-skips when sqlcmd is absent
+#   autorag/tests/test_pub_feas_023.py     : mocks keyring/schtasks/subprocess completely (no real vault/task access)
+#
+# Add any live-SQL-only, standard-user-rights-only, or real-vault test paths added on future gate branches below.
+
+# --- Timing-sensitive / mutation proofs (now allowed on GitHub as signal / dedicated jobs) ---
+# autorag/tests/test_g5_refresh.py         : early signal only (never raise time limit)
+# autorag/tests/test_g9_crash_order.py     : early signal only (never raise time limit)
+# autorag/tests/test_g9_deadline.py        : early signal only (never raise time limit)
+# autorag/tests/test_g9_release_boundary.py: early signal only (never raise time limit)
+# autorag/tests/test_g9_fix1_mutations.py  : dedicated mutation-proof job

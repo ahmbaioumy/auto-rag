@@ -1,0 +1,24 @@
+{
+  "formulae": {
+    "precision": "hits in first k / k (missing ranks are nonrelevant)",
+    "recall": "relevant retrieved in first k / relevant qrels",
+    "gain": "2^relevance - 1; discount rank i by log2(i+1); nDCG=DCG/ideal DCG",
+    "mrr": "MRR@k: reciprocal rank of the first relevant result within the top k, else 0; k is the case parameter",
+    "percentile": "nearest rank: sorted value at rank ceil(p*n/100), at least 1"
+  },
+  "cases": [
+    {"id":"hand-three","qrels":{"A":1,"B":1},"ranked":["X","A","B"],"k":3,"expected":{"precision":0.6666666667,"recall":1.0,"ndcg":0.6934264036,"mrr":0.5}},
+    {"id":"none-relevant","qrels":{"A":1},"ranked":["X","Y"],"k":4,"expected":{"precision":0.0,"recall":0.0,"ndcg":0.0,"mrr":0.0}},
+    {"id":"ties-and-duplicate-ids","qrels":{"A":1,"B":1},"ranked":["A","A","B"],"k":2,"expected":{"precision":0.5,"recall":0.5,"ndcg":0.6131471928,"mrr":1.0}},
+    {"id":"empty-list","qrels":{"A":1},"ranked":[],"k":3,"expected":{"precision":0.0,"recall":0.0,"ndcg":0.0,"mrr":0.0}},
+    {"id":"empty-qrels","qrels":{},"ranked":["A"],"k":1,"expected":{"precision":0.0,"recall":0.0,"ndcg":0.0,"mrr":0.0}},
+    {"id":"first-relevant-after-k","qrels":{"C":1},"ranked":["A","B","C"],"k":2,"expected":{"precision":0.0,"recall":0.0,"ndcg":0.0,"mrr":0.0}}
+  ],
+  "percentile_sample": {"values":[1,2,3,4,5,6,7,8,9,10],"expected":{"p50":5,"p90":9,"p95":10,"p99":10}},
+  "unsorted_percentile_case":{"values":[10,1,9,2,8,3,7,4,6,5],"percentile":50,"expected_rank":5,"expected_value":5,"hand":"Sorted values are 1..10; ceil(0.50*10)=5, value 5"},
+  "timeout_percentile_cases": [
+    {"id":"20-requests-one-timeout","percentile":95,"sorted_values":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,"timeout"],"budget_seconds":90,"expected_rank":19,"expected_value":19,"expected_result":"PASS","hand":"ceil(0.95*20)=19; rank 19 is 19 seconds, within 90 seconds"},
+    {"id":"20-requests-two-timeouts","percentile":95,"sorted_values":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,"timeout","timeout"],"budget_seconds":90,"expected_rank":19,"expected_value":"timeout","expected_result":"FAIL","hand":"ceil(0.95*20)=19; rank 19 is a timeout, over budget"},
+    {"id":"9-answerable-including-timeout","percentile":95,"sorted_values":[1,2,3,4,5,6,7,8,"timeout"],"budget_seconds":90,"expected_rank":9,"expected_value":"timeout","expected_result":"FAIL","hand":"exclude the expected refusal, retain the timeout: ceil(0.95*9)=9; rank 9 is a timeout, over budget"}
+  ]
+}

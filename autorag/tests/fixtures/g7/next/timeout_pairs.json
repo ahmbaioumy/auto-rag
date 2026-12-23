@@ -1,0 +1,4 @@
+{"status":"UNTESTED","cases":[
+ {"id":"one-sided-timeouts-no-bootstrap","pairs":[{"left":1,"right":1},{"left":2,"right":2},{"left":3,"right":"timeout"},{"left":4,"right":4},{"left":5,"right":5},{"left":"timeout","right":6}],"expected":{"bootstrap_pairs":4,"excluded_pairs":2,"left_timeouts":1,"right_timeouts":1,"both_timeouts":0,"left_p50":3,"left_p95":"timeout","right_p50":4,"right_p95":"timeout"}},
+ {"id":"both-timeout-pair-counted","pairs":[{"left":"timeout","right":"timeout"},{"left":2,"right":4},{"left":3,"right":5}],"expected":{"bootstrap_pairs":2,"excluded_pairs":1,"left_timeouts":1,"right_timeouts":1,"both_timeouts":1,"left_p50":3,"left_p95":"timeout","right_p50":5,"right_p95":"timeout"}}
+]}

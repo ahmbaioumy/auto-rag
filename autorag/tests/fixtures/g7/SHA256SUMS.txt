@@ -1,0 +1,4 @@
+﻿# SHA-256 frozen fixture hashes (UNTESTED)
+237fb7c5b4938cc975d13a029e26bf0e4b37e727e837bbe1832a51e0a85e8bdd  bootstrap.json
+cc986c369a750b9a2ca8c4c60668b40194db85d86c303bcc66af0b34ac934a77  faithfulness.json
+37ab084160e2468613a4e171fc4c2e8a71c39240277951a9ebd95b0ab8847506  metrics.json
