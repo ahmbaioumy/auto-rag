@@ -4,9 +4,13 @@ Real parts only: a small SQLite file with invented data, the real build (scan ->
 review), the real admin calls (source review confirmation, saved confirmation), the real G5 RefreshCoordinator for a refresh,
 the real AuthStore (users, roles, grants, sign-in, sessions), the real gate and AnswerOrchestrator, the real factory
 (`answer_factory.build_engine`), `app_main.Answers` and the real web routes (`ui.server.create_app`). Nothing is monkeypatched;
-the gate and the entrypoint are the ones the app builds. The only test-made object is the settings service: it returns the
-settings an admin would have saved (the same pattern as the other app tests), and for the mask case it is switched like a save.
+the gate and the entrypoint are the ones the app builds. The settings service is the real one on a temporary settings file; the
+source and the mask switch are saved with ConfigService.save, as the settings page saves them.
 Every expected number comes from handwritten SQL on the same file.
+
+WO-APP7 (R1-R4, untested when written): stored answers checked before every display (StoredAnswers), the waiting reply only
+with rights on the proposed binding (WaitingMessage), rights on every referenced table before planning (PlanningRefusals), the
+binding proof measured again or withdrawn by a refresh (BindingProofAfterRefresh; the pack has validation rule V1).
 
 RED FIRST (what failed before these steps):
   * full rights: every valid data answer was refused at release (the release check rebuilt the identity with six fields and
@@ -96,26 +100,17 @@ def _db(path: Path) -> Path:
     return path
 
 
-class _Settings(cfg_mod.ConfigService):
-    """The saved settings (validated like a save from the settings page). `mask(False)` is an admin saving the mask switch off."""
+def _settings(root: Path, db: Path) -> cfg_mod.ConfigService:
+    """The REAL settings service on a temporary settings file; the source is saved like the settings page saves it."""
+    svc = cfg_mod.ConfigService(user_config_path=root / "settings.yaml")
+    connections = [{"id": SRC, "dialect": "sqlite", "server": "local", "database": str(db)}]
+    svc.save({"sources": {"sql_connections": connections}, "privacy": {"mask_customer_data": True}})
+    return svc
 
-    def __init__(self, db: Path) -> None:
-        super().__init__()
-        base = cfg_mod.ConfigService()
-        data = base.load().to_dict()
-        data["sources"]["sql_connections"] = [{"id": SRC, "dialect": "sqlite", "server": "local", "database": str(db)}]
-        data["privacy"]["mask_customer_data"] = True
-        self._on = base._validate_and_build(data)  # noqa: SLF001
-        data["privacy"]["mask_customer_data"] = False
-        self._off = base._validate_and_build(data)  # noqa: SLF001
-        self._current = self._on
 
-    def mask(self, enabled: bool) -> None:
-        with cfg_mod.SETTINGS_LOCK:  # the lock a real save takes
-            self._current = self._on if enabled else self._off
-
-    def load(self, overrides: Any = None):  # type: ignore[override]
-        return self._current
+def _mask(svc: cfg_mod.ConfigService, enabled: bool) -> None:
+    """An admin saving the mask switch (ConfigService.save takes the settings lock the release step holds)."""
+    svc.save({"privacy": {"mask_customer_data": enabled}})
 
 
 class _App:
@@ -127,7 +122,7 @@ class _App:
         self.case = case
         self.root = Path(tmp.name)
         self.db = _db(self.root / "shop.sqlite")
-        self.svc = _Settings(self.db)
+        self.svc = _settings(self.root, self.db)
         self.cfg = self.svc.load()
         self.audit = AuditStore(self.root / "audit.sqlite")
         settings = dataclasses.replace(StoreSettings.from_config(self.svc), store_folder=str(self.root / "store"))
@@ -308,8 +303,8 @@ class IntegratedApp(unittest.TestCase):
         kept = pg.release(self.gate, pg.AnswerCache(), ready, resources, "released", current=self.entry.release_identity)
         self.assertEqual((kept.response, kept.message_id), ("released", None))  # unchanged settings: released
         handoff = self.entry.prepare("mask check", "ann", source_ids=(SRC,), resource_ids=(f"{SRC}/sale",))
-        self.addCleanup(self.app.svc.mask, True)
-        self.app.svc.mask(False)  # an admin saves the mask switch off while the answer is on its way
+        self.addCleanup(_mask, self.app.svc, True)
+        _mask(self.app.svc, False)  # an admin saves the mask switch off while the answer is on its way
         cache = pg.AnswerCache()
         refused = pg.release(self.gate, cache, handoff, resources, "released", current=self.entry.release_identity)
         self.assertEqual((refused.response, refused.message_id), (None, pg.MSG_PRIVACY_CHANGED))
@@ -360,8 +355,8 @@ class StoredAnswers(unittest.TestCase):
         self.assertNotIn("total amount", page.lower())
 
     def test_a_changed_mask_setting_hides_the_answer(self) -> None:
-        self.addCleanup(self.app.svc.mask, True)
-        self.app.svc.mask(False)
+        self.addCleanup(_mask, self.app.svc, True)
+        _mask(self.app.svc, False)
         page = _reopen(self.client, self.conversation)
         self.assertNotIn(self.app.total("sale", "amount"), _numbers(page), page)
         self.assertIn(self.gone, page)
@@ -383,14 +378,14 @@ class StoredAnswers(unittest.TestCase):
         self.assertNotIn(self.gone, page)
 
     def test_the_same_text_under_another_identity_releases_only_its_own_turn(self) -> None:
-        self.addCleanup(self.app.svc.mask, True)
-        self.app.svc.mask(False)
+        self.addCleanup(_mask, self.app.svc, True)
+        _mask(self.app.svc, False)
         second = _ask(self, self.client, _AMOUNT_Q, self.conversation)  # the same answer text, released under mask off
         turns = _articles(second)
         self.assertEqual(len(turns), 2, second)
         self.assertIn(self.gone, turns[0])  # made under mask on: not shown now
         self.assertIn(self.app.total("sale", "amount"), _numbers(turns[1]))  # made under mask off: shown
-        self.app.svc.mask(True)
+        _mask(self.app.svc, True)
         turns = _articles(_reopen(self.client, self.conversation))
         self.assertIn(self.gone, turns[1])  # the turn made under mask off can not borrow the first turn's identity
         self.assertIn(self.app.total("sale", "amount"), _numbers(turns[0]))  # its own identity holds again: shown
