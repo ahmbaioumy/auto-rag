@@ -47,6 +47,10 @@ MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_NO_DATA = "MSG-SEM-15"
 _SCOPE, _NO_FILTERS, _ALL_DATES, _DEFAULT_PERIOD = "MSG-SEM-11", "MSG-SEM-12", "MSG-SEM-13", "MSG-SEM-14"
 _ROW_LIMITED = "MSG-SEM-16"
+# point G: one readable line per measure. PROPOSED id, not yet in the kit catalogue (kit step postponed): until the kit carries it, the
+# line is given as structured fields only (`Answer.source_lines`) and `Answer.source_text` stays "" (no text in code, OWN-10).
+# Proposed text: "{measure}: source {source}, tables {tables}, period {period}, filters {filters}, read at {read_at}."
+MSG_SOURCE_LINE = "MSG-SEM-18"
 _ADMIN_PARAMETER = "MSG-SEM-07-ADMIN"
 _ADMIN_TYPE = "MSG-SEM-08-ADMIN"
 # M1 rule 8: two accepted ways = refusal plus this admin record. The kit text is only proposed (M1 report); until the kit step adds it,
@@ -108,19 +112,47 @@ class Answer:
     scope: str = ""  # the catalogue sentence that states them
     refused_words: tuple[str, ...] = ()  # the words MSG-SEM-09 names (already cleaned of hidden names and contact values)
     row_limited: bool = False  # the number counts only the rows this user may see (ACL row rule)
+    source_lines: tuple[SourceLine, ...] = ()  # point G: where each number came from (released data answers only)
+    source_text: str = ""  # the catalogue text of those lines (MSG-SEM-18), "" while the kit has no text for it
 
 
-def _scope(out: Answer) -> str:
-    """Every data answer states the filters and the period it used, and says when row permissions limited the number."""
-    filters = ", ".join(f"{k} = {v}" for k, v in (out.filters or ())) or get_message(_NO_FILTERS)
+@dataclass(frozen=True)
+class SourceLine:
+    """Where one number came from. Only names the user may already see: the measure's pack name, the source id, the tables the
+    plan read (all of them passed the ACL check, hidden names cleaned), the period and filters the query applied, the reading time."""
+    measure: str
+    source: str
+    tables: tuple[str, ...]
+    period: str
+    filters: str
+    read_at: str
+
+
+def _filters_text(out: Answer) -> str:
+    return ", ".join(f"{k} = {v}" for k, v in (out.filters or ())) or get_message(_NO_FILTERS)
+
+
+def _period_text(out: Answer) -> str:
     if out.period:
         start, end = (_dt.date.fromisoformat(d) for d in out.period)
         period = f"{start.isoformat()} - {(end - _dt.timedelta(days=1)).isoformat()}"
         if out.period_default:  # never say "all dates" or hide that the app chose the period
             period = get_message(_DEFAULT_PERIOD, period=period)
-    else:
-        period = get_message(_ALL_DATES)
-    sentence = get_message(_SCOPE, filters=filters, period=period)
+        return period
+    return get_message(_ALL_DATES)
+
+
+def _source_text(lines: Sequence[SourceLine]) -> str:
+    try:
+        return "\n".join(get_message(MSG_SOURCE_LINE, measure=l.measure, source=l.source, tables=", ".join(l.tables), period=l.period,
+                                      filters=l.filters, read_at=l.read_at) for l in lines)
+    except Exception:  # the id is not in the catalogue yet: structured lines only
+        return ""
+
+
+def _scope(out: Answer) -> str:
+    """Every data answer states the filters and the period it used, and says when row permissions limited the number."""
+    sentence = get_message(_SCOPE, filters=_filters_text(out), period=_period_text(out))
     return f"{sentence} {get_message(_ROW_LIMITED)}" if out.row_limited else sentence
 
 
@@ -228,7 +260,8 @@ class AnswerEngine:
                  connector: ReadOnlySqlConnector, egress: EgressGuard, audit: AuditStore, config: EngineConfig,
                  catalogue: Catalogue, router: ar.RouterSettings | None = None, search_ignore_words: Collection[str] | None = None,
                  today: Callable[[], _dt.date] = _dt.date.today, clock: Callable[[], float] = time.monotonic,
-                 catalogue_for: Callable[[int], Catalogue] | None = None, config_service: ConfigService | None = None) -> None:
+                 catalogue_for: Callable[[int], Catalogue] | None = None, config_service: ConfigService | None = None,
+                 wall_clock: Callable[[], _dt.datetime] = lambda: _dt.datetime.now().astimezone()) -> None:
         """`catalogue_for` (M1 wiring): the catalogue of one published generation; `catalogue` is then the empty fallback."""
         self._gate, self._cache, self._entry = gate, cache, entrypoint
         self._store, self._connector, self._egress, self._audit = store, connector, egress, audit
@@ -239,7 +272,7 @@ class AnswerEngine:
         self._scoped_prepare = "source_ids" in inspect.signature(entrypoint.prepare).parameters
         self._router = router or ar.RouterSettings.from_config(config)
         self._ignore = tuple(config.get("answer.search_ignore_words") if search_ignore_words is None else search_ignore_words)
-        self._today, self._clock = today, clock
+        self._today, self._clock, self._wall = today, clock, wall_clock
         service = config_service or ConfigService()
         self._service = service
         self._sensitive = build_policy(config, service)
@@ -326,6 +359,10 @@ class AnswerEngine:
             out = replace(out, message=_fieldless_text(out.message_id))
         if out.filters is not None:
             out = replace(out, scope=_scope(out))
+        if out.source_lines:
+            filters, period = _filters_text(out), _period_text(out)
+            lines = tuple(replace(line, filters=filters, period=period) for line in out.source_lines)
+            out = replace(out, source_lines=lines, source_text=_source_text(lines))
         if out.admin_record and _ADMIN_KEY in out.admin_record:
             fields = {k: v for k, v in out.admin_record.items() if k != _ADMIN_KEY}
             out = replace(out, admin_message=_admin_text(out.admin_record[_ADMIN_KEY], fields))
@@ -410,6 +447,8 @@ class AnswerEngine:
             # zero (NULLIF gives NULL): say so, never a blank, a 0 or a guessed number. A COUNT over no row is 0, and that 0 is right.
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, **scope))
         out = replace(self._verified(route, claims, builds, found, draft, call), **scope)
+        if builds:
+            out = replace(out, source_lines=self._source_lines(builds))
         self._recheck(route, handoff)
         if draft is not None:  # a model-worded answer is never stored
             latest, bypasses = True, True
@@ -421,6 +460,16 @@ class AnswerEngine:
         if released.message_id is not None:
             raise _Stop(Answer(route.kind, message_id=released.message_id))
         return released.response
+
+    def _source_lines(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[SourceLine, ...]:
+        """One line per measure; period and filters are filled from the answer's own scope when it is worded."""
+        read_at = self._wall().replace(microsecond=0).isoformat()
+        lines = []
+        for spec, built in builds:
+            plan = built.decision.plan
+            tables = sorted({self._clean(t.name) for t in plan.find_all(exp.Table)}) if plan is not None else []
+            lines.append(SourceLine(self._clean(spec.name or spec.metric_id), self._catalogue.source_id, tuple(tables), "", "", read_at))
+        return tuple(lines)
 
     def _prepare(self, keyed: str, principal_id: str, sources: tuple[str, ...]) -> rc.AnswerHandoff:
         """Step C: the coordinator authorizes and checks freshness for exactly these sources, never for all of them by default
