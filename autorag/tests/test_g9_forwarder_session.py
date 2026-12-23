@@ -324,16 +324,37 @@ class TestForwarderSession(unittest.TestCase):
         finally:
             release_resolver.set()
 
-    def test_name_target_is_refused_without_a_resolver_or_live_session(self) -> None:
-        forwarder = LoopbackForwarder("not-an-ip.example", 1433, connect_timeout_sec=_CONNECT)
-        self.addCleanup(forwarder.close)
-        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.addCleanup(client.close)
-        client.settimeout(2.0)
-        client.connect((forwarder.listen_host, forwarder.listen_port))
-        self._assert_session_ended(client, within=1.0)
-        self.assertTrue(_wait_for(lambda: forwarder.active_sessions == 0, 1.0))
-        self.assertEqual(forwarder.active_sessions, 0)
+    def test_constructor_refuses_a_target_that_is_not_a_numeric_ipv4_address(self) -> None:
+        from autorag.engine.egress_guard import EgressBlockedError
+
+        for target in ("not-an-ip.example", "localhost", "::1", "", "127.1"):
+            with self.subTest(target=target):
+                guard = mock.Mock()
+                threads_before = {t.ident for t in threading.enumerate()}
+                listeners_before = self._listening_ports()
+                with (
+                    mock.patch.object(socket, "getaddrinfo") as getaddrinfo,
+                    mock.patch.object(socket, "gethostbyname") as gethostbyname,
+                    mock.patch.object(socket, "socket", side_effect=AssertionError("socket created")) as sock_ctor,
+                    mock.patch.object(threading.Thread, "start", side_effect=AssertionError("thread started")) as start,
+                ):
+                    with self.assertRaises(EgressBlockedError):
+                        LoopbackForwarder(target, 1433, connect_timeout_sec=_CONNECT, egress_guard=guard)
+                getaddrinfo.assert_not_called()
+                gethostbyname.assert_not_called()
+                sock_ctor.assert_not_called()
+                start.assert_not_called()
+                guard.register_halt_hook.assert_not_called()
+                self.assertEqual({t.ident for t in threading.enumerate()}, threads_before)
+                self.assertEqual(self._listening_ports(), listeners_before)
+
+    @staticmethod
+    def _listening_ports() -> set[int]:
+        return {
+            c.laddr.port
+            for c in psutil.Process().net_connections(kind="tcp")
+            if c.status == psutil.CONN_LISTEN
+        }
 
     def test_session_thread_started_after_stop_never_attempts_connect(self) -> None:
         server = _FakeServer(_echo)
