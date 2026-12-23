@@ -219,7 +219,7 @@ def redact_answer_text(text: str, hidden_names: Collection[str]) -> str:
     return redacted
 
 
-def _hidden_names_digest(mask_enabled: bool, hidden_names: Collection[str]) -> str:
+def _hidden_names_digest(hidden_names: Collection[str]) -> str:
     # Hidden names are ALWAYS part of the cache identity; mask_enabled is its own field (it controls only contact values).
     if not hidden_names:
         return ""
@@ -1571,7 +1571,7 @@ class AnswerOrchestrator:
             mode=mode.value,
             approved_sources=tuple(sorted(allowed_sources)),
             mask_enabled=mask_enabled,
-            hidden_names_key=_hidden_names_digest(mask_enabled, effective_hidden),
+            hidden_names_key=_hidden_names_digest(effective_hidden),
         )
         handoff = rc.AnswerHandoff(
             question=question,

@@ -42,6 +42,10 @@ egress:
   forwarder_listen_pending_limit: 8
   forwarder_accept_poll_sec: 0.2
   forwarder_join_timeout_sec: 1.0
+  forwarder_session_poll_sec: 0.05
+  # Most sessions one loopback forwarder relays at once (one thread each); a further client is closed at once and
+  # counted. The SQL connector opens one forwarder per connection and uses one session in it, so 8 leaves wide room.
+  forwarder_max_sessions: 8
   child_kill_wait_sec: 2.0
   watchdog_min_poll_sec: 0.01
   max_poll_gap_alert_ms: 500

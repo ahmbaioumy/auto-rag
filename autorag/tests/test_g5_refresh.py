@@ -2995,10 +2995,10 @@ def test_fix3a_mask_off_still_removes_hidden_names() -> None:
 
 def test_fix3a_mask_off_cache_identity_differs_per_hidden_names() -> None:
     kr = _kr()
-    a = kr._hidden_names_digest(False, frozenset({"NameA"}))
-    b = kr._hidden_names_digest(False, frozenset({"NameB"}))
+    a = kr._hidden_names_digest(frozenset({"NameA"}))
+    b = kr._hidden_names_digest(frozenset({"NameB"}))
     assert a and b and a != b
-    assert kr._hidden_names_digest(False, frozenset()) == ""
+    assert kr._hidden_names_digest(frozenset()) == ""
 
 
 def test_fix3a_mask_on_unchanged() -> None:
@@ -3007,4 +3007,4 @@ def test_fix3a_mask_on_unchanged() -> None:
         "x NameA y", ("E-NameA",), "lbl NameA", mask_enabled=True, hidden_names=frozenset({"NameA"})
     )
     assert "namea" not in ans.casefold() and "namea" not in ev[0].casefold() and "namea" not in (hist or "").casefold()
-    assert kr._hidden_names_digest(True, frozenset({"NameA"})) == kr._hidden_names_digest(False, frozenset({"NameA"}))
+    assert kr._hidden_names_digest(frozenset({"NameA"}))  # identity depends on the hidden names only
