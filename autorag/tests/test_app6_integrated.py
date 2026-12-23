@@ -389,5 +389,31 @@ class StoredAnswers(unittest.TestCase):
         self.assertFalse(self.answers.can_release("cid", {"text": out.text, "release_id": out.release_id}))
 
 
+class WaitingMessage(unittest.TestCase):
+    """R2: the "waits for the admin" reply only for a user with rights on every table of the proposed binding; everybody else gets
+    exactly the reply of an unknown word (same id, same wording pattern, the measure's name never shown)."""
+
+    def setUp(self) -> None:
+        self.app = _App(self)
+        self.app.build()  # the review is NOT confirmed: both measures wait for the admin
+        self.gate, self.entry, self.answers = self.app.parts()
+
+    def test_full_rights_get_the_waiting_reply(self) -> None:
+        out = self.answers.ask("ann", "c", _REFUND_Q)
+        self.assertEqual(out.message_id, "MSG-KNW-04")
+
+    def test_no_rights_on_the_binding_table_get_the_unknown_word_reply(self) -> None:
+        own = self.answers.ask("cid", "c", _AMOUNT_Q)  # cid has the sale table: told that it waits
+        self.assertEqual(own.message_id, "MSG-KNW-04")
+        other = self.answers.ask("cid", "c", _REFUND_Q)  # the refund table is not cid's
+        unknown = self.answers.ask("cid", "c", "What is total quorble?")  # a word nobody knows
+        self.assertNotEqual(other.message_id, "MSG-KNW-04")
+        self.assertEqual(other.message_id, unknown.message_id)
+        self.assertEqual(other.kind, unknown.kind)
+        self.assertEqual(other.message.replace("refund", "quorble"), unknown.message)
+        self.assertNotIn("TOTAL_REFUND", other.message)
+        self.assertNotIn("refund_amount", other.message)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -152,22 +152,31 @@ def bound_metric_ids(pack: Mapping[str, Any], metric_ids: Sequence[str], metrics
 def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], model: mg.Model, source_id: str,
                     connector: ReadOnlySqlConnector, gate: pg.PolicyGate, hidden_names: Sequence[str] = (),
                     members: Sequence[tuple[str, str]] | None = None, audit: AuditStore | None = None,
-                    fingerprint: str | None = None, pending_fields: Collection[str] = ()) -> ae.Catalogue:
+                    fingerprint: str | None = None, pending_fields: Collection[str] | Mapping[str, str] = ()) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
-    principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review): the words
-    of an unbound measure that reads one of them are refused with MSG-KNW-04, never answered and never "unknown"."""
+    principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review), with their
+    proposed place ("table.column") when known: the words of an unbound measure that reads one of them are refused with MSG-KNW-04
+    for a user with rights on every table of that binding, never answered; everybody else gets the unknown-word reply."""
     answerable = mb.resolve_metric_ids(pack, tuple(config_service.load().get(_METRICS_KEY) or ()))  # setting overrides, else the pack's list
     candidates = mb.load_metrics(pack, answerable.ids)
     metric_ids = bound_metric_ids(pack, answerable.ids, candidates, model)
-    waiting = set(pending_fields)
+    places = dict(pending_fields) if isinstance(pending_fields, Mapping) else {str(f): "" for f in pending_fields}
     answered = {str(t).casefold() for spec in candidates if spec.metric_id in metric_ids
                 for t in (spec.name, spec.metric_id, *spec.aliases) if t}  # a word of a measure that answers is never held back
-    pending_terms = tuple(
-        (term, spec.name or spec.metric_id)
-        for spec in candidates if spec.metric_id not in metric_ids
-        and waiting & set(re.findall(r"[A-Za-z_]\w*", f"{spec.formula} {spec.where or ''}"))
-        for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in answered
-    )
+    homes = {m.id: m.table for m in model.measures}
+    pending_list = []
+    for spec in candidates:
+        tokens = set(_TOKEN.findall(f"{spec.formula} {spec.where or ''}"))
+        if spec.metric_id in metric_ids or not set(places) & tokens:
+            continue
+        # every table of the proposed binding: the proposed places of the waiting fields and the homes of the bound ones it reads
+        tables = {str(places[f]).rpartition(".")[0] for f in tokens if f in places} | {homes[f] for f in tokens if f in homes}
+        paths = tuple(sorted(_SEPARATOR.join((*((source_id,) if source_id else ()), *t.split("."))) for t in tables if t))
+        if "" in tables:  # a waiting field without a known place: nobody can be shown to have rights on it
+            paths = ()
+        pending_list += [(term, spec.name or spec.metric_id, paths)
+                         for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in answered]
+    pending_terms = tuple(pending_list)
     metrics = mb.load_metrics(pack, metric_ids)
     known = tuple(members) if members is not None else ()
     hidden = tuple(hidden_names)
@@ -217,7 +226,7 @@ class GenerationModels:
     def empty(self) -> ae.Catalogue:
         return self._catalogue(_empty_model(self._service), None)
 
-    def _catalogue(self, model: mg.Model, fingerprint: str | None, pending: Collection[str] = ()) -> ae.Catalogue:
+    def _catalogue(self, model: mg.Model, fingerprint: str | None, pending: Collection[str] | Mapping[str, str] = ()) -> ae.Catalogue:
         return build_catalogue(config_service=self._service, pack=self._pack, model=model, source_id=self._source_id,
                                connector=self._connector, gate=self._gate, hidden_names=self._hidden, members=self._members,
                                audit=self._audit, fingerprint=fingerprint, pending_fields=pending)
@@ -262,7 +271,7 @@ class GenerationModels:
             build = am.build_answer_model(items, snapshot, classes, self._pack, (*self._confirmations, *stored),
                                           config_service=self._service, hidden_names=self._hidden,
                                           proof=kb.read_proof(self._store, generation))
-            catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_fields(review, accepted))
+            catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_places(review, accepted))
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
             self._memo[key] = catalogue

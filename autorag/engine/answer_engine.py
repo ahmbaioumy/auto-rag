@@ -95,8 +95,9 @@ class Catalogue:
     dimension_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # dimension id -> pack terms/synonyms
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
     model_fingerprint: str = ""  # M1: sha256 of the answer model; part of the answer cache key
-    # (word, measure name) of measures that wait for the admin's source review (WO-APP5 2): asked = MSG-KNW-04, never a number
-    pending_terms: tuple[tuple[str, str], ...] = ()
+    # (word, measure name, ACL paths of every table of the proposed binding) of measures that wait for the admin's source review
+    # (WO-APP5 2): asked by a user with rights on all those tables = MSG-KNW-04; anybody else = the unknown-word reply; never a number
+    pending_terms: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -357,12 +358,17 @@ class AnswerEngine:
                 call.left_out, call.members, call.consumed, call.masked = 0, (), [], []
         raise _Stop(Answer(ar.REFUSAL, message_id=pg.MSG_CHANGED))
 
-    def _waiting(self, kind: str, question: str) -> Answer | None:
-        """A measure the question names that waits for the admin's confirmation of the source review: MSG-KNW-04 with its name."""
-        for term, name in self._catalogue.pending_terms:
-            if re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", question, re.IGNORECASE):
-                shown = language.load().show_words([self._clean(name)], lambda text: text)
-                return Answer(kind, message_id=MSG_UNCONFIRMED, message=get_message(MSG_UNCONFIRMED, subject=shown))
+    def _waiting(self, kind: str, question: str, principal_id: str) -> Answer | None:
+        """A measure the question names that waits for the admin's confirmation of the source review: MSG-KNW-04 with its name,
+        ONLY for a user with rights on every table of the proposed binding. For anybody else None: the question goes on exactly
+        like one with an unknown word (the measure is not in the answerable list), so id, text and audit record are the same."""
+        for term, name, tables in self._catalogue.pending_terms:
+            if not re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", question, re.IGNORECASE):
+                continue
+            if not tables or not self._gate.check(principal_id, tables).allowed:
+                continue
+            shown = language.load().show_words([self._clean(name)], lambda text: text)
+            return Answer(kind, message_id=MSG_UNCONFIRMED, message=get_message(MSG_UNCONFIRMED, subject=shown))
         return None
 
     def _nothing_found(self, kind: str, question: str) -> Answer:
@@ -405,8 +411,8 @@ class AnswerEngine:
     def _answer(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call,
                 generation: int | None = None) -> Answer:
-        waiting = self._waiting(ar.REFUSAL, question)  # a measure that waits for the admin's source review (WO-APP5 2): never
-        if waiting is not None:  # routed (it is not in the measure list), never "unknown word"; the same text for every user
+        waiting = self._waiting(ar.REFUSAL, question, principal_id)  # a measure that waits for the admin's source review (WO-APP5
+        if waiting is not None:  # 2): never routed (it is not in the measure list); told only to a user with rights on its tables
             raise _Stop(waiting)
         first = self._route(question, ())  # language and parameter refusals need no read at all
         if self._definition_request(question, first):
