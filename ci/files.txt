@@ -1,0 +1,2 @@
+# Snapshot file list for ci/web-1-6 (from web-chat 1b30540516e57693afc00f8d27eafa54d62dc35c)
+ALL
