@@ -140,7 +140,7 @@ class Citation:
 
 
 @dataclass(frozen=True)
-class Outcome:
+class VerificationResult:
     ok: bool
     message_id: str | None = None
     reason: str | None = None
@@ -419,20 +419,20 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
 
 def verify(draft: str, claims: Sequence[ClaimRecord], *, settings: VerifierSettings, sensitive: SensitivePolicy,
            citations: Sequence[Citation] = (), sources: Mapping[str, str] | None = None, restricted_values: Collection[str] = (),
-           known_values: Collection[str] = (), clock: Callable[[], float] = time.monotonic) -> Outcome:
+           known_values: Collection[str] = (), clock: Callable[[], float] = time.monotonic) -> VerificationResult:
     """`sources` are the retrieved, permitted passages by id."""
     started = clock()
-    outcome = _check(normalize_digits(draft), claims, settings, sensitive, citations, sources or {}, restricted_values, known_values)
+    result = _check(normalize_digits(draft), claims, settings, sensitive, citations, sources or {}, restricted_values, known_values)
     if (clock() - started) * 1000.0 > settings.timeout_ms:
-        return Outcome(False, MSG_TIMEOUT, "timeout")
-    return outcome
+        return VerificationResult(False, MSG_TIMEOUT, "timeout")
+    return result
 
 
 def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings, sensitive: SensitivePolicy,
            citations: Sequence[Citation], sources: Mapping[str, str], restricted_values: Collection[str],
-           known_values: Collection[str]) -> Outcome:
-    def no(reason: str) -> Outcome:
-        return Outcome(False, MSG_REFUSED, reason)
+           known_values: Collection[str]) -> VerificationResult:
+    def no(reason: str) -> VerificationResult:
+        return VerificationResult(False, MSG_REFUSED, reason)
 
     if km.find_restricted(draft, restricted_values):  # the same finder that redacts every answer surface (policy_gate.redact_names)
         return no("restricted_value")
@@ -458,7 +458,7 @@ def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings
         shown = _shown(claim, settings)
         bare = bare.replace(shown, " ") if shown else bare
     if sensitive.mask_text(bare) != bare:
-        return no("contact_value")
+        return no("sensitive_value")
     if claims:
-        return Outcome(True) if _assertions_ok(rest, claims, settings, known_values) else no("claim_mismatch")
-    return no("ungrounded_number") if _patterns().number.search(rest) or _patterns().number_words.search(rest) else Outcome(True)
+        return VerificationResult(True) if _assertions_ok(rest, claims, settings, known_values) else no("claim_mismatch")
+    return no("ungrounded_number") if _patterns().number.search(rest) or _patterns().number_words.search(rest) else VerificationResult(True)

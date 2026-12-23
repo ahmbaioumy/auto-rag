@@ -21,8 +21,9 @@ LANGUAGE_FILE = "language.en.yaml"
 _VERSION_KEY = "version"
 _LISTS = ("latest_words", "grouping_words", "grouping_exceptions", "filler_words", "filler_signs", "document_words", "magnitude_words", "months",
           "months_capitalised_only", "month_abbreviations", "weekdays", "relative_words", "relative_prefixes", "relative_units",
-          "count_nouns", "qualifier_words", "article_words", "percent_words", "joiner_words", "assignment_words", "describing_words", "english_words", "foreign_words", "foreign_marks")
-_MAPS = ("time_units", "currencies")
+          "count_nouns", "qualifier_words", "article_words", "percent_words", "joiner_words", "assignment_words", "describing_words", "english_words", "foreign_words", "foreign_marks",
+          "measure_reference_words", "definition_words")
+_MAPS = ("time_units", "currencies", "range_words", "meaning_question_words")
 _NUMBER_LISTS = ("units", "tens", "scales", "ambiguous")
 _REFUSAL = "refusal_words"
 _NUMBER_WORDS = "number_words"
@@ -63,6 +64,10 @@ class Language:
     foreign_marks: tuple[str, ...]
     time_units: Mapping[str, tuple[str, ...]]  # canonical unit -> spellings
     currencies: Mapping[str, tuple[str, ...]]  # currency code -> spellings and symbols
+    range_words: Mapping[str, tuple[str, ...]]  # opening word -> its closing words ("between" -> "and"): the only two-date forms
+    meaning_question_words: Mapping[str, tuple[str, ...]]  # meaning question opener -> closer
+    measure_reference_words: tuple[str, ...]
+    definition_words: tuple[str, ...]
     units: tuple[str, ...]  # zero .. nineteen, in order: the position is the value
     tens: tuple[str, ...]  # twenty .. ninety, in order: (position + 2) * 10
     scales: tuple[str, ...]  # hundred, thousand

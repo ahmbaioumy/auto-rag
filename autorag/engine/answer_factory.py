@@ -24,7 +24,6 @@ from autorag.engine.knowledge_store import KnowledgeStore
 from autorag.engine.sensitive import build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
-_MASK_KEY = "privacy.mask_customer_data"
 _METRICS_KEY = "answer.metric_ids"
 _KPI_KIND = "kpi"
 _DIMENSION_KIND = "dimension"
@@ -36,7 +35,14 @@ def make_gate(config_service: ConfigService, policy_source: pg.PolicySource) -> 
     """The policy gate; the mask setting is a reader, so a saved change applies to the next answer without a restart."""
     config = config_service.load()
     return pg.PolicyGate(policy_source, sensitive=build_policy(config, config_service),
-                         mask_customer_data=lambda: bool(config_service.load().get(_MASK_KEY)))
+                         mask_enabled=lambda: mask_setting_enabled(config_service))
+
+
+def mask_setting_enabled(config_service: ConfigService) -> bool:
+    """A missing mask setting fails closed; only an explicit false disables masking."""
+    key = str(config_service.engine_setting("discovery_catalog", "mask_config_key"))
+    value = config_service.load().get(key)
+    return True if value is None else bool(value)
 
 
 def glossary_terms(pack: Mapping[str, Any], metric_ids: Collection[str]) -> tuple[str, ...]:
@@ -60,6 +66,20 @@ def dimension_terms(pack: Mapping[str, Any]) -> tuple[str, ...]:
         if isinstance(entry, Mapping) and entry.get("kind") == _DIMENSION_KIND:
             out += [str(entry.get("term", ""))] + [str(s) for s in entry.get("synonyms_en", ()) or ()]
     return tuple(dict.fromkeys(t.strip() for t in out if t and t.strip()))
+
+
+def dimension_aliases(pack: Mapping[str, Any]) -> Mapping[str, tuple[str, ...]]:
+    """Return only glossary terms explicitly assigned to a model dimension."""
+    out: dict[str, list[str]] = {}
+    for entry in pack.get("glossary", ()) or ():
+        if not isinstance(entry, Mapping) or entry.get("kind") != _DIMENSION_KIND:
+            continue
+        dimension_id = str(entry.get("dimension_id", entry.get("dimension", ""))).strip()
+        if not dimension_id:
+            continue
+        values = [str(entry.get("term", "")), *(str(s) for s in entry.get("synonyms_en", ()) or ())]
+        out.setdefault(dimension_id, []).extend(value.strip() for value in values if value.strip())
+    return {key: tuple(dict.fromkeys(values)) for key, values in out.items()}
 
 
 def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.PolicyGate, principal_id: str, source_id: str,
@@ -109,7 +129,8 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         metrics=metrics, model=model, parameters=mb.load_parameters(pack), pack_id=str(head.get("id", "")),
         pack_version=str(head.get("version", "")), source_id=source_id,
         dimension_values=tuple(dict.fromkeys(value for _, value in known)),
-        glossary_terms=glossary_terms(pack, metric_ids), dimension_words=dimension_terms(pack), hidden_names=hidden, members=known,
+        glossary_terms=glossary_terms(pack, metric_ids), dimension_words=dimension_terms(pack), dimension_aliases=dimension_aliases(pack),
+        hidden_names=hidden, members=known,
         member_reader=None if members is not None else reader, admin_notices=answerable.notices,
     )
 

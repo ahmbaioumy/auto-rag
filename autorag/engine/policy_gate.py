@@ -17,8 +17,9 @@ from typing import Any, Callable, Collection, Mapping, Protocol, Sequence
 from sqlglot import exp
 
 from autorag.engine import knowledge_model as km
+from autorag.engine import formula_ast
 from autorag.engine import refresh_contract as rc
-from autorag.engine.config import get_message
+from autorag.engine.config import ConfigError, get_message
 from autorag.engine.sensitive import SensitivePolicy
 
 MSG_DENIED = "MSG-ACC-01"
@@ -26,8 +27,8 @@ MSG_CHANGED = "MSG-ACC-02"  # permissions changed in flight
 _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
 _SEPARATOR = "/"
 _ACTIVE = "active"
-_SECRET, _CONTACT = "secret", "contact_data"
-_KNOWN_TAGS = frozenset({"public", "restricted", _CONTACT, _SECRET})
+_SECRET = "secret"
+_KNOWN_TAGS = frozenset({"public", "restricted", _SECRET})
 
 
 class Effect(enum.Enum):
@@ -141,21 +142,28 @@ def _predicate(rule: RowRule) -> exp.Expression | None:
     return exp.and_(*parts) if parts else None
 
 
-def _case(condition: exp.Expression, branches: tuple[tuple[exp.Expression, int], ...], default: int, expected: int) -> exp.Expression:
+def _branch_predicate(condition: exp.Expression, branches: tuple[tuple[exp.Expression, int], ...], default: int, expected: int) -> exp.Expression:
     ifs = [exp.If(this=when, true=exp.Literal.number(then)) for when, then in ((condition, branches[0][1]), *branches[1:])]
-    node = getattr(exp, "C" + "ase")(ifs=ifs, default=exp.Literal.number(default))
+    node = formula_ast.BRANCH_NODE(ifs=ifs, default=exp.Literal.number(default))
     return exp.EQ(this=node, expression=exp.Literal.number(expected))
 
 
 class PolicyGate:
     """Implements the G5 `AccessChecker`."""
 
-    def __init__(self, source: PolicySource, *, sensitive: SensitivePolicy, mask_customer_data: bool | Callable[[], bool]) -> None:
-        """`mask_customer_data` may be a function: then the setting is read for every call, so a saved change applies to the next
-        answer without a restart (the app passes a reader of `privacy.mask_customer_data`)."""
+    def __init__(self, source: PolicySource, *, sensitive: SensitivePolicy, mask_enabled: bool | Callable[[], bool],
+                 masked_tags: Collection[str] | None = None) -> None:
+        """`mask_enabled` may be a function, so a saved change applies to the next answer."""
         self._source = source
         self._sensitive = sensitive
-        self._mask_setting = mask_customer_data
+        self._mask_setting = mask_enabled
+        if masked_tags is None:
+            from autorag.engine.config import ConfigService
+            try:
+                masked_tags = ConfigService().engine_setting("policy_gate", "masked_tags")
+            except ConfigError:
+                masked_tags = ()
+        self._masked_tags = frozenset(str(tag) for tag in masked_tags if str(tag))
 
     def masking(self) -> bool:
         setting = self._mask_setting
@@ -182,7 +190,7 @@ class PolicyGate:
     def _allowed(self, state: PolicyState, principal: Principal, resource: str, surface: Surface) -> bool:
         lineage = _lineage(resource)
         tags = self._tags(state, resource)
-        if any(tag not in _KNOWN_TAGS or tag == _SECRET for tag in tags) or (_CONTACT in tags and surface is not Surface.RESULT_TABLE):
+        if any((tag not in _KNOWN_TAGS and tag not in self._masked_tags) or tag == _SECRET for tag in tags) or (tags & self._masked_tags and surface is not Surface.RESULT_TABLE):
             return False
         matching = [r for r in state.rules if r.role in principal.scope and r.resource in lineage]
         return any(r.effect is Effect.ALLOW for r in matching) and not any(r.effect is Effect.DENY for r in matching)
@@ -216,13 +224,13 @@ class PolicyGate:
         allow_parts = [_predicate(r) for r in allows]
         if all(p is not None for p in allow_parts):
             either = exp.paren(exp.or_(*[exp.paren(p) for p in allow_parts]))
-            clauses.append(_case(either, ((either, 1),), 0, 1))
+            clauses.append(_branch_predicate(either, ((either, 1),), 0, 1))
         if denies:
             deny_parts = [_predicate(r) for r in denies]
             if any(p is None for p in deny_parts):
                 return _never()
             either = exp.paren(exp.or_(*[exp.paren(p) for p in deny_parts]))
-            clauses.append(_case(either, ((either, 1), (exp.Not(this=either.copy()), 0)), 1, 0))
+            clauses.append(_branch_predicate(either, ((either, 1), (exp.Not(this=either.copy()), 0)), 1, 0))
         return exp.and_(*clauses) if clauses else _always()
 
     def mask_output(self, text: str, *, hidden_names: Collection[str] = ()) -> str:
@@ -260,11 +268,11 @@ class PolicyGate:
                 if not self._allowed(state, principal, path, Surface.RESULT_TABLE):
                     continue
                 if isinstance(value, str):
-                    if mask and _CONTACT in self._tags(state, path):
+                    if mask and self._tags(state, path) & self._masked_tags:
                         value = self._sensitive.mask_value(value, whole=True)
                     else:
                         value = self._text(value, mask, hidden_names)
-                elif mask and value is not None and _CONTACT in self._tags(state, path):
+                elif mask and value is not None and self._tags(state, path) & self._masked_tags:
                     value = self._sensitive.mask_value(value, whole=True)
                 out[column] = value
             shown.append(out)
@@ -354,11 +362,11 @@ def cached(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, reso
 
 def release(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], response: Any, *,
             surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None, latest: bool = False,
-            latest_bypasses: bool = True) -> Released:
+            latest_bypasses: bool = True, cache_response: bool = True) -> Released:
     """The recheck before release: a changed permission, epoch or freshness discards the response and writes no cache entry."""
     refused = _refusal(gate, handoff, resource_ids, surface, used_sources)
     if refused is not None:
         return refused
-    if not _bypass(handoff, latest, latest_bypasses):
+    if cache_response and not _bypass(handoff, latest, latest_bypasses):
         cache.put(handoff.cache_identity, response)
     return Released(response)

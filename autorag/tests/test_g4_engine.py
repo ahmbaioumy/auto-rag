@@ -97,13 +97,15 @@ _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
 class World:
     def __init__(self, case: unittest.TestCase, *, completeness: str = "complete", kind: str = "int", items: list | None = None,
                  values: tuple[str, ...] = ("Tier1", "Tier2"), glossary: tuple[str, ...] = (), rows: tuple[tuple, ...] = (),
-                 mask: object = None, hidden: tuple[str, ...] = (), extra_metrics: tuple = (), customer: bool = False) -> None:
+                 mask: object = None, hidden: tuple[str, ...] = (), extra_metrics: tuple = (), customer: bool = False,
+                 dimension_aliases: dict[str, tuple[str, ...]] | None = None) -> None:
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         case.addCleanup(folder.cleanup)
         root = Path(folder.name)
+        self.db = root / "facts.sqlite"
         service = ConfigService()
         config = service.load()
-        db = root / "facts.sqlite"
+        db = self.db
         conn = sqlite3.connect(db)
         conn.execute("CREATE TABLE obs (row_id TEXT, day TEXT, team TEXT, answered INTEGER, talk INTEGER, points INTEGER, possible INTEGER)")
         conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -130,7 +132,7 @@ class World:
             _doc("D-18", "quality", "Quality score is points divided by possible points.", "docs/quality/D-18"),
         ])
         self.gate = pg.PolicyGate(self.policy, sensitive=build_policy(config, service),
-                                  mask_customer_data=config.get("privacy.mask_customer_data") if mask is None else mask)
+                                  mask_enabled=config.get("privacy.mask_customer_data") if mask is None else mask)
         self.entry = Entrypoint(self.gate, self.store)
         columns = ("answered", "talk", "points", "possible")
         model = mg.Model(
@@ -143,7 +145,7 @@ class World:
                    mb.MetricSpec("ANSWERED", "v", "SUM(answered)", None, ("answered contacts",), "contacts", "Answered contacts"),
                    *extra_metrics)
         catalogue = ae.Catalogue(metrics=metrics, model=model, parameters={"concurrency": 1}, pack_id="p", pack_version="1", source_id="src",
-                                   dimension_values=values, glossary_terms=glossary, hidden_names=hidden,
+                                   dimension_values=values, glossary_terms=glossary, dimension_aliases=dimension_aliases or {}, hidden_names=hidden,
                                    members=tuple(("team", v) for v in values))
         self.cache = pg.AnswerCache()
         self.engine = ae.AnswerEngine(
@@ -257,7 +259,7 @@ class EndToEndTests(unittest.TestCase):
         out = world.ask("What is AHT?", draft=lambda rendered, claims, passages: "AHT: 83")
         self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"))
 
-    def test_period_and_filter_are_applied_and_cached_apart(self) -> None:
+    def test_period_and_filter_are_applied_and_each_number_is_live(self) -> None:
         # a November row (Tier1, 5 answered, 1000 talk) lies outside December: it changes the all-dates number, not December's
         world = World(self, rows=(("R3", "2026-11-15", "Tier1", 5, 1000, 0, 10),))
         tier1 = world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),))  # (900 + 1000) / (10 + 5)
@@ -267,7 +269,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((tier1.text, tier2.text, december.text, every.text),
                          ("Average handle time: 126.67 seconds", "Average handle time: 66.00 seconds",
                           "Average handle time: 82.00 seconds", "Average handle time: 111.50 seconds"))
-        self.assertEqual((len(world.sql), len(world.cache)), (4, 4))  # four different questions: four queries, four entries
+        self.assertEqual((len(world.sql), len(world.cache)), (4, 0))  # four data questions: four live queries, no entries
 
     def test_a_qualifier_the_query_does_not_apply_is_refused(self) -> None:
         world = World(self)
@@ -388,7 +390,7 @@ class EndToEndTests(unittest.TestCase):
                                ("What was AHT between 2026-12-01 and 2026-12-31?", "Average handle time: 82.00 seconds")):
             out = world.ask(question)
             self.assertEqual((out.message_id, out.text), (None, text), question)
-        self.assertTrue(world.cache_calls)  # the spy sees cache use when there is some
+        self.assertEqual(world.cache_calls, [])  # SQL-backed answers never read or write the answer cache
 
     def test_b1_a_pack_without_its_list_answers_no_number_and_notes_only_the_id(self) -> None:
         """fix4 B1: metric_builder imports again, and a pack without `answerable_metrics` gives no measure and one admin note that
@@ -467,10 +469,11 @@ class EndToEndTests(unittest.TestCase):
         world.ask("What is the current AHT?")
         self.assertEqual(len(world.sql), 2)
 
-    def test_repeat_question_is_served_from_cache_after_authorization(self) -> None:
+    def test_repeat_number_question_runs_live_after_authorization(self) -> None:
         world = World(self)
         first, second = world.ask("What is AHT?"), world.ask("What is AHT?")
-        self.assertEqual((first.text, len(world.sql)), (second.text, 1))
+        self.assertEqual((first.text, len(world.sql)), (second.text, 2))
+        self.assertEqual((len(world.cache), world.cache_calls), (0, []))
 
     def test_stale_source_releases_nothing(self) -> None:
         world = World(self)
@@ -530,7 +533,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("x" * 24 + "...", long.message)
         self.assertNotIn("x" * 25, long.message)
         escaped = world.ask("What is AHT for <script>?")
-        self.assertIn("script", escaped.message)
+        self.assertEqual(escaped.message_id, "MSG-SEM-01")  # fix5: angle brackets remain disallowed signs
         self.assertNotIn("<", escaped.message.replace(get_message(ae.MSG_UNKNOWN_WORD, words=""), ""))
 
     def test_unknown_words_are_masked_in_the_audit_record(self) -> None:
@@ -576,8 +579,10 @@ class EndToEndTests(unittest.TestCase):
         asked = "What is AHT for the Tier1 queue?"
         without = World(self).ask(asked, filters=(mg.Filter("team", "Tier1"),))
         self.assertEqual((without.message_id, "queue" in without.message.casefold()), (ae.MSG_UNKNOWN_WORD, True))
-        withterm = World(self, glossary=("queue",)).ask(asked, filters=(mg.Filter("team", "Tier1"),))
-        self.assertEqual((withterm.message_id, withterm.text), (None, "Average handle time: 90.00 seconds"))
+        withterm = World(self, glossary=("queue",))
+        refused = withterm.ask(asked, filters=(mg.Filter("team", "Tier1"),))
+        self.assertEqual((refused.message_id, refused.refused_words, withterm.sql, withterm.cache_calls),
+                         (ae.MSG_UNKNOWN_WORD, ("queue",), [], []))
 
     def test_every_data_answer_states_its_filters_and_period(self) -> None:
         world = World(self)
@@ -586,9 +591,21 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(filtered.scope, get_message("MSG-SEM-11", filters="team = Tier1", period="2026-12-01 - 2026-12-31"))
         plain = world.ask("What is AHT?")
         self.assertEqual(plain.scope, get_message("MSG-SEM-11", filters=get_message("MSG-SEM-12"), period=get_message("MSG-SEM-13")))
-        cached = world.ask("What is AHT?")  # served from cache: still states its scope
-        self.assertEqual(cached.scope, plain.scope)
+        repeated = world.ask("What is AHT?")  # number answers run live on every ask
+        self.assertEqual((repeated.scope, len(world.sql), world.cache_calls), (plain.scope, 3, []))
         self.assertEqual(world.ask("What does the AHT guide say?").scope, "")  # a text answer has no filters or period
+
+    def test_metric_answer_reads_updated_data_without_cache_access(self) -> None:
+        world = World(self)
+        first = world.ask("What is AHT?")
+        self.assertEqual(first.text, "Average handle time: 82.00 seconds")
+        self.assertEqual(world.cache_calls, [])
+        with sqlite3.connect(world.db) as writer:
+            writer.execute("UPDATE obs SET talk = 1800 WHERE row_id = 'R1'")
+        world.cache_calls.clear()
+        second = world.ask("What is AHT?")
+        self.assertEqual((second.text, len(world.sql), world.cache_calls),
+                         ("Average handle time: 142.00 seconds", 2, []))
 
     def test_a_connector_error_is_audited_and_still_raised(self) -> None:
         world = World(self)
@@ -687,7 +704,7 @@ class EndToEndTests(unittest.TestCase):
         state["mask"] = False
         second = world.ask("What is AHT?")
         self.assertEqual((first.text, second.text), ("Average handle time: 82.00 seconds",) * 2)
-        self.assertEqual((len(world.sql), len(world.cache)), (2, 2))  # not served from the entry made under the other setting
+        self.assertEqual((len(world.sql), len(world.cache)), (2, 0))  # number answers do not use cache entries under either setting
         self.assertFalse(world.gate.masking())
         state["mask"] = True
         self.assertTrue(world.gate.masking())
