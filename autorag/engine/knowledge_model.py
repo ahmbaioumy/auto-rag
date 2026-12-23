@@ -21,6 +21,9 @@ from autorag.engine.config import get_message
 
 AUTHORITY_NAMES: tuple[str, ...] = ("verified_admin", "installed_pack", "authoritative_document", "data_evidence", "model_draft")
 TRUST_LEVELS: tuple[str, ...] = ("verified", "inferred", "low", "conflicting", "not_usable")
+# Source kinds of structure items (grain from a scan snapshot, relationship): `source.file` names the SQL source that owns them.
+SOURCE_KIND_SNAPSHOT, SOURCE_KIND_RELATION = "snapshot", "relationship"
+STRUCTURE_SOURCE_KINDS = frozenset({SOURCE_KIND_SNAPSHOT, SOURCE_KIND_RELATION})
 OWNERS: tuple[str, ...] = ("system", "admin")
 DIRECTIONS: tuple[str, ...] = ("higher_better", "lower_better", "target_band", "none")
 _SEMI_FORMS: tuple[str, ...] = ("avg", "first", "last")

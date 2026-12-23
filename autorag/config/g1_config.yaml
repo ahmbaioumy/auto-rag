@@ -226,6 +226,15 @@ sensitive_floor:
   card_pattern: '(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'
   opaque_id_pattern: '(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_\-]{4,64}'
 
+column_tags:
+  # Engine-internal (not admin-editable): the one result per column a published SQL structure stores (PM ruling 4, G4
+  # policy_gate tags). A scan reason listed here gives that tag; any other sensitivity reason, a hidden, unreadable or
+  # empty column gives `unchecked`. A column name match ("name") cannot tell a password from an e-mail, so it is `secret`.
+  contact_data: [email, phone_plus, phone_plain, digit_run]
+  secret: [name, bcrypt, argon, hex_hash, base64_blob, card, opaque_id, admin_value]
+  # Scan blind spots that make the whole structure incomplete: every column is then `unchecked`.
+  incomplete_blind_spots: [limit_reached, scan_possibly_incomplete, catalog_query_denied, selected_table_missing]
+
 join_evidence:
   # Engine-internal (not admin-editable): constants of the relationship checks (WO-G2-DISC S3).
   audit_rule_id: CORE-DISC-01
