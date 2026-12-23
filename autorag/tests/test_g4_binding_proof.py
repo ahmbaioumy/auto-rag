@@ -74,6 +74,7 @@ class _World:
         self.snapshot = discovery.Snapshot(dialect="sqlite", tables=[discovery.TableInfo(schema_name="main", name="facts", columns=cols)])
         self.connector = ReadOnlySqlConnector.for_sqlite(path, allowed_tables=("facts",), config_service=_SVC)
         case.addCleanup(self.connector.close)
+        case.assertTrue(self.connector.test_connection().ok)
 
     def prove(self, pack: dict) -> bp.ProofResult:
         return bp.prove_bindings(self.connector, self.snapshot, am.classes_from_column_info(self.snapshot), pack, config_service=_SVC)
@@ -159,9 +160,84 @@ class ProofTests(unittest.TestCase):
                                                         {"id": "V99", "rule": "ivr_to_agent <= ivr_entered"}))
         self.assertEqual((_bound(result), result.unreadable, result.inequalities, result.readable), ({}, ("V12",), ("V99",), ()))
 
+    def test_a_readable_field_without_any_candidate_is_a_visible_doubt(self) -> None:
+        columns = [("calls_entered", "e"), ("self_served", "s"), ("transferred_to_agent", "t")]
+        result = _World(self, columns, _rows()).prove(_pack())
+        self.assertEqual(_bound(result), {})
+        self.assertEqual([(d.subject, d.reason) for d in result.doubts], [("ivr_dropped", bp.R_NO_CANDIDATE)])
+
+    def test_all_zero_rows_do_not_dilute_the_share_of_nonzero_rows(self) -> None:
+        rows = [{"e": 0, "s": 0, "t": 0, "d": 0, "x": 0} for _ in range(9000)]
+        active = _rows(1000)
+        rows += active[:500] + [{**row, "e": row["e"] + 5} for row in active[500:]]
+        result = _World(self, _CC, rows).prove(_pack())
+        self.assertEqual(_bound(result), {})
+        shares = [value for _, value in result.doubts[0].evidence if value == "0.5000"]
+        self.assertEqual(len(shares), 1)
+
+    def test_minimum_rows_counts_active_rows_including_nonholding_rows(self) -> None:
+        rows = [{"e": 0, "s": 0, "t": 0, "d": 0, "x": 0} for _ in range(9000)]
+        active = _rows(1000)
+        rows += active[:500] + [{**row, "e": row["e"] + 5} for row in active[500:]]
+        world = _World(self, _CC, rows)
+        settings = bp._Settings(candidates=6, max_assignments=1000, min_rows=750, share=0.5, max_terms=8, batch_size=16)  # noqa: SLF001
+        with mock.patch.object(bp._Settings, "read", return_value=settings):  # noqa: SLF001
+            result = world.prove(_pack())
+        self.assertEqual(_bound(result), _CC_NAMES)
+
+    def test_small_summand_within_tolerance_is_doubted_alone(self) -> None:
+        rows = [{"s": 10 + i % 7, "t": 10 + i % 11, "d": 0.1 + i % 3 * 0.01, "e": 20 + i % 7 + i % 11 + 0.1 + i % 3 * 0.01 + 0.05, "x": i % 4} for i in range(200)]
+        result = _World(self, _CC, rows).prove(_pack())
+        self.assertEqual(_bound(result), {k: v for k, v in _CC_NAMES.items() if k != "ivr_dropped"})
+        self.assertEqual([(d.subject, d.reason) for d in result.doubts], [("ivr_dropped", bp.R_NOT_NEEDED)])
+
+    def test_exact_sum_proves_a_small_summand(self) -> None:
+        rows = [{"s": 10 + i % 7, "t": 10 + i % 11, "d": 0.1 + i % 3 * 0.01, "e": 20 + i % 7 + i % 11 + 0.1 + i % 3 * 0.01, "x": i % 4} for i in range(200)]
+        rule = "ivr_entered = ivr_self_served + ivr_to_agent + ivr_dropped"
+        result = _World(self, _CC, rows).prove(_pack(rule))
+        self.assertEqual(_bound(result), _CC_NAMES)
+
+    def test_ratio_binding_keeps_numerator_and_denominator(self) -> None:
+        fields = ("rate", "a", "b")
+        rows = [{"r": r, "a": a, "b": b} for r, a, b in ((2, 4, 2), (3, 12, 4), (2, 12, 6)) for _ in range(80)]
+        world = _World(self, [("rate", "r"), ("a", "a"), ("b", "b")], rows)
+        pack = {"standard_fields": {field: {"type": "count"} for field in fields},
+                "validation_rules": [{"id": "R1", "rule": "rate = a / b"}]}
+        self.assertEqual(_bound(world.prove(pack)), {"rate": "rate", "a": "a", "b": "b"})
+
+    def test_one_plus_sum_total_equals_a_minus_b(self) -> None:
+        fields = ("total", "a", "b")
+        rows = [{"t": i * 4, "a": i * 5, "b": i} for i in range(1, 201)]
+        world = _World(self, [("total", "t"), ("a", "a"), ("b", "b")], rows)
+        pack = {"standard_fields": {field: {"type": "count"} for field in fields},
+                "validation_rules": [{"id": "S1", "rule": "total = a - b"}]}
+        self.assertEqual(_bound(world.prove(pack)), {"total": "total", "a": "a", "b": "b"})
+
+    def test_multiple_assignments_share_one_aggregate_query(self) -> None:
+        world = _World(self, _CC, _rows())
+        mappings = [dict(_CC_NAMES) | {"": "facts"} for _ in range(5)]
+        settings = bp._Settings(candidates=6, max_assignments=1000, min_rows=20, share=0.995, max_terms=8, batch_size=8)
+        with mock.patch.object(world.connector, "execute_query", wraps=world.connector.execute_query) as execute:
+            results = bp._measure_batch(world.connector, bp.parse_rule("V12", _V12, _FIELDS, 8), "facts", mappings, settings)
+        self.assertEqual(execute.call_count, 1)
+        self.assertEqual(len(results), 5)
+        self.assertTrue(all(result[2] for result in results))
+
+    def test_different_rules_assigning_one_field_to_different_columns_create_a_doubt(self) -> None:
+        world = _World(self, _CC, _rows())
+        pack = _pack(_V12, {"id": "V13", "rule": "ivr_entered = ivr_self_served + ivr_to_agent + ivr_dropped"})
+        proven_one = [am.AdminRecord(am.Q_BINDING, field, "proven", (("table", "facts"), ("column", column), ("rule_id", "V12")))
+                      for field, column in _CC_NAMES.items()]
+        proven_two = [am.AdminRecord(am.Q_BINDING, field, "proven", (("table", "facts"), ("column", "alternate_total" if field == "ivr_entered" else column), ("rule_id", "V13")))
+                      for field, column in _CC_NAMES.items()]
+        with mock.patch.object(bp, "_prove", side_effect=[(proven_one, []), (proven_two, [])]):
+            result = world.prove(pack)
+        self.assertNotIn("ivr_entered", _bound(result))
+        self.assertIn(("ivr_entered", bp.R_RIVALS), [(d.subject, d.reason) for d in result.doubts])
+
     def test_the_cap_on_assignments_gives_one_doubt_never_a_partial_result(self) -> None:
         world = _World(self, _CC, _rows())
-        tight = bp._Settings(candidates=6, max_assignments=1, min_rows=20, share=0.995, max_terms=8)  # noqa: SLF001
+        tight = bp._Settings(candidates=6, max_assignments=1, min_rows=20, share=0.995, max_terms=8, batch_size=16)  # noqa: SLF001
         with mock.patch.object(bp._Settings, "read", return_value=tight):  # noqa: SLF001
             result = world.prove(_pack())
         self.assertEqual((_bound(result), [d.reason for d in result.doubts]), ({}, [bp.R_CAP]))
@@ -181,7 +257,7 @@ class ProofTests(unittest.TestCase):
         build = am.build_answer_model([], doubtful.snapshot, am.classes_from_column_info(doubtful.snapshot), _pack(),
                                       config_service=_SVC, proof=doubtful.prove(_pack()))
         self.assertEqual(build.model.measures, ())
-        self.assertEqual([e.reason for e in build.admin_queue if e.kind == am.Q_BINDING], [bp.R_RIVALS])
+        self.assertEqual([e.reason for e in build.admin_records if e.kind == am.Q_BINDING], [bp.R_RIVALS])
         self.assertEqual(bp.measured_result(proof, _pack()),
                          {"fields_provable": 4, "fields_bound": 4, "share_bound": 1.0, "doubts": 0})
 
@@ -200,6 +276,7 @@ class CcPocTests(unittest.TestCase):
         hidden = ki.hidden_names(cfg, snapshot)
         connector = ReadOnlySqlConnector.for_sqlite(_CC_POC, allowed_tables=tuple(t.name for t in snapshot.tables), config_service=_SVC)
         self.addCleanup(connector.close)
+        self.assertTrue(connector.test_connection().ok)
         result = bp.prove_bindings(connector, snapshot, am.classes_from_column_info(snapshot), pack, config_service=_SVC,
                                    hidden_names=hidden)
         for entry in result.bound:

@@ -27,7 +27,7 @@ from autorag.engine import knowledge_refresh as kref
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.knowledge_store import KnowledgeStore, PublishResult
-from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
 
 SNAPSHOT_FILE = kref._DISCOVERY_SNAPSHOT_NAME  # noqa: SLF001 - one stored name for the whole app
 HIDDEN_NAMES_FILE = kref._HIDDEN_NAMES_NAME  # noqa: SLF001
@@ -97,6 +97,9 @@ def build_knowledge(
             tell(step, 0, total)
             catalog = source.connect(list(source.catalog_tables))
             try:
+                status = catalog.test_connection()  # M1c connector check: a failed read-only probe builds nothing
+                if not status.ok:
+                    raise ConnectorSecurityError(status.message)
                 snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=cfg,
                                           audit_store=audit_store)
             finally:
@@ -145,8 +148,8 @@ def proof_bytes(proof: bp.ProofResult) -> bytes:
     return json.dumps(dataclasses.asdict(proof), sort_keys=True, ensure_ascii=False).encode("utf-8")
 
 
-def _entry(doc: Mapping[str, Any]) -> am.QueueEntry:
-    return am.QueueEntry(str(doc["kind"]), str(doc["subject"]), str(doc["reason"]),
+def _entry(doc: Mapping[str, Any]) -> am.AdminRecord:
+    return am.AdminRecord(str(doc["kind"]), str(doc["subject"]), str(doc["reason"]),
                          tuple((str(k), str(v)) for k, v in doc.get("evidence") or ()), tuple(str(c) for c in doc.get("choices") or ()))
 
 

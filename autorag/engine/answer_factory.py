@@ -38,7 +38,7 @@ from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore
 from autorag.engine.sensitive import build_policy
-from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
 
 _METRICS_KEY = "answer.metric_ids"
 _KPI_KIND = "kpi"
@@ -253,6 +253,10 @@ def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], sour
                  members: Sequence[tuple[str, str]] | None = None, confirmations: Sequence[am.Confirmation] = (),
                  today: Callable[[], _dt.date] = _dt.date.today) -> ae.AnswerEngine:
     """`model` given (tests, tools): that model for every answer. Left out (the app): the model of each published generation."""
+    # M1c: a connector that fails its read-only probe never answers
+    status = connector.test_connection()
+    if not status.ok:
+        raise ConnectorSecurityError(status.message)
     per_generation: GenerationModels | None = None
     if model is not None:
         catalogue = build_catalogue(config_service=config_service, pack=pack, model=model, source_id=source_id, connector=connector,

@@ -4,7 +4,10 @@ CARD 1). Built in memory: discovery.Snapshot + JoinEvidence -> the production im
 from __future__ import annotations
 
 import dataclasses
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any, Sequence
 from unittest import mock
 
@@ -14,6 +17,7 @@ from autorag.engine import knowledge_import as ki
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
 from autorag.engine.join_evidence import JoinEdge, JoinEvidence
+from autorag.tests.test_g2_discovery import _mini_world, _sqlite_scan
 
 _SVC = ConfigService()
 _TEXT, _INT, _NUM, _DATE = "NVARCHAR(40)", "INTEGER", "NUMERIC(12,2)", "DATE"
@@ -53,8 +57,8 @@ _PACK = {"standard_fields": {"amount": {"unit": "currency", "additivity": "addit
 _SUM = mg.Request(metric="AMOUNT", formula="SUM(amount)", filters=(mg.Filter("region", "West"),), require_column_types=True)
 
 
-def _queue(build: am.ModelBuild, kind: str) -> dict[str, am.QueueEntry]:
-    return {e.subject: e for e in build.admin_queue if e.kind == kind}
+def _queue(build: am.ModelBuild, kind: str) -> dict[str, am.AdminRecord]:
+    return {e.subject: e for e in build.admin_records if e.kind == kind}
 
 
 class Rule1ColumnsTests(unittest.TestCase):
@@ -68,7 +72,7 @@ class Rule1ColumnsTests(unittest.TestCase):
         build = _build([table], classes=classes)
         self.assertEqual({d.id for d in build.model.dimensions}, {"kept"})
         # the sensitive column and every name holding it never appear: not in the model, the fingerprint input or the queue
-        self.assertNotIn("mail", repr(dataclasses.asdict(build.model)) + repr(build.admin_queue))
+        self.assertNotIn("mail", repr(dataclasses.asdict(build.model)) + repr(build.admin_records))
 
     def test_a_name_two_tables_share_gets_its_table_name(self) -> None:
         build = _build([_table("p", [_col("p_id", _INT), _col("name")], ["p_id"]), _table("q", [_col("q_id", _INT), _col("name")], ["q_id"])])
@@ -87,7 +91,7 @@ class Rule2AutomaticLinkTests(unittest.TestCase):
                  _edge("rel_many", "c", ["p_id"], "p", ["p_id"], cardinality="one_to_many")]
         build = _build([parent, _CHILD], edges)
         self.assertEqual(build.model.links, ())
-        reasons = {e.subject: e.reason for e in build.admin_queue if e.kind == am.Q_LINK}
+        reasons = {e.subject: e.reason for e in build.admin_records if e.kind == am.Q_LINK}
         self.assertEqual(reasons, {"relationship:rel_two": am.R_SHAPE, "relationship:rel_nokey": am.R_PARENT_KEY,
                                    "relationship:rel_many": am.R_SHAPE})
 
@@ -224,6 +228,55 @@ class Rule8SeveralPathsTests(unittest.TestCase):
         self.assertTrue(mg.plan_metric(after.model, request).allowed)
         self.assertNotEqual(build.fingerprint, after.fingerprint)
         self.assertEqual(after.fingerprint, _build(tables, edges, pack=_PACK, shares={"R01": 1.0}, confirmations=[choice]).fingerprint)
+
+
+class ValueTypeInferenceTests(unittest.TestCase):
+    def test_untyped_values_are_aggregated_once_per_table_and_mixed_values_are_doubted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            world = _mini_world(tmp, ["CREATE TABLE facts (row_id INTEGER PRIMARY KEY, whole, amount, day, label, mixed, codes)"])
+            db = sqlite3.connect(world.main_path)
+            db.executemany(
+                "INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(i, i, i + 0.5, f"2026-12-{i:02d}", f"label-{i}", i if i <= 10 else "kind", "00123" if i % 2 else "2024")
+                 for i in range(1, 21)],
+            )
+            db.commit()
+            db.close()
+            aggregate_queries: list[str] = []
+            original = discovery._Scanner._run  # noqa: SLF001
+
+            def track(scanner: discovery._Scanner, connector: Any, sql: str) -> list[dict[str, Any]]:  # noqa: SLF001
+                if "type_integer_" in sql:
+                    aggregate_queries.append(sql)
+                return original(scanner, connector, sql)
+
+            cfg = _SVC.load()
+            with mock.patch.object(discovery._Scanner, "_run", track):  # noqa: SLF001
+                snapshot = _sqlite_scan(world, cfg)
+            self.assertEqual(len(aggregate_queries), 1)
+            columns = {c.name: c for c in snapshot.tables[0].columns}
+            self.assertEqual({name: columns[name].type_name for name in ("whole", "amount", "day", "label", "mixed", "codes")},
+                             {"whole": "integer", "amount": "numeric", "day": "date", "label": "text", "mixed": "text", "codes": "text"})
+            self.assertTrue(columns["mixed"].type_inferred)
+            self.assertTrue(columns["mixed"].type_inference_mixed)
+            self.assertEqual(columns["whole"].declared_type_name, None)
+            build = _build(snapshot.tables)
+            doubt = _queue(build, am.Q_TYPE)["facts.mixed"]
+            self.assertEqual(doubt.reason, am.R_TYPE_MIXED)
+            self.assertIn(("integer", "0.5000"), doubt.evidence)
+            self.assertIn(("text", "0.5000"), doubt.evidence)
+
+    def test_date_and_number_classification_statements_reject_codes(self) -> None:
+        scanner = object.__new__(discovery._Scanner)  # noqa: SLF001
+        scanner.dialect = "sqlite"
+        sqlite_date = scanner._type_predicate("codes", "date")  # noqa: SLF001
+        self.assertIn("\"codes\" LIKE '____-__-__'", sqlite_date)
+        self.assertIn("\"codes\" LIKE '____-__-__T%'", sqlite_date)
+        scanner.dialect = "tsql"
+        sqlserver_date = scanner._type_predicate("codes", "date")  # noqa: SLF001
+        sqlserver_number = scanner._type_predicate("codes", "number")  # noqa: SLF001
+        self.assertIn("TRY_CONVERT(date, [codes], 23)", sqlserver_date)
+        self.assertIn("NOT LIKE '0[0-9]%'", sqlserver_number)
 
 
 if __name__ == "__main__":

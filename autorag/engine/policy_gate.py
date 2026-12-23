@@ -144,7 +144,7 @@ def _predicate(rule: RowRule) -> exp.Expression | None:
 
 def _branch_predicate(condition: exp.Expression, branches: tuple[tuple[exp.Expression, int], ...], default: int, expected: int) -> exp.Expression:
     ifs = [exp.If(this=when, true=exp.Literal.number(then)) for when, then in ((condition, branches[0][1]), *branches[1:])]
-    node = formula_ast.BRANCH_NODE(ifs=ifs, default=exp.Literal.number(default))
+    node = exp.Case(ifs=ifs, default=exp.Literal.number(default))
     return exp.EQ(this=node, expression=exp.Literal.number(expected))
 
 
