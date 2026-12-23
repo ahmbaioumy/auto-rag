@@ -39,7 +39,7 @@ class TestConfigService(unittest.TestCase):
         self.assertFalse(cfg.get("sources.python_tds_enabled"))
         self.assertEqual(cfg.get("model.source"), "local")
         self.assertFalse(cfg.get("model.company_api_enabled"))
-        self.assertEqual(len(self.service.schema_keys), 248)
+        self.assertEqual(len(self.service.schema_keys), 253)
 
     def test_get_message_loads_msg_off_and_msg_acc(self) -> None:
         msg_off = self.service.get_message("MSG-OFF-01", destination="8.8.8.8:443")
@@ -59,6 +59,37 @@ class TestConfigService(unittest.TestCase):
                 self.service.save({"app": {"fiscal_year_start_month": 13}}, target_path=target)
             self.assertIn("fiscal_year_start_month", str(ctx.exception))
             self.assertFalse(target.exists())
+
+    def test_release_check_min_length_hard_max_is_4(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            self.assertEqual(self.service.load().get("privacy.release_check_min_length"), 4)
+            for bad in (5, 12, 0):
+                with self.assertRaises(ConfigError) as ctx:
+                    self.service.save({"privacy": {"release_check_min_length": bad}}, target_path=target)
+                self.assertIn("release_check_min_length", str(ctx.exception))
+            self.assertFalse(target.exists())
+            saved = self.service.save({"privacy": {"release_check_min_length": 4}}, target_path=target)
+            self.assertEqual(saved.get("privacy.release_check_min_length"), 4)
+
+    def test_hidden_salt_bytes_floor_is_checked_at_load(self) -> None:
+        from unittest import mock
+
+        from autorag.engine import config as cfg_mod
+
+        original = cfg_mod._G1_PATHS_CONFIG.read_text(encoding="utf-8")
+        self.assertIn("  hidden_salt_bytes: 16\n", original)
+        with tempfile.TemporaryDirectory() as tmp:
+            for value, accepted in ((15, False), (16, True)):
+                path = Path(tmp) / f"g1_{value}.yaml"
+                path.write_text(original.replace("  hidden_salt_bytes: 16\n", f"  hidden_salt_bytes: {value}\n"), encoding="utf-8")
+                with mock.patch.object(cfg_mod, "_G1_PATHS_CONFIG", path):
+                    if accepted:
+                        self.assertIsInstance(ConfigService().load(), EngineConfig)
+                    else:
+                        with self.assertRaises(ConfigError) as ctx:
+                            ConfigService().load()
+                        self.assertIn("hidden_salt_bytes", str(ctx.exception))
 
     def test_rejects_wrong_type_save(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

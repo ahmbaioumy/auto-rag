@@ -10,6 +10,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
@@ -30,6 +31,11 @@ from pydantic import (
 from autorag.tools.config_loader import load_proof_config
 
 _G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
+
+# The one lock every settings write holds (and the answer release step holds while it reads the hide list): once a save
+# returns, no later release uses the old settings, and a release in progress finishes first. Every entry point that
+# writes the settings (settings page, import, restore, reset to default) goes through ConfigService.save.
+SETTINGS_LOCK = threading.RLock()
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _TRUST_CERT_RE = re.compile(r"trust\s*server\s*certificate\s*=\s*(?:yes|true|1)\b", re.IGNORECASE)
@@ -67,6 +73,38 @@ class SqlConnectionItem(BaseModel):
     def _non_empty_optional(cls, value: str | None) -> str | None:
         if value is not None and not value.strip():
             raise ValueError(get_message("MSG-CFG-24", setting_path=value))
+        return value
+
+
+class SourceRefreshItem(BaseModel):
+    """Typed validator for a single refresh.per_source_overrides[] entry (OWN-10, G5)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: StrictStr
+    schedule: Optional[StrictStr] = None
+    max_age_hours: Optional[StrictInt] = None
+    retries: Optional[StrictInt] = None
+    retry_delay_min: Optional[StrictInt] = None
+    stale_behavior: Optional[Literal["fail_closed"]] = None
+
+    @field_validator("source_id")
+    @classmethod
+    def _non_empty_source_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(get_message("MSG-CFG-24", setting_path=value))
+        return value
+
+    @field_validator("schedule")
+    @classmethod
+    def _valid_schedule(cls, value: str | None) -> str | None:
+        if value is not None:
+            stripped = value.strip()
+            cron_fields = int(get_engine_setting("refresh_capture", "cron_field_count"))
+            if not stripped:
+                raise ValueError(get_message("MSG-CFG-24", setting_path=value))
+            if stripped != "daily_time" and not _TIME_RE.match(stripped) and len(stripped.split()) != cron_fields:
+                raise ValueError(get_message("MSG-CFG-11", config_key="refresh.per_source_overrides.schedule", value=repr(value)))
         return value
 
 
@@ -412,6 +450,13 @@ class ConfigService:
         if got[-1] != names[-1]:
             raise ConfigError(self.get_message("MSG-KNW-10"))
 
+    def _validate_engine_floors(self) -> None:
+        """Fail closed: the per-generation salt must not be shorter than its floor (both are engine settings)."""
+        salt = self.engine_setting("refresh_capture", "hidden_salt_bytes")
+        floor = self.engine_setting("refresh_capture", "hidden_salt_bytes_min")
+        if isinstance(salt, bool) or not isinstance(salt, int) or isinstance(floor, bool) or not isinstance(floor, int) or salt < floor:
+            raise ConfigError(self.get_message("MSG-CFG-21", section="refresh_capture", key="hidden_salt_bytes"))
+
     def engine_setting(self, section: str, key: str) -> Any:
         """Return an operational engine setting from autorag/config/g1_config.yaml."""
         g1_cfg = load_proof_config(_G1_PATHS_CONFIG)
@@ -485,6 +530,37 @@ class ConfigService:
                 )
             if not is_loopback_server(item.server) and not is_owner_sql_02_verified(self):
                 raise ConfigError(self.get_message("MSG-SQL-32", server=item.server))
+
+    def _validate_per_source_overrides(self, overrides: list[dict[str, Any]]) -> None:
+        refresh_schema = self._schema.get("refresh", {})
+        age_range = refresh_schema.get("sql_max_age_hours", {}).get("range")
+        ret_range = refresh_schema.get("sql_retries", {}).get("range")
+        delay_range = refresh_schema.get("sql_retry_delay_min", {}).get("range")
+        seen_sources: set[str] = set()
+        for idx, entry in enumerate(overrides):
+            setting_path = f"refresh.per_source_overrides[{idx}]"
+            if not isinstance(entry, dict):
+                raise ConfigError(self.get_message("MSG-CFG-24", setting_path=setting_path))
+            try:
+                item = SourceRefreshItem.model_validate(entry)
+            except ValidationError as exc:
+                first = exc.errors()[0]
+                loc = ".".join(str(p) for p in first.get("loc", ()))
+                key_path = f"{setting_path}.{loc}" if loc else setting_path
+                raise ConfigError(self.get_message("MSG-CFG-03", config_key=key_path, detail=str(first.get("msg")))) from exc
+            if item.source_id in seen_sources:
+                raise ConfigError(self.get_message("MSG-CFG-03", config_key=f"{setting_path}.source_id", detail=item.source_id))
+            seen_sources.add(item.source_id)
+            for field_name, val, bounds in (
+                ("max_age_hours", item.max_age_hours, age_range),
+                ("retries", item.retries, ret_range),
+                ("retry_delay_min", item.retry_delay_min, delay_range),
+            ):
+                if val is not None and isinstance(bounds, list) and len(bounds) == 2:
+                    if not (int(bounds[0]) <= val <= int(bounds[1])):
+                        raise ConfigError(
+                            self.get_message("MSG-CFG-03", config_key=f"{setting_path}.{field_name}", detail=f"{bounds[0]}..{bounds[1]}")
+                        )
 
     def _validate_and_build(
         self,
@@ -591,6 +667,8 @@ class ConfigService:
             format_msg=self.get_message,
         )
         self._validate_sql_connections(cfg.get("sources.sql_connections"))
+        self._validate_per_source_overrides(cfg.get("refresh.per_source_overrides"))
+        self._validate_engine_floors()
         return cfg
 
     def load(self) -> EngineConfig:
@@ -613,7 +691,20 @@ class ConfigService:
         updates: dict[str, Any],
         target_path: Path | str | None = None,
     ) -> EngineConfig:
-        """Validate updates against schema/safety floors and atomically persist to YAML."""
+        """Validate updates against schema/safety floors and atomically persist to YAML (under SETTINGS_LOCK)."""
+        with SETTINGS_LOCK:
+            return self._save_unlocked(updates, target_path)
+
+    def _save_unlocked(
+        self,
+        updates: dict[str, Any],
+        target_path: Path | str | None = None,
+    ) -> EngineConfig:
+        """Validate updates against schema/safety floors and atomically persist to YAML.
+
+        NAMED LIMIT (writers): this is the ONLY writer of the user settings file. No settings page, import, restore or reset
+        exists yet; every future writer MUST call `ConfigService.save()` (it takes SETTINGS_LOCK, the lock the answer release
+        step holds). A file edited by hand outside the app is not covered by the lock; the release step reads it fresh."""
         dest = _resolve_repo_path(target_path) if target_path is not None else self.user_config_path
         if dest is None:
             raise ConfigError(self.get_message("MSG-CFG-18"))
