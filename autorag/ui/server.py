@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from autorag.engine.auth_session import AuthError
 from autorag.engine.config import ConfigError
-from autorag.ui.pages import render_login, render_password_change, render_status
+from autorag.ui.pages import render_first_admin, render_login, render_password_change, render_status
 from autorag.ui.render import render_app_shell
 
 
@@ -240,9 +240,12 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
 
 
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
-               status_provider: StatusProvider | None = None, not_before: int | None = None) -> FastAPI:
+               status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
-    restart must not let a logged-out token work again: everyone signs in again after a restart."""
+    restart must not let a logged-out token work again: everyone signs in again after a restart.
+    `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
+    setup code from the owner-only token file. The code travels only in a POST body (never in a URL), is never logged, and
+    works once (the manager deletes the file; a second admin is refused inside the creating transaction)."""
     started = int(time.time()) if not_before is None else int(not_before)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config_service = config_service
@@ -313,8 +316,70 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         response.headers.setdefault("Cache-Control", "no-store")
         return response
 
+    def first_run_open() -> bool:
+        if bootstrap is None:
+            return False
+        try:
+            return bool(bootstrap.required())
+        except Exception:  # unreadable user store: no setup page (fail closed)
+            return False
+
+    def from_this_computer(request: Request) -> bool:
+        client = request.client.host if request.client is not None else ""
+        return client == str(config_service.safety_floor("network.engine_host"))
+
+    def first_run_page(error_key: str | None = None, status_code: int = 200) -> HTMLResponse:
+        seed = secrets.token_urlsafe(32)
+        csrf = _csrf_value(sessions, "login:" + seed)
+        cat = _catalog(config_service, ("UI-SETUP-CODE", "UI-USERNAME", "UI-NEW-PASSWORD", "UI-CONFIRM-PASSWORD", "UI-CREATE-ADMIN"))
+        data: dict[str, Any] = {
+            "title": _text(config_service, "UI-FIRST-RUN"), "action": "/first-run", "csrf_token": csrf,
+            "where": _text(config_service, "UI-FIRST-RUN-WHERE", path=str(getattr(bootstrap, "token_path", ""))),
+            "autocomplete": {"setup_code": "off", "username": "username", "password": "new-password", "confirm": "new-password"},
+        }
+        if error_key is not None:
+            data["error_card"] = _error_card(config_service, error_key)
+        result = response_html(render_first_admin(data, cat, shell(False)), status_code)
+        csrf_cookie(result, csrf)
+        result.set_cookie("csrf_seed", seed, httponly=True, samesite="strict", secure=False, path="/")
+        return result
+
+    @app.get("/first-run")
+    async def first_run(request: Request) -> Response:
+        if not first_run_open():
+            return RedirectResponse("/login", status_code=303)
+        if not from_this_computer(request) or request.url.query:
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        return first_run_page()
+
+    @app.post("/first-run")
+    async def first_run_submit(request: Request) -> Response:
+        if not first_run_open():
+            return _error_response(config_service, request, "UI-FIRST-RUN-DONE", 409)
+        if not from_this_computer(request) or request.url.query:
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        data = await _request_form(request, config_service)
+        if data is None:
+            return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
+        if not _post_is_same_origin(request, data, sessions, login=True):
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        username = data.get("username", "").strip()
+        password = data.get("password", "")
+        if not username or not hmac.compare_digest(password.encode("utf-8"), data.get("confirm", "").encode("utf-8")):
+            return first_run_page("UI-FIRST-RUN-FAILED", 400)
+        try:
+            await run_in_threadpool(bootstrap.create_first_admin, data.get("setup_code", ""), username, password)
+        except AuthError:
+            return first_run_page("UI-FIRST-RUN-FAILED", 400)  # wrong, used or expired code, or password rule: no detail
+        result = RedirectResponse("/login", status_code=303)
+        result.delete_cookie("csrf_seed", path="/")
+        result.delete_cookie("csrf", path="/")
+        return result
+
     @app.get("/login")
     async def login_page(request: Request) -> Response:
+        if first_run_open():
+            return RedirectResponse("/first-run", status_code=303)
         seed = secrets.token_urlsafe(32)
         csrf = _csrf_value(sessions, "login:" + seed)
         cat = _catalog(config_service, ("UI-USERNAME", "UI-PASSWORD", "UI-SIGN-IN"))

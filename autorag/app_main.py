@@ -141,7 +141,8 @@ class WebServer:
 
         self._web, self._parts = web, parts
         status = AppStatus(parts.store, parts.source, lambda key: web._text(parts.config_service, key))  # noqa: SLF001
-        self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status)
+        self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status,
+                                  bootstrap=parts.bootstrap if parts.first_run else None)
 
     def serve(self) -> None:
         self._web.serve(self.app, self._parts.port, self._parts.host)

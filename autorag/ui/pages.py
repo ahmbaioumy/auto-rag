@@ -59,6 +59,18 @@ def render_first_run(data: dict[str, Any], catalog: dict[str, str], shell: dict[
     return _page(data, shell, "<ol>{}</ol>".format(steps))
 
 
+def render_first_admin(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
+    """The first-run form: where the one-time setup code is, then code, user name, password and confirmation (POST body only)."""
+    body = "<p>{}</p>".format(_e(data["where"]))
+    body += _form(data, _field("setup_code", _t(catalog, "UI-SETUP-CODE"), "password", data) +
+                  _field("username", _t(catalog, "UI-USERNAME"), "text", data) +
+                  _field("password", _t(catalog, "UI-NEW-PASSWORD"), "password", data) +
+                  _field("confirm", _t(catalog, "UI-CONFIRM-PASSWORD"), "password", data) +
+                  '<button type="submit">{}</button>'.format(_e(_t(catalog, "UI-CREATE-ADMIN"))))
+    body += str(data.get("error_card", ""))
+    return _page(data, shell, body)
+
+
 def render_ask_answer(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
     state = data["state"]
     if state not in {"ready", "running", "answered", "refused"}:
