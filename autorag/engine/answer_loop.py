@@ -335,6 +335,8 @@ class AnswerLoop:
             raise _Bounce(_message(MSG_UNKNOWN_REF, ref=_BRACES.sub("", _REF.sub(" ", text)).strip()[: language.load().max_length]))
         names = self._names(box)
         prose = self._blank(text, names)
+        for passage in box.s.passages:  # a citation of a searched passage is no figure ("[D-1]")
+            prose = prose.replace(f"[{passage}]", " ")
         if re.search(r"\d", prose) or any(ch.isnumeric() for ch in prose) or av._patterns().number_words.search(prose):  # noqa: SLF001
             raise _Bounce(_message(MSG_NUMBER))
         cited: set[str] = set()
@@ -347,8 +349,6 @@ class AnswerLoop:
             if not self._cell_ok(cell, box):
                 return self._table(box)
         rest = prose
-        for passage in cited:
-            rest = rest.replace(f"[{passage}]", " ")
         check = av.verify(rest, [], settings=self._settings, sensitive=self.e._sensitive,  # noqa: SLF001
                           restricted_values=box.cat.hidden_names, known_values=(), clock=self.e._clock)  # noqa: SLF001
         if not check.ok:
