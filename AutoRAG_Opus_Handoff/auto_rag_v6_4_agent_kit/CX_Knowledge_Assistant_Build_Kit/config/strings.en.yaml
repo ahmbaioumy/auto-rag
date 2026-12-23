@@ -439,6 +439,7 @@ messages:
   MSG-LOOP-16: "No group was named, so all data was used."
   MSG-LOOP-17: "The parts of {measure} do not add up to its separately read total; the difference is not assigned to any group."
   MSG-LOOP-18: "The two periods have different lengths."
+  MSG-LOOP-19: "compared with {period}"
   MSG-GRD-01: "{metric} cannot be added up across groups, so I did not combine it that way. It has to be worked out again for each group from the saved records."
   MSG-GRD-02: "{metric} is a balance at one point in time, so it cannot be added up over time. Ask for its value at the end of a period instead."
   MSG-GRD-03: "{metric} has to be worked out as a total divided by a total, not as an average of row-by-row ratios, so I did not answer."
