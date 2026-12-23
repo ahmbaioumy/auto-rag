@@ -2979,3 +2979,32 @@ def test_ready_made_unhiding_a_hidden_field_refuses_until_next_refresh(tmp_path:
     assert pub2.published
     after = _privacy_answer(orch, ("src_r",), datetime.now(timezone.utc))
     assert after.allowed
+
+
+# ---- fix3a: hidden names are ALWAYS removed; the mask setting controls only contact/customer values ----
+def test_fix3a_mask_off_still_removes_hidden_names() -> None:
+    kr = _kr()
+    name = "SecretQueueAlpha"
+    ans, ev, hist = kr.AnswerOrchestrator._mask_outputs(
+        f"Owner is {name}.", (f"E-{name}",), f"src@{name} (age=1h)", mask_enabled=False, hidden_names=frozenset({name})
+    )
+    assert name.casefold() not in ans.casefold()
+    assert all(name.casefold() not in e.casefold() for e in ev)
+    assert hist is not None and name.casefold() not in hist.casefold()
+
+
+def test_fix3a_mask_off_cache_identity_differs_per_hidden_names() -> None:
+    kr = _kr()
+    a = kr._hidden_names_digest(False, frozenset({"NameA"}))
+    b = kr._hidden_names_digest(False, frozenset({"NameB"}))
+    assert a and b and a != b
+    assert kr._hidden_names_digest(False, frozenset()) == ""
+
+
+def test_fix3a_mask_on_unchanged() -> None:
+    kr = _kr()
+    ans, ev, hist = kr.AnswerOrchestrator._mask_outputs(
+        "x NameA y", ("E-NameA",), "lbl NameA", mask_enabled=True, hidden_names=frozenset({"NameA"})
+    )
+    assert "namea" not in ans.casefold() and "namea" not in ev[0].casefold() and "namea" not in (hist or "").casefold()
+    assert kr._hidden_names_digest(True, frozenset({"NameA"})) == kr._hidden_names_digest(False, frozenset({"NameA"}))

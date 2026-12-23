@@ -220,7 +220,8 @@ def redact_answer_text(text: str, hidden_names: Collection[str]) -> str:
 
 
 def _hidden_names_digest(mask_enabled: bool, hidden_names: Collection[str]) -> str:
-    if not mask_enabled or not hidden_names:
+    # Hidden names are ALWAYS part of the cache identity; mask_enabled is its own field (it controls only contact values).
+    if not hidden_names:
         return ""
     canonical = "\n".join(sorted(str(n) for n in hidden_names))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -1648,8 +1649,7 @@ class AnswerOrchestrator:
         mask_enabled: bool,
         hidden_names: Collection[str],
     ) -> tuple[str, tuple[str, ...], str | None]:
-        if not mask_enabled:
-            return answer_text, evidence_ids, hist_label
+        # Hidden names are removed whatever mask_enabled says (it controls only contact/customer values).
         masked_answer = redact_answer_text(answer_text, hidden_names)
         masked_ev = tuple(redact_answer_text(eid, hidden_names) for eid in evidence_ids)
         masked_hist = redact_answer_text(hist_label, hidden_names) if hist_label is not None else None
