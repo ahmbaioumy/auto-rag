@@ -153,7 +153,7 @@ _COLUMNS = ("answered", "talk_time", "hold_time", "acw_time", "qa_points_earned"
 def _model() -> mg.Model:
     return mg.Model(
         tables=(mg.Table("obs", ("row_id",), time_column="day", time_unit="day", label="observation"),),
-        measures=tuple(mg.Measure(name, "obs", name, column_type="int") for name in _COLUMNS),
+        measures=tuple(mg.Measure(name, "obs", name, column_type="int", additivity="additive") for name in _COLUMNS),
         dimensions=(mg.Dimension("queue", "obs", "queue", column_type="nvarchar"),),
         links=(), time_units=("day", "month"),
     )
@@ -192,7 +192,7 @@ class BuilderTests(unittest.TestCase):
 
     def test_average_of_integers_and_every_integer_type_still_certify(self) -> None:
         for kind in ("int", "integer", "bit"):
-            model = mg.Model(tables=_model().tables, measures=(mg.Measure("answered", "obs", "answered", column_type=kind),),
+            model = mg.Model(tables=_model().tables, measures=(mg.Measure("answered", "obs", "answered", column_type=kind, additivity="additive"),),
                              dimensions=(), links=())
             for formula in ("AVG(answered)", "SUM(answered)"):
                 built = mb.build(mb.MetricSpec("C", "v", formula, None, ()), model)
@@ -203,14 +203,14 @@ class BuilderTests(unittest.TestCase):
         model = mg.Model(
             tables=(*base.tables, mg.Table("queues", ("queue",), label="queue")), measures=base.measures,
             dimensions=(mg.Dimension("site", "queues", "site", column_type="nvarchar"),),
-            links=(mg.Link("obs", "queue", "queues", "queue"),),
+            links=(mg.Link("obs", "queue", "queues", "queue", accepted=True),),
         )
         built = mb.build(_spec("AHT"), model, group_by=("site",))
         self.assertTrue(built.decision.allowed, built.decision.reason)
         self.assertEqual(built.certificate["home_facts"], ["obs"])
 
     def test_unwidened_sum_breaks_the_certificate(self) -> None:
-        narrow = mg.plan_metric(mg.Model(tables=_model().tables, measures=(mg.Measure("answered", "obs", "answered"),),
+        narrow = mg.plan_metric(mg.Model(tables=_model().tables, measures=(mg.Measure("answered", "obs", "answered", additivity="additive"),),
                                          dimensions=(), links=()), mg.Request(metric="C", formula="SUM(answered)"))
         built = mb.build(mb.MetricSpec("C", "v", "SUM(answered)", None, ()), _model())
         self.assertFalse(mb.certificate_matches(built.certificate, narrow.plan))
@@ -244,7 +244,7 @@ class BuilderTests(unittest.TestCase):
         self.assertFalse(mb.build(spec, _model()).decision.allowed)
 
     def test_undeclared_column_type_builds_nothing(self) -> None:
-        model = mg.Model(tables=_model().tables, measures=(mg.Measure("answered", "obs", "answered"),), dimensions=(), links=())
+        model = mg.Model(tables=_model().tables, measures=(mg.Measure("answered", "obs", "answered", additivity="additive"),), dimensions=(), links=())
         built = mb.build(mb.MetricSpec("C", "v", "SUM(answered)", None, ()), model)
         self.assertEqual((built.decision.allowed, built.decision.reason), (False, mg.REASON_COLUMN_TYPE))
 
@@ -356,7 +356,7 @@ class MixedScopeTests(unittest.TestCase):
         model = mg.Model(
             tables=(*base.tables, mg.Table("queues", ("queue",), label="queue")), measures=base.measures,
             dimensions=(mg.Dimension("site", "queues", "site", column_type="nvarchar"),),
-            links=(mg.Link("obs", "queue", "queues", "queue"),),
+            links=(mg.Link("obs", "queue", "queues", "queue", accepted=True),),
         )
         rule = pg.RowRule("analyst", "src/queues", pg.Effect.ALLOW, (pg.Condition("site", ("north",)),))
         gate = _gate((rule,))

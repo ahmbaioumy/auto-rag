@@ -26,7 +26,7 @@ def tearDownModule() -> None:
 def _model(kind: str | None, dim_kind: str | None = "nvarchar") -> mg.Model:
     return mg.Model(
         tables=(mg.Table("facts", ("row_id",), label="row"),),
-        measures=(mg.Measure("talk", "facts", "talk", column_type=kind), mg.Measure("calls", "facts", "calls", column_type=kind)),
+        measures=(mg.Measure("talk", "facts", "talk", column_type=kind, additivity="additive"), mg.Measure("calls", "facts", "calls", column_type=kind, additivity="additive")),
         dimensions=(mg.Dimension("team", "facts", "team", column_type=dim_kind),),
         links=(),
     )
@@ -114,7 +114,7 @@ class CompletenessTests(unittest.TestCase):
     def _decide(self, kinds: tuple[str, str], formula: str) -> mg.Decision:
         model = mg.Model(
             tables=(mg.Table("a", ("id",), completeness=kinds[0]), mg.Table("b", ("id",), completeness=kinds[1])),
-            measures=(mg.Measure("x", "a", "x"), mg.Measure("y", "a", "y"), mg.Measure("z", "b", "z")),
+            measures=(mg.Measure("x", "a", "x", additivity="additive"), mg.Measure("y", "a", "y", additivity="additive"), mg.Measure("z", "b", "z", additivity="additive")),
             dimensions=(), links=(),
         )
         return mg.plan_metric(model, mg.Request(metric="m", formula=formula))
