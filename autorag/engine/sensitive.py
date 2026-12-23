@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import itertools
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from numbers import Number
@@ -133,6 +133,10 @@ class SensitivePolicy:
     def effective_value_ids(self) -> tuple[str, ...]:
         return tuple(self._value_patterns) + ("card",)
 
+    @property
+    def secret_value_ids(self) -> frozenset[str]:
+        return self._secret_value_ids
+
     def name_match(self, column_name: str) -> bool:
         """Latin tokens must start a word; non-ASCII (Arabic) tokens may sit anywhere in a word (article/prefix safe)."""
         spaced = _SEPARATOR_RE.sub(" ", _CAMEL_RE.sub(" ", str(column_name))).lower()
@@ -149,7 +153,14 @@ class SensitivePolicy:
         words = _SEPARATOR_RE.sub(" ", _CAMEL_RE.sub(" ", str(column_name))).lower().split()
         if any(w in self._secret_whole_tokens for w in words):
             return True
-        return any(w.startswith(tok) for tok in self._secret_name_tokens for w in words)
+        for token in self._secret_name_tokens:
+            parts = _SEPARATOR_RE.sub(" ", _CAMEL_RE.sub(" ", token)).lower().split()
+            if len(parts) > 1:
+                if any(words[i : i + len(parts)] == parts for i in range(len(words) - len(parts) + 1)):
+                    return True
+            elif parts and any(word.startswith(parts[0]) for word in words):
+                return True
+        return False
 
     def release_class(self, column_name: str, values: Iterable[Any]) -> str:
         """Release class of one result column: secret / contact_data / plain.
@@ -168,22 +179,56 @@ class SensitivePolicy:
             cid = self.value_class(v)
             if cid is not None:
                 counts[cid] = counts.get(cid, 0) + 1
-        if sample and sum(n for c, n in counts.items() if c in self._secret_value_ids) / len(sample) >= self._min_share:
+        if sample and sum(n for c, n in counts.items() if c in self._secret_value_ids or c == "card") / len(sample) >= self._min_share:
             return RELEASE_SECRET
         return RELEASE_CONTACT if self.classify_column(column_name, texts).sensitive else RELEASE_PLAIN
 
-    def classify_result(self, rows: Sequence[dict[str, Any]], aggregate_names: Iterable[str] = ()) -> dict[str, str]:
-        """Release classes for every column of a result. Aggregates (COUNT/SUM/...) must be named by the caller."""
-        aggregates = {str(n) for n in aggregate_names}
+    @staticmethod
+    def _origin_class(origin: Any) -> str | None:
+        """Class from a result column's origin. None = no origin entry at all. Anything unclear fails closed (secret)."""
+        if origin is None:
+            return None
+        known = {RELEASE_SECRET, RELEASE_CONTACT, RELEASE_PLAIN}
+        function = origin.get("function") if isinstance(origin, Mapping) else None
+        source_classes = origin.get("source_classes") if isinstance(origin, Mapping) else None
+        normalized = " ".join(function.upper().replace("_", " ").split()) if isinstance(function, str) else ""
+        if normalized in {"COUNT", "COUNT DISTINCT"}:
+            return RELEASE_AGGREGATE
+        source_values = tuple(source_classes.values()) if isinstance(source_classes, Mapping) else ()
+        if not normalized or not source_values or RELEASE_SECRET in source_values or any(v not in known for v in source_values):
+            return RELEASE_SECRET  # explicit secret wins; missing function/sources or an unknown class must never release
+        if RELEASE_CONTACT in source_values:
+            strictest = RELEASE_CONTACT
+        else:
+            strictest = RELEASE_PLAIN
+        if normalized in {"SUM", "AVG"} and strictest == RELEASE_PLAIN:
+            return RELEASE_AGGREGATE
+        return strictest
+
+    def classify_result(
+        self,
+        rows: Sequence[dict[str, Any]],
+        aggregate_origins: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> dict[str, str]:
+        """Classify result columns; only a known COUNT or all-plain SUM/AVG origin gets aggregate treatment.
+
+        Any other origin class is combined with the ordinary name/value class: the stricter one wins.
+        """
+        origins = aggregate_origins or {}
         names: list[str] = []
         for row in rows:
             for k in row:
                 if str(k) not in names:
                     names.append(str(k))
-        out = {n: RELEASE_AGGREGATE for n in aggregates}
+        rank = {RELEASE_PLAIN: 0, RELEASE_CONTACT: 1, RELEASE_SECRET: 2}
+        out: dict[str, str] = {}
         for n in names:
-            if n not in out:
-                out[n] = self.release_class(n, (r.get(n) for r in rows))
+            origin_class = self._origin_class(origins.get(n))
+            if origin_class == RELEASE_AGGREGATE:
+                out[n] = origin_class
+                continue
+            ordinary = self.release_class(n, (r.get(n) for r in rows))
+            out[n] = ordinary if origin_class is None else max((origin_class, ordinary), key=lambda c: rank.get(c, 2))
         return out
 
     def mask_known(self, text: str, known: Iterable[str]) -> str:

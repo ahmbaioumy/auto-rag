@@ -295,7 +295,7 @@ sensitive_floor:
   whole_name_tokens: [pin, otp, cvv, tel, contact_no, contactno, contact_number, contactnumber, contact_num, contactnum]
   # Release classes (WO mask-at-release): "secret" columns are never released, whatever privacy.mask_customer_data says.
   # Everything else the floor flags is "contact_data" (masked while privacy.mask_customer_data is on).
-  secret_name_tokens: [password, passwd, pwd, hash, salt, secret, token]
+  secret_name_tokens: [password, passwd, pwd, hash, salt, secret, token, ssn, card_number]
   secret_whole_tokens: [pin, otp, cvv]
   secret_value_ids: [bcrypt, argon, hex_hash, base64_blob]
   value_match_min_share: 0.5
