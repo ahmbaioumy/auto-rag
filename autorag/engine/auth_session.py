@@ -21,7 +21,7 @@ from typing import Any
 
 from autorag.engine.config import ConfigService, EngineConfig
 
-_CLAIM_KEYS = frozenset({"principal_id", "session_generation", "issued_at", "last_seen_at"})
+_CLAIM_KEYS = frozenset({"principal_id", "session_generation", "issued_at", "last_seen_at", "token_id"})
 _SECTION = "g9_security"
 MSG_VAULT = "MSG-ACC-04"
 MSG_REVOKED = "MSG-ACC-02"
@@ -98,6 +98,7 @@ class SessionClaims:
     session_generation: int
     issued_at: int
     last_seen_at: int
+    token_id: str = ""  # random per issued token: two tokens of one user in the same second never share their claims
 
 
 class SessionTokenCodec:
@@ -143,6 +144,7 @@ class SessionTokenCodec:
                 "session_generation": int(session_generation),
                 "issued_at": now,
                 "last_seen_at": now,
+                "token_id": secrets.token_hex(int(self._svc.engine_setting(_SECTION, "session_token_id_bytes"))),
             }
         )
 
@@ -171,7 +173,9 @@ class SessionTokenCodec:
             raise deny(self._svc)
         if not all(_is_int(doc[k]) for k in ("session_generation", "issued_at", "last_seen_at")):
             raise deny(self._svc)
-        return SessionClaims(pid, doc["session_generation"], doc["issued_at"], doc["last_seen_at"])
+        if not isinstance(doc["token_id"], str) or not doc["token_id"]:
+            raise deny(self._svc)
+        return SessionClaims(pid, doc["session_generation"], doc["issued_at"], doc["last_seen_at"], doc["token_id"])
 
     def peek(self, token: str) -> SessionClaims:
         """Signature and shape check only (no expiry, no generation): used to find the principal to look up."""
@@ -199,6 +203,7 @@ class SessionTokenCodec:
                 "session_generation": claims.session_generation,
                 "issued_at": claims.issued_at,
                 "last_seen_at": int(self._clock()),
+                "token_id": claims.token_id,
             }
         )
 

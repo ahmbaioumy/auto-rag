@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 import logging
 import os
+import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
@@ -67,15 +69,88 @@ ServerFactory = Callable[[AppParts], Server]
 
 
 class Answers:
-    """The one call the web server makes. `conversation_id` is kept for the chat page; follow-up memory is a later step."""
+    """The calls the web server makes. `conversation_id` is kept for the chat page; follow-up memory is a later step.
+    `can_release` re-checks the rights of a stored answer before the chat page shows it again (the web layer keeps only the
+    rendered fields, so the released resources are remembered here, per user and answer text; unknown = not shown)."""
 
-    def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None) -> None:
-        self._engine, self._refusal = engine, refusal
+    def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None) -> None:
+        self._engine, self._refusal, self._gate = engine, refusal, gate
+        self._released: dict[tuple[str, str], set[tuple[str, ...]]] = {}
+        self._lock = threading.Lock()
 
     def ask(self, principal_id: str, conversation_id: str, question: str) -> ae.Answer:
         if self._engine is None:  # no usable source in the settings: never a number
-            return ae.Answer("refused", message_id=self._refusal)
-        return self._engine.answer(question, principal_id)
+            out = ae.Answer("refused", message_id=self._refusal)
+        else:
+            out = self._engine.answer(question, principal_id)
+        with self._lock:
+            for text in _shown_texts(out):
+                self._released.setdefault((principal_id, text), set()).add(tuple(out.resources))
+        return out
+
+    def can_release(self, principal_id: str, answer: Any) -> bool:
+        text = str(answer.get("text", "") if isinstance(answer, Mapping) else getattr(answer, "text", ""))
+        with self._lock:
+            found = set(self._released.get((principal_id, text), ()))
+        if not found:
+            return False
+        for resources in found:
+            if resources and (self._gate is None or not self._gate.check(principal_id, resources).allowed):
+                return False
+        return True
+
+
+def _shown_texts(out: ae.Answer) -> tuple[str, ...]:
+    """The texts the web layer may show for an answer: its text, else its message, else the catalogue text of its id."""
+    texts = [t for t in (out.text, out.message) if t]
+    if out.message_id:
+        texts.append(out.message_id)
+        with contextlib.suppress(Exception):
+            texts.append(ConfigService().get_message(out.message_id))
+    return tuple(dict.fromkeys(texts))
+
+
+class AppStatus:
+    """The status page: engine and answer service state, and per source the last reading time of the active generation."""
+
+    def __init__(self, store: KnowledgeStore, source: kb.KnowledgeSource | None, text: Callable[[str], str]) -> None:
+        self._store, self._source, self._text = store, source, text
+
+    def get_status(self, principal_id: str) -> dict[str, Any]:
+        generation = self._store.active_generation()
+        read_times: dict[str, str] = {}
+        if generation is not None and (self._store.gen_dir(generation) / kb.READ_TIMES_FILE).exists():
+            with self._store.reader_for(generation) as reader:
+                read_times = dict(json.loads(reader.read_file(kb.READ_TIMES_FILE).decode("utf-8")))
+        unknown = self._text("UI-UNKNOWN")
+        sources = []
+        if self._source is not None:
+            sid = self._source.source_id
+            sources.append({"source": sid, "health": self._text("UI-ENGINE-READY") if sid in read_times else unknown,
+                            "last_reading_time": read_times.get(sid, unknown)})
+        return {"engine": self._text("UI-ENGINE-READY") if generation is not None else unknown,
+                "model": self._text("UI-MODEL-READY"), "sources": sources}
+
+
+class WebServer:
+    """The FastAPI server of autorag/ui/server.py behind the `Server` protocol; imported only when used."""
+
+    def __init__(self, parts: AppParts) -> None:
+        from autorag.ui import server as web  # late import: app_main itself needs no web framework
+
+        self._web, self._parts = web, parts
+        status = AppStatus(parts.store, parts.source, lambda key: web._text(parts.config_service, key))  # noqa: SLF001
+        self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status)
+
+    def serve(self) -> None:
+        self._web.serve(self.app, self._parts.port, self._parts.host)
+
+    def shutdown(self) -> None:
+        return None  # uvicorn stops on Ctrl+C and returns from serve(); nothing else is held here
+
+
+def web_server_factory(parts: AppParts) -> Server:
+    return WebServer(parts)
 
 
 def load_pack(cfg: EngineConfig) -> tuple[Mapping[str, Any], Path | None]:
@@ -196,7 +271,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             if first_run:
                 bootstrap.issue()  # owner-only file; the first-run page asks for it. Never logged.
                 _LOG.warning("first_run message_id=MSG-ACC-05")
-            parts = AppParts(cfg, svc, egress, audit, auth, store, Answers(engine, refusal), bootstrap, first_run, host, port, source)
+            parts = AppParts(cfg, svc, egress, audit, auth, store, Answers(engine, refusal, gate), bootstrap, first_run, host, port, source)
             server = server_factory(parts)
             stack.callback(server.shutdown)
             step_done(step)
@@ -208,3 +283,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
         except KeyboardInterrupt:
             pass
     return 0
+
+
+if __name__ == "__main__":  # python -m autorag.app_main ; no secret on the command line, settings come from the settings file
+    logging.basicConfig(level=logging.INFO)
+    raise SystemExit(run(web_server_factory))

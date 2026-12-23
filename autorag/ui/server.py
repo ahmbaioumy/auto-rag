@@ -143,7 +143,7 @@ def _ui_setting(config: Any, section: str, key: str) -> Any:
 
 def _session_binding(sessions: Any, token: str) -> str:
     claims = sessions.peek(token)
-    return "{}|{}|{}".format(claims.principal_id, claims.session_generation, claims.issued_at)
+    return "{}|{}|{}|{}".format(claims.principal_id, claims.session_generation, claims.issued_at, getattr(claims, "token_id", ""))
 
 
 def _csrf_value(sessions: Any, binding: str) -> str:
@@ -231,13 +231,16 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
 
 
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
-               status_provider: StatusProvider | None = None) -> FastAPI:
+               status_provider: StatusProvider | None = None, not_before: int | None = None) -> FastAPI:
+    """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
+    restart must not let a logged-out token work again: everyone signs in again after a restart."""
+    started = int(time.time()) if not_before is None else int(not_before)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config_service = config_service
     history: HistoryStore = MemoryHistory()
     app.state.history = history
     app.state.bound_port = None
-    revoked_families: dict[tuple[str, int, int], int] = {}
+    revoked_families: dict[tuple[str, int, int, str], int] = {}
     static_dir = Path(__file__).with_name("static")
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
@@ -254,7 +257,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
 
     def invalidate_session(token: str) -> None:
         claims = sessions.peek(token)
-        family = (claims.principal_id, claims.session_generation, claims.issued_at)
+        family = (claims.principal_id, claims.session_generation, claims.issued_at, str(getattr(claims, "token_id", "")))
         lifetime = int(auth_store.cfg.get("auth.session_absolute_timeout_hours")) * 3600
         revoked_families[family] = claims.issued_at + lifetime
 
@@ -265,7 +268,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             if expiry <= now:
                 revoked_families.pop(family, None)
         claims = sessions.peek(token)
-        family = (claims.principal_id, claims.session_generation, claims.issued_at)
+        if int(claims.issued_at) < started:  # issued before this process started: possibly logged out before a restart
+            raise AuthError("MSG-ACC-02", _text(config_service, "MSG-ACC-02"))
+        family = (claims.principal_id, claims.session_generation, claims.issued_at, str(getattr(claims, "token_id", "")))
         if family in revoked_families:
             raise AuthError("MSG-ACC-02", _text(config_service, "MSG-ACC-02"))
         claims = auth_store.validate(token, for_password_change=changing)

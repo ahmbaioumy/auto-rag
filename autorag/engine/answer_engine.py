@@ -114,6 +114,7 @@ class Answer:
     row_limited: bool = False  # the number counts only the rows this user may see (ACL row rule)
     source_lines: tuple[SourceLine, ...] = ()  # point G: where each number came from (released data answers only)
     source_text: str = ""  # the catalogue text of those lines (MSG-SEM-18), "" while the kit has no text for it
+    resources: tuple[str, ...] = ()  # ACL paths the answer was released on; an old answer is shown again only if they still pass
 
 
 @dataclass(frozen=True)
@@ -447,6 +448,7 @@ class AnswerEngine:
             # zero (NULLIF gives NULL): say so, never a blank, a 0 or a guessed number. A COUNT over no row is 0, and that 0 is right.
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, **scope))
         out = replace(self._verified(route, claims, builds, found, draft, call), **scope)
+        out = replace(out, resources=resources)
         if builds:
             out = replace(out, source_lines=self._source_lines(builds))
         self._recheck(route, handoff)

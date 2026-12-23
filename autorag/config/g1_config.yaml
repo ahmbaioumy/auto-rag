@@ -65,6 +65,8 @@ g9_security:
   password_salt_bytes: 32
   bootstrap_token_bytes: 32
   account_id_bytes: 16
+  # Random id per session token (WO-APP4 3): same user, same second = still two different tokens.
+  session_token_id_bytes: 16
   # Version of the auth_acl.sqlite + revocation ledger layout. No migration code: another version is refused (MSG-SEC-11).
   store_version: 2
   # Waiting limits for the database lock and for a COMMIT that cannot finish yet (seconds); then the action fails cleanly.
