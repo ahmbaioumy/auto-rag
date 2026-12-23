@@ -1339,8 +1339,9 @@ class RefreshCoordinator:
                 payload[_STRUCTURE_SNAPSHOTS_NAME] = json.dumps(structures, sort_keys=True, ensure_ascii=False).encode("utf-8")
             # Every other file of the active generation is carried (read here, under the commit lock): binding proof, source
             # reviews, hidden names, discovery snapshot and any later file survive a refresh. The two privacy files are checked.
+            owned = {_SNAPSHOTS_FILE_NAME, _SOURCE_CLASSIFICATIONS_NAME, _STRUCTURE_SNAPSHOTS_NAME}  # written (or emptied) above
             for carried in self.store.active_file_names():
-                if carried in payload:
+                if carried in payload or carried in owned:
                     continue
                 carried_bytes = read_active_file(carried)
                 if carried_bytes is None:
