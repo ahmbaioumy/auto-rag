@@ -79,6 +79,17 @@ qualifier_words: ["for", "in", "at"]
 all_scope_words: ["overall", "total", "in total", "all sites", "across all sites", "company-wide", "companywide", "whole company",
   "altogether"]
 article_words: ["the", "a", "an"]
+# Model-led loop (LOOP-SPEC 3, 6): words in the model's final text that claim something. Each sentence that uses one is checked
+# against the result cells it refers to; the direction is computed by code. "up"/"down" alone are left out on purpose ("broken down").
+loop_increase_words: ["rose", "risen", "increased", "increase", "grew", "grown", "went up", "higher", "more than", "above", "up from"]
+loop_decrease_words: ["fell", "fallen", "dropped", "decreased", "decrease", "declined", "went down", "lower", "less than", "below",
+  "down from"]
+loop_highest_words: ["highest", "most", "top", "peak", "largest", "best"]
+loop_lowest_words: ["lowest", "least", "bottom", "smallest", "worst"]
+# A question with one of these asks for a reason (LOOP-SPEC 6).
+loop_cause_question_words: ["why", "reason", "reasons", "cause", "caused", "because", "explain the drop", "explain the rise"]
+# Words that state a cause. Refused in a final text unless a searched document passage is cited in the same sentence.
+loop_cause_claim_words: ["caused", "causes", "because", "due to", "led to", "resulted in", "as a result of", "the reason"]
 percent_words: ["percent"]
 joiner_words: ["and"]
 # Question grammar the router reads: "set concurrency TO 3", "the definition OF / FOR the AHT".

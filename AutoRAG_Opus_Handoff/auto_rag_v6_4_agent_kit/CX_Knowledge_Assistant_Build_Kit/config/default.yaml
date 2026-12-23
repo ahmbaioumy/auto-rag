@@ -294,6 +294,7 @@ answer:
   self_correction_rounds: 2
   confidence_samples: 3
   max_llm_calls_per_question: 6
+  max_queries_per_question: 12
   max_alternative_values: 2
   number_leak_check: true
   assumption_label_check: true

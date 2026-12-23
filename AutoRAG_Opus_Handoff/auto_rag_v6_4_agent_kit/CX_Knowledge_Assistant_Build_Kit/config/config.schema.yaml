@@ -2596,6 +2596,19 @@ answer:
     recommended: 6
     group: answer
     tier: Advanced
+  max_queries_per_question:
+    type: int
+    default: 12
+    range:
+    - 1
+    - 60
+    screen: Settings > Answers > Advanced
+    help: Most database reads the AI may start for one question (each trend point and each breakdown counts as one read).
+    admin_label: Max database reads per question
+    description: Most database reads the AI may start for one question, to keep answers fast and the database calm.
+    recommended: 12
+    group: answer
+    tier: Advanced
   max_alternative_values:
     type: int
     default: 2
