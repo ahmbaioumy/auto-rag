@@ -298,6 +298,32 @@ answer:
   max_alternative_values: 2
   number_leak_check: true
   assumption_label_check: true
+  text_cue_words:
+  - guide
+  - definition
+  - document
+  - quote
+  - policy
+  - evidence
+  exclusion_words:
+  - excluding
+  - except
+  - without
+  - 'not'
+  search_ignore_words:
+  - the
+  - what
+  - does
+  - say
+  - give
+  - and
+  - its
+  - from
+  - for
+  - is
+  - a
+  - of
+  metric_ids: []
   assumption_sensitivity_tolerance: 0.01
   ask_when_ambiguous: true
 retrieval:
@@ -309,6 +335,7 @@ retrieval:
   rerank_enabled: false
   rerank_model_path: models/reranker
   final_top_k: 8
+  text_match_share: 1.0
   context_tokens: 6000
   full_context_max_tokens: 8000
   inline_values_max: 10
@@ -344,5 +371,7 @@ verifier:
   timeout_ms: 5000
   decimal_abs_tol: 0.005
   percent_abs_tol: 0.0005
+  display_decimals: 2
+  display_percent_decimals: 2
 discovery:
   output_dir: null
