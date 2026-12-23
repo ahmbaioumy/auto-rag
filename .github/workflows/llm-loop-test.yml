@@ -1,0 +1,137 @@
+name: llm-loop-test
+
+# Test of the model + tool loop on an INVENTED database. Runs only on ci/llm-* branches. Nothing private is used.
+on:
+  push:
+    branches:
+      - 'ci/llm-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  llm:
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: qwen2.5-0.5b
+            licence: Apache-2.0
+            repo: Qwen/Qwen2.5-0.5B-Instruct-GGUF
+            file: qwen2.5-0.5b-instruct-q4_k_m.gguf
+            rev: 9217f5db79a29953eb74d5343926648285ec7e67
+            sha256: 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db
+            size: "491400032"
+          - name: granite-4.1-3b
+            licence: Apache-2.0
+            repo: ibm-granite/granite-4.1-3b-GGUF
+            file: granite-4.1-3b-Q4_K_M.gguf
+            rev: ab4701481089b58a082ef63cc1cee738887293ff
+            sha256: 662b0626cd58f443baea23559b469df6576a81d349649c59413b36a9fb32eb29
+            size: "2099501664"
+          - name: qwen3-8b
+            licence: Apache-2.0
+            repo: Qwen/Qwen3-8B-GGUF
+            file: Qwen3-8B-Q4_K_M.gguf
+            rev: 7c41481f57cb95916b40956ab2f0b139b296d974
+            sha256: d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
+            size: "5027783488"
+          - name: qwen3-14b
+            licence: Apache-2.0
+            repo: Qwen/Qwen3-14B-GGUF
+            file: Qwen3-14B-Q4_K_M.gguf
+            rev: 530227a7d994db8eca5ab5ced2fb692b614357fd
+            sha256: 500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0
+            size: "9001752960"
+    env:
+      LLAMA_TAG: b13269
+      LLAMA_ZIP: llama-b13269-bin-win-cpu-x64.zip
+      LLAMA_SHA256: a3e2427a5b3ad338328836e5a1567b3b93a0ac03a80551a3dc129255c45e5a8a
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install hash-pinned httpx
+        shell: pwsh
+        run: python -m pip install --require-hashes --only-binary=:all: -r scripts/llm/requirements.txt
+
+      - name: Fetch llama.cpp release (pinned tag, SHA-256 checked)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $d = Join-Path $env:RUNNER_TEMP "llama"; New-Item -ItemType Directory -Force $d | Out-Null
+          curl.exe -fsSL --retry 3 -o "$d\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/$env:LLAMA_TAG/$env:LLAMA_ZIP"
+          $h = (Get-FileHash "$d\llama.zip" -Algorithm SHA256).Hash.ToLower()
+          "llama.cpp $env:LLAMA_TAG zip sha256 $h"
+          if ($h -ne $env:LLAMA_SHA256) { throw "llama.cpp SHA-256 mismatch" }
+          Expand-Archive "$d\llama.zip" -DestinationPath "$d\bin"
+          $exe = Get-ChildItem "$d\bin" -Recurse -Filter llama-server.exe | Select-Object -First 1
+          if (-not $exe) { throw "llama-server.exe not found in the zip" }
+          "LLAMA_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Fetch model (publisher page, fixed revision, SHA-256 checked)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $m = Join-Path $env:RUNNER_TEMP "model"; New-Item -ItemType Directory -Force $m | Out-Null
+          $url = "https://huggingface.co/${{ matrix.repo }}/resolve/${{ matrix.rev }}/${{ matrix.file }}"
+          curl.exe -fsSL --retry 3 -o "$m\model.gguf" $url
+          $sz = (Get-Item "$m\model.gguf").Length
+          $h = (Get-FileHash "$m\model.gguf" -Algorithm SHA256).Hash.ToLower()
+          "model ${{ matrix.name }} licence ${{ matrix.licence }} size $sz sha256 $h (revision ${{ matrix.rev }})"
+          if ($h -ne "${{ matrix.sha256 }}" -or "$sz" -ne "${{ matrix.size }}") { throw "model SHA-256 or size mismatch" }
+          "MODEL_PATH=$m\model.gguf" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "MODEL_SHA256=$h" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Start llama-server on 127.0.0.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $log = Join-Path $env:RUNNER_TEMP "llama-server.log"
+          Start-Process -FilePath $env:LLAMA_EXE -ArgumentList @("-m", $env:MODEL_PATH, "--host", "127.0.0.1", "--port", "8080", "--jinja", "-c", "8192", "-t", "4", "--parallel", "1") -RedirectStandardOutput $log -RedirectStandardError "$log.err" -WindowStyle Hidden
+          $ok = $false
+          for ($i = 0; $i -lt 120; $i++) {
+            Start-Sleep -Seconds 5
+            try { if ((Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8080/health" -TimeoutSec 5).StatusCode -eq 200) { $ok = $true; break } } catch {}
+          }
+          if (-not $ok) { Get-Content "$log.err" -Tail 40; throw "llama-server did not become ready" }
+          "server ready"
+
+      - name: Run the 20 questions
+        shell: pwsh
+        run: |
+          python -I scripts/llm/loop_test.py --base http://127.0.0.1:8080 --model "${{ matrix.name }}" --out llm_out --summary $env:GITHUB_STEP_SUMMARY --budget-min 45
+          if ($LASTEXITCODE -ne 0) { throw "loop_test failed" }
+
+      - name: Record run facts
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force llm_out | Out-Null
+          @{ model = "${{ matrix.name }}"; licence = "${{ matrix.licence }}"; size_bytes = [int64]"${{ matrix.size }}"; sha256 = $env:MODEL_SHA256; revision = "${{ matrix.rev }}"; llama_cpp = $env:LLAMA_TAG; runner_cpu = $env:NUMBER_OF_PROCESSORS } | ConvertTo-Json | Out-File llm_out\facts.json -Encoding utf8
+          $log = Join-Path $env:RUNNER_TEMP "llama-server.log.err"; if (Test-Path $log) { Get-Content $log -Tail 200 | Out-File llm_out\llama-server-tail.txt -Encoding utf8 }
+
+      - name: Upload results and transcripts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: llm-${{ matrix.name }}
+          path: |
+            llm_out/result.json
+            llm_out/transcripts.json
+            llm_out/facts.json
+            llm_out/llama-server-tail.txt
