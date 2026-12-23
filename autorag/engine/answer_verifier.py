@@ -383,7 +383,18 @@ def _pieces(sentence: str, claims: Sequence[ClaimRecord]) -> list[tuple[str, Cla
     return [(sentence[start:end], claim) for (start, claim), end in zip(starts, ends)]
 
 
-def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierSettings, known_values: Collection[str]) -> bool:
+def _filter_stated(piece: str, claim: ClaimRecord, scope_shown: bool) -> bool:
+    """Audit 52: a number with a filter is never worded as the whole ("overall", "company-wide"), and its filter value stands in the
+    sentence unless the scope line that names it is shown with the answer (`scope_shown`)."""
+    if not claim.filters:
+        return True
+    if language.phrase_spans(piece, language.load().all_scope_words):
+        return False
+    return scope_shown or all(_word_in(str(value), piece) for _, value in claim.filters)
+
+
+def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierSettings, known_values: Collection[str],
+                   scope_shown: bool = False) -> bool:
     labels = [c.label or c.metric_id for c in claims]
     if len(claims) > 1 and len({label.casefold() for label in labels}) != len(labels):
         return False
@@ -398,6 +409,8 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
                     return False
                 continue
             if not qualifiers_ok(bare, period=claim.period, filters=claim.filters, known_values=known_values, names=labels):
+                return False
+            if not _filter_stated(bare, claim, scope_shown):
                 return False
             bare = _DATE.sub(lambda m: " " if _is_day(m.group(0)) else m.group(0), bare)
             for _, value in claim.filters:
@@ -419,10 +432,12 @@ def _assertions_ok(text: str, claims: Sequence[ClaimRecord], settings: VerifierS
 
 def verify(draft: str, claims: Sequence[ClaimRecord], *, settings: VerifierSettings, sensitive: SensitivePolicy,
            citations: Sequence[Citation] = (), sources: Mapping[str, str] | None = None, restricted_values: Collection[str] = (),
-           known_values: Collection[str] = (), clock: Callable[[], float] = time.monotonic) -> VerificationResult:
-    """`sources` are the retrieved, permitted passages by id."""
+           known_values: Collection[str] = (), clock: Callable[[], float] = time.monotonic, scope_shown: bool = False) -> VerificationResult:
+    """`sources` are the retrieved, permitted passages by id. `scope_shown`: the answer is shown with the scope line that names its
+    filters and period (MSG-SEM-11), so a filtered number need not repeat its filter value in the sentence."""
     started = clock()
-    result = _check(normalize_digits(draft), claims, settings, sensitive, citations, sources or {}, restricted_values, known_values)
+    result = _check(normalize_digits(draft), claims, settings, sensitive, citations, sources or {}, restricted_values, known_values,
+                    scope_shown)
     if (clock() - started) * 1000.0 > settings.timeout_ms:
         return VerificationResult(False, MSG_TIMEOUT, "timeout")
     return result
@@ -430,7 +445,7 @@ def verify(draft: str, claims: Sequence[ClaimRecord], *, settings: VerifierSetti
 
 def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings, sensitive: SensitivePolicy,
            citations: Sequence[Citation], sources: Mapping[str, str], restricted_values: Collection[str],
-           known_values: Collection[str]) -> VerificationResult:
+           known_values: Collection[str], scope_shown: bool = False) -> VerificationResult:
     def no(reason: str) -> VerificationResult:
         return VerificationResult(False, MSG_REFUSED, reason)
 
@@ -460,5 +475,5 @@ def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings
     if sensitive.mask_text(bare) != bare:
         return no("sensitive_value")
     if claims:
-        return VerificationResult(True) if _assertions_ok(rest, claims, settings, known_values) else no("claim_mismatch")
+        return VerificationResult(True) if _assertions_ok(rest, claims, settings, known_values, scope_shown) else no("claim_mismatch")
     return no("ungrounded_number") if _patterns().number.search(rest) or _patterns().number_words.search(rest) else VerificationResult(True)

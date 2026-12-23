@@ -886,6 +886,7 @@ class AnswerEngine:
             text, claims, settings=settings, sensitive=self._sensitive, clock=self._clock,
             citations=[av.Citation(p.passage_id, p.text) for p in found], sources={p.passage_id: p.text for p in found},
             restricted_values=self._catalogue.hidden_names, known_values=self._values(call),
+            scope_shown=bool(builds),  # every data answer is shown with its scope line (filters and period), see _worded
         )
         if not verification.ok:
             raise _Stop(Answer(route.kind, message_id=verification.message_id))

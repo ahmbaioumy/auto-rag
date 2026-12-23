@@ -67,7 +67,7 @@ class CountTests(unittest.TestCase):
         self.assertNotEqual(claim.filters_hash, av.filters_hash({"team": "Tier2"}))
 
     def test_exact_count_passes_and_off_by_one_fails(self) -> None:
-        self.assertTrue(_verify("4 tickets", self.claims).ok)
+        self.assertTrue(_verify("4 tickets", self.claims, scope_shown=True).ok)  # audit 52: the filter is named by the scope line shown with it
         out = _verify("5 tickets", self.claims)
         self.assertEqual((out.ok, out.message_id), (False, "MSG-SEM-01"))
 
@@ -77,7 +77,7 @@ class CountTests(unittest.TestCase):
         self.assertTrue(_verify("1 rows", claims).ok)
 
     def test_query_period_dates_are_not_claims(self) -> None:
-        self.assertTrue(_verify("4 tickets from 2026-12-01", self.claims).ok)
+        self.assertTrue(_verify("4 tickets from 2026-12-01", self.claims, scope_shown=True).ok)  # audit 52: the filter is named by the scope line shown with it
         self.assertFalse(_verify("4 tickets from 2026-11-01", self.claims).ok)
 
     def test_no_data_claim_admits_no_number(self) -> None:
