@@ -16,7 +16,7 @@ import keyring
 import truststore
 
 from autorag.engine import audit as _audit_mod
-from autorag.engine.audit import AuditStore
+from autorag.engine.audit import AuditStore, EngineDigest
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.egress_guard import (
     RELEASE_LOCK,
@@ -263,7 +263,7 @@ def send_company_api_request(
         raise CompanyApiVaultError(svc.get_message("MSG-ACC-04"))
 
     encoded_context = context_text.encode("utf-8")
-    context_sha256 = hashlib.sha256(encoded_context).hexdigest()
+    context_sha256 = EngineDigest(hashlib.sha256(encoded_context).hexdigest())
     context_bytes = len(encoded_context)
 
     correlation_id = uuid.uuid4().hex

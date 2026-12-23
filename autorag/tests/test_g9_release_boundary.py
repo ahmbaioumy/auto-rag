@@ -6,6 +6,7 @@ answer that was really released; an answer whose release decision completed earl
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import sys
@@ -150,7 +151,7 @@ class TestStopBeforeTheDecision(unittest.TestCase):
 
 
 class TestStopInsideTheDecision(unittest.TestCase):
-    """cancel()/halt() issued while the decision runs wait for it: that answer is out, nothing after it is."""
+    """cancel waits behind an in-progress decision; halt sets its flag first and discards even after the success row."""
 
     def _parked(self, tmp: str) -> tuple[_Rig, threading.Event, threading.Event]:
         rig = _rig(tmp)
@@ -199,8 +200,12 @@ class TestStopInsideTheDecision(unittest.TestCase):
                 th.join(60)
                 halter.join(60)
                 self.assertTrue(halt_returned.is_set())
-                self.assertIsInstance(out[0], dict)  # that answer was already out when halt took effect
+                self.assertIsInstance(out[0], EgressBlockedError)  # halt flag became visible before the return
                 self.assertEqual(_ok_count(rig), 1)
+                events = _events(rig)
+                success = next(json.loads(d) for k, d in events if k == "model_inference" and '"status": "ok"' in d)
+                discarded = next(json.loads(d) for k, d in events if k == "result_discarded_on_halt")
+                self.assertEqual(success["correlation_id"], discarded["correlation_id"])
                 before = len(calls)
                 with self.assertRaises(EgressBlockedError):  # after halt returned: nothing new is released
                     rig.adapter.complete_json("q2", _KEYS)

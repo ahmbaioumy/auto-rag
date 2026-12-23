@@ -327,6 +327,8 @@ class LoopbackForwarder:
     def _handle_client(self, client_sock: socket.socket) -> None:
         me = threading.current_thread()
         try:
+            if self._stop_event.is_set():
+                return
             upstream = self._connect_upstream(me)
             if upstream is not None:
                 self._relay(client_sock, upstream)
@@ -340,7 +342,14 @@ class LoopbackForwarder:
 
     def _connect_upstream(self, me: threading.Thread) -> socket.socket | None:
         """Non-blocking connect that stop() can abort within one poll step; None when stopped, failed or timed out."""
-        address = socket.getaddrinfo(self.target_host, self.target_port, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+        if self._stop_event.is_set():
+            return None
+        # Callers supply an IP pinned by EgressGuard.resolve_host_ipv4 before listening.
+        # Parse it directly so a session thread never enters any resolver, even in numeric-only mode.
+        try:
+            address = (str(ipaddress.IPv4Address(self.target_host)), self.target_port)
+        except ipaddress.AddressValueError as exc:
+            raise EgressBlockedError(get_message(MSG_NAME_LOOKUP, host=self.target_host)) from exc
         upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         with self._lock:
             sockets = self._sessions.get(me)
@@ -393,6 +402,8 @@ class LoopbackForwarder:
                 except BlockingIOError:
                     continue
                 pending[sock] = pending[sock][sent:]
+                if sent == 0:
+                    return
                 last_data = time.monotonic()
                 if not pending[sock] and peer[sock] not in open_sources:
                     _half_close(sock)

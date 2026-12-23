@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import secrets
 import sqlite3
@@ -306,11 +307,15 @@ class TdsReadOnlyExecutor:
     def _open_connection(self, timeout: float) -> Iterator[Any]:
         self._egress_guard.ensure_healthy()
         engine_host = str(self._config.get("network.engine_host"))
-        pinned_ip = (
-            self._host
-            if self._host == engine_host
-            else self._egress_guard.resolve_host_ipv4(self._host, self._port)
-        )
+        if self._host == engine_host:
+            try:
+                ipaddress.IPv4Address(self._host)
+            except ipaddress.AddressValueError:
+                pinned_ip = self._egress_guard.resolve_host_ipv4(self._host, self._port)
+            else:
+                pinned_ip = self._host
+        else:
+            pinned_ip = self._egress_guard.resolve_host_ipv4(self._host, self._port)
         with LoopbackForwarder(
             pinned_ip,
             self._port,

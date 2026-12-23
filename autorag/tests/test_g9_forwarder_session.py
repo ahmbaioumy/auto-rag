@@ -296,6 +296,81 @@ class TestForwarderSession(unittest.TestCase):
         self.assertEqual(forwarder.refused, 1)
         self.assertEqual(forwarder.active_sessions, 0)
 
+    def test_session_never_calls_a_blocking_resolver_and_close_leaves_no_thread(self) -> None:
+        server = _FakeServer(_echo)
+        self.addCleanup(server.close)
+        release_resolver = threading.Event()
+        resolver_called = threading.Event()
+
+        def hanging_resolver(*args, **kwargs):  # type: ignore[no-untyped-def]
+            resolver_called.set()
+            release_resolver.wait(5)
+            raise AssertionError("session entered the resolver")
+
+        forwarder = LoopbackForwarder("127.0.0.1", server.port, connect_timeout_sec=_LONG_QUERY)
+        self.addCleanup(forwarder.close)
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(client.close)
+        try:
+            with mock.patch("autorag.engine.egress_guard.socket.getaddrinfo", side_effect=hanging_resolver):
+                client.settimeout(1.0)
+                client.connect((forwarder.listen_host, forwarder.listen_port))  # numeric sockaddr, no client-side lookup
+                client.sendall(b"ping")
+                self.assertEqual(_recv_exact(client, 4), b"ping")
+                self.assertFalse(resolver_called.is_set())
+                forwarder.close()
+                self.assertEqual(forwarder.active_sessions, 0)
+                self.assertFalse(forwarder._thread.is_alive())
+        finally:
+            release_resolver.set()
+
+    def test_name_target_is_refused_without_a_resolver_or_live_session(self) -> None:
+        forwarder = LoopbackForwarder("not-an-ip.example", 1433, connect_timeout_sec=_CONNECT)
+        self.addCleanup(forwarder.close)
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(client.close)
+        client.settimeout(2.0)
+        client.connect((forwarder.listen_host, forwarder.listen_port))
+        self._assert_session_ended(client, within=1.0)
+        self.assertTrue(_wait_for(lambda: forwarder.active_sessions == 0, 1.0))
+        self.assertEqual(forwarder.active_sessions, 0)
+
+    def test_session_thread_started_after_stop_never_attempts_connect(self) -> None:
+        server = _FakeServer(_echo)
+        self.addCleanup(server.close)
+        forwarder = LoopbackForwarder("127.0.0.1", server.port, connect_timeout_sec=_CONNECT)
+        self.addCleanup(forwarder.close)
+        entered, proceed = threading.Event(), threading.Event()
+        real_handle = forwarder._handle_client
+
+        def delayed_handle(client_sock: socket.socket) -> None:
+            entered.set()
+            proceed.wait(2.0)
+            real_handle(client_sock)
+
+        forwarder._handle_client = delayed_handle  # type: ignore[method-assign]
+        connect_attempts: list[tuple[str, int]] = []
+        real_connect_ex = socket.socket.connect_ex
+
+        def tracked_connect_ex(sock: socket.socket, address):  # type: ignore[no-untyped-def]
+            connect_attempts.append(address)
+            return real_connect_ex(sock, address)
+
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(client.close)
+        client.settimeout(2.0)
+        client.connect((forwarder.listen_host, forwarder.listen_port))
+        try:
+            self.assertTrue(entered.wait(1.0))
+            forwarder.stop()
+            with mock.patch.object(socket.socket, "connect_ex", tracked_connect_ex):
+                proceed.set()
+                self._assert_session_ended(client, within=1.0)
+                self.assertTrue(_wait_for(lambda: forwarder.active_sessions == 0, 1.0))
+            self.assertEqual(connect_attempts, [])
+        finally:
+            proceed.set()
+
     def test_stop_during_a_blocked_send_ends_the_session(self) -> None:
         def flood(conn: socket.socket) -> None:
             conn.settimeout(5)
