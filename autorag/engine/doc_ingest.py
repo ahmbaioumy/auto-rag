@@ -424,6 +424,18 @@ def _split_number_settings(svc: ConfigService, cell_sep: str) -> tuple[str, str]
     return join, mark
 
 
+def _change_columns(lines: Sequence[str], cell_sep: str, svc: ConfigService) -> frozenset[int]:
+    """Columns that hold a negative number (a sign from the config, then a digit) in any of these table lines."""
+    signs = str(_setting(svc, "table_negative_signs"))
+    found: set[int] = set()
+    for line in lines:
+        for index, cell in enumerate(line.split(cell_sep)):
+            value = cell.strip()
+            if len(value) > 1 and value[0] in signs and value[1].isdigit():
+                found.add(index)
+    return frozenset(found)
+
+
 def _split_number_cells(
     row: str,
     cells: Sequence[str],
@@ -432,14 +444,16 @@ def _split_number_cells(
     policy: SensitivePolicy,
     cell_sep: str,
     svc: ConfigService,
+    change_columns: frozenset[int] = frozenset(),
 ) -> set[int]:
     """Cells of ONE table row that a masking match covers across a cell border and that must be hidden.
 
     Positions are known, not guessed: every cell separator is replaced by ONE character (same length), the policy's
     own match core runs on that text, and each match is mapped to the cells it covers. A match over several cells
-    hides ALL of them only when the match itself starts with the mark ("+"), or when a covered cell's column header
-    is a sensitive column name (without a header line of the same width only the mark counts). Overlapping matches
-    are all mapped, so the longest one always counts.
+    hides ALL of them only when the match itself starts with the mark ("+") outside a change column (a column with
+    a negative number: "+120" there is a signed amount), or when a covered cell's column header is a sensitive column
+    name (without a header line of the same width only the mark counts). Overlapping matches are all mapped, so the
+    longest one always counts.
     """
     join, mark = _split_number_settings(svc, cell_sep)
     starts: list[int] = []
@@ -458,7 +472,7 @@ def _split_number_cells(
             continue
         covered = [index for index in range(first, last + 1) if cells[index].strip()]
         named = header_cells is not None and any(policy.name_match(header_cells[index]) for index in covered)
-        if spaced.startswith(mark, start) or named:
+        if (spaced.startswith(mark, start) and first not in change_columns) or named:
             hidden.update(covered)
     return hidden
 
@@ -471,21 +485,27 @@ def _gate_table_line(
     policy: SensitivePolicy | None,
     cell_sep: str,
     svc: ConfigService,
+    change_columns: frozenset[int] = frozenset(),
 ) -> str:
     """Gate ONE table line: every CELL on its own (no match can eat a separator); hide split numbers cell by cell
-    (``_split_number_cells``). Last lock: same cells, and a second gate over the whole line changes nothing."""
+    (``_split_number_cells``). Last lock: same cells, every cell unchanged by a second gate; without a policy (no
+    exact positions) also the whole line unchanged by a second gate, else the document is refused."""
     cells = row.split(cell_sep)
     out = [str(gate(cell)) for cell in cells]
     if any(cell_sep in cell or "".join(cell.splitlines()) != cell for cell in out):  # no separator, no line break
         refuse(svc, "MSG-DOC-06")
     if policy is not None and len(cells) > 1:
         mask_token = str(svc.engine_setting("discovery_catalog", "mask_token"))
-        for index in _split_number_cells(row, cells, header_cells, policy=policy, cell_sep=cell_sep, svc=svc):
+        hide = _split_number_cells(
+            row, cells, header_cells, policy=policy, cell_sep=cell_sep, svc=svc, change_columns=change_columns
+        )
+        for index in hide:
             cell = cells[index]
             lead = cell[: len(cell) - len(cell.lstrip())]
             out[index] = lead + mask_token + cell[len(cell.rstrip()) :]
     result = cell_sep.join(out)
-    if str(gate(result)) != result or result.count(cell_sep) != row.count(cell_sep):
+    unchanged = all(str(gate(cell)) == cell for cell in out) and (policy is not None or str(gate(result)) == result)
+    if not unchanged or result.count(cell_sep) != row.count(cell_sep):
         refuse(svc, "MSG-DOC-06")
     return result
 
@@ -498,6 +518,7 @@ def _gate_section_text(
     svc: ConfigService,
     cell_sep: str,
     policy: SensitivePolicy | None = None,
+    change_columns: frozenset[int] | None = None,
 ) -> tuple[str, tuple[tuple[int, int, int], ...]]:
     """Gate a section: prose in connected pieces (as before), every table line of a known region on its own.
 
@@ -537,12 +558,16 @@ def _gate_section_text(
         new_head = line_no
         header = _line_body(text[offsets[head] : offsets[head_end]])
         header_cells = header.split(cell_sep) if cell_sep in header else None
-        for index in range(head, end):
-            line = text[offsets[index] : offsets[index + 1]]
-            body = _line_body(line)
+        lines = [text[offsets[index] : offsets[index + 1]] for index in range(head, end)]
+        bodies = [_line_body(line) for line in lines]
+        # change columns of the whole table: given for a table cut into blocks, else from this region (computed once)
+        signed = change_columns if change_columns is not None else _change_columns(bodies, cell_sep, svc)
+        for index, line, body in zip(range(head, end), lines, bodies):
             same_width = header_cells is not None and len(header_cells) == body.count(cell_sep) + 1
             row_header = header_cells if same_width and index != head else None
-            gated_row = _gate_table_line(body, row_header, gate=gate, policy=policy, cell_sep=cell_sep, svc=svc)
+            gated_row = _gate_table_line(
+                body, row_header, gate=gate, policy=policy, cell_sep=cell_sep, svc=svc, change_columns=signed
+            )
             parts.append(gated_row + line[len(body) :])
             table_lines.append((line_no, gated_row))
             line_no += 1
@@ -719,6 +744,15 @@ def _docx_inline_table(table: Any, svc: ConfigService) -> str | None:
     return str(_setting(svc, "nested_table_row_separator")).join(rows) or None
 
 
+def _may_continue_a_number(before: str, line: str, svc: ConfigService) -> bool:
+    """True when ``line`` may be the rest of a number wrapped from ``before`` (the text directly before it in the same
+    prose): ``before`` ends with a digit or a number end character and ``line`` starts with a digit or a number start
+    character. Such a line is never cut away from its prose before masking (it could hold half a phone number)."""
+    tail, head = before.rstrip(), line.lstrip()
+    ends = bool(tail) and (tail[-1].isdigit() or tail[-1] in str(_setting(svc, "number_wrap_end_chars")))
+    return ends and bool(head) and (head[0].isdigit() or head[0] in str(_setting(svc, "number_wrap_start_chars")))
+
+
 def _content_blocks(
     label: str, items: Sequence[str | list[str]], *, limit: int, svc: ConfigService, base: int
 ) -> list[ExtractedSection]:
@@ -768,7 +802,10 @@ def _content_blocks(
         if prose and isinstance(items[pos - 1], str):  # the final logical line directly above the table is its note
             paragraph_lines = prose[-1].splitlines() or [prose[-1]]
             note_line = paragraph_lines[-1]
-            if _count_words(note_line, svc) + _count_words("\n".join(item[:2]), svc) <= limit:
+            # the text directly before the note in the same prose: its paragraph, else the previous prose item
+            before = "\n".join(paragraph_lines[:-1]) if len(paragraph_lines) > 1 else "\n".join(prose[-2:-1])
+            fits = _count_words(note_line, svc) + _count_words("\n".join(item[:2]), svc) <= limit
+            if fits and not _may_continue_a_number(before, note_line, svc):
                 prefix = [note_line]
                 if len(paragraph_lines) > 1:
                     remaining = "\n".join(paragraph_lines[:-1])
@@ -1474,12 +1511,22 @@ def gate_extracted_document(
     if policy is None and isinstance(getattr(gate, "__self__", None), SensitivePolicy):
         policy = gate.__self__
     gated_name = str(gate(doc.source_path.stem))
+    cell_sep = "\t" if doc.format_name.lower() in ("docx", "xlsx") else "|"
+    # A table cut into blocks: its change columns come from ALL its blocks (first block + the blocks repeating it).
+    block_changes: dict[int, set[int]] = {}
+    for pos, sec in enumerate(doc.sections):
+        if sec.table_head_lines:
+            table_rows = sec.text.splitlines()[sec.table_head_lines - 1 :]
+            block_changes.setdefault(pos if sec.repeats_head_of is None else sec.repeats_head_of, set()).update(
+                _change_columns(table_rows, cell_sep, svc)
+            )
     gated_sections_list: list[ExtractedSection] = []
-    for sec in doc.sections:
+    for pos, sec in enumerate(doc.sections):
         regions = _known_table_regions(sec, svc)
-        cell_sep = "\t" if doc.format_name.lower() in ("docx", "xlsx") else "|"
+        table_key = pos if sec.repeats_head_of is None else sec.repeats_head_of
+        signed = frozenset(block_changes.get(table_key, ())) if sec.table_head_lines else None  # unknown: none, hidden
         gated_text, gated_regions = _gate_section_text(
-            sec.text, regions, gate=gate, svc=svc, cell_sep=cell_sep, policy=policy
+            sec.text, regions, gate=gate, svc=svc, cell_sep=cell_sep, policy=policy, change_columns=signed
         )
         if sec.table_head_lines and (not gated_regions or gated_regions[0][1] != sec.table_head_lines):
             refuse(svc, "MSG-DOC-06")  # a table block's column line must stay where its head count says

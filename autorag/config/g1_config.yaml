@@ -371,6 +371,13 @@ doc_ingest:
   # header is a sensitive column name. To find such matches, cell separators are replaced by this ONE character.
   table_split_number_mark: "+"
   table_match_cell_join: " "
+  # Fix 2t: a column holding a negative number (one of these signs, then a digit) in any row of the same table is a
+  # change column: a "+" match that starts in it is a signed amount, not a phone number (the header rule still applies).
+  table_negative_signs: "-\u2212"
+  # Fix 2t: the last line above a table is NOT moved into the table block when the text before it ends with a digit
+  # or one of the end characters AND the line starts with a digit or one of the start characters (a wrapped number).
+  number_wrap_end_chars: "().-+"
+  number_wrap_start_chars: "().-"
   bytes_per_mb: 1048576
   heading_pattern: "^(#{1,6})[ \\t]+(.+?)[ \\t]*#*[ \\t]*$"
   word_pattern: "\\S+"

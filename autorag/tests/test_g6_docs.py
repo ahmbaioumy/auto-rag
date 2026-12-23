@@ -4490,6 +4490,220 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
                     if single != cell:
                         self.assertNotEqual(got, cell, where)  # every single-cell match is hidden
 
+    # ---- Fix 2t: no number is cut apart before masking; change columns; closing test ----
+    def _docx(self, name: str, blocks: list[tuple[str, object]]) -> Path:
+        """blocks: ("h", text) heading, ("p", text) paragraph (\n = line break), ("t", rows) table."""
+        import docx
+
+        document = docx.Document()
+        for kind, value in blocks:
+            if kind == "h":
+                document.add_heading(str(value), level=1)
+            elif kind == "p":
+                document.add_paragraph(str(value))
+            else:
+                rows = list(value)  # type: ignore[call-overload]
+                table = document.add_table(rows=len(rows), cols=len(rows[0]))
+                for r_index, row in enumerate(rows):
+                    for c_index, cell in enumerate(row):
+                        table.rows[r_index].cells[c_index].text = str(cell)
+        path = self.tmp / name
+        document.save(str(path))
+        return path
+
+    def _big_rows(self) -> list[list[str]]:
+        return [["Region", "Value"]] + [["East" if i % 2 else "West", "80"] for i in range(200)]  # 402 words > 350
+
+    def _all_texts(self, gated: doc_ingest.GatedDocument, cut: doc_ingest.CutResult, idx: doc_index.DocIndex) -> list[str]:
+        """Every stored text alone, and every two neighbouring sections, parents and pieces joined."""
+        texts = [s.text for s in gated.sections] + [p.text for p in cut.parents] + [p.text for p in cut.pieces]
+        for seq in ([s.text for s in gated.sections], [p.text for p in cut.parents], [p.text for p in cut.pieces]):
+            texts += [a + "\n" + b for a, b in zip(seq, seq[1:])]
+        for table_name in (idx._chunks, idx._parents, idx._vectors, idx._fts, idx._vectors_fts):  # each stored row whole
+            for stored_row in idx._conn.execute(f"SELECT * FROM {table_name}").fetchall():
+                texts.append(" ".join(str(value) for value in stored_row))
+        return texts
+
+    @staticmethod
+    def _leaks(texts: list[str], numbers: list[str]) -> list[tuple[str, str]]:
+        """(number, visible run) for every run of digits and phone characters holding 7+ digits of a number in a row."""
+        import re
+
+        windows = {}
+        for number in numbers:
+            digits = "".join(ch for ch in number if ch.isdigit())
+            windows[number] = {digits[i : i + 7] for i in range(len(digits) - 6)}
+        found = []
+        for text in texts:
+            for run in re.findall(r"\d[\d\s().\-+]*\d", text):
+                run_digits = "".join(ch for ch in run if ch.isdigit())
+                found += [(n, run) for n, ws in windows.items() if any(w in run_digits for w in ws)]
+        return found
+
+    def test_sol_docx_number_wrapped_into_the_line_above_a_large_table_stays_in_its_prose(self) -> None:
+        path = self._docx("sol-wrap.docx", [("h", "Contacts"), ("p", "Call +971\n50\n1234567"), ("t", self._big_rows())])
+        extracted = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual(extracted.sections[0].text, "Call +971\n50\n1234567")  # the line stayed in its paragraph
+        self.assertTrue(extracted.sections[1].text.startswith("Region\tValue\n"))  # the table block has no note
+        gated, cut, idx = self._index(path)
+        self.assertEqual(gated.sections[0].text, f"Call {self.token}")
+        self.assertEqual(self._leaks(self._all_texts(gated, cut, idx), ["+971 50 1234567"]), [])
+        stored = self._stored(idx)
+        for canary in ("+971", "1234567"):
+            self.assertNotIn(canary, stored)
+        for text in [s.text for s in gated.sections] + [p.text for p in cut.pieces]:
+            self.assertNotRegex(text, r"(?<!\d)50(?!\d)")  # the middle part "50" is gone too
+        self.assertEqual(
+            [line for s in gated.sections[1:] for line in s.text.splitlines() if line.startswith(("East", "West"))],
+            ["\t".join(row) for row in self._big_rows()[1:]],
+        )  # table rows unchanged
+
+    def test_markdown_number_wrapped_into_the_line_above_a_large_table_stays_in_its_prose(self) -> None:
+        rows = "\n".join(f"| {'East' if i % 2 else 'West'} | 80 |" for i in range(200))
+        body = "# Contacts\nCall +971\n50\n1234567\n| Region | Value |\n|---|---|\n" + rows + "\n"
+        path = _write(self.tmp, "sol-wrap.md", body.encode("utf-8"))
+        gated, cut, idx = self._index(path)
+        self.assertEqual(gated.sections[0].text, f"# Contacts\nCall {self.token}")
+        self.assertTrue(gated.sections[1].text.startswith("| Region | Value |\n|---|---|\n"))
+        self.assertEqual(self._leaks(self._all_texts(gated, cut, idx), ["+971 50 1234567"]), [])
+        for canary in ("+971", "1234567"):
+            self.assertNotIn(canary, self._stored(idx))
+
+    def test_number_wrapped_over_two_paragraphs_above_a_large_table_stays_in_its_prose(self) -> None:
+        path = self._docx("two-par.docx", [("p", "Call +971 50"), ("p", "1234567"), ("t", self._big_rows())])
+        gated, cut, idx = self._index(path)
+        self.assertEqual(gated.sections[0].text, f"Call {self.token}")
+        self.assertEqual(self._leaks(self._all_texts(gated, cut, idx), ["+971 50 1234567"]), [])
+
+    def test_normal_notes_still_go_with_their_large_table(self) -> None:
+        for note, before in (("Amounts in USD", "We show the results."), ("Report 2025", "This is the summary.")):
+            with self.subTest(note=note):
+                path = self._docx(f"note-{len(note)}.docx", [("p", before), ("p", note), ("t", self._big_rows())])
+                extracted = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+                self.assertEqual(extracted.sections[0].text, before)
+                self.assertTrue(extracted.sections[1].text.startswith(f"{note}\nRegion\tValue\nWest\t80\n"))
+                gated = doc_ingest.gate_extracted_document(extracted, gate=self.policy.mask_text, svc=self.svc)
+                self.assertEqual([s.text for s in gated.sections], [s.text for s in extracted.sections])
+        self.assertFalse(doc_ingest._may_continue_a_number("This is the summary.", "Report 2025", self.svc))
+        self.assertTrue(doc_ingest._may_continue_a_number("Call +971 50", "1234567", self.svc))
+        self.assertTrue(doc_ingest._may_continue_a_number("Call +1", "(555) 123", self.svc))
+
+    def test_change_column_with_a_negative_number_keeps_plus_amounts(self) -> None:
+        sheets = {
+            "Signed": [["Region", "Change", "Q1", "Q2"], ["East", "+120", 350, 4200], ["West", -35, 300, 2026]],
+            "Unicode": [["Region", "Change", "Q1", "Q2"], ["East", "+120", 350, 4200], ["West", "\u221235", 300, 2026]],
+            # SAFE SIDE (held on purpose): only "+" values, nothing shows it is a change column -> hidden.
+            "PlusOnly": [["Region", "Change", "Q1", "Q2"], ["East", "+120", 350, 4200], ["West", "+35", 300, 2026]],
+            "Phones": [["Name", "Code", "A", "B"], ["Ann", "+971", "50", "1234567"], ["Bob", "+44", "20", "71234567"]],
+            "Placeholder": [["Name", "Code", "A", "B"], ["Ann", "+971", "50", "1234567"], ["Cy", "-", "x", "y"]],
+        }
+        gated, _cut, idx = self._index(self._xlsx(sheets, "signed.xlsx"))
+        text = {s.label: s.text.splitlines() for s in gated.sections}
+        t = self.token
+        self.assertEqual(text["Signed"][1:], ["East\t+120\t350\t4200", "West\t-35\t300\t2026"])  # 0 hidden
+        self.assertEqual(text["Unicode"][1:], ["East\t+120\t350\t4200", "West\t\u221235\t300\t2026"])
+        self.assertEqual(text["PlusOnly"][1:], [f"East\t{t}\t{t}\t{t}", f"West\t{t}\t{t}\t{t}"])
+        self.assertEqual(text["Phones"][1:], [f"Ann\t{t}\t{t}\t{t}", f"Bob\t{t}\t{t}\t{t}"])
+        self.assertEqual(text["Placeholder"][1:], [f"Ann\t{t}\t{t}\t{t}", "Cy\t-\tx\ty"])  # "-" alone: no change column
+        for canary in ("1234567", "71234567"):
+            self.assertNotIn(canary, self._stored(idx))
+
+    def test_change_column_counts_over_all_blocks_of_a_large_table(self) -> None:
+        rows = [["Region", "Change", "Q1", "Q2"]] + [["East", "+120", 350, 4200] for _ in range(99)]
+        rows.append(["West", -35, 300, 2026])  # the only negative number is in the LAST block
+        gated, _cut, _idx = self._index(self._xlsx({"Big": rows}, "signed-big.xlsx"))
+        self.assertGreater(len(gated.sections), 1)
+        for sec in gated.sections:
+            self.assertNotIn(self.token, sec.text)
+
+    def test_closing_seeded_masking_test_over_all_cut_points(self) -> None:
+        """B (closing test): "+" numbers in 8 spellings at every cut point, plus unsplit numbers without "+", in
+        DOCX, Markdown, txt and XLSX, end to end to stored text, chunks and index. No stored text and no two
+        neighbouring ones may hold 7+ digits of such a number in a row; the amount tables keep every figure.
+        Only cases accepted in BL-G6-13 are left out, by name:"""
+        import random
+
+        accepted_not_generated = (
+            "number split over two table ROWS",
+            "number split over cells without '+' and without a contact header",
+            "number without '+' separated by tabs in prose",
+            "number wrapped over two PDF pages",
+        )
+        self.assertEqual(len(accepted_not_generated), 4)
+        spellings = [
+            "+971501234567", "+971 50 123 4567", "+971-50-123-4567", "+1 (555) 123-4567",
+            "+44 20 7123 4567", "+1.555.123.4567", "+49 30 1234567", "+33 1 23 45 67 90",
+        ]
+        spaced = [s for s in spellings if " " in s]
+        plain = ["0501234567", "555-123-4567", "(555) 123 4567"]
+        # amounts use only the digits 0 and 8, the numbers above have no 8: a figure can never look like a leak
+        amounts = [["Region", "Jan", "Feb", "Mar"], ["East", "808", "880", "8800"], ["West", "80", "800", "8800"]]
+        filler = " ".join(f"word{chr(97 + i % 26)}" for i in range(30))
+        for seed in (11, 23):
+            rng = random.Random(seed)
+            pick = lambda: rng.choice(spellings)  # noqa: E731
+            pick_spaced = lambda: rng.choice(spaced)  # noqa: E731
+            cell_n, split_n, wrap_n, small_n, big_n, edge_n, sec_n = (
+                pick(), pick_spaced(), pick_spaced(), pick_spaced(), pick_spaced(), pick(), pick()
+            )
+            two_n, plain_n = pick_spaced(), rng.choice(plain)
+            numbers = [cell_n, split_n, wrap_n, small_n, big_n, edge_n, sec_n, two_n, plain_n]
+            parts = split_n.split(" ")
+            split_table = [["Name"] + [f"P{chr(97 + i)}" for i in range(len(parts))], ["Ann"] + parts]
+            head, _sep, tail = small_n.rpartition(" ")
+            big_head, _sep2, big_tail = big_n.rpartition(" ")
+            two_head, _sep3, two_tail = two_n.rpartition(" ")
+            big = self._big_rows()
+            docs: dict[str, Path] = {}
+            docs["docx"] = self._docx(f"close-{seed}.docx", [
+                ("h", "Cells"), ("t", [["Name", "Number"], ["Ann", cell_n], ["Bo", plain_n]]),
+                ("h", "Split"), ("t", split_table),
+                ("h", "Wrapped"), ("p", "Call " + wrap_n.replace(" ", "\n") + " today"),
+                ("h", "Small"), ("p", f"Call {head}\n{tail}"), ("t", [["Region", "Value"], ["East", "80"]]),
+                ("h", "Large"), ("p", f"Call {big_head}\n{big_tail}"), ("t", big),
+                ("h", "Paragraphs"), ("p", f"Call {two_head}"), ("p", two_tail), ("t", big),
+                ("h", "Edge"), ("p", f"{filler} {edge_n} {filler}"),
+                ("h", "Amounts"), ("t", amounts),
+                ("h", "End"), ("p", f"Ring {sec_n}"), ("h", "After"), ("p", f"ring {plain_n} now"),
+            ])
+            md_table = lambda rows: "\n".join(  # noqa: E731
+                ["| " + " | ".join(rows[0]) + " |", "|" + "---|" * len(rows[0])]
+                + ["| " + " | ".join(r) + " |" for r in rows[1:]]
+            )
+            md = "\n".join([
+                "# Cells", md_table([["Name", "Number"], ["Ann", cell_n], ["Bo", plain_n]]), "",
+                "# Split", md_table(split_table), "",
+                "# Wrapped", "Call " + wrap_n.replace(" ", "\n") + " today", "",
+                "# Small", f"Call {head}", tail, md_table([["Region", "Value"], ["East", "80"]]), "",
+                "# Large", f"Call {big_head}", big_tail, md_table(big), "",
+                "# Edge", f"{filler} {edge_n} {filler}", "",
+                "# Amounts", md_table(amounts), "",
+                "# End", f"Ring {sec_n}", "# After", f"ring {plain_n} now", "",
+            ])
+            docs["md"] = _write(self.tmp, f"close-{seed}.md", md.encode("utf-8"))
+            txt = "\n".join([
+                md_table([["Name", "Number"], ["Ann", cell_n], ["Bo", plain_n]]), "",
+                md_table(split_table), "",
+                "Call " + wrap_n.replace(" ", "\n") + " today", "",
+                f"Call {head}", tail, md_table([["Region", "Value"], ["East", "80"]]), "",
+                f"{filler} {edge_n} {filler}", "", md_table(amounts), "", f"Ring {sec_n}", f"ring {plain_n} now",
+            ])
+            docs["txt"] = _write(self.tmp, f"close-{seed}.txt", txt.encode("utf-8"))
+            docs["xlsx"] = self._xlsx(
+                {"Cells": [["Name", "Number"], ["Ann", cell_n], ["Bo", plain_n]], "Split": split_table, "Amounts": amounts},
+                f"close-{seed}.xlsx",
+            )
+            for fmt, path in docs.items():
+                with self.subTest(seed=seed, format=fmt):
+                    gated, cut, idx = self._index(path)
+                    self.assertEqual(self._leaks(self._all_texts(gated, cut, idx), numbers), [])
+                    sep = "\t" if fmt in ("docx", "xlsx") else " | "
+                    joined = "\n".join(s.text for s in gated.sections)
+                    for row in amounts:
+                        line = sep.join(row) if sep == "\t" else "| " + " | ".join(row) + " |"
+                        self.assertIn(line, joined)  # every figure of the amount table stays readable
+                        self.assertIn(line, "\n".join(p.text for p in cut.parents))
+
 
 if __name__ == "__main__":
     unittest.main()
