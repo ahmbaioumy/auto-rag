@@ -28,6 +28,11 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("sensitive.py", "g1_config.yaml", "docstring names the engine's own config file"),
     ("metric_guards.py", "g3_", "generated SQL alias prefix (risk: a real column with that name)"),
     ("knowledge_report.py", "fixture", "item source kind 'fixture' of the knowledge contract"),
+    ("audit.py", "g9_security", "name of the G9 settings section in the engine settings file, not a test table (PM ruling 2026-12-23)"),
+    ("auth_session.py", "g9_security", "name of the G9 settings section in the engine settings file, not a test table (PM ruling 2026-12-23)"),
+    ("auth_store.py", "g9_security", "name of the G9 settings section in the engine settings file, not a test table (PM ruling 2026-12-23)"),
+    ("model_adapter.py", "g9_security", "name of the G9 settings section in the engine settings file, not a test table (PM ruling 2026-12-23)"),
+    ("win_owner.py", "g9_security", "name of the G9 settings section in the engine settings file, not a test table (PM ruling 2026-12-23)"),
     ("unicode_fold_table.py", "GENERATED FILE", "docstring lists SHA-256 digests of the Unicode data files (generated file)"),
 )
 

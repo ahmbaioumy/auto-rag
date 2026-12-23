@@ -81,7 +81,7 @@ _UUID_RE = re.compile(r"(?i)((?<![0-9a-f])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f
 
 
 def _pii_patterns() -> tuple[list[tuple[str, re.Pattern[str]]], str]:
-    """Floor PII value patterns (email/phone/long digit runs/card) from g1_config.yaml, compiled once."""
+    """Floor PII value patterns (email/phone/long digit runs/card) from the engine settings file, compiled once."""
     global _PII_PATTERNS, _PII_MASK
     if _PII_PATTERNS is None:
         svc = ConfigService()

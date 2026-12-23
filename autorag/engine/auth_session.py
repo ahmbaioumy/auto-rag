@@ -2,7 +2,7 @@
 
 Replaces the itsdangerous token of ACCESS_CONTRACT 5.5 with HMAC-SHA256 + base64url + JSON (PM-approved
 substitution, same semantics: {principal_id, session_generation, issued_at, last_seen_at}, idle and absolute limits).
-All sizes live in g1_config.yaml `g9_security`; all limits are schema keys `auth.*`.
+All sizes live in the engine settings file, section `g9_security`; all limits are schema keys `auth.*`.
 """
 
 from __future__ import annotations

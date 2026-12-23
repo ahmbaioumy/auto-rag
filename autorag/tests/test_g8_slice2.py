@@ -1,6 +1,7 @@
 """Round-three tests for the early G8 UI slice."""
 from __future__ import annotations
 
+from html import escape as html_escape
 import re
 from html.parser import HTMLParser
 from pathlib import Path
@@ -160,6 +161,16 @@ def test_real_schema_has_no_true_metadata_gaps():
     assert not GAPS
 
 
+_ADDED_AFTER_G8 = (
+    "answer.exclusion_words", "answer.metric_ids", "answer.search_ignore_words", "answer.text_cue_words",
+    "doc_worker.active_process_limit", "doc_worker.icacls_timeout_sec", "doc_worker.pipe_buffer_bytes", "doc_worker.teardown_wait_sec",
+    "doc_worker.wait_poll_sec", "privacy.release_check_min_length", "refresh_capture.default_max_pages",
+    "refresh_capture.default_max_records", "refresh_capture.default_sql_page_size", "refresh_capture.lookahead_rows",
+    "retrieval.embedding_model_path", "retrieval.parent_max_words", "retrieval.text_match_share", "verifier.display_decimals",
+    "verifier.display_percent_decimals",
+)
+
+
 def test_all_real_schema_settings_render_with_readable_values_and_group_forms():
     schema, defaults = load_schema_defaults()
     metadata = settings_metadata(schema, defaults)
@@ -167,7 +178,16 @@ def test_all_real_schema_settings_render_with_readable_values_and_group_forms():
     parser = Dom()
     parser.feed(html)
     count = sum(1 for tag, attrs in parser.tags if tag == "section" and "data-setting-key" in attrs)
-    assert count == sum(len(entries) for entries in schema.values()) == 248
+    # 266 = the 248 of G8, minus knowledge.embedding_model_path (moved to retrieval.), plus the 19 settings that G4, G5, G6 and G9
+    # added (_ADDED_AFTER_G8). Each of them must render with its label, help text and default, checked below.
+    assert count == sum(len(entries) for entries in schema.values()) == 266
+    for key in _ADDED_AFTER_G8:
+        group, name = key.split(".")
+        meta = schema[group][name]
+        assert str(meta.get("admin_label") or "").strip() and str(meta.get("help") or "").strip(), key
+        assert name in defaults[group], key
+        assert 'data-setting-key="{}"'.format(key) in html, key
+        assert html_escape(str(meta["admin_label"])) in html, key
     assert len(parser.ids) == len(set(parser.ids))
     assert len(parser.setting_values) == count
     for tag, attrs in parser.tags:
@@ -301,7 +321,7 @@ def test_csv_preview_is_atomic_and_never_returns_password_values():
 
 def test_manual_sections_are_schema_grounded_and_distinct():
     schema, _ = load_schema_defaults()
-    text = (ROOT / "PROJECT_HQ" / "WORK_ORDERS" / "G8-MANUAL-PROPOSAL.md").read_text(encoding="utf-8")
+    text = (Path(__file__).resolve().parent / "fixtures" / "G8-MANUAL-PROPOSAL.md")  # exact copy of PROJECT_HQ/WORK_ORDERS/G8-MANUAL-PROPOSAL.md; CI has no PROJECT_HQ.read_text(encoding="utf-8")
     sections = {}
     for group in schema:
         marker = "### " + group + "\n"

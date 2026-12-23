@@ -576,6 +576,7 @@ class TestFix2fConfigRoundTripAndMigration(unittest.TestCase):
         "verifier": ("timeout_ms", 6000),
         "discovery": ("output_dir", "discovery_out"),
         "doc_worker": ("wait_poll_sec", 0.1),
+        "refresh_capture": ("default_max_pages", 120),
     }
 
     def setUp(self) -> None:

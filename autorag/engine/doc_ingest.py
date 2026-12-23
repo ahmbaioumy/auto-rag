@@ -1,6 +1,6 @@
 """WO-G6-DOCS S1-A: plain-text/markdown ingestion, deterministic structural chunker, ACL fields, masking.
 
-No model, no OCR, no network. Every operational value comes from config (schema keys or g1_config `doc_ingest`).
+No model, no OCR, no network. Every operational value comes from config (schema keys or the engine settings section `doc_ingest`).
 Headings and the document title form a separate, non-quotable structural prefix; chunk text is the original span.
 """
 

@@ -18,7 +18,7 @@ from typing import Any
 
 from autorag.tools.config_loader import load_proof_config
 
-_G1_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
+from autorag.engine.config import _G1_PATHS_CONFIG as _G1_CONFIG_PATH  # noqa: E402 - the one path of the engine settings file
 _PATH_ALLOW_RULE_KEYS = (
     "drive_fixed_type",
     "reparse_point_attr",

@@ -510,7 +510,7 @@ def find_restricted(text: object, hidden_names: Collection[str]) -> list[tuple[i
     """THE one restricted-name finder of the answer path: the source spans of every hidden name in `text`, in any spelling. Used by
     `policy_gate.PolicyGate.redact_names` (every answer surface) and by the answer verifier (a draft that holds one is refused), so
     both always see the same names. It is `redact_hidden`'s matching (Unicode skeleton, identifier edges) plus the joined forms of
-    `_joined_matches`; the length limit is the technical setting `restricted_names.substring_min_length` (g1_config)."""
+    `_joined_matches`; the length limit is the technical setting `restricted_names.substring_min_length` (engine settings file)."""
     shown = str(text)
     names = sorted({str(n) for n in hidden_names if n}, key=len, reverse=True)
     if not names or not shown:
