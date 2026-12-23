@@ -42,11 +42,13 @@ def render_login(data: dict[str, Any], catalog: dict[str, str], shell: dict[str,
     body = _form(data, _field("username", _t(catalog, "UI-USERNAME"), "text", data) +
                  _field("password", _t(catalog, "UI-PASSWORD"), "password", data) +
                  '<button type="submit">{}</button>'.format(_e(_t(catalog, "UI-SIGN-IN"))))
+    body += str(data.get("error_card", ""))
     return _page(data, shell, body)
 
 
 def render_password_change(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
-    body = _form(data, _field("password", _t(catalog, "UI-NEW-PASSWORD"), "password", data) +
+    body = _form(data, _field("current_password", _t(catalog, "UI-CURRENT-PASSWORD"), "password", data) +
+                 _field("password", _t(catalog, "UI-NEW-PASSWORD"), "password", data) +
                  _field("confirm", _t(catalog, "UI-CONFIRM-PASSWORD"), "password", data) +
                  '<button type="submit">{}</button>'.format(_e(_t(catalog, "UI-CHANGE-PASSWORD"))))
     return _page(data, shell, body)
