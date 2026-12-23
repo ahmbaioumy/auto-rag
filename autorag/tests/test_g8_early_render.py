@@ -1,3 +1,5 @@
+"""Tests for the slice-one G8 shell and settings renderer."""
+
 from __future__ import annotations
 
 import unittest
@@ -17,6 +19,11 @@ def fake_metadata() -> dict[str, object]:
         "groups": [
             {
                 "label": "Basic",
+                "action": "/settings/basic",
+                "csrf_token": "token",
+                "present_fields_name": "present_fields",
+                "null_fields_name": "null_fields",
+                "enum_choice_suffix": "__choice",
                 "settings": [
                     {
                         "key": "privacy.mask_customer_data",
@@ -26,7 +33,8 @@ def fake_metadata() -> dict[str, object]:
                         "value": True,
                         "default": True,
                         "recommended": True,
-                        "range_or_allowed": [True, False],
+                        "allowed": [True, False],
+                        "type": "bool",
                         "tier": "basic",
                         "locked": False,
                         "locked_reason": "",
@@ -48,13 +56,13 @@ class EarlyRenderTests(unittest.TestCase):
         self.assertIn('href="/settings"', html)
 
     def test_settings_page_renders_value_and_all_metadata(self) -> None:
-        html = render_settings_page(fake_metadata())
+        html = render_settings_page(fake_metadata(), {"UI-DEFAULT": "Default", "UI-RECOMMENDED": "Recommended", "UI-ALLOWED": "Allowed values", "UI-LEVEL": "Level", "UI-LOCKED": "Locked", "UI-HIDDEN": "Hidden", "UI-ON": "On", "UI-OFF": "Off", "UI-EMPTY": "Empty", "UI-NONE": "None", "UI-NONE-SELECTED": "None selected", "UI-CHANGED-ON-PAGE": "Changed on its own page", "UI-NOT-DECIDED": "Not decided yet", "UI-SAVE": "Save", "UI-SETTINGS-INDEX": "Settings index", "UI-BASIC": "Basic", "UI-ADVANCED": "Advanced"})
         for expected in (
             "privacy.mask_customer_data",
             "Hide customer details",
             "Hide customer details in answers.",
             "Keep this on for normal use.",
-            "True",
+            "On",
             "Basic",
             "basic",
         ):
@@ -66,7 +74,7 @@ class EarlyRenderTests(unittest.TestCase):
         group = metadata["groups"][0]
         setting = group["settings"][0]
         setting["admin_label"] = "<script>unsafe</script>"
-        html = render_settings_page(metadata)
+        html = render_settings_page(metadata, {"UI-DEFAULT": "Default", "UI-RECOMMENDED": "Recommended", "UI-ALLOWED": "Allowed values", "UI-LEVEL": "Level", "UI-LOCKED": "Locked", "UI-HIDDEN": "Hidden", "UI-ON": "On", "UI-OFF": "Off", "UI-EMPTY": "Empty", "UI-NONE": "None", "UI-NONE-SELECTED": "None selected", "UI-CHANGED-ON-PAGE": "Changed on its own page", "UI-NOT-DECIDED": "Not decided yet", "UI-SAVE": "Save", "UI-SETTINGS-INDEX": "Settings index", "UI-BASIC": "Basic", "UI-ADVANCED": "Advanced"})
         self.assertIn("&lt;script&gt;unsafe&lt;/script&gt;", html)
         self.assertNotIn("<script>unsafe</script>", html)
 
