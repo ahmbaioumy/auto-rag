@@ -169,8 +169,13 @@ class TestSharedMask(unittest.TestCase):
 
             with patch.object(audit_mod, "mask_released", side_effect=_spy):
                 rows = connector.execute_query("SELECT id, email FROM items")
-                self.assertEqual(call_count, 1)
-                self.assertEqual(leaked_needles(json.dumps(rows), [str(self.c["email"])]), [])
+                self.assertEqual(call_count, 0)  # the connector hands the engine real rows; masking is at release
+                self.assertEqual(rows[0]["email"], str(self.c["email"]))
+                released = audit.release_rows(rows, {"id": "plain", "email": "plain"}, config=cfg, config_service=svc)
+                self.assertEqual(call_count, 1)  # release_rows reuses the same shared mask function for text cells
+                self.assertEqual(leaked_needles(json.dumps(released), [str(self.c["email"])]), [])
+                as_contact = audit.release_rows(rows, {"id": "plain", "email": "contact_data"}, config=cfg, config_service=svc)
+                self.assertEqual(leaked_needles(json.dumps(as_contact), [str(self.c["email"])]), [])
 
                 fake_resp = httpx.Response(200, json={"ok": True})
                 with (
@@ -192,7 +197,7 @@ class TestSharedMask(unittest.TestCase):
                         vault_get_secret=lambda _name: "dummy-key",
                         config_service=svc,
                     )
-                self.assertEqual(call_count, 2)
+                self.assertEqual(call_count, 2)  # company API text: one more call of the same function
 
     def test_mask_off_setting_releases_unmasked(self) -> None:
         svc = ConfigService()

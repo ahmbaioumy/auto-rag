@@ -13,11 +13,13 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from numbers import Number
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import structlog
 
 from autorag.engine.config import ConfigService, get_engine_setting, get_message
+from autorag.engine.sensitive import RELEASE_AGGREGATE, RELEASE_CONTACT, RELEASE_PLAIN, RELEASE_SECRET
 
 _REDACTED = "[REDACTED]"
 _COL_KIND = "event" + "_type"
@@ -268,6 +270,64 @@ def mask_released(
     return _mask_released(value, _make_known(known_values))
 
 
+def _known_only(value: Any, known: _Known | None) -> Any:
+    """Registered hidden names / short IDs only (used when privacy.mask_customer_data is off)."""
+    if known is None:
+        return value
+    if isinstance(value, str):
+        return known.mask_text(value)
+    if isinstance(value, Number) and not isinstance(value, bool) and str(value) in known.values:
+        return _pii_patterns()[1]
+    return value
+
+
+def _release_cell(value: Any, cls: str, known: _Known | None, on: bool, config: Any, svc: Any) -> Any:
+    if value is None:
+        return None
+    token = _pii_patterns()[1]
+    if cls == RELEASE_SECRET:
+        return token  # never released, whatever the privacy setting says
+    if cls not in (RELEASE_PLAIN, RELEASE_AGGREGATE):  # contact_data and every unknown class: fail closed
+        return token if on else _known_only(value, known)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return token
+    if isinstance(value, str):
+        return mask_released(value, known.values if known is not None else (), config=config, config_service=svc) if on else _known_only(value, known)
+    if isinstance(value, Number) and not isinstance(value, bool):
+        # typed numbers are never changed by a digit pattern; only a registered hidden value hides one (not an aggregate)
+        return value if cls == RELEASE_AGGREGATE else _known_only(value, known)
+    if isinstance(value, (dict, list, tuple)):
+        return mask_released(value, known.values if known is not None else (), config=config, config_service=svc) if on else value
+    return value  # dates, times, bool
+
+
+def release_rows(
+    rows: Sequence[Mapping[str, Any]],
+    column_classes: Mapping[str, str],
+    known_values: Iterable[Any] = (),
+    *,
+    config: Any | None = None,
+    config_service: Any | None = None,
+) -> list[dict[str, Any]]:
+    """Mask the rows of a SQL result at the point where they are SHOWN, EXPORTED, LOGGED or sent to a model.
+
+    Decided per column class (sensitive.RELEASE_*): secret = never released (also with masking off); contact_data and
+    any column missing from ``column_classes`` = masked while privacy.mask_customer_data is on; plain = text goes through
+    mask_released, typed numbers/dates stay unchanged; aggregate (named by the caller) = never changed. Registered hidden
+    names stay hidden whatever the setting.
+    """
+    on = _mask_enabled(config, config_service)
+    known = _make_known(known_values)
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        new: dict[str, Any] = {}
+        for k, v in row.items():
+            cls = column_classes.get(str(k), RELEASE_CONTACT)
+            _put_unique(new, _mask_key(str(k), known), _release_cell(v, cls, known, on, config, config_service))
+        out.append(new)
+    return out
+
+
 def make_redacting_processor(
     log_sensitive_text: bool = False, known_values: Iterable[Any] = ()
 ) -> Callable[..., dict[str, Any]]:
@@ -407,6 +467,17 @@ class AuditStore:
     ) -> Any:
         """Mask an answer object right before release (registered hidden names and short IDs included)."""
         return mask_released(value, self._known_sensitive, config=config, config_service=config_service)
+
+    def release_rows(
+        self,
+        rows: Sequence[Mapping[str, Any]],
+        column_classes: Mapping[str, str],
+        *,
+        config: Any | None = None,
+        config_service: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """Release result rows by column class (registered hidden names and short IDs included)."""
+        return release_rows(rows, column_classes, self._known_sensitive, config=config, config_service=config_service)
 
     def scrub(self, text: str) -> str:
         """Scrub free text (exception strings) with the same rules as audit details."""

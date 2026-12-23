@@ -19,7 +19,6 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import NullPool
 
-from autorag.engine import audit as _audit_mod
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import (
     ConfigService,
@@ -830,8 +829,8 @@ class ReadOnlySqlConnector:
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
             raise
-        known = self._audit_store._known_sensitive if self._audit_store is not None else ()  # noqa: SLF001
-        masked = _audit_mod.mask_released(rows, known, config=self._config, config_service=self._config_service)
+        # The engine works on the real, typed rows. Masking happens where rows are SHOWN/EXPORTED/LOGGED/sent to a
+        # model: audit.release_rows (by column class), never inside the connector.
         halted: EgressBlockedError | None = None
         deadline_hit = False
         with RELEASE_LOCK:  # ONE lock: checks -> audit (pre-commit deadline check) -> post-audit check -> return
@@ -870,10 +869,8 @@ class ReadOnlySqlConnector:
                         except EgressBlockedError as exc:
                             halted = exc
                         else:
-                            return masked
+                            return rows
         rows.clear()
-        if isinstance(masked, list):
-            masked.clear()  # the masked copy is discarded too
         if halted is not None:
             self._audit(
                 kind="result_discarded_on_halt",

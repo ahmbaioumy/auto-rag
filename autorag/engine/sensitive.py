@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from numbers import Number
 from typing import Any
 
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig
@@ -54,6 +55,17 @@ def _plain_number_text(value: Any) -> str:
     return str(value)
 
 
+# Release classes of a result column (WO mask-at-release). A column the caller did not classify is treated as contact_data.
+RELEASE_SECRET = "secret"
+RELEASE_CONTACT = "contact_data"
+RELEASE_PLAIN = "plain"
+RELEASE_AGGREGATE = "aggregate"
+
+
+def _is_typed_number(value: Any) -> bool:
+    return isinstance(value, Number) and not isinstance(value, bool)
+
+
 @dataclass(frozen=True)
 class ColumnVerdict:
     """Outcome of the sensitivity pass for one column."""
@@ -78,7 +90,13 @@ class SensitivePolicy:
         value_match_min_share: float,
         mask_token: str,
         floor_whole_tokens: Sequence[str] = (),
+        secret_name_tokens: Sequence[str] = (),
+        secret_whole_tokens: Sequence[str] = (),
+        secret_value_ids: Sequence[str] = (),
     ) -> None:
+        self._secret_name_tokens = tuple(str(t).lower() for t in secret_name_tokens if str(t).strip())
+        self._secret_whole_tokens = tuple(str(t).lower() for t in secret_whole_tokens if str(t).strip())
+        self._secret_value_ids = frozenset(str(t) for t in secret_value_ids)
         self._floor_whole_tokens = tuple(dict.fromkeys(str(t).lower() for t in floor_whole_tokens if str(t).strip()))
         self._floor_name_tokens = tuple(dict.fromkeys(str(t).lower() for t in floor_name_tokens if str(t).strip()))
         admin_tokens = tuple(str(t).strip().lower() for t in admin_name_tokens if str(t).strip())
@@ -126,6 +144,47 @@ class SensitivePolicy:
         return any(
             (tok in w) if not tok.isascii() else w.startswith(tok) for tok in self._name_tokens for w in words if tok
         )
+
+    def _secret_name_match(self, column_name: str) -> bool:
+        words = _SEPARATOR_RE.sub(" ", _CAMEL_RE.sub(" ", str(column_name))).lower().split()
+        if any(w in self._secret_whole_tokens for w in words):
+            return True
+        return any(w.startswith(tok) for tok in self._secret_name_tokens for w in words)
+
+    def release_class(self, column_name: str, values: Iterable[Any]) -> str:
+        """Release class of one result column: secret / contact_data / plain.
+
+        A column of typed numbers is judged by its NAME only: a 10-digit total and a phone stored as a number look alike,
+        so a digit pattern never decides (the name floor does). Text is judged by name and value classes.
+        """
+        sample = [v for v in values if v is not None]
+        if self._secret_name_match(column_name):
+            return RELEASE_SECRET
+        if sample and all(_is_typed_number(v) for v in sample):
+            return RELEASE_CONTACT if self.name_match(column_name) else RELEASE_PLAIN
+        texts = [v if isinstance(v, str) else _plain_number_text(v) for v in sample]
+        counts: dict[str, int] = {}
+        for v in texts:
+            cid = self.value_class(v)
+            if cid is not None:
+                counts[cid] = counts.get(cid, 0) + 1
+        if sample and sum(n for c, n in counts.items() if c in self._secret_value_ids) / len(sample) >= self._min_share:
+            return RELEASE_SECRET
+        return RELEASE_CONTACT if self.classify_column(column_name, texts).sensitive else RELEASE_PLAIN
+
+    def classify_result(self, rows: Sequence[dict[str, Any]], aggregate_names: Iterable[str] = ()) -> dict[str, str]:
+        """Release classes for every column of a result. Aggregates (COUNT/SUM/...) must be named by the caller."""
+        aggregates = {str(n) for n in aggregate_names}
+        names: list[str] = []
+        for row in rows:
+            for k in row:
+                if str(k) not in names:
+                    names.append(str(k))
+        out = {n: RELEASE_AGGREGATE for n in aggregates}
+        for n in names:
+            if n not in out:
+                out[n] = self.release_class(n, (r.get(n) for r in rows))
+        return out
 
     def mask_known(self, text: str, known: Iterable[str]) -> str:
         """Replace every whole-word occurrence of a known sensitive value inside free text."""
@@ -242,6 +301,9 @@ def build_policy(config: EngineConfig, config_service: ConfigService | None = No
             value_match_min_share=float(svc.engine_setting("sensitive_floor", "value_match_min_share")),
             mask_token=str(svc.engine_setting("discovery_catalog", "mask_token")),
             floor_whole_tokens=list(svc.engine_setting("sensitive_floor", "whole_name_tokens")),
+            secret_name_tokens=list(svc.engine_setting("sensitive_floor", "secret_name_tokens")),
+            secret_whole_tokens=list(svc.engine_setting("sensitive_floor", "secret_whole_tokens")),
+            secret_value_ids=list(svc.engine_setting("sensitive_floor", "secret_value_ids")),
         )
     except re.error as exc:
         raise ConfigError(svc.get_message("MSG-DISC-02", error_type=type(exc).__name__)) from exc
@@ -265,6 +327,9 @@ def build_floor_policy(config_service: ConfigService | None = None) -> Sensitive
             value_match_min_share=float(svc.engine_setting("sensitive_floor", "value_match_min_share")),
             mask_token=str(svc.engine_setting("discovery_catalog", "mask_token")),
             floor_whole_tokens=list(svc.engine_setting("sensitive_floor", "whole_name_tokens")),
+            secret_name_tokens=list(svc.engine_setting("sensitive_floor", "secret_name_tokens")),
+            secret_whole_tokens=list(svc.engine_setting("sensitive_floor", "secret_whole_tokens")),
+            secret_value_ids=list(svc.engine_setting("sensitive_floor", "secret_value_ids")),
         )
     except re.error as exc:
         raise ConfigError(svc.get_message("MSG-DISC-02", error_type=type(exc).__name__)) from exc
