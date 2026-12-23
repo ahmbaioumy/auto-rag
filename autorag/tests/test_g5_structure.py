@@ -123,6 +123,8 @@ def test_relationship_items_name_their_snapshot_label_as_file(tmp_path: Path) ->
     db = _db(tmp_path / "rel.sqlite", [
         "CREATE TABLE kopf (id INTEGER PRIMARY KEY)",
         "CREATE TABLE zeile (id INTEGER PRIMARY KEY, kopf_id INTEGER REFERENCES kopf(id))",
+        "INSERT INTO kopf VALUES (1)",
+        "INSERT INTO zeile VALUES (1, 1)",
     ])
     svc = _service(db)
     snap = _scan(db, svc, write_output=False)

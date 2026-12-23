@@ -159,6 +159,12 @@ def _docstring_node_ids(tree: ast.AST) -> set[int]:
 _THIRD_PARTY_ATTRIBUTES = frozenset({("formula_ast.py", "Case")})
 
 
+# PM ruling 2026-12-23: "contact_data" is the kit's name of a privacy data class
+# (column tag), not an industry word. Only this whole token is allowed; "contact",
+# "customer", "case", "outcome" and every other pack term stay forbidden.
+_ALLOWED_KIT_TOKEN_RE = re.compile(r"(?<![a-z0-9_])contact_data(?![a-z0-9_])")
+
+
 def scan_python_file_for_purity(
     py_path: Path,
     forbidden_terms: set[str],
@@ -176,6 +182,7 @@ def scan_python_file_for_purity(
     )
 
     def _check_text(lineno: int, raw: str, kind: str) -> None:
+        raw = _ALLOWED_KIT_TOKEN_RE.sub(" ", raw.lower())
         if compound_re is not None:
             m = compound_re.search(raw.lower())
             if m is not None:
