@@ -57,20 +57,26 @@ _PASSWORD = "Integrated test password 1"
 _AMOUNT_Q = "What is total amount?"
 _REFUND_Q = "What is total refund?"
 _TEXT_Q = "What is the colour of the moon?"
-_PACK: dict[str, Any] = {  # no validation rule: both bindings become the review's proposal, confirmed by the admin call
-    "pack": {"id": "app6_integrated", "version": "1"},
+_PACK: dict[str, Any] = {  # amount and refund_amount: no rule, the review's proposal confirmed by the admin call;
+    "pack": {"id": "app6_integrated", "version": "1"},  # gross, net and tax: bound by the measured proof of rule V1 (R4)
     "standard_fields": {
         "amount": {"type": "amount", "unit": "count", "additivity": "additive"},
         "refund_amount": {"type": "amount", "unit": "count", "additivity": "additive"},
+        "gross": {"type": "amount", "unit": "count", "additivity": "additive"},
+        "net": {"type": "amount", "unit": "count", "additivity": "additive"},
+        "tax": {"type": "amount", "unit": "count", "additivity": "additive"},
     },
+    "validation_rules": [{"id": "V1", "rule": "gross = net + tax"}],
     "kpis": [
         {"id": "TOTAL_AMOUNT", "name": "total amount", "unit": "count", "formula": "SUM(amount)"},
+        {"id": "TOTAL_GROSS", "name": "total gross", "unit": "count", "formula": "SUM(gross)"},
         {"id": "TOTAL_REFUND", "name": "total refund", "unit": "count", "formula": "SUM(refund_amount)"},
         # R3: a measure of the sale table whose saved filter is a dimension of the refund table (the two are not linked)
         {"id": "CROSS_SALES", "name": "cross sales", "unit": "count", "formula": "SUM(amount)", "where": "refund_zone = 'West'"},
     ],
-    "answerable_metrics": ["TOTAL_AMOUNT", "TOTAL_REFUND", "CROSS_SALES"],
+    "answerable_metrics": ["TOTAL_AMOUNT", "TOTAL_REFUND", "CROSS_SALES", "TOTAL_GROSS"],
 }
+_GROSS_Q = "What is total gross?"
 _CROSS_Q = "What is cross sales?"
 _NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?(?![\w.])")
 
@@ -84,6 +90,9 @@ def _db(path: Path) -> Path:
         conn.execute("CREATE TABLE refund (id INTEGER PRIMARY KEY, zone TEXT, refund_amount INTEGER)")
         conn.executemany("INSERT INTO refund VALUES (?, ?, ?)",
                          [(i, ("West", "East", "North")[i % 3], (i * 11) % 40 + 3) for i in range(1, 31)])
+        conn.execute("CREATE TABLE invoice (id INTEGER PRIMARY KEY, net INTEGER, tax INTEGER, gross INTEGER)")  # gross = net + tax
+        conn.executemany("INSERT INTO invoice VALUES (?, ?, ?, ?)",
+                         [(i, (i * 13) % 70 + 10, (i * 3) % 9 + 1, (i * 13) % 70 + 10 + (i * 3) % 9 + 1) for i in range(1, 31)])
     return path
 
 
@@ -144,8 +153,9 @@ class _App:
         review = sr.read_reviews(self.store, self.store.active_generation())[SRC]
         sr.confirm(self.store, SRC, expected_fingerprint=review["fingerprint"])
 
-    def refresh(self) -> None:
-        """A refresh of the source through the real G5 RefreshCoordinator: read the source again, publish one capture."""
+    def refresh(self, prove: bool = False) -> None:
+        """A refresh of the source through the real G5 RefreshCoordinator: read the source again, publish one capture. `prove`:
+        the refresh measures the binding proof again before it publishes (knowledge_build.refresh_prover)."""
         catalog = self.connect([])
         try:
             snapshot = discovery.scan(catalog, data_connector_factory=self.connect, config_service=self.svc, config=self.cfg,
@@ -156,7 +166,8 @@ class _App:
                                     audit_store=self.audit)
         imported = ki.import_knowledge(config=self.cfg, config_service=self.svc, snapshot=snapshot, snapshot_label=SRC,
                                        relationships=evidence)
-        coordinator = kref.RefreshCoordinator(self.store, config_service=self.svc)
+        prover = kb.refresh_prover(self.source, _PACK, self.store, self.svc) if prove else None
+        coordinator = kref.RefreshCoordinator(self.store, config_service=self.svc, binding_prover=prover)
         capture = coordinator.build_structure_capture(SRC, snapshot, imported.items,
                                                       str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
         published = coordinator.publish([capture], f"refresh-{SRC}-{self.store.active_generation()}")
@@ -439,6 +450,70 @@ class PlanningRefusals(unittest.TestCase):
         out = self.answers.ask("ann", "c", _CROSS_Q)
         self.assertNotEqual(out.message_id, pg.MSG_DENIED, out)  # the planner's own refusal (the tables are not linked)
         self.assertNotIn(str(self.app.total("sale", "amount")), out.text)
+
+
+class BindingProofAfterRefresh(unittest.TestCase):
+    """R4: gross, net and tax are bound by the measured proof of V1 in generation 1. Data that breaks the rule, then a refresh: no
+    number for total gross (with or without measuring again). An unchanged table keeps its proof."""
+
+    def setUp(self) -> None:
+        self.app = _App(self)
+        self.app.build()
+        self.app.confirm_review()
+
+    def _gross(self) -> tuple[Any, Decimal]:
+        _gate, _entry, answers = self.app.parts()
+        return answers.ask("ann", "c", _GROSS_Q), self.app.total("invoice", "gross")
+
+    def _break_the_rule(self) -> None:
+        with sqlite3.connect(self.app.db) as conn:  # half of the rows no longer hold gross = net + tax
+            conn.execute("UPDATE invoice SET gross = gross + 5 WHERE id % 2 = 0")
+
+    def test_generation_one_answers_on_the_proof(self) -> None:
+        out, total = self._gross()
+        self.assertIn(total, _numbers(out.text), out)
+
+    def test_broken_rule_and_a_refresh_without_measuring_give_no_number(self) -> None:
+        before = self.app.total("invoice", "gross")
+        self._break_the_rule()
+        self.app.refresh()
+        out, total = self._gross()
+        self.assertIsNotNone(out.message_id, out)
+        self.assertFalse({total, before} & _numbers(out.text), out)
+        proof = kb.read_proof(self.app.store, self.app.store.active_generation())
+        self.assertNotIn("gross", {e.subject for e in proof.bound})  # withdrawn, not carried
+        self.assertIn((am.Q_BINDING, "gross", am.R_PROOF_OUTDATED), {(d.kind, d.subject, d.reason) for d in proof.doubts})
+
+    def test_broken_rule_and_a_refresh_that_measures_again_give_no_number(self) -> None:
+        self._break_the_rule()
+        self.app.refresh(prove=True)
+        out, total = self._gross()
+        self.assertIsNotNone(out.message_id, out)
+        self.assertNotIn(total, _numbers(out.text), out)
+
+    def test_new_rows_that_keep_the_rule_are_measured_again_and_answered(self) -> None:
+        with sqlite3.connect(self.app.db) as conn:
+            conn.executemany("INSERT INTO invoice VALUES (?, ?, ?, ?)", [(i, i + 20, i % 4 + 2, i + 20 + i % 4 + 2) for i in range(31, 36)])
+        self.app.refresh(prove=True)
+        out, total = self._gross()
+        self.assertIn(total, _numbers(out.text), out)
+
+    def test_an_unchanged_table_keeps_its_proof(self) -> None:
+        with sqlite3.connect(self.app.db) as conn:  # only the sale table changes
+            conn.executemany("INSERT INTO sale VALUES (?, ?, ?)", [(i, "North", i % 5 + 1) for i in range(31, 34)])
+        self.app.refresh()
+        out, total = self._gross()
+        self.assertIn(total, _numbers(out.text), out)
+
+    def test_an_admin_choice_the_measured_rule_now_contradicts_is_asked_again(self) -> None:
+        kb.save_confirmations(self.app.store, [am.Confirmation(am.Q_BINDING, "gross", table="invoice", column="gross",
+                                                               additivity="additive")])
+        self.assertIn(self.app.total("invoice", "gross"), _numbers(self._gross()[0].text))  # the admin's own choice answers
+        self._break_the_rule()
+        self.app.refresh(prove=True)
+        out, total = self._gross()
+        self.assertIsNotNone(out.message_id, out)
+        self.assertNotIn(total, _numbers(out.text), out)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,9 @@
    field (summands that can swap need a clear name each). Two or more = one doubt with the measured shares. A cap on assignments
    (setting): above it = one doubt, never a partial result.
 Only names, counts and shares leave this module, never a data value.
+5. R4: the proof records what it was measured on (`measured_on`: source, pack identity, per bound table its structure and content
+   digests, the time). The answer model uses an entry only while pack and structure still fit; the refresh measures again or
+   withdraws the entries of a table whose content changed.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import itertools
 import math
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Collection, Mapping, Sequence
 
 from sqlglot import expressions as exp
@@ -40,7 +44,7 @@ _COMPARE = re.compile(r"[<>≤≥]")
 _PERCENT = 100.0
 _EXACT_EQUATION_ALLOWANCE = 1e-12
 SUM, RATIO = "sum", "ratio"
-R_RIVALS, R_NAMES, R_CAP, R_NONE, R_TABLES = "rival_assignments", "names_unclear", "cap_reached", "no_holding_assignment", "no_single_table"
+R_RIVALS, R_NAMES, R_CAP, R_NONE, R_TABLES = "rival_assignments", "names_unclear", "cap_reached", am.R_NO_HOLDING, "no_single_table"
 R_NO_CANDIDATE, R_NOT_NEEDED = "no_candidate", "summand_not_needed"
 
 
@@ -65,6 +69,9 @@ class ProofResult:
     readable: tuple[str, ...]  # rule ids read as equations
     inequalities: tuple[str, ...]  # rule ids that only compare (prove nothing)
     unreadable: tuple[str, ...]  # rule ids whose text could not be read exactly
+    # what it was measured on: {"source", "pack", "at", "tables": {plan name: {"structure", "content"}}}; None = unknown (an older
+    # proof): no automatic binding is taken from it
+    measured_on: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -124,7 +131,9 @@ def _side(text: str) -> tuple[str, str, list[str], list[str]] | None:
 
 
 def prove_bindings(connector: ReadOnlySqlConnector, snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
-                   pack: Mapping[str, Any], *, config_service: ConfigService, hidden_names: Collection[str] = ()) -> ProofResult:
+                   pack: Mapping[str, Any], *, config_service: ConfigService, hidden_names: Collection[str] = (),
+                   source_id: str = "") -> ProofResult:
+    """`snapshot`: the scan the measuring runs on (with its statistics); its table digests are recorded in `measured_on`."""
     status = connector.test_connection()
     if not status.ok:
         raise ConnectorSecurityError(status.message)
@@ -155,7 +164,11 @@ def prove_bindings(connector: ReadOnlySqlConnector, snapshot: discovery.Snapshot
             kept.append(entries[0])
         else:
             doubts.append(am.AdminRecord(am.Q_BINDING, field, R_RIVALS, tuple(("rule_id", dict(e.evidence)["rule_id"]) for e in entries)))
-    return ProofResult(tuple(kept), tuple(doubts), tuple(readable), tuple(inequalities), tuple(unreadable))
+    identities = am.table_identities(snapshot)
+    used = {plan for (plan, _column) in usable}  # every table the measuring could read (bound entries and doubts alike)
+    measured_on = {"source": str(source_id), "pack": am.pack_identity(pack), "at": datetime.now(timezone.utc).isoformat(),
+                   "tables": {t: dict(identities[t]) for t in sorted(t for t in used if t in identities)}}
+    return ProofResult(tuple(kept), tuple(doubts), tuple(readable), tuple(inequalities), tuple(unreadable), measured_on)
 
 
 def _prove(connector: ReadOnlySqlConnector, eq: Equation, fields: Mapping[str, Mapping[str, Any]], spelled: Mapping[str, set[str]],

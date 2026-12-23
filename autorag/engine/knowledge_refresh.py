@@ -32,6 +32,7 @@ _SNAPSHOTS_FILE_NAME = "source_snapshots.json"
 _DISCOVERY_SNAPSHOT_NAME = "snapshot.json"
 _SOURCE_CLASSIFICATIONS_NAME = "source_classifications.json"
 _HIDDEN_NAMES_NAME = "hidden_names.json"
+_BINDING_PROOF_NAME = "binding_proof.json"  # knowledge_build.PROOF_FILE: the measured binding proof (R4: re-measured or withdrawn)
 _HASHED_MARK = "wm-h-"
 _HASHED_CURSOR = "cur-h-"
 _MARK_NO_KEY = "nokey"
@@ -570,8 +571,16 @@ class RefreshCoordinator:
         config_service: ConfigService | None = None,
         hidden_names_loader: Callable[[EngineConfig, ks.Reader | None], Collection[str]] | None = None,
         mark_secrets: MarkSecrets | None = None,
+        binding_prover: Callable[[str, discovery.Snapshot], bytes | None] | None = None,
     ) -> None:
+        """`binding_prover(source_id, scan)`: measures the binding proof again on a structure capture's scan (knowledge_build.
+        refresh_prover); it runs before the publish. Without it, or when it fails, the proof entries of every table whose content
+        changed are withdrawn (the measure then waits for the admin), never carried."""
         self.store = store
+        self._binding_prover = binding_prover
+        # per source: the table digests of the scan behind a structure capture (memory only, digests only)
+        self._capture_tables: dict[str, dict[str, dict[str, str]]] = {}
+        self._capture_scan: dict[str, discovery.Snapshot] = {}
         self._config_service = config_service or ConfigService()
         self._hidden_names_loader = hidden_names_loader
         self._mark_secrets = mark_secrets or MarkSecrets(store.root)
@@ -735,9 +744,70 @@ class RefreshCoordinator:
     ) -> rc.SourceCapture:
         """Capture of a SQL source's STRUCTURE: the items `import_knowledge` built from `snapshot` (owner: source.file) plus the
         snapshot, which the generation stores without samples or min/max. The watermark is stored hashed."""
+        from autorag.engine import answer_model as am  # late import: the answer model is not needed by other captures
+
         cap = self.build_capture(source_id, items, watermark, None, complete=True, snapshot_at=snapshot_at)
         self._capture_structure[source_id] = discovery.without_values(snapshot)
+        self._capture_tables[source_id] = am.table_identities(snapshot)
+        self._capture_scan[source_id] = snapshot
         return cap
+
+    def _fresh_proofs(self, source_ids: Collection[str]) -> dict[str, bytes]:
+        """R4: the binding proof measured again for the structure captures being published (before the publish); a source whose
+        measuring fails or gives nothing is left out (its stale entries are then withdrawn)."""
+        out: dict[str, bytes] = {}
+        if self._binding_prover is None:
+            return out
+        for source_id in sorted(source_ids):
+            scan = self._capture_scan.get(source_id)
+            if scan is None:
+                continue
+            try:
+                fresh = self._binding_prover(source_id, scan)
+            except Exception as exc:  # never a number on an old proof: the entries are withdrawn instead
+                _LOG.error("binding_proof_not_measured source=%s err=%s", source_id, type(exc).__name__)
+                continue
+            if fresh is not None:
+                out[source_id] = fresh
+        return out
+
+    def _carried_proof(self, raw: bytes, updated_ids: Collection[str], fresh: Mapping[str, bytes]) -> bytes:
+        """R4: the binding proof a publish carries. A proof measured on a source this publish updates: the freshly measured one
+        when there is one; else every entry whose table content (or structure) differs from the new scan is withdrawn (a doubt
+        `proof_outdated` remains for the admin) and its table leaves `measured_on`; an unchanged table keeps its proof. A proof
+        without its measuring record, or unreadable, keeps no entry once its source may have changed."""
+        from autorag.engine import answer_model as am  # late import, see build_structure_capture
+
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+            measured = doc.get("measured_on") if isinstance(doc, dict) else None
+            bound = list(doc.get("bound") or ())
+        except (ValueError, AttributeError):
+            doc, measured, bound = None, None, []
+        source = str(measured.get("source", "")) if isinstance(measured, Mapping) else ""
+        if source and source not in updated_ids:
+            return raw  # measured on a source this publish does not touch
+        if source in fresh:
+            return fresh[source]
+        if len(fresh) == 1 and not source:
+            return next(iter(fresh.values()))
+        tables = dict(measured.get("tables") or {}) if isinstance(measured, Mapping) else {}
+        now = self._capture_tables.get(source, {}) if source else {}
+        keep = {t for t, ident in tables.items() if isinstance(ident, Mapping) and now.get(t) == {
+            "structure": ident.get("structure"), "content": ident.get("content")}}
+        kept, withdrawn = [], []
+        for entry in bound:
+            table = dict((str(k), str(v)) for k, v in (entry.get("evidence") or ())).get("table") if isinstance(entry, Mapping) else None
+            (kept if table in keep else withdrawn).append(entry)
+        if doc is None or not isinstance(doc, dict):
+            doc = {"bound": [], "doubts": [], "readable": [], "inequalities": [], "unreadable": []}
+        doc["bound"] = kept
+        doc["doubts"] = list(doc.get("doubts") or ()) + [
+            {"kind": am.Q_BINDING, "subject": str(e.get("subject", "")), "reason": am.R_PROOF_OUTDATED, "evidence": [], "choices": []}
+            for e in withdrawn if isinstance(e, Mapping)]
+        if isinstance(measured, Mapping):
+            doc["measured_on"] = {**measured, "tables": {t: tables[t] for t in sorted(keep)}}
+        return json.dumps(doc, sort_keys=True, ensure_ascii=False).encode("utf-8")
 
     def _record_capture_error(self, source_id: str, exc: Exception) -> None:
         """Keep the error type (never the message: it can carry values) in the admin record."""
@@ -1374,11 +1444,14 @@ class RefreshCoordinator:
                         raise ks.StoreRefusedError(_MSG_PRIVACY)
                 elif carried == _DISCOVERY_SNAPSHOT_NAME:
                     discovery.read_snapshot(carried_bytes)
+                elif carried == _BINDING_PROOF_NAME:
+                    carried_bytes = self._carried_proof(carried_bytes, updated_ids, fresh_proofs)
                 payload[carried] = carried_bytes
             return payload, new_marks
 
 
         cursors = [c.cursor for c in captures]
+        fresh_proofs = self._fresh_proofs(updated_ids)  # R4: measured again BEFORE the publish (reads the source, outside the lock)
         try:
             pub = self.store.publish(
                 {},

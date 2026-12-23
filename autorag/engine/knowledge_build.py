@@ -36,7 +36,7 @@ from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConn
 SNAPSHOT_FILE = kref._DISCOVERY_SNAPSHOT_NAME  # noqa: SLF001 - one stored name for the whole app
 HIDDEN_NAMES_FILE = kref._HIDDEN_NAMES_NAME  # noqa: SLF001
 READ_TIMES_FILE = kref._SNAPSHOTS_FILE_NAME  # noqa: SLF001 - source id -> when it was read; the G5 freshness check reads it
-PROOF_FILE = "binding_proof.json"
+PROOF_FILE = kref._BINDING_PROOF_NAME  # noqa: SLF001 - the refresh re-measures or withdraws it (R4)
 STRUCTURE_FILE = kref._STRUCTURE_SNAPSHOTS_NAME  # noqa: SLF001 - per-source structure snapshot (no values) the answer model reads
 STEPS = ("scan", "joins", "import", "publish", "bindings")
 _ADMIN_KIND = "admin_confirmation"
@@ -135,7 +135,7 @@ def build_knowledge(
                 reader = source.connect(list(_plan_tables(snapshot, classes, imported.hidden_names)))
                 try:
                     proof = bp.prove_bindings(reader, snapshot, classes, pack, config_service=config_service,
-                                              hidden_names=imported.hidden_names)
+                                              hidden_names=imported.hidden_names, source_id=source.source_id)
                 finally:
                     _close(reader)
                 with store.reader_for(generation) as stored:
@@ -176,6 +176,31 @@ def republish(store: KnowledgeStore, generation: int | None, *, add_items: Seque
                                expected_generation=generation, keep_active_files=True, build_started_at=build_started_at)
 
 
+def refresh_prover(source: KnowledgeSource, pack: Mapping[str, Any], store: KnowledgeStore,
+                   config_service: ConfigService) -> Callable[[str, discovery.Snapshot], bytes | None]:
+    """R4: the binding proof measured again inside a refresh, BEFORE it publishes (`RefreshCoordinator(binding_prover=...)`): the
+    same measuring as a build, on the refresh's own scan, with the classification of the active generation and the proposed tags
+    (as the build). None for another source. A failure raises: the refresh then withdraws the affected bindings."""
+    def prove(source_id: str, snapshot: discovery.Snapshot) -> bytes | None:
+        if source_id != source.source_id:
+            return None
+        generation = store.active_generation()
+        if generation is None:
+            return None
+        hidden = read_hidden_names(store, generation)
+        proposed = sr.proposed_columns(sr.column_rows(store, generation, source_id), snapshot, config_service)
+        classes = sr.classes(store, generation, source_id, snapshot, proposed)
+        reader = source.connect(list(_plan_tables(snapshot, classes, hidden)))
+        try:
+            proof = bp.prove_bindings(reader, snapshot, classes, pack, config_service=config_service, hidden_names=hidden,
+                                      source_id=source_id)
+        finally:
+            _close(reader)
+        return proof_bytes(proof)
+
+    return prove
+
+
 def allowed_tables(snapshot: discovery.Snapshot, hidden_names: Sequence[str] | frozenset[str] = ()) -> tuple[str, ...]:
     """Point F: the tables the answer connector may read = every table of the snapshot as plans spell them, minus hidden ones.
     Column use is decided by the classification per answer; the connector only bounds the tables."""
@@ -200,8 +225,10 @@ def read_proof(store: KnowledgeStore, generation: int) -> bp.ProofResult | None:
     try:
         with store.reader_for(generation) as reader:
             doc = json.loads(reader.read_file(PROOF_FILE).decode("utf-8"))
+        measured = doc.get("measured_on")
         return bp.ProofResult(tuple(_entry(e) for e in doc["bound"]), tuple(_entry(e) for e in doc["doubts"]),
-                              tuple(doc["readable"]), tuple(doc["inequalities"]), tuple(doc["unreadable"]))
+                              tuple(doc["readable"]), tuple(doc["inequalities"]), tuple(doc["unreadable"]),
+                              dict(measured) if isinstance(measured, Mapping) else None)
     except Exception:
         return None
 
