@@ -3,6 +3,10 @@
 G5 SEAM: the `AnswerEntrypoint` (generation pin, watermarks, freshness) is consumed through the G5 types only; its
 implementation is wired after the G5 merge. Refusals carry catalogue ids; admin records name things and types, never values.
 The period and the filters a question states are read from the question text itself (the real app passes nothing else).
+
+Release (WO app2 point 5): every SQL result row of this engine goes through ONE function, `release_result` (G9 `classify_result` +
+`audit.release_rows`), with the aggregate origins read from the built query (`plan_origins`), never from a model. It runs right after
+the query, BEFORE the rows reach claims, the model draft, the answer text, the answer cache, the audit row or an export.
 """
 
 from __future__ import annotations
@@ -12,9 +16,13 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field, replace
+from numbers import Number
 from typing import Any, Callable, Collection, Mapping, Sequence
+
+from sqlglot import expressions as exp
 
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
@@ -25,11 +33,11 @@ from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
-from autorag.engine.audit import AuditStore
+from autorag.engine.audit import AuditStore, release_rows
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore
-from autorag.engine.sensitive import build_policy
+from autorag.engine.sensitive import SensitivePolicy, build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
 MSG_NOTHING_FOUND = "MSG-KNW-01"
@@ -40,6 +48,13 @@ _SCOPE, _NO_FILTERS, _ALL_DATES, _DEFAULT_PERIOD = "MSG-SEM-11", "MSG-SEM-12", "
 _ROW_LIMITED = "MSG-SEM-16"
 _ADMIN_PARAMETER = "MSG-SEM-07-ADMIN"
 _ADMIN_TYPE = "MSG-SEM-08-ADMIN"
+# M1 rule 8: two accepted ways = refusal plus this admin record. The kit text is only proposed (M1 report); until the kit step adds it,
+# the admin message is the id and its fields (`_admin_text`), never a crash.
+_ADMIN_PATH = "MSG-GRD-10-ADMIN"
+# aggregate functions of a built query (sqlglot names); a value made only by them may keep its exact number (G9 `_origin_class`)
+_COUNT_FN = "COUNT"
+_ADDITIVE_FNS = frozenset({_COUNT_FN, "SUM", "AVG"})
+_STRICT_FN = "SUM"  # COUNT mixed with SUM/AVG: stated as SUM, so EVERY column read must be plain (the stricter rule)
 _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
 _ADMIN_KEY = "message_id"
 # refusal ids whose catalogue text takes no field
@@ -73,6 +88,7 @@ class Catalogue:
     dimension_words: tuple[str, ...] = ()  # pack terms and synonyms (English) that name a dimension: "by team" is a breakdown
     dimension_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # dimension id -> pack terms/synonyms
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
+    model_fingerprint: str = ""  # M1: sha256 of the answer model; part of the answer cache key
 
 
 @dataclass(frozen=True)
@@ -122,6 +138,14 @@ class _Stop(Exception):
         self.answer = answer
 
 
+class _Moved(Exception):
+    """The generation pinned by the entrypoint is not the one the answer model was built for."""
+
+    def __init__(self, generation: int | None) -> None:
+        super().__init__(generation)
+        self.generation = generation
+
+
 class _Items:
     def __init__(self, items: Sequence[Any]) -> None:
         self._items = list(items)
@@ -139,6 +163,7 @@ class _Call:
     # the parts of the question that were recognised, by position (parameter values, names, the period, period phrases, members):
     # everything outside them must be a filler word or sign, else the question is refused (the rest rule, `_rest`)
     consumed: list[tuple[int, int]] = field(default_factory=list)
+    masked: list[tuple[str, str]] = field(default_factory=list)  # (measure label, released text) of values the release masked
 
 
 Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
@@ -149,22 +174,83 @@ def _unusable(item: Any) -> bool:
     return getattr(item, "usable", True) is False or bool(getattr(item, "unusable_reason", None))
 
 
+def _is_number(value: Any) -> bool:
+    return value is None or (isinstance(value, Number) and not isinstance(value, bool))
+
+
+def plan_origins(decision: mg.Decision, policy: SensitivePolicy) -> dict[str, dict[str, Any]]:
+    """The origin of a built query's value column, read from the plan itself (never from a model): the aggregate functions the plan
+    applies anywhere, and the release class of every column any SELECT list of the plan reads (by the column's name, the G9 floor:
+    `SensitivePolicy.release_class`). A plan without an aggregate, or without a plan, gives an empty origin: G9 hides it (secret).
+    Group columns get no origin entry: their own name and values decide."""
+    plan = decision.plan
+    if plan is None:
+        return {mg.VALUE_COLUMN: {}}
+    kinds = {node.sql_name().upper() for node in plan.find_all(exp.AggFunc)}
+    if not kinds:
+        return {mg.VALUE_COLUMN: {}}
+    if kinds == {_COUNT_FN}:
+        function = _COUNT_FN
+    elif kinds <= _ADDITIVE_FNS:
+        function = _STRICT_FN
+    else:
+        function = sorted(kinds - _ADDITIVE_FNS)[0]
+    read = {column.name for select in plan.find_all(exp.Select) for projection in select.expressions
+            for column in projection.find_all(exp.Column)}
+    return {mg.VALUE_COLUMN: {"function": function, "source_classes": {name: policy.release_class(name, ()) for name in sorted(read)}}}
+
+
+def release_result(rows: Sequence[Mapping[str, Any]], origins: Mapping[str, Mapping[str, Any]], *, policy: SensitivePolicy,
+                   audit: AuditStore | None, config_service: ConfigService | None = None) -> list[dict[str, Any]]:
+    """THE release of SQL result rows (WO app2 point 5): G9 `classify_result` (aggregate origins from the built query) and G9
+    `release_rows` (secret never released; contact data masked while privacy.mask_customer_data is on; registered hidden values
+    always). The mask setting is read now, so a saved change applies to the next answer. Every caller: see the module text."""
+    copied = [dict(row) for row in rows]
+    classes = policy.classify_result(copied, origins)
+    service = config_service or ConfigService()
+    config = service.load()
+    if audit is not None:
+        return audit.release_rows(copied, classes, config=config, config_service=service)
+    return release_rows(copied, classes, config=config, config_service=service)
+
+
+def _admin_text(message_id: str, fields: Mapping[str, str]) -> str:
+    """The catalogue text of an admin record; an id the kit does not have yet gives the id and its fields (no text in code)."""
+    try:
+        return get_message(message_id, **fields)
+    except Exception:
+        return " ".join([message_id, *(f"{key}={value}" for key, value in fields.items())])
+
+
 class AnswerEngine:
     def __init__(self, *, gate: pg.PolicyGate, cache: pg.AnswerCache, entrypoint: rc.AnswerEntrypoint, store: KnowledgeStore,
                  connector: ReadOnlySqlConnector, egress: EgressGuard, audit: AuditStore, config: EngineConfig,
                  catalogue: Catalogue, router: ar.RouterSettings | None = None, search_ignore_words: Collection[str] | None = None,
-                 today: Callable[[], _dt.date] = _dt.date.today, clock: Callable[[], float] = time.monotonic) -> None:
+                 today: Callable[[], _dt.date] = _dt.date.today, clock: Callable[[], float] = time.monotonic,
+                 catalogue_for: Callable[[int], Catalogue] | None = None, config_service: ConfigService | None = None) -> None:
+        """`catalogue_for` (M1 wiring): the catalogue of one published generation; `catalogue` is then the empty fallback."""
         self._gate, self._cache, self._entry = gate, cache, entrypoint
         self._store, self._connector, self._egress, self._audit = store, connector, egress, audit
+        self._tls = threading.local()  # the catalogue of the generation THIS answer runs on (answers may run in parallel)
         self._config, self._catalogue = config, catalogue
+        self._catalogue_for = catalogue_for
         self._router = router or ar.RouterSettings.from_config(config)
         self._ignore = tuple(config.get("answer.search_ignore_words") if search_ignore_words is None else search_ignore_words)
         self._today, self._clock = today, clock
-        service = ConfigService()
+        service = config_service or ConfigService()
+        self._service = service
         self._sensitive = build_policy(config, service)
         self._resolve = kr.ResolveSettings.from_config(service)
         self._port = int(service.engine_setting("audit", "sentinel_no_port"))
         language.load()  # start check: a missing or broken language file stops here with a clear message, never an empty list
+
+    @property
+    def _catalogue(self) -> Catalogue:
+        return getattr(self._tls, "catalogue", None) or self._base_catalogue
+
+    @_catalogue.setter
+    def _catalogue(self, value: Catalogue) -> None:
+        self._base_catalogue = value
 
     # ---- values the catalogue knows ----------------------------------------------------------------------------------------
 
@@ -192,17 +278,36 @@ class AnswerEngine:
         """`default_period`: the period was chosen by the app, not asked for; the answer says so."""
         call = _Call()
         try:
-            self._egress.ensure_healthy()
             try:
-                out = self._answer(question, principal_id, period, filters, draft, default_period and period is not None, call)
-            except _Stop as stop:
-                out = stop.answer
-            out = self._worded(out)
-        except Exception as error:
-            self._record_failure(principal_id, error, call)  # a connector, egress or store failure is written down, then still raised
-            raise
-        self._record(principal_id, out, call)
-        return out
+                self._egress.ensure_healthy()
+                try:
+                    out = self._on_generation(question, principal_id, period, filters, draft, default_period and period is not None, call)
+                except _Stop as stop:
+                    out = stop.answer
+                out = self._worded(out)
+            except Exception as error:
+                self._record_failure(principal_id, error, call)  # a connector, egress or store failure is written down, then still raised
+                raise
+            self._record(principal_id, out, call)
+            return out
+        finally:
+            self._tls.catalogue = None
+
+    def _on_generation(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
+                       filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call) -> Answer:
+        """M1 wiring: the answer model of the active generation answers. If the entrypoint pins another generation, the answer
+        starts once more on the pinned one; a second move refuses (nothing is answered from a model of another generation)."""
+        if self._catalogue_for is None:
+            return self._answer(question, principal_id, period, filters, draft, default_period, call, None)
+        generation = self._store.active_generation()
+        for _attempt in range(2):
+            self._tls.catalogue = self._catalogue_for(generation) if generation is not None else None
+            try:
+                return self._answer(question, principal_id, period, filters, draft, default_period, call, generation)
+            except _Moved as moved:
+                generation = moved.generation
+                call.left_out, call.members, call.consumed, call.masked = 0, (), [], []
+        raise _Stop(Answer(ar.REFUSAL, message_id=pg.MSG_CHANGED))
 
     def _nothing_found(self, kind: str, question: str) -> Answer:
         """MSG-KNW-01 names its subject: the question as the user wrote it, cleaned like any user text (contact values masked, hidden
@@ -220,7 +325,7 @@ class AnswerEngine:
             out = replace(out, scope=_scope(out))
         if out.admin_record and _ADMIN_KEY in out.admin_record:
             fields = {k: v for k, v in out.admin_record.items() if k != _ADMIN_KEY}
-            out = replace(out, admin_message=get_message(out.admin_record[_ADMIN_KEY], **fields))
+            out = replace(out, admin_message=_admin_text(out.admin_record[_ADMIN_KEY], fields))
         return out
 
     # ---- steps -------------------------------------------------------------------------------------------------------------
@@ -238,7 +343,8 @@ class AnswerEngine:
         raise _Stop(Answer(ar.REFUSAL, message_id=route.message_id, admin_record=record))
 
     def _answer(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
-                filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call) -> Answer:
+                filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call,
+                generation: int | None = None) -> Answer:
         first = self._route(question, ())  # language and parameter refusals need no read at all
         if self._definition_request(question, first):
             first = self._definition_text_route(question, ())
@@ -260,9 +366,12 @@ class AnswerEngine:
         # holds period, filters, today's date (a definition can expire overnight), the mask setting and the hidden-name list (an
         # answer made under other privacy settings is never served).
         hidden_key = hashlib.sha256(json.dumps(sorted(self._catalogue.hidden_names), ensure_ascii=False).encode("utf-8")).hexdigest()
-        keyed = json.dumps([question, span, applied, default_period, self._today().isoformat(), self._gate.masking(), hidden_key],
-                           ensure_ascii=False, sort_keys=True)
+        # M1: the answer model's fingerprint is part of the key, so an answer made on another model is never served
+        keyed = json.dumps([question, span, applied, default_period, self._today().isoformat(), self._gate.masking(), hidden_key,
+                            self._catalogue.model_fingerprint], ensure_ascii=False, sort_keys=True)
         handoff = self._entry.prepare(keyed, principal_id)
+        if self._catalogue_for is not None and handoff.pin.generation != generation:
+            raise _Moved(handoff.pin.generation)
         with self._store.reader_for(handoff.pin.generation) as reader:
             items = reader.read_items()
         passages, items = self._permitted_passages(items, principal_id, call)
@@ -290,10 +399,10 @@ class AnswerEngine:
                      "row_limited": any(built.row_limited for _, built in builds)}
             if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
                 raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))  # the row rule lets no row through: never a number, not even 0
-        claims = self._claims(builds, span, applied)
-        if builds and (not claims or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
+        claims = self._claims(builds, span, applied, call)
+        if builds and (not (claims or call.masked) or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
             self._rows_visible(route, builds, principal_id, period, scope)
-        if builds and (not claims or any(c.raw_value is None for c in claims)):
+        if builds and (not (claims or call.masked) or any(c.raw_value is None for c in claims)):
             # rows are visible for the period but none is left after the question's filter (SUM/AVG give NULL), or a denominator is
             # zero (NULLIF gives NULL): say so, never a blank, a 0 or a guessed number. A COUNT over no row is 0, and that 0 is right.
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, **scope))
@@ -508,7 +617,7 @@ class AnswerEngine:
         (MSG-ACC-01), which never tells whether rows exist. None at all without a row rule: no data (MSG-SEM-15), never 0."""
         for table, rows in self._row_rules(builds, principal_id).items():
             counted = mb.visible_rows(self._catalogue.model, table, period=period, row_filter=rows)
-            found = self._connector.execute_query(counted.sql(self._connector.dialect))
+            found = self._release(self._connector.execute_query(counted.sql(self._connector.dialect)), counted)
             if not (found and found[0][mg.VALUE_COLUMN]):
                 if not pg.lets_every_row(rows):  # a real row rule: never tell whether hidden rows exist
                     raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
@@ -623,6 +732,8 @@ class AnswerEngine:
             if not built.decision.allowed:
                 # only a refusal with its own admin message carries an admin record; the others are fully told by their message
                 record = {_ADMIN_KEY: _ADMIN_TYPE, **dict(built.decision.details)} if built.decision.message_id == mg.MSG_UNKNOWN_TYPE else {}
+                if built.decision.reason == mg.REASON_AMBIGUOUS:  # M1 rule 8: two accepted ways, the admin must reject one
+                    record = {_ADMIN_KEY: _ADMIN_PATH, **dict(built.decision.details)}
                 message = self._incomplete_text(dict(built.decision.details)) if built.decision.message_id == mg.MSG_INCOMPLETE \
                     else built.decision.message
                 raise _Stop(Answer(route.kind, message_id=built.decision.message_id, message=message,
@@ -672,13 +783,22 @@ class AnswerEngine:
                 phrases.append(term)
         return phrases + [value for _, value in call.members]
 
+    def _release(self, rows: Sequence[Mapping[str, Any]], decision: mg.Decision | None) -> list[dict[str, Any]]:
+        """THE release for this engine's queries (one function: `release_result`), origins from the built query."""
+        origins = plan_origins(decision, self._sensitive) if decision is not None else {}
+        return release_result(rows, origins, policy=self._sensitive, audit=self._audit, config_service=self._service)
+
     def _claims(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], span: tuple[str, str] | None,
-                applied: Mapping[str, str]) -> list[av.ClaimRecord]:
+                applied: Mapping[str, str], call: _Call) -> list[av.ClaimRecord]:
+        """Rows are released BEFORE they become claims (so before the model draft, the text, the cache and the audit). A value the
+        release masked is no number: it is shown as released, next to its measure name, and never checked or computed with."""
         claims: list[av.ClaimRecord] = []
         for spec, built in builds:
-            rows = self._connector.execute_query(built.decision.sql(self._connector.dialect))
-            claims += av.bind(rows, metric_id=spec.metric_id, unit=spec.unit, label=spec.name or spec.metric_id, filters=applied,
-                              period=span, certificate_id=built.certificate["certificate_id"])
+            rows = self._release(self._connector.execute_query(built.decision.sql(self._connector.dialect)), built.decision)
+            label = spec.name or spec.metric_id
+            call.masked += [(label, str(row.get(mg.VALUE_COLUMN))) for row in rows if not _is_number(row.get(mg.VALUE_COLUMN))]
+            claims += av.bind([row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))], metric_id=spec.metric_id, unit=spec.unit,
+                              label=label, filters=applied, period=span, certificate_id=built.certificate["certificate_id"])
         return claims
 
     def _verified(self, route: ar.Route, claims: list[av.ClaimRecord], builds: Sequence[tuple[mb.MetricSpec, mb.Built]],
@@ -686,6 +806,7 @@ class AnswerEngine:
         # G5 SEAM: masking. Text, labels, ids and citations must be built field by field from allowed columns (shared G5 function).
         settings = av.VerifierSettings.from_config(self._config)
         parts = [av.render(claims, settings)] if claims else []
+        parts += [f"{label}: {shown}" for label, shown in call.masked]  # released (masked) values: shown as released
         parts += [f"{p.text} [{p.passage_id}]" for p in found]
         rendered = "\n".join(parts)
         text = draft(rendered, claims, found) if draft else rendered

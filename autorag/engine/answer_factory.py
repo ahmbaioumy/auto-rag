@@ -3,16 +3,32 @@
 config service on every answer, the glossary and parameters come from the pack, and the member names come from the data.
 
 G5 SEAM: the entrypoint is passed in; with the G5 merge it becomes the real refresh entrypoint (see WO-G4-QA-STAMP "after G5 merge").
+
+M1 wiring (WO app2 point 4): `build_engine` without a model builds the answer model per published generation (`GenerationModels`,
+memoised by generation, pack hash, `answer.metric_ids` and the hidden names); its fingerprint is part of the answer cache key, and
+a KPI whose pack fields are not bound in that model is not in the answerable list (its words stay unknown, so it is refused).
+
+G5 STEP-2 SEAM (fails closed): g5-step2 brings the per-source snapshot and the per-column tags (`read_column_tags`). This tree has
+neither, so the generation's discovery snapshot and `answer_model.classes_from_column_info` (the temporary class map) are used; a
+generation without a readable snapshot gives an empty model, so every number is refused.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as _dt
+import json
+import re
+import threading
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from sqlglot import expressions as exp
 
 from autorag.engine import answer_engine as ae
+from autorag.engine import answer_model as am
+from autorag.engine import discovery
+from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_refresh as kref
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
@@ -29,6 +45,7 @@ _KPI_KIND = "kpi"
 _DIMENSION_KIND = "dimension"
 _MEMBER_ALIAS = "member_value"
 _SEPARATOR = "/"  # resource paths: source/schema/table/column
+_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def make_gate(config_service: ConfigService, policy_source: pg.PolicySource) -> pg.PolicyGate:
@@ -83,13 +100,16 @@ def dimension_aliases(pack: Mapping[str, Any]) -> Mapping[str, tuple[str, ...]]:
 
 
 def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.PolicyGate, principal_id: str, source_id: str,
-                 hidden_names: Collection[str] = ()) -> tuple[tuple[str, str], ...]:
+                 hidden_names: Collection[str] = (),
+                 release: Callable[[Sequence[Mapping[str, Any]]], list[dict[str, Any]]] | None = None) -> tuple[tuple[str, str], ...]:
     """(dimension id, member value) that ONE principal may see (top PM ruling, major 3):
     - a dimension column the principal may not read (no grant, DENY, a secret or customer-data tag on it or above it) is never read;
     - the principal's row rule is applied, so a value only on rows the principal may not see is not listed;
     - identifiers are quoted by the G3 plan functions (`metric_guards._table_node` / `_quote_reserved`), SQL Server gets its
       Unicode literals the same way as a plan (`Decision.sql`), and the query goes through the read-only connector and its guard;
-    - a hidden name is never listed.
+    - a hidden name is never listed;
+    - the rows go through THE release (`answer_engine.release_result`, no aggregate origin: the column's own name and values
+      decide); a value the release masks is never listed (it could only be matched as a masked token).
     Called per principal (Catalogue.member_reader), so a member list is never shared between users with different rights."""
     found: list[tuple[str, str]] = []
     for dim in model.dimensions:
@@ -103,26 +123,52 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         if rows is not None:
             query = query.where(rows.copy())
         plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
-        result = connector.execute_query(plan.sql(connector.dialect))
-        values = {str(row[_MEMBER_ALIAS]).strip() for row in result if row.get(_MEMBER_ALIAS) is not None} - {""}
+        raw = connector.execute_query(plan.sql(connector.dialect))
+        result = release(raw) if release is not None else ae.release_result(raw, {}, policy=build_policy(ConfigService().load()), audit=None)
+        released = {str(after.get(_MEMBER_ALIAS)) for before, after in zip(raw, result)
+                    if before.get(_MEMBER_ALIAS) is not None and after.get(_MEMBER_ALIAS) == before.get(_MEMBER_ALIAS)}
+        values = {value.strip() for value in released} - {""}
         visible = sorted(v for v in values if not hidden_names or pg.PolicyGate.redact_names(v, hidden_names) == v)
         found += [(dim.id, value) for value in visible]
     return tuple(found)
 
 
+def model_fingerprint(model: mg.Model) -> str:
+    """sha256 of the model's canonical JSON (names and types only), the same form as `answer_model.ModelBuild.fingerprint`."""
+    return km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
+
+
+def bound_metric_ids(pack: Mapping[str, Any], metric_ids: Sequence[str], metrics: Sequence[mb.MetricSpec],
+                     model: mg.Model) -> tuple[str, ...]:
+    """The metric ids whose pack fields are all bound in the model (M1). A KPI with an unbound field is left out of the answerable
+    list: its words stay unknown, so a question about it is refused (never planned against a guessed column)."""
+    fields = {str(f) for f in pack.get("standard_fields") or {}}
+    bound = {m.id for m in model.measures}
+    unbound = {spec.metric_id for spec in metrics
+               if (set(_TOKEN.findall(f"{spec.formula} {spec.where or ''}")) & fields) - bound}
+    return tuple(i for i in metric_ids if i not in unbound)
+
+
 def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], model: mg.Model, source_id: str,
                     connector: ReadOnlySqlConnector, gate: pg.PolicyGate, hidden_names: Sequence[str] = (),
-                    members: Sequence[tuple[str, str]] | None = None) -> ae.Catalogue:
+                    members: Sequence[tuple[str, str]] | None = None, audit: AuditStore | None = None,
+                    fingerprint: str | None = None) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
     principal on every answer."""
     answerable = mb.resolve_metric_ids(pack, tuple(config_service.load().get(_METRICS_KEY) or ()))  # setting overrides, else the pack's list
-    metric_ids = answerable.ids
+    metric_ids = bound_metric_ids(pack, answerable.ids, mb.load_metrics(pack, answerable.ids), model)
     metrics = mb.load_metrics(pack, metric_ids)
     known = tuple(members) if members is not None else ()
     hidden = tuple(hidden_names)
 
+    policy = build_policy(config_service.load(), config_service)
+
+    def release(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        return ae.release_result(rows, {}, policy=policy, audit=audit, config_service=config_service)
+
     def reader(principal_id: str) -> tuple[tuple[str, str], ...]:
-        return list_members(connector, model, gate=gate, principal_id=principal_id, source_id=source_id, hidden_names=hidden)
+        return list_members(connector, model, gate=gate, principal_id=principal_id, source_id=source_id, hidden_names=hidden,
+                            release=release)
 
     head = pack.get("pack", {}) or {}
     return ae.Catalogue(
@@ -132,15 +178,86 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         glossary_terms=glossary_terms(pack, metric_ids), dimension_words=dimension_terms(pack), dimension_aliases=dimension_aliases(pack),
         hidden_names=hidden, members=known,
         member_reader=None if members is not None else reader, admin_notices=answerable.notices,
+        model_fingerprint=fingerprint if fingerprint is not None else model_fingerprint(model),
     )
 
 
-def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], model: mg.Model, source_id: str, store: KnowledgeStore,
+def _empty_model(config_service: ConfigService) -> mg.Model:
+    """No proven knowledge: no table, so every number is refused (fail closed)."""
+    units = tuple(str(u) for u in config_service.engine_setting("answer_model", "time_units"))
+    return mg.Model(tables=(), measures=(), dimensions=(), links=(), time_units=units)
+
+
+class GenerationModels:
+    """The answer model per published generation (M1 wiring). Memoised by (generation, pack hash, `answer.metric_ids`, hidden names),
+    so a new generation, another pack or a changed measure list always builds a new model; thread-safe."""
+
+    def __init__(self, *, config_service: ConfigService, pack: Mapping[str, Any], source_id: str, store: KnowledgeStore,
+                 connector: ReadOnlySqlConnector, gate: pg.PolicyGate, audit: AuditStore | None, hidden_names: Sequence[str] = (),
+                 members: Sequence[tuple[str, str]] | None = None, confirmations: Sequence[am.Confirmation] = ()) -> None:
+        self._service, self._pack, self._source_id, self._store = config_service, pack, source_id, store
+        self._connector, self._gate, self._audit = connector, gate, audit
+        self._hidden, self._members, self._confirmations = tuple(hidden_names), members, tuple(confirmations)
+        self._pack_hash = km.sha256_hex(km.canonical_json(json.loads(json.dumps(pack, default=str))))
+        self._lock = threading.Lock()
+        self._memo: dict[tuple[Any, ...], ae.Catalogue] = {}
+
+    def empty(self) -> ae.Catalogue:
+        return self._catalogue(_empty_model(self._service), None)
+
+    def _catalogue(self, model: mg.Model, fingerprint: str | None) -> ae.Catalogue:
+        return build_catalogue(config_service=self._service, pack=self._pack, model=model, source_id=self._source_id,
+                               connector=self._connector, gate=self._gate, hidden_names=self._hidden, members=self._members,
+                               audit=self._audit, fingerprint=fingerprint)
+
+    def _snapshot(self, generation: int, reader: Any) -> discovery.Snapshot | None:
+        """G5 STEP-2 SEAM: the generation's discovery snapshot; missing or unreadable = None (empty model, fail closed)."""
+        name = kref._DISCOVERY_SNAPSHOT_NAME  # noqa: SLF001 - the one stored name; g5-step2 replaces this with per-source snapshots
+        if not (self._store.gen_dir(generation) / name).exists():
+            return None
+        try:
+            return discovery.read_snapshot(reader.read_file(name))
+        except Exception:  # a damaged snapshot proves nothing: no model, never a partial one
+            return None
+
+    def __call__(self, generation: int) -> ae.Catalogue:
+        metric_ids = tuple(self._service.load().get(_METRICS_KEY) or ())
+        key = (generation, self._pack_hash, metric_ids, self._hidden)
+        with self._lock:
+            found = self._memo.get(key)
+        if found is not None:
+            return found
+        with self._store.reader_for(generation) as reader:
+            items = reader.read_items()
+            snapshot = self._snapshot(generation, reader)
+        if snapshot is None:
+            catalogue = self.empty()
+        else:
+            classes = am.classes_from_column_info(snapshot)  # G5 STEP-2 SEAM: read_column_tags replaces this map
+            build = am.build_answer_model(items, snapshot, classes, self._pack, self._confirmations, config_service=self._service,
+                                          hidden_names=self._hidden)
+            catalogue = self._catalogue(build.model, build.fingerprint)
+        with self._lock:
+            self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
+            self._memo[key] = catalogue
+        return catalogue
+
+
+def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], source_id: str, store: KnowledgeStore,
                  connector: ReadOnlySqlConnector, egress: EgressGuard, audit: AuditStore, gate: pg.PolicyGate,
-                 entrypoint: rc.AnswerEntrypoint, hidden_names: Sequence[str] = (),
-                 members: Sequence[tuple[str, str]] | None = None,
+                 entrypoint: rc.AnswerEntrypoint, model: mg.Model | None = None, hidden_names: Sequence[str] = (),
+                 members: Sequence[tuple[str, str]] | None = None, confirmations: Sequence[am.Confirmation] = (),
                  today: Callable[[], _dt.date] = _dt.date.today) -> ae.AnswerEngine:
-    catalogue = build_catalogue(config_service=config_service, pack=pack, model=model, source_id=source_id, connector=connector,
-                                gate=gate, hidden_names=hidden_names, members=members)
+    """`model` given (tests, tools): that model for every answer. Left out (the app): the model of each published generation."""
+    per_generation: GenerationModels | None = None
+    if model is not None:
+        catalogue = build_catalogue(config_service=config_service, pack=pack, model=model, source_id=source_id, connector=connector,
+                                    gate=gate, hidden_names=hidden_names, members=members, audit=audit)
+    else:
+        per_generation = GenerationModels(config_service=config_service, pack=pack, source_id=source_id, store=store,
+                                          connector=connector, gate=gate, audit=audit, hidden_names=hidden_names, members=members,
+                                          confirmations=confirmations)
+        catalogue = per_generation.empty()
     return ae.AnswerEngine(gate=gate, cache=pg.AnswerCache(), entrypoint=entrypoint, store=store, connector=connector, egress=egress,
-                           audit=audit, config=config_service.load(), catalogue=catalogue, today=today)
+                           audit=audit, config=config_service.load(), catalogue=catalogue, today=today,
+                           catalogue_for=per_generation, config_service=config_service)
