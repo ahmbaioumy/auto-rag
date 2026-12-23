@@ -1,0 +1,60 @@
+name: Adopt UI trial
+on:
+  push:
+    branches: ['ci/adopt-*']
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ui: [vanna, chainlit]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install browser driver, take baseline
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.55.0
+          python scripts/adopt/inventory.py before
+      - name: Install candidate (exact versions)
+        if: matrix.ui == 'vanna'
+        run: python -m pip install --disable-pip-version-check "vanna[fastapi]==2.0.2"
+      - name: Install candidate (exact versions)
+        if: matrix.ui == 'chainlit'
+        run: python -m pip install --disable-pip-version-check chainlit==2.12.0 aiosqlite sqlalchemy
+      - name: Build the real vanna-chat component from source (tag v2.0.2)
+        if: matrix.ui == 'vanna'
+        run: |
+          git clone https://github.com/vanna-ai/vanna.git vanna-src
+          git -C vanna-src -c advice.detachedHead=false checkout 365d0617c1a4567ffee1b19b40c27feb4206bfcf
+          Set-Location vanna-src/frontends/webcomponent
+          if (Test-Path package-lock.json) { npm ci --no-audit --no-fund } else { npm install --no-audit --no-fund }
+          npx vite build
+          New-Item -ItemType Directory -Force ../../../scripts/adopt/static | Out-Null
+          Copy-Item dist/vanna-components.js ../../../scripts/adopt/static/
+          "component bytes: $((Get-Item dist/vanna-components.js).Length)"
+      - name: Size and licences
+        run: |
+          New-Item -ItemType Directory -Force scripts/adopt/evidence | Out-Null
+          python scripts/adopt/inventory.py after | Tee-Object scripts/adopt/evidence/${{ matrix.ui }}-inventory.txt
+      - name: Run (open, then outside blocked)
+        env:
+          TRIAL_UI: ${{ matrix.ui }}
+          HF_HUB_OFFLINE: '1'
+          PYTHONNOUSERSITE: '1'
+        run: python scripts/adopt/check.py
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: adopt-${{ matrix.ui }}-evidence
+          path: scripts/adopt/evidence/
+          if-no-files-found: warn
+          retention-days: 7
