@@ -838,6 +838,15 @@ class AnswerEngine:
             # never answer without it
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         source = cat.source_id
+        # R3: rights on EVERY table each asked measure refers to (measures, saved filter, the question's filters, the tables on
+        # the connection paths between them), for all measures before any is planned: a planner refusal may then only name
+        # tables this user may read. Without them: the general denial, no table, column or measure name.
+        referenced: set[str] = set()
+        for spec in specs:
+            tables = self._referenced_tables(spec, filters)
+            if tables and not self._gate.check(principal_id, self._table_paths(tables)).allowed:
+                raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
+            referenced |= tables
         builds = []
         for spec in sorted(specs, key=lambda m: route.metrics.index(m.metric_id)):
             built = mb.build(
@@ -845,6 +854,8 @@ class AnswerEngine:
                 source_id=source, row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"),
             )
             if not built.decision.allowed:
+                if self._names_other_table(str(built.decision.message or ""), referenced):
+                    raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))  # backstop: never the name of another table
                 # only a refusal with its own admin message carries an admin record; the others are fully told by their message
                 record = {_ADMIN_KEY: _ADMIN_TYPE, **dict(built.decision.details)} if built.decision.message_id == mg.MSG_UNKNOWN_TYPE else {}
                 if built.decision.reason == mg.REASON_AMBIGUOUS:  # M1 rule 8: two accepted ways, the admin must reject one
@@ -855,6 +866,48 @@ class AnswerEngine:
                                    admin_record=record))
             builds.append((spec, built))
         return builds
+
+    def _table_paths(self, tables: Collection[str]) -> tuple[str, ...]:
+        source = self._catalogue.source_id
+        return tuple(sorted("/".join((*((source,) if source else ()), *table.split("."))) for table in tables))
+
+    def _referenced_tables(self, spec: mb.MetricSpec, filters: Sequence[mg.Filter]) -> set[str]:
+        """The model tables one measure refers to: the homes of the measures and dimensions its formula and saved filter name, the
+        homes of the question's filter dimensions, and every table on any connection path between them (links in both directions;
+        an ambiguous or unconfirmed way counts too). Group-by dimensions do not exist in G4 (a breakdown is refused earlier)."""
+        model = self._catalogue.model
+        homes = {m.id: m.table for m in model.measures} | {d.id: d.table for d in model.dimensions}
+        names = set(re.findall(r"[A-Za-z_]\w*", f"{spec.formula} {spec.where or ''}")) | {str(f.dimension) for f in filters}
+        tables = {homes[name] for name in names if name in homes}
+        if len(tables) < 2:
+            return tables
+        neighbours: dict[str, set[str]] = {}
+        for link in model.links:
+            neighbours.setdefault(link.child_table, set()).add(link.parent_table)
+            neighbours.setdefault(link.parent_table, set()).add(link.child_table)
+        on_paths: set[str] = set()
+        ends = sorted(tables)
+        for start in ends:
+            stack: list[tuple[str, tuple[str, ...]]] = [(start, (start,))]
+            while stack:  # every simple path from `start` to another referenced table (models are small)
+                here, path = stack.pop()
+                if here != start and here in tables:
+                    on_paths.update(path)
+                    continue
+                for nxt in sorted(neighbours.get(here, ())):
+                    if nxt not in path and len(path) <= len(model.tables):
+                        stack.append((nxt, (*path, nxt)))
+        return tables | on_paths
+
+    def _names_other_table(self, text: str, allowed: Collection[str]) -> bool:
+        """A refusal text that names a model table (its name, its last part or its label) outside `allowed`."""
+        for table in self._catalogue.model.tables:
+            if table.name in allowed:
+                continue
+            for name in {table.name, table.name.split(".")[-1], table.label or ""} - {""}:
+                if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text, re.IGNORECASE):
+                    return True
+        return False
 
     def _incomplete_text(self, fields: Mapping[str, str]) -> str:
         """MSG-SEM-03 for the user: the measures' names stand where the catalogue text has table names (table names are technical)."""

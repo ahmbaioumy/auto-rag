@@ -66,9 +66,12 @@ _PACK: dict[str, Any] = {  # no validation rule: both bindings become the review
     "kpis": [
         {"id": "TOTAL_AMOUNT", "name": "total amount", "unit": "count", "formula": "SUM(amount)"},
         {"id": "TOTAL_REFUND", "name": "total refund", "unit": "count", "formula": "SUM(refund_amount)"},
+        # R3: a measure of the sale table whose saved filter is a dimension of the refund table (the two are not linked)
+        {"id": "CROSS_SALES", "name": "cross sales", "unit": "count", "formula": "SUM(amount)", "where": "refund_zone = 'West'"},
     ],
-    "answerable_metrics": ["TOTAL_AMOUNT", "TOTAL_REFUND"],
+    "answerable_metrics": ["TOTAL_AMOUNT", "TOTAL_REFUND", "CROSS_SALES"],
 }
+_CROSS_Q = "What is cross sales?"
 _NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?(?![\w.])")
 
 
@@ -413,6 +416,29 @@ class WaitingMessage(unittest.TestCase):
         self.assertEqual(other.message.replace("refund", "quorble"), unknown.message)
         self.assertNotIn("TOTAL_REFUND", other.message)
         self.assertNotIn("refund_amount", other.message)
+
+
+class PlanningRefusals(unittest.TestCase):
+    """R3: rights on every table a measure refers to are checked before planning; without them the general denial, never a
+    planner refusal that names the other table, its columns or its measures."""
+
+    def setUp(self) -> None:
+        self.app = _App(self)
+        self.app.build()
+        self.app.confirm_review()
+        self.gate, self.entry, self.answers = self.app.parts()
+
+    def test_a_measure_reading_a_table_without_rights_gets_the_general_denial(self) -> None:
+        out = self.answers.ask("cid", "c", _CROSS_Q)  # cid has the sale table only; the saved filter reads the refund table
+        self.assertEqual(out.message_id, pg.MSG_DENIED, out)
+        shown = " ".join((out.text, out.message, out.scope, *(str(v) for v in out.refused_words))).lower()
+        for name in ("refund", "refund_zone", "refund_amount", "total refund"):
+            self.assertNotIn(name, shown)
+
+    def test_with_rights_on_both_tables_the_planner_tells_why(self) -> None:
+        out = self.answers.ask("ann", "c", _CROSS_Q)
+        self.assertNotEqual(out.message_id, pg.MSG_DENIED, out)  # the planner's own refusal (the tables are not linked)
+        self.assertNotIn(str(self.app.total("sale", "amount")), out.text)
 
 
 if __name__ == "__main__":
