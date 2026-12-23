@@ -29,8 +29,10 @@ SETTING_KEYS = (
 SHAPE_ADDITIVE, SHAPE_RATIO, SHAPE_NONE = "additive", "ratio", "not_splittable"
 REASON_AGGREGATE, REASON_CONSTANT, REASON_NON_ADDITIVE, REASON_FORM = "aggregate", "constant_term", "non_additive", "form"
 STATUS_OK, STATUS_NOT_SPLITTABLE, STATUS_TOO_FEW = "ok", "not_splittable", "too_few"
-STATUS_ZERO_DENOMINATOR, STATUS_NO_CHANGE, STATUS_TOO_MANY = "zero_denominator", "no_change", "too_many_members"
+STATUS_NOT_DEFINED, STATUS_NO_CHANGE, STATUS_TOO_MANY = "not_defined", "no_change", "too_many_members"
 STATUS_BAD_ROWS, STATUS_COUNTS_MISSING = "bad_rows", "counts_missing"
+STATUS_NO_DATA, STATUS_COVERAGE_GAP, STATUS_TOTAL_MISMATCH = "no_data", "coverage_gap", "total_mismatch"
+STATUS_REFERENCE_MISSING = "reference_missing"
 FLAG_ONLY_BEFORE, FLAG_ONLY_AFTER, FLAG_FEW = "only_before", "only_after", "few"
 LEVEL_CORRELATION, LEVEL_CONTRIBUTED = "L1", "L2"
 BASELINE_SAME_WEEKDAY, BASELINE_PREVIOUS_DAY = "same_weekday_last_week", "previous_day"
@@ -47,6 +49,7 @@ class Settings:
     max_contributors: int
     min_effect_pct: float
     decimals: int
+    reference_relative_tolerance: Fraction = Fraction(0)
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,9 @@ class Split:
     contributors: tuple[Contributor, ...] = ()
     shown_rate: Fraction | None = None
     shown_mix: Fraction | None = None
+    reason: str | None = None
+    member_index: int | None = None
+    period: int | None = None
 
 
 class _No(Exception):
@@ -219,9 +225,9 @@ def formula_shape(ast: Mapping[str, Any] | None, non_additive_columns: Iterable[
 
 
 def to_fraction(value: Any) -> Fraction:
-    """A SQL result value as an exact fraction: NULL is 0, a float keeps its shown decimal digits; bool, NaN and text are refused."""
+    """A non-NULL SQL result as an exact fraction; bool, NaN and text are refused."""
     if value is None:
-        return Fraction(0)
+        raise ValueError(type(value).__name__)
     if isinstance(value, bool):
         raise ValueError(type(value).__name__)
     if isinstance(value, float):
@@ -262,14 +268,16 @@ def _units(value: Fraction, scale: int) -> int:
 
 
 def _value(lin: Mapping[str, Fraction], row: Mapping[str, Any]) -> Fraction:
-    if row and any(key not in row for key in lin):
+    if any(key not in row for key in lin):
         raise ValueError(_CONST)
-    return sum((coef * to_fraction(row.get(key)) for key, coef in lin.items()), start=Fraction(0))
+    return sum((coef * to_fraction(row[key]) for key, coef in lin.items()), start=Fraction(0))
 
 
 def split_change(shape: Shape, dimension: str, before: Mapping[Hashable, Mapping[str, Any]],
                  after: Mapping[Hashable, Mapping[str, Any]], settings: Settings,
-                 counts: tuple[Mapping[Hashable, Any], Mapping[Hashable, Any]] | None = None) -> Split:
+                 counts: tuple[Mapping[Hashable, Any], Mapping[Hashable, Any]] | None = None, *,
+                 coverage: tuple[bool, bool] = (False, False),
+                 reference_totals: tuple[Any, Any] | None = None) -> Split:
     """Exact split of one figure by the members of one dimension. `before`/`after`: member -> {term key: value};
     `counts`: rows per member in each period (required for an additive figure; a ratio uses its denominator)."""
     if shape.kind == SHAPE_NONE:
@@ -279,12 +287,42 @@ def split_change(shape: Shape, dimension: str, before: Mapping[Hashable, Mapping
         return Split(STATUS_TOO_MANY, dimension, shape.kind)
     if shape.kind == SHAPE_ADDITIVE and counts is None:
         return Split(STATUS_COUNTS_MISSING, dimension, shape.kind)
-    empty: Mapping[str, Any] = {}
+    missing = [(m, i) for m in members for i, rows in enumerate((before, after)) if m not in rows]
+    if missing and shape.kind == SHAPE_RATIO:
+        member, period = missing[0]
+        return Split(STATUS_NO_DATA, dimension, shape.kind, reason=STATUS_NO_DATA,
+                     member_index=members.index(member), period=period)
+    zeroable = shape.kind == SHAPE_ADDITIVE and all(node.get("n") in _SPLIT_AGGREGATES for node in shape.terms.values())
+    for member, period in missing:
+        if not zeroable or not coverage[period]:
+            return Split(STATUS_COVERAGE_GAP, dimension, shape.kind, reason=STATUS_COVERAGE_GAP,
+                         member_index=members.index(member), period=period)
+    all_terms = tuple(shape.terms)
+    for period, mapping in enumerate((before, after)):
+        for member, rows in mapping.items():
+            for term in all_terms:
+                if term in rows and rows[term] is None:
+                    return Split(STATUS_NO_DATA, dimension, shape.kind, reason=STATUS_NO_DATA,
+                                 member_index=members.index(member), period=period)
+    if counts is not None:
+        for period, mapping in enumerate(counts):
+            for member in members:
+                if member in mapping and mapping[member] is None:
+                    return Split(STATUS_NO_DATA, dimension, shape.kind, reason=STATUS_NO_DATA,
+                                 member_index=members.index(member), period=period)
+    def period_rows(source: Mapping[Hashable, Mapping[str, Any]], period: int) -> list[Mapping[str, Any]]:
+        return [({term: 0 for term in shape.terms} if m not in source and zeroable and coverage[period]
+                 else source.get(m, {})) for m in members]
     try:
-        top = [(_value(shape.top, before.get(m, empty)), _value(shape.top, after.get(m, empty))) for m in members]
+        before_rows, after_rows = period_rows(before, 0), period_rows(after, 1)
+        top = [(_value(shape.top, before_rows[i]), _value(shape.top, after_rows[i])) for i in range(len(members))]
         if shape.kind == SHAPE_RATIO:
-            bottom = [(_value(shape.bottom, before.get(m, empty)), _value(shape.bottom, after.get(m, empty))) for m in members]
-        support = bottom if counts is None else [(to_fraction(counts[0].get(m)), to_fraction(counts[1].get(m))) for m in members]
+            bottom = [(_value(shape.bottom, before_rows[i]), _value(shape.bottom, after_rows[i])) for i in range(len(members))]
+        support = bottom if counts is None else [
+            (to_fraction(counts[0].get(m, 0) if m not in counts[0] and coverage[0] and zeroable else counts[0].get(m)),
+             to_fraction(counts[1].get(m, 0) if m not in counts[1] and coverage[1] and zeroable else counts[1].get(m)))
+            for m in members
+        ]
     except (ValueError, ZeroDivisionError):
         return Split(STATUS_BAD_ROWS, dimension, shape.kind)
     totals = (sum((s[0] for s in support), start=Fraction(0)), sum((s[1] for s in support), start=Fraction(0)))
@@ -295,7 +333,7 @@ def split_change(shape: Shape, dimension: str, before: Mapping[Hashable, Mapping
         whole = (sum((b[0] for b in bottom), start=Fraction(0)), sum((b[1] for b in bottom), start=Fraction(0)))
         if 0 in whole or any(b[0] < 0 or b[1] < 0 or (b[0] == 0 and t[0] != 0) or (b[1] == 0 and t[1] != 0)
                              for t, b in zip(top, bottom)):
-            return Split(STATUS_ZERO_DENOMINATOR, dimension, shape.kind, support=totals)
+            return Split(STATUS_NOT_DEFINED, dimension, shape.kind, support=totals, reason=STATUS_NOT_DEFINED)
         figure = (sum((t[0] for t in top), start=Fraction(0)) / whole[0], sum((t[1] for t in top), start=Fraction(0)) / whole[1])
         parts = []
         for t, b in zip(top, bottom):
@@ -306,6 +344,46 @@ def split_change(shape: Shape, dimension: str, before: Mapping[Hashable, Mapping
             r0, r1 = (r0 or Fraction(0)), (r1 or Fraction(0))
             rate, mix = (w0 + w1) / 2 * (r1 - r0), (w1 - w0) * (r0 + r1) / 2
             parts.append((rate + mix, rate, mix))
+    if reference_totals is None:
+        return Split(STATUS_REFERENCE_MISSING, dimension, shape.kind, reason=STATUS_REFERENCE_MISSING)
+
+    def matches_reference(actual: Fraction, raw_reference: Any, source: Mapping[Hashable, Mapping[str, Any]],
+                          terms: Iterable[str]) -> bool:
+        reference = to_fraction(raw_reference)
+        observed_float = isinstance(raw_reference, float) or any(
+            isinstance(row.get(term), float) for row in source.values() for term in terms
+        )
+        if not observed_float:
+            return actual == reference
+        tolerance = settings.reference_relative_tolerance * max(abs(reference), abs(actual))
+        return abs(actual - reference) <= tolerance
+
+    if shape.kind == SHAPE_RATIO:
+        try:
+            ref_pairs = tuple(tuple(pair) for pair in reference_totals)
+            if len(ref_pairs) != 2 or any(len(pair) != 2 for pair in ref_pairs):
+                raise ValueError(_CONST)
+            actual_pairs = tuple((sum((t[i] for t in top), Fraction(0)), sum((b[i] for b in bottom), Fraction(0)))
+                                 for i in (0, 1))
+            sources = (before, after)
+            term_sets = (shape.top, shape.bottom)
+            for period in (0, 1):
+                for index in (0, 1):
+                    if not matches_reference(actual_pairs[period][index], ref_pairs[period][index],
+                                             sources[period], term_sets[index]):
+                        return Split(STATUS_TOTAL_MISMATCH, dimension, shape.kind, reason=STATUS_TOTAL_MISMATCH)
+        except (ValueError, TypeError):
+            return Split(STATUS_BAD_ROWS, dimension, shape.kind, reason=STATUS_BAD_ROWS)
+    else:
+        try:
+            references = tuple(reference_totals)
+            if len(references) != 2:
+                raise ValueError(_CONST)
+            for period in (0, 1):
+                if not matches_reference(figure[period], references[period], (before, after)[period], shape.terms):
+                    return Split(STATUS_TOTAL_MISMATCH, dimension, shape.kind, reason=STATUS_TOTAL_MISMATCH)
+        except (ValueError, TypeError):
+            return Split(STATUS_BAD_ROWS, dimension, shape.kind, reason=STATUS_BAD_ROWS)
     scale = 10 ** settings.decimals
     shown_before, shown_after = Fraction(_units(figure[0], scale), scale), Fraction(_units(figure[1], scale), scale)
     common = {"before": figure[0], "after": figure[1], "shown_before": shown_before, "shown_after": shown_after,

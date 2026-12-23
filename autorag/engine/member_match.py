@@ -1,7 +1,7 @@
 """Card M4: different spellings of one member across a pair of columns already known to hold the same thing.
 
-- Two values match automatically only when their normalised keys are equal (NFKC, case fold, every white-space, Unicode
-  punctuation and invisible format character removed) and each key occurs exactly once on BOTH sides.
+- Two values match automatically only when their keys differ by case or ordinary spaces and each key occurs exactly once
+  on BOTH sides, after the caller confirms the link between the columns.
 - Everything else is a proposal for the admin (shown once, id = HMAC); code never pairs columns by value overlap.
 - An admin confirmation is stored as an admin item holding only HMAC-SHA256 digests of the two raw values (key passed in,
   from the install vault); undo is a later admin item that supersedes it.
@@ -19,19 +19,24 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
 KIND_MATCH, KIND_UNDO, OWNER_ADMIN = "member_match", "member_match_undo", "admin"
-PROPOSAL_NOT_UNIQUE, PROPOSAL_CODE_NAME, PROPOSAL_GLOSSARY = "not_unique", "code_name", "glossary"
+PROPOSAL_NOT_UNIQUE, PROPOSAL_CODE_NAME, PROPOSAL_GLOSSARY, PROPOSAL_LINK_UNCONFIRMED = "not_unique", "code_name", "glossary", "link_unconfirmed"
+PROPOSAL_DIFFERENT_NAME = "different_name"
+LINK_CONFIRMATION_QUESTION = "MSG-MEM-LINK-01"
 FOUND, NOT_FOUND, AMBIGUOUS, UNUSABLE = "found", "not_found", "ambiguous", "unusable"
 REFUSAL_KEY = "MSG-MEM-01"
 _SEP = "\x1f"
-_PUNCTUATION, _FORMAT = "P", "Cf"
 _ENCODING = "utf-8"
 
 
 def normalise(value: str) -> str:
-    """Matching key of one member spelling ("Dubai Site", "Dubai-Site" and "dubai  site" give one key)."""
-    text = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", value).casefold())
-    return "".join(ch for ch in text if not (ch.isspace() or unicodedata.category(ch)[0] == _PUNCTUATION
-                                             or unicodedata.category(ch) == _FORMAT))
+    """Matching key for capitalization and ordinary-space differences only."""
+    return "".join(value.lower().split(" "))
+
+
+def _proposal_key(value: str) -> str:
+    text = unicodedata.normalize("NFKC", value).casefold()
+    return "".join(ch for ch in text if not (ch.isspace() or unicodedata.category(ch)[0] == "P"
+                                             or unicodedata.category(ch) == "Cf"))
 
 
 def _mac(key: bytes, *parts: str) -> str:
@@ -52,11 +57,17 @@ class Proposal:
     left: tuple[str, ...]
     right: tuple[str, ...]
     pid: str
+    question_id: str | None = None
+    equal_count: int = 0
+    examples: tuple[tuple[str, str], ...] = ()
 
 
-def _proposal(key: bytes, kind: str, columns: tuple[str, str], left: Iterable[str], right: Iterable[str]) -> Proposal:
+def _proposal(key: bytes, kind: str, columns: tuple[str, str], left: Iterable[str], right: Iterable[str], *,
+              question_id: str | None = None, equal_count: int = 0,
+              examples: Iterable[tuple[str, str]] = ()) -> Proposal:
     left_t, right_t = tuple(sorted(left)), tuple(sorted(right))
-    return Proposal(kind, columns, left_t, right_t, _mac(key, kind, *columns, *left_t, _SEP, *right_t))
+    return Proposal(kind, columns, left_t, right_t, _mac(key, kind, *columns, *left_t, _SEP, *right_t),
+                    question_id, equal_count, tuple(examples))
 
 
 def pair_proposals(key: bytes, columns: tuple[str, str], pairs: Iterable[tuple[str, str]], kind: str) -> list[Proposal]:
@@ -107,6 +118,8 @@ class Resolution:
     admin: int
     unusable: tuple[str, ...]
     proposals: tuple[Proposal, ...]
+    unmatched_left: tuple[str, ...] = ()
+    unmatched_right: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -118,8 +131,12 @@ class Lookup:
 
 
 def resolve(key: bytes, columns: tuple[str, str], left_values: Iterable[str | None], right_values: Iterable[str | None],
-            admin_items: Sequence[Mapping[str, Any]] = ()) -> Resolution:
+            admin_items: Sequence[Mapping[str, Any]] = (), *, link_confirmed: bool = False,
+            max_proposals: int, max_question_examples: int) -> Resolution:
     """Matches between the two columns for this answer: automatic ones (unique on both sides) plus admin matches in force."""
+    if (type(max_proposals) is not int or max_proposals < 0 or
+            type(max_question_examples) is not int or max_question_examples < 0):
+        raise ValueError(REFUSAL_KEY)
     sides = (frozenset(v for v in left_values if v is not None), frozenset(v for v in right_values if v is not None))
     keys: tuple[dict[str, set[str]], dict[str, set[str]]] = ({}, {})
     for s, raws in enumerate(sides):
@@ -138,8 +155,24 @@ def resolve(key: bytes, columns: tuple[str, str], left_values: Iterable[str | No
         parent[find(a)] = find(b)
 
     auto = 0
+    proposals: list[Proposal] = []
+    if not link_confirmed and max_proposals:
+        equal_keys = sorted(set(keys[0]) & set(keys[1]))
+        examples = tuple((min(keys[0][k]), min(keys[1][k])) for k in equal_keys[:max_question_examples])
+        proposals.append(_proposal(key, PROPOSAL_LINK_UNCONFIRMED, columns,
+                                   (left for left, _ in examples), (right for _, right in examples),
+                                   question_id=LINK_CONFIRMATION_QUESTION, equal_count=len(equal_keys), examples=examples))
+    right_by_proposal_key: dict[str, list[str]] = {}
+    for raw in sides[1]:
+        right_by_proposal_key.setdefault(_proposal_key(raw), []).append(raw)
+    if link_confirmed:
+        for left in sorted(sides[0]):
+            fuzzy_key = _proposal_key(left)
+            for right in sorted(right_by_proposal_key.get(fuzzy_key, ())):
+                if normalise(left) != normalise(right) and len(proposals) < max_proposals:
+                    proposals.append(_proposal(key, PROPOSAL_DIFFERENT_NAME, columns, (left,), (right,)))
     for k in sorted(set(keys[0]) & set(keys[1])):
-        if len(keys[0][k]) == 1 and len(keys[1][k]) == 1:
+        if link_confirmed and len(keys[0][k]) == 1 and len(keys[1][k]) == 1:
             join((0, next(iter(keys[0][k]))), (1, next(iter(keys[1][k]))))
             auto += 1
     digests = [{value_hmac(key, columns[s], raw): raw for raw in sides[s]} for s in (0, 1)]
@@ -160,14 +193,23 @@ def resolve(key: bytes, columns: tuple[str, str], left_values: Iterable[str | No
         admin += 1
     roots: dict[tuple[int, str], int] = {}
     component = {node: roots.setdefault(find(node), len(roots)) for node in sorted(parent)}
-    proposals = []
+    proposals = [p for p in proposals if not p.left or not p.right or not all(
+        component[(0, left)] == component[(1, right)] for left in p.left for right in p.right
+        if (0, left) in component and (1, right) in component
+    )]
     for k in sorted(set(keys[0]) | set(keys[1])):
         left, right = keys[0].get(k, set()), keys[1].get(k, set())
         nodes = [(0, r) for r in left] + [(1, r) for r in right]
-        if (len(left) > 1 or len(right) > 1) and len({component[n] for n in nodes}) > 1:
-            proposals.append(_proposal(key, PROPOSAL_NOT_UNIQUE, columns, left, right))
+        if link_confirmed and (len(left) > 1 or len(right) > 1) and len({component[n] for n in nodes}) > 1:
+            if len(proposals) < max_proposals:
+                proposals.append(_proposal(key, PROPOSAL_NOT_UNIQUE, columns, left, right))
     frozen = tuple({k: frozenset(v) for k, v in side.items()} for side in keys)
-    return Resolution(columns, frozen, component, frozenset(blocked), auto, admin, tuple(unusable), tuple(proposals))  # type: ignore[arg-type]
+    left_components = {component[(0, v)] for v in sides[0]}
+    right_components = {component[(1, v)] for v in sides[1]}
+    unmatched_left = tuple(sorted(v for v in sides[0] if component[(0, v)] not in right_components))
+    unmatched_right = tuple(sorted(v for v in sides[1] if component[(1, v)] not in left_components))
+    return Resolution(columns, frozen, component, frozenset(blocked), auto, admin, tuple(unusable), tuple(proposals),
+                      unmatched_left, unmatched_right)  # type: ignore[arg-type]
 
 
 def lookup(res: Resolution, text: str) -> Lookup:
@@ -188,7 +230,7 @@ def lookup(res: Resolution, text: str) -> Lookup:
     return Lookup(FOUND, {res.columns[s]: tuple(sorted(raw for side, raw in members if side == s)) for s in (0, 1)})
 
 
-def case_map(res: Resolution, side: int) -> tuple[dict[str, str], bool]:
+def shown_names(res: Resolution, side: int) -> tuple[dict[str, str], bool]:
     """Raw spelling -> shown name for one side, for grouping two figures over a shared dimension (shown name: the smallest
     spelling on the second column, else on the first). The flag is True when any name is ambiguous: the caller must refuse."""
     ambiguous = bool(res.blocked) or any(len({res.component[(s, raw)] for raw in raws}) > 1
@@ -206,4 +248,5 @@ def case_map(res: Resolution, side: int) -> tuple[dict[str, str], bool]:
 
 def audit_summary(res: Resolution) -> dict[str, int]:
     """Counts only: no value, key or digest of a value goes to the audit or the logs."""
-    return {"auto": res.auto, "admin": res.admin, "unusable": len(res.unusable), "proposals": len(res.proposals)}
+    return {"auto": res.auto, "admin": res.admin, "unusable": len(res.unusable), "proposals": len(res.proposals),
+            "unmatched_left": len(res.unmatched_left), "unmatched_right": len(res.unmatched_right)}
