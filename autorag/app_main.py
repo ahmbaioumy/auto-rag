@@ -1,0 +1,210 @@
+"""The app in one process (WO-APP3 point H). Start order: egress guard -> settings -> audit -> stores -> knowledge -> gate -> engine ->
+web server on 127.0.0.1; stop in the reverse order.
+
+The web server is made by a factory that is passed in (`ServerFactory`), so this file needs no web framework and is testable
+without one. The server gets `AppParts`; its chat route calls `parts.answers.ask(principal_id, conversation_id, question)`.
+A first start without any user issues the one-time first-admin token (owner-only file, `BootstrapManager`) and tells the server to
+show the existing first-run page; the token, any password and the session key are never logged, printed or put on a command line
+(the session key lives in the OS vault).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import logging
+import os
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any, Protocol
+
+import yaml
+
+from autorag.engine import answer_engine as ae
+from autorag.engine import answer_factory as af
+from autorag.engine import app_sources as src
+from autorag.engine import discovery
+from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_refresh as kref
+from autorag.engine import pack_validator
+from autorag.engine.audit import AuditStore
+from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
+from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
+from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.rights import AuthAcl, AuthPolicySource
+
+_LOG = logging.getLogger("autorag.app")
+_SEC = "g9_security"
+_APP = "app_main"
+STEPS = ("egress", "settings", "audit", "stores", "knowledge", "gate", "engine", "server")
+
+
+class Server(Protocol):
+    def serve(self) -> None: ...  # blocks until the server is told to stop
+
+    def shutdown(self) -> None: ...
+
+
+@dataclasses.dataclass
+class AppParts:
+    config: EngineConfig
+    config_service: ConfigService
+    egress: EgressGuard
+    audit: AuditStore
+    auth: AuthStore
+    store: KnowledgeStore
+    answers: Answers
+    bootstrap: BootstrapManager
+    first_run: bool
+    host: str
+    port: int
+    source: kb.KnowledgeSource | None = None
+
+
+ServerFactory = Callable[[AppParts], Server]
+
+
+class Answers:
+    """The one call the web server makes. `conversation_id` is kept for the chat page; follow-up memory is a later step."""
+
+    def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None) -> None:
+        self._engine, self._refusal = engine, refusal
+
+    def ask(self, principal_id: str, conversation_id: str, question: str) -> ae.Answer:
+        if self._engine is None:  # no usable source in the settings: never a number
+            return ae.Answer("refused", message_id=self._refusal)
+        return self._engine.answer(question, principal_id)
+
+
+def load_pack(cfg: EngineConfig) -> tuple[Mapping[str, Any], Path | None]:
+    """The active domain pack (`knowledge.active_domain_pack` in `knowledge.domain_packs_folder`); none or invalid = an empty pack
+    (no measure, so every number is refused)."""
+    name = str(cfg.get("knowledge.active_domain_pack") or "")
+    if not name:
+        return {}, None
+    folder = Path(str(cfg.get("knowledge.domain_packs_folder"))) / name
+    check = pack_validator.validate_pack(folder)
+    if not check.valid:
+        _LOG.error("pack_invalid pack=%s", check.pack_id or name)
+        return {}, None
+    manifest = yaml.safe_load((folder / "manifest.yaml").read_text(encoding="utf-8"))
+    pack = dict(yaml.safe_load((folder / str(manifest["files"]["definitions"])).read_text(encoding="utf-8")) or {})
+    pack.setdefault("pack", {"id": check.pack_id, "version": check.version})
+    return pack, folder
+
+
+def _codec(vault: Any, cfg: EngineConfig, svc: ConfigService) -> SessionTokenCodec:
+    slot = str(svc.engine_setting(_SEC, "session_key_slot"))
+    raw = vault.get(slot)
+    if not raw:
+        raw = generate_signing_key(svc).hex()
+        vault.set(slot, raw)
+    return SessionTokenCodec(bytes.fromhex(raw), cfg, config_service=svc)
+
+
+def app_root(svc: ConfigService) -> Path:
+    """%<discovery_report.default_base_env>%\\<app_main.app_folder> (the user's own app data folder; no admin rights needed)."""
+    base = os.environ.get(str(svc.engine_setting("discovery_report", "default_base_env")))
+    return (Path(base) if base else Path.home()) / str(svc.engine_setting(_APP, "app_folder"))
+
+
+def _under(root: Path, value: Any) -> Path:
+    path = Path(str(value))
+    return path if path.is_absolute() else root / path
+
+
+def _active_snapshot(store: KnowledgeStore, generation: int | None) -> discovery.Snapshot | None:
+    if generation is None or not (store.gen_dir(generation) / kb.SNAPSHOT_FILE).exists():
+        return None
+    try:
+        with store.reader_for(generation) as reader:
+            return discovery.read_snapshot(reader.read_file(kb.SNAPSHOT_FILE))
+    except Exception:
+        return None
+
+
+def run(server_factory: ServerFactory, *, config_service: ConfigService | None = None, config: EngineConfig | None = None,
+        data_dir: Path | None = None, vault: Any | None = None, pack_loader: Callable[[EngineConfig], tuple[Mapping[str, Any], Path | None]]
+        = load_pack, watchdog: bool = True, on_step: Callable[[str], None] | None = None) -> int:
+    """Start, serve until the server stops, stop cleanly. 0 = stopped normally, 1 = a start step failed (message id logged)."""
+    step_done = on_step or (lambda _name: None)
+    svc = config_service or ConfigService()
+    with contextlib.ExitStack() as stack:
+        step = STEPS[0]
+        try:
+            cfg = config or svc.load()  # file read only: the guard needs the settings to know what is allowed
+            root = Path(data_dir) if data_dir is not None else app_root(svc)
+            logs = _under(root, cfg.get("logging.folder"))
+            logs.mkdir(parents=True, exist_ok=True)
+            egress = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=logs / str(svc.engine_setting(_APP, "audit_file")),
+                                             last_block_path=logs / str(svc.engine_setting(_APP, "egress_block_file")))
+            stack.enter_context(egress.socket_guard.intercept_sockets())
+            if watchdog:
+                egress.start_watchdog()
+                stack.callback(egress.stop_watchdog)
+            step_done(step)
+            step = STEPS[1]
+            host, port = str(cfg.get("network.engine_host")), int(cfg.get("network.engine_port"))
+            if host != str(svc.safety_floor("network.engine_host")):  # OWN-15: 127.0.0.1 only, no LAN hosting
+                raise PermissionError("network.engine_host")
+            step_done(step)
+            step = STEPS[2]
+            audit = AuditStore(logs / str(svc.engine_setting(_APP, "audit_file")))  # the file the egress guard writes too
+            step_done(step)
+            step = STEPS[3]
+            keys = vault if vault is not None else KeyringVault(str(svc.engine_setting(_SEC, "keyring_service")))
+            auth = AuthStore(root / str(svc.engine_setting(_APP, "auth_file")), cfg, config_service=svc, codec=_codec(keys, cfg, svc), audit_store=audit,
+                             ledger_vault=keys)
+            settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))
+            store = KnowledgeStore(settings)
+            step_done(step)
+            step = STEPS[4]
+            pack, pack_dir = pack_loader(cfg)
+            source, refusal = None, None
+            try:
+                source = src.knowledge_source(cfg, svc, audit=audit, egress=egress)
+            except src.SourceRefused as exc:
+                refusal = exc.message_id
+                _LOG.warning("source_refused message_id=%s", exc.message_id)
+            if source is not None and store.active_generation() is None:  # first start: build once; a failure keeps nothing half-made
+                try:
+                    kb.build_knowledge(source, store=store, config_service=svc, config=cfg, audit_store=audit,
+                                       pack_dirs=[pack_dir] if pack_dir else (), pack=pack or None)
+                except kb.BuildFailed as exc:
+                    _LOG.error("build_failed step=%s error_type=%s", exc.step, exc.error_type)
+            generation = store.active_generation()
+            hidden = kb.read_hidden_names(store, generation) if generation is not None else ()
+            snapshot = _active_snapshot(store, generation)
+            step_done(step)
+            step = STEPS[5]
+            gate = af.make_gate(svc, AuthPolicySource(auth))
+            step_done(step)
+            step = STEPS[6]
+            engine = None
+            if source is not None:
+                connector = source.connect(list(src.answer_tables(cfg, snapshot, hidden)))
+                stack.callback(connector.close)
+                entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=svc)  # type: ignore[arg-type]
+                engine = af.build_engine(config_service=svc, pack=pack, source_id=source.source_id, store=store, connector=connector,
+                                         egress=egress, audit=audit, gate=gate, entrypoint=entrypoint, hidden_names=hidden)
+            step_done(step)
+            step = STEPS[7]
+            bootstrap = BootstrapManager(auth, root / str(svc.engine_setting(_APP, "first_admin_token_file")), cfg, config_service=svc)
+            first_run = bootstrap.required()
+            if first_run:
+                bootstrap.issue()  # owner-only file; the first-run page asks for it. Never logged.
+                _LOG.warning("first_run message_id=MSG-ACC-05")
+            parts = AppParts(cfg, svc, egress, audit, auth, store, Answers(engine, refusal), bootstrap, first_run, host, port, source)
+            server = server_factory(parts)
+            stack.callback(server.shutdown)
+            step_done(step)
+        except Exception as exc:
+            _LOG.error("start_failed step=%s error_type=%s", step, type(exc).__name__)
+            return 1
+        try:
+            server.serve()
+        except KeyboardInterrupt:
+            pass
+    return 0

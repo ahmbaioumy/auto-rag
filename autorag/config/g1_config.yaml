@@ -739,3 +739,12 @@ appcontainer_worker:
     update_attr_handles: "UpdateProcThreadAttribute(HANDLE_LIST) failed"
     create_process: "CreateProcessW failed"
     resume_thread: "ResumeThread failed"
+
+# ---- WO-APP3 H: app start (engine-internal file names, not admin settings). The base is %<default_base_env>%\<app_folder>;
+# a relative knowledge.store_folder or logging.folder is placed under it (config.schema.yaml: "the exact base is set by the engine").
+app_main:
+  app_folder: AutoRAG
+  audit_file: audit.sqlite
+  egress_block_file: last_egress_block.json
+  auth_file: auth_acl.sqlite
+  first_admin_token_file: first_admin.token
