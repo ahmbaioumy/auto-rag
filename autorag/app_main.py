@@ -172,7 +172,13 @@ class Answers:
         return mask, hidden
 
     def _columns(self, generation: int, resources: Sequence[str]) -> str:
-        return kref.used_column_key(self._entry.store, generation, resources)
+        """The classification key of the columns used: the G5 tags and the admin's accepted review tags of `generation`."""
+        store = self._entry.store
+        with store.reader_for(generation) as reader:
+            items = reader.read_items()
+        sources = {str(r).split("/", 1)[0] for r in resources}
+        accepted = {sid: dict(src_review.accepted(items, sid).get("columns") or {}) for sid in sources}
+        return kref.used_column_key(store, generation, resources, accepted)
 
     def _still_valid(self, principal_id: str, record: _Release) -> bool:
         if record.state != self._state():

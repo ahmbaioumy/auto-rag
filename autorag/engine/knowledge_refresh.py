@@ -298,9 +298,12 @@ class _Release:
     reader: ks.Reader | None
 
 
-def used_column_key(store: ks.KnowledgeStore, generation: int, resources: Collection[str]) -> str:
+def used_column_key(store: ks.KnowledgeStore, generation: int, resources: Collection[str],
+                    accepted: Mapping[str, Mapping[str, str]] | None = None) -> str:
     """One key for the classification of the columns an answer read, in `generation`. `resources` are ACL paths
-    (source/table parts/column); a column found in no classification counts as `unchecked`. Equal keys = the same tags."""
+    (source/table parts/column); a column found in no classification counts as `unchecked`. `accepted`: per source the column
+    tags of the admin's accepted review (they decide where the G5 tag is `unchecked`). Equal keys = the same tags."""
+    chosen = accepted or {}
     tags_of: dict[str, dict[str, str]] = {}
     rows: list[list[Any]] = []
     for path in sorted({str(r) for r in resources}):
@@ -315,7 +318,7 @@ def used_column_key(store: ks.KnowledgeStore, generation: int, resources: Collec
         for key, tag in tags_of[source].items():
             home, _, name = key.rpartition(COLUMN_PATH_SEPARATOR)
             if name == column and (home == table or home.endswith("." + table)):
-                found.append(tag)
+                found.append(f"{tag}|{(chosen.get(source) or {}).get(key, '')}")
         rows.append([path, sorted(found) or [TAG_UNCHECKED]])
     return hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
