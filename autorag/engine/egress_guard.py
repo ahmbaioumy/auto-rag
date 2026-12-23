@@ -235,6 +235,7 @@ class LoopbackForwarder:
             else float(svc.load().get("sources.query_timeout_sec"))
         )
         self._join_timeout_sec = float(svc.engine_setting("egress", "forwarder_join_timeout_sec"))
+        self._session_poll_sec = float(svc.engine_setting("egress", "forwarder_session_poll_sec"))
         self._counter = TdsTlsStreamCounter(config_service=svc)
         self._lock = threading.Lock()
         self._accepted = 0
@@ -333,13 +334,13 @@ class LoopbackForwarder:
             for t in threads:
                 t.start()
             if self._stop_event.is_set():  # stop() ran before the sockets were registered
-                raise OSError("forwarder stopped")
+                raise ConnectionAbortedError
             while not (done[0].is_set() or done[1].is_set()):
-                time.sleep(0.05)  # no lifetime limit: ends when one direction ends or stop() shuts the sockets
+                time.sleep(self._session_poll_sec)  # no lifetime limit: ends when one direction ends or stop() shuts the sockets
             while not (done[0].is_set() and done[1].is_set()) and not self._stop_event.is_set():
                 if time.monotonic() - activity[0] > self._join_timeout_sec:
                     break  # the other direction went quiet after the first one ended: bounded wait, then close
-                time.sleep(0.05)
+                time.sleep(self._session_poll_sec)
         except OSError:
             pass
         finally:

@@ -106,7 +106,7 @@ class TestForwarderSession(unittest.TestCase):
         self.assertEqual(_recv_exact(client, 6), b"answer")
 
     def test_stop_during_silence_ends_the_session_within_a_second_and_leaves_no_thread(self) -> None:
-        before = threading.active_count()
+        before = set(threading.enumerate())
         server = _FakeServer(_echo)
         self.addCleanup(server.close)
         forwarder = LoopbackForwarder("127.0.0.1", server.port, connect_timeout_sec=_CONNECT)
@@ -127,9 +127,9 @@ class TestForwarderSession(unittest.TestCase):
         forwarder.close()
         server.close()
         deadline = time.monotonic() + 3.0
-        while threading.active_count() > before and time.monotonic() < deadline:
+        while (set(threading.enumerate()) - before) and time.monotonic() < deadline:
             time.sleep(0.05)
-        self.assertEqual(threading.active_count(), before)
+        self.assertEqual(set(threading.enumerate()) - before, set())  # no thread of ours left behind (others' threads do not count)
 
     def test_half_close_the_rest_of_the_answer_arrives_completely(self) -> None:
         answer = [b"a" * 100, b"b" * 100, b"c" * 100]
@@ -153,7 +153,7 @@ class TestForwarderSession(unittest.TestCase):
         self.assertEqual(received, b"".join(answer))
 
     def test_threads_before_equal_threads_after_a_normal_session(self) -> None:
-        before = threading.active_count()
+        before = set(threading.enumerate())
         server = _FakeServer(_echo)
         forwarder = LoopbackForwarder("127.0.0.1", server.port, connect_timeout_sec=_CONNECT)
         client = socket.create_connection((forwarder.listen_host, forwarder.listen_port), timeout=10)
@@ -164,9 +164,9 @@ class TestForwarderSession(unittest.TestCase):
         forwarder.close()
         server.close()
         deadline = time.monotonic() + 3.0
-        while threading.active_count() > before and time.monotonic() < deadline:
+        while (set(threading.enumerate()) - before) and time.monotonic() < deadline:
             time.sleep(0.05)
-        self.assertEqual(threading.active_count(), before)
+        self.assertEqual(set(threading.enumerate()) - before, set())  # no thread of ours left behind (others' threads do not count)
 
 
 if __name__ == "__main__":
