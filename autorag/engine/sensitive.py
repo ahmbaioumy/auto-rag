@@ -191,19 +191,27 @@ class SensitivePolicy:
         distinct_share = len(set(sample)) / len(sample)
         return coded / len(sample) >= self._min_share and distinct_share >= float(min_distinct_share)
 
-    def mask_text(self, text: str) -> str:
-        """Mask email/phone/card/hash/ID substrings inside free text (view text, comments, samples)."""
-        original = str(text)
-        norm = normalize_digits(original)
+    def match_spans(self, text: str) -> list[tuple[int, int]]:
+        """Every single match (start, end) of the masking patterns, sorted, in positions of ``text`` itself.
+
+        This is the one core of ``mask_text``: digits are normalised 1:1 (same length), so no position moves.
+        """
+        norm = normalize_digits(str(text))
         spans: list[tuple[int, int]] = []
         for pat in self._value_patterns.values():
             spans.extend((m.start(), m.end()) for m in pat.finditer(norm))
         for m in self._card.finditer(norm):
             if luhn_valid(re.sub(r"\D", "", m.group(0))):
                 spans.append((m.start(), m.end()))
+        spans.sort()
+        return spans
+
+    def mask_text(self, text: str) -> str:
+        """Mask email/phone/card/hash/ID substrings inside free text (view text, comments, samples)."""
+        original = str(text)
+        spans = self.match_spans(original)
         if not spans:
             return original
-        spans.sort()
         merged: list[list[int]] = []
         for start, end in spans:
             if merged and start <= merged[-1][1]:

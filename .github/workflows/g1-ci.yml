@@ -25,6 +25,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
 
       - name: Run model-free synthetic tests and kit checks (offline env)
         shell: pwsh

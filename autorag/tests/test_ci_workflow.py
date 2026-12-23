@@ -13,6 +13,7 @@ import yaml
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _WORKFLOW_PATH = _REPO_ROOT / ".github" / "workflows" / "g1-ci.yml"
 _REQUIREMENTS_CI_PATH = _REPO_ROOT / "autorag" / "requirements-ci.txt"
+_REQUIREMENTS_NODEPS_PATH = _REPO_ROOT / "autorag" / "requirements-nodeps.txt"
 _OFFLINE_MANIFEST_PATH = _REPO_ROOT / "autorag" / "manifests" / "offline_manifest.json"
 
 _SHA40_RE = re.compile(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-/]+@[0-9a-f]{40}$")
@@ -119,6 +120,8 @@ class TestCIWorkflow(unittest.TestCase):
         self.assertIn("--require-hashes", raw)
         self.assertIn("--only-binary=:all:", raw)
         self.assertIn("-r autorag/requirements-ci.txt", raw)
+        self.assertIn("--no-deps", raw)
+        self.assertIn("-r autorag/requirements-nodeps.txt", raw)
         setup_runs = [
             str(step.get("run", ""))
             for job in wf.get("jobs", {}).values()
@@ -126,12 +129,58 @@ class TestCIWorkflow(unittest.TestCase):
             if "pip install" in str(step.get("run", ""))
         ]
         self.assertTrue(setup_runs, "Expected a pip install step")
-        for cmd in setup_runs:
-            self.assertIn("--require-hashes", cmd)
-            self.assertIn("--only-binary=:all:", cmd)
-            self.assertIn("-r autorag/requirements-ci.txt", cmd)
+        pip_lines = [
+            line.strip()
+            for cmd in setup_runs
+            for line in cmd.splitlines()
+            if "pip install" in line
+        ]
+        self.assertTrue(pip_lines, "Expected at least one pip install command line")
+        for line in pip_lines:
+            self.assertIn("--require-hashes", line)
+            self.assertIn("--only-binary=:all:", line)
+            self.assertTrue(
+                "-r autorag/requirements-ci.txt" in line or "-r autorag/requirements-nodeps.txt" in line,
+                f"Every pip install line must target autorag/requirements-ci.txt or autorag/requirements-nodeps.txt: {line}",
+            )
+        ci_lines = [line for line in pip_lines if "-r autorag/requirements-ci.txt" in line]
+        nodeps_lines = [line for line in pip_lines if "-r autorag/requirements-nodeps.txt" in line]
+        self.assertTrue(ci_lines, "Expected a pip install line for -r autorag/requirements-ci.txt")
+        for line in ci_lines:
+            self.assertNotIn("--no-deps", line, "Main requirements-ci.txt install must not use --no-deps")
+        self.assertTrue(nodeps_lines, "Expected a pip install line for -r autorag/requirements-nodeps.txt")
+        for line in nodeps_lines:
+            self.assertIn("--no-deps", line, "Every requirements-nodeps.txt install line must use --no-deps")
+            self.assertIn("--require-hashes", line, "Every requirements-nodeps.txt install line must use --require-hashes")
+            self.assertIn("--only-binary=:all:", line, "Every requirements-nodeps.txt install line must use --only-binary=:all:")
+
+    def _parse_pinned_requirements(self, path: Path) -> dict[tuple[str, str], str]:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        parsed_reqs: dict[tuple[str, str], str] = {}
+        idx = 0
+        while idx < len(lines):
+            line = lines[idx].strip()
+            if not line or line.startswith("#"):
+                idx += 1
+                continue
+            m_req = _REQ_LINE_RE.match(line)
+            self.assertIsNotNone(m_req, f"Unparseable requirement line in {path.name}: {line}")
+            assert m_req is not None
+            pkg, ver = m_req.group(1), m_req.group(2)
+            idx += 1
+            self.assertLess(idx, len(lines), f"Missing --hash line for {pkg}=={ver} in {path.name}")
+            m_hash = _HASH_LINE_RE.match(lines[idx])
+            self.assertIsNotNone(m_hash, f"Expected --hash=sha256 line for {pkg}=={ver} in {path.name}, got {lines[idx]}")
+            assert m_hash is not None
+            key = (pkg.lower().replace("-", "_"), ver)
+            self.assertNotIn(key, parsed_reqs, f"Duplicate requirement {pkg}=={ver} in {path.name}")
+            parsed_reqs[key] = m_hash.group(1).lower()
+            idx += 1
+        return parsed_reqs
 
     def test_8_requirements_ci_hash_parity_with_offline_manifest(self) -> None:
+        self.assertTrue(_REQUIREMENTS_CI_PATH.is_file(), f"Missing {_REQUIREMENTS_CI_PATH}")
+        self.assertTrue(_REQUIREMENTS_NODEPS_PATH.is_file(), f"Missing {_REQUIREMENTS_NODEPS_PATH}")
         manifest = json.loads(_OFFLINE_MANIFEST_PATH.read_text(encoding="utf-8"))
         manifest_wheels: dict[tuple[str, str], str] = {}
         for asset in manifest.get("assets", []):
@@ -140,30 +189,30 @@ class TestCIWorkflow(unittest.TestCase):
                 pkg, ver = asset_id.split("==", 1)
                 manifest_wheels[(pkg.lower().replace("-", "_"), ver)] = str(asset["sha256"]).lower()
 
-        lines = _REQUIREMENTS_CI_PATH.read_text(encoding="utf-8").splitlines()
-        parsed_reqs: list[tuple[str, str, str]] = []
-        idx = 0
-        while idx < len(lines):
-            line = lines[idx].strip()
-            if not line or line.startswith("#"):
-                idx += 1
-                continue
-            m_req = _REQ_LINE_RE.match(line)
-            self.assertIsNotNone(m_req, f"Unparseable requirement line: {line}")
-            assert m_req is not None
-            pkg, ver = m_req.group(1), m_req.group(2)
-            idx += 1
-            self.assertLess(idx, len(lines), f"Missing --hash line for {pkg}=={ver}")
-            m_hash = _HASH_LINE_RE.match(lines[idx])
-            self.assertIsNotNone(m_hash, f"Expected --hash=sha256 line for {pkg}=={ver}, got {lines[idx]}")
-            assert m_hash is not None
-            parsed_reqs.append((pkg.lower().replace("-", "_"), ver, m_hash.group(1).lower()))
-            idx += 1
+        ci_reqs = self._parse_pinned_requirements(_REQUIREMENTS_CI_PATH)
+        nodeps_reqs = self._parse_pinned_requirements(_REQUIREMENTS_NODEPS_PATH)
 
-        self.assertGreater(len(parsed_reqs), 0)
-        for norm_pkg, ver, sha in parsed_reqs:
-            self.assertIn((norm_pkg, ver), manifest_wheels, f"{norm_pkg}=={ver} missing from offline_manifest.json")
-            self.assertEqual(sha, manifest_wheels[(norm_pkg, ver)], f"SHA-256 mismatch for {norm_pkg}=={ver}")
+        self.assertGreater(len(ci_reqs), 0)
+        self.assertGreater(len(nodeps_reqs), 0)
+        self.assertFalse(any(pkg == "tokenizers" for pkg, _ in ci_reqs), "requirements-ci.txt must hold no tokenizers")
+        self.assertEqual({pkg for pkg, _ in nodeps_reqs}, {"tokenizers"}, "requirements-nodeps.txt must hold ONLY tokenizers")
+
+        overlap = set(ci_reqs) & set(nodeps_reqs)
+        self.assertFalse(overlap, f"Wheels duplicated across requirements-ci.txt and requirements-nodeps.txt: {sorted(overlap)}")
+
+        for key, manifest_sha in manifest_wheels.items():
+            in_ci = key in ci_reqs
+            in_nodeps = key in nodeps_reqs
+            self.assertTrue(
+                in_ci ^ in_nodeps,
+                f"Manifest wheel {key[0]}=={key[1]} must be in exactly one of requirements-ci.txt or requirements-nodeps.txt",
+            )
+            sha = ci_reqs[key] if in_ci else nodeps_reqs[key]
+            self.assertEqual(sha, manifest_sha, f"SHA-256 mismatch for {key[0]}=={key[1]}")
+
+        for key, sha in {**ci_reqs, **nodeps_reqs}.items():
+            self.assertIn(key, manifest_wheels, f"{key[0]}=={key[1]} missing from offline_manifest.json")
+            self.assertEqual(sha, manifest_wheels[key], f"SHA-256 mismatch for {key[0]}=={key[1]}")
 
     def test_9_offline_env_and_synthetic_model_free_test_scope(self) -> None:
         raw, wf = _load_workflow()

@@ -48,7 +48,7 @@ sources:
 documents:
   max_file_mb: 50
   ocr_enabled: false
-  extract_rules: true
+  extract_rules: false
   stale_source_alert_days: 90
   role_scope_from_folder: true
   authoritative_folder: null
@@ -129,7 +129,6 @@ knowledge:
   model_draft_max_kpis: 60
   format_version: ossie-0.3+cx1
   subject_area_max_tables: 10
-  embedding_model_path: models/bge-m3
   arabic_normalisation: true
   summary_grains:
   - day
@@ -327,11 +326,13 @@ answer:
   assumption_sensitivity_tolerance: 0.01
   ask_when_ambiguous: true
 retrieval:
-  chunk_max_tokens: 512
-  chunk_overlap_tokens: 96
+  chunk_max_tokens: 128
+  chunk_overlap_tokens: 16
+  parent_max_words: 350
   keyword_top_k: 50
   vector_top_k: 50
   fusion_k: 60
+  embedding_model_path: models/embedding
   rerank_enabled: false
   rerank_model_path: models/reranker
   final_top_k: 8
@@ -339,7 +340,7 @@ retrieval:
   context_tokens: 6000
   full_context_max_tokens: 8000
   inline_values_max: 10
-  contextual_prefix: true
+  contextual_prefix: false
 privacy:
   mask_customer_data: true
   log_customer_text: false
@@ -381,3 +382,9 @@ refresh_capture:
   default_max_records: 50000
   default_sql_page_size: 100
   lookahead_rows: 1
+doc_worker:
+  active_process_limit: 1
+  wait_poll_sec: 0.05
+  teardown_wait_sec: 5.0
+  pipe_buffer_bytes: 65536
+  icacls_timeout_sec: 60.0
