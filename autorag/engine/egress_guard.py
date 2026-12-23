@@ -185,6 +185,12 @@ class LoopbackForwarder:
         resolved_listen = listen_host if listen_host is not None else expected_host
         if resolved_listen != expected_host:
             raise EgressConfigError(svc.get_message("MSG-EGR-05", expected_host=expected_host))
+        # Callers supply an IP pinned by EgressGuard.resolve_host_ipv4. Parse it before any socket exists:
+        # a name or an invalid address is refused here, in the caller's thread, with nothing listening.
+        try:
+            self._target_ip = str(ipaddress.IPv4Address(target_host))
+        except (ipaddress.AddressValueError, ValueError) as exc:
+            raise EgressBlockedError(get_message("MSG-EGR-01", address=target_host)) from exc
         self.target_host = target_host
         self.target_port = int(target_port)
         self._timeout_sec = (
@@ -295,12 +301,7 @@ class LoopbackForwarder:
         """Non-blocking connect that stop() can abort within one poll step; None when stopped, failed or timed out."""
         if self._stop_event.is_set():
             return None
-        # Callers supply an IP pinned by EgressGuard.resolve_host_ipv4 before listening.
-        # Parse it directly so a session thread never enters any resolver, even in numeric-only mode.
-        try:
-            address = (str(ipaddress.IPv4Address(self.target_host)), self.target_port)
-        except ipaddress.AddressValueError as exc:
-            raise EgressBlockedError(get_message("MSG-EGR-01", address=self.target_host)) from exc
+        address = (self._target_ip, self.target_port)  # parsed once in __init__: no resolver, no message load here
         upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         with self._lock:
             sockets = self._sessions.get(me)
