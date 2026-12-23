@@ -1,0 +1,2 @@
+# Snapshot file list for ci/g10 (from g10-build 0c5fd21bb87750c9f175e47504c226e537f71980)
+ALL
