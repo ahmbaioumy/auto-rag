@@ -227,6 +227,8 @@ class AnswerLoop:
         handoff = engine._prepare(keyed, principal_id, (cat.source_id,) if cat.source_id else ())  # noqa: SLF001
         if engine._catalogue_for is not None and handoff.pin.generation != generation:  # noqa: SLF001
             raise ae._Stop(ae.Answer(KIND, message_id=pg.MSG_CHANGED))  # noqa: SLF001 - never answer from another generation
+        if not handoff.authorization.allowed:
+            raise ae._Stop(ae.Answer(KIND, message_id=pg.MSG_DENIED))  # noqa: SLF001 - identity set by the server, refused before any read
         stale = engine._stale(handoff)  # noqa: SLF001
         if stale is not None:
             raise ae._Stop(ae.Answer(KIND, message_id=stale))  # noqa: SLF001
@@ -376,6 +378,9 @@ class AnswerLoop:
 
         if _has(language.load().all_scope_words, bare) and (not cells or any(c.filters for c in cells)):
             raise no("all_scope")
+        for metric in box.cat.metrics:  # a measure named in the sentence must be the measure of a referenced figure
+            if _has([metric.name, *metric.aliases], bare) and not any(c.measure_id == metric.metric_id for c in cells):
+                raise no("measure")
         named = {v for _, v in box.s.members} | {v for c in box.s.cells.values() for _, v in c.filters}
         for member in named:
             if _has([member], bare) and not any(member in dict(c.filters).values() for c in cells):
