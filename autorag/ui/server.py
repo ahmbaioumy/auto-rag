@@ -240,6 +240,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
                                                                      _answer_value(answer, "scope", "")))),
         "choices": [str(item) for item in raw_choices],
         "message_id": message_id,  # a refusal shows its id next to the text (the admin can look it up)
+        "release_id": str(_answer_value(answer, "release_id", "") or ""),  # the key of its release record; never rendered
     }
 
 
@@ -478,10 +479,21 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         value = request.cookies.get("csrf", "")
         return '<input type="hidden" name="csrf_token" value="{}">'.format(_escape(value))
 
+    def shown_question(principal_id: str, question: str) -> str:
+        """The question cleaned with the names hidden NOW (the answer service decides); a failing check shows the hidden label."""
+        clean = getattr(answers, "shown_question", None)
+        if not callable(clean):
+            return question
+        try:
+            return str(clean(principal_id, question))
+        except Exception:
+            return _text(config_service, "MSG-KRP-HIDDEN-FIELD")
+
     def chat_body(request: Request, principal_id: str, current: str = "", oob: bool = False) -> str:
+        """Every turn is checked again on every display (`can_release`), the turn just answered included."""
         chats = []
         for ident, conv in history.for_principal(principal_id):
-            label = conv.turns[-1].question if conv.turns else _text(config_service, "UI-NEW-CONVERSATION")
+            label = shown_question(principal_id, conv.turns[-1].question) if conv.turns else _text(config_service, "UI-NEW-CONVERSATION")
             chats.append('<li><a href="/chat?conversation_id={}">{}</a></li>'.format(ident, _escape(label)))
         transcript = []
         conv = history.owned(principal_id, current) if current else None
@@ -492,12 +504,13 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     released = callable(release_check) and bool(release_check(principal_id, turn.answer))
                 except Exception:
                     released = False
+                question = shown_question(principal_id, turn.question)
                 if released:
-                    transcript.append(_answer_html(turn.question, turn.answer, config_service, current,
+                    transcript.append(_answer_html(question, turn.answer, config_service, current,
                                                    request.cookies.get("csrf", "")))
                 else:
                     transcript.append("<article><p>{}</p><p>{}</p></article>".format(
-                        _escape(turn.question), _escape(_text(config_service, "UI-ANSWER-NO-LONGER-AVAILABLE"))))
+                        _escape(question), _escape(_text(config_service, "UI-ANSWER-NO-LONGER-AVAILABLE"))))
         if oob:
             oob_id = '<input id="conversation-id" name="conversation_id" value="{}" hx-swap-oob="outerHTML">'.format(_escape(current))
             oob_history = '<ul id="history-list" hx-swap-oob="innerHTML">{}</ul>'.format("".join(chats))

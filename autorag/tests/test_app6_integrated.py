@@ -20,6 +20,7 @@ RED FIRST (what failed before these steps):
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 import sqlite3
 import tempfile
@@ -48,6 +49,7 @@ from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
 from autorag.engine.rights import AuthAcl, AuthPolicySource
 from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.ui.server import _text as ui_text
 from autorag.ui.server import create_app
 
 SRC = "app6_src"
@@ -194,8 +196,9 @@ def _sign_in(case: unittest.TestCase, client: TestClient, user: str) -> None:
     case.assertEqual(sent.headers.get("location"), "/chat")
 
 
-def _ask(case: unittest.TestCase, client: TestClient, question: str) -> str:
-    page = client.post("/ask", data={"question": question, "csrf_token": client.cookies["csrf"]}, headers=_HEADERS)
+def _ask(case: unittest.TestCase, client: TestClient, question: str, conversation: str = "") -> str:
+    data = {"question": question, "csrf_token": client.cookies["csrf"], **({"conversation_id": conversation} if conversation else {})}
+    page = client.post("/ask", data=data, headers=_HEADERS)
     case.assertEqual(page.status_code, 200, page.text[:500])  # answers and refusals alike: never 500
     case.assertNotIn("error-card", page.text)
     return page.text
@@ -207,6 +210,20 @@ def _numbers(html: str) -> set[Decimal]:
 
 def _last_answer(html: str) -> str:
     return html[html.rfind("<article>"):]
+
+
+def _conversation(html: str) -> str:
+    found = re.search(r'name="conversation_id" value="([^"]+)"', html)
+    assert found is not None, html[:500]
+    return found.group(1)
+
+
+def _reopen(client: TestClient, conversation: str) -> str:
+    return client.get(f"/chat?conversation_id={conversation}", headers={"Host": "127.0.0.1:8000"}).text
+
+
+def _articles(html: str) -> list[str]:
+    return re.findall(r"<article>.*?</article>", html, flags=re.S)
 
 
 class IntegratedApp(unittest.TestCase):
@@ -293,6 +310,83 @@ class IntegratedApp(unittest.TestCase):
         self.assertNotIn(str(self.app.total("sale", "amount")), page.text)
         chat = self.client.get("/chat", headers={"Host": "127.0.0.1:8000"})
         self.assertEqual((chat.status_code, chat.headers.get("location")), (303, "/login"))
+
+
+class StoredAnswers(unittest.TestCase):
+    """R1: a stored answer is checked against the identity in force now before every display (the first one included)."""
+
+    def setUp(self) -> None:
+        self.app = _App(self)
+        self.app.build()
+        self.app.confirm_review()
+        self.gate, self.entry, self.answers = self.app.parts()
+        self.client = self.app.web(self.answers)
+        _sign_in(self, self.client, "ann")
+        first = _ask(self, self.client, _AMOUNT_Q)
+        self.assertIn(self.app.total("sale", "amount"), _numbers(_last_answer(first)), first)
+        self.conversation = _conversation(first)
+        self.gone = ui_text(self.app.svc, "UI-ANSWER-NO-LONGER-AVAILABLE")
+
+    def _hide(self, name: str) -> None:
+        generation = self.app.store.active_generation()
+        names = sorted({*kb.read_hidden_names(self.app.store, generation), name})
+        kb.republish(self.app.store, generation, add_files={kb.HIDDEN_NAMES_FILE: json.dumps(names).encode("utf-8")})
+
+    def test_unchanged_identity_shows_the_answer_again(self) -> None:
+        page = _reopen(self.client, self.conversation)
+        self.assertIn(self.app.total("sale", "amount"), _numbers(page))
+        self.assertNotIn(self.gone, page)
+
+    def test_a_name_hidden_later_hides_the_answer_and_cleans_the_question(self) -> None:
+        self._hide("amount")
+        page = _reopen(self.client, self.conversation)
+        self.assertNotIn(self.app.total("sale", "amount"), _numbers(page), page)
+        self.assertIn(self.gone, page)
+        self.assertNotIn(_AMOUNT_Q, page)  # neither in the history list nor in the transcript
+        self.assertNotIn("total amount", page.lower())
+
+    def test_a_changed_mask_setting_hides_the_answer(self) -> None:
+        self.addCleanup(self.app.svc.mask, True)
+        self.app.svc.mask(False)
+        page = _reopen(self.client, self.conversation)
+        self.assertNotIn(self.app.total("sale", "amount"), _numbers(page), page)
+        self.assertIn(self.gone, page)
+
+    def test_changed_rights_hide_the_answer(self) -> None:
+        self.app.auth.revoke_resource("analyst", [SRC])
+        self.app.auth.grant_resource("analyst", [f"{SRC}/sale"])  # the column is still readable, the rights changed
+        page = _reopen(self.client, self.conversation)
+        self.assertNotIn(self.app.total("sale", "amount"), _numbers(page), page)
+        self.assertIn(self.gone, page)
+
+    def test_a_refresh_with_the_same_classification_keeps_the_history(self) -> None:
+        before = self.app.total("sale", "amount")
+        with sqlite3.connect(self.app.db) as conn:  # the daily refresh: new rows, same columns and tags
+            conn.executemany("INSERT INTO sale VALUES (?, ?, ?)", [(i, "East", i % 7 + 1) for i in range(31, 36)])
+        self.app.refresh()
+        page = _reopen(self.client, self.conversation)
+        self.assertIn(before, _numbers(page), page)  # the old answer, shown with the time it was read
+        self.assertNotIn(self.gone, page)
+
+    def test_the_same_text_under_another_identity_releases_only_its_own_turn(self) -> None:
+        self.addCleanup(self.app.svc.mask, True)
+        self.app.svc.mask(False)
+        second = _ask(self, self.client, _AMOUNT_Q, self.conversation)  # the same answer text, released under mask off
+        turns = _articles(second)
+        self.assertEqual(len(turns), 2, second)
+        self.assertIn(self.gone, turns[0])  # made under mask on: not shown now
+        self.assertIn(self.app.total("sale", "amount"), _numbers(turns[1]))  # made under mask off: shown
+        self.app.svc.mask(True)
+        turns = _articles(_reopen(self.client, self.conversation))
+        self.assertIn(self.gone, turns[1])  # the turn made under mask off can not borrow the first turn's identity
+        self.assertIn(self.app.total("sale", "amount"), _numbers(turns[0]))  # its own identity holds again: shown
+
+    def test_a_release_record_never_vouches_for_another_text(self) -> None:
+        out = self.answers.ask("ann", "c", _AMOUNT_Q)
+        self.assertTrue(self.answers.can_release("ann", {"text": out.text, "release_id": out.release_id}))
+        self.assertFalse(self.answers.can_release("ann", {"text": "another text", "release_id": out.release_id}))
+        self.assertFalse(self.answers.can_release("ann", {"text": out.text}))  # no release id: unknown
+        self.assertFalse(self.answers.can_release("cid", {"text": out.text, "release_id": out.release_id}))
 
 
 if __name__ == "__main__":

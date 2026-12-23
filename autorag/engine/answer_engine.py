@@ -118,6 +118,10 @@ class Answer:
     source_lines: tuple[SourceLine, ...] = ()  # point G: where each number came from (released data answers only)
     source_text: str = ""  # the catalogue text of those lines (MSG-SEM-18), "" while the kit has no text for it
     resources: tuple[str, ...] = ()  # ACL paths the answer was released on; an old answer is shown again only if they still pass
+    # the handoff a released answer was made under (rights, pinned generation, cache identity): the app compares it with the
+    # identity in force before every display (app_main.Answers.can_release); None for a refusal
+    handoff: Any = field(default=None, compare=False, repr=False)
+    release_id: str = ""  # set by the app for every answer it hands to the page: the key of its release record
 
 
 @dataclass(frozen=True)
@@ -454,7 +458,7 @@ class AnswerEngine:
                             current=self._current_identity)
             if hit is not None:
                 self._recheck(route, handoff)
-                return hit
+                return replace(hit, handoff=handoff) if isinstance(hit, Answer) else hit
         stale = self._stale(handoff)
         if stale is not None:
             raise _Stop(Answer(route.kind, message_id=stale))
@@ -485,7 +489,7 @@ class AnswerEngine:
         self._egress.ensure_healthy()
         if released.message_id is not None:
             raise _Stop(Answer(route.kind, message_id=released.message_id))
-        return released.response
+        return replace(released.response, handoff=handoff) if isinstance(released.response, Answer) else released.response
 
     def _source_lines(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[SourceLine, ...]:
         """One line per measure; period and filters are filled from the answer's own scope when it is worded."""

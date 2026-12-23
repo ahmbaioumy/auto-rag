@@ -297,6 +297,28 @@ class _Release:
     reader: ks.Reader | None
 
 
+def used_column_key(store: ks.KnowledgeStore, generation: int, resources: Collection[str]) -> str:
+    """One key for the classification of the columns an answer read, in `generation`. `resources` are ACL paths
+    (source/table parts/column); a column found in no classification counts as `unchecked`. Equal keys = the same tags."""
+    tags_of: dict[str, dict[str, str]] = {}
+    rows: list[list[Any]] = []
+    for path in sorted({str(r) for r in resources}):
+        parts = path.split(COLUMN_PATH_SEPARATOR)
+        if len(parts) < 3:  # a source or table path names no column
+            rows.append([path, []])
+            continue
+        source, table, column = parts[0], ".".join(parts[1:-1]), parts[-1]
+        if source not in tags_of:
+            tags_of[source] = read_column_tags(store, generation, source)
+        found = []
+        for key, tag in tags_of[source].items():
+            home, _, name = key.rpartition(COLUMN_PATH_SEPARATOR)
+            if name == column and (home == table or home.endswith("." + table)):
+                found.append(tag)
+        rows.append([path, sorted(found) or [TAG_UNCHECKED]])
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
 def redact_answer_text(text: str, hidden_names: Collection[str]) -> str:
     """Redact hidden names from rendered answer text using km.redact_hidden plus substring fallback."""
     redacted = km.redact_hidden(text, hidden_names)
@@ -1798,6 +1820,20 @@ class AnswerOrchestrator:
         if fresh is None:
             return blocked_msg or _MSG_PRIVACY
         return fresh.cache_identity
+
+    def current_hidden_names(self) -> frozenset[str]:
+        """The hide list in force now, exactly as `prepare` builds it (settings, the active generation, the loader). An unreadable
+        list raises: the caller fails closed."""
+        cfg = self._config_service.load()
+        active = self.store.active_generation()
+        ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
+        with ctx as reader:
+            return self._effective_hidden(cfg, reader, self._privacy_inputs(reader), ())
+
+    @staticmethod
+    def hidden_names_key(hidden_names: Collection[str]) -> str:
+        """The cache identity's key of a hide list (the same digest as `CacheIdentity.hidden_names_key`)."""
+        return _hidden_names_digest(hidden_names)
 
     def _denied(self, message_id: str, source_ids: Sequence[str]) -> AnswerResponse:
         """The one denial response: no handoff, no data-state. The admin record keeps the message id and the sources asked for."""

@@ -15,8 +15,10 @@ import dataclasses
 import json
 import logging
 import os
+import re
+import secrets
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -33,7 +35,7 @@ from autorag.engine import source_review as src_review
 from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
 from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
-from autorag.engine.config import ConfigService, EngineConfig
+from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.rights import AuthAcl, AuthPolicySource
@@ -69,36 +71,128 @@ class AppParts:
 ServerFactory = Callable[[AppParts], Server]
 
 
+@dataclasses.dataclass(frozen=True)
+class _Release:
+    """What one shown answer was released under (kept per user and release id, never per answer text)."""
+
+    texts: tuple[str, ...]
+    resources: tuple[str, ...]
+    handoff: Any  # the engine's handoff of a released answer; None for a refusal
+    state: tuple[Any, Any]  # (mask setting, hide-list key) read before the answer was made
+    columns: str | None  # the classification key of the columns used, in the answer's generation
+
+
+class _Unknown:
+    """A value that could not be read: equal to nothing, so a record holding it is never shown (fail closed)."""
+
+    def __eq__(self, other: object) -> bool:
+        return False
+
+    __hash__ = object.__hash__
+
+
 class Answers:
     """The calls the web server makes. `conversation_id` is kept for the chat page; follow-up memory is a later step.
-    `can_release` re-checks the rights of a stored answer before the chat page shows it again (the web layer keeps only the
-    rendered fields, so the released resources are remembered here, per user and answer text; unknown = not shown)."""
 
-    def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None) -> None:
-        self._engine, self._refusal, self._gate = engine, refusal, gate
-        self._released: dict[tuple[str, str], set[tuple[str, ...]]] = {}
+    Every answer handed to the page gets a release id; its release record keeps the identity it was released under (role scope,
+    ACL version, generation and watermarks, mask setting, hide-list key, approved sources, resources, the classification of the
+    columns used). `can_release` compares that record with the identity in force now before EVERY display, the first one directly
+    after the answer included: changed rights, mask setting, hide list or classification of the columns used = not shown
+    (UI-ANSWER-NO-LONGER-AVAILABLE); only the generation or the watermarks moved (a refresh) with everything else unchanged = shown,
+    with the reading time the answer carries. A record vouches only for its own text and its own user.
+    PM ruling (finding 1): there is no global lock between this comparison and the page leaving the server; a change saved in that
+    moment applies from the next display on. That remaining moment is accepted."""
+
+    def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None) -> None:
+        """`entrypoint`: the app's AnswerOrchestrator (fresh release identity, hide list in force, the store). Without it an answer
+        that carries a handoff is never shown again (nothing to compare it with)."""
+        self._engine, self._refusal, self._gate, self._entry = engine, refusal, gate, entrypoint
+        self._released: dict[tuple[str, str], _Release] = {}
         self._lock = threading.Lock()
 
     def ask(self, principal_id: str, conversation_id: str, question: str) -> ae.Answer:
+        state = self._state()  # read BEFORE the answer: a change saved while it is made never matches
         if self._engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=self._refusal)
         else:
             out = self._engine.answer(question, principal_id)
+        handoff = getattr(out, "handoff", None)
+        columns: str | None = None
+        if handoff is not None:
+            try:
+                columns = self._columns(handoff.pin.generation, out.resources)
+            except Exception:
+                columns = None
+        release_id = secrets.token_urlsafe(18)
         with self._lock:
-            for text in _shown_texts(out):
-                self._released.setdefault((principal_id, text), set()).add(tuple(out.resources))
-        return out
+            self._released[(principal_id, release_id)] = _Release(_shown_texts(out), tuple(out.resources), handoff, state, columns)
+        return dataclasses.replace(out, release_id=release_id)
 
     def can_release(self, principal_id: str, answer: Any) -> bool:
-        text = str(answer.get("text", "") if isinstance(answer, Mapping) else getattr(answer, "text", ""))
+        def value(name: str) -> str:
+            return str((answer.get(name, "") if isinstance(answer, Mapping) else getattr(answer, name, "")) or "")
+
         with self._lock:
-            found = set(self._released.get((principal_id, text), ()))
-        if not found:
+            record = self._released.get((principal_id, value("release_id")))
+        if record is None or value("text") not in record.texts:
             return False
-        for resources in found:
-            if resources and (self._gate is None or not self._gate.check(principal_id, resources).allowed):
-                return False
-        return True
+        try:
+            return self._still_valid(principal_id, record)
+        except Exception:  # anything that can not be read now: not shown
+            return False
+
+    def shown_question(self, principal_id: str, question: str) -> str:
+        """A question as the history list and the transcript show it: the hidden label when it holds a name (or a word of a name)
+        hidden now; an unreadable hide list hides it too."""
+        try:
+            hidden = tuple(self._entry.current_hidden_names()) if self._entry is not None else ()
+        except Exception:
+            return get_message(ae._HIDDEN_LABEL)  # noqa: SLF001 - the one hidden label id
+        if not hidden:
+            return question
+        words = {w.casefold() for name in hidden for w in re.split(r"[\W_]+", str(name)) if w}
+        if any(part.casefold() in words for part in re.split(r"[\W_]+", question) if part) or \
+                kref.redact_answer_text(question, hidden) != question:
+            return get_message(ae._HIDDEN_LABEL)  # noqa: SLF001
+        return question
+
+    def _state(self) -> tuple[Any, Any]:
+        """(mask setting, hide-list key) in force now; a value that can not be read is `_Unknown` (never equal)."""
+        mask: Any
+        try:
+            masking = getattr(self._gate, "masking", None)
+            mask = bool(masking()) if callable(masking) else None
+        except Exception:
+            mask = _Unknown()
+        hidden: Any
+        try:
+            hidden = self._entry.hidden_names_key(self._entry.current_hidden_names()) if self._entry is not None else None
+        except Exception:
+            hidden = _Unknown()
+        return mask, hidden
+
+    def _columns(self, generation: int, resources: Sequence[str]) -> str:
+        return kref.used_column_key(self._entry.store, generation, resources)
+
+    def _still_valid(self, principal_id: str, record: _Release) -> bool:
+        if record.state != self._state():
+            return False
+        if record.resources and (self._gate is None or not self._gate.check(principal_id, record.resources).allowed):
+            return False
+        if record.handoff is None:
+            return True
+        if self._entry is None or record.columns is None:
+            return False
+        fresh = self._entry.release_identity(record.handoff)
+        if isinstance(fresh, str):  # prepare would refuse now
+            return False
+        before = record.handoff.cache_identity
+        fixed = ("principal_id", "effective_role_scope", "acl_version", "mask_enabled", "hidden_names_key", "approved_sources", "mode")
+        if any(getattr(fresh, name) != getattr(before, name) for name in fixed):
+            return False
+        if (fresh.knowledge_generation, fresh.source_watermarks) == (before.knowledge_generation, before.source_watermarks):
+            return True
+        return self._columns(fresh.knowledge_generation, record.resources) == record.columns  # a refresh: same tags = shown
 
 
 def _shown_texts(out: ae.Answer) -> tuple[str, ...]:
@@ -285,7 +379,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             if first_run:
                 bootstrap.issue()  # owner-only file; the first-run page asks for it. Never logged.
                 _LOG.warning("first_run message_id=MSG-ACC-05")
-            parts = AppParts(cfg, svc, egress, audit, auth, store, Answers(engine, refusal, gate), bootstrap, first_run, host, port, source)
+            answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None)
+            parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source)
             server = server_factory(parts)
             stack.callback(server.shutdown)
             step_done(step)

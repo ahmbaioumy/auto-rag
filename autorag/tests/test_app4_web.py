@@ -76,18 +76,20 @@ class CanReleaseTests(unittest.TestCase):
     def test_stored_answer_needs_its_rights_now(self) -> None:
         gate = _Gate()
         answers = app_main.Answers(_Engine(), None, gate)  # type: ignore[arg-type]
-        answers.ask("ann", "c1", "total?")
-        self.assertTrue(answers.can_release("ann", {"text": "Total: 5"}))
+        out = answers.ask("ann", "c1", "total?")
+        shown = {"text": "Total: 5", "release_id": out.release_id}
+        self.assertTrue(answers.can_release("ann", shown))
         gate.allowed = False  # rights revoked after the answer
-        self.assertFalse(answers.can_release("ann", {"text": "Total: 5"}))
-        self.assertFalse(answers.can_release("bob", {"text": "Total: 5"}))  # never released to this user
-        self.assertFalse(answers.can_release("ann", {"text": "unknown"}))
+        self.assertFalse(answers.can_release("ann", shown))
+        self.assertFalse(answers.can_release("bob", shown))  # never released to this user
+        self.assertFalse(answers.can_release("ann", {"text": "unknown", "release_id": out.release_id}))
+        self.assertFalse(answers.can_release("ann", {"text": "Total: 5"}))  # no release id: unknown
 
     def test_a_refusal_without_data_can_be_shown_again(self) -> None:
         answers = app_main.Answers(None, "MSG-REP-CLI-need-source", _Gate())
         out = answers.ask("ann", "c1", "total?")
         self.assertEqual(out.message_id, "MSG-REP-CLI-need-source")
-        self.assertTrue(answers.can_release("ann", {"text": "MSG-REP-CLI-need-source"}))
+        self.assertTrue(answers.can_release("ann", {"text": "MSG-REP-CLI-need-source", "release_id": out.release_id}))
 
 
 if __name__ == "__main__":
