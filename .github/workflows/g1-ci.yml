@@ -66,7 +66,8 @@ jobs:
             autorag.tests.test_g3_model `
             autorag.tests.test_g3_report `
             autorag.tests.test_g3_resolve `
-            autorag.tests.test_g3_store
+            autorag.tests.test_g3_store `
+            autorag.tests.test_web_ui
           if ($LASTEXITCODE -ne 0) { throw "Synthetic autorag tests failed" }
 
           python -m pytest -q -p no:cacheprovider autorag/tests/test_g3_oracle.py
