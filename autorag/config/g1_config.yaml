@@ -42,6 +42,10 @@ egress:
   forwarder_listen_pending_limit: 8
   forwarder_accept_poll_sec: 0.2
   forwarder_join_timeout_sec: 1.0
+  forwarder_session_poll_sec: 0.05
+  # Most sessions one loopback forwarder relays at once (one thread each); a further client is closed at once and
+  # counted. The SQL connector opens one forwarder per connection and uses one session in it, so 8 leaves wide room.
+  forwarder_max_sessions: 8
   child_kill_wait_sec: 2.0
   watchdog_min_poll_sec: 0.01
   max_poll_gap_alert_ms: 500
@@ -327,3 +331,51 @@ discovery_report:
     .rel-rejected .tag, .q-rejected .tag { background: #e3e3e3; }
     .hidden { color: #8a4b00; font-style: italic; }
     ul { margin: 4px 0 4px 20px; padding: 0; }
+
+refresh_capture:
+  seconds_per_hour: 3600.0
+  ascii_max_codepoint: 127
+  cron_field_count: 5
+  hidden_salt_bytes: 16
+  hidden_salt_bytes_min: 16
+  mark_secret_service: autorag
+  mark_secret_bytes: 32
+  mark_secret_service_env: AUTORAG_TEST_KEYRING_SERVICE
+  mark_secret_service_env_pattern: '^autorag-test-marks-[0-9a-f]{12}$'
+
+item_gate:
+  hash_hex_length: 64
+  dialects: [tsql, sqlite]
+  hash_source_labels: [scan, computed]
+  version_pattern: '^[0-9]+\.[0-9][0-9A-Za-z.+-]*$'
+  # Key words of the hidden-field walk. A word as a KEY is no value; what stands UNDER it usually is (it is collected, also under
+  # text / row / where / meaning / schema ...), except for the two lists below and the field-name rule. Only what our own builders
+  # write (file:line in autorag/engine/):
+  #   structure_words: key text of these is no value.
+  #     name column field measure dimension   knowledge_refresh.py:123,:133 (entry name keys); sensitive.py _NAME_KEYS
+  #     fields columns dimensions             knowledge_refresh.py:126
+  #     schema                                knowledge_refresh.py:137, :841
+  #     row                                   knowledge_refresh.py:144
+  #     text                                  knowledge_refresh.py:1311, :1748
+  #     unit grain meaning                    knowledge_import.py:239 (unit also :264)
+  #     where measure_ref                     knowledge_import.py:264, :448, :189
+  #     variant direction                     knowledge_import.py:266, :269
+  structure_words: [name, column, field, measure, dimension, fields, columns, dimensions, schema, row, text, unit, grain, meaning, where, measure_ref, variant, direction]
+  # short_fixed_words: their CONTENT is not collected either (short fixed words; "day" must not block every answer); removed with the entry.
+  short_fixed_words: [unit, grain, variant, direction]
+  # schema_technical_keys: a single scalar under them is skipped ONLY inside a hidden field's entry of the top-level schema block (top PM ruling fix16b; no builder
+  # writes them today).
+  schema_technical_keys: [type, nullable, length, precision, scale]
+  # definition_source_kinds: item source.kind values that come from a pack or a company definition (never from data rows).
+  # Only these keep and clean free text (`text` only, plus single-scalar short_fixed_words) on an item about a hidden field (Rule 2a, top PM 2026-12-22, Dr.RAG audit 29; fix19c).
+  # Everything else (above all sql) collects and removes text and every scalar except short_fixed_words, and marks the item
+  # unusable with MSG-PRV-01 (Rule 2b).
+  #   pack        autorag/engine/knowledge_import.py:42, :228; autorag/engine/knowledge_report.py:30
+  #   admin_edit  autorag/engine/knowledge_report.py:30
+  definition_source_kinds: [pack, admin_edit]
+
+proof_runtime:
+  child_ready_wait_sec: 300
+  child_exit_wait_sec: 120
+  thread_signal_wait_sec: 60
+  poll_interval_sec: 0.05

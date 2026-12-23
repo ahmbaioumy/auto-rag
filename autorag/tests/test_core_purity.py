@@ -44,6 +44,8 @@ FIXED_WFM_TERMS = frozenset(
 # Layer-1 generic structural primitives from DOMAIN_PACK_CONTRACT.md §1
 LAYER_1_CORE_VOCAB = frozenset(
     {
+        # Kit key for every data source in config, source records, and per-source overrides.
+        "schedule",
         "source",
         "object",
         "column",
