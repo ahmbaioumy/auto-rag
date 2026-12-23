@@ -431,7 +431,7 @@ messages:
   MSG-LOOP-08: "I could not word the answer safely, so here are the figures as found:"
   MSG-LOOP-09: "The tool could not run: {why}."
   MSG-LOOP-10: "no data"
-  MSG-LOOP-11: "not defined (division by zero)"
+  MSG-LOOP-11: "not defined (nothing to divide by)"
   MSG-LOOP-12: "all"
   MSG-LOOP-13: "change in {measure}"
   MSG-LOOP-14: "Periods used: {periods}. Today is taken as {today}."
