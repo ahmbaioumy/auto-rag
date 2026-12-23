@@ -1,0 +1,220 @@
+"""Card M5 maths (diagnosis.py): formula shape, exact split with Fraction, rounding that adds up, dimension choice,
+too-little-data limits, claim level, data-only output. Pure: no SQL, no network."""
+
+from __future__ import annotations
+
+import ast
+import datetime as dt
+import random
+import unittest
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+
+from autorag.engine import diagnosis as dg
+from autorag.engine import formula_ast as fa
+
+_M = frozenset({"score", "hit", "total", "amount", "fee", "peak"})
+_D = frozenset({"region"})
+_NPS = "(COUNT(CASE WHEN score >= 9 THEN score END) - COUNT(CASE WHEN score <= 6 THEN score END)) * 100 / COUNT(score)"
+_SET = dg.Settings(min_rows=5, max_members=50, max_contributors=3, min_effect_pct=0.02, decimals=1)
+
+
+def _shape(text: str, non_additive: tuple[str, ...] = ()) -> dg.Shape:
+    res = fa.check_formula(text, measures=_M, dimensions=_D)
+    assert res.ok, (text, res.reason, res.detail)
+    return dg.formula_shape(res.ast, non_additive)
+
+
+def _key(shape: dg.Shape, text: str) -> str:
+    """Term key of the aggregate whose rendered text is `text`."""
+    found = [k for k, node in shape.terms.items() if fa.normalized_formula_text(node) == text]
+    assert len(found) == 1, (text, [fa.normalized_formula_text(n) for n in shape.terms.values()])
+    return found[0]
+
+
+class TestShape(unittest.TestCase):
+    def test_additive_forms(self) -> None:
+        for text in ("SUM(amount)", "SUM(amount) - SUM(fee)", "2 * SUM(amount) + COUNT(hit)", "-SUM(amount)", "SUM(amount) / 100",
+                     "COALESCE(SUM(amount), 0)", "CAST(SUM(amount) AS DECIMAL(18, 2))"):
+            self.assertEqual(_shape(text).kind, dg.SHAPE_ADDITIVE, text)
+
+    def test_ratio_forms(self) -> None:
+        for text in (_NPS, "SUM(hit) * 100 / SUM(total)", "SUM(hit) / NULLIF(SUM(total), 0)", "100 * (SUM(hit) / SUM(total))",
+                     "(SUM(hit) / SUM(total)) / 100", "CAST(SUM(hit) AS DOUBLE) / NULLIF(CAST(SUM(total) AS DOUBLE), 0)"):
+            self.assertEqual(_shape(text).kind, dg.SHAPE_RATIO, text)
+        nps = _shape(_NPS)
+        self.assertEqual(sorted(nps.top.values()), [Fraction(-100), Fraction(100)])
+        self.assertEqual(list(nps.bottom.values()), [Fraction(1)])
+        self.assertEqual(set(nps.terms), set(nps.top) | set(nps.bottom))
+
+    def test_not_splittable(self) -> None:
+        cases = {"MAX(peak)": dg.REASON_AGGREGATE, "AVG(score)": dg.REASON_AGGREGATE, "COUNT(DISTINCT region)": dg.REASON_AGGREGATE,
+                 "SUM(amount) + 5": dg.REASON_CONSTANT, "SUM(amount) * SUM(fee)": dg.REASON_FORM,
+                 "SUM(hit) / SUM(total) + SUM(fee)": dg.REASON_FORM, "NULLIF(SUM(amount), 0)": dg.REASON_FORM,
+                 "(SUM(hit) + 1) / SUM(total)": dg.REASON_CONSTANT}
+        for text, reason in cases.items():
+            shape = _shape(text)
+            self.assertEqual((shape.kind, shape.reason), (dg.SHAPE_NONE, reason), text)
+        self.assertEqual(_shape("SUM(amount)", ("amount",)).reason, dg.REASON_NON_ADDITIVE)
+        self.assertEqual(dg.formula_shape(None).kind, dg.SHAPE_NONE)
+        split = dg.split_change(_shape("MAX(peak)"), "region", {}, {}, _SET)
+        self.assertEqual((split.status, split.contributors), (dg.STATUS_NOT_SPLITTABLE, ()))
+
+
+def _ratio_rows(shape: dg.Shape, data: dict) -> dict:
+    hit, total = _key(shape, "SUM(hit)"), _key(shape, "SUM(total)")
+    return {m: {hit: h, total: t} for m, (h, t) in data.items()}
+
+
+class TestExactSplit(unittest.TestCase):
+    def test_seeded_random_parts_sum_exactly(self) -> None:
+        rnd = random.Random(20261223)
+        ratio, additive = _shape("SUM(hit) * 100 / SUM(total)"), _shape("SUM(amount) - SUM(fee)")
+        for _ in range(300):
+            names = [f"m{i}" for i in range(rnd.randint(1, 9))]
+            before = {m: (rnd.randint(0, 50), rnd.randint(50, 400)) for m in names if rnd.random() < 0.9}
+            after = {m: (rnd.randint(0, 50), rnd.randint(50, 400)) for m in names if rnd.random() < 0.9}
+            settings = dg.Settings(min_rows=rnd.randint(0, 120), max_members=50, max_contributors=rnd.randint(0, 4),
+                                   min_effect_pct=0.02, decimals=rnd.randint(0, 3))
+            split = dg.split_change(ratio, "region", _ratio_rows(ratio, before), _ratio_rows(ratio, after), settings)
+            if split.status != dg.STATUS_OK:
+                continue
+            exact = sum(Fraction(h) for h, _ in after.values()) * 100 / sum(t for _, t in after.values()) - \
+                sum(Fraction(h) for h, _ in before.values()) * 100 / sum(t for _, t in before.values())
+            self.assertEqual(sum(c.total for c in split.contributors), exact)
+            self.assertEqual(sum(c.rate + c.mix for c in split.contributors), exact)
+            self.assertEqual(sum(c.shown_total for c in split.contributors), split.shown_change)
+            self.assertEqual(split.shown_rate + split.shown_mix, split.shown_change)
+            for c in split.contributors:
+                self.assertEqual(c.shown_rate + c.shown_mix, c.shown_total)
+            a, f = _key(additive, "SUM(amount)"), _key(additive, "SUM(fee)")
+            rows = [{m: {a: x, f: y} for m, (x, y) in side.items()} for side in (before, after)]
+            counts = tuple({m: y for m, (_, y) in side.items()} for side in (before, after))
+            add = dg.split_change(additive, "region", rows[0], rows[1], settings, counts)
+            if add.status == dg.STATUS_OK:
+                self.assertEqual(sum(c.total for c in add.contributors), add.after - add.before)
+                self.assertEqual(sum(c.shown_total for c in add.contributors), add.shown_change)
+
+    def test_known_rate_and_mix(self) -> None:
+        shape = _shape("SUM(hit) * 100 / SUM(total)")
+        before = _ratio_rows(shape, {"a": (80, 100), "b": (90, 100)})
+        after = _ratio_rows(shape, {"a": (60, 100), "b": (90, 100)})
+        split = dg.split_change(shape, "region", before, after, _SET)
+        self.assertEqual((split.before, split.after), (Fraction(85), Fraction(75)))
+        top = split.contributors[0]
+        self.assertEqual((top.member, top.rate, top.mix, top.total), ("a", Fraction(-10), Fraction(0), Fraction(-10)))
+        self.assertEqual(top.support, (Fraction(100), Fraction(100)))
+
+    def test_nps_count_form_and_member_in_one_period(self) -> None:
+        shape = _shape(_NPS)
+        hi, lo, n = (_key(shape, t) for t in ("COUNT(CASE WHEN score >= 9 THEN score END)",
+                                              "COUNT(CASE WHEN score <= 6 THEN score END)", "COUNT(score)"))
+        before = {"x": {hi: 6, lo: 2, n: 10}}
+        after = {"x": {hi: 5, lo: 3, n: 10}, "y": {hi: 0, lo: 8, n: 10}}
+        split = dg.split_change(shape, "region", before, after, _SET)
+        self.assertEqual(split.status, dg.STATUS_OK)
+        self.assertEqual((split.before, split.after), (Fraction(40), Fraction(-30)))
+        self.assertEqual(sum(c.total for c in split.contributors), Fraction(-70))
+        new = [c for c in split.contributors if c.member == "y"][0]
+        self.assertIn(dg.FLAG_ONLY_AFTER, new.flags)
+        self.assertEqual(new.rate, 0)
+
+    def test_values_are_exact(self) -> None:
+        self.assertEqual(dg.to_fraction(0.1), Fraction(1, 10))
+        self.assertEqual(dg.to_fraction(Decimal("2.35")), Fraction(47, 20))
+        self.assertEqual(dg.to_fraction(None), 0)
+        for bad in (True, float("nan"), "3"):
+            with self.assertRaises(ValueError):
+                dg.to_fraction(bad)
+        shape = _shape("SUM(hit) / SUM(total)")
+        self.assertEqual(dg.split_change(shape, "r", {"a": {"other": 1}}, {}, _SET).status, dg.STATUS_BAD_ROWS)
+        with self.assertRaises(ValueError):
+            dg.rows_by_member([{"k": "a"}, {"k": "a"}], "k")
+
+    def test_largest_remainder(self) -> None:
+        thirds = [Fraction(1, 3)] * 3
+        self.assertEqual(dg.largest_remainder(thirds, 10, 10), [Fraction(4, 10), Fraction(3, 10), Fraction(3, 10)])
+        self.assertEqual(sum(dg.largest_remainder([Fraction(-7, 6), Fraction(1, 6)], -10, 10)), -1)
+
+
+class TestLimits(unittest.TestCase):
+    def setUp(self) -> None:
+        self.shape = _shape("SUM(hit) * 100 / SUM(total)")
+
+    def test_zero_denominator(self) -> None:
+        split = dg.split_change(self.shape, "r", _ratio_rows(self.shape, {"a": (0, 0)}), _ratio_rows(self.shape, {"a": (1, 10)}), _SET)
+        self.assertEqual(split.status, dg.STATUS_ZERO_DENOMINATOR)
+        bad = _ratio_rows(self.shape, {"a": (3, 0), "b": (1, 10)})
+        self.assertEqual(dg.split_change(self.shape, "r", bad, bad, _SET).status, dg.STATUS_ZERO_DENOMINATOR)
+
+    def test_too_few_rows(self) -> None:
+        split = dg.split_change(self.shape, "r", _ratio_rows(self.shape, {"a": (3, 12)}), _ratio_rows(self.shape, {"a": (1, 9)}),
+                                dg.Settings(10, 50, 3, 0.02, 1))
+        self.assertEqual((split.status, split.support, split.contributors), (dg.STATUS_TOO_FEW, (12, 9), ()))
+
+    def test_few_member_goes_to_other_and_sums_stay_exact(self) -> None:
+        before = _ratio_rows(self.shape, {"a": (50, 100), "b": (40, 100), "c": (1, 3), "d": (10, 100), "e": (30, 100)})
+        after = _ratio_rows(self.shape, {"a": (20, 100), "b": (40, 100), "c": (3, 3), "d": (12, 100), "e": (29, 100)})
+        split = dg.split_change(self.shape, "r", before, after, _SET)
+        names = [c.member for c in split.contributors if not c.other]
+        self.assertNotIn("c", names)
+        self.assertEqual(len(names), 3)
+        other = split.contributors[-1]
+        self.assertTrue(other.other)
+        self.assertIn(dg.FLAG_FEW, other.flags)
+        self.assertEqual(other.members_inside, 2)
+        self.assertEqual(sum(c.total for c in split.contributors), split.after - split.before)
+        self.assertEqual(names[0], "a")
+        self.assertTrue(all(abs(c.total) >= Fraction(2, 100) * split.before for c in split.contributors if not c.small))
+
+    def test_too_many_members_and_no_change_and_counts_missing(self) -> None:
+        rows = _ratio_rows(self.shape, {f"m{i}": (1, 10) for i in range(4)})
+        self.assertEqual(dg.split_change(self.shape, "r", rows, rows, dg.Settings(0, 3, 3, 0.02, 1)).status, dg.STATUS_TOO_MANY)
+        self.assertEqual(dg.split_change(self.shape, "r", rows, rows, _SET).status, dg.STATUS_NO_CHANGE)
+        add = _shape("SUM(amount)")
+        self.assertEqual(dg.split_change(add, "r", {}, {}, _SET).status, dg.STATUS_COUNTS_MISSING)
+
+
+class TestChoiceAndOutput(unittest.TestCase):
+    def test_dimension_choice_and_ties(self) -> None:
+        shape = _shape("SUM(hit) * 100 / SUM(total)")
+        by_a = dg.split_change(shape, "dim_b", _ratio_rows(shape, {"p": (50, 100), "q": (50, 100)}),
+                               _ratio_rows(shape, {"p": (40, 100), "q": (40, 100)}), _SET)
+        by_b = dg.split_change(shape, "dim_a", _ratio_rows(shape, {"s": (100, 200)}), _ratio_rows(shape, {"s": (80, 200)}), _SET)
+        self.assertEqual(dg.choose_dimension([by_a, by_b]).dimension, "dim_a")
+        self.assertEqual(dg.choose_dimension([by_a, by_b], allowed=("dim_b",)).dimension, "dim_b")
+        twin = dg.split_change(shape, "dim_c", _ratio_rows(shape, {"s": (100, 200)}), _ratio_rows(shape, {"s": (80, 200)}), _SET)
+        self.assertEqual(dg.choose_dimension([twin, by_b]).dimension, "dim_a")
+        odd = dg.split_change(shape, "dim_d", _ratio_rows(shape, {"s": (10, 200)}), _ratio_rows(shape, {"s": (80, 200)}), _SET)
+        self.assertIsNone(dg.choose_dimension([odd, by_b]))
+
+    def test_together_and_claim_level(self) -> None:
+        shape = _shape("SUM(hit) * 100 / SUM(total)")
+        fall = dg.split_change(shape, "d", _ratio_rows(shape, {"s": (100, 200)}), _ratio_rows(shape, {"s": (80, 200)}), _SET)
+        rise = dg.split_change(shape, "d", _ratio_rows(shape, {"s": (80, 200)}), _ratio_rows(shape, {"s": (100, 200)}), _SET)
+        self.assertEqual(dg.together([fall, fall]), {"direction": dg.TOGETHER_FELL, "same_top": ("d", "s")})
+        self.assertIsNone(dg.together([fall, rise])["direction"])
+        self.assertEqual((dg.claim_level(False), dg.claim_level(True)), (dg.LEVEL_CONTRIBUTED, dg.LEVEL_CORRELATION))
+
+    def test_baseline(self) -> None:
+        day = dt.date(2026, 12, 22)
+        self.assertEqual(dg.baseline_day(day, dg.BASELINE_SAME_WEEKDAY), dt.date(2026, 12, 15))
+        self.assertEqual(dg.baseline_day(day, dg.BASELINE_PREVIOUS_DAY), dt.date(2026, 12, 21))
+        self.assertEqual((dg.baseline_month(2026, 1), dg.baseline_month(2026, 12)), ((2025, 12), (2026, 11)))
+        with self.assertRaises(ValueError):
+            dg.baseline_day(day, "other")
+
+    def test_output_is_data_and_settings_listed(self) -> None:
+        source = Path(dg.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        texts = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        docs = {ast.get_docstring(n, clean=False) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef))}
+        self.assertEqual([t for t in texts if t not in docs and " " in t.strip()], [])
+        for word in ("cause", "because", "due to", "root", "proven"):
+            self.assertNotIn(word, " ".join(t for t in texts if t not in docs).lower())
+        self.assertTrue(all(k.startswith("diagnosis.") for k in dg.SETTING_KEYS))
+
+
+if __name__ == "__main__":
+    unittest.main()
