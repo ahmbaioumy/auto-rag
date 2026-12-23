@@ -1292,7 +1292,7 @@ def test_sql_keyset_pagination_clamps_to_connector_cap_sqlexpress(tmp_path: Path
 
 
 def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> None:
-    """F12: Production run_startup_or_wake entrypoint in fresh real process with real credential failure then recovery."""
+    """F12: the real run_startup_or_wake in a fresh process (runner supplied by testsupport via runner_factory): missing password -> blocked, then ok."""
     import os
     import keyring
     from autorag.engine import refresh_scheduler as rs
@@ -1333,7 +1333,7 @@ def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> Non
         "svc = Svc()",
         "g = eg.EgressGuard.from_config(svc.load(), config_service=svc)",
         "with g.socket_guard.intercept_sockets():",
-        f"    res = gps.run_startup_with_facts_runner(r'{store_root}', svc, sqlite_table='facts', sql_server_table='dbo.facts', key_column='id', text_column='label', watermark_column='watermark')",
+        f"    res = rs.run_startup_or_wake(r'{store_root}', runner_factory=gps.facts_runner_factory(sqlite_table='facts', sql_server_table='dbo.facts', key_column='id', text_column='label', watermark_column='watermark'), config_service=svc)",
         f"    gen = rs.ks.KnowledgeStore(rs.ks.StoreSettings(r'{store_root}', 2, 2, 10, 5, 3, 1)).active_generation()",
         "    print(json.dumps({'status': res.states['src_wake_sqlite'].status, 'err': res.states['src_wake_sqlite'].last_error_id, 'gen': gen}))",
     ])
@@ -1357,6 +1357,13 @@ def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> Non
             keyring.delete_password(svc_name, user)
         except Exception:
             pass
+
+
+def test_run_startup_or_wake_rejects_runner_and_factory_together(tmp_path: Path) -> None:
+    from autorag.engine import refresh_scheduler as rs
+
+    with pytest.raises(ValueError):
+        rs.run_startup_or_wake(tmp_path / "s", source_runner=lambda s: None, runner_factory=lambda c, v: (lambda s: None))
 
 
 def test_run_startup_or_wake_without_runner_fails_closed(tmp_path: Path) -> None:
@@ -3022,6 +3029,55 @@ def test_fix3a_mask_off_cache_identity_differs_per_hidden_names() -> None:
     b = kr._hidden_names_digest(frozenset({"NameB"}))
     assert a and b and a != b
     assert kr._hidden_names_digest(frozenset()) == ""
+
+
+def test_hidden_names_digest_is_unambiguous() -> None:
+    """Names that contain the old separator must not collide with a split list (was: "\\n".join)."""
+    kr = _kr()
+    assert kr._hidden_names_digest(frozenset({"A\nB"})) != kr._hidden_names_digest(frozenset({"A", "B"}))
+    assert kr._hidden_names_digest(frozenset({"A", "B"})) == kr._hidden_names_digest(frozenset({"B", "A"}))
+    assert kr._hidden_names_digest(frozenset({"A\nB", "C"})) != kr._hidden_names_digest(frozenset({"A", "B\nC"}))
+    assert kr._hidden_names_digest(frozenset({"A\u0000B"})) != kr._hidden_names_digest(frozenset({"A", "B"}))
+
+
+def test_mask_setting_off_still_hides_hidden_names_fresh_cached_and_historical(tmp_path: Path) -> None:
+    """privacy.mask_customer_data=False only frees contact values; hidden NAMES stay out of fresh, cached and historical answers."""
+    kr = _kr()
+    hidden = "ZzSecretName"
+    src_id = f"src_{hidden}"
+    store = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    acl = kr.AclStore(tmp_path / "acl.sqlite")
+    acl.grant("alice", SYNTHETIC_PRINCIPALS["alice"], (src_id,))
+    base_svc = cfg_mod.ConfigService()
+    base_cfg = base_svc.load().to_dict()
+    base_cfg["privacy"]["mask_customer_data"] = False
+    built = base_svc._validate_and_build(base_cfg)
+    assert built.get("privacy.mask_customer_data") is False
+
+    class _OffSvc(cfg_mod.ConfigService):
+        def load(self, overrides=None):
+            return built
+
+    coord = kr.RefreshCoordinator(store, config_service=_OffSvc())
+    orch = kr.AnswerOrchestrator(store, acl, config_service=_OffSvc())
+    t0 = datetime(2026, 12, 21, 8, 0, tzinfo=timezone.utc)
+    item = km.KnowledgeItem(
+        item_id=f"ev-{hidden}", kind="definition", authority="data_evidence", trust_level="verified", owner="system",
+        subject="mask off", scope={"source_id": src_id, "column": "queue_name"},
+        content={"text": f"Customer {hidden} owns queue", "value": "Queue"},
+        source=km.ItemSource(kind="sql", locator=src_id), provenance=km.Provenance(item_sha256="a" * 64), version=1,
+    )
+    assert coord.publish([coord.build_capture(src_id, [item], "wm-1", "c1", complete=True, snapshot_at=t0)], "run-off").published
+    later = t0 + timedelta(hours=1)  # snapshot is one hour old: a historical answer with a label
+    outs = []
+    for expect_cache in (False, True):
+        r = orch.answer("Q?", "alice", source_ids=(src_id,), mode=rc.FreshnessMode.HISTORICAL, now=later, max_age_hours=4.0, hidden_names=(hidden,))
+        assert r.allowed and r.from_cache is expect_cache
+        outs.append(r)
+    for r in outs:
+        assert hidden.casefold() not in r.answer.casefold()
+        assert all(hidden.casefold() not in e.casefold() for e in r.evidence_ids)
+        assert r.historical_label and "age=" in r.historical_label and hidden.casefold() not in r.historical_label.casefold()
 
 
 def test_fix3a_mask_on_unchanged() -> None:

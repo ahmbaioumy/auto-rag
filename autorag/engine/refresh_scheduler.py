@@ -281,6 +281,7 @@ def run_startup_or_wake(
     store_root: Path | str,
     *,
     source_runner: Callable[[str], rc.SourceCapture] | None = None,
+    runner_factory: Callable[[kr.RefreshCoordinator, ConfigService], Callable[[str], rc.SourceCapture]] | None = None,
     config_service: ConfigService | None = None,
     now: datetime | None = None,
     poll_wait_hours: float | None = None,
@@ -291,5 +292,11 @@ def run_startup_or_wake(
     store = ks.KnowledgeStore(settings)
     coord = kr.RefreshCoordinator(store)
     sched = RefreshScheduler(store, coord, config_service=svc)
-    runner = source_runner if source_runner is not None else _no_runner_configured
+    if source_runner is not None and runner_factory is not None:
+        raise ValueError()
+    # A factory gets the coordinator built here, so a runner can share its capture notes (hidden columns, discovery).
+    if runner_factory is not None:
+        runner = runner_factory(coord, svc)
+    else:
+        runner = source_runner if source_runner is not None else _no_runner_configured
     return sched.on_startup_or_wake(runner, now=now, poll_wait_hours=poll_wait_hours)

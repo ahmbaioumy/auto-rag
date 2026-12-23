@@ -223,7 +223,8 @@ def _hidden_names_digest(hidden_names: Collection[str]) -> str:
     # Hidden names are ALWAYS part of the cache identity; mask_enabled is its own field (it controls only contact values).
     if not hidden_names:
         return ""
-    canonical = "\n".join(sorted(str(n) for n in hidden_names))
+    # Canonical JSON of the sorted list: a name that contains any separator cannot look like two names.
+    canonical = json.dumps(sorted(str(n) for n in hidden_names), ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 

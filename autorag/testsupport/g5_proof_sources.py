@@ -1,7 +1,7 @@
 """Test/proof-only source runner for the G5 refresh checks (NOT part of the engine, NOT a production path).
 
 The engine has no table names and no default runner. A test or proof that needs a runner builds it here and
-passes it to `refresh_scheduler.run_startup_or_wake(source_runner=...)`. Table names are required arguments.
+passes it to `refresh_scheduler.run_startup_or_wake(source_runner=...)` or, via `facts_runner_factory`, `runner_factory=`. Table names are required arguments.
 Items are built with `km.build_item`: a real content hash, trust level "inferred" (machine-read evidence).
 """
 
@@ -9,17 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from autorag.engine import egress_guard as eg
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kr
-from autorag.engine import knowledge_store as ks
 from autorag.engine import refresh_contract as rc
-from autorag.engine import refresh_scheduler as rs
 from autorag.engine.config import ConfigService
 from autorag.engine.sql_connector import CredentialVaultError, ReadOnlySqlConnector
 
@@ -175,21 +171,6 @@ def sync_acl_from_sql_table(connector: Any, acl_store: kr.AclStore, *, table: st
     return acl_store.sync_from_records(rows)
 
 
-def run_startup_with_facts_runner(
-    store_root: Path | str,
-    svc: ConfigService,
-    *,
-    now: datetime | None = None,
-    **runner_names: Any,
-) -> rs.StartupCatchUpResult:
-    """Proof-only: the startup/wake pass with the facts runner sharing the scheduler's coordinator.
-
-    The engine entrypoint builds its coordinator inside; capture notes (hidden columns, discovery) live on that
-    coordinator, so the runner must use the same one. Same steps as `refresh_scheduler.run_startup_or_wake`.
-    """
-    settings = replace(ks.StoreSettings.from_config(svc), store_folder=str(store_root))
-    store = ks.KnowledgeStore(settings)
-    coord = kr.RefreshCoordinator(store)
-    sched = rs.RefreshScheduler(store, coord, config_service=svc)
-    runner = make_facts_source_runner(coord, svc, **runner_names)
-    return sched.on_startup_or_wake(runner, now=now)
+def facts_runner_factory(**runner_names: Any) -> Callable[[kr.RefreshCoordinator, ConfigService], Callable[[str], rc.SourceCapture]]:
+    """Proof-only: a `runner_factory` for `refresh_scheduler.run_startup_or_wake` (the engine hands in its coordinator)."""
+    return lambda coord, svc: make_facts_source_runner(coord, svc, **runner_names)
