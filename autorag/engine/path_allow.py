@@ -27,7 +27,7 @@ _PATH_ALLOW_RULE_KEYS = (
     "drive_rel_pattern",
     "unc_prefix_pattern",
     "device_nt_pattern",
-    "parent_segment",
+    "parent_path_part",
     "windows_drive_prefix_len",
     "forbidden_chars",
     "path_separator_fwd",
@@ -191,8 +191,8 @@ def validate_path(
     joined = (base_resolved / candidate) if is_relative else candidate
 
     # Check lexical parent traversal / containment BEFORE resolving reparse points.
-    parent_seg = str(_cfg(svc, "parent_segment"))
-    if is_relative and parent_seg in candidate.parts:
+    parent_part = str(_cfg(svc, "parent_path_part"))
+    if is_relative and parent_part in candidate.parts:
         norm = Path(os.path.normpath(str(joined)))
         if not _is_within(norm, base_resolved):
             raise PathRejectedError(str(raw), _reason(svc, "escapes_base"))

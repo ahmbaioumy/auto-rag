@@ -272,9 +272,9 @@ class _IO_COUNTERS(ctypes.Structure):
         ("ReadOperationCount", ctypes.c_uint64),
         ("WriteOperationCount", ctypes.c_uint64),
         ("OtherOperationCount", ctypes.c_uint64),
-        ("ReadTransferCount", ctypes.c_uint64),
-        ("WriteTransferCount", ctypes.c_uint64),
-        ("OtherTransferCount", ctypes.c_uint64),
+        ("ReadByteCount", ctypes.c_uint64),
+        ("WriteByteCount", ctypes.c_uint64),
+        ("OtherByteCount", ctypes.c_uint64),
     ]
 
 

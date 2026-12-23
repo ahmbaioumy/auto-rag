@@ -58,6 +58,133 @@ def _gate_doc(doc: doc_ingest.ExtractedDocument, *, svc: ConfigService, secret: 
 
 
 class TestChunker(unittest.TestCase):
+    def test_canonical_line_boundaries_cover_all_splitlines_separators(self) -> None:
+        svc = ConfigService()
+        for separator in ("\n", "\r", "\r\n", "\v", "\x0b", "\u2028", "\u2029"):
+            text = f"head{separator}row"
+            self.assertEqual(doc_ingest._line_count(text), 2)
+            self.assertEqual(
+                doc_ingest._line_regions_to_offsets(text, ((0, 1, 2),), svc),
+                ((0, len(f"head{separator}"), len(text)),),
+            )
+
+    def test_real_masking_preserves_cells_for_two_hundred_seeded_tables(self) -> None:
+        import random
+        from autorag.engine.sensitive import build_policy
+
+        svc = ConfigService()
+        policy = build_policy(svc.load(), svc)
+        rng = random.Random(6_202_312_23)
+        mask_token = str(svc.engine_setting("discovery_catalog", "mask_token"))
+        for table_index in range(200):
+            row_count = rng.randint(2, 5)
+            col_count = rng.randint(2, 5)
+            original_rows = [[f"v{table_index}_{r}_{c}" for c in range(col_count)] for r in range(row_count)]
+            original_rows[0] = [f"Head{c}" for c in range(col_count)]
+            touched: set[tuple[int, int]] = set()
+            if rng.random() < 0.7:
+                row_index = rng.randrange(1, row_count)
+                col_index = rng.randrange(col_count - 1)
+                original_rows[row_index][col_index] = "+971"
+                original_rows[row_index][col_index + 1] = "501234567"
+                touched.update(((row_index, col_index), (row_index, col_index + 1)))
+            elif rng.random() < 0.5:
+                row_index = rng.randrange(1, row_count)
+                col_index = rng.randrange(col_count)
+                original_rows[row_index][col_index] = "+971501234567"
+            text = "\n".join("\t".join(row) for row in original_rows)
+            doc = doc_ingest.ExtractedDocument(
+                source_path=Path(f"table-{table_index}.txt"), format_name="xlsx",
+                sections=(doc_ingest.ExtractedSection("S", text, table_regions_lines=((0, 1, row_count),)),),
+                text=text, raw_sha256="p" * 64,
+            )
+            gated = doc_ingest.gate_extracted_document(doc, gate=policy.mask_text, svc=svc).sections[0].text
+            gated_rows = [line.split("\t") for line in gated.splitlines()]
+            self.assertEqual([len(row) for row in gated_rows], [col_count] * row_count)
+            for row_index, row in enumerate(original_rows):
+                for col_index, cell in enumerate(row):
+                    expected = mask_token if (row_index, col_index) in touched else policy.mask_text(cell)
+                    self.assertEqual(gated_rows[row_index][col_index], expected)
+
+    def test_table_gate_repairs_masking_that_changes_line_count(self) -> None:
+        from autorag.engine.sensitive import build_policy
+
+        svc = ConfigService()
+        policy = build_policy(svc.load(), svc)
+        across_line = "+1 (234)\n567-8901"
+        across_cell = "+1 (234)\t567-8901"
+        self.assertNotIn("+1", policy.mask_text(across_line))
+        # Fix 2r rule 1: no masking pattern crosses a tab any more (old: assertNotIn).
+        self.assertEqual(policy.mask_text(across_cell), across_cell)
+        text = "Phone\n" + across_line
+        doc = doc_ingest.ExtractedDocument(
+            source_path=Path("masked-table.txt"), format_name="txt",
+            sections=(doc_ingest.ExtractedSection("S", text, table_regions_lines=((0, 2, 3),)),),
+            text=text, raw_sha256="m" * 64,
+        )
+        gated_text = doc_ingest.gate_extracted_document(doc, gate=policy.mask_text, svc=svc).sections[0].text
+        self.assertEqual(doc_ingest._line_count(gated_text), doc_ingest._line_count(text))
+        # Fix 2r rule 2: table lines are masked row by row, no match runs over a row border; each half alone is no
+        # number (old: "Phone\n[hidden]\n[hidden]"). Accepted by the PM, see BL-G6-13.
+        self.assertEqual(gated_text, text)
+        with self.assertRaises(doc_ingest.DocRefusal) as invalid_ctx:
+            doc_ingest._line_regions_to_offsets("head\nrow", ((0, 1, 3),), svc)
+        self.assertEqual(invalid_ctx.exception.message_id, "MSG-DOC-06")
+
+    def test_real_sensitive_patterns_cannot_cross_markdown_pipe_cells(self) -> None:
+        from autorag.engine.sensitive import build_policy
+
+        svc = ConfigService()
+        policy = build_policy(svc.load(), svc)
+        text = "| Dial | Subscriber |\n| +971 | 501234567 |"
+        masked = policy.mask_text(text)
+        self.assertIn("+971", masked)
+        self.assertIn("[hidden]", masked)
+        self.assertEqual(masked.count("|"), text.count("|"))
+        self.assertEqual(doc_ingest._line_count(masked), doc_ingest._line_count(text))
+
+    def test_prose_visible_and_hidden_prefix_render_identically(self) -> None:
+        text = " ".join(f"w{i}" for i in range(32)) + " needle"
+        needle = text.index("needle")
+        visible = doc_index._render_parent_ranges(text, [(needle, len(text))], [(needle, len(text))], [], [], (), "\n[...]\n")
+        hidden_prefix = doc_index._render_parent_ranges(
+            text, [(needle, len(text))], [(needle, len(text))], [(0, needle)], [], (), "\n[...]\n"
+        )
+        self.assertEqual(visible, "needle")
+        self.assertEqual(hidden_prefix, visible)
+
+    def test_extend_ranges_keeps_head_and_full_matching_rows(self) -> None:
+        text = "note\n| Region | Value |\n| North | 1 |\n| South | 2 |\ntrailer"
+        header_end = len("note\n| Region | Value |")
+        region = (0, header_end, len(text) - len("trailer"))
+        start = text.index("South") + 1
+        ranges = doc_index.extend_ranges_to_rows(text, [(start, start + 2)], [region])
+        rendered = "".join(text[a:b] for a, b in ranges)
+        self.assertIn("note\n| Region | Value |", rendered)
+        self.assertIn("| South | 2 |", rendered)
+        self.assertNotIn("| North | 1 |", rendered)
+
+    def test_expansion_then_rights_subtraction_hides_header_and_row_canaries(self) -> None:
+        text = "SECRET_HEAD | Value |\n| safe | 110 |\n| HIDDEN_ROW | 999 |"
+        region = (0, len("SECRET_HEAD | Value |"), len(text))
+        start = text.index("110")
+        expanded = doc_index.extend_ranges_to_rows(text, [(start, start + 3)], [region])
+        hidden = [(0, region[1]), (text.index("HIDDEN_ROW"), len(text))]
+        visible = doc_index._subtract_intervals(expanded, hidden)
+        output = doc_index._render_parent_ranges(text, expanded, visible, hidden, [region], (), "\n[...]\n")
+        self.assertIn("110", output)
+        self.assertNotIn("SECRET_HEAD", output)
+        self.assertNotIn("HIDDEN_ROW", output)
+        self.assertTrue(output.startswith("\n[...]\n"))
+
+    def test_table_line_regions_stop_at_blank_and_ignore_fences(self) -> None:
+        svc = ConfigService()
+        text = "before\n| A | B |\n| 1 | 2 |\n\n```md\n| fake | row |\n```\n| C | D |\n| 3 | 4 |"
+        regions = doc_ingest._table_line_regions(text, svc)
+        self.assertEqual(len(regions), 2)
+        self.assertEqual(text[regions[0][0]:regions[0][2]], "before\n| A | B |\n| 1 | 2 |\n")
+        self.assertEqual(text[regions[1][0]:regions[1][2]], "| C | D |\n| 3 | 4 |")
+
     def test_offsets_and_stability(self) -> None:
         text = "# Policy\n\nFirst paragraph here.\n\n## Refunds\n\nRefund within thirty days.\n\nSecond refund paragraph."
         a = doc_ingest.chunk_text(text, title="Doc", max_tokens=128, overlap_tokens=0)
@@ -162,6 +289,125 @@ class TestIngestAndAcl(unittest.TestCase):
 
 
 class TestIndexRanking(unittest.TestCase):
+    def test_table_context_keeps_piece_rights_for_users_and_admin(self) -> None:
+        svc = ConfigService()
+        cfg = svc.load()
+        idx = doc_index.DocIndex(":memory:", svc=svc)
+        self.addCleanup(idx.close)
+        text = "Intro line\nSECRET_HEAD | Value\nR10 | 110\nHIDDEN_NEIGHBOR | 999\nR11 | 111"
+        table_start = text.index("SECRET_HEAD")
+        head_end = text.index("\n", table_start)
+        row1_start = head_end + 1
+        row1_end = text.index("\n", row1_start)
+        row2_start = row1_end + 1
+        row2_end = text.index("\n", row2_start)
+        row3_start = row2_end + 1
+        pieces = []
+        for i, (start, end, role) in enumerate(
+            ((0, table_start, "analyst"), (table_start, head_end, "hr"), (row1_start, row1_end, "analyst"), (row2_start, row2_end, "hr"), (row3_start, len(text), "analyst"))
+        ):
+            body = text[start:end]
+            pieces.append(doc_ingest.PieceItem(
+                piece_id=f"rights:s:0#p{i}", parent_id="rights:s:0", doc_id="rights", ordinal=i,
+                text=body, search_text=body, structure="S", token_count=len(body.split()),
+                allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+                own_allowed_roles=(role,), start_offset=start, end_offset=end,
+            ))
+        parent = doc_ingest.ParentPassage(
+            parent_id="rights:s:0", doc_id="rights", section_label="S", ordinal=0, text=text,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            table_regions=((table_start, head_end, len(text)),),
+        )
+        idx.add_passages_and_pieces(
+            doc_ingest.CutResult(mode="words", parents=(parent,), pieces=tuple(pieces), gated_sha256="b" * 64),
+            config=cfg,
+        )
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        hr = doc_index.Principal(user="h", roles=frozenset({"hr"}), is_admin=False)
+        admin = doc_index.Principal(user="root", roles=frozenset(), is_admin=True)
+        visible = idx.grouped_search("110", analyst, limit=1)[0].text
+        self.assertTrue(visible.startswith("\n[...]\n"))
+        self.assertFalse(visible.startswith("\n[...]\n\n[...]\n"))
+        self.assertIn("R10 | 110", visible)
+        self.assertNotIn("SECRET_HEAD", visible)
+        self.assertNotIn("HIDDEN_NEIGHBOR", visible)
+        parent_visible = idx.parent_text("rights:s:0", analyst)
+        self.assertIn("\n[...]\n", parent_visible)
+        self.assertNotIn("SECRET_HEAD", parent_visible)
+        self.assertNotIn("HIDDEN_NEIGHBOR", parent_visible)
+        self.assertEqual(idx.grouped_search("110", hr, limit=1), [])
+        self.assertEqual(idx.grouped_search("SECRET_HEAD", analyst, limit=1), [])
+        admin_text = idx.grouped_search("110 999", admin, limit=1)[0].text
+        self.assertIn("SECRET_HEAD", admin_text)
+        self.assertIn("HIDDEN_NEIGHBOR", admin_text)
+
+    def test_hidden_half_row_is_marked_and_never_rendered(self) -> None:
+        svc = ConfigService()
+        cfg = svc.load()
+        idx = doc_index.DocIndex(":memory:", svc=svc)
+        self.addCleanup(idx.close)
+        text = "Region | Value\nR10 | 110 SECRET_HALF_CANARY"
+        head_end = text.index("\n")
+        row_start = head_end + 1
+        secret_start = text.index("SECRET_HALF_CANARY")
+        spans = ((0, head_end, "analyst"), (row_start, secret_start, "analyst"), (secret_start, len(text), "hr"))
+        pieces = tuple(doc_ingest.PieceItem(
+            piece_id=f"half:s:0#p{i}", parent_id="half:s:0", doc_id="half", ordinal=i,
+            text=text[start:end], search_text=text[start:end], structure="S", token_count=1,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            own_allowed_roles=(role,), start_offset=start, end_offset=end,
+        ) for i, (start, end, role) in enumerate(spans))
+        parent = doc_ingest.ParentPassage(
+            parent_id="half:s:0", doc_id="half", section_label="S", ordinal=0, text=text,
+            allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False, authoritative=False,
+            table_regions=((0, head_end, len(text)),),
+        )
+        idx.add_passages_and_pieces(
+            doc_ingest.CutResult(mode="words", parents=(parent,), pieces=pieces, gated_sha256="c" * 64), config=cfg
+        )
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        hr = doc_index.Principal(user="h", roles=frozenset({"hr"}), is_admin=False)
+        admin = doc_index.Principal(user="root", roles=frozenset(), is_admin=True)
+        result = idx.grouped_search("110", analyst, limit=1)[0].text
+        self.assertIn("R10 | 110", result)
+        self.assertTrue(result.endswith("\n[...]\n"))
+        self.assertNotIn("SECRET_HALF_CANARY", result)
+        self.assertEqual(idx.grouped_search("110", hr, limit=1), [])
+        self.assertIn("SECRET_HALF_CANARY", idx.grouped_search("110", admin, limit=1)[0].text)
+
+    def test_grouped_search_expands_two_table_hits_once(self) -> None:
+        svc = ConfigService()
+        cfg = svc.load()
+        idx = doc_index.DocIndex(":memory:", svc=svc)
+        self.addCleanup(idx.close)
+        text = "Region | Month\nR10 | 110\nR11 | 111"
+        parent_id = "table:s:0"
+        parent = doc_ingest.ParentPassage(
+            parent_id=parent_id, doc_id="table", section_label="S", ordinal=0, text=text,
+            allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+            table_regions=((0, len("Region | Month"), len(text)),),
+        )
+        split = text.index("\n", text.index("110")) + 1
+        pieces = tuple(
+            doc_ingest.PieceItem(
+                piece_id=f"{parent_id}#p{i}", parent_id=parent_id, doc_id="table", ordinal=i,
+                text=text[start:end], search_text=value, structure="S", token_count=1,
+                allowed_roles=("analyst",), deny_roles=(), admin_only=False, authoritative=False,
+                start_offset=start, end_offset=end,
+            )
+            for i, (start, end, value) in enumerate(((0, split, "110"), (split, len(text), "111")))
+        )
+        idx.add_passages_and_pieces(
+            doc_ingest.CutResult(mode="words", parents=(parent,), pieces=pieces, gated_sha256="a" * 64),
+            config=cfg,
+        )
+        user = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+        hit = idx.grouped_search("110 111", user, limit=1)[0]
+        self.assertIn("Region | Month", hit.text)
+        self.assertIn("R10 | 110", hit.text)
+        self.assertIn("R11 | 111", hit.text)
+        self.assertEqual(hit.text.count("Region | Month"), 1)
+
     def test_fts_ranking_and_arabic_digits(self) -> None:
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)
@@ -630,6 +876,67 @@ class TestStep4TokenizerCuttingVectorsAndAcl(unittest.TestCase):
         tok.save(str(p))
         return Tokenizer.from_file(str(p))
 
+    def test_table_row_survives_piece_border_in_words_and_tokens(self) -> None:
+        text = "Units: thousands\nRegion | Jan | Feb | Total\n" + "\n".join(f"R{i} | {i} | {100 + i} | {200 + i}" for i in range(20))
+        target = "R10 | 10 | 110 | 210"
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+        for token_mode in (False, True):
+            with self.subTest(token_mode=token_mode):
+                svc, cfg = _config(
+                    self.tmp,
+                    documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]},
+                    retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 0, "parent_max_words": 350},
+                )
+                section = doc_ingest.ExtractedSection(label="Sheet", text=text, table_head_lines=2)
+                doc = doc_ingest.ExtractedDocument(
+                    source_path=self.tmp / "rows.xlsx", format_name="xlsx", sections=(section,),
+                    text=text, raw_sha256="4" * 64,
+                )
+                tok = None
+                if token_mode:
+                    tok = self._build_word_tokenizer(self.tmp, text.replace("|", " | ").split(), max_length=32)
+                cut = doc_ingest.cut_passages_and_pieces(
+                    _gate_doc(doc, svc=svc), doc_id="rows", folder="pub", config=cfg, tokenizer=tok, svc=svc
+                )
+                row_start = text.index(target)
+                row_end = row_start + len(target)
+                split_row = f"R7 | 7 | 107 | 207"
+                split_start = text.index(split_row)
+                split_end = split_start + len(split_row)
+                self.assertTrue(any(split_start < piece.end_offset < split_end for piece in cut.pieces))
+                idx = doc_index.DocIndex(":memory:", svc=svc)
+                self.addCleanup(idx.close)
+                idx.add_passages_and_pieces(cut, config=cfg)
+                hits = idx.grouped_search("110 107", analyst, limit=1)
+                hit = hits[0]
+                self.assertIn("Region | Jan | Feb | Total", hit.text)
+                self.assertIn("Units: thousands", hit.text)
+                self.assertIn(target, hit.text)
+                self.assertIn(split_row, hit.text)
+
+    def test_short_markdown_table_keeps_direct_unit_note_in_grouped_hit(self) -> None:
+        svc, cfg = _config(
+            self.tmp,
+            documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]},
+            retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 0, "parent_max_words": 350},
+        )
+        text = "Units: thousands\n| Region | Jan | Value |\n" + "\n".join(
+            f"| R{i} | {i} | {100 + i} |" for i in range(20)
+        )
+        path = _write(self.tmp, "short-table.md", text)
+        doc = doc_ingest.extract_document(path, config=cfg, svc=svc)
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=svc), doc_id="short-table", folder="pub", config=cfg, svc=svc
+        )
+        idx = doc_index.DocIndex(":memory:", svc=svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut, config=cfg)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+        hit = idx.grouped_search("110", analyst, limit=1)[0]
+        self.assertIn("Units: thousands", hit.text)
+        self.assertIn("| Region | Jan | Value |", hit.text)
+        self.assertIn("| R10 | 10 | 110 |", hit.text)
+
     def test_pieces_incl_special_tokens_never_exceed_128(self) -> None:
         words = [f"tok{i}" for i in range(260)]
         tok = self._build_word_tokenizer(self.tmp, words, max_length=128)
@@ -998,6 +1305,67 @@ class TestStep6AlwaysRereadAndAtomicSwap(unittest.TestCase):
         self.assertEqual([h.doc_id for h in idx.grouped_search("stable_term", analyst, limit=5)], ["d1"])
         self.assertEqual(idx.grouped_search("broken_term", analyst, limit=5), [])
         self.assertEqual(idx.index_status()["chunk_fingerprint"], old_fp)
+
+    def test_old_table_layout_fingerprint_is_refused(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        doc = doc_ingest.ExtractedDocument(
+            source_path=self.tmp / "old-layout.md", format_name="md",
+            sections=(doc_ingest.ExtractedSection(label="S", text="legacy table value"),),
+            text="legacy table value", raw_sha256="3" * 64,
+        )
+        cut = doc_ingest.cut_passages_and_pieces(
+            _gate_doc(doc, svc=self.svc), doc_id="old-layout", folder="pub", config=self.cfg, svc=self.svc
+        )
+        idx.add_passages_and_pieces(cut, config=self.cfg)
+        layout_key = str(self.svc.engine_setting("doc_retrieval", "table_layout_meta_key"))
+        fp_key = str(self.svc.engine_setting("doc_retrieval", "meta_chunk_fingerprint_key"))
+        idx._set_meta(layout_key, "previous-layout")
+        reader = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+        with self.assertRaises(doc_ingest.DocRefusal):
+            idx.grouped_search("legacy", reader, limit=2)
+        idx._conn.execute("DELETE FROM doc_index_meta WHERE key IN (?, ?)", (layout_key, fp_key))
+        with self.assertRaises(doc_ingest.DocRefusal):
+            idx.grouped_search("legacy", reader, limit=2)
+
+    def test_legacy_table_insert_config_none_refuses_until_shadow_rebuild(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+
+        def build(doc_id: str, body: str) -> doc_ingest.CutResult:
+            doc = doc_ingest.ExtractedDocument(self.tmp / f"{doc_id}.md", "md", (doc_ingest.ExtractedSection("S", body),), body, (doc_id * 64)[:64])
+            return doc_ingest.cut_passages_and_pieces(_gate_doc(doc, svc=self.svc), doc_id=doc_id, folder="pub", config=self.cfg, svc=self.svc)
+
+        cut_a, cut_b = build("a", "table_a_value"), build("b", "table_b_value")
+        idx.add_passages_and_pieces(cut_a, config=self.cfg)
+        layout_key = str(self.svc.engine_setting("doc_retrieval", "table_layout_meta_key"))
+        idx._set_meta(layout_key, "old-layout")
+        idx._conn.commit()
+        with self.assertRaises(doc_ingest.DocRefusal):
+            idx.add_passages_and_pieces(cut_b, config=None)
+        with self.assertRaises(doc_ingest.DocRefusal):
+            idx.grouped_search("table_a_value", analyst, limit=2)
+        idx.rebuild_index_atomic([(cut_a, None, "a.md", "a" * 64), (cut_b, None, "b.md", "b" * 64)], config=self.cfg, start_seq=idx.current_change_seq())
+        self.assertEqual([h.doc_id for h in idx.grouped_search("table_a_value", analyst, limit=2)], ["a"])
+        self.assertEqual([h.doc_id for h in idx.grouped_search("table_b_value", analyst, limit=2)], ["b"])
+
+    def test_empty_legacy_index_is_upgraded_before_new_insert(self) -> None:
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+
+        def build(doc_id: str, body: str) -> doc_ingest.CutResult:
+            doc = doc_ingest.ExtractedDocument(self.tmp / f"{doc_id}.md", "md", (doc_ingest.ExtractedSection("S", body),), body, (doc_id * 64)[:64])
+            return doc_ingest.cut_passages_and_pieces(_gate_doc(doc, svc=self.svc), doc_id=doc_id, folder="pub", config=self.cfg, svc=self.svc, allowed_roles=("analyst",), admin_only=False)
+
+        idx.add_passages_and_pieces(build("old", "old_document_value"), config=self.cfg)
+        layout_key = str(self.svc.engine_setting("doc_retrieval", "table_layout_meta_key"))
+        idx._set_meta(layout_key, "old-layout")
+        idx._conn.commit()
+        idx.delete_document("old")
+        idx.add_passages_and_pieces(build("new", "new_document_value"), config=self.cfg)
+        self.assertEqual([h.doc_id for h in idx.grouped_search("new_document_value", analyst, limit=2)], ["new"])
 
     def test_mixed_size_incremental_add_rejected(self) -> None:
         idx = doc_index.DocIndex(":memory:", svc=self.svc)
@@ -3368,6 +3736,116 @@ class TestFix2pTablesStayWholeAndStructureStaysTrue(unittest.TestCase):
             _gate_doc(doc, svc=self.svc), doc_id="d", folder="pub", config=self.cfg, tokenizer=None, svc=self.svc, **kw
         )
 
+    def test_docx_single_row_table_at_section_end_converts_regions(self) -> None:
+        import docx
+
+        document = docx.Document()
+        table = document.add_table(rows=1, cols=2)
+        table.cell(0, 0).text, table.cell(0, 1).text = "Region", "Jan"
+        path = self.tmp / "one-row.docx"
+        document.save(str(path))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        cut = self._cut(doc)
+        self.assertEqual(len(cut.parents[0].table_regions), 1)
+
+    def test_docx_single_row_table_after_paragraph_keeps_region(self) -> None:
+        import docx
+
+        document = docx.Document()
+        document.add_paragraph("Introduction")
+        table = document.add_table(rows=1, cols=2)
+        table.cell(0, 0).text, table.cell(0, 1).text = "Region", "Jan"
+        path = self.tmp / "one-row-after-prose.docx"
+        document.save(str(path))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        cut = self._cut(doc)
+        self.assertEqual(len(cut.parents[0].table_regions), 1)
+
+    def test_real_gate_docx_multiline_note_and_sol_row_search(self) -> None:
+        import docx
+        from autorag.engine.sensitive import build_policy
+
+        svc, cfg = _config(self.tmp, retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 0, "parent_max_words": 350})
+        policy = build_policy(cfg, svc)
+        document = docx.Document()
+        document.add_paragraph("Intro\nUnits: thousands")
+        table = document.add_table(rows=21, cols=3)
+        for row_index, cells in enumerate([["Region", "Jan", "Feb"]] + [[f"R{i}", str(i), str(100 + i)] for i in range(1, 21)]):
+            for col_index, value in enumerate(cells):
+                table.cell(row_index, col_index).text = value
+        path = self.tmp / "sol-multiline.docx"
+        document.save(str(path))
+        extracted = doc_ingest.extract_document(path, config=cfg, svc=svc)
+        gated = doc_ingest.gate_extracted_document(extracted, gate=policy.mask_text, svc=svc)
+        cut = doc_ingest.cut_passages_and_pieces(
+            gated, doc_id="multiline", folder="pub", config=cfg, svc=svc,
+            allowed_roles=("analyst",), admin_only=False,
+        )
+        idx = doc_index.DocIndex(":memory:", svc=svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut, config=cfg)
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        hits = idx.grouped_search("120", analyst, limit=5)
+        self.assertEqual(len(hits), 1)
+        self.assertIn("Units: thousands", hits[0].text)
+        self.assertIn("Region\tJan\tFeb", hits[0].text)
+        self.assertIn("R20\t20\t120", hits[0].text)
+
+    def test_real_gate_cross_cell_and_row_matches_keep_index_columns(self) -> None:
+        import openpyxl
+        from autorag.engine.sensitive import build_policy
+
+        svc, cfg = _config(self.tmp, retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 0, "parent_max_words": 350})
+        policy = build_policy(cfg, svc)
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "ThreeCells"
+        ws.append(["Region", "Dial", "Part", "End", "Currency", "Revenue"])
+        ws.append(["East", "+1", "234", "5678", "USD", "100"])
+        ws = wb.create_sheet("971")
+        ws.append(["Country", "Dial", "Subscriber", "Currency", "Revenue"])
+        ws.append(["UAE", "+971", "501234567", "AED", "900"])
+        ws = wb.create_sheet("RowBoundary")
+        ws.append(["ID", "Region", "Third", "Fourth", "Amount"])
+        ws.append(["ID-A", "West", "USD", "USD", "+5"])
+        ws.append(["123456789", "East", "USD", "USD", "120"])
+        ws = wb.create_sheet("SingleCell")
+        ws.append(["Region", "Phone", "Currency", "Revenue"])
+        ws.append(["North", "+971501234567", "AED", "500"])
+        path = self.tmp / "masked-cells.xlsx"
+        wb.save(str(path))
+        extracted = doc_ingest.extract_document(path, config=cfg, svc=svc)
+        gated = doc_ingest.gate_extracted_document(extracted, gate=policy.mask_text, svc=svc)
+        cut = doc_ingest.cut_passages_and_pieces(
+            gated, doc_id="masked-cells", folder="pub", config=cfg, svc=svc,
+            allowed_roles=("analyst",), admin_only=False,
+        )
+        idx = doc_index.DocIndex(":memory:", svc=svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut, config=cfg)
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        expected = {
+            ("ThreeCells", "East"): "East\t[hidden]\t[hidden]\t[hidden]\tUSD\t100",
+            ("971", "UAE"): "UAE\t[hidden]\t[hidden]\tAED\t900",
+            # Fix 2r rule 2: rows are masked on their own; "+5" alone is no number (old: "...\tUSD\t[hidden]").
+            ("RowBoundary", "West"): "ID-A\tWest\tUSD\tUSD\t+5",
+            ("RowBoundary", "East"): "[hidden]\tEast\tUSD\tUSD\t120",
+            ("SingleCell", "North"): "North\t[hidden]\tAED\t500",
+        }
+        for (sheet, query), row in expected.items():
+            hit = next(h for h in idx.grouped_search(query, analyst, limit=10) if h.section_label == sheet)
+            self.assertIn(row, hit.text, f"{sheet}: {query}")
+        for table_name in (idx._chunks, idx._parents, idx._vectors, idx._fts, idx._vectors_fts):
+            for stored_row in idx._conn.execute(f"SELECT * FROM {table_name}").fetchall():
+                stored_text = " ".join(str(value) for value in stored_row)
+                for canary in ("501234567", "123456789", "971501234567", "+1\t234\t5678"):
+                    self.assertNotIn(canary, stored_text, table_name)
+
+    def test_xlsx_single_row_table_converts_regions(self) -> None:
+        doc = self._xlsx([["Region", "Jan"]], name="one-row.xlsx")
+        cut = self._cut(doc)
+        self.assertEqual(len(cut.parents[0].table_regions), 1)
+
     # ---- 1) long tables ----
     def test_xlsx_table_over_three_parents_keeps_whole_rows_and_the_first_row(self) -> None:
         head = self._row("Region", "Jan", "Feb")  # 3 words; note 6 words
@@ -3419,6 +3897,20 @@ class TestFix2pTablesStayWholeAndStructureStaysTrue(unittest.TestCase):
         )
         cut = self._cut(doc)
         self.assertTrue(any(p.text.startswith(self.long_note) for p in cut.parents))
+        row_continuation = next(parent for parent in cut.parents if parent.text.startswith("w81 "))
+        # BL-G6-10: continuation parents can begin inside the oversized row without its note.
+        self.assertNotIn(self.long_note, row_continuation.text)
+        self.assertTrue(row_continuation.table_heads_before_parent)
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut, config=self.cfg)
+        admin = doc_index.Principal(user="root", roles=frozenset(), is_admin=True)
+        tail_parent = row_continuation.parent_id
+        tail_hits = idx.grouped_search("w110", admin, limit=10)
+        tail_hit = next(hit for hit in tail_hits if hit.parent_id == tail_parent)
+        marker = str(self.svc.engine_setting("doc_retrieval", "hidden_gap_marker"))
+        self.assertTrue(tail_hit.text.startswith(marker))
+        self.assertTrue(idx.parent_text(tail_parent, admin).startswith(marker))
 
     def test_xlsx_uncached_formulas_are_reported_per_block(self) -> None:
         import openpyxl
@@ -3443,7 +3935,7 @@ class TestFix2pTablesStayWholeAndStructureStaysTrue(unittest.TestCase):
         doc = self._xlsx([["Region", "Jan", "Feb"]] + [[f"R{i}", i, i * 2] for i in range(1, 71)])
         head = self._row("Region", "Jan", "Feb")
         rights = {0: [doc_ingest.PieceRightsSpan(start=0, end=len(head), allowed_roles=("hr",))]}
-        cut = self._cut(doc, section_piece_rights=rights)
+        cut = self._cut(doc, section_piece_rights=rights, allowed_roles=("analyst", "hr"), admin_only=False)
         self.assertEqual(len(cut.parents), 3)
         with_head = [p for p in cut.pieces if head in p.text]
         self.assertEqual(len(with_head), 3)  # the original + two repeats
@@ -3451,6 +3943,30 @@ class TestFix2pTablesStayWholeAndStructureStaysTrue(unittest.TestCase):
             self.assertEqual(piece.own_allowed_roles, ("hr",), piece.text)
         repeats = [p for p in with_head if p.text.startswith(self.note)]
         self.assertEqual([p.text for p in repeats], [f"{self.note}\n{head}"] * 2)
+
+    def test_repeated_head_stays_hidden_after_acl_change_and_shadow_rebuild(self) -> None:
+        doc = self._xlsx([["Region", "Jan", "Feb"]] + [[f"R{i}", i, i * 2] for i in range(1, 71)])
+        head = self._row("Region", "Jan", "Feb")
+        rights = {0: [doc_ingest.PieceRightsSpan(start=0, end=len(head), allowed_roles=("hr",))]}
+        cut = self._cut(doc, section_piece_rights=rights, allowed_roles=("analyst", "hr"), admin_only=False)
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut, config=self.cfg)
+        analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+        marker = str(self.svc.engine_setting("doc_retrieval", "hidden_gap_marker"))
+
+        def check() -> None:
+            hits = idx.grouped_search("R40", analyst, limit=5)
+            hit = next(item for item in hits if item.parent_id == cut.parents[1].parent_id)
+            self.assertIn("R40", hit.text)
+            self.assertNotIn("Region", hit.text)
+            self.assertTrue(hit.text.startswith(marker))
+
+        check()
+        idx.update_document_acl("d", allowed_roles=("analyst", "hr"), deny_roles=(), admin_only=False)
+        check()
+        idx.rebuild_index_atomic([ (cut, None, "t.xlsx", "a" * 64) ], config=self.cfg, start_seq=idx.current_change_seq())
+        check()
 
     def test_docx_unit_note_above_a_long_table_goes_with_the_table(self) -> None:
         import docx
@@ -3486,17 +4002,46 @@ class TestFix2pTablesStayWholeAndStructureStaysTrue(unittest.TestCase):
         document = docx.Document()
         document.add_heading("Costs", level=1)
         document.add_paragraph("in thousands")
-        table = document.add_table(rows=2, cols=2)
+        table = document.add_table(rows=45, cols=2)
         table.cell(0, 0).text, table.cell(0, 1).text = "Region", "Q1"
         table.cell(1, 0).text, table.cell(1, 1).text = "East", "5"
+        for i in range(2, 45):
+            table.cell(i, 0).text, table.cell(i, 1).text = f"R{i}", str(i)
         document.add_paragraph("end")
         path = self.tmp / "short.docx"
         document.save(str(path))
         doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
         self.assertEqual(
             [(s.label, s.text) for s in doc.sections],
-            [("Costs", "\n".join(["in thousands", self._row("Region", "Q1"), self._row("East", 5), "end"]))],
+            [("Costs", "\n".join(["in thousands", self._row("Region", "Q1"), self._row("East", 5)] + [self._row(f"R{i}", i) for i in range(2, 45)] + ["end"]))],
         )
+        self.assertEqual(len(doc.sections[0].table_regions_lines), 1)
+        table_svc, table_cfg = _config(self.tmp, retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 0, "parent_max_words": 350})
+        cut = doc_ingest.cut_passages_and_pieces(_gate_doc(doc, svc=table_svc), doc_id="short-docx", folder="pub", config=table_cfg, svc=table_svc, allowed_roles=("analyst",), admin_only=False)
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut, config=table_cfg)
+        analyst = doc_index.Principal(user="u", roles=frozenset({"analyst"}), is_admin=False)
+        self.assertIn(self._row("Region", "Q1"), idx.grouped_search("R44", analyst, limit=2)[0].text)
+
+    def test_masking_keeps_explicit_docx_regions_on_lines(self) -> None:
+        import docx
+
+        document = docx.Document()
+        table = document.add_table(rows=2, cols=3)
+        table.cell(0, 0).text, table.cell(0, 1).text, table.cell(0, 2).text = "Region contact@example.com", "Phone", "Value"
+        table.cell(1, 0).text, table.cell(1, 1).text, table.cell(1, 2).text = "North", "555-123-4567", "777"
+        path = self.tmp / "masked-head.docx"
+        document.save(str(path))
+        doc = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        gate = lambda value: value.replace("contact@example.com", "[email]").replace("555-123-4567", "[phone]")
+        gated = doc_ingest.gate_extracted_document(doc, gate=gate, svc=self.svc)
+        cut = doc_ingest.cut_passages_and_pieces(gated, doc_id="masked-docx", folder="pub", config=self.cfg, svc=self.svc)
+        self.assertEqual(len(cut.parents[0].table_regions), 1)
+        region = cut.parents[0].table_regions[0]
+        self.assertEqual(cut.parents[0].text[region[0]:region[1]].count("\n"), 1)
+        self.assertIn("[email]", cut.parents[0].text[region[0]:region[1]])
+        self.assertIn("[phone]", cut.parents[0].text[region[1]:region[2]])
 
     def test_markdown_long_pipe_table_is_split_into_whole_rows(self) -> None:
         head = "| Region | Q1 |"  # 5 words (the pipes count, as in the parent splitter)
@@ -3624,6 +4169,276 @@ class TestFix2pTablesStayWholeAndStructureStaysTrue(unittest.TestCase):
     def test_markdown_indented_code_is_no_heading_GUARD(self) -> None:
         body = "text\n\n    # code\n"
         self.assertEqual(self._md(body), [("m", body.strip())])
+
+
+class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
+    """Fix 2r (PM ruling 2026-12-23): no masking pattern crosses a tab; table lines are masked row by row; a number
+    split over cells of ONE row is hidden (all its cells) only when it starts in a "+" cell or a covered column header
+    is a sensitive name. End to end: extract -> REAL masking -> cut -> index -> search."""
+
+    def setUp(self) -> None:
+        from autorag.engine.sensitive import build_policy
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.svc, self.cfg = _config(
+            self.tmp, retrieval={"chunk_max_tokens": 32, "chunk_overlap_tokens": 0, "parent_max_words": 350}
+        )
+        self.policy = build_policy(self.cfg, self.svc)
+        self.token = str(self.svc.engine_setting("discovery_catalog", "mask_token"))
+        self.mark = str(self.svc.engine_setting("doc_ingest", "table_split_number_mark"))
+        self.analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+
+    def _index(self, path: Path) -> tuple[doc_ingest.GatedDocument, doc_ingest.CutResult, doc_index.DocIndex]:
+        extracted = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        gated = doc_ingest.gate_extracted_document(extracted, gate=self.policy.mask_text, svc=self.svc)
+        cut = doc_ingest.cut_passages_and_pieces(
+            gated, doc_id=path.stem, folder="pub", config=self.cfg, svc=self.svc,
+            allowed_roles=("analyst",), admin_only=False,
+        )
+        idx = doc_index.DocIndex(":memory:", svc=self.svc)
+        self.addCleanup(idx.close)
+        idx.add_passages_and_pieces(cut, config=self.cfg)
+        return gated, cut, idx
+
+    def _xlsx(self, sheets: dict[str, list[list[object]]], name: str) -> Path:
+        from autorag.tests.fixtures.g6 import builders
+
+        return builders.make_xlsx(self.tmp / name, sheets=sheets)
+
+    @staticmethod
+    def _stored(idx: doc_index.DocIndex) -> str:
+        texts = []
+        for table_name in (idx._chunks, idx._parents, idx._vectors, idx._fts, idx._vectors_fts):
+            for stored_row in idx._conn.execute(f"SELECT * FROM {table_name}").fetchall():
+                texts.append(" ".join(str(value) for value in stored_row))
+        return "\n".join(texts)
+
+    def _hit(self, idx: doc_index.DocIndex, query: str, label: str) -> str:
+        return next(h for h in idx.grouped_search(query, self.analyst, limit=10) if h.section_label == label).text
+
+    def test_ordinary_amounts_stay_fully_readable(self) -> None:
+        path = self._xlsx(
+            {
+                "Amounts": [["Region", "Jan", "Feb", "Mar"], ["East", 120, 350, 4200], ["West", 150, 300, 2026]],
+                "RowBreak": [["Region", "Q1", "Q2"], ["East", "x", 120], [350, 4200, "y"]],
+                "Column": [["Amount"], [120], [350], [4200]],
+            },
+            "amounts.xlsx",
+        )
+        extracted = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        gated, _cut, idx = self._index(path)
+        # 0 hidden cells: masking changes nothing (before fix 2r: 6 of 8 data cells in "Amounts" were hidden).
+        self.assertEqual([s.text for s in gated.sections], [s.text for s in extracted.sections])
+        self.assertIn("Region\tJan\tFeb\tMar\nEast\t120\t350\t4200", gated.sections[0].text)
+        self.assertIn("East\t120\t350\t4200", self._hit(idx, "4200", "Amounts"))
+        self.assertIn("West\t150\t300\t2026", self._hit(idx, "2026", "Amounts"))
+        self.assertIn("East\tx\t120", self._hit(idx, "120", "RowBreak"))
+        self.assertIn("350\t4200\ty", self._hit(idx, "4200", "RowBreak"))
+        self.assertIn("4200", self._hit(idx, "4200", "Column"))
+        self.assertNotIn(self.token, self._stored(idx))
+
+    def test_sol_split_number_with_plus_is_hidden_in_every_stored_text(self) -> None:
+        path = self._xlsx({"Dial": [["Region", "Dial", "Part", "End"], ["East", "+1", "2345678", "7654321"]]}, "sol.xlsx")
+        gated, _cut, idx = self._index(path)
+        self.assertEqual(gated.sections[0].text.splitlines()[1], f"East\t{self.token}\t{self.token}\t{self.token}")
+        stored = self._stored(idx)
+        for canary in ("7654321", "2345678"):
+            self.assertNotIn(canary, stored)
+        self.assertFalse(any("7654321" in hit.text for hit in idx.grouped_search("7654321", self.analyst, limit=5)))
+        explicit = doc_ingest.gate_extracted_document(
+            doc_ingest.extract_document(path, config=self.cfg, svc=self.svc),
+            gate=lambda text: self.policy.mask_text(text), svc=self.svc, policy=self.policy,
+        )
+        self.assertEqual(explicit.sections[0].text, gated.sections[0].text)  # explicit hand-over == bound method
+
+    def test_plus_number_split_over_three_cells_in_xlsx_and_markdown(self) -> None:
+        path = self._xlsx({"T": [["Name", "Dial", "A", "B"], ["Ann", "+1 555", "123", "4567"]]}, "plus.xlsx")
+        gated, _cut, idx = self._index(path)
+        self.assertEqual(gated.sections[0].text.splitlines()[1], f"Ann\t{self.token}\t{self.token}\t{self.token}")
+        self.assertNotIn("\t4567", self._stored(idx))  # canaries with a cell border: a stored hash cannot hold them
+        md = _write(self.tmp, "plus.md", "# T\n| Name | Dial | A | B |\n|---|---|---|---|\n| Ann | +1 555 | 123 | 4567 |\n")
+        md_gated, _md_cut, md_idx = self._index(md)
+        self.assertIn(f"| Ann | {self.token} | {self.token} | {self.token} |", md_gated.sections[0].text)
+        self.assertNotIn("| 4567 |", self._stored(md_idx))
+        self.assertNotIn("+1 555", self._stored(md_idx))
+
+    def test_phone_column_hides_split_numbers_but_not_amounts_beside_it(self) -> None:
+        path = self._xlsx(
+            {
+                "People": [
+                    ["Name", "Phone", "Line", "Ext", "Total"],
+                    ["Ann", "555", "123", "4567", 120],
+                    ["Cy", "x", 120, 350, 4200],
+                ]
+            },
+            "phones.xlsx",
+        )
+        gated, _cut, idx = self._index(path)
+        lines = gated.sections[0].text.splitlines()
+        self.assertEqual(lines[1], f"Ann\t{self.token}\t{self.token}\t{self.token}\t120")
+        self.assertEqual(lines[2], "Cy\tx\t120\t350\t4200")  # covered headers Line/Ext/Total are no contact names
+        self.assertNotIn("\t4567", self._stored(idx))
+
+    def test_whole_number_in_one_cell_is_unchanged(self) -> None:
+        path = self._xlsx({"One": [["Name", "Number", "Note"], ["Dan", "+971501234567", "ok"]]}, "one.xlsx")
+        gated, _cut, idx = self._index(path)
+        self.assertEqual(gated.sections[0].text.splitlines()[1], f"Dan\t{self.token}\tok")
+        self.assertNotIn("971501234567", self._stored(idx))
+
+    def test_number_wrapped_over_a_line_in_prose_above_a_table_stays_hidden(self) -> None:
+        body = "# Contacts\nCall +1 555\n123 4567 today.\n| Region | Q1 |\n|---|---|\n| East | 120 |\n"
+        path = _write(self.tmp, "wrapped.md", body)
+        gated, cut, idx = self._index(path)
+        self.assertTrue(gated.sections[0].text.startswith(f"# Contacts\nCall {self.token} today.\n| Region | Q1 |"))
+        stored = self._stored(idx)
+        for canary in ("+1 555", "123 4567"):
+            self.assertNotIn(canary, stored)
+        region = cut.parents[0].table_regions[0]
+        self.assertIn("| Region | Q1 |", cut.parents[0].text[region[0] : region[1]])
+        self.assertIn("| East | 120 |", self._hit(idx, "120", gated.sections[0].label))
+
+    def test_no_masking_pattern_in_the_config_crosses_a_tab(self) -> None:
+        import random
+        import re
+
+        try:
+            from re import _constants as sre_c, _parser as sre_p
+        except ImportError:  # Python < 3.11
+            import sre_constants as sre_c  # type: ignore[no-redef]
+            import sre_parse as sre_p  # type: ignore[no-redef]
+
+        tab = ord("\t")
+        tab_in_category = {
+            sre_c.CATEGORY_SPACE: True, sre_c.CATEGORY_NOT_SPACE: False, sre_c.CATEGORY_DIGIT: False,
+            sre_c.CATEGORY_NOT_DIGIT: True, sre_c.CATEGORY_WORD: False, sre_c.CATEGORY_NOT_WORD: True,
+        }
+
+        def class_has_tab(items: object) -> bool:
+            negate, hit = False, False
+            for op, av in items:  # type: ignore[attr-defined]
+                if op is sre_c.NEGATE:
+                    negate = True
+                elif op is sre_c.LITERAL:
+                    hit = hit or av == tab
+                elif op is sre_c.RANGE:
+                    hit = hit or av[0] <= tab <= av[1]
+                elif op is sre_c.CATEGORY:
+                    hit = hit or tab_in_category.get(av, True)
+                else:
+                    hit = True  # unknown class item: strict
+            return hit != negate
+
+        def can_take_tab(items: object) -> bool:
+            for op, av in items:  # type: ignore[attr-defined]
+                if op is sre_c.LITERAL:
+                    found = av == tab
+                elif op is sre_c.NOT_LITERAL or op is sre_c.ANY:
+                    found = op is sre_c.ANY or av != tab
+                elif op is sre_c.IN:
+                    found = class_has_tab(av)
+                elif op in (sre_c.MAX_REPEAT, sre_c.MIN_REPEAT, getattr(sre_c, "POSSESSIVE_REPEAT", None)):
+                    found = can_take_tab(av[2])
+                elif op is sre_c.SUBPATTERN:
+                    found = can_take_tab(av[-1])
+                elif op is getattr(sre_c, "ATOMIC_GROUP", None):
+                    found = can_take_tab(av)
+                elif op is sre_c.BRANCH:
+                    found = any(can_take_tab(branch) for branch in av[1])
+                elif op in (sre_c.ASSERT, sre_c.ASSERT_NOT, sre_c.AT):
+                    found = False  # zero width: never part of the matched (hidden) text
+                else:
+                    found = True  # unknown construct: strict
+                if found:
+                    return True
+            return False
+
+        # The checker itself: it sees the old phone pattern and "." as crossing, the new form as not.
+        self.assertTrue(can_take_tab(sre_p.parse(r"\+\d[\d\s().\-]{6,}\d")))
+        self.assertTrue(can_take_tab(sre_p.parse(r"a.b")))
+        self.assertFalse(can_take_tab(sre_p.parse(r"(?:[\d().\-]|[^\S\t]){6,}")))
+        patterns = {str(k): str(v) for k, v in self.svc.engine_setting("sensitive_floor", "value_patterns").items()}
+        patterns["card"] = str(self.svc.engine_setting("sensitive_floor", "card_pattern"))
+        for pid, raw in patterns.items():
+            with self.subTest(pattern=pid):
+                self.assertFalse(can_take_tab(sre_p.parse(raw)), pid)
+        compiled = {pid: re.compile(raw) for pid, raw in patterns.items()}
+        rng = random.Random(20261223)
+        alphabet = "0123456789" * 4 + "+-(). \t\t\t\n@abcXYZ_%/="
+        probes = ["+1\t2345678\t7654321", "East\t120\t350\t4200", "555\t123\t4567", "4111\t1111\t1111\t1111"]
+        probes += ["".join(rng.choice(alphabet) for _ in range(rng.randint(1, 40))) for _ in range(4000)]
+        for text in probes:
+            for pid, pattern in compiled.items():
+                for match in pattern.finditer(text):
+                    self.assertNotIn("\t", match.group(0), (pid, text))
+        self.assertEqual(self.policy.mask_text("East\t120\t350\t4200"), "East\t120\t350\t4200")
+        self.assertNotIn("555", self.policy.mask_text("call +1 555\n123 4567"))  # line breaks still allowed
+
+    def test_property_seeded_tables_keep_cells_and_every_hidden_cell_is_explained(self) -> None:
+        import random
+
+        rng = random.Random(6_2026_12_23)
+        headers = ["Region", "Q1", "Phone", "Mobile", "Total", "Note", "Dial"]
+        words = ["East", "West", "USD", "ok", "x", "a@b.example", "+971501234567", "555-123-4567", "123456789"]
+        splits = [["+1", "555", "1234567"], ["555", "123", "4567"], ["+44", "2071234567"], ["+1 555", "123", "4567"]]
+
+        def oracle(cells: list[str], header: list[str] | None) -> set[int]:
+            owner: list[int] = []
+            for index, cell in enumerate(cells):
+                owner.extend([index] * len(cell))
+                if index < len(cells) - 1:
+                    owner.append(-1)
+            hidden: set[int] = set()
+            for start, end in self.policy.match_spans(" ".join(cells)):
+                covered = sorted({owner[k] for k in range(start, end) if owner[k] >= 0})
+                if len(covered) < 2:
+                    continue
+                named = header is not None and any(self.policy.name_match(header[k]) for k in covered)
+                if cells[covered[0]].lstrip().startswith(self.mark) or named:
+                    hidden.update(k for k in covered if cells[k].strip())
+            return hidden
+
+        for table_index in range(200):
+            cols = rng.randint(2, 6)
+            rows = [[rng.choice(headers) for _ in range(cols)]]
+            for _ in range(rng.randint(1, 6)):
+                row = [str(rng.randint(0, 9999)) if rng.random() < 0.6 else rng.choice(words) for _ in range(cols)]
+                if rng.random() < 0.4:
+                    split = rng.choice(splits)
+                    at = rng.randrange(cols)
+                    for offset, part in enumerate(split[: cols - at]):
+                        row[at + offset] = part
+                rows.append(row)
+            prose = rng.choice(["Intro", "Call +1 555\n123 4567 today.", "Mail a@b.example", "Plain 120\n350 text"])
+            prose_lines = prose.split("\n")
+            table = ["\t".join(row) for row in rows]
+            text = "\n".join(prose_lines + table)
+            start = len(prose_lines) - 1 if rng.random() < 0.5 else len(prose_lines)  # with or without a note line
+            regions = ((start, len(prose_lines) + 1, len(prose_lines) + len(rows)),)
+            doc = doc_ingest.ExtractedDocument(
+                source_path=Path(f"p{table_index}.xlsx"), format_name="xlsx",
+                sections=(doc_ingest.ExtractedSection("S", text, table_regions_lines=regions),),
+                text=text, raw_sha256="q" * 64,
+            )
+            gated = doc_ingest.gate_extracted_document(doc, gate=self.policy.mask_text, svc=self.svc).sections[0]
+            gated_prose = self.policy.mask_text(prose + "\n")
+            self.assertTrue(gated.text.startswith(gated_prose), table_index)
+            gated_rows = [line.split("\t") for line in gated.text[len(gated_prose) :].split("\n")]
+            self.assertEqual([len(r) for r in gated_rows], [len(r) for r in rows], table_index)  # cells per line
+            head_line = doc_ingest._line_count(gated_prose)
+            self.assertEqual(gated.table_regions_lines[0][1:], (head_line + 1, head_line + len(rows)))
+            for row_index, (row, out) in enumerate(zip(rows, gated_rows)):
+                split_hidden = oracle(row, rows[0] if row_index else None)
+                for col, (cell, got) in enumerate(zip(row, out)):
+                    single = self.policy.mask_text(cell)
+                    where = (table_index, row_index, col, row)
+                    if col in split_hidden:
+                        self.assertEqual(got, self.token, where)  # rule 3, exactly the oracle's cells
+                    else:
+                        self.assertEqual(got, single, where)  # rule 2: the cell's own matches, nothing else
+                    if single != cell:
+                        self.assertNotEqual(got, cell, where)  # every single-cell match is hidden
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import io
 import re
 import unicodedata
 import zipfile
+from bisect import bisect_right
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, NoReturn, Sequence
@@ -71,6 +72,7 @@ class ExtractedSection:
     # Fix 2p table blocks: lines from the section start through the table's first used row (0 = no table head),
     # and, for the 2nd+ block of a table, the index (in ExtractedDocument.sections) of its first block.
     table_head_lines: int = 0
+    table_regions_lines: tuple[tuple[int, int, int], ...] = ()
     repeats_head_of: int | None = None
     unreadable: bool = False  # fixed "not read" marker page: kept out of keyword search, shown in parent text
 
@@ -106,6 +108,8 @@ class ParentPassage:
     deny_roles: tuple[str, ...]
     admin_only: bool
     authoritative: bool
+    table_regions: tuple[tuple[int, int, int], ...] = ()
+    table_heads_before_parent: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -224,10 +228,10 @@ def normalise_folder(svc: ConfigService, folder: str) -> str:
     raw = folder.strip().replace("\\", sep)
     if re.match(str(_setting(svc, "absolute_folder_pattern")), raw):
         refuse(svc, "MSG-DOC-10", folder=folder)
-    parent, current = str(_setting(svc, "parent_segment")), str(_setting(svc, "current_segment"))
+    parent, current = str(_setting(svc, "parent_path_part")), str(_setting(svc, "current_path_part"))
     parts: list[str] = []
-    for segment in raw.split(sep):
-        name = segment.strip()
+    for component in raw.split(sep):
+        name = component.strip()
         if not name or name == current:
             continue
         if name == parent:
@@ -354,16 +358,254 @@ def _count_words(text: str, svc: ConfigService) -> int:
 
 
 def _end_of_lines(text: str, count: int) -> int:
-    """Offset at the end of the first ``count`` lines (before the next line break); the whole text if shorter."""
-    if count <= 0:
-        return 0
-    pos = 0
-    for _ in range(count):
-        brk = text.find("\n", pos)
-        if brk < 0:
-            return len(text)
-        pos = brk + 1
-    return pos - 1
+    """Offset after the first ``count`` canonical lines, using Python's splitlines boundaries."""
+    offsets = _line_offsets(text)
+    return offsets[max(0, min(int(count), len(offsets) - 1))]
+
+
+def _line_offsets(text: str) -> list[int]:
+    """Character offsets for canonical line starts plus the terminal boundary.
+
+    Python splitlines semantics cover CRLF, CR, LF, VT, FF, NEL, and Unicode line/paragraph separators.
+    """
+    offsets = [0]
+    cursor = 0
+    for line in text.splitlines(keepends=True):
+        cursor += len(line)
+        offsets.append(cursor)
+    if not text:
+        return [0]
+    return offsets
+
+
+def _line_count(text: str) -> int:
+    return len(_line_offsets(text)) - 1
+
+
+def _line_index_at(text: str, offset: int) -> int:
+    return max(0, bisect_right(_line_offsets(text), max(0, min(len(text), offset))) - 1)
+
+
+def _line_body(line: str) -> str:
+    parts = line.splitlines()
+    return parts[0] if parts else ""
+
+
+def _line_regions_to_offsets(
+    text: str, regions: Sequence[tuple[int, int, int]], svc: ConfigService
+) -> tuple[tuple[int, int, int], ...]:
+    starts = _line_offsets(text)
+    line_count = len(starts) - 1
+    if any(not 0 <= start <= head_end <= end <= line_count for start, head_end, end in regions):
+        refuse(svc, "MSG-DOC-06")
+
+    def offset(line: int) -> int:
+        return starts[line]
+
+    return tuple((offset(start), offset(head_end), offset(end)) for start, head_end, end in regions)
+
+
+def _known_table_regions(sec: ExtractedSection, svc: ConfigService) -> tuple[tuple[int, int, int], ...]:
+    if sec.table_regions_lines:
+        return sec.table_regions_lines
+    if sec.table_head_lines > 0:
+        return ((0, sec.table_head_lines, _line_count(sec.text)),)
+    return tuple(
+        (_line_index_at(sec.text, start), _line_index_at(sec.text, head_end), _line_index_at(sec.text, end))
+        for start, head_end, end in _table_line_regions(sec.text, svc)
+    )
+
+
+def _split_number_settings(svc: ConfigService, cell_sep: str) -> tuple[str, str]:
+    join = str(_setting(svc, "table_match_cell_join"))
+    mark = str(_setting(svc, "table_split_number_mark"))
+    if len(join) != len(cell_sep) or not mark:
+        refuse(svc, "MSG-DOC-06")
+    return join, mark
+
+
+def _split_number_cells(
+    row: str,
+    cells: Sequence[str],
+    header_cells: Sequence[str] | None,
+    *,
+    policy: SensitivePolicy,
+    cell_sep: str,
+    svc: ConfigService,
+) -> set[int]:
+    """Cells of ONE table row that a masking match covers across a cell border and that must be hidden.
+
+    Positions are known, not guessed: every cell separator is replaced by ONE character (same length), the policy's
+    own match core runs on that text, and each match is mapped to the cells it covers. A match over several cells
+    hides ALL of them only when it starts in a cell that starts with the mark, or when a covered cell's column header
+    is a sensitive column name (without a header line of the same width only the mark counts). Overlapping matches
+    are all mapped, so the longest one always counts.
+    """
+    join, mark = _split_number_settings(svc, cell_sep)
+    starts: list[int] = []
+    cursor = 0
+    for cell in cells:
+        starts.append(cursor)
+        cursor += len(cell) + len(cell_sep)
+    hidden: set[int] = set()
+    for start, end in policy.match_spans(row.replace(cell_sep, join)):
+        first = bisect_right(starts, start) - 1
+        last = bisect_right(starts, end - 1) - 1
+        if start >= starts[first] + len(cells[first]):  # begins on a separator: no character of this cell is in it
+            first += 1
+        if first >= last:  # inside one cell: the row gate already hides it
+            continue
+        covered = [index for index in range(first, last + 1) if cells[index].strip()]
+        named = header_cells is not None and any(policy.name_match(header_cells[index]) for index in covered)
+        if cells[first].lstrip().startswith(mark) or named:
+            hidden.update(covered)
+    return hidden
+
+
+def _gate_table_line(
+    row: str,
+    header_cells: Sequence[str] | None,
+    *,
+    gate: Callable[[str], str],
+    policy: SensitivePolicy | None,
+    cell_sep: str,
+    svc: ConfigService,
+) -> str:
+    """Gate ONE table line on its own; keep its cells; hide split numbers cell by cell (``_split_number_cells``)."""
+    cells = row.split(cell_sep)
+    out = str(gate(row)).split(cell_sep)
+    if len(out) != len(cells) or _line_count(cell_sep.join(out)) != _line_count(row):
+        refuse(svc, "MSG-DOC-06")
+    if policy is not None and len(cells) > 1:
+        mask_token = str(svc.engine_setting("discovery_catalog", "mask_token"))
+        for index in _split_number_cells(row, cells, header_cells, policy=policy, cell_sep=cell_sep, svc=svc):
+            cell = cells[index]
+            lead = cell[: len(cell) - len(cell.lstrip())]
+            out[index] = lead + mask_token + cell[len(cell.rstrip()) :]
+    result = cell_sep.join(out)
+    if str(gate(result)) != result or result.count(cell_sep) != row.count(cell_sep):
+        refuse(svc, "MSG-DOC-06")
+    return result
+
+
+def _gate_section_text(
+    text: str,
+    regions: Sequence[tuple[int, int, int]],
+    *,
+    gate: Callable[[str], str],
+    svc: ConfigService,
+    cell_sep: str,
+    policy: SensitivePolicy | None = None,
+) -> tuple[str, tuple[tuple[int, int, int], ...]]:
+    """Gate a section: prose in connected pieces (as before), every table line of a known region on its own.
+
+    A region's note line(s) above its column line are prose and go with the prose piece before them. No match can run
+    over a row border or the border prose/table (the column line), so the table keeps its shape by itself. Last lock:
+    every table line keeps its cell count and lands on its own line; each piece/row is unchanged by a second gate.
+    Prose may lose a line break (a number wrapped over two lines is hidden whole); the regions move with it.
+    """
+    if not regions:
+        return str(gate(text)), ()
+    offsets = _line_offsets(text)
+    line_total = len(offsets) - 1
+    parts: list[str] = []
+    table_lines: list[tuple[int, str]] = []  # (line index in the result, gated table line) for the last lock
+    new_regions: list[tuple[int, int, int]] = []
+    line_no = 0
+
+    def gate_prose(first: int, stop: int) -> None:
+        nonlocal line_no
+        piece = text[offsets[first] : offsets[stop]]
+        gated = str(gate(piece))
+        ends_open = stop < line_total and _line_count(gated + cell_sep) != _line_count(gated) + 1
+        if str(gate(gated)) != gated or ends_open:
+            refuse(svc, "MSG-DOC-06")
+        parts.append(gated)
+        line_no += _line_count(gated)
+
+    cursor = 0
+    for start, head_end, end in regions:
+        if not 0 <= cursor <= start < head_end <= end <= line_total:
+            refuse(svc, "MSG-DOC-06")
+        head = head_end - 1  # the column line; the note line(s) above it are prose
+        before = line_no
+        if head > cursor:  # prose and the region's note line(s): ONE connected piece, the column line is the border
+            gate_prose(cursor, head)
+        new_start = max(before, line_no - (head - start))  # a lost line break merges lines: the note is in the last ones
+        new_head = line_no
+        header = _line_body(text[offsets[head] : offsets[head_end]])
+        header_cells = header.split(cell_sep) if cell_sep in header else None
+        for index in range(head, end):
+            line = text[offsets[index] : offsets[index + 1]]
+            body = _line_body(line)
+            same_width = header_cells is not None and len(header_cells) == body.count(cell_sep) + 1
+            row_header = header_cells if same_width and index != head else None
+            gated_row = _gate_table_line(body, row_header, gate=gate, policy=policy, cell_sep=cell_sep, svc=svc)
+            parts.append(gated_row + line[len(body) :])
+            table_lines.append((line_no, gated_row))
+            line_no += 1
+        new_regions.append((new_start, new_head + 1, new_head + (end - head)))
+        cursor = end
+    if cursor < line_total:
+        gate_prose(cursor, line_total)
+    rebuilt_text = "".join(parts)
+    rebuilt_lines = rebuilt_text.splitlines()
+    if len(rebuilt_lines) != line_no or any(rebuilt_lines[at] != row for at, row in table_lines):
+        refuse(svc, "MSG-DOC-06")
+    return rebuilt_text, tuple(new_regions)
+
+
+def _table_line_regions(text: str, svc: ConfigService) -> tuple[tuple[int, int, int], ...]:
+    """Return pipe-table line spans, excluding fenced code and ending a table at blank lines."""
+    row_re = re.compile(str(_setting(svc, "markdown_table_row_pattern")))
+    fence_re = re.compile(str(_setting(svc, "markdown_fence_pattern")))
+    close_re = re.compile(str(_setting(svc, "markdown_fence_close_pattern")))
+    regions: list[tuple[int, int, int]] = []
+    line_offsets = _line_offsets(text)
+    start: int | None = None
+    head_end = 0
+    fence: tuple[str, int] | None = None
+    previous_start: int | None = None
+    previous_body = ""
+    previous_can_be_note = False
+    lines = text.splitlines(keepends=True)
+    for line_index, line in enumerate(lines):
+        line_start = line_offsets[line_index]
+        line_end = line_offsets[line_index + 1]
+        parts = line.splitlines()
+        body = parts[0] if parts else ""
+        open_match = fence_re.match(body)
+        if fence is not None:
+            close_match = close_re.match(body)
+            if close_match and close_match.group(1)[0] == fence[0] and len(close_match.group(1)) >= fence[1]:
+                fence = None
+            if start is not None:
+                regions.append((start, head_end, line_start))
+                start = None
+            previous_start, previous_body, previous_can_be_note = line_start, body, False
+            continue
+        if open_match:
+            if start is not None:
+                regions.append((start, head_end, line_start))
+                start = None
+            marker = open_match.group(1)
+            fence = (marker[0], len(marker))
+        elif not body.strip():
+            if start is not None:
+                regions.append((start, head_end, line_start))
+                start = None
+        elif row_re.match(body):
+            if start is None:
+                start = previous_start if previous_can_be_note and previous_body.strip() else line_start
+                head_end = line_end
+        elif start is not None:
+            regions.append((start, head_end, line_start))
+            start = None
+        previous_start, previous_body = line_start, body
+        previous_can_be_note = fence is None and not open_match
+    if start is not None:
+        regions.append((start, head_end, len(text)))
+    return tuple(regions)
 
 
 @dataclass(frozen=True)
@@ -390,13 +632,20 @@ def _table_blocks(
     long_note = str(_setting(svc, "table_row_too_long_note"))
     head = rows[0]
     prefix_lines = list(prefix)
-    first_head = sum(p.count("\n") + 1 for p in prefix_lines) + 1
+    first_head = _line_count("\n".join(prefix_lines + [head]))
     all_ids = tuple(range(len(rows)))
+    def completed(blocks: list[_TableBlock]) -> list[_TableBlock]:
+        for block in blocks:
+            header_index = block.head_lines - 1
+            if not 0 <= header_index < len(block.lines) or block.lines[header_index] != head:
+                refuse(svc, "MSG-DOC-06")
+        return blocks
+
     if _count_words("\n".join(prefix_lines + list(rows)), svc) <= limit:
-        return [_TableBlock(tuple(prefix_lines + list(rows)), all_ids, first_head, True)]
+        return completed([_TableBlock(tuple(prefix_lines + list(rows)), all_ids, first_head, True)])
     rep_words = _count_words(note, svc) + _count_words(head, svc)
     if rep_words >= limit:  # not one data row could follow a repeated first row: keep the table whole, say so
-        return [_TableBlock(tuple([long_note] + prefix_lines + list(rows)), all_ids, first_head + 1, True)]
+        return completed([_TableBlock(tuple([long_note] + prefix_lines + list(rows)), all_ids, first_head + 1, True)])
 
     blocks: list[_TableBlock] = []
     cur_lines: list[str] = prefix_lines + [head]
@@ -425,7 +674,7 @@ def _table_blocks(
             cur_open = False
     if cur_open and (cur_data or not blocks):
         blocks.append(_TableBlock(tuple(cur_lines), tuple(cur_ids), cur_head, not blocks))
-    return blocks
+    return completed(blocks)
 
 
 def _docx_cell_text(cell: Any, svc: ConfigService) -> str | None:
@@ -477,12 +726,30 @@ def _content_blocks(
     block(s) (whole rows, first row repeated) and the paragraph directly above a table goes into its first block.
     ``base`` is the index the first returned section will have in the document.
     """
-    lines = [line for item in items for line in ([item] if isinstance(item, str) else item)]
-    if not lines:
+    item_texts = [item if isinstance(item, str) else "\n".join(item) for item in items]
+    if not any(item_texts):
         return []
-    whole = "\n".join(lines)
+    whole = "\n".join(item_texts)
     if _count_words(whole, svc) <= limit:
-        return [ExtractedSection(label=label, text=whole)]
+        regions: list[tuple[int, int, int]] = []
+        char_cursor = 0
+        for pos, item in enumerate(items):
+            if pos:
+                char_cursor += 1  # the canonical LF inserted by the section join
+            item_text = item_texts[pos]
+            if not isinstance(item, str) and item_text:
+                table_start = _line_index_at(whole, char_cursor)
+                table_end = table_start + _line_count(item_text)
+                expected_head = item_text.splitlines()[0]
+                finished_lines = whole.splitlines()
+                if table_start >= len(finished_lines) or finished_lines[table_start] != expected_head:
+                    refuse(svc, "MSG-DOC-06")
+                preceding_paragraph = pos > 0 and isinstance(items[pos - 1], str)
+                # A directly adjacent paragraph contributes only its final logical line as the table note.
+                region_start = max(0, table_start - 1) if preceding_paragraph else table_start
+                regions.append((region_start, table_start + 1, table_end))
+            char_cursor += len(item_text)
+        return [ExtractedSection(label=label, text=whole, table_regions_lines=tuple(regions))]
     out: list[ExtractedSection] = []
     prose: list[str] = []
 
@@ -496,9 +763,19 @@ def _content_blocks(
             prose.append(item)
             continue
         prefix: list[str] = []
-        if prose and isinstance(items[pos - 1], str):  # e.g. "in thousands": the unit note belongs to the table
-            if _count_words(prose[-1], svc) + _count_words("\n".join(item[:2]), svc) <= limit:
-                prefix = [prose.pop()]
+        if prose and isinstance(items[pos - 1], str):  # the final logical line directly above the table is its note
+            paragraph_lines = prose[-1].splitlines() or [prose[-1]]
+            note_line = paragraph_lines[-1]
+            if _count_words(note_line, svc) + _count_words("\n".join(item[:2]), svc) <= limit:
+                prefix = [note_line]
+                if len(paragraph_lines) > 1:
+                    remaining = "\n".join(paragraph_lines[:-1])
+                    if remaining.strip():
+                        prose[-1] = remaining
+                    else:
+                        prose.pop()
+                else:
+                    prose.pop()
         flush_prose()
         first_idx = base + len(out)
         for blk in _table_blocks(item, limit=limit, svc=svc, prefix=prefix):
@@ -507,6 +784,7 @@ def _content_blocks(
                     label=label,
                     text="\n".join(blk.lines),
                     table_head_lines=blk.head_lines,
+                    table_regions_lines=((0, blk.head_lines, len(blk.lines)),),
                     repeats_head_of=None if blk.is_first else first_idx,
                 )
             )
@@ -635,6 +913,7 @@ def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService, *, limit: int) -> 
                         has_uncached_formula=bool(cells),
                         uncached_formula_cells=cells,
                         table_head_lines=blk.head_lines,
+                        table_regions_lines=((0, blk.head_lines, len(blk.lines)),),
                         repeats_head_of=None if blk.is_first else first_idx,
                     )
                 )
@@ -732,9 +1011,9 @@ def _split_markdown_sections(text: str, *, stem: str, svc: ConfigService) -> tup
 
     lines = text.splitlines(keepends=True)
     start = 0
-    if lines and fm_open_re.match(lines[0].rstrip("\r\n")):
+    if lines and fm_open_re.match(_line_body(lines[0])):
         # YAML front matter stays text of the first section and never creates a heading.
-        close = next((i for i in range(1, len(lines)) if fm_close_re.match(lines[i].rstrip("\r\n"))), None)
+        close = next((i for i in range(1, len(lines)) if fm_close_re.match(_line_body(lines[i]))), None)
         if close is not None:
             buf.extend(lines[: close + 1])
             start = close + 1
@@ -742,7 +1021,7 @@ def _split_markdown_sections(text: str, *, stem: str, svc: ConfigService) -> tup
     para: list[str] = []  # the plain-text lines directly above (all at the end of buf)
     in_html = False
     for line in lines[start:]:
-        body_line = line.rstrip("\r\n")
+        body_line = _line_body(line)
         if fence is not None:
             close_m = fence_close_re.match(body_line)
             if close_m and close_m.group(1)[0] == fence[0] and len(close_m.group(1)) >= len(fence):
@@ -794,25 +1073,25 @@ def _split_long_markdown_tables(
 ) -> tuple[ExtractedSection, ...]:
     """A Markdown section that does not fit into one parent and holds a pipe table: the same block rule as DOCX
     (whole rows, first row repeated, the line directly above goes with the table). Other sections stay as they are."""
-    row_re = re.compile(str(_setting(svc, "markdown_table_row_pattern")))
     out: list[ExtractedSection] = []
+    row_re = re.compile(str(_setting(svc, "markdown_table_row_pattern")))
     for sec in sections:
-        lines = [line.rstrip("\r") for line in sec.text.split("\n")]
-        if _count_words(sec.text, svc) <= limit or not any(row_re.match(line) for line in lines):
+        regions = _table_line_regions(sec.text, svc)
+        if _count_words(sec.text, svc) <= limit or not regions:
             out.append(sec)
             continue
         items: list[str | list[str]] = []
-        for line in lines:
-            if not line.strip():
-                continue
-            if row_re.match(line):
-                last = items[-1] if items else None
-                if isinstance(last, list):
-                    last.append(line)
-                else:
-                    items.append([line])
-            else:
-                items.append(line)
+        cursor = 0
+        for start, _head_end, end in regions:
+            before = sec.text[cursor:start].splitlines()
+            items.extend(line for line in before if line.strip())
+            region_lines = sec.text[start:end].splitlines()
+            first_row = next((i for i, line in enumerate(region_lines) if row_re.match(line)), 0)
+            items.extend(line for line in region_lines[:first_row] if line.strip())
+            table = region_lines[first_row:]
+            items.append(table)
+            cursor = end
+        items.extend(line for line in sec.text[cursor:].splitlines() if line.strip())
         out.extend(_content_blocks(sec.label, items, limit=limit, svc=svc, base=len(out)))
     return tuple(out)
 
@@ -960,12 +1239,12 @@ def _split_parent_by_rights(
     p_len: int,
     rights_spans: Sequence[PieceRightsSpan],
 ) -> list[tuple[int, int, PieceRightsSpan | None, bool]]:
-    """Split [0, p_len) at every rights border into rights-homogeneous segments.
+    """Split [0, p_len) at every rights border into rights-homogeneous blocks.
 
     Overlapping spans combine as: allowed = intersection (empty tuple means nobody, never None),
     deny = union, admin_only = OR. Sorted by (start, end) only.
     Returns (start, end, own_rights_or_none, has_own_rights_neighbor).
-    When a segment has own rights or borders one, it is cut with overlap=0.
+    When a block has own rights or borders one, it is cut with overlap=0.
     """
     if not rights_spans:
         return [(0, p_len, None, False)]
@@ -1038,7 +1317,7 @@ def _trim_slice_bounds(text: str, start: int, end: int) -> tuple[int, int]:
     return start + l_trim, end - r_trim
 
 
-def _cut_segment_tokens(
+def _cut_window_tokens(
     p_text: str,
     seg_start: int,
     seg_end: int,
@@ -1149,7 +1428,7 @@ def _cut_segment_tokens(
     return out
 
 
-def _cut_segment_words(
+def _cut_window_words(
     p_text: str,
     seg_start: int,
     seg_end: int,
@@ -1180,16 +1459,37 @@ def gate_extracted_document(
     *,
     gate: Callable[[str], str],
     svc: ConfigService | None = None,
+    policy: SensitivePolicy | None = None,
 ) -> GatedDocument:
-    """Gate extracted document (file name, section labels, and text) before any cutting."""
+    """Gate extracted document (file name, section labels, and text) before any cutting.
+
+    ``policy`` gives the exact match positions for numbers split over table cells. When ``gate`` is the
+    ``mask_text`` of a SensitivePolicy, that policy is used. A gate without a policy masks every row on its own.
+    """
     svc = svc or ConfigService()
     if not isinstance(doc, ExtractedDocument) or gate is None or not callable(gate):
         refuse(svc, "MSG-DOC-12", reason=str(_setting(svc, "missing_gate_reason")))
+    if policy is None and isinstance(getattr(gate, "__self__", None), SensitivePolicy):
+        policy = gate.__self__
     gated_name = str(gate(doc.source_path.stem))
-    gated_sections = tuple(
-        replace(sec, label=str(gate(sec.label)), text=str(gate(sec.text)))
-        for sec in doc.sections
-    )
+    gated_sections_list: list[ExtractedSection] = []
+    for sec in doc.sections:
+        regions = _known_table_regions(sec, svc)
+        cell_sep = "\t" if doc.format_name.lower() in ("docx", "xlsx") else "|"
+        gated_text, gated_regions = _gate_section_text(
+            sec.text, regions, gate=gate, svc=svc, cell_sep=cell_sep, policy=policy
+        )
+        if sec.table_head_lines and (not gated_regions or gated_regions[0][1] != sec.table_head_lines):
+            refuse(svc, "MSG-DOC-06")  # a table block's column line must stay where its head count says
+        gated_sections_list.append(
+            replace(
+                sec,
+                label=str(gate(sec.label)),
+                text=gated_text,
+                table_regions_lines=gated_regions if regions else sec.table_regions_lines,
+            )
+        )
+    gated_sections = tuple(gated_sections_list)
     joined = "\n\n".join(s.text for s in gated_sections if s.text)
     gated_sha = hashlib.sha256(joined.encode("utf-8")).hexdigest()
     return GatedDocument(
@@ -1285,6 +1585,25 @@ def cut_passages_and_pieces(
             )
         for p_start, p_end, p_text in _split_words_into_parents(sec.text, max_words=parent_max_words):
             parent_id = f"{doc_id}{parent_sep}{parent_ord}"
+            if sec.table_regions_lines:
+                sec_regions = _line_regions_to_offsets(sec.text, sec.table_regions_lines, svc)
+            elif sec.table_head_lines > 0:
+                head_end = _end_of_lines(sec.text, sec.table_head_lines)
+                sec_regions = ((0, head_end, len(sec.text)),)
+            else:
+                sec_regions = _table_line_regions(sec.text, svc)
+            parent_region_items: list[tuple[int, int, int]] = []
+            parent_heads_before: list[int] = []
+            for start, head_end, end in sec_regions:
+                if start >= p_end or end <= p_start:
+                    continue
+                rel_start = max(0, min(p_end - p_start, start - p_start))
+                rel_head_end = max(rel_start, min(p_end - p_start, max(0, head_end - p_start)))
+                rel_end = max(rel_head_end, min(p_end - p_start, end - p_start))
+                parent_region_items.append((rel_start, rel_head_end, rel_end))
+                if start < p_start:
+                    parent_heads_before.append(rel_start)
+            parent_regions = tuple(parent_region_items)
             parents.append(
                 ParentPassage(
                     parent_id=parent_id,
@@ -1296,6 +1615,8 @@ def cut_passages_and_pieces(
                     deny_roles=deny_roles,
                     admin_only=admin_only,
                     authoritative=authoritative,
+                    table_regions=parent_regions,
+                    table_heads_before_parent=tuple(parent_heads_before),
                 )
             )
             structure = f"{doc.source_name}{struct_sep}{sec.label}" if sec.label else doc.source_name
@@ -1310,24 +1631,24 @@ def cut_passages_and_pieces(
                 for r in sec_rights
                 if r.end > p_start and r.start < p_end
             ]
-            segments = _split_parent_by_rights(len(p_text), rel_rights)
-            for seg_start, seg_end, own_rights, no_overlap in segments:
+            blocks = _split_parent_by_rights(len(p_text), rel_rights)
+            for block_start, block_end, own_rights, no_overlap in blocks:
                 seg_overlap = 0 if no_overlap else overlap
                 if cut_tok is not None:
-                    slices = _cut_segment_tokens(
+                    slices = _cut_window_tokens(
                         p_text,
-                        seg_start,
-                        seg_end,
+                        block_start,
+                        block_end,
                         cut_tok=cut_tok,
                         body_budget=body_budget,
                         piece_cap=piece_cap,
                         seg_overlap=seg_overlap,
                     )
                 else:
-                    slices = _cut_segment_words(
+                    slices = _cut_window_words(
                         p_text,
-                        seg_start,
-                        seg_end,
+                        block_start,
+                        block_end,
                         body_budget=body_budget,
                         seg_overlap=seg_overlap,
                     )
@@ -1415,7 +1736,7 @@ def ingest_file(
     folder = normalise_folder(svc, folder)
     text, digest = read_supported_text(Path(path), config=config, svc=svc)
     title = Path(path).stem
-    if config.get("privacy.mask_customer_data"):
+    if config.get(str(svc.engine_setting("discovery_catalog", "mask_config_key"))):
         policy = policy or build_policy(config, svc)
         text = policy.mask_text(text)  # mask the whole document first: no value can straddle a chunk edge
         title = policy.mask_text(title)

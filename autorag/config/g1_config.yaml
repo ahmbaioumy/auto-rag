@@ -216,8 +216,10 @@ sensitive_floor:
     argon: '\$argon2[a-z]*\$[A-Za-z0-9$=,+/.\-]{10,}'
     hex_hash: '(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{128}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])'
     base64_blob: '(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*[0-9])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{40,}={0,2}'
-    phone_plus: '\+\d[\d\s().\-]{6,}\d'
-    phone_plain: '(?<!\d)\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}(?!\d)'
+    # Fix 2r: phone spaces are any white space EXCEPT the tab ([^\S\t]): a tab separates table cells, so amounts in
+    # neighbouring cells never form a phone number. Line breaks stay allowed (a number wrapped in prose stays hidden).
+    phone_plus: '\+\d(?:[\d().\-]|[^\S\t]){6,}\d'
+    phone_plain: '(?<!\d)\(?\d{3}\)?(?:[.\-]|[^\S\t])?\d{3}(?:[.\-]|[^\S\t])?\d{4}(?!\d)'
     digit_run: '(?<!\d)\d{9,15}(?!\d)'
   card_pattern: '(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'
   opaque_id_pattern: '(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_\-]{4,64}'
@@ -362,6 +364,11 @@ doc_ingest:
   markdown_front_matter_open_pattern: '^---[ \t]*$'
   markdown_front_matter_close_pattern: '^(?:---|\.\.\.)[ \t]*$'
   markdown_table_row_pattern: '^ {0,3}\|'
+  # Fix 2r masking of table rows: every row is masked on its own. A number split over cells of ONE row is hidden
+  # (all its cells) only when the match starts in a cell that starts with this mark, or a touched cell's column
+  # header is a sensitive column name. To find such matches, cell separators are replaced by this ONE character.
+  table_split_number_mark: "+"
+  table_match_cell_join: " "
   bytes_per_mb: 1048576
   heading_pattern: "^(#{1,6})[ \\t]+(.+?)[ \\t]*#*[ \\t]*$"
   word_pattern: "\\S+"
@@ -376,8 +383,8 @@ doc_ingest:
   index_mode_words: "words"
   missing_gate_reason: "missing_item_gate"
   path_separator: "/"
-  parent_segment: ".."
-  current_segment: "."
+  parent_path_part: ".."
+  current_path_part: "."
   absolute_folder_pattern: "^(?:/|[A-Za-z][A-Za-z0-9+.-]*:)"
 doc_retrieval:
   fts_table: doc_chunks_fts
@@ -401,6 +408,10 @@ doc_retrieval:
   query_word_pattern: "\\w+"
   tokenizer: "unicode61 remove_diacritics 2"
   hidden_gap_marker: "\n[...]\n"
+  table_layout_version: "table-hit-context-v2"
+  table_layout_meta_key: "table_layout_version"
+  table_regions_column: "table_regions"
+  table_regions_definition: "TEXT NOT NULL DEFAULT '[]'"
   embedding_manifest_name: "manifest.json"
   unsafe_path_pattern: "^(?:/{2}|[A-Za-z][A-Za-z0-9+.-]+:)"
 path_allow:
@@ -411,7 +422,7 @@ path_allow:
   drive_rel_pattern: "^[A-Za-z]:(?![\\\\/])"
   unc_prefix_pattern: "^(?:\\\\\\\\|//|/\\\\|\\\\/)"
   device_nt_pattern: "^(?:\\\\\\\\[.?]\\\\|//[.?]/|\\\\\\?\\?\\\\|/\\?\\?/|\\\\[Dd]evice\\\\|/[Dd]evice/)"
-  parent_segment: ".."
+  parent_path_part: ".."
   windows_drive_prefix_len: 2
   forbidden_chars: ["\u0000"]
   path_separator_fwd: "/"

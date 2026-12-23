@@ -128,6 +128,79 @@ def _subtract_intervals(
     return out
 
 
+def extend_ranges_to_rows(
+    text: str, ranges: Sequence[tuple[int, int]], regions: Sequence[tuple[int, int, int]]
+) -> list[tuple[int, int]]:
+    """Expand matches touching a table to the head and complete source lines in that region."""
+    expanded = list(ranges)
+    for start, head_end, end in regions:
+        for left, right in ranges:
+            if left >= end or right <= start:
+                continue
+            row_start = max(start, text.rfind("\n", start, left) + 1)
+            line_end = text.find("\n", right, end)
+            row_end = end if line_end < 0 else line_end
+            expanded.append((start, head_end))
+            expanded.append((row_start, row_end))
+    return _merge_intervals(expanded)
+
+
+def _decode_table_regions(raw: str) -> tuple[list[tuple[int, int, int]], tuple[int, ...]]:
+    data = json.loads(raw)
+    if isinstance(data, dict):
+        regions = data.get("regions", ())
+        truncated = data.get("heads_before_parent", ())
+    else:
+        regions, truncated = data, ()
+    return [tuple(map(int, region)) for region in regions], tuple(map(int, truncated))
+
+
+def _uncovered_nonspace_spans(text: str, spans: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    uncovered: list[tuple[int, int]] = []
+    cursor = 0
+    for start, end in _merge_intervals(spans):
+        if cursor < start and text[cursor:start].strip():
+            uncovered.append((cursor, start))
+        cursor = max(cursor, end)
+    if cursor < len(text) and text[cursor:].strip():
+        uncovered.append((cursor, len(text)))
+    return uncovered
+
+
+def _render_parent_ranges(
+    text: str,
+    expanded: Sequence[tuple[int, int]],
+    visible: Sequence[tuple[int, int]],
+    hidden: Sequence[tuple[int, int]],
+    regions: Sequence[tuple[int, int, int]],
+    heads_before_parent: Sequence[int],
+    gap_marker: str,
+) -> str:
+    rendered = _render_ranges(text, visible, gap_marker, hidden_spans=hidden)
+    if not visible:
+        return rendered
+    first_start = visible[0][0]
+    table_edge_missing = any(
+        any(es < end and ee > start for es, ee in expanded)
+        and (
+            (start in heads_before_parent)
+            or any(hs < head_end and he > start for hs, he in hidden)
+            or any(hs < min(end, first_start) and he > start for hs, he in hidden)
+        )
+        for start, head_end, end in regions
+    )
+    if table_edge_missing and not rendered.startswith(gap_marker):
+        rendered = gap_marker + rendered
+    tail_missing = any(
+        any(es < end and ee > start for es, ee in expanded)
+        and any(hs < end and he > max(start, visible[-1][1]) for hs, he in hidden)
+        for start, _head_end, end in regions
+    )
+    if tail_missing:
+        rendered += gap_marker
+    return rendered
+
+
 def _render_ranges(
     parent_text: str,
     ranges: Sequence[tuple[int, int]],
@@ -195,8 +268,15 @@ class DocIndex:
         self._conn.execute(
             f"CREATE TABLE IF NOT EXISTS {self._parents} (parent_id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, "
             "section_label TEXT NOT NULL, ordinal INTEGER NOT NULL, text TEXT NOT NULL, "
-            "allowed_roles TEXT NOT NULL, deny_roles TEXT NOT NULL, admin_only INTEGER NOT NULL, authoritative INTEGER NOT NULL)"
+            "allowed_roles TEXT NOT NULL, deny_roles TEXT NOT NULL, admin_only INTEGER NOT NULL, authoritative INTEGER NOT NULL, "
+            f"{_setting(self._svc, 'table_regions_column')} {_setting(self._svc, 'table_regions_definition')})"
         )
+        parent_columns = {str(row[1]) for row in self._conn.execute(f"PRAGMA table_info({self._parents})")}
+        regions_column = str(_setting(self._svc, "table_regions_column"))
+        if regions_column not in parent_columns:
+            self._conn.execute(
+                f"ALTER TABLE {self._parents} ADD {regions_column} {_setting(self._svc, 'table_regions_definition')}"
+            )
         self._conn.execute(
             f"CREATE TABLE IF NOT EXISTS {self._vectors} (id INTEGER PRIMARY KEY, piece_id TEXT UNIQUE NOT NULL, "
             "parent_id TEXT NOT NULL, doc_id TEXT NOT NULL, ordinal INTEGER NOT NULL, text TEXT NOT NULL, "
@@ -212,6 +292,15 @@ class DocIndex:
         self._conn.execute(
             f"CREATE TABLE IF NOT EXISTS {self._meta} (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
+        layout_key = str(_setting(self._svc, "table_layout_meta_key"))
+        layout_row = self._conn.execute(f"SELECT value FROM {self._meta} WHERE key = ?", (layout_key,)).fetchone()
+        if layout_row is None:
+            parent_count_row = self._conn.execute(f"SELECT COUNT(*) FROM {self._parents}").fetchone()
+            if parent_count_row and int(parent_count_row[0]) == 0:
+                self._conn.execute(
+                    f"INSERT INTO {self._meta} (key, value) VALUES (?, ?)",
+                    (layout_key, str(_setting(self._svc, "table_layout_version"))),
+                )
         self._conn.execute(
             f"CREATE TABLE IF NOT EXISTS {self._pending} (doc_id TEXT PRIMARY KEY, source_path TEXT NOT NULL, "
             "content_hash TEXT NOT NULL, status TEXT NOT NULL)"
@@ -332,6 +421,16 @@ class DocIndex:
             (key, value),
         )
 
+    def _require_current_table_layout(self) -> None:
+        fp_key = str(_setting(self._svc, "meta_chunk_fingerprint_key"))
+        layout_key = str(_setting(self._svc, "table_layout_meta_key"))
+        rows = self._conn.execute(
+            f"SELECT key, value FROM {self._meta} WHERE key IN (?, ?)", (fp_key, layout_key)
+        ).fetchall()
+        meta = {str(key): str(value) for key, value in rows}
+        if meta.get(layout_key) != str(_setting(self._svc, "table_layout_version")):
+            refuse(self._svc, "MSG-DOC-06")
+
     def index_status(self) -> dict[str, Any]:
         mode_key = str(_setting(self._svc, "meta_mode_key"))
         hash_key = str(_setting(self._svc, "meta_model_hash_key"))
@@ -355,6 +454,7 @@ class DocIndex:
             "chunk_overlap_tokens": int(config.get("retrieval.chunk_overlap_tokens")),
             "parent_max_words": int(config.get("retrieval.parent_max_words")),
             "adapter_version": str(_setting(self._svc, "adapter_pad_fix_version")),
+            "table_layout_version": str(_setting(self._svc, "table_layout_version")),
             "model_hash": model_hash or "",
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
@@ -411,6 +511,14 @@ class DocIndex:
         doc_ids = {p.doc_id for p in cut.parents} | {p.doc_id for p in cut.pieces}
         self._conn.execute("BEGIN IMMEDIATE")
         try:
+            layout_key = str(_setting(self._svc, "table_layout_meta_key"))
+            current_layout = str(_setting(self._svc, "table_layout_version"))
+            existing_layout = self._get_meta(layout_key)
+            parent_count = int(self._conn.execute(f"SELECT COUNT(*) FROM {self._parents}").fetchone()[0])
+            if parent_count and existing_layout != current_layout:
+                refuse(self._svc, "MSG-DOC-06")
+            if not parent_count:
+                self._set_meta(layout_key, current_layout)
             existing_mode = self._get_meta(mode_key)
             if existing_mode is not None and existing_mode != cut.mode:
                 refuse(self._svc, "MSG-DOC-09")
@@ -450,12 +558,13 @@ class DocIndex:
             for parent in cut.parents:
                 self._conn.execute(
                     f"INSERT INTO {self._parents} "
-                    "(parent_id, doc_id, section_label, ordinal, text, allowed_roles, deny_roles, admin_only, authoritative) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "(parent_id, doc_id, section_label, ordinal, text, allowed_roles, deny_roles, admin_only, authoritative, table_regions) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         parent.parent_id, parent.doc_id, parent.section_label, parent.ordinal, parent.text,
                         json.dumps(list(parent.allowed_roles)), json.dumps(list(parent.deny_roles)),
                         int(parent.admin_only), int(parent.authoritative),
+                        json.dumps({"regions": parent.table_regions, "heads_before_parent": parent.table_heads_before_parent}),
                     ),
                 )
             for idx, piece in enumerate(cut.pieces):
@@ -499,8 +608,9 @@ class DocIndex:
         Partial visibility -> merged visible ranges minus hidden ranges (hidden piece wins), gaps marked.
         """
         with self._read_tx():
+            self._require_current_table_layout()
             prow = self._conn.execute(
-                f"SELECT text, allowed_roles, deny_roles, admin_only FROM {self._parents} WHERE parent_id = ?",
+                f"SELECT text, allowed_roles, deny_roles, admin_only, table_regions FROM {self._parents} WHERE parent_id = ?",
                 (parent_id,),
             ).fetchone()
             if prow is None or not may_see(principal, json.loads(prow[1]), json.loads(prow[2]), bool(prow[3])):
@@ -534,13 +644,22 @@ class DocIndex:
         if not visible_spans:
             refuse(self._svc, "MSG-DOC-11")
         parent_str = str(prow[0])
-        if not hidden_spans:
+        hidden_spans.extend(_uncovered_nonspace_spans(parent_str, [*visible_spans, *hidden_spans]))
+        table_regions, heads_before_parent = _decode_table_regions(str(prow[4]))
+        expanded = extend_ranges_to_rows(parent_str, visible_spans, table_regions)
+        touches_truncated = any(
+            start in heads_before_parent and any(es < end and ee > start for es, ee in expanded)
+            for start, _head_end, end in table_regions
+        )
+        if not hidden_spans and not touches_truncated:
             return parent_str
-        allowed_ranges = _subtract_intervals(visible_spans, hidden_spans)
+        allowed_ranges = _subtract_intervals(expanded, hidden_spans)
         if not allowed_ranges:
             refuse(self._svc, "MSG-DOC-11")
         gap_marker = str(_setting(self._svc, "hidden_gap_marker"))
-        rendered = _render_ranges(parent_str, allowed_ranges, gap_marker, hidden_spans=hidden_spans)
+        rendered = _render_parent_ranges(
+            parent_str, expanded, allowed_ranges, hidden_spans, table_regions, heads_before_parent, gap_marker
+        )
         if not rendered:
             refuse(self._svc, "MSG-DOC-11")
         return rendered
@@ -605,6 +724,7 @@ class DocIndex:
                 refuse(self._svc, "MSG-DOC-16")
 
         with self._read_tx():
+            self._require_current_table_layout()
             mode = self._get_meta(mode_key)
             stored_hash = self._get_meta(hash_key)
             if uses_vector:
@@ -621,6 +741,7 @@ class DocIndex:
         limit: int,
         query_vector: Sequence[float] | None,
     ) -> list[ParentHit]:
+            self._require_current_table_layout()
             rows = self._conn.execute(
                 f"SELECT id, piece_id, parent_id, doc_id, vector_blob, dim, "
                 "allowed_roles, deny_roles, admin_only, own_allowed_roles, own_deny_roles, own_admin_only, "
@@ -628,6 +749,7 @@ class DocIndex:
             ).fetchall()
             allowed_rows: list[tuple[int, str, str, str, Any, int, int, int]] = []
             hidden_spans_by_parent: dict[str, list[tuple[int, int]]] = {}
+            all_spans_by_parent: dict[str, list[tuple[int, int]]] = {}
             for (
                 row_id,
                 piece_id,
@@ -645,6 +767,7 @@ class DocIndex:
                 e_off,
             ) in rows:
                 span = (int(s_off), int(e_off))
+                all_spans_by_parent.setdefault(str(parent_id), []).append(span)
                 if _piece_visible(principal, p_allowed, p_deny, p_admin, own_allowed, own_deny, own_admin):
                     allowed_rows.append((int(row_id), str(piece_id), str(parent_id), str(doc_id), vec_blob, int(dim), span[0], span[1]))
                 else:
@@ -718,16 +841,24 @@ class DocIndex:
             sel_pids = [pid for pid, _, _, _ in selected]
             placeholders = ", ".join("?" for _ in sel_pids)
             parent_meta_rows = self._conn.execute(
-                f"SELECT parent_id, doc_id, section_label, text FROM {self._parents} WHERE parent_id IN ({placeholders})",
+                f"SELECT parent_id, doc_id, section_label, text, table_regions FROM {self._parents} WHERE parent_id IN ({placeholders})",
                 sel_pids,
             ).fetchall()
-            parent_meta = {str(r[0]): (str(r[1]), str(r[2]), str(r[3])) for r in parent_meta_rows}
+            parent_meta = {
+                str(r[0]): (str(r[1]), str(r[2]), str(r[3]), *_decode_table_regions(str(r[4])))
+                for r in parent_meta_rows
+            }
             gap_marker = str(_setting(self._svc, "hidden_gap_marker"))
 
             hits: list[ParentHit] = []
             for pid, info, ranges, hid_spans in selected:
-                doc_id, sec_label, p_text = parent_meta[pid]
-                hit_text = _render_ranges(p_text, ranges, gap_marker, hidden_spans=hid_spans)
+                doc_id, sec_label, p_text, table_regions, heads_before_parent = parent_meta[pid]
+                hid_spans.extend(_uncovered_nonspace_spans(p_text, all_spans_by_parent.get(pid, [])))
+                expanded = extend_ranges_to_rows(p_text, info["spans"], table_regions)
+                ranges = _subtract_intervals(expanded, hid_spans)
+                hit_text = _render_parent_ranges(
+                    p_text, expanded, ranges, hid_spans, table_regions, heads_before_parent, gap_marker
+                )
                 if not hit_text:
                     continue
                 hits.append(
