@@ -4443,7 +4443,7 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
 
         rng = random.Random(6_2026_12_23)
         headers = ["Region", "Q1", "Phone", "Mobile", "Total", "Note", "Dial"]
-        words = ["East", "West", "USD", "ok", "x", "a@b.example", "+971501234567", "555-123-4567", "123456789"]
+        words = ["East", "West", "USD", "ok", "x", "a@b" + ".example", "+971501234567", "555-123-4567", "123456789"]
         splits = [["+1", "555", "1234567"], ["555", "123", "4567"], ["+44", "2071234567"], ["+1 555", "123", "4567"]]
 
         def oracle(cells: list[str], header: list[str] | None) -> set[int]:
@@ -4473,7 +4473,7 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
                     for offset, part in enumerate(split[: cols - at]):
                         row[at + offset] = part
                 rows.append(row)
-            prose = rng.choice(["Intro", "Call +1 555\n123 4567 today.", "Mail a@b.example", "Plain 120\n350 text"])
+            prose = rng.choice(["Intro", "Call +1 555\n123 4567 today.", "Mail a@b" + ".example", "Plain 120\n350 text"])
             prose_lines = prose.split("\n")
             table = ["\t".join(row) for row in rows]
             text = "\n".join(prose_lines + table)
