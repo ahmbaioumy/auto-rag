@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 import structlog
 
 from autorag.engine.config import ConfigService, get_engine_setting, get_message
-from autorag.engine.sensitive import RELEASE_AGGREGATE, RELEASE_CONTACT, RELEASE_PLAIN, RELEASE_SECRET
+from autorag.engine.sensitive import RELEASE_AGGREGATE, RELEASE_CONTACT, RELEASE_PLAIN, RELEASE_SECRET, build_floor_policy
 
 _REDACTED = "[REDACTED]"
 _COL_KIND = "event" + "_type"
@@ -77,6 +77,7 @@ _INLINE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _PII_PATTERNS: list[tuple[str, re.Pattern[str]]] | None = None
 _PII_MASK: str = ""
 _NUMERIC_ID_CLASS = "digit_run"
+_UUID_RE = re.compile(r"(?i)((?<![0-9a-f])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![0-9a-f]))")
 
 
 def _pii_patterns() -> tuple[list[tuple[str, re.Pattern[str]]], str]:
@@ -95,9 +96,11 @@ def _pii_patterns() -> tuple[list[tuple[str, re.Pattern[str]]], str]:
 
 def _mask_pii(text: str) -> str:
     patterns, token = _pii_patterns()
-    for _cid, pat in patterns:
-        text = pat.sub(token, text)
-    return text
+    parts = _UUID_RE.split(text)
+    for index in range(0, len(parts), 2):
+        for _cid, pattern in patterns:
+            parts[index] = pattern.sub(token, parts[index])
+    return "".join(parts)
 
 
 def _mask_numeric_id(value: int | float) -> Any:
@@ -285,17 +288,19 @@ def _release_cell(value: Any, cls: str, known: _Known | None, on: bool, config: 
     if value is None:
         return None
     token = _pii_patterns()[1]
+    if cls == RELEASE_AGGREGATE and isinstance(value, Number) and not isinstance(value, bool):
+        return value
     if cls == RELEASE_SECRET:
         return token  # never released, whatever the privacy setting says
-    if cls not in (RELEASE_PLAIN, RELEASE_AGGREGATE):  # contact_data and every unknown class: fail closed
+    if cls not in (RELEASE_PLAIN, RELEASE_AGGREGATE):  # private data and every unknown class: fail closed
         return token if on else _known_only(value, known)
     if isinstance(value, (bytes, bytearray, memoryview)):
         return token
     if isinstance(value, str):
         return mask_released(value, known.values if known is not None else (), config=config, config_service=svc) if on else _known_only(value, known)
     if isinstance(value, Number) and not isinstance(value, bool):
-        # typed numbers are never changed by a digit pattern; only a registered hidden value hides one (not an aggregate)
-        return value if cls == RELEASE_AGGREGATE else _known_only(value, known)
+        # Typed plain numbers skip pattern checks; an explicitly registered known value still hides.
+        return _known_only(value, known)
     if isinstance(value, (dict, list, tuple)):
         return mask_released(value, known.values if known is not None else (), config=config, config_service=svc) if on else value
     return value  # dates, times, bool
@@ -318,12 +323,19 @@ def release_rows(
     """
     on = _mask_enabled(config, config_service)
     known = _make_known(known_values)
+    secret_policy = build_floor_policy(config_service)
     out: list[dict[str, Any]] = []
     for row in rows:
         new: dict[str, Any] = {}
         for k, v in row.items():
             cls = column_classes.get(str(k), RELEASE_CONTACT)
-            _put_unique(new, _mask_key(str(k), known), _release_cell(v, cls, known, on, config, config_service))
+            value_class = secret_policy.value_class(v) if isinstance(v, str) else None
+            value_secret = value_class in secret_policy.secret_value_ids or value_class == "card"
+            if cls == RELEASE_SECRET or value_secret:
+                released = _pii_patterns()[1]
+            else:
+                released = _release_cell(v, cls, known, on, config, config_service)
+            _put_unique(new, _mask_key(str(k), known), released)
         out.append(new)
     return out
 

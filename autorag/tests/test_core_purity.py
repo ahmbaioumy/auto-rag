@@ -157,6 +157,8 @@ def _docstring_node_ids(tree: ast.AST) -> set[int]:
 
 # Narrow exemption: sqlglot's own class for a multi-branch conditional is named `Case` (exp.Case); the engine must reference it by that name.
 _THIRD_PARTY_ATTRIBUTES = frozenset({("formula_ast.py", "Case")})
+# Whole-token exceptions required by ACCESS_CONTRACT.md and SEMANTIC_CONTRACT.md: this release-class name is not a WFM term.
+_CONTRACT_TERM_EXCEPTIONS = frozenset({"contact_data", "release_contact"})
 
 
 def scan_python_file_for_purity(
@@ -176,6 +178,8 @@ def scan_python_file_for_purity(
     )
 
     def _check_text(lineno: int, raw: str, kind: str) -> None:
+        if raw.lower() in _CONTRACT_TERM_EXCEPTIONS:
+            return
         if compound_re is not None:
             m = compound_re.search(raw.lower())
             if m is not None:
@@ -261,6 +265,24 @@ class TestCorePurity(unittest.TestCase):
             found_terms = {term for _, _, term in found}
             self.assertIn("agent", found_terms)
             self.assertIn("erlang", found_terms)
+
+    def test_contact_contract_exceptions_are_whole_tokens_only(self) -> None:
+        forbidden = self._forbidden_terms
+        for term in ("contact", "customer", "case", "outcome"):
+            self.assertIn(term, forbidden)
+        with tempfile.TemporaryDirectory() as tmp:
+            allowed = Path(tmp) / "allowed_contract_terms.py"
+            allowed.write_text('RELEASE_CONTACT = "contact_data"\n', encoding="utf-8")
+            self.assertEqual(scan_python_file_for_purity(allowed, forbidden), [])
+
+            planted = Path(tmp) / "contact_alone.py"
+            planted.write_text(
+                "def contact(customer, case, outcome):\n    return customer, case, outcome\n",
+                encoding="utf-8",
+            )
+            found = scan_python_file_for_purity(planted, forbidden)
+            found_terms = {term for _, _, term in found}
+            self.assertTrue({"contact", "customer", "case", "outcome"}.issubset(found_terms))
 
 
 if __name__ == "__main__":
