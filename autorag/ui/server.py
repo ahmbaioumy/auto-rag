@@ -90,14 +90,21 @@ class MemoryHistory:
 
 
 def _text(config: Any, key: str, **values: Any) -> str:
+    """The catalogue text of `key` (settings catalogue first, then the proposal file). A missing or broken text never breaks a
+    page: the id itself is shown and the missing id is logged (ids only, no values)."""
     try:
         return str(config.get_message(key, **values))
     except (KeyError, ConfigError):
+        pass
+    try:
         path = Path(__file__).with_name("strings.proposal.yaml")
         catalogue = yaml.safe_load(path.read_text(encoding="utf-8"))
-        if not isinstance(catalogue, dict) or key not in catalogue:
-            raise KeyError("Missing user-facing string: " + key)
-        return str(catalogue[key]).format(**values)
+        if isinstance(catalogue, dict) and key in catalogue:
+            return str(catalogue[key]).format(**values)
+    except (OSError, yaml.YAMLError, KeyError, IndexError, ValueError):
+        pass
+    logging.getLogger(__name__).error("ui_text_missing key=%s", key)
+    return key
 
 
 def _catalog(config: Any, keys: tuple[str, ...]) -> dict[str, str]:
@@ -199,10 +206,11 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
     else:
         period = str(period_value)
     text = _answer_value(answer, "text", _answer_value(answer, "answer", ""))
+    message_id = str(_answer_value(answer, "message_id", "") or "")
     if not text:
         text = _answer_value(answer, "message", "")
-    if not text and _answer_value(answer, "message_id", None):
-        text = _text(config, str(_answer_value(answer, "message_id")))
+    if not text and message_id:
+        text = _text(config, message_id)
     source_lines = []
     for item in raw_sources:
         measure = _answer_value(item, "measure", None)
@@ -227,6 +235,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "steps": str(_answer_value(answer, "steps", _answer_value(answer, "why",
                                                                      _answer_value(answer, "scope", "")))),
         "choices": [str(item) for item in raw_choices],
+        "message_id": message_id,  # a refusal shows its id next to the text (the admin can look it up)
     }
 
 
@@ -575,6 +584,8 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
     reading_time = _answer_value(answer, "reading_time", "")
     steps = _answer_value(answer, "steps", _answer_value(answer, "why", ""))
     choices = _answer_value(answer, "choices", []) or []
+    message_id = str(_answer_value(answer, "message_id", "") or "")
+    id_html = '<p class="message-id"><code>{}</code></p>'.format(_escape(message_id)) if message_id else ""
     details = "".join("<li>{}</li>".format(_escape(_text(config, "UI-SOURCE-LINE",
         measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
         period=item.get("period", ""), filters=item.get("filters", ""), read_at=item.get("read_at", ""))
@@ -584,10 +595,10 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
                            '<input type="hidden" name="conversation_id" value="{}">'
                            '<button type="submit" name="question" value="{}">{}</button></form>').format(
                                _escape(csrf), _escape(conversation_id), _escape(item), _escape(item)) for item in choices)
-    return ('<article><p>{}</p><h2>{}</h2><p>{}</p><p>{} {}</p><p>{} {}</p>'
+    return ('<article><p>{}</p><h2>{}</h2><p>{}</p>{}<p>{} {}</p><p>{} {}</p>'
             '<h3>{}</h3><ul>{}</ul><details><summary>{}</summary><p>{}</p></details>{}</article>').format(
                 _escape(question), _escape(_text(config, "UI-ANSWER")),
-                _escape(_answer_value(answer, "text", _answer_value(answer, "answer", ""))),
+                _escape(_answer_value(answer, "text", _answer_value(answer, "answer", ""))), id_html,
                 _escape(_text(config, "UI-PERIOD")), _escape(period),
                 _escape(_text(config, "UI-READING-TIME")), _escape(reading_time),
                 _escape(_text(config, "UI-SOURCES")), details,
