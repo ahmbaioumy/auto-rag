@@ -118,6 +118,55 @@ class EngineConfig(BaseModel):
         return self.model_dump()
 
 
+def _iter_path_values(cfg: EngineConfig, dotted: str) -> list[str]:
+    """Extract string path values for a dotted key or 'group.list[].field'."""
+    if "[]." in dotted:
+        list_key, item_field = dotted.split("[].", 1)
+        items = cfg.get(list_key)
+        if not isinstance(items, list):
+            return []
+        values: list[str] = []
+        for item in items:
+            if isinstance(item, dict) and item.get(item_field):
+                values.append(str(item[item_field]))
+        return values
+    value = cfg.get(dotted)
+    return [str(value)] if value else []
+
+
+def _get_overlay_value(overlay: dict[str, Any], dotted: str) -> tuple[bool, Any]:
+    group, key = dotted.split(".", 1)
+    section = overlay.get(group)
+    if isinstance(section, dict) and key in section:
+        return True, section[key]
+    return False, None
+
+
+def _set_overlay_value(overlay: dict[str, Any], dotted: str, value: Any) -> None:
+    group, key = dotted.split(".", 1)
+    overlay.setdefault(group, {})[key] = value
+
+
+def _pop_overlay_value(overlay: dict[str, Any], dotted: str) -> None:
+    group, key = dotted.split(".", 1)
+    section = overlay.get(group)
+    if isinstance(section, dict) and key in section:
+        del section[key]
+        if not section:
+            del overlay[group]
+
+
+def is_unsafe_local_path(raw: str, pattern: str = "") -> bool:
+    """True when the shared lexical path ALLOW validator rejects ``raw``; never touches disk."""
+    from autorag.engine.path_allow import PathRejectedError, check_lexical_path
+
+    try:
+        check_lexical_path(raw, allow_lan=False, svc=_default_service())
+        return False
+    except PathRejectedError:
+        return True
+
+
 def _resolve_repo_path(raw_path: str | Path) -> Path:
     path = Path(raw_path)
     return path if path.is_absolute() else _REPO_ROOT / path
@@ -519,6 +568,24 @@ class ConfigService:
             ) from exc
 
         self._check_authority_order(cfg.get("knowledge.authority_order"))
+        from autorag.engine.path_allow import PathRejectedError, validate_path
+
+        for dotted in self.engine_setting("config_guards", "local_only_path_keys"):
+            for value in _iter_path_values(cfg, str(dotted)):
+                try:
+                    validate_path(value, base=_REPO_ROOT, allow_lan=False, svc=self)
+                except PathRejectedError as exc:
+                    raise ConfigError(
+                        self.get_message("MSG-DOC-08", setting=self.setting_label(str(dotted)), path=value)
+                    ) from exc
+        for dotted in self.engine_setting("config_guards", "lan_allowed_path_keys"):
+            for value in _iter_path_values(cfg, str(dotted)):
+                try:
+                    validate_path(value, base=_REPO_ROOT, allow_lan=True, svc=self)
+                except PathRejectedError as exc:
+                    raise ConfigError(
+                        self.get_message("MSG-DOC-08", setting=self.setting_label(str(dotted)), path=value)
+                    ) from exc
 
         # 3. Enforce explicit safety floors (read from locked schema defaults) & feature gates.
         locked_mode = self.safety_floor("app.deployment_mode")
@@ -593,12 +660,43 @@ class ConfigService:
         self._validate_sql_connections(cfg.get("sources.sql_connections"))
         return cfg
 
+    def _apply_retired_path_migrations(self, overlay: dict[str, Any]) -> dict[str, Any]:
+        """Migrate retired path keys to canonical keys and remove them; conflicts fail closed."""
+        migrations = self.engine_setting("config_guards", "retired_path_migrations") or {}
+        former_defaults = self.engine_setting("config_guards", "retired_path_former_defaults") or {}
+        result = copy.deepcopy(overlay)
+        for old_key, new_key in migrations.items():
+            old_name = str(old_key)
+            new_name = str(new_key)
+            has_old, old_val = _get_overlay_value(result, old_name)
+            if not has_old:
+                continue
+            has_new, new_val = _get_overlay_value(result, new_name)
+            if old_name in former_defaults and old_val == former_defaults[old_name]:
+                _pop_overlay_value(result, old_name)
+                continue
+            if has_new and old_val != new_val:
+                raise ConfigError(
+                    self.get_message(
+                        "MSG-CFG-31",
+                        old_key=old_name,
+                        old_val=old_val,
+                        new_key=new_name,
+                        new_val=new_val,
+                    )
+                )
+            if not has_new and old_val is not None:
+                _set_overlay_value(result, new_name, old_val)
+            _pop_overlay_value(result, old_name)
+        return result
+
     def load(self) -> EngineConfig:
         """Load defaults + optional user overlay, ignoring inert v6-defaults.json."""
         defaults = self._read_yaml_dict(self.defaults_path, "defaults")
         merged = defaults
         if self.user_config_path is not None and self.user_config_path.is_file():
             overlay = self._read_yaml_dict(self.user_config_path, "user config")
+            overlay = self._apply_retired_path_migrations(overlay)
             merged = _deep_merge(defaults, overlay)
         unlocked_proof_keys: frozenset[str] = frozenset()
         if self.proof_override_path is not None:
@@ -607,6 +705,40 @@ class ConfigService:
             unlocked_proof_keys = _PROOF_OVERRIDE_ALLOWLIST
         # OFF-N1-009: v6-defaults.json is strictly inert design metadata and never merged.
         return self._validate_and_build(merged, unlocked_proof_keys=unlocked_proof_keys)
+
+    def setting_label(self, dotted: str) -> str:
+        """Return schema admin_label for a dotted key, falling back to the dotted key."""
+        clean = dotted.replace("[]", "")
+        parts = clean.split(".", 1)
+        if len(parts) == 2:  # noqa: PLR2004
+            spec = self._schema.get(parts[0], {}).get(parts[1], {})
+            if isinstance(spec, dict) and spec.get("admin_label"):
+                return str(spec["admin_label"])
+        return dotted
+
+    def installed_model_max_tokens(self, cfg: EngineConfig) -> int | None:
+        """Read max_length from the installed embedding model's tokenizer.json, if present."""
+        import json
+
+        raw_path = cfg.get("retrieval.embedding_model_path")
+        if not raw_path:
+            return None
+        folder = _resolve_repo_path(str(raw_path))
+        tok_name = str(self.engine_setting("embedding_verify", "tokenizer_filename"))
+        tok_path = folder / tok_name
+        if not tok_path.is_file():
+            return None
+        try:
+            data = json.loads(tok_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        trunc_key = str(self.engine_setting("embedding_verify", "truncation_key"))
+        max_key = str(self.engine_setting("embedding_verify", "max_length_key"))
+        trunc = data.get(trunc_key) if isinstance(data, dict) else None
+        val = trunc.get(max_key) if isinstance(trunc, dict) else None
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+        return None
 
     def save(
         self,
@@ -617,9 +749,17 @@ class ConfigService:
         dest = _resolve_repo_path(target_path) if target_path is not None else self.user_config_path
         if dest is None:
             raise ConfigError(self.get_message("MSG-CFG-18"))
+        updates = self._apply_retired_path_migrations(updates)
         current = self.load().to_dict()
         candidate = _deep_merge(current, updates)
         validated = self._validate_and_build(candidate)
+        piece_max = int(validated.get("retrieval.chunk_max_tokens"))
+        overlap = int(validated.get("retrieval.chunk_overlap_tokens"))
+        if overlap >= piece_max:
+            raise ConfigError(self.get_message("MSG-DOC-06"))
+        model_cap = self.installed_model_max_tokens(validated)
+        if model_cap is not None and piece_max > model_cap:
+            raise ConfigError(self.get_message("MSG-DOC-14", value=piece_max, model_cap=model_cap))
 
         dest.parent.mkdir(parents=True, exist_ok=True)
         payload = yaml.safe_dump(validated.to_dict(), sort_keys=False, allow_unicode=True)

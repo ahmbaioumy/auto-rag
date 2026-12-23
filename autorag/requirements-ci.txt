@@ -1,5 +1,7 @@
 # AutoRAG hash-pinned CI/offline requirements (generated from offline_manifest.json, WO-G1 Step 1)
-# Install offline via: pip install --no-index --find-links autorag_staging/wheelhouse --require-hashes -r autorag/requirements-ci.txt
+# Install offline in two steps:
+#   1) pip install --no-index --find-links autorag_staging/wheelhouse --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+#   2) pip install --no-index --find-links autorag_staging/wheelhouse --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
 
 annotated-types==0.8.0 \
     --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0
@@ -71,3 +73,23 @@ typing-inspection==0.4.5 \
     --hash=sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39
 typing_extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+
+# G6 document parsers & offline embedding runtime (WO-G6 Step 2)
+et_xmlfile==2.0.0 \
+    --hash=sha256:7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa
+flatbuffers==26.12.11 \
+    --hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3
+lxml==6.2.1 \
+    --hash=sha256:104de12ae0c6fae326225dd5f4b04e73226378acab0e4656b151515a7ab8fff7
+numpy==2.5.5 \
+    --hash=sha256:919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30
+onnxruntime==1.32.0 \
+    --hash=sha256:efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40
+openpyxl==3.1.5 \
+    --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2
+protobuf==7.37.1 \
+    --hash=sha256:95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8
+pypdfium2==5.16.0 \
+    --hash=sha256:20b6c37a2e88c2f8a446f4c64fa782fb55851202026bff743583be7ea7be47dc
+python-docx==1.2.0 \
+    --hash=sha256:3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7

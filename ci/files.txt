@@ -1,0 +1,2 @@
+# Snapshot file list for ci/g6 (from g6-build 57be320fe75eed77ef384363fc9168a49b52b4f7)
+ALL

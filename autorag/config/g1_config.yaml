@@ -216,8 +216,12 @@ sensitive_floor:
     argon: '\$argon2[a-z]*\$[A-Za-z0-9$=,+/.\-]{10,}'
     hex_hash: '(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{128}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])'
     base64_blob: '(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*[0-9])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{40,}={0,2}'
+    # Fix 2r: phone_plain spaces are any white space EXCEPT the tab ([^\S\t]): a tab separates table cells, so amounts
+    # in neighbouring cells never form a phone number. phone_plus keeps \s (tabs too): a "+" number such as
+    # "+971<TAB>50<TAB>1234567" in prose or one SQL value stays hidden; table cells are masked one by one, so it
+    # cannot eat a cell separator there. Line breaks stay allowed in both (a number wrapped in prose stays hidden).
     phone_plus: '\+\d[\d\s().\-]{6,}\d'
-    phone_plain: '(?<!\d)\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}(?!\d)'
+    phone_plain: '(?<!\d)\(?\d{3}\)?(?:[.\-]|[^\S\t])?\d{3}(?:[.\-]|[^\S\t])?\d{4}(?!\d)'
     digit_run: '(?<!\d)\d{9,15}(?!\d)'
   card_pattern: '(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'
   opaque_id_pattern: '(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_\-]{4,64}'
@@ -327,3 +331,240 @@ discovery_report:
     .rel-rejected .tag, .q-rejected .tag { background: #e3e3e3; }
     .hidden { color: #8a4b00; font-style: italic; }
     ul { margin: 4px 0 4px 20px; padding: 0; }
+
+# WO-G6-DOCS S1-A: document ingestion + keyword index (OWN-10: no operational literals in engine code).
+doc_ingest:
+  text_extensions: [".txt", ".md", ".markdown"]
+  office_extensions: [".docx", ".pdf", ".xlsx"]
+  image_extensions: [".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"]
+  xml_extensions: [".xml", ".rels"]
+  forbidden_xml_markers: ["<!DOCTYPE", "<!ENTITY", 'TargetMode="External"', "TargetMode='External'"]
+  xlsx_visible_state: "visible"
+  xlsx_cell_separator: "\t"
+  xlsx_uncached_formula_token: "[uncached_formula]"
+  table_empty_cell_token: "—"
+  table_cell_break_pattern: "[\\t\\r\\n\\x0b\\x0c\\u0085\\u2028\\u2029]+"
+  table_cell_break_replacement: " "
+  # Fix 2p: a table that does not fit into one parent is split into blocks of whole rows; every block starts with
+  # the table's first used row (repeated from the second block on, after this note).
+  table_repeat_note: "[First row of this table, repeated:]"
+  table_row_too_long_note: "[This table row is too long and is shown in parts.]"
+  # Fix 2p: a DOCX table inside a table cell stays inside that cell, on one line.
+  nested_table_cell_separator: " / "
+  nested_table_row_separator: " ; "
+  pdf_page_label_prefix: "Page "
+  pdf_unreadable_marker: "[This page has no readable text. It may be an image or a scan and was not read.]"
+  markdown_extensions: [".md", ".markdown"]
+  markdown_fence_pattern: "^ {0,3}(`{3,}|~{3,})"
+  markdown_setext_pattern: "^ {0,3}(=+|-+)[ \\t]*$"
+  # Fix 2p Markdown rules (single-quoted: backslashes are literal). In doubt: NO heading.
+  markdown_atx_pattern: '^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$'
+  markdown_fence_close_pattern: '^ {0,3}(`{3,}|~{3,})[ \t]*$'
+  markdown_non_paragraph_pattern: '^(?: {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)| {0,3}>| {0,3}<|.*\||(?: {0,3})(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$| {0,3}#{1,6}(?:[ \t]|$))'
+  markdown_indented_code_pattern: '^(?: {4}|\t)'
+  markdown_html_start_pattern: '^ {0,3}<'
+  markdown_front_matter_open_pattern: '^---[ \t]*$'
+  markdown_front_matter_close_pattern: '^(?:---|\.\.\.)[ \t]*$'
+  markdown_table_row_pattern: '^ {0,3}\|'
+  # Fix 2r masking of table rows: every row is masked on its own. A number split over cells of ONE row is hidden
+  # (all its cells) only when the match starts in a cell that starts with this mark, or a touched cell's column
+  # header is a sensitive column name. To find such matches, cell separators are replaced by this ONE character.
+  table_split_number_mark: "+"
+  table_match_cell_join: " "
+  # Change-column exemption applies only within independent DOCX and Markdown table objects/regions; XLSX sheets can
+  # contain unbounded adjacent tables and numeric values do not preserve a display-format leading "+".
+  change_column_exempt_formats: ["docx", "md"]
+  table_change_run_min_filled_cells: 2
+  table_negative_signs: "-\u2212"
+  # Fix 2t: the last line above a table is NOT moved into the table block when the text before it ends with a digit
+  # or one of the end characters AND the line starts with a digit or one of the start characters (a wrapped number).
+  number_wrap_end_chars: "().-+"
+  number_wrap_start_chars: "().-"
+  bytes_per_mb: 1048576
+  heading_pattern: "^(#{1,6})[ \\t]+(.+?)[ \\t]*#*[ \\t]*$"
+  word_pattern: "\\S+"
+  structure_separator: " > "
+  admin_role_name: "admin"
+  chunk_id_separator: ":"
+  parent_id_separator: ":s:"
+  piece_id_separator: "#p"
+  special_token_reserve: 2
+  max_heading_prefix_tokens: 16
+  index_mode_tokens: "tokens"
+  index_mode_words: "words"
+  missing_gate_reason: "missing_item_gate"
+  path_separator: "/"
+  parent_path_part: ".."
+  current_path_part: "."
+  absolute_folder_pattern: "^(?:/|[A-Za-z][A-Za-z0-9+.-]*:)"
+doc_retrieval:
+  fts_table: doc_chunks_fts
+  chunk_table: doc_chunks
+  parent_table: doc_parents
+  vector_table: doc_vectors
+  vector_fts_table: doc_vectors_fts
+  meta_table: doc_index_meta
+  pending_table: doc_pending
+  sources_table: doc_sources
+  change_log_table: doc_change_log
+  meta_mode_key: "mode"
+  meta_model_hash_key: "model_hash"
+  meta_notice_key: "notice"
+  meta_chunk_fingerprint_key: "chunk_fingerprint"
+  meta_adapter_version_key: "adapter_version"
+  adapter_pad_fix_version: "onnx-tok-pad-v2"
+  missing_gate_reason: "missing_item_gate"
+  mode_change_catchup: "catchup"
+  mode_change_reread: "full_reread"
+  query_word_pattern: "\\w+"
+  tokenizer: "unicode61 remove_diacritics 2"
+  hidden_gap_marker: "\n[...]\n"
+  table_layout_version: "table-hit-context-v2"
+  table_layout_meta_key: "table_layout_version"
+  table_regions_column: "table_regions"
+  table_regions_definition: "TEXT NOT NULL DEFAULT '[]'"
+  embedding_manifest_name: "manifest.json"
+  unsafe_path_pattern: "^(?:/{2}|[A-Za-z][A-Za-z0-9+.-]+:)"
+path_allow:
+  drive_fixed_type: 3
+  reparse_point_attr: 1024
+  url_scheme_pattern: "^[A-Za-z][A-Za-z0-9+.-]{1,}:"
+  drive_abs_pattern: "^[A-Za-z]:[\\\\/]"
+  drive_rel_pattern: "^[A-Za-z]:(?![\\\\/])"
+  unc_prefix_pattern: "^(?:\\\\\\\\|//|/\\\\|\\\\/)"
+  device_nt_pattern: "^(?:\\\\\\\\[.?]\\\\|//[.?]/|\\\\\\?\\?\\\\|/\\?\\?/|\\\\[Dd]evice\\\\|/[Dd]evice/)"
+  parent_path_part: ".."
+  windows_drive_prefix_len: 2
+  forbidden_chars: ["\u0000"]
+  path_separator_fwd: "/"
+  path_separator_back: "\\"
+  ads_separator: ":"
+  reasons:
+    not_string: "not_string"
+    empty_path: "empty_path"
+    forbidden_char: "forbidden_char"
+    device_or_nt_namespace: "device_or_nt_namespace"
+    url_scheme: "url_scheme"
+    unc_path: "unc_path"
+    mixed_separators: "mixed_separators"
+    drive_relative: "drive_relative"
+    alternate_data_stream: "alternate_data_stream"
+    reparse_point: "reparse_point"
+    non_local_drive: "non_local_drive"
+    escapes_base: "escapes_base"
+config_guards:
+  local_only_path_keys:
+    - "sources.documents_watch_folder"
+    - "documents.authoritative_folder"
+    - "documents.folder_scopes[].folder"
+    - "auto_build.report_sql_folder"
+    - "knowledge.domain_packs_folder"
+    - "knowledge.store_folder"
+    - "model.model_file"
+    - "model.prompts_folder"
+    - "retrieval.rerank_model_path"
+    - "temp_files.folder"
+    - "logging.folder"
+    - "discovery.output_dir"
+    - "retrieval.embedding_model_path"
+  lan_allowed_path_keys:
+    - "backup.folder"
+  retired_path_migrations:
+    "knowledge.embedding_model_path": "retrieval.embedding_model_path"
+  retired_path_former_defaults:
+    "knowledge.embedding_model_path": "models/bge-m3"
+embedding_verify:
+  manifest_name: "manifest.json"
+  tokenizer_filename: "tokenizer.json"
+  truncation_key: "truncation"
+  max_length_key: "max_length"
+  padding_key: "padding"
+  pad_id_key: "pad_id"
+  pad_token_key: "pad_token"
+  allowed_formats: ["onnx"]
+  hash_algorithm: "sha256"
+  model_hash_separator: "\n"
+  hash_chunk_bytes: 1048576
+  min_dimension: 1
+  cpu_provider: "CPUExecutionProvider"
+  max_seq_length: 128
+  norm_epsilon: 1.0e-12
+  sequence_tensor_ndim: 3
+  telemetry_order_error: "disable_telemetry_events_not_before_first_session"
+  forbidden_network_modules:
+    - "fastembed"
+    - "huggingface_hub"
+    - "hf_xet"
+    - "httpx"
+    - "httpcore"
+    - "requests"
+    - "urllib3"
+    - "aiohttp"
+    - "anyio"
+appcontainer_worker:
+  profile_prefix: "AutoRAG.G6.Worker."
+  display_name: "AutoRAG G6 Isolated Worker"
+  description: "Zero-capability AppContainer worker for offline document processing and embeddings."
+  log_launch_failed: "worker_launch_failed winerror=%s detail=%s"
+  active_process_limit: 1
+  wait_poll_sec: 0.05
+  teardown_wait_sec: 5.0
+  pipe_buffer_bytes: 65536
+  dir_grant_rx: "(OI)(CI)(RX)"
+  file_grant_rx: "(RX)"
+  dir_grant_r: "(OI)(CI)(R)"
+  file_grant_r: "(R)"
+  dir_grant_m: "(OI)(CI)(M)"
+  file_grant_m: "(M)"
+  icacls_exe: "icacls"
+  win32_hresult_already_exists: -2147024713
+  win32_proc_thread_attr_handle_list: 131074
+  win32_proc_thread_attr_security_capabilities: 131081
+  win32_ext_startupinfo_present: 524288
+  win32_create_suspended: 4
+  win32_create_no_window: 134217728
+  win32_create_unicode_env: 1024
+  win32_job_limit_kill_on_close: 8192
+  win32_job_limit_active_process: 8
+  win32_job_ext_limit_info_class: 9
+  win32_startf_usestdhandles: 256
+  win32_handle_flag_inherit: 1
+  win32_wait_timeout: 258
+  win32_still_active: 259
+  win32_generic_timeout_ms: 1000
+  win32_attribute_count: 2
+  win32_terminate_exit_code: 1
+  win32_read_chunk_bytes: 4096
+  win32_pipe_read_sleep_ms: 10
+  win32_icacls_timeout_sec: 60.0
+  win32_resume_failed: 4294967295
+  child_env_allowlist:
+    - "SYSTEMROOT"
+    - "WINDIR"
+    - "SYSTEMDRIVE"
+    - "LOCALAPPDATA"
+    - "TEMP"
+    - "TMP"
+    - "OS"
+    - "PROCESSOR_ARCHITECTURE"
+    - "NUMBER_OF_PROCESSORS"
+  errors:
+    sid_to_string: "ConvertSidToStringSidW failed"
+    derive_sid: "DeriveAppContainerSidFromAppContainerName failed"
+    create_profile: "CreateAppContainerProfile failed"
+    icacls_grant: "icacls grant failed"
+    create_pipe: "CreatePipe failed"
+    set_handle_info: "SetHandleInformation failed"
+    create_job: "CreateJobObjectW failed"
+    set_job_info: "SetInformationJobObject failed"
+    assign_job: "AssignProcessToJobObject failed"
+    write_file: "WriteFile failed"
+    stdin_closed: "worker_stdin_closed"
+    stdout_closed: "worker_stdout_closed"
+    read_timeout: "worker_read_timeout"
+    unsupported_os: "unsupported_os"
+    init_attr_list: "InitializeProcThreadAttributeList failed"
+    update_attr_sec_caps: "UpdateProcThreadAttribute(SECURITY_CAPABILITIES) failed"
+    update_attr_handles: "UpdateProcThreadAttribute(HANDLE_LIST) failed"
+    create_process: "CreateProcessW failed"
+    resume_thread: "ResumeThread failed"
