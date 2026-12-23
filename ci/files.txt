@@ -1,0 +1,2 @@
+# Snapshot file list for ci/g8 (from g8-build ad2f103a05f23ce8601e81834bee20e412dd0863)
+ALL
