@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -234,6 +235,8 @@ class AnswerEngine:
         self._tls = threading.local()  # the catalogue of the generation THIS answer runs on (answers may run in parallel)
         self._config, self._catalogue = config, catalogue
         self._catalogue_for = catalogue_for
+        # step C: an entrypoint that takes `source_ids` (the G5 coordinator) is told the sources of the tables the plan reads
+        self._scoped_prepare = "source_ids" in inspect.signature(entrypoint.prepare).parameters
         self._router = router or ar.RouterSettings.from_config(config)
         self._ignore = tuple(config.get("answer.search_ignore_words") if search_ignore_words is None else search_ignore_words)
         self._today, self._clock = today, clock
@@ -369,7 +372,7 @@ class AnswerEngine:
         # M1: the answer model's fingerprint is part of the key, so an answer made on another model is never served
         keyed = json.dumps([question, span, applied, default_period, self._today().isoformat(), self._gate.masking(), hidden_key,
                             self._catalogue.model_fingerprint], ensure_ascii=False, sort_keys=True)
-        handoff = self._entry.prepare(keyed, principal_id)
+        handoff = self._prepare(keyed, principal_id, self._plan_sources(first))
         if self._catalogue_for is not None and handoff.pin.generation != generation:
             raise _Moved(handoff.pin.generation)
         with self._store.reader_for(handoff.pin.generation) as reader:
@@ -418,6 +421,24 @@ class AnswerEngine:
         if released.message_id is not None:
             raise _Stop(Answer(route.kind, message_id=released.message_id))
         return released.response
+
+    def _prepare(self, keyed: str, principal_id: str, sources: tuple[str, ...]) -> rc.AnswerHandoff:
+        """Step C: the coordinator authorizes and checks freshness for exactly these sources, never for all of them by default
+        (an empty list is refused by the G5 coordinator: nothing is authorized without a named source)."""
+        if self._scoped_prepare:
+            return self._entry.prepare(keyed, principal_id, source_ids=sources)  # type: ignore[call-arg]
+        return self._entry.prepare(keyed, principal_id)
+
+    def _plan_sources(self, route: ar.Route) -> tuple[str, ...]:
+        """The sources of the tables the asked measures read (the measures' home tables in the model). The catalogue holds one
+        source, so every such table belongs to `source_id`. No measure (a text question) or no table: no source."""
+        cat = self._catalogue
+        if not route.metrics or not cat.source_id:
+            return ()
+        names = {token for spec in cat.metrics if spec.metric_id in route.metrics
+                 for token in re.findall(r"[A-Za-z_]\w*", f"{spec.formula} {spec.where or ''}")}
+        tables = {measure.table for measure in cat.model.measures if measure.id in names}
+        return (cat.source_id,) if tables else ()
 
     def _definition_request(self, question: str, route: ar.Route) -> bool:
         """A metric named as a definition subject routes to text retrieval, never to a measure query."""
