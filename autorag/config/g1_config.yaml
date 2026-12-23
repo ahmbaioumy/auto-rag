@@ -84,6 +84,7 @@ sql_guard:
     - dateadd
     - datediff
     - datepart
+    - datalength
     - datetime
     - day
     - extract
@@ -178,6 +179,10 @@ discovery_catalog:
   non_comparable_types:
     tsql: [xml, text, ntext, image, geography, geometry, hierarchyid, sql_variant]
     sqlite: []
+  # Binary storage types only; SQL Server timestamp is rowversion, while SQLite timestamp is a date/time type.
+  binary_types:
+    tsql: [binary, varbinary, image, rowversion, timestamp]
+    sqlite: [blob, tinyblob, mediumblob, longblob, bytea]
   audit_rule_id: CORE-DISC-01
   mask_known_value_min_length: 4
   mask_config_key: privacy.mask_customer_data
@@ -240,6 +245,10 @@ join_evidence:
   id_length: 10
   # Pairs of one child table answered by one statement (one table scan per statement).
   pairs_per_statement: 20
+  max_question_groups:
+    label: Question groups shown first
+    help: Every group remains in question_groups; this sets the visible review queue size.
+    default: 100
   # Exact integer arithmetic for the chance-overlap p-value up to this population size; log-space series above it.
   exact_p_max_population: 5000
   # SEMANTIC_CONTRACT.md:176 fixed mathematical bounds of the estimator (not operational settings):

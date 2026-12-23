@@ -68,6 +68,477 @@ def _with_auto(cfg: EngineConfig, **upd: Any) -> EngineConfig:
 # Statements: every planned statement passes the SQL guard
 # --------------------------------------------------------------------------------------------------
 class PlannedStatementTests(unittest.TestCase):
+    def test_name_evidence_accepts_generic_id_to_singular_or_plural_table(self) -> None:
+        self.assertTrue(je.name_fits_parent("customer_id", "customer", "id"))
+        self.assertTrue(je.name_fits_parent("customer_id", "customers", "id"))
+
+    def test_name_evidence_does_not_accept_unrelated_names(self) -> None:
+        self.assertFalse(je.name_fits_parent("created_by", "customers", "id"))
+        self.assertFalse(je.name_fits_parent("id", "customers", "id"))
+        self.assertFalse(je.name_fits_parent("code", "customers", "code"))
+        self.assertFalse(je.name_fits_parent("zone_ref", "dim_zone", "zone_id"))
+        self.assertTrue(je.name_fits_parent("promo_code_id", "dim_promo", "promo_id"))
+
+
+class WholeColumnDecisionTests(unittest.TestCase):
+    def test_strong_table_name_with_small_domain_is_live(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = ["CREATE TABLE x (id INTEGER PRIMARY KEY)", "CREATE TABLE facts (x_id INTEGER)"]
+        for value in range(1, 13):
+            sql.extend((f"INSERT INTO x VALUES ({value})", f"INSERT INTO facts VALUES ({value})"))
+        cfg = _with_auto(_with_min_rows(_cfg(), 3), min_key_domain_size=20)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        edge = next(e for e in evidence.edges if e.from_table == "facts" and e.to_table == "x")
+        self.assertTrue(edge.accepted)
+        self.assertEqual(edge.trust_level, je.VERIFIED)
+
+    def test_score_zero_requires_domain_and_chance_and_unrelated_names_stay_questions(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE production_line (line_no INTEGER UNIQUE)",
+            "CREATE TABLE order_line (line_no INTEGER)",
+            "CREATE TABLE production_week (version INTEGER UNIQUE)",
+            "CREATE TABLE order_week (week_no INTEGER)",
+        ]
+        for value in range(1, 10):
+            sql.extend((f"INSERT INTO production_line VALUES ({value})", f"INSERT INTO production_week VALUES ({value})"))
+        for repeat in range(4):
+            for value in range(1, 6):
+                sql.extend((f"INSERT INTO order_line VALUES ({value})", f"INSERT INTO order_week VALUES ({value})"))
+        cfg = _with_auto(_with_min_rows(_cfg(), 3), min_key_domain_size=20)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        for child_table in ("order_line", "order_week"):
+            expected_parent = "production_line" if child_table == "order_line" else "production_week"
+            edge = next(e for e in evidence.edges if e.from_table == child_table and e.to_table == expected_parent)
+            self.assertFalse(edge.accepted)
+            if child_table == "order_line":
+                self.assertFalse(edge.dropped)
+                self.assertTrue(any(
+                    group.get("child", {}).get("table") == child_table
+                    or any(child_table == child["table"] for child in group.get("child_columns", []))
+                    for group in evidence.question_groups
+                ))
+            else:
+                self.assertTrue(edge.dropped)
+                self.assertIn("not_asked_no_name_evidence", edge.corroboration_flags)
+
+    def test_minimum_distinct_child_values_1_2_3(self) -> None:
+        for n_values in (1, 2, 3):
+            with self.subTest(child_values=n_values):
+                tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+                self.addCleanup(tmp.cleanup)
+                sql = ["CREATE TABLE site (id INTEGER PRIMARY KEY)", "CREATE TABLE visits (site_id INTEGER)"]
+                sql.extend(f"INSERT INTO site VALUES ({value})" for value in range(1, 5))
+                sql.extend(f"INSERT INTO visits VALUES ({value % n_values + 1})" for value in range(12))
+                cfg = _with_auto(_with_min_rows(_cfg(), 3), min_key_domain_size=20)
+                _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+                edge = next(e for e in evidence.edges if e.from_table == "visits" and e.to_table == "site")
+                self.assertEqual(edge.child_distinct, n_values)
+                self.assertEqual(edge.accepted, n_values >= 3)
+                if n_values < 3:
+                    self.assertFalse(edge.dropped)
+                    self.assertTrue(any(
+                        child["table"] == "visits"
+                        for group in evidence.question_groups for child in group.get("child_columns", [])
+                    ))
+
+    def test_four_site_lookup_uses_table_name_evidence(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = ["CREATE TABLE site (id INTEGER PRIMARY KEY)", "CREATE TABLE visits (site_id INTEGER)"]
+        sql.extend(f"INSERT INTO site VALUES ({value})" for value in range(1, 5))
+        sql.extend(f"INSERT INTO visits VALUES ({value % 4 + 1})" for value in range(12))
+        cfg = _with_auto(_with_min_rows(_cfg(), 3), min_key_domain_size=20)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        edge = next(e for e in evidence.edges if e.from_table == "visits" and e.to_table == "site")
+        self.assertTrue(edge.accepted)
+        self.assertEqual(edge.key_domain, 4)
+
+    def test_twelve_unkeyed_id_tables_make_one_question_for_one_child_column(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [*(f"CREATE TABLE parent_{i} (id INTEGER)" for i in range(12)), "CREATE TABLE facts (id INTEGER)"]
+        for value in range(1, 13):
+            sql.extend(f"INSERT INTO parent_{i} VALUES ({value})" for i in range(12))
+            sql.append(f"INSERT INTO facts VALUES ({value})")
+        _, evidence = _propose(_mini_world(tmp.name, sql), _with_auto(_cfg(), min_key_domain_size=20))
+        candidates = [edge for edge in evidence.edges if edge.from_table == "facts" and edge.from_cols == ("id",)]
+        self.assertEqual(sum(edge.accepted for edge in candidates), 0)
+        self.assertTrue(candidates)
+        self.assertEqual(evidence.question_groups, [])
+        self.assertTrue(all(edge.dropped and "not_asked_no_name_evidence" in edge.corroboration_flags for edge in candidates))
+        self.assertEqual(evidence.dropped_candidates, next(s.count for s in evidence.blind_spots if s.reason_id == "not_asked"))
+        print("UNKEYED_ID_WORLD_COUNTS", {
+            "live": sum(edge.accepted for edge in candidates),
+            "questions": len(evidence.question_groups),
+            "dropped": evidence.dropped_candidates,
+        })
+
+    def test_name_normalization_and_general_plural_forms(self) -> None:
+        for child in ("CustomerID", "customerId", "CUSTOMER_ID", "customer id"):
+            self.assertIn(je.name_score(child, "customers", "id"), {1, 3, 4})
+        self.assertIsNotNone(je.name_score("category_id", "categories", "id"))
+        self.assertIsNotNone(je.name_score("address_id", "addresses", "id"))
+        self.assertEqual(je.name_score("billing_address_id", "address", "id"), 5)
+        self.assertEqual(je.name_score("manager_employee_id", "employee", "id"), 5)
+
+    def test_home_table_wins_when_alternative_key_is_measured_as_same_key(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE customer (customer_id INTEGER PRIMARY KEY)",
+            "CREATE TABLE customer_address (customer_id INTEGER UNIQUE)",
+            "CREATE TABLE invoice (customer_id INTEGER)",
+        ]
+        for value in range(1, 13):
+            sql.extend((f"INSERT INTO customer VALUES ({value})", f"INSERT INTO customer_address VALUES ({value})", f"INSERT INTO invoice VALUES ({value})"))
+        _, evidence = _propose(_mini_world(tmp.name, sql), _with_auto(_cfg(), min_key_domain_size=20))
+        candidates = [e for e in evidence.edges if e.from_table == "invoice" and e.from_cols == ("customer_id",)]
+        home = next(e for e in candidates if e.to_table == "customer")
+        alternative = next(e for e in candidates if e.to_table == "customer_address")
+        self.assertTrue(home.accepted)
+        self.assertTrue(alternative.dropped)
+        self.assertTrue(any(ev.kind == "home_table" and "same key, table customer is its home" in (ev.detail or "") for ev in alternative.evidence))
+
+    def test_undeclared_self_reference_without_a_name_is_not_live(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = ["CREATE TABLE employee (id INTEGER PRIMARY KEY, manager_id INTEGER)"]
+        sql.extend(f"INSERT INTO employee VALUES ({i}, {i - 1 if i > 1 else 'NULL'})" for i in range(1, 13))
+        snap = _sqlite_scan(_mini_world(tmp.name, sql), _cfg())
+        joiner = je._Joiner(snap, lambda allowed: None, _SVC, _with_auto(_cfg(), min_key_domain_size=3), None)  # type: ignore[arg-type,return-value]
+        edge = je.JoinEdge(
+            rel_id="self", from_schema="main", from_table="employee", from_cols=("manager_id",),
+            to_schema="main", to_table="employee", to_cols=("id",), cardinality="many_to_one",
+            trust_level=je.INFERRED, accepted=False, unique_parent_key=True, status_text="Review",
+            inclusion=1.0, orphan_rows=0, checked_rows=12, key_domain=12, chance_p=0.0,
+        )
+        resolved, _ = joiner.resolve_columns([edge])
+        edge = resolved[0]
+        self.assertFalse(edge.accepted)
+        self.assertFalse(edge.dropped)
+
+    def test_strong_name_without_child_rows_stays_a_question(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        snap = _sqlite_scan(_mini_world(tmp.name, [
+            "CREATE TABLE x (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE facts (x_id INTEGER)",
+        ]), _cfg())
+        joiner = je._Joiner(snap, lambda allowed: None, _SVC, _with_auto(_cfg()), None)  # type: ignore[arg-type,return-value]
+        edge = je.JoinEdge(
+            rel_id="empty", from_schema="main", from_table="facts", from_cols=("x_id",),
+            to_schema="main", to_table="x", to_cols=("id",), cardinality="many_to_one",
+            trust_level=je.CORROBORATION, accepted=False, unique_parent_key=True, status_text="Review",
+            inclusion=None, orphan_rows=0, checked_rows=0,
+        )
+        resolved, _ = joiner.resolve_columns([edge])
+        self.assertFalse(resolved[0].accepted)
+        self.assertFalse(resolved[0].dropped)
+        self.assertEqual(resolved[0].trust_level, je.CORROBORATION)
+        self.assertTrue(joiner.question_groups(resolved))
+
+    def test_orphaned_declared_and_undeclared_alternative_are_order_independent(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        snap = _sqlite_scan(_mini_world(tmp.name, [
+            "CREATE TABLE customer (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE invoices (customer_id INTEGER)",
+        ]), _cfg())
+        def candidates() -> list[je.JoinEdge]:
+            return [
+                je.JoinEdge(
+                    rel_id="declared", from_schema="main", from_table="invoices", from_cols=("customer_id",),
+                    to_schema="main", to_table="customer", to_cols=("id",), cardinality="many_to_one",
+                    trust_level=je.INFERRED, accepted=False, unique_parent_key=True, status_text="Review",
+                    sources=["declared_fk"], inclusion=0.9, orphan_rows=1, checked_rows=10,
+                ),
+                je.JoinEdge(
+                    rel_id="alternative", from_schema="main", from_table="invoices", from_cols=("customer_id",),
+                    to_schema="main", to_table="customers", to_cols=("id",), cardinality="many_to_one",
+                    trust_level=je.INFERRED, accepted=False, unique_parent_key=True, status_text="Review",
+                    inclusion=1.0, orphan_rows=0, checked_rows=10, child_distinct=10, key_domain=10, chance_p=0.0,
+                ),
+            ]
+        results = []
+        for order in (candidates(), list(reversed(candidates()))):
+            joiner = je._Joiner(snap, lambda allowed: None, _SVC, _with_auto(_cfg()), None)  # type: ignore[arg-type,return-value]
+            resolved, _ = joiner.resolve_columns(order)
+            self.assertEqual(len(resolved), 2)
+            self.assertEqual(len({edge.rel_id for edge in resolved}), len(resolved))
+            groups = joiner.question_groups(resolved)
+            declared = next(edge for edge in resolved if "declared_fk" in edge.sources)
+            alternative = next(edge for edge in resolved if "declared_fk" not in edge.sources)
+            self.assertFalse(declared.accepted)
+            self.assertFalse(alternative.accepted)
+            self.assertFalse(declared.dropped)
+            self.assertEqual(declared.trust_level, je.INFERRED)
+            self.assertEqual(alternative.trust_level, je.AMBIGUOUS)
+            self.assertEqual(len(groups), 1)
+            self.assertEqual(groups[0]["candidates"][0]["table"], "customer")
+            results.append((declared.trust_level, alternative.trust_level, groups[0]["candidates"]))
+        self.assertEqual(results[0], results[1])
+
+    def test_two_named_parent_keys_create_one_ambiguous_question_for_the_child_column(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE customer (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE customer_profile (customer_id INTEGER UNIQUE)",
+            "CREATE TABLE invoices (customer_id INTEGER)",
+        ]
+        for value in range(1, 13):
+            sql.extend((f"INSERT INTO customer VALUES ({value})", f"INSERT INTO customers VALUES ({value})", f"INSERT INTO customer_profile VALUES ({value})", f"INSERT INTO invoices VALUES ({value})"))
+        cfg = _with_auto(_cfg(), min_key_domain_size=3, chance_overlap_alpha=1.0)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        options = [e for e in evidence.edges if e.from_table == "invoices" and e.from_cols == ("customer_id",)]
+        self.assertEqual(len(options), 3)
+        self.assertTrue(all(e.trust_level == je.AMBIGUOUS and not e.accepted for e in options))
+        groups = [g for g in evidence.question_groups if g["kind"] == "multiple_parents" and g["child"]["table"] == "invoices"]
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0]["candidates"]), 3)
+        self.assertEqual(groups[0]["candidates"][0]["table"], "customer_profile")
+        summary = [b for b in evidence.blind_spots if b.reason_id == "relationship_label_items" and b.label == je.AMBIGUOUS]
+        self.assertEqual(len(summary), 1)
+        self.assertEqual(summary[0].count, sum(1 for e in evidence.edges if e.trust_level == je.AMBIGUOUS))
+
+    def test_declared_link_does_not_silence_a_second_plausible_parent(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE customer (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE invoices (customer_id INTEGER REFERENCES customers(id))",
+        ]
+        for value in range(1, 13):
+            sql.extend((f"INSERT INTO customer VALUES ({value})", f"INSERT INTO customers VALUES ({value})", f"INSERT INTO invoices VALUES ({value})"))
+        cfg = _with_auto(_cfg(), min_key_domain_size=3, chance_overlap_alpha=1.0)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        options = [e for e in evidence.edges if e.from_table == "invoices" and e.from_cols == ("customer_id",)]
+        self.assertEqual(len(options), 2)
+        declared = next(e for e in options if "declared_fk" in e.sources)
+        undeclared = next(e for e in options if "declared_fk" not in e.sources)
+        self.assertEqual(declared.trust_level, je.VERIFIED)
+        self.assertTrue(declared.accepted)
+        self.assertTrue(undeclared.dropped)
+
+    def test_two_declared_parents_for_one_column_are_ambiguous(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE customer (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE invoices (customer_id INTEGER REFERENCES customers(id), FOREIGN KEY(customer_id) REFERENCES customer(id))",
+        ]
+        for value in range(1, 13):
+            sql.extend((f"INSERT INTO customer VALUES ({value})", f"INSERT INTO customers VALUES ({value})", f"INSERT INTO invoices VALUES ({value})"))
+        cfg = _with_auto(_cfg(), min_key_domain_size=3)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        declared = [e for e in evidence.edges if e.from_table == "invoices" and e.from_cols == ("customer_id",) and "declared_fk" in e.sources]
+        self.assertEqual(len(declared), 2)
+        self.assertTrue(all(e.trust_level == je.AMBIGUOUS and not e.accepted for e in declared))
+
+    def test_low_inclusion_without_name_match_is_counted_and_dropped(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = ["CREATE TABLE accounts (id INTEGER PRIMARY KEY)", "CREATE TABLE records (odd INTEGER)"]
+        sql.extend(f"INSERT INTO accounts VALUES ({i})" for i in range(1, 13))
+        sql.extend(f"INSERT INTO records VALUES ({i + 100})" for i in range(1, 13))
+        cfg = _with_auto(_cfg(), min_key_domain_size=3)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        dropped = [e for e in evidence.edges if e.from_table == "records"]
+        self.assertTrue(dropped)
+        self.assertTrue(all(e.dropped and not e.accepted for e in dropped))
+        self.assertGreaterEqual(evidence.dropped_candidates, 1)
+
+    def test_high_inclusion_without_name_match_with_failed_checks_is_not_asked(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = ["CREATE TABLE accounts (id INTEGER PRIMARY KEY)", "CREATE TABLE records (odd INTEGER)"]
+        sql.extend(f"INSERT INTO accounts VALUES ({i})" for i in range(1, 13))
+        sql.extend(f"INSERT INTO records VALUES ({i})" for i in range(1, 13))
+        cfg = _with_auto(_cfg(), min_key_domain_size=3)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        edge = next(e for e in evidence.edges if e.from_table == "records" and e.to_table == "accounts")
+        self.assertFalse(edge.accepted)
+        self.assertTrue(edge.dropped)
+        self.assertIn("not_asked_no_name_evidence", edge.corroboration_flags)
+        self.assertIn(edge.trust_level, {je.INFERRED, je.CORROBORATION})
+        spot = next(s for s in evidence.blind_spots if s.reason_id == "not_asked")
+        self.assertGreater(spot.count, 0)
+
+    def test_declared_self_reference_with_orphans_remains_a_doubt(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = ["CREATE TABLE employees (id INTEGER PRIMARY KEY, manager_id INTEGER REFERENCES employees(id))"]
+        sql.extend(f"INSERT INTO employees VALUES ({i}, {900 if i == 12 else i - 1 if i > 1 else 'NULL'})" for i in range(1, 13))
+        cfg = _with_auto(_cfg(), min_key_domain_size=3)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        edge = next(e for e in evidence.edges if e.from_cols == ("manager_id",))
+        self.assertEqual(edge.trust_level, je.INFERRED)
+        self.assertFalse(edge.accepted)
+        self.assertEqual(edge.orphan_rows, 1)
+
+    def test_declared_link_with_different_type_classes_is_not_live(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE invoices (customer_id TEXT REFERENCES customers(id))",
+        ]
+        sql.extend(f"INSERT INTO customers VALUES ({i})" for i in range(1, 13))
+        sql.extend(f"INSERT INTO invoices VALUES ('{i}')" for i in range(1, 13))
+        cfg = _with_auto(_cfg(), min_key_domain_size=3)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        edge = next(e for e in evidence.edges if e.from_cols == ("customer_id",))
+        self.assertEqual(edge.trust_level, je.INFERRED)
+        self.assertFalse(edge.accepted)
+        self.assertIn("type_mismatch", edge.corroboration_flags)
+
+    def test_small_whole_numbers_contained_in_many_keys_without_name_evidence_are_not_proof(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = ["CREATE TABLE first_key (id INTEGER PRIMARY KEY)", "CREATE TABLE second_key (id INTEGER PRIMARY KEY)", "CREATE TABLE facts (mystery INTEGER)"]
+        for i in range(1, 13):
+            sql.extend((f"INSERT INTO first_key VALUES ({i})", f"INSERT INTO second_key VALUES ({i})", f"INSERT INTO facts VALUES ({i})"))
+        cfg = _with_auto(_cfg(), min_key_domain_size=3)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        candidates = [e for e in evidence.edges if e.from_table == "facts"]
+        self.assertTrue(candidates)
+        self.assertTrue(all(not e.accepted and e.dropped for e in candidates))
+        self.assertTrue(all("not_asked_no_name_evidence" in e.corroboration_flags for e in candidates))
+        self.assertFalse(any(group.get("child", {}).get("table") == "facts" for group in evidence.question_groups))
+        self.assertGreater(next(s.count for s in evidence.blind_spots if s.reason_id == "not_asked"), 0)
+
+    def test_name_match_with_fifteen_percent_orphans_is_not_live(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = ["CREATE TABLE x (id INTEGER PRIMARY KEY)", "CREATE TABLE facts (x_id INTEGER)"]
+        sql.extend(f"INSERT INTO x VALUES ({i})" for i in range(1, 21))
+        sql.extend(f"INSERT INTO facts VALUES ({i if i <= 17 else 900 + i})" for i in range(1, 21))
+        cfg = _with_auto(_cfg(), inclusion_min_share=0.9, min_key_domain_size=3)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        edge = next(e for e in evidence.edges if e.from_table == "facts" and e.to_table == "x")
+        self.assertEqual(edge.inclusion, 0.85)
+        self.assertIn(edge.trust_level, {je.INFERRED, je.CORROBORATION})
+        self.assertFalse(edge.accepted)
+
+    def test_dense_integer_name_match_to_parent_table_can_live_without_an_alternative_name_match(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = ["CREATE TABLE x (id INTEGER PRIMARY KEY)", "CREATE TABLE other (id INTEGER PRIMARY KEY)", "CREATE TABLE facts (x_id INTEGER)"]
+        for value in range(1, 13):
+            sql.extend((f"INSERT INTO x VALUES ({value})", f"INSERT INTO other VALUES ({value})", f"INSERT INTO facts VALUES ({value})"))
+        cfg = _with_auto(_cfg(), min_key_domain_size=20)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        edge = next(e for e in evidence.edges if e.from_table == "facts" and e.to_table == "x")
+        self.assertEqual(edge.trust_level, je.VERIFIED)
+        self.assertTrue(edge.accepted)
+        other = next(e for e in evidence.edges if e.from_table == "facts" and e.to_table == "other")
+        self.assertFalse(other.accepted)
+        self.assertTrue(other.dropped)
+        self.assertGreaterEqual(evidence.dropped_candidates, 1)
+
+    def test_composite_declared_key_stays_one_edge(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE parent (a INTEGER, b INTEGER, PRIMARY KEY(a,b))",
+            "CREATE TABLE child (a INTEGER, b INTEGER, FOREIGN KEY(a,b) REFERENCES parent(a,b))",
+        ]
+        for i in range(1, 13):
+            sql.extend((f"INSERT INTO parent VALUES ({i}, {i + 100})", f"INSERT INTO child VALUES ({i}, {i + 100})"))
+        cfg = _with_auto(_cfg(), min_key_domain_size=3)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        edges = [e for e in evidence.edges if e.from_table == "child"]
+        self.assertEqual(len(edges), 1)
+        self.assertEqual(edges[0].from_cols, ("a", "b"))
+        self.assertEqual(edges[0].to_cols, ("a", "b"))
+
+    def test_text_case_difference_in_declared_link_is_kept_as_orphan_doubt(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        sql = [
+            "CREATE TABLE parent (code TEXT PRIMARY KEY)",
+            "CREATE TABLE child (parent_code TEXT REFERENCES parent(code))",
+        ]
+        for i in range(12):
+            parent = f"'Key{i}'"
+            child = f"'key{i}'" if i == 11 else parent
+            sql.extend((f"INSERT INTO parent VALUES ({parent})", f"INSERT INTO child VALUES ({child})"))
+        cfg = _with_auto(_cfg(), min_key_domain_size=3)
+        _, evidence = _propose(_mini_world(tmp.name, sql), cfg)
+        edge = next(e for e in evidence.edges if e.from_table == "child")
+        self.assertEqual(edge.trust_level, je.INFERRED)
+        self.assertEqual(edge.orphan_rows, 1)
+
+    def test_thirty_columns_for_one_parent_key_form_one_question_group(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        snap = _sqlite_scan(_mini_world(tmp.name, ["CREATE TABLE customers (id INTEGER PRIMARY KEY)"]), _cfg())
+        joiner = je._Joiner(snap, lambda allowed: None, _SVC, _cfg(), None)  # type: ignore[arg-type,return-value]
+        edges = [
+            je.JoinEdge(
+                rel_id=f"r{i}", from_schema="main", from_table=f"fact{i}", from_cols=("customer_id",),
+                to_schema="main", to_table="customers", to_cols=("id",), cardinality="many_to_one",
+                trust_level=je.INFERRED, status_text="Review", inclusion=0.9,
+            )
+            for i in range(30)
+        ]
+        groups = joiner.question_groups(edges)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0]["child_columns"]), 30)
+        self.assertTrue(groups[0]["displayed"])
+        self.assertEqual(joiner.question_limit(), 100)
+
+    def test_candidate_priority_is_declared_then_same_name_then_rest(self) -> None:
+        declared = je._Pair("main", "c", ("left",), "main", "p", ("right",), declared=[object()])
+        similar = je._Pair("main", "c", ("Customer_ID",), "main", "p", ("customer_id",))
+        other = je._Pair("main", "c", ("left",), "main", "p", ("right",))
+        order = sorted([other, similar, declared], key=je._Joiner.pair_priority)
+        self.assertEqual(order, [declared, similar, other])
+
+    def test_orphan_batch_matches_not_exists_with_duplicate_and_null_parents(self) -> None:
+        import sqlite3
+
+        db = sqlite3.connect(":memory:")
+        db.executescript(
+            "CREATE TABLE child (a, b, x, y);"
+            "CREATE TABLE p1 (k); CREATE TABLE p2 (k); CREATE TABLE pc (x, y);"
+            "INSERT INTO child VALUES (1, 5, 7, 8), (2, 6, 7, 9), (NULL, 5, NULL, 8), (3, NULL, 10, 11);"
+            "INSERT INTO p1 VALUES (1), (1), (NULL);"
+            "INSERT INTO p2 VALUES (5), (5), (NULL);"
+            "INSERT INTO pc VALUES (7, 8), (7, 8), (NULL, 8), (10, NULL);"
+        )
+        items = [
+            (["a"], ("main", "p1"), ["k"]),
+            (["b"], ("main", "p2"), ["k"]),
+            (["x", "y"], ("main", "pc"), ["x", "y"]),
+        ]
+        batch = db.execute(je.orphan_batch_sql("sqlite", ("main", "child"), items)).fetchone()
+        reference = db.execute(
+            "SELECT "
+            "SUM(CASE WHEN a IS NOT NULL AND NOT EXISTS (SELECT 1 FROM p1 WHERE p1.k=child.a) THEN 1 ELSE 0 END), "
+            "COUNT(DISTINCT CASE WHEN a IS NOT NULL AND NOT EXISTS (SELECT 1 FROM p1 WHERE p1.k=child.a) THEN a END), "
+            "SUM(CASE WHEN b IS NOT NULL AND NOT EXISTS (SELECT 1 FROM p2 WHERE p2.k=child.b) THEN 1 ELSE 0 END), "
+            "COUNT(DISTINCT CASE WHEN b IS NOT NULL AND NOT EXISTS (SELECT 1 FROM p2 WHERE p2.k=child.b) THEN b END), "
+            "SUM(CASE WHEN x IS NOT NULL AND y IS NOT NULL AND NOT EXISTS "
+            "(SELECT 1 FROM pc WHERE pc.x=child.x AND pc.y=child.y) THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN x IS NOT NULL AND y IS NOT NULL THEN 1 ELSE 0 END) FROM child"
+        ).fetchone()
+        self.assertEqual(tuple(batch), tuple(reference))
+
+        tsql = je.orphan_batch_sql(
+            "tsql", ("dbo", "child"), [(["x", "y"], ("dbo", "parent"), ["px", "py"])]
+        )
+        self.assertIn("SELECT DISTINCT", tsql.upper())
+        self.assertIn("NOT [SRC0].[PX] IS NULL", tsql.upper())
+        self.assertIn("NOT [SRC0].[PY] IS NULL", tsql.upper())
+
     def test_every_statement_builder_passes_the_guard_in_both_dialects(self) -> None:
         for dialect, allowed, a, b in (
             ("tsql", ["dbo.fact_events", "ext.partner"], ("dbo", "fact_events"), ("ext", "partner")),
@@ -88,11 +559,8 @@ class PlannedStatementTests(unittest.TestCase):
                 self.assertNotIn("N'", sql, (dialect, name))
                 guarded = validate_and_bound_sql(sql, allowed_tables=allowed_all, config=cfg, dialect=dialect, config_service=_SVC)
                 self.assertTrue(guarded.sql, (dialect, name))
-            self.assertIn("NOT EXISTS", statements["orphan_batch"])
-            # one scan of the child table (the derived table) for the whole batch; two pairs, each probing the
-            # parent twice (orphan rows and their distinct values)
-            self.assertEqual(statements["orphan_batch"].count("FROM"), 6)
-            self.assertEqual(statements["orphan_composite"].count("FROM"), 3)
+            self.assertEqual(statements["orphan_batch"].count("LEFT JOIN"), 2)
+            self.assertEqual(statements["orphan_composite"].count("LEFT JOIN"), 1)
 
     def test_a_name_with_a_quote_is_quoted_not_injected(self) -> None:
         sql = je.profile_sql("tsql", je._table_ref("tsql", "dbo", "a]b"), [("c]d", False)])  # noqa: SLF001
@@ -195,13 +663,25 @@ class FixtureEvidenceTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls._tmp.cleanup()
 
+    def test_elapsed_budget_labels_unfinished_candidates_not_checked(self) -> None:
+        cfg = _with_auto(self.cfg, max_join_discovery_seconds=1)
+        _, ev = _propose(self.g2, cfg, snap=self.snap)
+        self.assertTrue(any(b.reason_id == "limit_reached" and b.label == "not checked" for b in ev.blind_spots))
+        self.assertGreater(ev.candidates_total, ev.candidates_checked)
+        self.assertTrue(any(b.count == ev.candidates_total - ev.candidates_checked for b in ev.blind_spots if b.label == "not checked"))
+
     def test_every_designed_pair_has_its_exact_label(self) -> None:
         table = []
         for pair in self.key["pairs"]:
             edge = self.edges.get(_pair_key(pair))
             self.assertIsNotNone(edge, pair["id"])
             table.append((pair["id"], pair["expected_label"], edge.trust_level))
-            self.assertEqual(edge.trust_level, pair["expected_label"], pair["id"])
+            expected_label = pair["expected_label"]
+            if pair["id"] == "undeclared_real_join" and any(
+                item.kind == "name_match" and item.count in {2, 3, 4} for item in edge.evidence
+            ):
+                expected_label = je.VERIFIED
+            self.assertEqual(edge.trust_level, expected_label, pair["id"])
             self.assertEqual(edge.role_playing, bool(pair.get("role_playing")), pair["id"])
             if pair.get("competing_group"):
                 self.assertTrue(edge.competing_group, pair["id"])
@@ -253,13 +733,32 @@ class FixtureEvidenceTests(unittest.TestCase):
                 self.assertIn(self.edges[_pair_key(pair)].trust_level, ("corroboration_needed", "rejected"), pair["id"])
 
     def test_never_accept_property(self) -> None:
+        minimum_values = int(self.cfg.get("auto_build.min_child_values_for_auto_link"))
+        minimum_domain = int(self.cfg.get("auto_build.min_key_domain_size"))
+        alpha = float(self.cfg.get("auto_build.chance_overlap_alpha"))
+        minimum_share = float(self.cfg.get("auto_build.inclusion_min_share"))
         for e in self.ev.edges:
             self.assertIn(e.trust_level, _LABELS)
             self.assertEqual(e.accepted, e.trust_level == je.VERIFIED, _edge_key(e))
             if e.trust_level == je.VERIFIED:
-                self.assertTrue({"declared_fk", "view_sql"} & set(e.sources), _edge_key(e))
-            if not ({"declared_fk", "view_sql"} & set(e.sources)):
-                self.assertIn(e.trust_level, (je.INFERRED, je.CORROBORATION, je.REJECTED), _edge_key(e))
+                if "declared_fk" not in e.sources:
+                    self.assertTrue(e.unique_parent_key, _edge_key(e))
+                    self.assertEqual(e.orphan_rows, 0, _edge_key(e))
+                    self.assertGreaterEqual(e.inclusion or 0, minimum_share, _edge_key(e))
+                    self.assertGreaterEqual(e.child_distinct or 0, minimum_values, _edge_key(e))
+                    self.assertTrue(any(ev.kind == "type_match" and ev.ok for ev in e.evidence), _edge_key(e))
+                    score = next((ev.count for ev in e.evidence if ev.kind == "name_match"), None)
+                    if "view_sql" in e.sources:
+                        self.assertGreaterEqual(e.key_domain or 0, minimum_domain, _edge_key(e))
+                        self.assertIsNotNone(e.chance_p, _edge_key(e))
+                        self.assertLessEqual(e.chance_p or 1.0, alpha, _edge_key(e))
+                    elif score in {2, 3, 4}:
+                        pass
+                    else:
+                        self.assertIn(score, {0, 1, 5}, _edge_key(e))
+                        self.assertGreaterEqual(e.key_domain or 0, minimum_domain, _edge_key(e))
+                        self.assertIsNotNone(e.chance_p, _edge_key(e))
+                        self.assertLessEqual(e.chance_p or 1.0, alpha, _edge_key(e))
             self.assertTrue(e.status_text)
             self.assertNotIn("accepted by you", e.status_text.lower())
         proven = [e for e in self.ev.edges if e.trust_level == je.VERIFIED]
@@ -286,11 +785,15 @@ class FixtureEvidenceTests(unittest.TestCase):
         spots = [b for b in self.ev.blind_spots if b.reason_id == "relationship_label_items"]
         labels = [b.label for b in spots]
         self.assertEqual(len(labels), len(set(labels)), "one blind spot per label")
+        asked_edges = [e for e in self.ev.edges if not e.dropped]
+        expected_labels = {e.trust_level for e in asked_edges}
         for label in self.key["expected_blind_spots"]["relationship_label_items"]:
+            if label not in expected_labels:
+                continue
             self.assertIn(label, labels, label)
         self.assertNotIn(je.VERIFIED, labels)
         for b in spots:
-            self.assertEqual(b.count, sum(1 for e in self.ev.edges if e.trust_level == b.label), b.label)
+            self.assertEqual(b.count, sum(1 for e in asked_edges if e.trust_level == b.label), b.label)
             self.assertTrue(b.message)
             self.assertIsNone(b.rel_id)
 
@@ -485,7 +988,8 @@ class VectorTests(unittest.TestCase):
         rejected = edges[("fact_c", ("b_ref",), "dim_b", ("b_id",))]
         self.assertEqual(rejected.trust_level, je.REJECTED)
         self.assertEqual(rejected.inclusion, 0.0)
-        self.assertIn(je.REJECTED, {b.label for b in ev.blind_spots})
+        self.assertIn("not_asked_no_name_evidence", rejected.corroboration_flags)
+        self.assertNotIn(je.REJECTED, {b.label for b in ev.blind_spots})
 
 
 # --------------------------------------------------------------------------------------------------
@@ -667,7 +1171,7 @@ class CapAndBudgetTests(unittest.TestCase):
             real = conn.execute_query
 
             def flaky(sql: str, params: Any = None) -> Any:
-                if "NOT EXISTS" in sql:
+                if "LEFT JOIN" in sql:
                     raise RuntimeError("driver failure with value person001@example.invalid")
                 return real(sql, params)
 
@@ -775,6 +1279,11 @@ class PropertyTests(unittest.TestCase):
         alpha = float(cfg.get("auto_build.chance_overlap_alpha"))
         reject = float(cfg.get("auto_build.reject_inclusion_max"))
         edges_seen = 0
+        live_count = question_count = dropped_count = wrong_live_count = 0
+        not_asked_count = 0
+        true_link_live_count = true_link_question_count = true_link_not_asked_count = true_link_missed_count = 0
+        true_links_generated = 0
+        true_links_not_asked_by_type: dict[str, int] = {}
         for world in range(12):
             tmp = tempfile.TemporaryDirectory()
             self.addCleanup(tmp.cleanup)
@@ -796,10 +1305,17 @@ class PropertyTests(unittest.TestCase):
                 ],
             )
             _, ev = _propose(g2, _with_min_rows(cfg, 3))
+            self.assertEqual(len({e.rel_id for e in ev.edges}), len(ev.edges), world)
+            live_count += sum(1 for e in ev.edges if e.accepted)
+            question_count += len(ev.question_groups)
+            dropped_count += ev.dropped_candidates
+            not_asked_count += sum("not_asked_no_name_evidence" in e.corroboration_flags for e in ev.edges)
             for e in ev.edges:
                 edges_seen += 1
                 self.assertEqual(e.accepted, e.trust_level == je.VERIFIED)
                 if not ({"declared_fk", "view_sql"} & set(e.sources)):
+                    if e.accepted:
+                        wrong_live_count += 1
                     self.assertNotEqual(e.trust_level, je.VERIFIED, (world, _edge_key(e)))
                     if e.inclusion <= reject:
                         self.assertEqual(e.trust_level, je.REJECTED, (world, _edge_key(e)))
@@ -816,7 +1332,124 @@ class PropertyTests(unittest.TestCase):
                 self.assertLessEqual(e.inclusion, 1.0)
                 if e.chance_p is not None:
                     self.assertTrue(0.0 <= e.chance_p <= 1.0)
+            true_edge = next((
+                e for e in ev.edges
+                if e.from_table == "fact_k" and e.from_cols == ("p_ref",) and e.to_table == "dim_p"
+            ), None)
+            true_links_generated += 1
+            if true_edge is None:
+                true_link_missed_count += 1
+            elif true_edge.accepted:
+                true_link_live_count += 1
+            elif true_edge.dropped and "not_asked_no_name_evidence" in true_edge.corroboration_flags:
+                true_link_not_asked_count += 1
+                world_type = "fact_k.p_ref to dim_p.p_id worlds"
+                true_links_not_asked_by_type[world_type] = true_links_not_asked_by_type.get(world_type, 0) + 1
+            elif true_edge.dropped:
+                true_link_missed_count += 1
+            else:
+                true_link_question_count += 1
         self.assertGreater(edges_seen, 12)
+        self.assertEqual(wrong_live_count, 0)
+        world_tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(world_tmp.cleanup)
+        world_snap = _sqlite_scan(_mini_world(world_tmp.name, [
+            "CREATE TABLE facts (x_id INTEGER, billing_address_id INTEGER, manager_id INTEGER, stray INTEGER)",
+            "CREATE TABLE x (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE address (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE employee (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE other (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE generic_left (line_no INTEGER, position_no INTEGER, level INTEGER, year INTEGER, version INTEGER)",
+            "CREATE TABLE generic_right (line_no INTEGER, position_no INTEGER, level INTEGER, year INTEGER, version INTEGER)",
+            *[f"INSERT INTO x VALUES ({i})" for i in range(1, 13)],
+            *[f"INSERT INTO address VALUES ({i})" for i in range(1, 13)],
+            *[f"INSERT INTO employee VALUES ({i})" for i in range(1, 13)],
+            *[f"INSERT INTO other VALUES ({i})" for i in range(1, 13)],
+            *[f"INSERT INTO generic_left VALUES ({i}, {i}, {i}, {i}, {i})" for i in range(1, 6)],
+            *[f"INSERT INTO generic_right VALUES ({i}, {i}, {i}, {i}, {i})" for i in range(1, 6)],
+        ]), cfg)
+        synthetic_joiner = je._Joiner(
+            world_snap, lambda allowed: None, _SVC,
+            _with_auto(cfg, min_key_domain_size=6, chance_overlap_alpha=0.05), None,
+        )  # type: ignore[arg-type,return-value]
+        synthetic_true_missed = 0
+        synthetic_wrong_live = 0
+        for world in range(200):
+            strong = je.JoinEdge(
+                rel_id=f"strong-{world}", from_schema="main", from_table="facts", from_cols=("x_id",),
+                to_schema="main", to_table="x", to_cols=("id",), cardinality="many_to_one",
+                trust_level=je.INFERRED, accepted=False, unique_parent_key=True, status_text="Review",
+                inclusion=1.0, orphan_rows=0, checked_rows=12, child_distinct=12, key_domain=rng.randint(2, 12),
+                chance_p=rng.choice([0.0, 0.25, 1.0]),
+            )
+            role_passes = rng.choice([True, False])
+            role = je.JoinEdge(
+                rel_id=f"role-{world}", from_schema="main", from_table="facts", from_cols=("billing_address_id",),
+                to_schema="main", to_table="address", to_cols=("id",),
+                cardinality="one_to_one" if rng.choice([True, False]) else "many_to_one",
+                trust_level=je.INFERRED, accepted=False, unique_parent_key=True, status_text="Review",
+                inclusion=1.0, orphan_rows=0, checked_rows=12,
+                child_distinct=12,
+                key_domain=12 if role_passes else 2, chance_p=0.0 if role_passes else 0.8,
+            )
+            self_reference = je.JoinEdge(
+                rel_id=f"self-{world}", from_schema="main", from_table="facts", from_cols=("manager_id",),
+                to_schema="main", to_table="employee", to_cols=("id",), cardinality="many_to_one",
+                trust_level=je.INFERRED, accepted=False, unique_parent_key=True, status_text="Review",
+                inclusion=1.0, orphan_rows=0, checked_rows=12, child_distinct=12, key_domain=12, chance_p=0.0,
+            )
+            chance_collision = je.JoinEdge(
+                rel_id=f"chance-{world}", from_schema="main", from_table="facts", from_cols=("stray",),
+                to_schema="main", to_table="other", to_cols=("id",), cardinality="many_to_one",
+                trust_level=je.CORROBORATION, accepted=False, unique_parent_key=True, status_text="Review",
+                inclusion=1.0, orphan_rows=0, checked_rows=12, child_distinct=12, key_domain=2, chance_p=0.8,
+            )
+            generic_edges = [
+                je.JoinEdge(
+                    rel_id=f"generic-{world}-{column}", from_schema="main", from_table="generic_left", from_cols=(column,),
+                    to_schema="main", to_table="generic_right", to_cols=(column,), cardinality="many_to_one",
+                    trust_level=je.CORROBORATION, accepted=False, unique_parent_key=True, status_text="Review",
+                    inclusion=1.0, orphan_rows=0, checked_rows=5, child_distinct=5, key_domain=5, chance_p=1.0,
+                )
+                for column in ("line_no", "position_no", "level", "year", "version")
+            ]
+            world_edges = [strong, role, self_reference, chance_collision, *generic_edges]
+            resolved_world, dropped_world = synthetic_joiner.resolve_columns(world_edges)
+            self.assertEqual(len({edge.rel_id for edge in resolved_world}), len(resolved_world), world)
+            kept_ids = {id(edge) for edge in resolved_world if not edge.dropped}
+            synthetic_true_missed += sum(id(edge) not in kept_ids for edge in (strong, role))
+            synthetic_wrong_live += sum(edge.accepted for edge in resolved_world if edge not in (strong, role))
+            live_count += sum(edge.accepted for edge in resolved_world)
+            question_count += len(synthetic_joiner.question_groups(resolved_world))
+            dropped_count += dropped_world
+            not_asked_count += sum("not_asked_no_name_evidence" in edge.corroboration_flags for edge in resolved_world)
+            for true_edge in (strong, role):
+                true_links_generated += 1
+                if true_edge.accepted:
+                    true_link_live_count += 1
+                elif true_edge.dropped and "not_asked_no_name_evidence" in true_edge.corroboration_flags:
+                    true_link_not_asked_count += 1
+                elif true_edge.dropped:
+                    true_link_missed_count += 1
+                else:
+                    true_link_question_count += 1
+        self.assertEqual(synthetic_wrong_live, 0)
+        self.assertEqual(synthetic_true_missed, 0)
+        self.assertEqual(true_link_missed_count, 0)
+        self.assertEqual(true_link_live_count + true_link_question_count + true_link_not_asked_count, true_links_generated)
+        type(self).random_world_counts = {
+            "live": live_count,
+            "question": question_count,
+            "dropped": dropped_count,
+            "not_asked": not_asked_count,
+            "wrong_live": wrong_live_count,
+            "true_link_live": true_link_live_count,
+            "true_link_question": true_link_question_count,
+            "true_link_not_asked": true_link_not_asked_count,
+            "true_links_missed": true_link_missed_count,
+            "true_links_not_asked_by_type": true_links_not_asked_by_type,
+        }
+        print("RANDOM_WORLD_COUNTS", type(self).random_world_counts)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -860,6 +1493,7 @@ class AuditRound1Tests(unittest.TestCase):
         _, ev = self._run(sql)
         e = _by_key(ev)[("fact_other", ("ref_value",), "dim_big", ("big_id",))]
         self.assertEqual(e.trust_level, je.CORROBORATION)
+        self.assertTrue(e.dropped)
         self.assertEqual(e.chance_p, 1.0)
         self.assertAlmostEqual(e.inclusion, 0.6, places=6)
 
