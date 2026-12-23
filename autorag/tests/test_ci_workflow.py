@@ -52,6 +52,8 @@ _REQUIRED_SYNTHETIC_TESTS = (
     "test_g3_report",
     "test_g3_resolve",
     "test_g3_store",
+    "test_app6_first_run",
+    "test_app6_integrated",
 )
 
 
