@@ -12,6 +12,7 @@ import contextlib
 import dataclasses
 import json
 import time
+from datetime import datetime, timezone
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ContextManager
@@ -30,6 +31,7 @@ from autorag.engine.sql_connector import ReadOnlySqlConnector
 
 SNAPSHOT_FILE = kref._DISCOVERY_SNAPSHOT_NAME  # noqa: SLF001 - one stored name for the whole app
 HIDDEN_NAMES_FILE = kref._HIDDEN_NAMES_NAME  # noqa: SLF001
+READ_TIMES_FILE = kref._SNAPSHOTS_FILE_NAME  # noqa: SLF001 - source id -> when it was read; the G5 freshness check reads it
 PROOF_FILE = "binding_proof.json"
 STEPS = ("scan", "joins", "import", "bindings", "publish")
 _ADMIN_KIND = "admin_confirmation"
@@ -86,6 +88,7 @@ def build_knowledge(
     """`pack` given: its validation rules prove bindings on the data (M1b, rule 7c); no pack = no proof, no automatic binding."""
     tell = progress or _no_progress
     started = time.time()
+    read_at = datetime.now(timezone.utc).isoformat()
     cfg = config or config_service.load()
     total = len(STEPS)
     step = STEPS[0]
@@ -121,6 +124,7 @@ def build_knowledge(
         files = {
             SNAPSHOT_FILE: snapshot.model_dump_json(indent=2).encode("utf-8"),
             HIDDEN_NAMES_FILE: json.dumps(sorted(imported.hidden_names), ensure_ascii=False).encode("utf-8"),
+            READ_TIMES_FILE: json.dumps({source.source_id: read_at}, sort_keys=True).encode("utf-8"),
         }
         if proof is not None:
             files[PROOF_FILE] = proof_bytes(proof)
@@ -181,7 +185,7 @@ def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirm
         raise BuildFailed("confirm", "NoGeneration")
     with store.reader_for(generation) as reader:
         items = reader.read_items()
-        files = {n: reader.read_file(n) for n in (SNAPSHOT_FILE, HIDDEN_NAMES_FILE, PROOF_FILE) if (store.gen_dir(generation) / n).exists()}
+        files = {n: reader.read_file(n) for n in (SNAPSHOT_FILE, HIDDEN_NAMES_FILE, PROOF_FILE, READ_TIMES_FILE) if (store.gen_dir(generation) / n).exists()}
     new = {i.item_id: i for i in map(confirmation_item, confirmations)}
     kept = [i for i in items if i.item_id not in new]
     return store.publish_items([*kept, *new.values()], hidden_names=read_hidden_names(store, generation), files=files)

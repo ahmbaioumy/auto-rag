@@ -4,6 +4,7 @@ A failed build keeps the old generation; progress is reported per step."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -60,6 +61,8 @@ class BuildKnowledge(unittest.TestCase):
         self.assertEqual({t.name for t in stored.tables}, {t.name for t in result.snapshot.tables})
         self.assertEqual(kb.SNAPSHOT_FILE, af.kref._DISCOVERY_SNAPSHOT_NAME)  # noqa: SLF001 - the name the answer factory reads
         self.assertEqual(set(kb.read_hidden_names(self.store, result.generation)), set(result.hidden_names))
+        with self.store.reader_for(result.generation) as reader:
+            self.assertEqual(set(json.loads(reader.read_file(kb.READ_TIMES_FILE))), {"src"})  # the G5 freshness check reads this
 
     def test_failed_build_keeps_old_generation(self) -> None:
         first = kb.build_knowledge(self.source, store=self.store, config_service=_SVC, config=self.cfg)
