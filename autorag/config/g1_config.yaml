@@ -65,7 +65,8 @@ language_file:
 
 restricted_names:
   # A restricted name of at least this many letters/digits is found anywhere in a text (also inside another word); a shorter one is
-  # found as a whole word, with an optional plural "s" or a number after it ("Al", "Als", "Al2" but not "Alpha").
+  # found between word borders (space, "_" or any other separator), with an optional "s" or a number after it ("Al", "_Al_", "Als",
+  # "Al2" but not "Alpha"). Both after Unicode folding (fullwidth, invisible characters): knowledge_model.find_restricted.
   substring_min_length: 4
 
 sql_guard:

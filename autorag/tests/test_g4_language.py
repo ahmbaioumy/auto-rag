@@ -16,6 +16,7 @@ _RAW = {
     "grouping_words": ["by", "per", "each"],
     "grouping_exceptions": ["cent"],
     "filler_words": ["what", "is", "the", "for"],
+    "filler_signs": ["?", ","],
     "document_words": ["guide"],
     "magnitude_words": ["k"],
     "months": ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
@@ -28,7 +29,7 @@ _RAW = {
     "relative_units": ["month"],
     "time_units": {"seconds": ["s", "second"], "minutes": ["min"]},
     "currencies": {"usd": ["$", "usd"], "eur": ["\u20ac", "eur"]},
-    "count_nouns": ["ticket"],
+    "count_nouns": ["ticket", "contact"],  # fix4: "contact" was missing, so the "per answered contact" case could never hold
     "qualifier_words": ["for"],
     "article_words": ["the"],
     "percent_words": ["percent"],
@@ -119,6 +120,25 @@ class LoaderTests(unittest.TestCase):
             self.assertTrue(built.asks_for_breakdown(question, ("team", "queue")), question)
         self.assertFalse(built.asks_for_breakdown("cost per answered contact", ("team", "queue")))
 
+    def test_m5_no_made_up_word_form_hides_a_breakdown(self) -> None:
+        """fix4 M5: only the configured forms count. "contacts" is not a configured count noun (the file lists "contact"), so "per
+        answered contacts" is a breakdown (fail closed); fix3 cut a trailing "s" and called it no breakdown."""
+        built = lang.parse(_RAW)
+        self.assertTrue(built.asks_for_breakdown("cost per answered contacts", ("team", "queue")))
+        self.assertFalse(built.asks_for_breakdown("cost per answered contact", ("team", "queue")))
+
+    def test_number_word_lists_follow_the_g1_config_value(self) -> None:
+        """fix4 M7: the expected list length is owned by g1_config: with another configured length the same file is refused, and a
+        list of that length is accepted (a length derived from the list itself, or written in code, could not do this)."""
+        from unittest import mock
+        counts = {"unit_word_count": 21, "tens_word_count": 8}
+        with mock.patch.object(lang, "get_engine_setting", side_effect=lambda section, key: counts[key]):
+            with self.assertRaises(ConfigError):
+                lang.parse(copy.deepcopy(_RAW))  # 20 unit words, 21 configured
+            longer = copy.deepcopy(_RAW)
+            longer["number_words"]["units"].insert(1, "extra")
+            self.assertEqual(len(lang.parse(longer).units), 21)
+
     def test_number_word_lists_must_match_configured_counts(self) -> None:
         for key in ("units", "tens"):
             for change in (-1, 1):
@@ -152,6 +172,38 @@ class UnexplainedWordTests(unittest.TestCase):
     def test_the_explained_callable_and_possessive(self) -> None:
         self.assertEqual(self.left("What is AHT in December", explained=lambda t: t.casefold() == "december"), ["in"])
         self.assertEqual(self.left("What\u2019s AHT?", words=("what", "is")), [])
+
+
+class RestRuleTests(unittest.TestCase):
+    """fix4 M2+M4: one rest rule for every class; consumption is by position, never by erasing text."""
+
+    def rest(self, text: str) -> lang.Leftovers:
+        return lang.rest_of(text, words=("what", "is", "for", "the"), signs=("?", ","))
+
+    def test_every_class_is_left_over(self) -> None:
+        cases = {
+            "what is twenty?": ("words", "twenty"), "what is two weeks": ("words", "two"), "what is 9am?": ("words", "9am"),
+            "what is 9:00?": ("numbers", "9"), "what is 90%?": ("numbers", "90"), "what is %": ("signs", "%"),
+            "what is 2025-2026": ("numbers", "2025-2026"), "what is 01/12/2026": ("signs", "/"), "what is\u200b": ("signs", "\u200b"),
+            "what is the \uff05": ("signs", "\uff05"),
+        }
+        for text, (kind, item) in cases.items():
+            self.assertIn(item, getattr(self.rest(text), kind), text)
+        self.assertFalse(self.rest("What is the, for?"))  # filler words and filler signs only
+
+    def test_phrases_are_consumed_by_position_once_each(self) -> None:
+        text = "concurrency 1 and concurrency 2"
+        spans = lang.phrase_spans(text, ("concurrency",))
+        self.assertEqual(spans, [(0, 11), (18, 29)])  # two occurrences, two spans
+        self.assertEqual(lang.blank(text, spans[:1]), " " * 11 + " 1 and concurrency 2")  # positions never move
+        self.assertEqual(lang.phrase_spans("Team 2026 Team", ("Team 2026", "Team")), [(0, 9), (10, 14)])  # longest first, no overlap
+
+    def test_no_meaning_word_is_a_filler_in_the_kit_file(self) -> None:
+        """The words that change the meaning are never fillers (top PM ruling M2); fix3's file had "over" as a filler."""
+        built = lang.load()
+        for word in ("not", "except", "without", "only", "over", "under", "more", "than", "top", "last", "compared"):
+            self.assertNotIn(word, built.filler_words, word)
+        self.assertNotIn("%", built.filler_signs)
 
 
 if __name__ == "__main__":

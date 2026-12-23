@@ -10,12 +10,17 @@ latest_words: ["latest", "current", "currently", "now", "newest", "live", "today
 grouping_words: ["by", "per", "each"]
 # Words after a grouping word that make it NOT a breakdown ("per cent" is a percentage).
 grouping_exceptions: ["cent"]
-# Grammar and question words that carry no filter or meaning of their own.
+# Grammar and question words that carry no filter or meaning of their own. In a measure question every word must be a name the
+# engine knows, a period, a listed value or one of these, else the question is refused. NEVER add a word that changes the meaning
+# (not, except, without, only, over, under, more, than, top, last, compared ...): it would be read past and a number for another
+# scope could be given.
 filler_words: ["a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "from", "with", "is", "are",
   "was", "were", "be", "been", "do", "does", "did", "what", "which", "who", "how", "when", "where",
   "why", "many", "much", "show", "give", "list", "tell", "report", "return", "me", "my", "our", "we",
   "you", "it", "its", "this", "that", "these", "those", "there", "has", "have", "had", "can", "could",
-  "will", "would", "please", "all", "any", "across", "during", "over", "between", "period"]
+  "will", "would", "please", "all", "any", "across", "during", "between", "period"]
+# Punctuation that carries no meaning in a measure question. Any other sign left over ("%", "/", ":", "-", "=") is refused.
+filler_signs: ["?", ",", ".", "!"]
 # Words about documents; explained in text and mixed questions.
 document_words: ["guide", "definition", "document", "quote", "policy", "evidence", "approved", "retrieved", "exact",
   "identifier", "text", "say", "says"]

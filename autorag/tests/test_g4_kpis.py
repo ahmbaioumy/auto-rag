@@ -158,6 +158,7 @@ class FactoryTests(unittest.TestCase):
         connector = ReadOnlySqlConnector.for_sqlite(db, allowed_tables=("obs",), config_service=service, audit_store=audit, egress_guard=egress)
         self.addCleanup(connector.close)
         connector.test_connection()
+        self.connector = connector  # fix4 M1: the live-member test counts the queries this connector runs
         store = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(service), store_folder=str(root / "store")))
         store.publish_items([km.KnowledgeItem(
             item_id="D-17", kind="measure", subject="aht", authority="installed_pack", owner="system", trust_level="verified",
@@ -193,6 +194,53 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual((out.message_id, out.text, out.filters), (None, "Average handle time: 90.00 seconds", (("queue", "North"),)))
         every = self.engine.answer("What is AHT?", "ann")  # 2130 / 16 = 133.125: half up
         self.assertEqual(every.text, "Average handle time: 133.13 seconds")
+
+    def test_live_members_are_read_but_a_refused_question_runs_no_measure_query_and_no_cache(self) -> None:
+        """fix4 M1 (top PM ruling): the PRODUCTION member reader of the factory runs first (with the asking user's rights; the guard
+        bounds it by `sources.max_rows_per_query`), but a question the rest rule refuses runs no measure query and makes no cache read
+        or write. Member queries are told apart by their column alias; every call is counted."""
+        queries: list[str] = []
+        cache_calls: list[str] = []
+        readers: list[str] = []
+        real_query = self.connector.execute_query
+
+        def query(sql: str, *args: object) -> list:
+            queries.append(sql)
+            return real_query(sql, *args)
+
+        self.connector.execute_query = query  # type: ignore[method-assign]
+        cache = self.engine._cache
+        for name in ("get", "put", "evict_stale"):
+            def counted(*args: object, _real=getattr(cache, name), _name=name) -> object:
+                cache_calls.append(_name)
+                return _real(*args)
+
+            setattr(cache, name, counted)
+        live = self.engine._catalogue.member_reader
+        self.assertIsNotNone(live)  # the factory's own reader, not a fixed member list
+
+        def reader(principal_id: str) -> tuple:
+            readers.append(principal_id)
+            return live(principal_id)
+
+        self.engine._catalogue = dataclasses.replace(self.engine._catalogue, member_reader=reader)
+        cases = (("What was AHT for North 01/12/2026?", "MSG-SEM-01"), ("What was AHT for North last 30 days?", "MSG-SEM-01"),
+                 ("What was AHT for North at 9:00?", "MSG-SEM-01"), ("What was AHT for North twenty?", "MSG-SEM-09"),
+                 ("What is AHT except for North?", "MSG-SEM-09"), ("What was AHT for North 90?", "MSG-SEM-01"),
+                 ("What was AHT for North with concurrency 1 and concurrency 2?", "MSG-SEM-01"))
+        for question, expected in cases:
+            for period in ((), (_DECEMBER,)):
+                queries.clear()
+                cache_calls.clear()
+                readers.clear()
+                out = self.engine.answer(question, "ann", **({"period": period[0]} if period else {}))
+                measure = [sql for sql in queries if af._MEMBER_ALIAS not in sql]
+                self.assertEqual((out.text, out.message_id, measure, cache_calls), ("", expected, [], []), (question, period))
+                self.assertEqual(readers, ["ann"], question)  # the live list was read once, for this user
+                self.assertTrue(queries, question)  # ... and it really ran its member query
+        out = self.engine.answer("What was AHT for North in December 2026?", "ann")  # the spies see a real answer's query and cache use
+        self.assertEqual(out.text, "Average handle time: 90.00 seconds")
+        self.assertTrue([sql for sql in queries if af._MEMBER_ALIAS not in sql] and cache_calls)
 
 
 

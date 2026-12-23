@@ -21,6 +21,7 @@ from autorag.engine import answer_engine as ae
 from autorag.engine import answer_factory as af
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
+from autorag.engine import knowledge_model as km
 from autorag.engine import language as lang
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
@@ -261,12 +262,11 @@ class DeepReadTests(unittest.TestCase):
         self.assertEqual(len(pg.AnswerCache()), 0)  # no limit unless the app passes one
 
     def test_26_a_restricted_name_is_found_as_a_whole_word_only(self) -> None:
-        pattern = av._name_pattern("Al")
-        self.assertIsNone(re.search(pattern, "Alpha and Alan", re.IGNORECASE))
-        self.assertIsNotNone(re.search(pattern, "sent to Al today", re.IGNORECASE))
-        full = av._name_pattern("Cora Nilsen")
+        # fix4: the verifier's own pattern (`av._name_pattern`) is gone; the one shared finder `km.find_restricted` is asserted instead
+        self.assertEqual(km.find_restricted("Alpha and Alan", ("Al",)), [])
+        self.assertTrue(km.find_restricted("sent to Al today", ("Al",)))
         for written in ("Cora Nilsen", "cora_nilsen", "CoraNilsen", "Cora-Nilsen."):
-            self.assertIsNotNone(re.search(full, written, re.IGNORECASE), written)
+            self.assertTrue(km.find_restricted(written, ("Cora Nilsen",)), written)
 
     def test_26_an_alias_followed_by_a_year_still_asks_for_the_measure(self) -> None:
         metrics = (mb.MetricSpec("AHT", "v", "SUM(x)", None, ("AHT",)),)
@@ -277,8 +277,10 @@ class DeepReadTests(unittest.TestCase):
 
         for question in ("What was AHT 2026?", "AHT 2026-12", "AHT 2026-12-02 please"):
             self.assertEqual(asked(question), ("AHT",), question)
-        for question in ("AHT 90 seconds", "AHT 1500 seconds", "AHT 90"):  # a value the user supplies
-            self.assertEqual(asked(question), (), question)
+        # fix4 M3 (old: () = the measure was taken away): a number after the measure keeps the measure; the engine's rest rule refuses
+        # the number (test_g4_engine RestRuleTests), so no text answer is given around it
+        for question in ("AHT 90 seconds", "AHT 1500 seconds", "AHT 90", "AHT 01/12/2026", "AHT 1.12.2026"):
+            self.assertEqual(asked(question), ("AHT",), question)
 
     def test_26_per_answered_contact_is_no_breakdown(self) -> None:
         built = lang.load()

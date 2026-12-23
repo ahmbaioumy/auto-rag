@@ -19,7 +19,7 @@ from autorag.engine.config import ConfigError, ConfigService, get_engine_setting
 
 LANGUAGE_FILE = "language.en.yaml"
 _VERSION_KEY = "version"
-_LISTS = ("latest_words", "grouping_words", "grouping_exceptions", "filler_words", "document_words", "magnitude_words", "months",
+_LISTS = ("latest_words", "grouping_words", "grouping_exceptions", "filler_words", "filler_signs", "document_words", "magnitude_words", "months",
           "months_capitalised_only", "month_abbreviations", "weekdays", "relative_words", "relative_prefixes", "relative_units",
           "count_nouns", "qualifier_words", "article_words", "percent_words", "joiner_words", "assignment_words", "describing_words", "english_words", "foreign_words", "foreign_marks")
 _MAPS = ("time_units", "currencies")
@@ -30,19 +30,8 @@ _MONTHS = "months"
 _TEN = "ten"  # the answer verifier reads the number base from this word's position
 _MARKUP = "<>&\""  # never shown in a plain-text message: markup characters are dropped (no &lt; in the text, nothing for a page to run)
 _TOKEN = re.compile(r"[^\W_]+(?:[-'\u2019][^\W_]+)*")
-_NAME_SEPARATOR = re.compile(r"[\W_]+")
-
-
-def restricted_name_pattern(name: str) -> str | None:
-    """Configured substring matching for long restricted names; bounded whole-word suffix matching for short names."""
-    words = [re.escape(w) for w in _NAME_SEPARATOR.split(str(name)) if w]
-    if not words:
-        return None
-    minimum = int(get_engine_setting("restricted_names", "substring_min_length"))
-    joined = r"[\W_]*".join(words)
-    if sum(len(w) for w in _NAME_SEPARATOR.split(str(name)) if w) >= minimum:
-        return joined
-    return rf"(?<![\w]){joined}(?:s|\d+)?(?![\w])"
+_POSSESSIVE = "'s"
+Span = tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -52,6 +41,7 @@ class Language:
     grouping_words: tuple[str, ...]
     grouping_exceptions: tuple[str, ...]
     filler_words: tuple[str, ...]
+    filler_signs: tuple[str, ...]  # punctuation that carries no meaning ("?", ","); every other sign left in a question is refused
     document_words: tuple[str, ...]
     magnitude_words: tuple[str, ...]
     months: tuple[str, ...]  # january .. december: the position is the month number
@@ -102,12 +92,13 @@ class Language:
     def asks_for_breakdown(self, question: str, dimension_words: Iterable[str] = ()) -> bool:
         """A grouping word followed by a word that is not one of its exceptions ("per cent" is a percentage, not a breakdown).
         The counted-thing exception ("per answered contact") never applies when the word after the grouping word is a dimension (its
-        id, label or synonym, singular or plural): "by team contacts" and "per queue call" are breakdowns."""
-        dimension = rf"(?:{self.alternatives(w.strip() for w in dimension_words if w.strip())})(?:e?s)?(?!\w)"
+        id, label or synonym exactly as configured): "by team contacts" and "per queue call" are breakdowns. No word form is made
+        up here (M5): a plural the pack does not list ("per answered contacts") is not a counted thing, so it is a breakdown (fail closed)."""
+        dimension = rf"(?:{self.alternatives(w.strip() for w in dimension_words if w.strip())})(?!\w)"
         keep = self.alternatives(self.grouping_exceptions)
         pattern = rf"(?<!\w)(?:{self.alternatives(self.grouping_words)})\s+(?!(?:{keep})(?!\w))(\w+)(?:\s+(\w+))?"
         for match in re.finditer(pattern, question, re.IGNORECASE):
-            first, second = (g.casefold().removesuffix("s") if g else "" for g in match.groups())
+            first, second = (g.casefold() if g else "" for g in match.groups())
             if re.match(dimension, question[match.start(1):], re.IGNORECASE):
                 return True
             if second in self.count_nouns and first not in self.count_nouns:
@@ -183,38 +174,75 @@ def load(path: str | None = None) -> Language:
     return parse(service._read_yaml_dict(target, "language"))
 
 
+def phrase_spans(text: str, phrases: Collection[str], taken: Sequence[Span] = ()) -> list[Span]:
+    """Where the known phrases stand in `text`, by position: longest phrase first, whole words, any letter case, each occurrence once
+    and never inside a span already taken (`taken`, or a longer phrase). Nothing is erased by text: two occurrences are two spans."""
+    found: list[Span] = []
+    busy = list(taken)
+    for phrase in sorted({p.strip() for p in phrases if p and p.strip()}, key=lambda p: (-len(p), p)):
+        for match in re.finditer(rf"(?<![\w-]){re.escape(phrase)}(?![\w-])", text, re.IGNORECASE):
+            start, end = match.span()
+            if any(start < b and a < end for a, b in busy):
+                continue
+            busy.append((start, end))
+            found.append((start, end))
+    return found
+
+
+def blank(text: str, spans: Iterable[Span]) -> str:
+    """`text` with every span replaced by spaces of the same length: the positions of everything else never move."""
+    chars = list(text)
+    for start, end in spans:
+        chars[start:end] = " " * (end - start)
+    return "".join(chars)
+
+
 def mask_phrases(text: str, phrases: Collection[str]) -> str:
-    """The text with every known phrase (longest first, whole words, any letter case) replaced by a space."""
-    for phrase in sorted({p for p in phrases if p and p.strip()}, key=len, reverse=True):
-        text = re.sub(rf"(?<![\w-]){re.escape(phrase.strip())}(?![\w-])", " ", text, flags=re.IGNORECASE)
-    return text
+    """The text with every known phrase (longest first, whole words, any letter case) replaced by spaces, position by position."""
+    return blank(text, phrase_spans(text, phrases))
 
 
-# a number as written: digits, with "." "," ":" "/" "-" between digit groups (a date, a time, a decimal), not glued to a letter
-_NUMBER_TOKEN = re.compile(r"(?<![^\W\d_])(?<!\d)\d+(?:[.,:/-]\d+)*(?!\d)(?![^\W\d_])")
+@dataclass(frozen=True)
+class Leftovers:
+    """What is left of a question after every part the engine recognised was consumed by position (`rest_of`)."""
+
+    numbers: tuple[str, ...] = ()  # a token with no letter: a number, a date part, a time, a percentage value
+    words: tuple[str, ...] = ()  # a word that is no known word (first spelling of each, in question order)
+    signs: tuple[str, ...] = ()  # any other character that is no filler sign ("%", "/", ":", "-", an invisible character)
+
+    def __bool__(self) -> bool:
+        return bool(self.numbers or self.words or self.signs)
 
 
-def numeric_leftovers(text: str) -> list[str]:
-    """THE one check for numbers nothing accounts for. `text` is a question after everything named was taken out of it (measure
-    names, listed values, parameters, the period); every number left in it is returned, whatever its format. A word that holds a digit
-    ("Tier9") is a word, not a number: the unknown-word check names it."""
-    return [match.group(0) for match in _NUMBER_TOKEN.finditer(text)]
+def rest_of(text: str, *, words: Collection[str], signs: Collection[str], explained: Callable[[str], bool] = lambda token: False) -> Leftovers:
+    """THE rest rule (one function for every class: number words, percentages, ranges, times, plural forms, Unicode variants). `text`
+    is the question with every recognised part already blanked (`blank`); every token and sign still in it must be a known word
+    (`words`, letter case never matters, a possessive 's is allowed) or a filler sign (`signs`), or be accepted by `explained`.
+    Everything else is returned: the caller refuses, never answers around it."""
+    known = {w.casefold() for w in words}
+    allowed = set(signs)
+    numbers: list[str] = []
+    left: list[str] = []
+    rest = list(text)
+    for match in _TOKEN.finditer(text):
+        token = match.group(0)
+        rest[match.start():match.end()] = " " * (match.end() - match.start())
+        if not any(ch.isalpha() for ch in token):
+            numbers.append(token)
+            continue
+        folded = token.casefold().replace("\u2019", "'").removesuffix(_POSSESSIVE)
+        if folded in known or token.casefold() in known or explained(token):
+            continue
+        if token not in left:
+            left.append(token)
+    marks = [ch for ch in rest if not ch.isspace() and ch not in allowed]
+    return Leftovers(tuple(numbers), tuple(left), tuple(dict.fromkeys(marks)))
 
 
 def unexplained_words(question: str, *, phrases: Collection[str], words: Collection[str],
                       explained: Callable[[str], bool] = lambda token: False) -> list[str]:
     """Words of the question that nothing accounts for. Known phrases (metric names, glossary terms and their synonyms, listed
     filter values, dimension names) are removed first; then each remaining word must be a known filler/cue word or be accepted by
-    `explained`. Digit-only tokens (numbers, dates) are checked elsewhere, not here. Letter case never matters."""
-    text = mask_phrases(question, phrases)
-    known = {w.casefold() for w in words}
-    left: list[str] = []
-    for token in _TOKEN.findall(text):
-        if not any(ch.isalpha() for ch in token):
-            continue
-        folded = token.casefold().replace("\u2019", "'").removesuffix("'s")
-        if folded in known or explained(token) or token.casefold() in known:
-            continue
-        if token not in left:
-            left.append(token)
-    return left
+    `explained`. Digit-only tokens (numbers, dates) and signs are not returned here (`rest_of` reports them). Letter case never
+    matters."""
+    return list(rest_of(mask_phrases(question, phrases), words=words, signs=(), explained=explained).words)

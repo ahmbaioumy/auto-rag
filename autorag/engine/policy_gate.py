@@ -11,14 +11,12 @@ import dataclasses
 import enum
 import hashlib
 import json
-import re
 from dataclasses import dataclass
 from typing import Any, Callable, Collection, Mapping, Protocol, Sequence
 
 from sqlglot import exp
 
 from autorag.engine import knowledge_model as km
-from autorag.engine import language
 from autorag.engine import refresh_contract as rc
 from autorag.engine.config import get_message
 from autorag.engine.sensitive import SensitivePolicy
@@ -238,16 +236,12 @@ class PolicyGate:
 
     @staticmethod
     def redact_names(text: str, hidden_names: Collection[str]) -> str:
-        """Hidden names replaced in any spelling, also joined by _ or - in file names and links; independent of the mask setting."""
+        """Hidden names replaced in any spelling (Unicode compatibility forms, invisible characters, any letter case), also joined by
+        `_`, `-`, `.` or nothing in file names and links; independent of the mask setting. The ONE shared finder
+        (`knowledge_model.find_restricted`) is also the answer verifier's, so both always see the same names."""
         if not hidden_names:
             return text
-        shown = text
-        # file names and links join words with _ or -, or nothing: match the name's words with any such gap (over-hiding is accepted)
-        for name in sorted(hidden_names, key=len, reverse=True):
-            pattern = language.restricted_name_pattern(name)
-            if pattern:
-                shown = re.sub(pattern, get_message(_HIDDEN_LABEL), shown, flags=re.IGNORECASE)
-        return shown
+        return km.redact_restricted(text, hidden_names, get_message(_HIDDEN_LABEL))
 
     def result_table(self, principal_id: str, table: str, rows: Sequence[Mapping[str, Any]],
                      *, hidden_names: Collection[str] = ()) -> list[dict[str, Any]]:

@@ -122,7 +122,9 @@ class RouteTests(unittest.TestCase):
 
     def test_a_value_supplied_by_the_user_is_not_a_request_for_the_stored_measure(self) -> None:
         out = _route(_question("Workload for 10 answers"))
-        self.assertEqual((out.metrics, out.parameters), ((), {"concurrency": 1}))
+        # fix4 M3 (old: metrics ()): "AHT 90 seconds" no longer takes AHT away; the measure is asked and the engine's rest rule refuses
+        # the supplied numbers ("10", "90") before any query, so no stored AHT is ever answered for this question
+        self.assertEqual((out.metrics, out.parameters), (("AHT",), {"concurrency": 1}))
 
     def test_parameters(self) -> None:
         self.assertEqual(_route(_question("Same workload with concurrency 2")).parameters, {"concurrency": 2})

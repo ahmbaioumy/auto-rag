@@ -51,7 +51,9 @@ def _refuse_config(detail: str) -> ValueError:
 
 
 PACK_LIST_KEY = "answerable_metrics"  # the pack's own list of the measures that may be answered with a number
-}
+# the id of the admin note "this pack has no list of answerable measures"; only proposed (G4-PACK-LIST-PROPOSAL.md), so the kit has no
+# text for it yet and the code carries the id alone (never a text)
+MSG_NO_PACK_LIST = "MSG-SEM-17"
 
 
 @dataclass(frozen=True)

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable, Collection, Mapping, Sequence
 
+from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import EngineConfig
@@ -36,11 +37,6 @@ _TEN_WORD = "ten"  # the unit word whose position (value) is the number base of 
 def _label_pattern(label: str) -> str:
     """A label as a whole word or phrase: the id "m" must never match the m of "minutes" or "December"."""
     return rf"(?<![\w-]){re.escape(label)}(?![\w-])"
-
-
-def _name_pattern(name: str) -> str | None:
-    """Shared restricted-name match used by output redaction and verifier checks."""
-    return language.restricted_name_pattern(name)
 
 
 @dataclass(frozen=True)
@@ -94,6 +90,13 @@ def strip_period_phrases(text: str) -> str:
     never an "unknown word" (MSG-SEM-09)."""
     patterns = _patterns()
     return patterns.month.sub(" ", patterns.relative.sub(" ", text))
+
+
+def period_phrase_spans(text: str) -> list[tuple[int, int]]:
+    """Where the period phrases of `strip_period_phrases` stand in `text`, by position (the engine's rest rule consumes them; whether
+    the call applied that period is `qualifiers_ok`'s decision)."""
+    patterns = _patterns()
+    return [match.span() for pattern in (patterns.relative, patterns.month) for match in pattern.finditer(text)]
 
 
 @dataclass(frozen=True)
@@ -317,18 +320,21 @@ def _word_in(word: str, text: str) -> bool:
 
 def qualifiers_ok(text: str, *, period: tuple[str, str] | None, filters: Sequence[tuple[str, str]],
                   known_values: Collection[str] = (), names: Collection[str] = ()) -> bool:
-    """True when every period and filter the text states is one the query applied. `names` are metric words, not filters."""
+    """True when every period and filter the text states is one the query applied. `names` are metric words, not filters.
+    The applied values and the names are consumed by position first (fix4b): a member with digits or several words ("Team 2026")
+    is one applied value, so neither its digits (a period) nor its first word ("for Team") is read as something else."""
     applied = {str(v).casefold() for _, v in filters}
     allowed = applied | {n.casefold() for n in names}
-    if not _period_ok(text, period):
-        return False
     if any(v.casefold() not in allowed and _word_in(v, text) for v in map(str, known_values)):
         return False
     pairs = {(k.casefold(), str(v).casefold()) for k, v in filters}
     if any((k.casefold(), v.casefold()) not in pairs for k, v in _ASSIGNED.findall(text)):
         return False
+    bare = language.blank(text, language.phrase_spans(text, [*(str(v) for _, v in filters), *names]))
+    if not _period_ok(bare, period):
+        return False
     return all(
-        token.casefold() in allowed or is_period_word(token) for token in _patterns().qualifier.findall(text)
+        token.casefold() in allowed or is_period_word(token) for token in _patterns().qualifier.findall(bare)
     )
 
 
@@ -428,8 +434,7 @@ def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings
     def no(reason: str) -> Outcome:
         return Outcome(False, MSG_REFUSED, reason)
 
-    patterns = [p for p in (_name_pattern(str(v)) for v in restricted_values if v) if p]
-    if any(re.search(p, draft, re.IGNORECASE) for p in patterns):
+    if km.find_restricted(draft, restricted_values):  # the same finder that redacts every answer surface (policy_gate.redact_names)
         return no("restricted_value")
     cited = set()
     rest = draft

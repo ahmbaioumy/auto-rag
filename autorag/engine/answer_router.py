@@ -40,6 +40,7 @@ class Route:
     parameters: Mapping[str, object] = field(default_factory=dict)
     message_id: str | None = None
     refused_name: str | None = None  # for the admin record
+    parameter_spans: tuple[tuple[str, int, int], ...] = ()  # (parameter, start, end) of every stated value, by position in the question
 
 
 def is_english(question: str) -> bool:
@@ -61,15 +62,10 @@ def _words(words: Sequence[str]) -> str:
     return "|".join(re.escape(w) for w in words) or r"(?!)"
 
 
-def _stated_year(after: str) -> bool:
-    """A year or a year-month(-day) right after a measure name ("AHT 2026", "AHT 2026-12") is a period, not a supplied value. A
-    4-digit number followed by a time unit ("AHT 1500 seconds") is a value."""
-    lang = language.load()
-    return re.match(rf"\s+\d{{4}}(?:-\d{{2}}(?:-\d{{2}})?)?(?![\d%])(?!\s*(?:{lang.alternatives(lang.time_unit_of)})(?!\w))", after, re.IGNORECASE) is not None
-
-
 def _metrics(question: str, metrics: Sequence[mb.MetricSpec], settings: RouterSettings) -> tuple[str, ...]:
-    """Longest alias first, no overlaps. A measure named to exclude it, to describe a document, or with its value given is not asked for."""
+    """Longest alias first, no overlaps. A measure named to exclude it or to describe a document is not asked for. A number right
+    after a measure name never takes the measure away (M3): "AHT 90", "AHT 01/12/2026" and "AHT 2026" all ask for it, and the engine's
+    rest rule then reads the period or refuses the number nothing accounts for (never a text answer around it)."""
     cue, out = _words(settings.text_cue_words), _words(settings.exclusion_words)
     lang = language.load()
     article, link = lang.alternatives(lang.article_words), lang.alternatives(lang.describing_words)
@@ -86,8 +82,7 @@ def _metrics(question: str, metrics: Sequence[mb.MetricSpec], settings: RouterSe
                 continue
             taken.append((start, end))
             before, after = question[:start], question[end:]
-            supplied = re.match(r"\s+\d", after) and not _stated_year(after)  # "AHT 90 seconds" gives an input; "AHT 2026" names a period
-            if not (supplied or excluded.search(before) or describes_after.search(after) or describes_before.search(before)):
+            if not (excluded.search(before) or describes_after.search(after) or describes_before.search(before)):
                 found.append((start, metric_id))
     return tuple(dict.fromkeys(metric_id for _, metric_id in sorted(found)))
 
@@ -102,31 +97,36 @@ def _number(text: str, default: object) -> object:
     return None
 
 
-def _parameters(question: str, declared: Mapping[str, object], dimensions: Collection[str] = ()) -> tuple[dict[str, object], str | None]:
-    """(values, name that was refused). Only declared names with a plain number are accepted. `team=Tier1` names a dimension of the
-    model, not a setting: it is a filter the engine reads from the member value, never an unknown setting."""
+def _parameters(question: str, declared: Mapping[str, object],
+                dimensions: Collection[str] = ()) -> tuple[dict[str, object], str | None, tuple[tuple[str, int, int], ...]]:
+    """(values, name that was refused, where each stated value stands: (name, start, end) per occurrence, in question order). Only
+    declared names with a plain number are accepted. `team=Tier1` names a dimension of the model, not a setting: it is a filter the
+    engine reads from the member value, never an unknown setting. Every occurrence is reported by position, so a parameter stated
+    twice ("concurrency 1 and concurrency 2") is seen twice and the engine refuses it, never keeps one silently."""
     own = {d.casefold() for d in dimensions} - {n.casefold() for n in declared}
     assign = language.load().alternatives(language.load().assignment_words)
-    stated = [(m.group(1), m.group(2)) for m in _ASSIGNMENT.finditer(question) if m.group(1).casefold() not in own]
+    stated = [(m.group(1), m.group(2), m.span()) for m in _ASSIGNMENT.finditer(question) if m.group(1).casefold() not in own]
     for name in declared:
         spoken = re.escape(name)
-        stated += [(name, m.group(1)) for m in re.finditer(rf"\b{spoken}\s+(?:{assign})\s+([^\s,?]+)", question, re.IGNORECASE)]
-        stated += [(name, m.group(1)) for m in re.finditer(rf"\b{spoken}\s+(\d+(?:\.\d+)?)", question, re.IGNORECASE)]
+        stated += [(name, m.group(1), m.span()) for m in re.finditer(rf"\b{spoken}\s+(?:{assign})\s+([^\s,?]+)", question, re.IGNORECASE)]
+        stated += [(name, m.group(1), m.span()) for m in re.finditer(rf"\b{spoken}\s+(\d+(?:\.\d+)?)", question, re.IGNORECASE)]
     values: dict[str, object] = {}
-    for name, raw in stated:
+    spans: dict[int, tuple[str, int, int]] = {}
+    for name, raw, (start, end) in sorted(stated, key=lambda item: item[2]):
         key = name.lower()
         value = _number(raw, declared.get(key))
         if key not in declared or value is None:
-            return {}, name
+            return {}, name, ()
         values[key] = value
-    return values, None
+        spans.setdefault(start, (key, start, end))  # one occurrence matched by two spellings of the rule is one occurrence
+    return values, None, tuple(spans.values())
 
 
 def route(question: str, *, metrics: Sequence[mb.MetricSpec], parameters: Mapping[str, object], identifiers: Sequence[str],
           settings: RouterSettings, dimensions: Collection[str] = ()) -> Route:
     if not is_english(question):
         return Route(REFUSAL, message_id=MSG_NOT_ENGLISH)
-    values, refused = _parameters(question, parameters, dimensions)
+    values, refused, spans = _parameters(question, parameters, dimensions)
     if refused is not None:
         return Route(REFUSAL, message_id=MSG_UNKNOWN_PARAMETER, refused_name=refused)
     named = tuple(i for i in identifiers if re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", question, re.IGNORECASE))
@@ -136,4 +136,4 @@ def route(question: str, *, metrics: Sequence[mb.MetricSpec], parameters: Mappin
         kind = MIXED if wants_text or named else METRIC
     else:
         kind = IDENTIFIER if named else TEXT
-    return Route(kind, metrics=asked, identifiers=named, parameters=values)
+    return Route(kind, metrics=asked, identifiers=named, parameters=values, parameter_spans=spans)

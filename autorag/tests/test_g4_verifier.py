@@ -13,6 +13,7 @@ import unittest
 from decimal import Decimal
 
 from autorag.engine import answer_verifier as av
+from autorag.engine import knowledge_model as km
 from autorag.engine import policy_gate as pg
 from autorag.engine.config import ConfigService
 from autorag.engine.sensitive import build_policy
@@ -135,10 +136,17 @@ class LeakCitationTimeoutTests(unittest.TestCase):
     def test_restricted_name_matching_uses_configured_length_rule(self) -> None:
         self.assertTrue(_verify("Alpha", [], restricted_values=("Al",)).ok)
         self.assertEqual(pg.PolicyGate.redact_names("Alpha", ("Al",)), "Alpha")
-        for text, name in (("Al", "Al"), ("Als", "Al"), ("Al2", "Al"), ("customer_ids", "customer_id"),
-                           ("customerid2", "customer_id"), ("Customer-ID", "customer_id")):
+        # fix4 B2: the old Unicode skeleton forms (fullwidth, invisible characters) and "_Al_" are caught again, by both callers
+        for text, name in (("Al", "Al"), ("Als", "Al"), ("Al2", "Al"), ("_Al_", "Al"), ("see_al_report", "Al"),
+                           ("\uff21\uff4c", "Al"), ("A\u200bl", "Al"), ("customer_ids", "customer_id"),
+                           ("customerid2", "customer_id"), ("Customer-ID", "customer_id"),
+                           ("\uff43\uff55\uff53\uff54\uff4f\uff4d\uff45\uff52\uff3f\uff49\uff44\uff53", "customer_id"),
+                           ("cust\u200bomer\u00ad_id", "customer_id"), ("\uff23\uff4f\uff52\uff41 Nilsen", "Cora Nilsen"),
+                           ("Co\u200dra.Nil\u2060sen", "Cora Nilsen")):
             self.assertFalse(_verify(text, [], restricted_values=(name,)).ok, text)
             self.assertNotEqual(pg.PolicyGate.redact_names(text, (name,)), text, text)
+            self.assertTrue(km.find_restricted(text, (name,)), text)  # the one shared finder both callers use
+        self.assertEqual(km.find_restricted("Alpha, Alan and Salt", ("Al",)), [])
 
     def test_cited_span_must_be_verbatim(self) -> None:
         bad = av.Citation("D-20", "Refund requests may be made within 45 days.")

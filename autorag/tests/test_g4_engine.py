@@ -159,6 +159,14 @@ class World:
             return real(sql, *args)
 
         self.connector.execute_query = spy  # type: ignore[method-assign]
+        # fix4 M1: every cache read and write (get, put, evict) is counted, so a refusal can prove it touched no cache at all
+        self.cache_calls: list[str] = []
+        for name in ("get", "put", "evict_stale"):
+            def counted(*args: object, _real=getattr(self.cache, name), _name=name) -> object:
+                self.cache_calls.append(_name)
+                return _real(*args)
+
+            setattr(self.cache, name, counted)
 
     def ask(self, question: str, **more: object) -> ae.Answer:
         return self.engine.answer(question, "ann", **more)
@@ -300,8 +308,8 @@ class EndToEndTests(unittest.TestCase):
             for question in refused:
                 world = World(self)
                 out = world.ask(question, **({"period": _PERIOD} if supplied else {}))
-                self.assertEqual((out.text, out.message_id, world.sql, len(world.cache)),
-                                 ("", "MSG-SEM-01", [], 0), (question, supplied))
+                self.assertEqual((out.text, out.message_id, world.sql, world.cache_calls),
+                                 ("", "MSG-SEM-01", [], []), (question, supplied))
         for question, expected, period in (("What was AHT 2026?", ("2026-01-01", "2027-01-01"), (dt.date(2026, 1, 1), dt.date(2027, 1, 1))),
                                           ("What was AHT 2026-12?", ("2026-12-01", "2027-01-01"), _PERIOD),
                                           ("What was AHT in 2026-12?", ("2026-12-01", "2027-01-01"), _PERIOD)):
@@ -313,14 +321,19 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual((out.message_id, out.period), (None, expected), (question, "matching caller period"))
             world = World(self)
             out = world.ask(question, period=_PERIOD if period != _PERIOD else (dt.date(2026, 11, 1), dt.date(2026, 12, 1)))
-            self.assertEqual((out.text, out.message_id, world.sql, len(world.cache)), ("", "MSG-SEM-01", [], 0),
+            self.assertEqual((out.text, out.message_id, world.sql, world.cache_calls), ("", "MSG-SEM-01", [], []),
                              (question, "conflicting caller period"))
 
     def test_named_year_parameter_and_period_values_remain_usable(self) -> None:
-        world = World(self, values=("Team 2026",))
+        # fix4b input: a row for the listed member "Team 2026" (without one the filtered answer is honestly MSG-SEM-15, no data)
+        world = World(self, values=("Team 2026",), rows=(("R3", "2026-12-04", "Team 2026", 4, 400, 0, 0),))
         named = world.ask("What was AHT for Team 2026?")
         self.assertIsNone(named.message_id)
         self.assertEqual(named.filters, (("team", "Team 2026"),))
+        for supplied in (False, True):  # fix4b: the member's digits are consumed, a stray number next to it is not
+            stray = World(self, values=("Team 2026",), rows=(("R3", "2026-12-04", "Team 2026", 4, 400, 0, 0),))
+            out = stray.ask("What was AHT for Team 2026 90?", **({"period": _PERIOD} if supplied else {}))
+            self.assertEqual((out.text, out.message_id, stray.sql, stray.cache_calls), ("", "MSG-SEM-01", [], []), supplied)
         parameter = world.ask("What was AHT with concurrency 1?")
         self.assertIsNone(parameter.message_id)
         year = world.ask("What was AHT 2026?", period=(dt.date(2026, 1, 1), dt.date(2027, 1, 1)))
@@ -332,6 +345,58 @@ class EndToEndTests(unittest.TestCase):
         for question in ("AHT by team contacts", "AHT per queue call"):
             out = world.ask(question)
             self.assertEqual((out.text, out.message_id, world.sql), ("", ae.MSG_BREAKDOWN, []), question)
+
+    # ---- fix4: the rest rule, one class per case, each with and without a caller period ---------------------------------------
+    # Every case asserts the text, the message id, zero measure queries and zero cache reads/writes (World.sql, World.cache_calls).
+
+    _REST_CASES = {
+        "number words": (("What was AHT twenty?", ae.MSG_UNKNOWN_WORD), ("What was AHT two weeks?", ae.MSG_UNKNOWN_WORD),
+                         ("What was AHT in the last two weeks?", ae.MSG_UNKNOWN_WORD)),
+        "percentages": (("What was QA score 90%?", "MSG-SEM-01"), ("What was QA score 2026%?", "MSG-SEM-01"),
+                        ("What was QA score 90 percent?", "MSG-SEM-01"), ("What was QA score 2026\uff05?", "MSG-SEM-01")),
+        "ranges": (("What was AHT 2025-2026?", "MSG-SEM-01"), ("What was AHT 2026-12-01 - 2026-12-31?", "MSG-SEM-01"),
+                   ("What was AHT from 10 to 20?", "MSG-SEM-01")),
+        "times": (("What was AHT at 9am?", ae.MSG_UNKNOWN_WORD), ("What was AHT at 9:00?", "MSG-SEM-01"),
+                  ("What was AHT at 09:30 for Tier1?", "MSG-SEM-01")),
+        "plural forms": (("What was AHT for Tier1s?", ae.MSG_UNKNOWN_WORD), ("What was AHT for the Tier1 teams?", ae.MSG_UNKNOWN_WORD),
+                         ("What is AHT per answered contacts?", ae.MSG_BREAKDOWN)),
+        "unicode variants": (("What was AHT\u200b for Tier1?", "MSG-SEM-01"), ("What was AHT for Tier1\u00a0\u2060?", "MSG-SEM-01")),
+        "meaning words": (("What is AHT except for Tier1?", ae.MSG_UNKNOWN_WORD), ("What was AHT over Tier1?", ae.MSG_UNKNOWN_WORD),
+                          ("What is AHT not for Tier1?", ae.MSG_UNKNOWN_WORD), ("What was AHT only for Tier1?", ae.MSG_UNKNOWN_WORD)),
+        "numbers after the measure (M3, through the router)": (
+            ("What was AHT 90?", "MSG-SEM-01"), ("What was AHT 90 seconds?", "MSG-SEM-01"), ("What was AHT 01/12/2026?", "MSG-SEM-01"),
+            ("What was AHT 1.12.2026?", "MSG-SEM-01"), ("What was AHT 2026/12/01?", "MSG-SEM-01")),
+        "a parameter stated twice": (("What was AHT with concurrency 1 and concurrency 2?", "MSG-SEM-01"),
+                                     ("What was AHT with concurrency 1 and concurrency=1?", "MSG-SEM-01")),
+    }
+
+    def test_rest_rule_refuses_every_class_before_any_query_or_cache_use(self) -> None:
+        for name, cases in self._REST_CASES.items():
+            for question, expected in cases:
+                for supplied in (False, True):
+                    world = World(self)
+                    out = world.ask(question, **({"period": _PERIOD} if supplied else {}))
+                    self.assertEqual((out.text, out.message_id, world.sql, world.cache_calls), ("", expected, [], []),
+                                     (name, question, supplied))
+
+    def test_rest_rule_keeps_every_recognised_question_answerable(self) -> None:
+        """The other side: names, periods, members, parameters and filler signs are consumed by position, so these still answer."""
+        world = World(self)
+        for question, text in (("What was AHT for team=Tier1?", "Average handle time: 90.00 seconds"),
+                               ("What was AHT with concurrency 1?", "Average handle time: 82.00 seconds"),
+                               ("Tell me AHT, please.", "Average handle time: 82.00 seconds"),
+                               ("What was AHT between 2026-12-01 and 2026-12-31?", "Average handle time: 82.00 seconds")):
+            out = world.ask(question)
+            self.assertEqual((out.message_id, out.text), (None, text), question)
+        self.assertTrue(world.cache_calls)  # the spy sees cache use when there is some
+
+    def test_b1_a_pack_without_its_list_answers_no_number_and_notes_only_the_id(self) -> None:
+        """fix4 B1: metric_builder imports again, and a pack without `answerable_metrics` gives no measure and one admin note that
+        carries the id MSG-SEM-17 and its fields only (no text in code; the kit text is not approved yet)."""
+        out = mb.resolve_metric_ids({"pack": {"id": "p"}, "kpis": [{"id": "AHT", "formula": "talk / answered"}]})
+        self.assertEqual((out.ids, len(out.notices), mb.MSG_NO_PACK_LIST), ((), 1, "MSG-SEM-17"))
+        self.assertTrue(out.notices[0].startswith("MSG-SEM-17"), out.notices[0])
+        self.assertIn("pack_id=p", out.notices[0])
 
     def test_no_data_is_said_never_shown_as_a_blank_number(self) -> None:
         """Finding 12: an empty period gives a NULL total; the answer says there is no data and states its scope."""
