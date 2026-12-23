@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
-from autorag.engine.config import ConfigError, ConfigService, get_message
+from autorag.engine.config import ConfigError, ConfigService, get_engine_setting, get_message
 
 LANGUAGE_FILE = "language.en.yaml"
 _VERSION_KEY = "version"
@@ -28,9 +28,21 @@ _REFUSAL = "refusal_words"
 _NUMBER_WORDS = "number_words"
 _MONTHS = "months"
 _TEN = "ten"  # the answer verifier reads the number base from this word's position
-_UNIT_COUNT, _TENS_COUNT = 20, 8  # zero .. nineteen and twenty .. ninety: the value of a word is its position, so no word may be missing
 _MARKUP = "<>&\""  # never shown in a plain-text message: markup characters are dropped (no &lt; in the text, nothing for a page to run)
 _TOKEN = re.compile(r"[^\W_]+(?:[-'\u2019][^\W_]+)*")
+_NAME_SEPARATOR = re.compile(r"[\W_]+")
+
+
+def restricted_name_pattern(name: str) -> str | None:
+    """Configured substring matching for long restricted names; bounded whole-word suffix matching for short names."""
+    words = [re.escape(w) for w in _NAME_SEPARATOR.split(str(name)) if w]
+    if not words:
+        return None
+    minimum = int(get_engine_setting("restricted_names", "substring_min_length"))
+    joined = r"[\W_]*".join(words)
+    if sum(len(w) for w in _NAME_SEPARATOR.split(str(name)) if w) >= minimum:
+        return joined
+    return rf"(?<![\w]){joined}(?:s|\d+)?(?![\w])"
 
 
 @dataclass(frozen=True)
@@ -87,12 +99,17 @@ class Language:
     def asks_for_latest(self, question: str) -> bool:
         return re.search(rf"(?<!\w)(?:{self.alternatives(self.latest_words)})(?!\w)", question, re.IGNORECASE) is not None
 
-    def asks_for_breakdown(self, question: str) -> bool:
-        """A grouping word followed by a word that is not one of its exceptions ("per cent" is a percentage, not a breakdown)."""
+    def asks_for_breakdown(self, question: str, dimension_words: Iterable[str] = ()) -> bool:
+        """A grouping word followed by a word that is not one of its exceptions ("per cent" is a percentage, not a breakdown).
+        The counted-thing exception ("per answered contact") never applies when the word after the grouping word is a dimension (its
+        id, label or synonym, singular or plural): "by team contacts" and "per queue call" are breakdowns."""
+        dimension = rf"(?:{self.alternatives(w.strip() for w in dimension_words if w.strip())})(?:e?s)?(?!\w)"
         keep = self.alternatives(self.grouping_exceptions)
         pattern = rf"(?<!\w)(?:{self.alternatives(self.grouping_words)})\s+(?!(?:{keep})(?!\w))(\w+)(?:\s+(\w+))?"
         for match in re.finditer(pattern, question, re.IGNORECASE):
             first, second = (g.casefold().removesuffix("s") if g else "" for g in match.groups())
+            if re.match(dimension, question[match.start(1):], re.IGNORECASE):
+                return True
             if second in self.count_nouns and first not in self.count_nouns:
                 continue  # "per answered contact" divides by a counted thing; "by agent" and "per queue" still group
             return True
@@ -145,7 +162,8 @@ def parse(raw: Any) -> Language:
     spelled = {key: _words(numbers.get(key), f"{_NUMBER_WORDS}.{key}") for key in _NUMBER_LISTS}
     units, tens, scales = spelled["units"], spelled["tens"], spelled["scales"]
     # the value of a unit or ten word is its position, so the order is checked at both ends
-    if len(units) != _UNIT_COUNT or len(tens) != _TENS_COUNT or units[0] != "zero" or units[-1] != "nineteen" or tens[0] != "twenty" or tens[-1] != "ninety" or scales != ("hundred", "thousand") \
+    if len(units) != get_engine_setting("language_file", "unit_word_count") or len(tens) != get_engine_setting("language_file", "tens_word_count") \
+            or units[0] != "zero" or units[-1] != "nineteen" or tens[0] != "twenty" or tens[-1] != "ninety" or scales != ("hundred", "thousand") \
             or _TEN not in units:
         raise _fail(_NUMBER_WORDS)
     months = lists[_MONTHS]
@@ -165,14 +183,30 @@ def load(path: str | None = None) -> Language:
     return parse(service._read_yaml_dict(target, "language"))
 
 
+def mask_phrases(text: str, phrases: Collection[str]) -> str:
+    """The text with every known phrase (longest first, whole words, any letter case) replaced by a space."""
+    for phrase in sorted({p for p in phrases if p and p.strip()}, key=len, reverse=True):
+        text = re.sub(rf"(?<![\w-]){re.escape(phrase.strip())}(?![\w-])", " ", text, flags=re.IGNORECASE)
+    return text
+
+
+# a number as written: digits, with "." "," ":" "/" "-" between digit groups (a date, a time, a decimal), not glued to a letter
+_NUMBER_TOKEN = re.compile(r"(?<![^\W\d_])(?<!\d)\d+(?:[.,:/-]\d+)*(?!\d)(?![^\W\d_])")
+
+
+def numeric_leftovers(text: str) -> list[str]:
+    """THE one check for numbers nothing accounts for. `text` is a question after everything named was taken out of it (measure
+    names, listed values, parameters, the period); every number left in it is returned, whatever its format. A word that holds a digit
+    ("Tier9") is a word, not a number: the unknown-word check names it."""
+    return [match.group(0) for match in _NUMBER_TOKEN.finditer(text)]
+
+
 def unexplained_words(question: str, *, phrases: Collection[str], words: Collection[str],
                       explained: Callable[[str], bool] = lambda token: False) -> list[str]:
     """Words of the question that nothing accounts for. Known phrases (metric names, glossary terms and their synonyms, listed
     filter values, dimension names) are removed first; then each remaining word must be a known filler/cue word or be accepted by
     `explained`. Digit-only tokens (numbers, dates) are checked elsewhere, not here. Letter case never matters."""
-    text = question
-    for phrase in sorted({p for p in phrases if p and p.strip()}, key=len, reverse=True):
-        text = re.sub(rf"(?<![\w-]){re.escape(phrase.strip())}(?![\w-])", " ", text, flags=re.IGNORECASE)
+    text = mask_phrases(question, phrases)
     known = {w.casefold() for w in words}
     left: list[str] = []
     for token in _TOKEN.findall(text):

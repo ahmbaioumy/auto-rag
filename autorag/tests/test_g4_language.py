@@ -113,6 +113,21 @@ class LoaderTests(unittest.TestCase):
         self.assertFalse(built.asks_for_breakdown("QA score per cent"))
         self.assertFalse(built.asks_for_breakdown("What is AHT?"))
 
+    def test_count_noun_exception_does_not_hide_dimension_breakdowns(self) -> None:
+        built = lang.parse(_RAW)
+        for question in ("AHT by team contacts", "AHT per queue call"):
+            self.assertTrue(built.asks_for_breakdown(question, ("team", "queue")), question)
+        self.assertFalse(built.asks_for_breakdown("cost per answered contact", ("team", "queue")))
+
+    def test_number_word_lists_must_match_configured_counts(self) -> None:
+        for key in ("units", "tens"):
+            for change in (-1, 1):
+                raw = copy.deepcopy(_RAW)
+                words = raw["number_words"][key]
+                raw["number_words"][key] = words[:-1] if change < 0 else [*words, "extra"]
+                with self.assertRaises(ConfigError, msg=f"{key} list length change {change}"):
+                    lang.parse(raw)
+
 
 class UnexplainedWordTests(unittest.TestCase):
     def left(self, question: str, **more: object) -> list[str]:

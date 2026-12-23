@@ -39,10 +39,8 @@ def _label_pattern(label: str) -> str:
 
 
 def _name_pattern(name: str) -> str | None:
-    """A restricted name in any letter case and joined form (`_`, `.`, `-`, other punctuation or no separator), as a whole word: the
-    name "Al" is not found inside "Alpha" (deep-read 26)."""
-    words = [re.escape(w) for w in re.split(r"[\W_]+", name) if w]
-    return rf"(?<![^\W_]){r'[\W_]*'.join(words)}(?![^\W_])" if words else None
+    """Shared restricted-name match used by output redaction and verifier checks."""
+    return language.restricted_name_pattern(name)
 
 
 @dataclass(frozen=True)

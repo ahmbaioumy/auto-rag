@@ -57,6 +57,17 @@ audit:
 pack_validator:
   formula_error_snippet_len: 25
 
+# Technical values of the answer path (not kit settings; no admin screen).
+language_file:
+  # The English number words are read by position, so the lists must be complete: zero .. nineteen and twenty .. ninety.
+  unit_word_count: 20
+  tens_word_count: 8
+
+restricted_names:
+  # A restricted name of at least this many letters/digits is found anywhere in a text (also inside another word); a shorter one is
+  # found as a whole word, with an optional plural "s" or a number after it ("Al", "Als", "Al2" but not "Alpha").
+  substring_min_length: 4
+
 sql_guard:
   allowed_functions:
     - abs

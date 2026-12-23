@@ -13,6 +13,7 @@ import unittest
 from decimal import Decimal
 
 from autorag.engine import answer_verifier as av
+from autorag.engine import policy_gate as pg
 from autorag.engine.config import ConfigService
 from autorag.engine.sensitive import build_policy
 from autorag.testsupport import g3_netguard
@@ -130,6 +131,14 @@ class LeakCitationTimeoutTests(unittest.TestCase):
         claims = [_claim(Decimal("0.84"), unit="ratio")]
         self.assertFalse(_verify("84% for alice@example.com", claims).ok)
         self.assertFalse(_verify("84% for AcmePrivateQueue", claims, restricted_values=("acmeprivatequeue",)).ok)
+
+    def test_restricted_name_matching_uses_configured_length_rule(self) -> None:
+        self.assertTrue(_verify("Alpha", [], restricted_values=("Al",)).ok)
+        self.assertEqual(pg.PolicyGate.redact_names("Alpha", ("Al",)), "Alpha")
+        for text, name in (("Al", "Al"), ("Als", "Al"), ("Al2", "Al"), ("customer_ids", "customer_id"),
+                           ("customerid2", "customer_id"), ("Customer-ID", "customer_id")):
+            self.assertFalse(_verify(text, [], restricted_values=(name,)).ok, text)
+            self.assertNotEqual(pg.PolicyGate.redact_names(text, (name,)), text, text)
 
     def test_cited_span_must_be_verbatim(self) -> None:
         bad = av.Citation("D-20", "Refund requests may be made within 45 days.")

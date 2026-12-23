@@ -293,6 +293,46 @@ class EndToEndTests(unittest.TestCase):
         world.engine._today = lambda: dt.date(2027, 1, 5)  # "December" is the December that has passed most recently
         self.assertEqual(world.ask("What was AHT in December?").period, ("2026-12-01", "2027-01-01"))
 
+    def test_every_unaccounted_number_is_refused_before_sql_and_cache(self) -> None:
+        refused = ("What was AHT 01/12/2026?", "What was AHT 1.12.2026?", "What was AHT last 30 days?",
+                   "What was AHT top 5?", "What was AHT 2026 and 2025?")
+        for supplied in (False, True):
+            for question in refused:
+                world = World(self)
+                out = world.ask(question, **({"period": _PERIOD} if supplied else {}))
+                self.assertEqual((out.text, out.message_id, world.sql, len(world.cache)),
+                                 ("", "MSG-SEM-01", [], 0), (question, supplied))
+        for question, expected, period in (("What was AHT 2026?", ("2026-01-01", "2027-01-01"), (dt.date(2026, 1, 1), dt.date(2027, 1, 1))),
+                                          ("What was AHT 2026-12?", ("2026-12-01", "2027-01-01"), _PERIOD),
+                                          ("What was AHT in 2026-12?", ("2026-12-01", "2027-01-01"), _PERIOD)):
+            world = World(self)
+            out = world.ask(question)
+            self.assertEqual((out.message_id, out.period), (None, expected), question)
+            world = World(self)
+            out = world.ask(question, period=period)
+            self.assertEqual((out.message_id, out.period), (None, expected), (question, "matching caller period"))
+            world = World(self)
+            out = world.ask(question, period=_PERIOD if period != _PERIOD else (dt.date(2026, 11, 1), dt.date(2026, 12, 1)))
+            self.assertEqual((out.text, out.message_id, world.sql, len(world.cache)), ("", "MSG-SEM-01", [], 0),
+                             (question, "conflicting caller period"))
+
+    def test_named_year_parameter_and_period_values_remain_usable(self) -> None:
+        world = World(self, values=("Team 2026",))
+        named = world.ask("What was AHT for Team 2026?")
+        self.assertIsNone(named.message_id)
+        self.assertEqual(named.filters, (("team", "Team 2026"),))
+        parameter = world.ask("What was AHT with concurrency 1?")
+        self.assertIsNone(parameter.message_id)
+        year = world.ask("What was AHT 2026?", period=(dt.date(2026, 1, 1), dt.date(2027, 1, 1)))
+        self.assertEqual((year.message_id, year.period), (None, ("2026-01-01", "2027-01-01")))
+
+    def test_dimension_count_word_is_still_a_breakdown(self) -> None:
+        world = World(self, glossary=("team", "queue"))
+        world.engine._catalogue = dataclasses.replace(world.engine._catalogue, dimension_words=("team", "queue"))
+        for question in ("AHT by team contacts", "AHT per queue call"):
+            out = world.ask(question)
+            self.assertEqual((out.text, out.message_id, world.sql), ("", ae.MSG_BREAKDOWN, []), question)
+
     def test_no_data_is_said_never_shown_as_a_blank_number(self) -> None:
         """Finding 12: an empty period gives a NULL total; the answer says there is no data and states its scope."""
         world = World(self)

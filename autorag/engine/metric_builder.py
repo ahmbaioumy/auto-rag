@@ -51,11 +51,6 @@ def _refuse_config(detail: str) -> ValueError:
 
 
 PACK_LIST_KEY = "answerable_metrics"  # the pack's own list of the measures that may be answered with a number
-MSG_NO_PACK_LIST = "MSG-SEM-17"  # PLACEHOLDER id: not in the kit strings (not approved); see PROJECT_HQ/WORK_ORDERS/G4-PACK-LIST-PROPOSAL.md
-_PLACEHOLDER_TEXT = {
-    MSG_NO_PACK_LIST: "PLACEHOLDER (proposal G4-PACK-LIST-PROPOSAL.md): pack '{pack_id}' has no list '{list_key}' of the measures that "
-                      "may be answered with a number, so no number is answered. Ask your admin to add the list to the pack or to fill "
-                      "'Measures answered with a number'.",
 }
 
 
@@ -68,8 +63,8 @@ class Answerable:
 def _notice(message_id: str, **fields: str) -> str:
     try:
         return get_message(message_id, **fields)
-    except Exception:  # the id is not in the kit strings yet: the marked placeholder text stands in
-        return _PLACEHOLDER_TEXT[message_id].format(**fields)
+    except Exception:  # the id is only proposed (G4-PACK-LIST-PROPOSAL.md): no text is written in code
+        return " ".join([message_id, *(f"{key}={value}" for key, value in fields.items())])  # the id and its fields; the text is not in the kit yet
 
 
 def resolve_metric_ids(pack: Mapping[str, Any], override: Sequence[str] | None = ()) -> Answerable:

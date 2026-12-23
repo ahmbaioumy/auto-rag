@@ -49,6 +49,9 @@ _RELEASED, _REFUSED, _FAILED = "answer_released", "answer_refused", "answer_fail
 _AUDIT_RULE = "CORE-MIX-01"
 _AUDIT_PROTOCOL = "SQLITE"
 _ISO_DAY = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])")
+# a year-month ("2026-12") and a bare year ("2026"): not glued to a word, not part of a slash/dot/colon date or a longer number
+_YEAR_MONTH = re.compile(r"(?<![\w./:-])(\d{4})-(\d{2})(?![\w/:]|[.-]\d)")
+_BARE_YEAR = re.compile(r"(?<![\w./:-])(\d{4})(?![\w/:]|[.-]\d)")
 # Q26b: the words that ask for the newest data, and the grouping words, come from the one language file (language.py).
 
 
@@ -67,6 +70,7 @@ class Catalogue:
     # the members ONE principal may see (row rule applied, hidden columns never read); when set it replaces `members`, per answer,
     # so a member list is never shared between users with different rights (answer_factory.list_members)
     member_reader: Callable[[str], tuple[tuple[str, str], ...]] | None = None
+    dimension_words: tuple[str, ...] = ()  # pack terms and synonyms (English) that name a dimension: "by team" is a breakdown
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
 
 
@@ -131,6 +135,7 @@ class _Call:
 
     left_out: int = 0
     members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
+    rest: str = ""  # the question without the names, the parameters and the period it states: any number left in it is refused
 
 
 Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
@@ -237,7 +242,7 @@ class AnswerEngine:
         if first.metrics:
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 call.members = tuple(reader(principal_id))
-            period, filters, default_period = self._stated(question, first.kind, period, filters, default_period, call)
+            period, filters, default_period = self._stated(question, first, period, filters, default_period, call)
         span = (period[0].isoformat(), period[1].isoformat()) if period else None
         applied = {f.dimension: f.value for f in filters}
         # G5 SEAM: authorize first; the handoff carries the principal, the pinned generation and the cache identity. The key also
@@ -293,11 +298,12 @@ class AnswerEngine:
 
     # ---- the period and filters a question states --------------------------------------------------------------------------
 
-    def _stated(self, question: str, kind: str, period: tuple[_dt.date, _dt.date] | None, filters: tuple[mg.Filter, ...],
+    def _stated(self, question: str, first: ar.Route, period: tuple[_dt.date, _dt.date] | None, filters: tuple[mg.Filter, ...],
                 default_period: bool, call: _Call) -> tuple[tuple[_dt.date, _dt.date] | None, tuple[mg.Filter, ...], bool]:
         """Read the period and the member filters written in the question; a conflict with what the caller passed, two values of one
         dimension, two periods, or an excluded member is refused (never one of them silently)."""
-        found = self._period_in(question, kind)
+        kind = first.kind
+        found, call.rest = self._period_in(self._named(question, first, call), kind)
         if found is not None:
             if period is not None and tuple(period) != found:
                 raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
@@ -331,47 +337,67 @@ class AnswerEngine:
             raise _Stop(Answer(kind, message_id=MSG_BREAKDOWN))  # two groups of one dimension: one group at a time
         return {dimension: values[0] for dimension, values in per_dimension.items()}
 
-    def _period_in(self, question: str, kind: str) -> tuple[_dt.date, _dt.date] | None:
-        """ISO day(s), a month name with or without a year, or a year after a qualifier word; None when the question states none."""
+    def _period_in(self, text: str, kind: str) -> tuple[tuple[_dt.date, _dt.date] | None, str]:
+        """(the period the question states, the question without it). `text` is the question with everything the catalogue names
+        already taken out (`_named`), so a year inside a listed name is no period. Read: ISO day(s), a year-month ("2026-12"), a month
+        name with or without a year, a bare year. Slash and dot dates are never read (day and month order is ambiguous): their digits
+        stay in the returned text, where `numeric_leftovers` refuses them. None when the question states no period."""
         lang = language.load()
+        refuse = _Stop(Answer(kind, message_id=av.MSG_REFUSED))
+        spans: list[tuple[int, int]] = []
+
+        def left(spans_: Sequence[tuple[int, int]]) -> str:
+            out = text
+            for start, end in spans_:
+                out = out[:start] + " " * (end - start) + out[end:]
+            return out
+
         days = []
-        for match in _ISO_DAY.finditer(question):
+        for match in _ISO_DAY.finditer(text):
             try:
                 year, month, day = match.groups()
                 days.append(_dt.date(int(year), int(month), int(day)))
             except ValueError:
-                raise _Stop(Answer(kind, message_id=av.MSG_REFUSED)) from None
+                raise refuse from None
+            spans.append(match.span())
+        year_months = []
+        for match in _YEAR_MONTH.finditer(left(spans)):
+            year_months.append((int(match.group(1)), int(match.group(2))))
+            spans.append(match.span())
         plain = [m for m in lang.months if m not in lang.months_capitalised_only]
         capital = [m.capitalize() for m in lang.months if m in lang.months_capitalised_only]
         month_re = re.compile(rf"\b((?i:{lang.alternatives(plain)})|{lang.alternatives(capital)})\b(?:\s+(\d{{4}})(?![\d-]))?")
-        months = list(month_re.finditer(question))
-        year_re = re.compile(rf"\b(?i:{lang.alternatives(lang.qualifier_words)})\s+(\d{{4}})(?![\d-])")
-        month_years = {m.start(2) for m in months if m.group(2)}
-        years = [m for m in year_re.finditer(question) if m.start(1) not in month_years]
-        if sum(bool(x) for x in (days, months, years)) > 1 or len(days) > 2 or len(months) > 1 or len(years) > 1:
-            raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
-        if days:
-            start, last = days[0], days[-1]
-            if last < start:
-                raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
-            return start, last + _dt.timedelta(days=1)
-        if months:
-            number = lang.months.index(months[0].group(1).casefold()) + 1
-            today = self._today()
-            year = int(months[0].group(2)) if months[0].group(2) else (today.year if number <= today.month else today.year - 1)
-            try:  # a year outside the calendar ("in 0000", "December 9999") is refused, never a crash
-                start = _dt.date(year, number, 1)
-                end = _dt.date(year + 1, 1, 1) if number == len(lang.months) else _dt.date(year, number + 1, 1)
-            except ValueError:
-                raise _Stop(Answer(kind, message_id=av.MSG_REFUSED)) from None
-            return start, end
-        if years:
-            year = int(years[0].group(1))
-            try:
-                return _dt.date(year, 1, 1), _dt.date(year + 1, 1, 1)
-            except ValueError:
-                raise _Stop(Answer(kind, message_id=av.MSG_REFUSED)) from None
-        return None
+        months = list(month_re.finditer(left(spans)))
+        spans += [match.span() for match in months]
+        years = list(_BARE_YEAR.finditer(left(spans)))
+        spans += [match.span() for match in years]
+        if sum(bool(x) for x in (days, year_months, months, years)) > 1 or len(days) > 2 or len(year_months) > 1 or len(months) > 1 \
+                or len(years) > 1:
+            raise refuse
+        rest = left(spans)
+        try:  # a year outside the calendar ("in 0000", "December 9999", "2026-13") is refused, never a crash
+            if days:
+                if days[-1] < days[0]:
+                    raise refuse
+                return (days[0], days[-1] + _dt.timedelta(days=1)), rest
+            if year_months:
+                return self._month_range(*year_months[0], len(lang.months)), rest
+            if months:
+                number = lang.months.index(months[0].group(1).casefold()) + 1
+                today = self._today()
+                year = int(months[0].group(2)) if months[0].group(2) else (today.year if number <= today.month else today.year - 1)
+                return self._month_range(year, number, len(lang.months)), rest
+            if years:
+                year = int(years[0].group(1))
+                return (_dt.date(year, 1, 1), _dt.date(year + 1, 1, 1)), rest
+        except ValueError:
+            raise refuse from None
+        return None, rest
+
+    @staticmethod
+    def _month_range(year: int, month: int, months_in_year: int) -> tuple[_dt.date, _dt.date]:
+        start = _dt.date(year, month, 1)
+        return start, (_dt.date(year + 1, 1, 1) if month == months_in_year else _dt.date(year, month + 1, 1))
 
     # ---- release checks ----------------------------------------------------------------------------------------------------
 
@@ -460,7 +486,11 @@ class AnswerEngine:
         values = self._values(call)
         specs = [m for m in cat.metrics if m.metric_id in route.metrics]
         names = [alias for m in specs for alias in m.aliases]
-        if language.load().asks_for_breakdown(question):
+        if language.numeric_leftovers(language.mask_phrases(call.rest, route.identifiers)):
+            # a number no name, parameter, period or listed value accounts for ("last 30 days", "top 5", "01/12/2026"): never a number
+            # for another period or scope; refused before any query
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+        if language.load().asks_for_breakdown(question, self._dimension_words()):
             raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))  # grouped answers are not built in G4
         # a word nothing accounts for is named first ("for Billing" is an unknown word, not an unapplied filter value)
         left = self._unexplained(question, route, call)
@@ -503,11 +533,33 @@ class AnswerEngine:
     def _unexplained(self, question: str, route: ar.Route, call: _Call) -> list[str]:
         """Words of the question that are no metric name, glossary term/synonym, listed filter value, dimension, parameter, document
         word, period word or filler word."""
-        cat, lang = self._catalogue, language.load()
-        phrases = [alias for m in cat.metrics for alias in m.aliases] + list(cat.glossary_terms) + list(self._values(call))
-        phrases += [d.id for d in cat.model.dimensions] + [m.id for m in cat.model.measures] + list(cat.parameters) + list(route.identifiers)
+        lang = language.load()
         words = (*lang.filler_words, *lang.document_words, *lang.latest_words, *self._router.text_cue_words, *self._router.exclusion_words, *self._ignore)
-        return language.unexplained_words(av.strip_period_phrases(question), phrases=phrases, words=words, explained=av.is_period_word)
+        return language.unexplained_words(av.strip_period_phrases(question), phrases=self._phrases(route, call), words=words,
+                                          explained=av.is_period_word)
+
+    def _dimension_words(self) -> list[str]:
+        """The words that name a dimension: its id (also spoken with spaces) and the pack's dimension terms and synonyms."""
+        cat = self._catalogue
+        spoken = [d.id.replace("_", " ") for d in cat.model.dimensions]
+        return [*(d.id for d in cat.model.dimensions), *spoken, *cat.dimension_words]
+
+    def _phrases(self, route: ar.Route, call: _Call) -> list[str]:
+        """Everything the catalogue names: measure names and aliases, glossary terms, listed values, dimensions, measures, parameters,
+        document ids."""
+        cat = self._catalogue
+        phrases = [alias for m in cat.metrics for alias in m.aliases] + list(cat.glossary_terms) + list(self._values(call))
+        return phrases + [d.id for d in cat.model.dimensions] + [m.id for m in cat.model.measures] + list(cat.parameters) + list(route.identifiers)
+
+    def _named(self, question: str, route: ar.Route, call: _Call) -> str:
+        """The question with every name taken out (`_phrases`) and the values of the parameters the router accepted ("concurrency 2",
+        "concurrency to 2", "concurrency=2"): what is left can only be a period, a filter value or a number nothing accounts for."""
+        lang = language.load()
+        assign = lang.alternatives(lang.assignment_words)
+        text = question
+        for name in route.parameters:
+            text = re.sub(rf"(?<![\w-]){re.escape(name)}(?:\s*=\s*|\s+(?:{assign})\s+|\s+)\d+(?:\.\d+)?", " ", text, flags=re.IGNORECASE)
+        return language.mask_phrases(text, self._phrases(route, call))
 
     def _claims(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], span: tuple[str, str] | None,
                 applied: Mapping[str, str]) -> list[av.ClaimRecord]:

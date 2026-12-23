@@ -18,6 +18,7 @@ from typing import Any, Callable, Collection, Mapping, Protocol, Sequence
 from sqlglot import exp
 
 from autorag.engine import knowledge_model as km
+from autorag.engine import language
 from autorag.engine import refresh_contract as rc
 from autorag.engine.config import get_message
 from autorag.engine.sensitive import SensitivePolicy
@@ -240,12 +241,12 @@ class PolicyGate:
         """Hidden names replaced in any spelling, also joined by _ or - in file names and links; independent of the mask setting."""
         if not hidden_names:
             return text
-        shown = km.redact_hidden(text, hidden_names)
+        shown = text
         # file names and links join words with _ or -, or nothing: match the name's words with any such gap (over-hiding is accepted)
         for name in sorted(hidden_names, key=len, reverse=True):
-            words = [re.escape(w) for w in re.split(r"[\W_]+", name) if w]
-            if words:
-                shown = re.sub(r"[\W_]*".join(words), get_message(_HIDDEN_LABEL), shown, flags=re.IGNORECASE)
+            pattern = language.restricted_name_pattern(name)
+            if pattern:
+                shown = re.sub(pattern, get_message(_HIDDEN_LABEL), shown, flags=re.IGNORECASE)
         return shown
 
     def result_table(self, principal_id: str, table: str, rows: Sequence[Mapping[str, Any]],

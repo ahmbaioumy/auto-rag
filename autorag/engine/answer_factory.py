@@ -27,6 +27,7 @@ from autorag.engine.sql_connector import ReadOnlySqlConnector
 _MASK_KEY = "privacy.mask_customer_data"
 _METRICS_KEY = "answer.metric_ids"
 _KPI_KIND = "kpi"
+_DIMENSION_KIND = "dimension"
 _MEMBER_ALIAS = "member_value"
 _SEPARATOR = "/"  # resource paths: source/schema/table/column
 
@@ -49,6 +50,15 @@ def glossary_terms(pack: Mapping[str, Any], metric_ids: Collection[str]) -> tupl
         if entry.get("kind") == _KPI_KIND and entry.get("kpi") not in wanted:
             continue
         out += [str(entry.get("term", ""))] + [str(s) for s in entry.get("synonyms_en", ()) or ()]
+    return tuple(dict.fromkeys(t.strip() for t in out if t and t.strip()))
+
+
+def dimension_terms(pack: Mapping[str, Any]) -> tuple[str, ...]:
+    """The pack glossary's English terms and synonyms of the entries that name a dimension: "by <term>" is a breakdown."""
+    out: list[str] = []
+    for entry in pack.get("glossary", ()) or ():
+        if isinstance(entry, Mapping) and entry.get("kind") == _DIMENSION_KIND:
+            out += [str(entry.get("term", ""))] + [str(s) for s in entry.get("synonyms_en", ()) or ()]
     return tuple(dict.fromkeys(t.strip() for t in out if t and t.strip()))
 
 
@@ -99,7 +109,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         metrics=metrics, model=model, parameters=mb.load_parameters(pack), pack_id=str(head.get("id", "")),
         pack_version=str(head.get("version", "")), source_id=source_id,
         dimension_values=tuple(dict.fromkeys(value for _, value in known)),
-        glossary_terms=glossary_terms(pack, metric_ids), hidden_names=hidden, members=known,
+        glossary_terms=glossary_terms(pack, metric_ids), dimension_words=dimension_terms(pack), hidden_names=hidden, members=known,
         member_reader=None if members is not None else reader, admin_notices=answerable.notices,
     )
 
