@@ -1337,16 +1337,21 @@ class RefreshCoordinator:
             }
             if structures:
                 payload[_STRUCTURE_SNAPSHOTS_NAME] = json.dumps(structures, sort_keys=True, ensure_ascii=False).encode("utf-8")
-            for carried in (_DISCOVERY_SNAPSHOT_NAME, _HIDDEN_NAMES_NAME):
+            # Every other file of the active generation is carried (read here, under the commit lock): binding proof, source
+            # reviews, hidden names, discovery snapshot and any later file survive a refresh. The two privacy files are checked.
+            for carried in self.store.active_file_names():
+                if carried in payload:
+                    continue
                 carried_bytes = read_active_file(carried)
-                if carried_bytes is not None:
-                    if carried == _HIDDEN_NAMES_NAME:
-                        loaded_names = json.loads(carried_bytes.decode("utf-8"))
-                        if not isinstance(loaded_names, list):
-                            raise ks.StoreRefusedError(_MSG_PRIVACY)
-                    else:
-                        discovery.read_snapshot(carried_bytes)
-                    payload[carried] = carried_bytes
+                if carried_bytes is None:
+                    continue
+                if carried == _HIDDEN_NAMES_NAME:
+                    loaded_names = json.loads(carried_bytes.decode("utf-8"))
+                    if not isinstance(loaded_names, list):
+                        raise ks.StoreRefusedError(_MSG_PRIVACY)
+                elif carried == _DISCOVERY_SNAPSHOT_NAME:
+                    discovery.read_snapshot(carried_bytes)
+                payload[carried] = carried_bytes
             return payload, new_marks
 
 

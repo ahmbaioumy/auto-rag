@@ -30,7 +30,7 @@ from autorag.engine import knowledge_refresh as kref
 from autorag.engine import source_review as sr
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService, EngineConfig
-from autorag.engine.knowledge_store import ITEMS_FILE_NAME, MANIFEST_NAME, KnowledgeStore, PublishResult
+from autorag.engine.knowledge_store import KnowledgeStore, PublishResult
 from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
 
 SNAPSHOT_FILE = kref._DISCOVERY_SNAPSHOT_NAME  # noqa: SLF001 - one stored name for the whole app
@@ -164,20 +164,16 @@ def _plan_tables(snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, 
 def republish(store: KnowledgeStore, generation: int | None, *, add_items: Sequence[km.KnowledgeItem] = (),
               add_files: Mapping[str, bytes] | None = None, build_started_at: float | None = None) -> PublishResult:
     """Publish `generation` again with every file it holds and its watermarks, plus `add_files` (same name = replaced) and
-    `add_items` (same id = replaced). Refused with MSG-SEC-13 (nothing changed) when another generation is active at commit time (seam 7)."""
+    `add_items` (same id = replaced). The files and watermarks are carried by the store UNDER its commit lock, after it checked
+    that `generation` is still the active one; otherwise MSG-SEC-13 and nothing changes (seam 7)."""
     if generation is None:
         raise BuildFailed("confirm", "NoGeneration")
-    folder = store.gen_dir(generation)
     with store.reader_for(generation) as reader:
         items = reader.read_items()
-        listed = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))["files"]
-        files = {str(n): reader.read_file(str(n)) for n in dict(listed) if str(n) not in (MANIFEST_NAME, ITEMS_FILE_NAME)}
-    files.update(add_files or {})
     new = {i.item_id: i for i in add_items}
     kept = [i for i in items if i.item_id not in new]
-    return store.publish_items([*kept, *new.values()], watermarks=store.watermarks(generation) or None,
-                               hidden_names=read_hidden_names(store, generation), files=files, expected_generation=generation,
-                               build_started_at=build_started_at)
+    return store.publish_items([*kept, *new.values()], hidden_names=read_hidden_names(store, generation), files=dict(add_files or {}),
+                               expected_generation=generation, keep_active_files=True, build_started_at=build_started_at)
 
 
 def allowed_tables(snapshot: discovery.Snapshot, hidden_names: Sequence[str] | frozenset[str] = ()) -> tuple[str, ...]:
