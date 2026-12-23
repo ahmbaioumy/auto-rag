@@ -302,7 +302,9 @@ def _calendar_month(period: tuple[str, str]) -> str | None:
 
 def _period_ok(text: str, period: tuple[str, str] | None) -> bool:
     days, months = _days(text), [m.casefold() for m in _patterns().month.findall(text)]
-    if _patterns().relative.search(text):
+    latest_spans = language.phrase_spans(text, language.load().latest_words)
+    relative_text = language.blank(text, latest_spans)
+    if _patterns().relative.search(relative_text):
         return False
     if not days and not months:
         return True
@@ -325,8 +327,14 @@ def qualifiers_ok(text: str, *, period: tuple[str, str] | None, filters: Sequenc
     is one applied value, so neither its digits (a period) nor its first word ("for Team") is read as something else."""
     applied = {str(v).casefold() for _, v in filters}
     allowed = applied | {n.casefold() for n in names}
-    if any(v.casefold() not in allowed and _word_in(v, text) for v in map(str, known_values)):
-        return False
+    fillers = set(language.load().filler_words)
+    for value in map(str, known_values):
+        if value.casefold() in allowed:
+            continue
+        for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", text, re.IGNORECASE):
+            if match.group(0).islower() and match.group(0).casefold() in fillers:
+                continue
+            return False
     pairs = {(k.casefold(), str(v).casefold()) for k, v in filters}
     if any((k.casefold(), v.casefold()) not in pairs for k, v in _ASSIGNED.findall(text)):
         return False

@@ -16,7 +16,7 @@ grouping_exceptions: ["cent"]
 # scope could be given.
 filler_words: ["a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "from", "with", "is", "are",
   "was", "were", "be", "been", "do", "does", "did", "what", "which", "who", "how", "when", "where",
-  "why", "many", "much", "show", "give", "list", "tell", "report", "return", "me", "my", "our", "we",
+  "why", "many", "much", "show", "give", "list", "tell", "report", "return", "me", "us", "my", "our", "we",
   "you", "it", "its", "this", "that", "these", "those", "there", "has", "have", "had", "can", "could",
   "will", "would", "please", "all", "any", "across", "during", "between", "period"]
 # Punctuation that carries no meaning in a measure question: sentence marks, straight and curly quotes, round brackets. An

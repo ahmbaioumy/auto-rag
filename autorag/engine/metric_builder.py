@@ -269,7 +269,9 @@ def _expectations(spec: MetricSpec, model: mg.Model, request: mg.Request) -> dic
     for item in request.filters:
         dimension = dimensions.get(item.dimension)
         if dimension is not None:
-            predicates.append(_plain(exp.EQ(this=exp.column(dimension.column), expression=exp.Literal.string(item.value))))
+            actual = exp.Lower(this=exp.Trim(this=exp.column(dimension.column)))
+            expected = exp.Lower(this=exp.Trim(this=exp.Literal.string(item.value.strip())))
+            predicates.append(_plain(exp.EQ(this=actual, expression=expected)))
     return {
         "expected_aggregations": aggregations,
         "measure_columns": sorted({m.column for m in measures.values()}),

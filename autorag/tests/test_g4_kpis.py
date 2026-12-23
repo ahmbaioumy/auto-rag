@@ -266,7 +266,8 @@ class MemberTests(unittest.TestCase):
         conn.execute('CREATE TABLE obs (row_id TEXT, day TEXT, queue TEXT, "group" TEXT, customer TEXT, talk_time INTEGER)')
         conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?)", [
             ("R1", "2026-12-02", "North", "Gold", "Ivo Brandt", 1), ("R2", "2026-12-03", "South", "Silver", "Ivo Brandt", 2),
-            ("R3", "2026-12-04", "North", "Cora Nilsen", "Ivo Brandt", 3)])
+            ("R3", "2026-12-04", "North", "Cora Nilsen", "Ivo Brandt", 3),
+            ("R4", "2026-12-05", "NORTH ", "Gold", "Ivo Brandt", 4)])
         conn.commit()
         conn.close()
         service = ConfigService()

@@ -85,7 +85,7 @@ _INTEGER_TYPES = frozenset({"int", "integer", "bigint", "smallint", "tinyint", "
 _NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "numeric", "money", "smallmoney"}
 _OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier"})
 _SUMMING = frozenset({"SUM", "AVG"})
-_COMPLETE, _SAMPLE = "complete", "sample"
+_COMPLETE, _SAMPLE, _UNKNOWN = "complete", "sample", "unknown"
 MSG_INCOMPLETE = "MSG-SEM-03"
 MSG_UNKNOWN_TYPE = "MSG-SEM-08"
 REASON_COMPLETENESS = "incompatible_completeness"
@@ -120,6 +120,7 @@ class Table:
     time_unit: str | None = None
     label: str = ""
     completeness: str = _COMPLETE  # "complete" or "sample" (SEMANTIC_CONTRACT fact declaration, R7)
+    entity_columns: tuple[str, ...] | None = None  # explicit proof of the stable entity grain for stock-level measures
 
 
 @dataclass(frozen=True)
@@ -748,6 +749,8 @@ def _check_completeness(world: _World, request: Request, blocks: list[_Block], a
         return ()
     if kinds == {_SAMPLE} and _is_rate(ast):
         return (_SAMPLE,)
+    if kinds <= {_COMPLETE, _UNKNOWN} and _UNKNOWN in kinds:
+        return ("completeness not confirmed",)
     names = [n for n in _names(ast) if n in world.measures]
     fields = (("metric_a", request.metric), ("metric_b", names[-1] if names else request.metric),
               ("table_a", tables[0]), ("table_b", tables[-1]))
@@ -907,7 +910,7 @@ class _Built:
     def __init__(self, world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> None:
         self.world, self.request, self.block, self.where_ast = world, request, block, where_ast
 
-    def _conditions(self, scope: _Scope) -> list[exp.Expression]:
+    def _conditions(self, scope: _Scope, *, include_filters: bool = True) -> list[exp.Expression]:
         table = self.world.tables[self.block.table]
         conditions: list[exp.Expression] = []
         if self.request.period is not None and table.time_column is not None:
@@ -915,8 +918,11 @@ class _Built:
             start, end = self.request.period
             conditions.append(exp.GTE(this=column, expression=_day(start)))
             conditions.append(exp.LT(this=column.copy(), expression=_day(end)))
-        for item in self.request.filters:
-            conditions.append(exp.EQ(this=scope.ref(item.dimension), expression=exp.Literal.string(item.value)))
+        if include_filters:
+            for item in self.request.filters:
+                actual = exp.Lower(this=exp.Trim(this=scope.ref(item.dimension)))
+                expected = exp.Lower(this=exp.Trim(this=exp.Literal.string(item.value.strip())))
+                conditions.append(exp.EQ(this=actual, expression=expected))
         if self.where_ast is not None:
             conditions.append(_Compiler(scope.ref).sql(self.where_ast))
         for name, predicate in self.request.row_filters:
@@ -934,7 +940,7 @@ class _Built:
         `group_names` are the output names of the group columns (one per `request.group_by`)."""
         block, request, world = self.block, self.request, self.world
         scope = _Scope(world, block.table, request.metric)
-        conditions = self._conditions(scope)
+        conditions = self._conditions(scope, include_filters=block.semi is None)
         group_refs = [scope.ref(name, purpose="group") for name in request.group_by]
         needed = sorted({n for term in block.terms for n in _names(term.node) if n in world.dimensions})
         if block.semi is None:
@@ -956,8 +962,18 @@ class _Built:
         table = world.tables[block.table]
         names = world.names
         alias = world.alias_of(table.name)  # what the columns of this table are called inside the plan
-        entity = [c for c in table.grain if c != table.time_column]
-        wanted = [*request.group_by, *(n for n in needed if n not in request.group_by)]
+        if table.time_column is None or table.time_column not in table.grain:
+            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+        entity_columns = table.entity_columns or tuple(dict.fromkeys(
+            dimension.column for dimension in world.dimensions.values()
+            if dimension.table == table.name and dimension.column in table.grain and dimension.column != table.time_column
+        ))
+        if not entity_columns or any(column not in table.grain or column == table.time_column for column in entity_columns):
+            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+        entity = list(entity_columns)
+        filter_dimensions = [item.dimension for item in request.filters]
+        wanted = [*request.group_by, *filter_dimensions,
+                  *(n for n in needed if n not in request.group_by and n not in filter_dimensions)]
         foreign = {n: names.indexed(_DIM_PREFIX, 1) for n in wanted if world.column_home(n)[0] != block.table}
         foreign_refs = [exp.alias_(scope.ref(n), name) for n, name in foreign.items()]
         used_measures = sorted({n for t in block.terms for n in _names(t.node) if n in world.measures})
@@ -1001,6 +1017,10 @@ class _Built:
         group_refs = [outer_scope.ref(name, purpose="group") for name in request.group_by]
         dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
         outer = exp.select(*dims, *projections(outer_scope.ref)).from_(inner.subquery(alias))
+        for item in request.filters:
+            actual = exp.Lower(this=exp.Trim(this=outer_scope.ref(item.dimension)))
+            expected = exp.Lower(this=exp.Trim(this=exp.Literal.string(item.value.strip())))
+            outer = outer.where(exp.EQ(this=actual, expression=expected))
         return outer.group_by(*[ref.copy() for ref in group_refs]) if group_refs else outer
 
     def single(self, lifted: Any) -> exp.Select:

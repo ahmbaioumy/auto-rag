@@ -469,6 +469,27 @@ class EndToEndTests(unittest.TestCase):
         world.ask("What is the current AHT?")
         self.assertEqual(len(world.sql), 2)
 
+    def test_latest_measure_uses_the_newest_day_with_data(self) -> None:
+        for word, question in (("latest", "What is latest AHT?"), ("current", "What is the current AHT?"),
+                               ("now", "What is AHT now?"), ("today", "What is AHT today?")):
+            world = World(self, rows=(("R3", "2026-12-04", "Tier1", 5, 100, 10, 20),))
+            out = world.ask(question)
+            self.assertEqual((out.text, out.period, out.scope),
+                             ("Average handle time: 20.00 seconds", ("2026-12-04", "2026-12-05"),
+                              "Filters used: none. Period used: 2026-12-04 - 2026-12-04."), word)
+
+    def test_partial_period_names_visible_data_range_without_claiming_completeness(self) -> None:
+        world = World(self)
+        out = world.ask("What is AHT in December 2026?")
+        self.assertEqual(out.period, ("2026-12-01", "2027-01-01"))
+        self.assertIn("data from 2026-12-02 to 2026-12-03; completeness not confirmed", out.scope.casefold())
+
+    def test_ratio_with_empty_numerator_rows_refuses_and_reports_both_sides(self) -> None:
+        world = World(self, rows=(("R3", "2026-12-04", "Tier1", 10, None, 10, 20),))
+        out = world.ask("What is AHT?")
+        self.assertEqual((out.text, out.message_id, out.labels),
+                         ("", "MSG-SEM-01", ("numerator empty rows: 1", "denominator empty rows: 0")), world.sql)
+
     def test_repeat_number_question_runs_live_after_authorization(self) -> None:
         world = World(self)
         first, second = world.ask("What is AHT?"), world.ask("What is AHT?")
@@ -495,6 +516,33 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((out.text, out.message_id, world.sql), ("", "MSG-SEM-01", []))
         self.assertEqual(world.ask("What is AHT?", filters=(mg.Filter("team", "tier1"),)).message_id, "MSG-SEM-01")  # exact spelling only
         self.assertEqual(world.ask("What is AHT?", filters=(mg.Filter("team", "Tier1"),)).text, "Average handle time: 90.00 seconds")
+
+    def test_lowercase_us_is_filler_but_catalogued_uppercase_us_is_a_filter(self) -> None:
+        world = World(self, values=("US", "Tier1"), rows=(("R3", "2026-12-04", "US", 5, 100, 10, 20),))
+        filler = world.ask("show us the AHT")
+        self.assertEqual((filler.text, filler.filters), ("Average handle time: 66.50 seconds", ()),
+                         (filler.message_id, filler.refused_words, filler.message, world.sql))
+        named = world.ask("What is AHT for US?")
+        self.assertEqual((named.text, named.filters), ("Average handle time: 20.00 seconds", (("team", "US"),)))
+
+    def test_a_member_shared_by_two_dimensions_is_not_assigned_to_one(self) -> None:
+        world = World(self, values=("US",))
+        model = world.engine._catalogue.model
+        dimensions = (mg.Dimension("country", "obs", "team", column_type="nvarchar"),
+                      mg.Dimension("team", "obs", "team", column_type="nvarchar"))
+        world.engine._catalogue = dataclasses.replace(
+            world.engine._catalogue, model=dataclasses.replace(model, dimensions=dimensions),
+            members=(("country", "US"), ("team", "US")))
+        out = world.ask("What is AHT for US?")
+        self.assertEqual((out.text, out.message_id, out.labels, world.sql), ("", ae.MSG_BREAKDOWN, ("country", "team"), []))
+
+    def test_case_and_outer_space_member_spellings_filter_as_one_member(self) -> None:
+        rows = (("R3", "2026-12-04", "TIER1", 5, 100, 10, 20),
+                ("R4", "2026-12-05", "Tier1 ", 10, 200, 10, 20))
+        world = World(self, values=("Tier1", "TIER1", "Tier1 ", "Tier2"), rows=rows)
+        out = world.ask("What is AHT for Tier1?")
+        self.assertEqual((out.text, out.filters), ("Average handle time: 48.00 seconds", (("team", "Tier1"),)),
+                         (out.message_id, out.message, world.sql))
 
     def test_a_catalogue_without_values_refuses_every_filter(self) -> None:
         world = World(self, values=())

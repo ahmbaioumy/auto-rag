@@ -1309,7 +1309,8 @@ class TestColumnsOutsideAggregatesMustBeGroupColumns(unittest.TestCase):
             tables=(
                 mg.Table("facts", ("id",), time_column="day", time_unit="day"), mg.Table("regions", ("id",)),
                 mg.Table("refunds", ("id",), time_column="day", time_unit="day"),
-                mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"),
+                mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day",
+                         entity_columns=("account_id",)),
             ),
             measures=(
                 mg.Measure("amount", "facts", "amount", additivity="additive"), mg.Measure("back", "facts", "back", additivity="additive"), mg.Measure("refund", "refunds", "refund", additivity="additive"),

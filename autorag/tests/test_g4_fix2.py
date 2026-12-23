@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import datetime as dt
 import re
 import sqlite3
 import tempfile
@@ -315,6 +316,45 @@ class DeepReadTests(unittest.TestCase):
     def test_30_a_non_ascii_row_rule_value_is_a_plain_string(self) -> None:
         literal = pg._literal("Zo\u00eb")
         self.assertEqual(literal.sql(dialect="sqlite"), "'Zo\u00eb'")
+
+
+class StockGuardTests(unittest.TestCase):
+    def test_stock_member_filter_applies_after_last_day_per_entity(self) -> None:
+        model = mg.Model(
+            tables=(mg.Table("snapshots", ("queue", "day"), time_column="day", time_unit="day", entity_columns=("queue",)),),
+            measures=(mg.Measure("backlog", "snapshots", "level", "semi_additive:last", column_type="int"),),
+            dimensions=(mg.Dimension("status", "snapshots", "status", column_type="nvarchar"),),
+            links=(), time_units=("day",),
+        )
+        request = mg.Request(metric="BACKLOG", formula="SUM(backlog)",
+                             period=(dt.date(2026, 11, 1), dt.date(2026, 12, 1)),
+                             filters=(mg.Filter("status", "Escalated"),))
+        decision = mg.plan_metric(model, request, dialect="sqlite")
+        self.assertTrue(decision.allowed, decision.message)
+        with sqlite3.connect(":memory:") as conn:
+            conn.execute("CREATE TABLE snapshots (queue TEXT, day TEXT, status TEXT, level INTEGER)")
+            conn.executemany("INSERT INTO snapshots VALUES (?, ?, ?, ?)", (
+                ("A", "2026-11-01", "Escalated", 50), ("A", "2026-11-30", "Normal", 0),
+                ("B", "2026-11-01", "Escalated", 3), ("B", "2026-11-30", "Escalated", 2),
+            ))
+            value = conn.execute(decision.sql("sqlite")).fetchone()[0]
+        self.assertEqual(value, 2)
+        unproven = dataclasses.replace(
+            model, tables=(mg.Table("snapshots", ("snapshot_id", "day"), time_column="day", time_unit="day"),))
+        refused = mg.plan_metric(unproven, request, dialect="sqlite")
+        self.assertFalse(refused.allowed)
+
+
+class CompletenessEvidenceTests(unittest.TestCase):
+    def test_unknown_completeness_is_labelled(self) -> None:
+        model = mg.Model(
+            tables=(mg.Table("facts", ("row_id",), completeness="unknown"),),
+            measures=(mg.Measure("amount", "facts", "amount", "additive", column_type="int"),),
+            dimensions=(), links=(),
+        )
+        decision = mg.plan_metric(model, mg.Request(metric="TOTAL", formula="SUM(amount)"), dialect="sqlite")
+        self.assertTrue(decision.allowed, decision.message)
+        self.assertIn("completeness not confirmed", decision.notes)
 
 
 if __name__ == "__main__":

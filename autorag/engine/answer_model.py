@@ -36,6 +36,7 @@ _WORDS = re.compile(r"\W+")
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # admin-queue kinds and reasons
 Q_LINK, Q_BINDING, Q_TIME, Q_NAME, Q_TYPE = "link", "binding", "time_column", "name", "column_type"
+Q_COMPLETENESS = "completeness"
 R_NOT_PROVEN, R_SHAPE, R_PARENT_KEY, R_COLUMN = "not_proven", "not_single_many_to_one", "parent_not_unique", "column_not_checked"
 R_NO_PROOF, R_ADMIN_UNUSABLE, R_SEVERAL_DATES, R_NAME_CLASH = "binding_not_proven", "admin_choice_not_usable", "several_date_columns", "name_clash"
 R_TYPE_MIXED = "mixed_values"
@@ -178,7 +179,9 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     taken |= {_norm(str(k.get("id"))) for k in pack.get("kpis") or () if isinstance(k, Mapping)}
     keyed = joined | {(t, c) for t, sets in keys.items() for k in sets for c in k} | {(m.table, m.column) for m in measures}
     dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items)
-    tables = tuple(_table(name, info, keys, usable, chosen, settings, admin_items) for name, info in names.values())
+    declared_completeness = pack.get("table_completeness") if isinstance(pack.get("table_completeness"), Mapping) else {}
+    tables = tuple(_table(name, info, keys, usable, chosen, settings, admin_items, declared_completeness)
+                   for name, info in names.values())
     model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units)
     fingerprint = km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
     bound = tuple(p for p in (proof.bound if proof is not None else ()) if any(m.id == p.subject for m in measures))
@@ -316,7 +319,7 @@ def _dimensions(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Ma
 
 def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[str, ...]]],
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], chosen: Mapping[tuple[str, str], Confirmation],
-           settings: _Settings, admin_items: list[AdminRecord]) -> mg.Table:
+           settings: _Settings, admin_items: list[AdminRecord], declared_completeness: Mapping[str, Any]) -> mg.Table:
     """Rules 4 and 5: grain = the first proven key, () without one (such a table is never a parent: rule 2 needs the key). Exactly one
     usable date column is the time column; several wait for the admin's choice, so a period question is refused until then."""
     dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types]  # noqa: SLF001
@@ -325,4 +328,10 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
     if time is None and len(dated) > 1:
         admin_items.append(AdminRecord(Q_TIME, name, R_SEVERAL_DATES, choices=tuple(dated)))
     grain = keys.get(name, [()])[0]
-    return mg.Table(name, grain, time_column=time, time_unit=settings.time_units[0] if time else None, label=info.name)
+    confirmation = chosen.get((Q_COMPLETENESS, name))
+    completeness = confirmation.choice if confirmation and confirmation.choice in ("complete", "sample") else declared_completeness.get(name)
+    if completeness not in ("complete", "sample"):
+        completeness = "unknown"
+        admin_items.append(AdminRecord(Q_COMPLETENESS, name, "not_confirmed", choices=("complete", "sample")))
+    return mg.Table(name, grain, time_column=time, time_unit=settings.time_units[0] if time else None,
+                    label=info.name, completeness=completeness)

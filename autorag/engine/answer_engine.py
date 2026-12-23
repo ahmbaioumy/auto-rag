@@ -27,6 +27,7 @@ from sqlglot import expressions as exp
 
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
+from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import language
 from autorag.engine import metric_builder as mb
@@ -113,6 +114,7 @@ class Answer:
     period: tuple[str, str] | None = None  # the half-open period the query applied (None = all dates)
     period_default: bool = False  # the app chose that period itself (a default), the user did not ask for it
     scope: str = ""  # the catalogue sentence that states them
+    data_range: tuple[str, str] | None = None  # inclusive first and last visible data days when a requested period is partial
     refused_words: tuple[str, ...] = ()  # the words MSG-SEM-09 names (already cleaned of hidden names and contact values)
     row_limited: bool = False  # the number counts only the rows this user may see (ACL row rule)
     source_lines: tuple[SourceLine, ...] = ()  # point G: where each number came from (released data answers only)
@@ -370,7 +372,10 @@ class AnswerEngine:
         elif not out.message and out.message_id:  # any other catalogue id (e.g. a G5 freshness id): its text when it needs no field
             out = replace(out, message=_fieldless_text(out.message_id))
         if out.filters is not None:
-            out = replace(out, scope=_scope(out))
+            scope = _scope(out)
+            if out.data_range is not None:
+                scope += f" Data from {out.data_range[0]} to {out.data_range[1]}; completeness not confirmed."
+            out = replace(out, scope=scope)
         if out.source_lines:
             filters, period = _filters_text(out), _period_text(out)
             lines = tuple(replace(line, filters=filters, period=period) for line in out.source_lines)
@@ -439,6 +444,12 @@ class AnswerEngine:
         if self._definition_request(question, route):
             route = self._definition_text_route(question, [p.passage_id for p in passages])
         builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
+        if builds and period is None and language.load().asks_for_latest(question):
+            period = self._latest_period(builds, principal_id)
+            if period is None:
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+            span = (period[0].isoformat(), period[1].isoformat())
+            builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         found = self._passages(route, question, principal_id, passages, items)
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
         if not resources or not self._gate.check(principal_id, resources).allowed:
@@ -455,10 +466,14 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=stale))
         scope: dict[str, Any] = {}
         if builds:  # a data answer always states the filters, the period and any row limit the query used
+            data_range = self._partial_data_range(builds, principal_id, period) if period is not None else None
             scope = {"filters": tuple(sorted((k, str(v)) for k, v in applied.items())), "period": span, "period_default": default_period,
-                     "row_limited": any(built.row_limited for _, built in builds)}
+                     "row_limited": any(built.row_limited for _, built in builds), "data_range": data_range}
             if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
                 raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))  # the row rule lets no row through: never a number, not even 0
+        empty_labels = self._empty_ratio_labels(builds)
+        if empty_labels:
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, labels=empty_labels, **scope))
         claims = self._claims(builds, span, applied, call)
         if builds and (not (claims or call.masked) or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
             self._rows_visible(route, builds, principal_id, period, scope)
@@ -565,7 +580,7 @@ class AnswerEngine:
             if period is not None and tuple(period) != found:
                 raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
             period, default_period = found, False
-        named, member_spans = self._members_in(question, kind, call)
+        named, member_spans = self._members_in(question, kind, call, first)
         call.consumed = spans + member_spans
         given = {f.dimension: str(f.value) for f in filters}
         for dimension, value in named.items():
@@ -574,17 +589,49 @@ class AnswerEngine:
         merged = {**given, **named}
         return period, tuple(mg.Filter(d, v) for d, v in merged.items()), default_period
 
-    def _members_in(self, question: str, kind: str, call: _Call) -> tuple[dict[str, str], list[tuple[int, int]]]:
+    def _members_in(self, question: str, kind: str, call: _Call, route: ar.Route) -> tuple[dict[str, str], list[tuple[int, int]]]:
         """(dimension -> the member the question names, where each named member stands). A member written as an assignment of its
         own dimension ("team=Tier1") also consumes the "team=" before it."""
         lang = language.load()
         exclusion = lang.alternatives(self._router.exclusion_words)
         article = lang.alternatives(lang.article_words)
-        taken: list[tuple[int, int]] = []
-        per_dimension: dict[str, list[str]] = {}
-        for dimension, value in sorted(call.members, key=lambda pair: (-len(pair[1]), pair)):
+        qualifiers = lang.alternatives(lang.qualifier_words)
+        asked = set(route.metrics)
+        measure_aliases = [alias for metric in self._catalogue.metrics if metric.metric_id in asked for alias in metric.aliases]
+        measure_spans = language.phrase_spans(question, measure_aliases)
+        dimensions = lang.alternatives(self._dimension_words())
+        candidates: dict[tuple[int, int], set[str]] = {}
+        for dimension, value in call.members:
             for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
                 start, end = match.span()
+                if any(start < b and a < end for a, b in measure_spans):
+                    continue
+                prefix = question[:start]
+                explicit = re.search(rf"(?<![\w-])(?:{dimensions})\s+$", prefix, re.IGNORECASE)
+                qualified = re.search(rf"(?<![\w-])(?:{qualifiers})\s+(?:(?:{article})\s+)?$", prefix, re.IGNORECASE)
+                if match.group(0) != value and not explicit and not qualified:
+                    continue
+                candidates.setdefault(match.span(), set()).add(dimension)
+        ambiguous = next((found for found in candidates.values() if len(found) > 1), None)
+        if ambiguous is not None:
+            raise _Stop(Answer(kind, message_id=MSG_BREAKDOWN, labels=tuple(sorted(ambiguous))))
+        taken: list[tuple[int, int]] = []
+        per_dimension: dict[str, list[str]] = {}
+        canonical_members: dict[tuple[str, str], tuple[str, str]] = {}
+        for dimension, raw_value in call.members:
+            value = raw_value.strip()
+            if value:
+                canonical_members.setdefault((dimension, value.casefold()), (dimension, value))
+        for dimension, value in sorted(canonical_members.values(), key=lambda pair: (-len(pair[1]), pair)):
+            for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
+                start, end = match.span()
+                if any(start < b and a < end for a, b in measure_spans):
+                    continue
+                prefix = question[:start]
+                explicit = re.search(rf"(?<![\w-])(?:{dimensions})\s+$", prefix, re.IGNORECASE)
+                qualified = re.search(rf"(?<![\w-])(?:{qualifiers})\s+(?:(?:{article})\s+)?$", prefix, re.IGNORECASE)
+                if match.group(0) != value and not explicit and not qualified:
+                    continue
                 if any(start < b and a < end for a, b in taken):
                     continue
                 taken.append((start, end))
@@ -592,7 +639,7 @@ class AnswerEngine:
                 if assigned:
                     taken.append((assigned.start(), start))
                 spoken_dimension = dimension.replace("_", " ")
-                applied = re.search(rf"(?<![\w-]){re.escape(spoken_dimension)}\s+$", question[:start], re.IGNORECASE)
+                applied = explicit or re.search(rf"(?<![\w-]){re.escape(spoken_dimension)}\s+$", question[:start], re.IGNORECASE)
                 if applied:
                     taken.append((applied.start(), start))
                 if re.search(rf"\b(?:{exclusion})\s+(?:(?:{article})\s+)?$", question[:start], re.IGNORECASE):
@@ -700,6 +747,117 @@ class AnswerEngine:
         source = self._catalogue.source_id
         tables = dict.fromkeys(table for _, built in builds for table in built.certificate.get("home_facts", ()))
         return {table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}") for table in tables}
+
+    def _latest_period(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str) -> tuple[_dt.date, _dt.date] | None:
+        """Resolve a latest-data request to one row-right-filtered day on a single daily fact table."""
+        table_names = {name for _, built in builds for name in built.certificate.get("home_facts", ())}
+        if len(table_names) != 1:
+            return None
+        table_name = next(iter(table_names))
+        table = next((item for item in self._catalogue.model.tables if item.name == table_name), None)
+        if table is None or table.time_column is None or table.time_unit != "day":
+            return None
+        source = self._catalogue.source_id
+        row_filter = self._gate.row_filter(principal_id, f"{source}/{table_name.replace('.', '/')}")
+        query = exp.select(exp.Max(this=exp.column(table.time_column)).as_("latest_day")).from_(exp.table_(table_name))
+        if row_filter is not None:
+            query = query.where(row_filter)
+        decision = mg.Decision(True, plan=query, columns=("latest_day",))
+        rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
+        if not rows or rows[0].get("latest_day") is None:
+            return None
+        day = _dt.date.fromisoformat(str(rows[0]["latest_day"])[:10])
+        return day, day + _dt.timedelta(days=1)
+
+    def _partial_data_range(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                            period: tuple[_dt.date, _dt.date]) -> tuple[str, str] | None:
+        """Report visible outer dates only when a requested daily period is partial; this does not check interior gaps."""
+        table_names = {name for _, built in builds for name in built.certificate.get("home_facts", ())}
+        if not table_names:
+            return None
+        ranges: list[tuple[_dt.date, _dt.date]] = []
+        for table_name in sorted(table_names):
+            table = next((item for item in self._catalogue.model.tables if item.name == table_name), None)
+            if table is None or table.time_column is None or table.time_unit != "day":
+                return None
+            query = exp.select(exp.Min(this=exp.column(table.time_column)).as_("first_day"),
+                               exp.Max(this=exp.column(table.time_column)).as_("last_day")).from_(exp.table_(table_name))
+            query = query.where(exp.GTE(this=exp.column(table.time_column), expression=mg._day(period[0])))
+            query = query.where(exp.LT(this=exp.column(table.time_column), expression=mg._day(period[1])))
+            row_filter = self._gate.row_filter(
+                principal_id, f"{self._catalogue.source_id}/{table_name.replace('.', '/')}"
+            )
+            if row_filter is not None:
+                query = query.where(row_filter)
+            decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("first_day", "last_day"))
+            rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
+            if not rows or rows[0].get("first_day") is None or rows[0].get("last_day") is None:
+                continue
+            ranges.append((_dt.date.fromisoformat(str(rows[0]["first_day"])[:10]),
+                           _dt.date.fromisoformat(str(rows[0]["last_day"])[:10])))
+        if not ranges:
+            return None
+        first = max(item[0] for item in ranges)
+        last = min(item[1] for item in ranges)
+        if first <= period[0] and last + _dt.timedelta(days=1) >= period[1]:
+            return None
+        return first.isoformat(), last.isoformat()
+
+    def _empty_ratio_labels(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[str, ...]:
+        """Count NULL-bearing rows on each ratio side using the certified query's joins, filters, period, and row rights."""
+        labels: list[str] = []
+        measures = {item.id: item for item in self._catalogue.model.measures}
+        dimensions = tuple(item.id for item in self._catalogue.model.dimensions)
+        for spec, built in builds:
+            checked = fa.check_formula(spec.formula, measures=measures, dimensions=dimensions, where=spec.where,
+                                       parameters=self._catalogue.parameters, parameter_values=self._catalogue.parameters)
+            tree = checked.ast
+            if tree is None or tree.get("t") != "div":
+                continue
+            side_counts: list[int] = []
+            for side in tree.get("a", ()):
+                names: set[str] = set()
+
+                def collect(node: object) -> None:
+                    if isinstance(node, dict):
+                        if node.get("t") == "col" and node.get("n") in measures:
+                            names.add(str(node["n"]))
+                        for child in node.values():
+                            if isinstance(child, (dict, list, tuple)):
+                                collect(child)
+                    elif isinstance(node, (list, tuple)):
+                        for child in node:
+                            collect(child)
+
+                collect(side)
+                columns = [measures[name].column for name in sorted(names)]
+                if not columns or built.decision.plan is None:
+                    side_counts.append(0)
+                    continue
+                query = built.decision.plan.copy()
+                source_columns = [next((item.copy() for item in query.find_all(exp.Column)
+                                        if item.name.casefold() == column.casefold()), None) for column in columns]
+                query.set("expressions", [exp.Count(this=exp.Star()).as_("empty_rows")])
+                query.set("group", None)
+                query.set("having", None)
+                nulls: list[exp.Expression] = []
+                for found in source_columns:
+                    if found is None:
+                        continue
+                    nulls.append(exp.Is(this=found, expression=exp.Null()))
+                if not nulls:
+                    side_counts.append(0)
+                    continue
+                condition = nulls[0]
+                for empty in nulls[1:]:
+                    condition = exp.Or(this=condition, expression=empty)
+                query = query.where(condition)
+                decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("empty_rows",))
+                rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
+                side_counts.append(int(rows[0]["empty_rows"]) if rows and rows[0].get("empty_rows") is not None else 0)
+            if len(side_counts) == 2 and any(side_counts):
+                labels.extend((f"numerator empty rows: {side_counts[0]}", f"denominator empty rows: {side_counts[1]}"))
+        return tuple(labels)
 
     def _rows_visible(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                       period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:

@@ -127,8 +127,13 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         result = release(raw) if release is not None else ae.release_result(raw, {}, policy=build_policy(ConfigService().load()), audit=None)
         released = {str(after.get(_MEMBER_ALIAS)) for before, after in zip(raw, result)
                     if before.get(_MEMBER_ALIAS) is not None and after.get(_MEMBER_ALIAS) == before.get(_MEMBER_ALIAS)}
-        values = {value.strip() for value in released} - {""}
-        visible = sorted(v for v in values if not hidden_names or pg.PolicyGate.redact_names(v, hidden_names) == v)
+        values: dict[str, str] = {}
+        for value in sorted(released, key=lambda raw: (raw.strip().casefold(), raw.strip().isupper() or raw.strip().islower(), raw.strip())):
+            cleaned = value.strip()
+            if cleaned:
+                values.setdefault(cleaned.casefold(), cleaned)
+        visible = sorted((v for v in values.values() if not hidden_names or pg.PolicyGate.redact_names(v, hidden_names) == v),
+                         key=lambda value: (value.casefold(), value))
         found += [(dim.id, value) for value in visible]
     return tuple(found)
 
