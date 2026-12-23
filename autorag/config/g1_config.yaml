@@ -263,6 +263,13 @@ answer_model:
   dimension_types: [char, nchar, varchar, nvarchar, text]
   # Ranked column proposals per unbound pack field in the admin queue.
   max_binding_proposals: 3
+  # Binding proof (M1b, rule 7c; share threshold = auto_build.rule_match_share, terms = auto_build.max_rule_terms):
+  # columns tried per pack field, ranked by name;
+  binding_candidates_per_field: 6
+  # assignments of columns to one rule's fields that may be measured; more = a question for the admin, never a partial result;
+  binding_max_assignments: 1000
+  # rows that hold with a non-zero total needed before a rule proves anything.
+  binding_min_informative_rows: 20
 
 discovery_report:
   # Engine-internal (not admin-editable): file naming, page structure and style of the owner report (WO-G2-DISC S4).
