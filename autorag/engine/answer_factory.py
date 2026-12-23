@@ -22,7 +22,7 @@ from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore
 from autorag.engine.sensitive import build_policy
-from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
 
 _MASK_KEY = "privacy.mask_customer_data"
 _METRICS_KEY = "answer.metric_ids"
@@ -119,6 +119,9 @@ def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], mode
                  entrypoint: rc.AnswerEntrypoint, hidden_names: Sequence[str] = (),
                  members: Sequence[tuple[str, str]] | None = None,
                  today: Callable[[], _dt.date] = _dt.date.today) -> ae.AnswerEngine:
+    status = connector.test_connection()
+    if not status.ok:
+        raise ConnectorSecurityError(status.message)
     catalogue = build_catalogue(config_service=config_service, pack=pack, model=model, source_id=source_id, connector=connector,
                                 gate=gate, hidden_names=hidden_names, members=members)
     return ae.AnswerEngine(gate=gate, cache=pg.AnswerCache(), entrypoint=entrypoint, store=store, connector=connector, egress=egress,

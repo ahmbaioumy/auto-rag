@@ -116,6 +116,7 @@ sql_guard:
     - sum
     - trim
     - try_cast
+    - try_convert
     - typeof
     - upper
     - year
@@ -173,6 +174,10 @@ discovery_catalog:
     number: [int, integer, bigint, smallint, tinyint, decimal, numeric, float, real, money, smallmoney, double]
     date: [date, datetime, datetime2, smalldatetime, datetimeoffset, time, timestamp]
     text: [char, varchar, nchar, nvarchar, text, ntext, string, clob]
+  # Infer only when the catalog type has no useful meaning; mixed samples become text and are surfaced for review.
+  type_inference_uninformative: ["", any, blob, object, sql_variant, unknown, variant]
+  type_inference_min_values: 20
+  type_inference_min_share: 0.95
   # Types a database cannot COUNT(DISTINCT), MIN, MAX or join on: such a column gets row counts only (S8-M3).
   # Per database kind: SQLite compares every type (its TEXT is an ordinary string), so its list is empty.
   non_comparable_types:
@@ -268,6 +273,8 @@ answer_model:
   binding_candidates_per_field: 6
   # assignments of columns to one rule's fields that may be measured; more = a question for the admin, never a partial result;
   binding_max_assignments: 1000
+  # Candidate assignments sharing one aggregate query; keeps scans bounded by batches.
+  binding_measure_batch_size: 16
   # rows that hold with a non-zero total needed before a rule proves anything.
   binding_min_informative_rows: 20
 
