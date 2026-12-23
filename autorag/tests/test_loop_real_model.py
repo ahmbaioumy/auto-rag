@@ -12,7 +12,9 @@ seen).
 from __future__ import annotations
 
 import os
+import json
 import re
+import time
 import unittest
 
 from autorag.engine import answer_loop as al
@@ -41,7 +43,9 @@ class RealModelLoopTests(unittest.TestCase):
                 service = ConfigService()
                 slot = ModelSlotConfig.from_engine_config(service.load(), slot_name="loop", endpoint_url=_URL, model_id=_MODEL_ID)
                 adapter = LocalModelAdapter(slot, w.egress, audit_store=w.audit, config_service=service)
+                started = time.monotonic()
                 result = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter)).answer(question, "ann")
+                seconds = round(time.monotonic() - started, 1)
                 out = result.answer
                 statements = [c.statement(w.settings) for c in result.cells]
                 prose = out.text
@@ -51,6 +55,10 @@ class RealModelLoopTests(unittest.TestCase):
                 self.assertIsNone(re.search(r"\d", prose), (question, out.text))  # no digit outside a code-written statement
                 self.assertEqual(w.cache_puts, [])
                 worded += int(out.message_id is None and bool(result.cells))
+                line = {"question": question, "kind": out.kind, "message_id": out.message_id, "steps": result.steps,
+                        "cell_refs": [c.ref for c in result.cells], "seconds": seconds, "answer": out.text or out.message,
+                        "thoughts_chars": len(result.thoughts or "")}
+                print("LOOPREPORT " + json.dumps(line, ensure_ascii=False))
         print(f"loop real model: worded answers {worded}/{len(_QUESTIONS)}")
 
 
