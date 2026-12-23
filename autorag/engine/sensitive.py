@@ -245,3 +245,26 @@ def build_policy(config: EngineConfig, config_service: ConfigService | None = No
         )
     except re.error as exc:
         raise ConfigError(svc.get_message("MSG-DISC-02", error_type=type(exc).__name__)) from exc
+
+
+def build_floor_policy(config_service: ConfigService | None = None) -> SensitivePolicy:
+    """Floor-only policy (no admin add-ons): the minimum masking that can never be switched off."""
+    svc = config_service or ConfigService()
+    floor_tokens = svc.engine_setting("sensitive_floor", "name_tokens")
+    floor_values = svc.engine_setting("sensitive_floor", "value_patterns")
+    if not isinstance(floor_tokens, list) or not isinstance(floor_values, dict):
+        raise ConfigError(svc.get_message("MSG-DISC-01"))
+    try:
+        return SensitivePolicy(
+            floor_name_tokens=floor_tokens,
+            admin_name_tokens=[],
+            floor_value_patterns={str(k): str(v) for k, v in floor_values.items()},
+            admin_value_patterns=[],
+            card_pattern=str(svc.engine_setting("sensitive_floor", "card_pattern")),
+            opaque_id_pattern=str(svc.engine_setting("sensitive_floor", "opaque_id_pattern")),
+            value_match_min_share=float(svc.engine_setting("sensitive_floor", "value_match_min_share")),
+            mask_token=str(svc.engine_setting("discovery_catalog", "mask_token")),
+            floor_whole_tokens=list(svc.engine_setting("sensitive_floor", "whole_name_tokens")),
+        )
+    except re.error as exc:
+        raise ConfigError(svc.get_message("MSG-DISC-02", error_type=type(exc).__name__)) from exc

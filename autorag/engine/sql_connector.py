@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import secrets
 import sqlite3
@@ -18,6 +19,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import NullPool
 
+from autorag.engine import audit as _audit_mod
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import (
     ConfigService,
@@ -26,7 +28,8 @@ from autorag.engine.config import (
     is_loopback_server,
     is_owner_sql_02_verified,
 )
-from autorag.engine.egress_guard import EgressBlockedError, EgressGuard, LoopbackForwarder
+from autorag.engine.egress_guard import RELEASE_LOCK, EgressBlockedError, EgressGuard, LoopbackForwarder
+from autorag.engine.stop_errors import ModelDeadlineError
 from autorag.engine.sql_guard import validate_and_bound_sql
 from autorag.engine.tds_tls import connect_tds_tls, get_tds_tls_protocol_version
 
@@ -304,11 +307,15 @@ class TdsReadOnlyExecutor:
     def _open_connection(self, timeout: float) -> Iterator[Any]:
         self._egress_guard.ensure_healthy()
         engine_host = str(self._config.get("network.engine_host"))
-        pinned_ip = (
-            self._host
-            if self._host == engine_host
-            else self._egress_guard.resolve_host_ipv4(self._host, self._port)
-        )
+        if self._host == engine_host:
+            try:
+                ipaddress.IPv4Address(self._host)
+            except ipaddress.AddressValueError:
+                pinned_ip = self._egress_guard.resolve_host_ipv4(self._host, self._port)
+            else:
+                pinned_ip = self._host
+        else:
+            pinned_ip = self._egress_guard.resolve_host_ipv4(self._host, self._port)
         with LoopbackForwarder(
             pinned_ip,
             self._port,
@@ -489,8 +496,11 @@ class ReadOnlySqlConnector:
         kind: str,
         rule_id: str,
         details: dict[str, Any] | None = None,
+        before_commit: Callable[[], None] | None = None,
     ) -> None:
         if self._audit_store is None:
+            if before_commit is not None:
+                before_commit()
             return
         protocol = "SQLITE" if self._dialect == "sqlite" else "TDS"
         self._audit_store.record_event(
@@ -501,6 +511,7 @@ class ReadOnlySqlConnector:
             remote_ip=str(self._config.get("network.engine_host")),
             remote_port=int(self._config_service.engine_setting("audit", "sentinel_no_port")),
             details=details or {},
+            before_commit=before_commit,
         )
 
     @classmethod
@@ -784,9 +795,13 @@ class ReadOnlySqlConnector:
         self,
         sql: str,
         params: Mapping[str, Any] | None = None,
+        *,
+        deadline: float | None = None,
     ) -> list[dict[str, Any]]:
         """Validate SQL unconditionally via Step 6 sql_guard and execute read-only via one gate path."""
         self._egress_guard.ensure_healthy()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
         if not self._connection_verified:
             raise ConnectorSecurityError(
                 self._config_service.get_message("MSG-SQL-07", error_type="verification_required")
@@ -815,27 +830,63 @@ class ReadOnlySqlConnector:
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
             raise
-        self._audit(
-            kind="sql_query_executed",
-            rule_id="CORE-DB-02",
-            details={
-                "dialect": self._dialect,
-                "tables": list(guarded.referenced_tables),
-                "row_count": len(rows),
-                "correlation_id": correlation_id,
-            },
-        )
-        try:
-            self._egress_guard.ensure_healthy()
-        except EgressBlockedError:
-            rows.clear()
+        known = self._audit_store._known_sensitive if self._audit_store is not None else ()  # noqa: SLF001
+        masked = _audit_mod.mask_released(rows, known, config=self._config, config_service=self._config_service)
+        halted: EgressBlockedError | None = None
+        deadline_hit = False
+        with RELEASE_LOCK:  # ONE lock: checks -> audit (pre-commit deadline check) -> post-audit check -> return
+            if deadline is not None and time.monotonic() >= deadline:
+                deadline_hit = True
+            else:
+                try:
+                    self._egress_guard.ensure_healthy()
+                except EgressBlockedError as exc:
+                    halted = exc
+            if halted is None and not deadline_hit:
+                def _check_deadline_before_commit() -> None:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+
+                try:
+                    self._audit(
+                        kind="sql_query_executed",
+                        rule_id="CORE-DB-02",
+                        details={
+                            "dialect": self._dialect,
+                            "tables": list(guarded.referenced_tables),
+                            "row_count": len(rows),
+                            "correlation_id": correlation_id,
+                        },
+                        before_commit=_check_deadline_before_commit,
+                    )
+                except ModelDeadlineError:
+                    deadline_hit = True
+                else:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        deadline_hit = True
+                    else:
+                        try:  # post-audit check: a halt that landed during the audit write discards the rows
+                            self._egress_guard.ensure_healthy()
+                        except EgressBlockedError as exc:
+                            halted = exc
+                        else:
+                            return masked
+        rows.clear()
+        if isinstance(masked, list):
+            masked.clear()  # the masked copy is discarded too
+        if halted is not None:
             self._audit(
                 kind="result_discarded_on_halt",
                 rule_id="CORE-DB-02",
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
-            raise
-        return rows
+            raise halted
+        self._audit(
+            kind="result_discarded_on_stop",
+            rule_id="CORE-DB-02",
+            details={"correlation_id": correlation_id, "reason": "deadline_exceeded"},
+        )
+        raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
 
     def close(self) -> None:
         """Close the underlying executor."""
