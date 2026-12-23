@@ -4208,6 +4208,19 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
         return builders.make_xlsx(self.tmp / name, sheets=sheets)
 
     @staticmethod
+    def _display_signed_number_cells(path: Path) -> None:
+        import openpyxl
+
+        wb = openpyxl.load_workbook(path)
+        ws = wb.active
+        for row in ws.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
+                    cell.number_format = "+0;-0"
+        wb.save(path)
+        wb.close()
+
+    @staticmethod
     def _stored(idx: doc_index.DocIndex) -> str:
         texts = []
         for table_name in (idx._chunks, idx._parents, idx._vectors, idx._fts, idx._vectors_fts):
@@ -4588,20 +4601,20 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
         self.assertTrue(doc_ingest._may_continue_a_number("Call +971 50", "1234567", self.svc))
         self.assertTrue(doc_ingest._may_continue_a_number("Call +1", "(555) 123", self.svc))
 
-    def test_change_column_with_a_negative_number_keeps_plus_amounts(self) -> None:
+    def test_xlsx_numeric_signed_amounts_stay_readable_but_text_plus_is_hidden(self) -> None:
         sheets = {
-            "Signed": [["Region", "Change", "Q1", "Q2"], ["East", "+120", 350, 4200], ["West", -35, 300, 2026]],
-            "Unicode": [["Region", "Change", "Q1", "Q2"], ["East", "+120", 350, 4200], ["West", "\u221235", 300, 2026]],
+            "Signed": [["Region", "Change", "Q1", "Q2"], ["East", 120, 350, 4200], ["West", -35, 300, 2026]],
             # SAFE SIDE (held on purpose): only "+" values, nothing shows it is a change column -> hidden.
             "PlusOnly": [["Region", "Change", "Q1", "Q2"], ["East", "+120", 350, 4200], ["West", "+35", 300, 2026]],
             "Phones": [["Name", "Code", "A", "B"], ["Ann", "+971", "50", "1234567"], ["Bob", "+44", "20", "71234567"]],
             "Placeholder": [["Name", "Code", "A", "B"], ["Ann", "+971", "50", "1234567"], ["Cy", "-", "x", "y"]],
         }
-        gated, _cut, idx = self._index(self._xlsx(sheets, "signed.xlsx"))
+        path = self._xlsx(sheets, "signed.xlsx")
+        self._display_signed_number_cells(path)
+        gated, _cut, idx = self._index(path)
         text = {s.label: s.text.splitlines() for s in gated.sections}
         t = self.token
-        self.assertEqual(text["Signed"][1:], ["East\t+120\t350\t4200", "West\t-35\t300\t2026"])  # 0 hidden
-        self.assertEqual(text["Unicode"][1:], ["East\t+120\t350\t4200", "West\t\u221235\t300\t2026"])
+        self.assertEqual(text["Signed"][1:], ["East\t120\t350\t4200", "West\t-35\t300\t2026"])  # number format displays +120; source value is 120
         self.assertEqual(text["PlusOnly"][1:], [f"East\t{t}\t{t}\t{t}", f"West\t{t}\t{t}\t{t}"])
         self.assertEqual(text["Phones"][1:], [f"Ann\t{t}\t{t}\t{t}", f"Bob\t{t}\t{t}\t{t}"])
         self.assertEqual(text["Placeholder"][1:], [f"Ann\t{t}\t{t}\t{t}", "Cy\t-\tx\ty"])  # "-" alone: no change column
@@ -4609,12 +4622,134 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
             self.assertNotIn(canary, self._stored(idx))
 
     def test_change_column_counts_over_all_blocks_of_a_large_table(self) -> None:
-        rows = [["Region", "Change", "Q1", "Q2"]] + [["East", "+120", 350, 4200] for _ in range(99)]
+        rows = [["Region", "Change", "Q1", "Q2"]] + [["East", 120, 350, 4200] for _ in range(99)]
         rows.append(["West", -35, 300, 2026])  # the only negative number is in the LAST block
-        gated, _cut, _idx = self._index(self._xlsx({"Big": rows}, "signed-big.xlsx"))
+        path = self._xlsx({"Big": rows}, "signed-big.xlsx")
+        self._display_signed_number_cells(path)
+        gated, _cut, _idx = self._index(path)
         self.assertGreater(len(gated.sections), 1)
         for sec in gated.sections:
             self.assertNotIn(self.token, sec.text)
+
+    def test_change_column_exemption_ends_at_letters_and_keeps_safe_side(self) -> None:
+        body = (
+            "| Region | Change | Other |\n|---|---|---|\n| East | +120 | 2026 |\n| 250 |  | 300 |\n| West | -35 | 2026 |\n\n"
+            "| Name | Code | A | B |\n|---|---|---|---|\n| Ann | +971 | 50 | 1234567 |\n"
+            "| n/a | n/a | n/a | n/a |\n| West | -35 | 300 | 2026 |\n"
+        )
+        path = _write(self.tmp, "change-runs.md", body.encode("utf-8"))
+        gated, _cut, _idx = self._index(path)
+        self.assertIn("East | +120 | 2026", gated.sections[0].text)
+        self.assertIn("West | -35 | 2026", gated.sections[0].text)
+        self.assertIn(f"Ann | {self.token} | {self.token} | {self.token}", gated.sections[0].text)
+
+    def test_phone_and_change_tables_on_one_sheet_do_not_share_exemption(self) -> None:
+        phone = [["Name", "Code", "A", "B"], ["Ann", "+971", "50", "1234567"]]
+        change = [["Region", "Change", "Q1", "Q2"], ["East", 120, 350, 4200], ["West", -35, 300, 2026]]
+        for order in ((phone, change), (change, phone)):
+            with self.subTest(change_first=order[0] is change):
+                rows = order[0] + [[None, None, None, None]] + order[1]
+                path = self._xlsx({"Combined": rows}, "two-tables.xlsx")
+                self._display_signed_number_cells(path)
+                gated, cut, idx = self._index(path)
+                text = "\n".join(s.text for s in gated.sections)
+                self.assertNotIn("+971", text)
+                self.assertNotIn("1234567", self._stored(idx))
+                self.assertFalse(any("1234567" in hit.text for hit in idx.grouped_search("1234567", self.analyst, limit=10)))
+                self.assertIn("East\t120\t350\t4200", text)
+                self.assertIn("West\t-35\t300\t2026", text)
+                self.assertEqual(self._leaks(self._all_texts(gated, cut, idx), ["+971 50 1234567"]), [])
+
+    def test_phone_and_change_tables_on_one_sheet_stay_safe_across_blocks(self) -> None:
+        phone = [["Name", "Code", "A", "B"], ["Ann", "+971", "50", "1234567"]]
+        change = [["Region", "Change", "Q1", "Q2"]] + [["East", 120, 350, 4200] for _ in range(110)]
+        change.append(["West", -35, 300, 2026])
+        path = self._xlsx({"Combined": phone + [[None] * 4] + change}, "two-tables-big.xlsx")
+        self._display_signed_number_cells(path)
+        gated, cut, idx = self._index(path)
+        self.assertGreater(len(gated.sections), 1)
+        text = "\n".join(s.text for s in gated.sections)
+        self.assertNotIn("1234567", self._stored(idx))
+        self.assertFalse(any("1234567" in hit.text for hit in idx.grouped_search("1234567", self.analyst, limit=10)))
+        self.assertIn("East\t120\t350\t4200", text)
+        self.assertEqual(self._leaks(self._all_texts(gated, cut, idx), ["+971 50 1234567"]), [])
+
+    def test_xlsx_merged_heading_cannot_share_change_exemption_with_phone_table(self) -> None:
+        import openpyxl
+
+        for extra_rows in (0, 130):
+            with self.subTest(extra_rows=extra_rows):
+                wb = openpyxl.Workbook()
+                ws = wb.active
+                ws.title = "Combined"
+                ws.append(["Name", "Code", "A", "B"])
+                ws.append(["Ann", "+971", "50", "1234567"])
+                ws.append([None, None, None, None])
+                ws.merge_cells("A4:D4")
+                ws["A4"] = "Quarterly changes"
+                changes = [["East", 120, 300, 2026] for _ in range(extra_rows)]
+                changes += [["East", 120, 300, 2026], ["West", -35, 300, 2026]]
+                for row in changes:
+                    ws.append(row)
+                path = self.tmp / f"merged-heading-{extra_rows}.xlsx"
+                wb.save(path)
+                wb.close()
+                self._display_signed_number_cells(path)
+                gated, cut, idx = self._index(path)
+                text = "\n".join(section.text for section in gated.sections)
+                self.assertEqual(len(gated.sections) > 1, bool(extra_rows))
+                self.assertNotIn("1234567", self._stored(idx))
+                self.assertFalse(any("1234567" in hit.text for hit in idx.grouped_search("1234567", self.analyst, limit=10)))
+                self.assertIn("East\t120\t300\t2026", text)
+                self.assertIn("West\t-35\t300\t2026", text)
+                self.assertEqual(self._leaks(self._all_texts(gated, cut, idx), ["+971 50 1234567"]), [])
+
+    def test_phone_and_change_tables_in_docx_and_markdown_keep_their_table_rules(self) -> None:
+        phone = [["Name", "Code", "A", "B"], ["Ann", "+971", "50", "1234567"]]
+        change = [["Region", "Change", "Q1", "Q2"], ["East", "+120", "350", "4200"], ["West", "-35", "300", "2026"]]
+        docx = self._docx("two-tables.docx", [("t", phone), ("t", change)])
+        md = _write(self.tmp, "two-tables.md", (
+            "| Name | Code | A | B |\n|---|---|---|---|\n| Ann | +971 | 50 | 1234567 |\n\n"
+            "| Region | Change | Q1 | Q2 |\n|---|---|---|---|\n| East | +120 | 350 | 4200 |\n| West | -35 | 300 | 2026 |\n"
+        ).encode("utf-8"))
+        for path in (docx, md):
+            with self.subTest(format=path.suffix):
+                extracted = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+                table_regions = [
+                    region for section in extracted.sections for region in doc_ingest._known_table_regions(section, self.svc)
+                ]
+                self.assertEqual(len(table_regions), 2)
+                gated, cut, idx = self._index(path)
+                text = "\n".join(s.text for s in gated.sections)
+                self.assertNotIn("1234567", self._stored(idx))
+                self.assertFalse(any("1234567" in hit.text for hit in idx.grouped_search("1234567", self.analyst, limit=10)))
+                self.assertIn("+120", text)
+                self.assertIn("-35", text)
+                self.assertIn("4200", text)
+                self.assertEqual(self._leaks(self._all_texts(gated, cut, idx), ["+971 50 1234567"]), [])
+
+    def test_docx_merged_heading_ends_change_run_before_phone_row(self) -> None:
+        import docx
+
+        document = docx.Document()
+        table = document.add_table(rows=4, cols=4)
+        for cell, value in zip(table.rows[0].cells, ("Name", "Code", "A", "B")):
+            cell.text = value
+        for cell, value in zip(table.rows[1].cells, ("Ann", "+971", "50", "1234567")):
+            cell.text = value
+        table.cell(2, 0).merge(table.cell(2, 3)).text = "Quarterly changes"
+        for cell, value in zip(table.rows[3].cells, ("West", "-35", "300", "2026")):
+            cell.text = value
+        path = self.tmp / "docx-merged-heading.docx"
+        document.save(path)
+        extracted = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        self.assertEqual(sum(len(section.table_regions_lines) for section in extracted.sections), 1)
+        gated, cut, idx = self._index(path)
+        text = "\n".join(section.text for section in gated.sections)
+        self.assertNotIn("1234567", self._stored(idx))
+        self.assertFalse(any("1234567" in hit.text for hit in idx.grouped_search("1234567", self.analyst, limit=10)))
+        self.assertIn("West\t-35\t300\t2026", text)
+        self.assertEqual(self._leaks(self._all_texts(gated, cut, idx), ["+971 50 1234567"]), [])
 
     def test_closing_seeded_masking_test_over_all_cut_points(self) -> None:
         """B (closing test): "+" numbers in 8 spellings at every cut point, plus unsplit numbers without "+", in
@@ -4690,13 +4825,29 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
             ])
             docs["txt"] = _write(self.tmp, f"close-{seed}.txt", txt.encode("utf-8"))
             docs["xlsx"] = self._xlsx(
-                {"Cells": [["Name", "Number"], ["Ann", cell_n], ["Bo", plain_n]], "Split": split_table, "Amounts": amounts},
+                {
+                    "Cells": [["Name", "Number"], ["Ann", cell_n], ["Bo", plain_n]],
+                    "Split": split_table,
+                    "Amounts": amounts,
+                    "TwoTables": [
+                        ["Name", "Code", "A", "B"], ["Ann", "+971", "50", "1234567"],
+                        [None, None, None, None], ["Region", "Change", "Q1", "Q2"],
+                        ["East", 120, 350, 4200], ["West", -35, 300, 2026],
+                    ],
+                },
                 f"close-{seed}.xlsx",
             )
+            self._display_signed_number_cells(docs["xlsx"])
             for fmt, path in docs.items():
                 with self.subTest(seed=seed, format=fmt):
                     gated, cut, idx = self._index(path)
                     self.assertEqual(self._leaks(self._all_texts(gated, cut, idx), numbers), [])
+                    if fmt == "xlsx":
+                        combined = next(s.text for s in gated.sections if s.label == "TwoTables")
+                        self.assertNotIn("1234567", self._stored(idx))
+                        self.assertFalse(any("1234567" in hit.text for hit in idx.grouped_search("1234567", self.analyst, limit=10)))
+                        self.assertIn("East\t120\t350\t4200", combined)
+                        self.assertIn("West\t-35\t300\t2026", combined)
                     sep = "\t" if fmt in ("docx", "xlsx") else " | "
                     joined = "\n".join(s.text for s in gated.sections)
                     for row in amounts:

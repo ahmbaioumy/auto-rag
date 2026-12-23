@@ -371,8 +371,10 @@ doc_ingest:
   # header is a sensitive column name. To find such matches, cell separators are replaced by this ONE character.
   table_split_number_mark: "+"
   table_match_cell_join: " "
-  # Fix 2t: a column holding a negative number (one of these signs, then a digit) in any row of the same table is a
-  # change column: a "+" match that starts in it is a signed amount, not a phone number (the header rule still applies).
+  # Change-column exemption applies only within independent DOCX and Markdown table objects/regions; XLSX sheets can
+  # contain unbounded adjacent tables and numeric values do not preserve a display-format leading "+".
+  change_column_exempt_formats: ["docx", "md"]
+  table_change_run_min_filled_cells: 2
   table_negative_signs: "-\u2212"
   # Fix 2t: the last line above a table is NOT moved into the table block when the text before it ends with a digit
   # or one of the end characters AND the line starts with a digit or one of the start characters (a wrapped number).

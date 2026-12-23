@@ -424,16 +424,48 @@ def _split_number_settings(svc: ConfigService, cell_sep: str) -> tuple[str, str]
     return join, mark
 
 
-def _change_columns(lines: Sequence[str], cell_sep: str, svc: ConfigService) -> frozenset[int]:
-    """Columns that hold a negative number (a sign from the config, then a digit) in any of these table lines."""
+def _change_columns(lines: Sequence[str], cell_sep: str, svc: ConfigService) -> tuple[frozenset[int], ...]:
+    """Per row, columns whose plus-number shares an unbroken cell run with a negative number."""
     signs = str(_setting(svc, "table_negative_signs"))
-    found: set[int] = set()
-    for line in lines:
-        for index, cell in enumerate(line.split(cell_sep)):
-            value = cell.strip()
-            if len(value) > 1 and value[0] in signs and value[1].isdigit():
-                found.add(index)
-    return frozenset(found)
+    empty_token = str(_setting(svc, "table_empty_cell_token"))
+    min_filled_cells = int(_setting(svc, "table_change_run_min_filled_cells"))
+    cells = [line.split(cell_sep) for line in lines]
+    result: list[set[int]] = [set() for _ in cells]
+    number_prefix = re.escape("+" + signs)
+    plain_number = re.compile(rf"[{number_prefix}]?\d+(?:[.,]\d+)*")
+    row_breaks = [
+        sum(bool(cell.strip()) and cell.strip() != empty_token for cell in row) < min_filled_cells
+        or not any(plain_number.fullmatch(cell.strip()) for cell in row if cell.strip() != empty_token)
+        for row in cells
+    ]
+    width = max((len(row) for row in cells), default=0)
+    for col in range(width):
+        run: list[int] = []
+
+        def close_run() -> None:
+            if any(len((value := cells[row][col].strip())) > 1 and value[0] in signs and value[1].isdigit() for row in run):
+                for row in run:
+                    value = cells[row][col].strip()
+                    if len(value) > 1 and value[0] == "+" and value[1].isdigit():
+                        result[row].add(col)
+
+        for row, row_cells in enumerate(cells):
+            if row_breaks[row]:
+                close_run()
+                run = []
+                continue
+            if col >= len(row_cells):
+                close_run()
+                run = []
+                continue
+            value = row_cells[col].strip()
+            if value != empty_token and any(char.isalpha() for char in value):
+                close_run()
+                run = []
+            else:
+                run.append(row)
+        close_run()
+    return tuple(frozenset(row) for row in result)
 
 
 def _split_number_cells(
@@ -518,7 +550,8 @@ def _gate_section_text(
     svc: ConfigService,
     cell_sep: str,
     policy: SensitivePolicy | None = None,
-    change_columns: frozenset[int] | None = None,
+    change_columns: Sequence[frozenset[int]] | None = None,
+    change_exemption: bool = True,
 ) -> tuple[str, tuple[tuple[int, int, int], ...]]:
     """Gate a section: prose in connected pieces (as before), every table line of a known region on its own.
 
@@ -561,12 +594,16 @@ def _gate_section_text(
         lines = [text[offsets[index] : offsets[index + 1]] for index in range(head, end)]
         bodies = [_line_body(line) for line in lines]
         # change columns of the whole table: given for a table cut into blocks, else from this region (computed once)
-        signed = change_columns if change_columns is not None else _change_columns(bodies, cell_sep, svc)
+        signed_rows = (
+            change_columns if change_columns is not None else
+            (_change_columns(bodies, cell_sep, svc) if change_exemption else tuple(frozenset() for _ in bodies))
+        )
         for index, line, body in zip(range(head, end), lines, bodies):
             same_width = header_cells is not None and len(header_cells) == body.count(cell_sep) + 1
             row_header = header_cells if same_width and index != head else None
             gated_row = _gate_table_line(
-                body, row_header, gate=gate, policy=policy, cell_sep=cell_sep, svc=svc, change_columns=signed
+                body, row_header, gate=gate, policy=policy, cell_sep=cell_sep, svc=svc,
+                change_columns=signed_rows[index] if change_columns is not None else signed_rows[index - head]
             )
             parts.append(gated_row + line[len(body) :])
             table_lines.append((line_no, gated_row))
@@ -803,7 +840,7 @@ def _content_blocks(
             paragraph_lines = prose[-1].splitlines() or [prose[-1]]
             note_line = paragraph_lines[-1]
             # the text directly before the note in the same prose: its paragraph, else the previous prose item
-            before = "\n".join(paragraph_lines[:-1]) if len(paragraph_lines) > 1 else "\n".join(prose[-2:-1])
+            before = "\n".join(paragraph_lines[:-1]) if len(paragraph_lines) > 1 else "\n".join(prose[:-1][-1:])
             fits = _count_words(note_line, svc) + _count_words("\n".join(item[:2]), svc) <= limit
             if fits and not _may_continue_a_number(before, note_line, svc):
                 prefix = [note_line]
@@ -1512,21 +1549,41 @@ def gate_extracted_document(
         policy = gate.__self__
     gated_name = str(gate(doc.source_path.stem))
     cell_sep = "\t" if doc.format_name.lower() in ("docx", "xlsx") else "|"
+    change_formats = {str(value).lower() for value in _setting(svc, "change_column_exempt_formats")}
+    change_exemption = doc.format_name.lower() in change_formats
     # A table cut into blocks: its change columns come from ALL its blocks (first block + the blocks repeating it).
-    block_changes: dict[int, set[int]] = {}
-    for pos, sec in enumerate(doc.sections):
+    block_rows: dict[int, list[tuple[int, int]]] = {}
+    sections_to_scan = doc.sections if change_exemption else ()
+    for pos, sec in enumerate(sections_to_scan):
         if sec.table_head_lines:
-            table_rows = sec.text.splitlines()[sec.table_head_lines - 1 :]
-            block_changes.setdefault(pos if sec.repeats_head_of is None else sec.repeats_head_of, set()).update(
-                _change_columns(table_rows, cell_sep, svc)
-            )
+            table_key = pos if sec.repeats_head_of is None else sec.repeats_head_of
+            start = 0 if sec.repeats_head_of is None else sec.table_head_lines
+            block_rows.setdefault(table_key, []).extend((pos, row) for row in range(start, len(sec.text.splitlines())))
+    block_changes: dict[int, dict[int, tuple[frozenset[int], ...]]] = {}
+    for table_key, refs in block_rows.items():
+        table_lines = [doc.sections[pos].text.splitlines()[row] for pos, row in refs]
+        values = _change_columns(table_lines, cell_sep, svc)
+        grouped = {
+            pos: [frozenset() for _ in doc.sections[pos].text.splitlines()]
+            for pos, _row in refs
+        }
+        for (pos, row), change_cols in zip(refs, values):
+            grouped[pos][row] = change_cols
+        block_changes[table_key] = {pos: tuple(rows) for pos, rows in grouped.items()}
     gated_sections_list: list[ExtractedSection] = []
     for pos, sec in enumerate(doc.sections):
         regions = _known_table_regions(sec, svc)
         table_key = pos if sec.repeats_head_of is None else sec.repeats_head_of
-        signed = frozenset(block_changes.get(table_key, ())) if sec.table_head_lines else None  # unknown: none, hidden
+        signed = block_changes.get(table_key, {}).get(pos) if sec.table_head_lines else None  # unknown: none, hidden
         gated_text, gated_regions = _gate_section_text(
-            sec.text, regions, gate=gate, svc=svc, cell_sep=cell_sep, policy=policy, change_columns=signed
+            sec.text,
+            regions,
+            gate=gate,
+            svc=svc,
+            cell_sep=cell_sep,
+            policy=policy,
+            change_columns=signed,
+            change_exemption=change_exemption,
         )
         if sec.table_head_lines and (not gated_regions or gated_regions[0][1] != sec.table_head_lines):
             refuse(svc, "MSG-DOC-06")  # a table block's column line must stay where its head count says
