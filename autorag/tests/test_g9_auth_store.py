@@ -665,6 +665,25 @@ class TestBootstrap(_Base):
         self.assertEqual(outcomes.count("ok"), 1)
         self.assertEqual(self.store.user_count(), 1)
 
+    def test_first_admin_succeeds_while_another_attempt_holds_the_token_file_open(self) -> None:
+        # fix 2g: the race behind the one-time "0 != 1" above. On Windows a reader in _load() blocks the winner's unlink;
+        # the admin was created, so the call must still report success and the token file is removed afterwards.
+        mgr = self._mgr()
+        token = mgr.issue()
+        reader = open(mgr.token_path, "rb")  # noqa: SIM115 - held open on purpose, like a concurrent _load()
+        release = threading.Timer(0.3, reader.close)
+        release.start()
+        try:
+            mgr.create_first_admin(token, "admin0", _PW)
+        finally:
+            release.join(5)
+            reader.close()
+        self.assertEqual(self.store.user_count(), 1)
+        self.assertFalse(mgr.token_path.exists())
+        with self.assertRaises(AuthError):
+            mgr.create_first_admin(token, "admin1", _PW)
+        self.assertEqual(self.store.user_count(), 1)
+
     def test_issue_refused_once_users_exist(self) -> None:
         mgr = self._mgr()
         mgr.issue()

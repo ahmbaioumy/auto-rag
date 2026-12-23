@@ -860,8 +860,15 @@ class ReadOnlySqlConnector:
                     if deadline is not None and time.monotonic() >= deadline:
                         deadline_hit = True
                     else:
-                        return masked
+                        try:  # post-audit check: a halt that landed during the audit write discards the rows
+                            self._egress_guard.ensure_healthy()
+                        except EgressBlockedError as exc:
+                            halted = exc
+                        else:
+                            return masked
         rows.clear()
+        if isinstance(masked, list):
+            masked.clear()  # the masked copy is discarded too
         if halted is not None:
             self._audit(
                 kind="result_discarded_on_halt",

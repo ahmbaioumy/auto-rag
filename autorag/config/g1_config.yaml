@@ -43,6 +43,9 @@ egress:
   forwarder_accept_poll_sec: 0.2
   forwarder_join_timeout_sec: 1.0
   forwarder_session_poll_sec: 0.05
+  # Most sessions one loopback forwarder relays at once (one thread each); a further client is closed at once and
+  # counted. The SQL connector opens one forwarder per connection and uses one session in it, so 8 leaves wide room.
+  forwarder_max_sessions: 8
   child_kill_wait_sec: 2.0
   watchdog_min_poll_sec: 0.01
   max_poll_gap_alert_ms: 500
@@ -75,6 +78,11 @@ g9_security:
   token_separator: "."
   # Floor value-pattern ids (sensitive_floor.value_patterns) masked in every audit/log string and long-digit number.
   audit_pii_pattern_ids: [email, phone_plus, phone_plain, digit_run]
+  # Fixed list of the sha256 fields the engine itself writes into audit/released details. A value in one of these
+  # fields skips the PII number patterns ONLY when it is exactly 64 lowercase hex characters (audit._is_engine_digest).
+  # context_sha256: company_api_tls (company_api_call, company_api_call_released, released payload);
+  # manifest_sha256: knowledge_store publish audit; legacy_sha256: audit.py schema-migration row.
+  audit_digest_fields: [context_sha256, manifest_sha256, legacy_sha256]
   # Windows API protocol constants (token / ACL / security-descriptor calls), engine-internal.
   win32:
     owner_security_information: 1

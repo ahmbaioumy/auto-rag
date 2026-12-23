@@ -1308,9 +1308,24 @@ class BootstrapManager:
         if not owner_ok:
             raise deny(self.svc)
         if expired:
-            self.token_path.unlink(missing_ok=True)
+            self._discard_token()
             raise deny(self.svc)
         return token
+
+    def _discard_token(self) -> None:
+        """Remove the used or expired token file. On Windows a concurrent attempt that is reading it in _load() holds it
+        open for a moment and unlink fails (sharing violation): retry for a bounded time, then leave it. A left-over
+        token can do nothing: once an admin exists, create_first_admin() is refused (require_empty) and so is issue()."""
+        end = time.monotonic() + float(self.svc.engine_setting(_SECTION, "commit_wait_limit_sec"))
+        pause = float(self.svc.engine_setting(_SECTION, "commit_retry_pause_sec"))
+        while True:
+            try:
+                self.token_path.unlink(missing_ok=True)
+                return
+            except PermissionError:
+                if time.monotonic() >= end:
+                    return
+                time.sleep(pause)
 
     def reveal_to_launcher(self) -> str:
         """Only the owner launcher (same OS user as the token) gets the token; anyone else gets MSG-ACC-01 and zero bytes."""
@@ -1324,4 +1339,4 @@ class BootstrapManager:
         self.store.create_user(
             principal_id, password, roles=self.store.admin_role_names()[:1], must_change=False, require_empty=True
         )
-        self.token_path.unlink(missing_ok=True)
+        self._discard_token()  # the admin exists now: a failing unlink must not turn this success into an error

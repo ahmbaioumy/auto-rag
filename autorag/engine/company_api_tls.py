@@ -359,7 +359,12 @@ def send_company_api_request(
                     if deadline is not None and time.monotonic() >= deadline:
                         deadline_hit = True
                     else:
-                        return masked
+                        try:  # post-audit check: a halt that landed during the audit write discards the answer
+                            guard.ensure_healthy()
+                        except EgressBlockedError as exc:
+                            halted = exc
+                        else:
+                            return masked
         response.close()
         if halted is not None:
             audit_store.record_event(

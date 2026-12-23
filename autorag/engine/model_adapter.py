@@ -585,7 +585,12 @@ class LocalModelAdapter:
                                     if deadline is not None and time.monotonic() >= deadline:
                                         stop_now = "deadline_exceeded"
                                     else:
-                                        return final
+                                        try:  # post-audit check: a halt during the audit write discards the answer
+                                            self.egress_guard.ensure_healthy()
+                                        except EgressBlockedError as exc:
+                                            halted = exc
+                                        else:
+                                            return final
                         if halted is not None:
                             self._record_audit(
                                 kind="result_discarded_on_halt",

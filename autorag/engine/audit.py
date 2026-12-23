@@ -108,6 +108,27 @@ def _mask_numeric_id(value: int | float) -> Any:
     return value
 
 
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}")  # a sha256 hex digest exactly as hashlib.hexdigest() writes it
+_DIGEST_FIELDS: frozenset[str] | None = None
+
+
+def _is_engine_digest(key_name: str, value: str) -> bool:
+    """True only for a real digest field the engine itself writes (g9_security.audit_digest_fields) whose WHOLE value
+    is 64 lowercase hex characters. Such a value skips the PII number patterns (a digit run inside a digest is not a
+    phone number); hex text in any other field, and other content in a digest field, are masked as before."""
+    global _DIGEST_FIELDS
+    if _DIGEST_FIELDS is None:
+        _DIGEST_FIELDS = frozenset(str(f) for f in ConfigService().engine_setting("g9_security", "audit_digest_fields"))
+    return key_name in _DIGEST_FIELDS and _DIGEST_RE.fullmatch(value) is not None
+
+
+def _keep_digest(value: str, known: _Known | None) -> str:
+    """A registered known-sensitive value that EQUALS the whole string is still masked."""
+    if known is not None and known.pattern.fullmatch(value):
+        return _pii_patterns()[1]
+    return value
+
+
 def _known_pattern(known: Iterable[str]) -> re.Pattern[str] | None:
     values = sorted({str(k) for k in known if str(k)}, key=len, reverse=True)
     if not values:
@@ -191,6 +212,8 @@ def redact_value(
         return out
     if isinstance(value, (list, tuple)):
         return [redact_value(item, log_sensitive_text=log_sensitive_text, known=known) for item in value]
+    if isinstance(value, str) and _is_engine_digest(key_name, value):
+        return _keep_digest(value, known)
     if isinstance(value, str):
         text = redact_string(value)
         return known.mask_text(text) if known is not None else text
@@ -212,14 +235,16 @@ def redact_mapping(
     )
 
 
-def _mask_released(value: Any, known: _Known | None) -> Any:
+def _mask_released(value: Any, known: _Known | None, key_name: str = "") -> Any:
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
-            _put_unique(out, _mask_key(str(k), known), _mask_released(v, known))
+            _put_unique(out, _mask_key(str(k), known), _mask_released(v, known, str(k)))
         return out
     if isinstance(value, (list, tuple)):
         return [_mask_released(item, known) for item in value]
+    if isinstance(value, str) and _is_engine_digest(key_name, value):
+        return _keep_digest(value, known)
     if isinstance(value, str):
         text = redact_string(value)
         return known.mask_text(text) if known is not None else text
