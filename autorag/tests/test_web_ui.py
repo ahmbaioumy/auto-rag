@@ -7,6 +7,7 @@ import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from unittest import mock
 
 import httpx
 import yaml
@@ -129,6 +130,20 @@ class Status:
     def get_status(self, principal_id: str) -> dict[str, object]:
         return {"engine": "running", "model": "available", "sources": [
             {"source": "Sales", "health": "healthy", "last_reading_time": "recent read"}]}
+
+
+class Bootstrap:
+    token_path = "setup-code-file"
+
+    def __init__(self) -> None:
+        self.open = True
+        self.created = 0
+
+    def required(self) -> bool:
+        return self.open
+
+    def create_first_admin(self, code: str, username: str, password: str) -> None:
+        self.created += 1
 
 
 class MissingCatalogue:
@@ -321,6 +336,65 @@ class WebUiTests(unittest.TestCase):
         self.assertEqual(_text(MissingCatalogue(), "UI-APP-TITLE"), _STRINGS["UI-APP-TITLE"])
         with self.assertRaises(KeyError):
             _text(MissingCatalogue(), "UI-NOT-IN-EITHER-CATALOGUE")
+
+    def test_every_page_and_error_response_sends_same_origin_referrer_policy(self) -> None:
+        """"no-referrer" made real Chromium send "Origin: null" on form posts, so every sign-in was refused (run 51457864458)."""
+        setup = create_app(Config(), Auth(), Sessions(), Answers(), bootstrap=Bootstrap())
+        setup.state.bound_port = 8000
+        first = TestClient(setup, base_url="http://127.0.0.1:8000", follow_redirects=False, client=("127.0.0.1", 50123))
+        responses = {"first-run page": first.get("/first-run"), "sign-in to first-run": first.get("/login"),
+                     "sign-in page": self.client.get("/login")}
+        responses["sign-in failed"] = self.client.post("/login", data={"username": "alice", "password": "wrong",
+            "csrf_token": self.client.cookies["csrf"]}, headers=self.headers())
+        responses["chat without session"] = self.client.get("/chat")
+        self.login()
+        csrf = self.client.cookies["csrf"]
+        for path in ("/password-change", "/chat", "/status", "/no-such-page", "/static/app.css"):
+            responses[path] = self.client.get(path)
+        responses["answer"] = self.client.post("/ask", data={"question": "x", "csrf_token": csrf}, headers=self.headers())
+        responses["refused"] = self.client.post("/ask", data={"question": "x"}, headers=self.headers())
+        responses["htmx refused"] = self.client.post("/ask", data={"question": "x"}, headers={**self.headers(), "HX-Request": "true"})
+        responses["empty question"] = self.client.post("/ask", data={"question": " ", "csrf_token": csrf}, headers=self.headers())
+        responses["too large"] = self.client.post("/ask", data={"question": "x" * 1100, "csrf_token": csrf}, headers=self.headers())
+        responses["foreign host"] = self.client.get("/login", headers={"Host": "evil.test"})
+        for name, response in responses.items():
+            with self.subTest(name):
+                self.assertEqual(response.headers.get_list("referrer-policy"), ["same-origin"])
+
+    def test_form_posts_refuse_null_missing_and_foreign_origin_and_accept_the_own_origin(self) -> None:
+        own = "http://127.0.0.1:8000"
+        bootstrap = Bootstrap()
+        app = create_app(Config(), self.auth, self.sessions, self.answers, bootstrap=bootstrap)
+        app.state.bound_port = 8000
+        # The fake session's issued_at follows the clock: freeze it, so only the Origin decides between 403 and accepted.
+        clock = mock.patch("time.time", return_value=time.time())
+        clock.start()
+        self.addCleanup(clock.stop)
+        forms = {
+            "/first-run": ({"setup_code": "code", "username": "owner", "password": "p", "confirm": "p"}, 303),
+            "/login": ({"username": "alice", "password": "correct password"}, 303),
+            "/password-change": ({"current_password": "old", "password": "new", "confirm": "new"}, 303),
+            "/ask": ({"question": "x"}, 200),
+            "/logout": ({}, 303),
+        }
+        for path, (fields, accepted) in forms.items():
+            client = TestClient(app, base_url=own, follow_redirects=False, client=("127.0.0.1", 50123))
+            bootstrap.open = path == "/first-run"
+            if path in ("/first-run", "/login"):
+                client.get(path)
+            else:
+                self.login(client)
+            data = {**fields, "csrf_token": client.cookies["csrf"]}
+            base = {"Host": "127.0.0.1:8000", "Content-Type": "application/x-www-form-urlencoded"}
+            asked = len(self.answers.principal_ids)
+            for origin in ("null", None, "http://evil.test", "http://127.0.0.1:8001", "https://127.0.0.1:8000"):
+                with self.subTest(path=path, origin=origin):
+                    headers = base if origin is None else {**base, "Origin": origin}
+                    self.assertEqual(client.post(path, data=data, headers=headers).status_code, 403)
+            self.assertEqual(len(self.answers.principal_ids), asked)
+            self.assertEqual(bootstrap.created, 0 if path == "/first-run" else 1)
+            with self.subTest(path=path, origin=own):
+                self.assertEqual(client.post(path, data=data, headers={**base, "Origin": own}).status_code, accepted)
 
     def test_other_bind_address_is_refused(self) -> None:
         with self.assertRaises(ValueError):
