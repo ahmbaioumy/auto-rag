@@ -227,6 +227,8 @@ class GenerationModels:
             found = self._memo.get(key)
         if found is not None:
             return found
+        from autorag.engine import knowledge_build as kb  # late import: the build module imports the factory's neighbours
+
         with self._store.reader_for(generation) as reader:
             items = reader.read_items()
             snapshot = self._snapshot(generation, reader)
@@ -234,8 +236,10 @@ class GenerationModels:
             catalogue = self.empty()
         else:
             classes = am.classes_from_column_info(snapshot)  # G5 STEP-2 SEAM: read_column_tags replaces this map
-            build = am.build_answer_model(items, snapshot, classes, self._pack, self._confirmations, config_service=self._service,
-                                          hidden_names=self._hidden)
+            stored = kb.confirmations_from_items(items)  # admin items of this generation win over passed-in ones (later wins)
+            build = am.build_answer_model(items, snapshot, classes, self._pack, (*self._confirmations, *stored),
+                                          config_service=self._service, hidden_names=self._hidden,
+                                          proof=kb.read_proof(self._store, generation))
             catalogue = self._catalogue(build.model, build.fingerprint)
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
