@@ -26,6 +26,10 @@ from autorag.ui.pages import render_first_admin, render_login, render_password_c
 from autorag.ui.render import render_app_shell
 
 
+# Not "no-referrer": with it Chromium sends "Origin: null" on form posts, which _post_is_same_origin refuses.
+_REFERRER_POLICY = "same-origin"
+
+
 class Answers(Protocol):
     def ask(self, principal_id: str, conversation_id: str, question: str) -> Any: ...
 
@@ -296,7 +300,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     def response_html(body: str, status_code: int = 200) -> HTMLResponse:
         return HTMLResponse(body, status_code=status_code, headers={
             "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
-            "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff", "Referrer-Policy": _REFERRER_POLICY,
             "X-Frame-Options": "DENY", "Cache-Control": "no-store",
         })
 
@@ -307,11 +311,12 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         host_name, separator, host_port = host.partition(":")
         port_ok = app.state.bound_port is None or (separator and host_port == str(app.state.bound_port))
         if host_name.lower() not in {expected_host, "localhost"} or not port_ok:
-            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
-        response = await call_next(request)
+            response: Response = _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
+        else:
+            response = await call_next(request)
         response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Referrer-Policy", _REFERRER_POLICY)
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Cache-Control", "no-store")
         return response
