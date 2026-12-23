@@ -279,10 +279,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         return verified.principal_id, sessions.touch(token, current_generation=current_generation)
 
     def shell(nav: bool = True) -> dict[str, Any]:
-        title = _text(config_service, "UI-APP-TITLE")
-        links = ([{"href": "/chat", "label": _text(config_service, "UI-CHAT")},
-                  {"href": "/status", "label": _text(config_service, "UI-STATUS")}] if nav else [])
-        return {"app_title": title, "navigation": links}
+        return _shell(config_service, nav)
 
     def response_html(body: str, status_code: int = 200) -> HTMLResponse:
         return HTMLResponse(body, status_code=status_code, headers={
@@ -298,7 +295,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         host_name, separator, host_port = host.partition(":")
         port_ok = app.state.bound_port is None or (separator and host_port == str(app.state.bound_port))
         if host_name.lower() not in {expected_host, "localhost"} or not port_ok:
-            return _error_response(config_service, "UI-REQUEST-REFUSED", 400)
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
         response = await call_next(request)
         response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -323,9 +320,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     async def login_submit(request: Request) -> Response:
         data = await _request_form(request, config_service)
         if data is None:
-            return _error_response(config_service, "UI-REQUEST-TOO-LARGE", 413)
+            return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
         if not _post_is_same_origin(request, data, sessions, login=True):
-            return _error_response(config_service, "UI-REQUEST-REFUSED", 403)
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
         try:
             token = await run_in_threadpool(auth_store.sign_in, data.get("username", ""), data.get("password", ""))
             claims = sessions.peek(token)
@@ -367,25 +364,25 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     async def password_change_submit(request: Request) -> Response:
         data = await _request_form(request, config_service)
         if data is None:
-            return _error_response(config_service, "UI-REQUEST-TOO-LARGE", 413)
+            return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
         if not _post_is_same_origin(request, data, sessions):
-            return _error_response(config_service, "UI-REQUEST-REFUSED", 403)
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
         token = request.cookies.get("session", "")
         try:
             if not hmac.compare_digest(data.get("password", "").encode("utf-8"), data.get("confirm", "").encode("utf-8")):
-                return _error_response(config_service, "UI-PASSWORD-CHANGE-FAILED", 400)
+                return _error_response(config_service, request, "UI-PASSWORD-CHANGE-FAILED", 400)
             auth_store.change_password_with_token(token, data.get("current_password", ""), data.get("password", ""))
         except AuthError:
-            return _error_response(config_service, "UI-PASSWORD-CHANGE-FAILED", 400)
+            return _error_response(config_service, request, "UI-PASSWORD-CHANGE-FAILED", 400)
         return RedirectResponse("/chat", status_code=303)
 
     @app.post("/logout")
     async def logout(request: Request) -> Response:
         data = await _request_form(request, config_service)
         if data is None:
-            return _error_response(config_service, "UI-REQUEST-TOO-LARGE", 413)
+            return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
         if not _post_is_same_origin(request, data, sessions):
-            return _error_response(config_service, "UI-REQUEST-REFUSED", 403)
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
         if request.cookies.get("session"):
             try:
                 identity(request)
@@ -434,7 +431,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                         _escape(_text(config_service, "UI-QUESTION")), _escape(_text(config_service, "UI-ASK"))))
         logout_form = '<form method="post" action="/logout">{}<button type="submit">{}</button></form>'.format(
             csrf, _escape(_text(config_service, "UI-LOGOUT")))
-        script = '<script src="/static/htmx.min.js" defer></script><script src="/static/copy-details.js" defer></script>'
+        script = ('<script src="/static/htmx.min.js" defer></script><script src="/static/htmx-errors.js" defer></script>'
+                  + _COPY_SCRIPT)
         body = '<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout"><aside><h2>{}</h2><ul id="history-list">{}</ul><a href="/chat">{}</a>{}</aside>'
         body += '<section><div id="answer">{}</div>{}</section></div>{}'
         return body.format(_escape(_text(config_service, "UI-HISTORY")), "".join(chats),
@@ -458,7 +456,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     async def ask(request: Request) -> Response:
         data = await _request_form(request, config_service)
         if data is None:
-            return _error_response(config_service, "UI-REQUEST-TOO-LARGE", 413)
+            return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
         try:
             principal, token = identity(request)
         except AuthError:
@@ -466,17 +464,17 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 return Response(status_code=204, headers={"HX-Redirect": "/login"})
             return RedirectResponse("/login", status_code=303)
         if not _post_is_same_origin(request, data, sessions):
-            return _error_response(config_service, "UI-REQUEST-REFUSED", 403)
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
         ident = data.get("conversation_id", "")
         conv = history.owned(principal, ident) if ident else None
         if ident and conv is None:
-            return _error_response(config_service, "UI-CONVERSATION-NOT-FOUND", 404)
+            return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         question = data.get("question", "").strip()
         question_limit = int(_ui_setting(config_service, "web", "max_question_chars"))
         if not question:
-            return _error_response(config_service, "UI-QUESTION-EMPTY", 422)
+            return _error_response(config_service, request, "UI-QUESTION-EMPTY", 422)
         if len(question) > question_limit:
-            return _error_response(config_service, "UI-QUESTION-TOO-LONG", 413, limit=question_limit)
+            return _error_response(config_service, request, "UI-QUESTION-TOO-LONG", 413, limit=question_limit)
         if conv is None:
             ident = history.create(principal)
             conv = history.owned(principal, ident)
@@ -489,10 +487,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             logging.getLogger(__name__).error("Answer request failed ref=%s type=%s at=%s:%s", reference,
                                               type(error).__name__, frame.name if frame else "unknown",
                                               frame.lineno if frame else "unknown")
-            return _error_response(config_service, "UI-ANSWER-FAILED", 500, reference=reference)
+            return _error_response(config_service, request, "UI-ANSWER-FAILED", 500, reference=reference)
         if not history.append(principal, ident, Turn(question, answer)):
-            return _error_response(config_service, "UI-CONVERSATION-NOT-FOUND", 404)
-        is_htmx = request.headers.get("hx-request", "").lower() == "true"
+            return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
+        is_htmx = _is_htmx(request)
         result = response_html(chat_body(request, principal, ident, oob=True) if is_htmx else
                                render_app_shell(shell(), chat_body(request, principal, ident)))
         set_session_response(result, token)
@@ -530,25 +528,45 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     return app
 
 
+_COPY_SCRIPT = '<script src="/static/copy-details.js" defer></script>'
+
+
 def _escape(value: Any) -> str:
     from html import escape
     return escape(str(value), quote=True)
 
 
-def _error_card(config: Any, message_key: str, **values: Any) -> str:
+def _error_card(config: Any, message_key: str, *, script: bool = True, **values: Any) -> str:
+    """`script=False` for a card swapped into the chat page, which already loads copy-details.js (no second click handler)."""
     message = _text(config, message_key, **values)
     return ('<section class="error-card" role="alert"><h1>{}</h1><p>{}</p>'
             '<h2>{}</h2><p>{}</p><h2>{}</h2><p>{}</p>'
             '<button type="button" data-copy-details="{}" data-copied="{}">{}</button>'
-            '<span aria-live="polite"></span></section><script src="/static/copy-details.js" defer></script>').format(
+            '<span aria-live="polite"></span></section>' + (_COPY_SCRIPT if script else '')).format(
                 _escape(_text(config, "UI-ERROR-TITLE")), _escape(message),
                 _escape(_text(config, "UI-ERROR-WHY")), _escape(_text(config, "UI-ERROR-WHY-GENERIC")),
                 _escape(_text(config, "UI-ERROR-NEXT")), _escape(_text(config, "UI-ERROR-NEXT-GENERIC")),
                 _escape(message), _escape(_text(config, "UI-COPIED")), _escape(_text(config, "UI-COPY-DETAILS")))
 
 
-def _error_response(config: Any, message_key: str, status_code: int, **values: Any) -> HTMLResponse:
-    return HTMLResponse(_error_card(config, message_key, **values), status_code=status_code)
+def _is_htmx(request: Request | None) -> bool:
+    return request is not None and request.headers.get("hx-request", "").lower() == "true"
+
+
+def _error_response(config: Any, request: Request | None, message_key: str, status_code: int, **values: Any) -> HTMLResponse:
+    """WO-APP5 point 5: an htmx request gets the card alone (static/htmx-errors.js lets htmx swap a 4xx/5xx into #answer); any other
+    request (no JavaScript) gets a full page with the card. Text is escaped in `_error_card` either way."""
+    if _is_htmx(request):
+        return HTMLResponse(_error_card(config, message_key, script=False, **values), status_code=status_code)
+    page = render_app_shell(_shell(config), _error_card(config, message_key, **values))
+    return HTMLResponse(page, status_code=status_code)
+
+
+def _shell(config: Any, nav: bool = True) -> dict[str, Any]:
+    title = _text(config, "UI-APP-TITLE")
+    links = ([{"href": "/chat", "label": _text(config, "UI-CHAT")},
+              {"href": "/status", "label": _text(config, "UI-STATUS")}] if nav else [])
+    return {"app_title": title, "navigation": links}
 
 
 def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "") -> str:
