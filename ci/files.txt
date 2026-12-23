@@ -1,0 +1,9 @@
+# Snapshot file list for ci/any-1 (from any-data 403b64f2198dbd31a75b1a5bb25074bc744eeb95)
+autorag/tests/test_anydata_california_schools_replay.py
+autorag/tests/test_anydata_chinook_replay.py
+autorag/tests/test_anydata_debit_card_specializing_replay.py
+autorag/tests/test_anydata_european_football_2_replay.py
+autorag/tests/test_anydata_northwind_replay.py
+autorag/tests/test_anydata_sakila_replay.py
+autorag/tests/test_anydata_superhero_replay.py
+autorag/tests/test_anydata_toxicology_replay.py
