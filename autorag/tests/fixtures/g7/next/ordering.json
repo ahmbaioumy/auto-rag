@@ -1,0 +1,5 @@
+{"status":"UNTESTED","cases":[
+ {"id":"relevant-first","relevant_id":"piece-r","distractors":["piece-a","piece-b","piece-c","piece-d"],"hidden_ids":["hidden-only-piece"],"position":"first","limit":3,"expected":{"order":["piece-r","piece-a","piece-b","piece-c","piece-d"],"selected":["piece-r","piece-a","piece-b"],"answer":"Fictional value 42 units.","citations":["piece-r"],"truncated":true}},
+ {"id":"relevant-middle","relevant_id":"piece-r","distractors":["piece-a","piece-b","piece-c","piece-d"],"hidden_ids":["hidden-only-piece"],"position":"middle","limit":3,"expected":{"order":["piece-a","piece-b","piece-r","piece-c","piece-d"],"selected":["piece-a","piece-b","piece-r"],"answer":"Fictional value 42 units.","citations":["piece-r"],"truncated":true}},
+ {"id":"relevant-last-cut","relevant_id":"piece-r","distractors":["piece-a","piece-b","piece-c","piece-d"],"hidden_ids":["hidden-only-piece"],"position":"last","limit":3,"expected":{"order":["piece-a","piece-b","piece-c","piece-d","piece-r"],"selected":["piece-a","piece-b","piece-c"],"answer":null,"citations":[],"truncated":true}}
+]}

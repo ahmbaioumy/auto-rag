@@ -1,0 +1,6 @@
+{"status":"UNTESTED","identity_fields":["run","variant","repeat","stratum","concurrency","question_id"],"valid_records":[
+ {"run":"run-syn-1","variant":"v0-v1","repeat":1,"stratum":"warm","concurrency":1,"question_id":"q-syn-9","value":0.2},
+ {"run":"run-syn-1","variant":"v0-v1","repeat":2,"stratum":"warm","concurrency":1,"question_id":"q-syn-9","value":0.3},
+ {"run":"run-syn-1","variant":"v0-v1","repeat":3,"stratum":"warm","concurrency":1,"question_id":"q-syn-9","value":0.4}],"expected_valid":{"accepted":3,"partitions":3},"duplicate_records":[
+ {"run":"run-syn-1","variant":"v0-v1","repeat":1,"stratum":"warm","concurrency":1,"question_id":"q-syn-9","value":0.2},
+ {"run":"run-syn-1","variant":"v0-v1","repeat":1,"stratum":"warm","concurrency":1,"question_id":"q-syn-9","value":0.25}],"expected_duplicate":"REFUSE"}

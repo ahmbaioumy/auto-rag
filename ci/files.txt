@@ -1,0 +1,2 @@
+# Snapshot file list for ci/g7 (from g7-build be7892c63bebbf5cd48eeae255b504fc9be42d58)
+ALL
