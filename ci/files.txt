@@ -1,0 +1,2 @@
+# Snapshot file list for ci/app-1 (from app-build 9a30b461d7ef3f96c756c98064a4bae2b6a655e5)
+ALL

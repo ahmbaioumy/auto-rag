@@ -10,6 +10,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
@@ -30,6 +31,11 @@ from pydantic import (
 from autorag.tools.config_loader import load_proof_config
 
 _G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
+
+# The one lock every settings write holds (and the answer release step holds while it reads the hide list): once a save
+# returns, no later release uses the old settings, and a release in progress finishes first. Every entry point that
+# writes the settings (settings page, import, restore, reset to default) goes through ConfigService.save.
+SETTINGS_LOCK = threading.RLock()
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _TRUST_CERT_RE = re.compile(r"trust\s*server\s*certificate\s*=\s*(?:yes|true|1)\b", re.IGNORECASE)
@@ -67,6 +73,38 @@ class SqlConnectionItem(BaseModel):
     def _non_empty_optional(cls, value: str | None) -> str | None:
         if value is not None and not value.strip():
             raise ValueError(get_message("MSG-CFG-24", setting_path=value))
+        return value
+
+
+class SourceRefreshItem(BaseModel):
+    """Typed validator for a single refresh.per_source_overrides[] entry (OWN-10, G5)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: StrictStr
+    schedule: Optional[StrictStr] = None
+    max_age_hours: Optional[StrictInt] = None
+    retries: Optional[StrictInt] = None
+    retry_delay_min: Optional[StrictInt] = None
+    stale_behavior: Optional[Literal["fail_closed"]] = None
+
+    @field_validator("source_id")
+    @classmethod
+    def _non_empty_source_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(get_message("MSG-CFG-24", setting_path=value))
+        return value
+
+    @field_validator("schedule")
+    @classmethod
+    def _valid_schedule(cls, value: str | None) -> str | None:
+        if value is not None:
+            stripped = value.strip()
+            cron_fields = int(get_engine_setting("refresh_capture", "cron_field_count"))
+            if not stripped:
+                raise ValueError(get_message("MSG-CFG-24", setting_path=value))
+            if stripped != "daily_time" and not _TIME_RE.match(stripped) and len(stripped.split()) != cron_fields:
+                raise ValueError(get_message("MSG-CFG-11", config_key="refresh.per_source_overrides.schedule", value=repr(value)))
         return value
 
 
@@ -116,6 +154,55 @@ class EngineConfig(BaseModel):
     def to_dict(self) -> dict[str, dict[str, Any]]:
         """Serialize all configuration sections to plain dictionaries."""
         return self.model_dump()
+
+
+def _iter_path_values(cfg: EngineConfig, dotted: str) -> list[str]:
+    """Extract string path values for a dotted key or 'group.list[].field'."""
+    if "[]." in dotted:
+        list_key, item_field = dotted.split("[].", 1)
+        items = cfg.get(list_key)
+        if not isinstance(items, list):
+            return []
+        values: list[str] = []
+        for item in items:
+            if isinstance(item, dict) and item.get(item_field):
+                values.append(str(item[item_field]))
+        return values
+    value = cfg.get(dotted)
+    return [str(value)] if value else []
+
+
+def _get_overlay_value(overlay: dict[str, Any], dotted: str) -> tuple[bool, Any]:
+    group, key = dotted.split(".", 1)
+    section = overlay.get(group)
+    if isinstance(section, dict) and key in section:
+        return True, section[key]
+    return False, None
+
+
+def _set_overlay_value(overlay: dict[str, Any], dotted: str, value: Any) -> None:
+    group, key = dotted.split(".", 1)
+    overlay.setdefault(group, {})[key] = value
+
+
+def _pop_overlay_value(overlay: dict[str, Any], dotted: str) -> None:
+    group, key = dotted.split(".", 1)
+    section = overlay.get(group)
+    if isinstance(section, dict) and key in section:
+        del section[key]
+        if not section:
+            del overlay[group]
+
+
+def is_unsafe_local_path(raw: str, pattern: str = "") -> bool:
+    """True when the shared lexical path ALLOW validator rejects ``raw``; never touches disk."""
+    from autorag.engine.path_allow import PathRejectedError, check_lexical_path
+
+    try:
+        check_lexical_path(raw, allow_lan=False, svc=_default_service())
+        return False
+    except PathRejectedError:
+        return True
 
 
 def _resolve_repo_path(raw_path: str | Path) -> Path:
@@ -412,6 +499,13 @@ class ConfigService:
         if got[-1] != names[-1]:
             raise ConfigError(self.get_message("MSG-KNW-10"))
 
+    def _validate_engine_floors(self) -> None:
+        """Fail closed: the per-generation salt must not be shorter than its floor (both are engine settings)."""
+        salt = self.engine_setting("refresh_capture", "hidden_salt_bytes")
+        floor = self.engine_setting("refresh_capture", "hidden_salt_bytes_min")
+        if isinstance(salt, bool) or not isinstance(salt, int) or isinstance(floor, bool) or not isinstance(floor, int) or salt < floor:
+            raise ConfigError(self.get_message("MSG-CFG-21", section="refresh_capture", key="hidden_salt_bytes"))
+
     def engine_setting(self, section: str, key: str) -> Any:
         """Return an operational engine setting from autorag/config/g1_config.yaml."""
         g1_cfg = load_proof_config(_G1_PATHS_CONFIG)
@@ -486,6 +580,37 @@ class ConfigService:
             if not is_loopback_server(item.server) and not is_owner_sql_02_verified(self):
                 raise ConfigError(self.get_message("MSG-SQL-32", server=item.server))
 
+    def _validate_per_source_overrides(self, overrides: list[dict[str, Any]]) -> None:
+        refresh_schema = self._schema.get("refresh", {})
+        age_range = refresh_schema.get("sql_max_age_hours", {}).get("range")
+        ret_range = refresh_schema.get("sql_retries", {}).get("range")
+        delay_range = refresh_schema.get("sql_retry_delay_min", {}).get("range")
+        seen_sources: set[str] = set()
+        for idx, entry in enumerate(overrides):
+            setting_path = f"refresh.per_source_overrides[{idx}]"
+            if not isinstance(entry, dict):
+                raise ConfigError(self.get_message("MSG-CFG-24", setting_path=setting_path))
+            try:
+                item = SourceRefreshItem.model_validate(entry)
+            except ValidationError as exc:
+                first = exc.errors()[0]
+                loc = ".".join(str(p) for p in first.get("loc", ()))
+                key_path = f"{setting_path}.{loc}" if loc else setting_path
+                raise ConfigError(self.get_message("MSG-CFG-03", config_key=key_path, detail=str(first.get("msg")))) from exc
+            if item.source_id in seen_sources:
+                raise ConfigError(self.get_message("MSG-CFG-03", config_key=f"{setting_path}.source_id", detail=item.source_id))
+            seen_sources.add(item.source_id)
+            for field_name, val, bounds in (
+                ("max_age_hours", item.max_age_hours, age_range),
+                ("retries", item.retries, ret_range),
+                ("retry_delay_min", item.retry_delay_min, delay_range),
+            ):
+                if val is not None and isinstance(bounds, list) and len(bounds) == 2:
+                    if not (int(bounds[0]) <= val <= int(bounds[1])):
+                        raise ConfigError(
+                            self.get_message("MSG-CFG-03", config_key=f"{setting_path}.{field_name}", detail=f"{bounds[0]}..{bounds[1]}")
+                        )
+
     def _validate_and_build(
         self,
         merged: dict[str, Any],
@@ -519,6 +644,24 @@ class ConfigService:
             ) from exc
 
         self._check_authority_order(cfg.get("knowledge.authority_order"))
+        from autorag.engine.path_allow import PathRejectedError, validate_path
+
+        for dotted in self.engine_setting("config_guards", "local_only_path_keys"):
+            for value in _iter_path_values(cfg, str(dotted)):
+                try:
+                    validate_path(value, base=_REPO_ROOT, allow_lan=False, svc=self)
+                except PathRejectedError as exc:
+                    raise ConfigError(
+                        self.get_message("MSG-DOC-08", setting=self.setting_label(str(dotted)), path=value)
+                    ) from exc
+        for dotted in self.engine_setting("config_guards", "lan_allowed_path_keys"):
+            for value in _iter_path_values(cfg, str(dotted)):
+                try:
+                    validate_path(value, base=_REPO_ROOT, allow_lan=True, svc=self)
+                except PathRejectedError as exc:
+                    raise ConfigError(
+                        self.get_message("MSG-DOC-08", setting=self.setting_label(str(dotted)), path=value)
+                    ) from exc
 
         # 3. Enforce explicit safety floors (read from locked schema defaults) & feature gates.
         locked_mode = self.safety_floor("app.deployment_mode")
@@ -591,7 +734,39 @@ class ConfigService:
             format_msg=self.get_message,
         )
         self._validate_sql_connections(cfg.get("sources.sql_connections"))
+        self._validate_per_source_overrides(cfg.get("refresh.per_source_overrides"))
+        self._validate_engine_floors()
         return cfg
+
+    def _apply_retired_path_migrations(self, overlay: dict[str, Any]) -> dict[str, Any]:
+        """Migrate retired path keys to canonical keys and remove them; conflicts fail closed."""
+        migrations = self.engine_setting("config_guards", "retired_path_migrations") or {}
+        former_defaults = self.engine_setting("config_guards", "retired_path_former_defaults") or {}
+        result = copy.deepcopy(overlay)
+        for old_key, new_key in migrations.items():
+            old_name = str(old_key)
+            new_name = str(new_key)
+            has_old, old_val = _get_overlay_value(result, old_name)
+            if not has_old:
+                continue
+            has_new, new_val = _get_overlay_value(result, new_name)
+            if old_name in former_defaults and old_val == former_defaults[old_name]:
+                _pop_overlay_value(result, old_name)
+                continue
+            if has_new and old_val != new_val:
+                raise ConfigError(
+                    self.get_message(
+                        "MSG-CFG-31",
+                        old_key=old_name,
+                        old_val=old_val,
+                        new_key=new_name,
+                        new_val=new_val,
+                    )
+                )
+            if not has_new and old_val is not None:
+                _set_overlay_value(result, new_name, old_val)
+            _pop_overlay_value(result, old_name)
+        return result
 
     def load(self) -> EngineConfig:
         """Load defaults + optional user overlay, ignoring inert v6-defaults.json."""
@@ -599,6 +774,7 @@ class ConfigService:
         merged = defaults
         if self.user_config_path is not None and self.user_config_path.is_file():
             overlay = self._read_yaml_dict(self.user_config_path, "user config")
+            overlay = self._apply_retired_path_migrations(overlay)
             merged = _deep_merge(defaults, overlay)
         unlocked_proof_keys: frozenset[str] = frozenset()
         if self.proof_override_path is not None:
@@ -608,18 +784,73 @@ class ConfigService:
         # OFF-N1-009: v6-defaults.json is strictly inert design metadata and never merged.
         return self._validate_and_build(merged, unlocked_proof_keys=unlocked_proof_keys)
 
+    def setting_label(self, dotted: str) -> str:
+        """Return schema admin_label for a dotted key, falling back to the dotted key."""
+        clean = dotted.replace("[]", "")
+        parts = clean.split(".", 1)
+        if len(parts) == 2:  # noqa: PLR2004
+            spec = self._schema.get(parts[0], {}).get(parts[1], {})
+            if isinstance(spec, dict) and spec.get("admin_label"):
+                return str(spec["admin_label"])
+        return dotted
+
+    def installed_model_max_tokens(self, cfg: EngineConfig) -> int | None:
+        """Read max_length from the installed embedding model's tokenizer.json, if present."""
+        import json
+
+        raw_path = cfg.get("retrieval.embedding_model_path")
+        if not raw_path:
+            return None
+        folder = _resolve_repo_path(str(raw_path))
+        tok_name = str(self.engine_setting("embedding_verify", "tokenizer_filename"))
+        tok_path = folder / tok_name
+        if not tok_path.is_file():
+            return None
+        try:
+            data = json.loads(tok_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        trunc_key = str(self.engine_setting("embedding_verify", "truncation_key"))
+        max_key = str(self.engine_setting("embedding_verify", "max_length_key"))
+        trunc = data.get(trunc_key) if isinstance(data, dict) else None
+        val = trunc.get(max_key) if isinstance(trunc, dict) else None
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+        return None
+
     def save(
         self,
         updates: dict[str, Any],
         target_path: Path | str | None = None,
     ) -> EngineConfig:
-        """Validate updates against schema/safety floors and atomically persist to YAML."""
+        """Validate updates against schema/safety floors and atomically persist to YAML (under SETTINGS_LOCK)."""
+        with SETTINGS_LOCK:
+            return self._save_unlocked(updates, target_path)
+
+    def _save_unlocked(
+        self,
+        updates: dict[str, Any],
+        target_path: Path | str | None = None,
+    ) -> EngineConfig:
+        """Validate updates against schema/safety floors and atomically persist to YAML.
+
+        NAMED LIMIT (writers): this is the ONLY writer of the user settings file. No settings page, import, restore or reset
+        exists yet; every future writer MUST call `ConfigService.save()` (it takes SETTINGS_LOCK, the lock the answer release
+        step holds). A file edited by hand outside the app is not covered by the lock; the release step reads it fresh."""
         dest = _resolve_repo_path(target_path) if target_path is not None else self.user_config_path
         if dest is None:
             raise ConfigError(self.get_message("MSG-CFG-18"))
+        updates = self._apply_retired_path_migrations(updates)
         current = self.load().to_dict()
         candidate = _deep_merge(current, updates)
         validated = self._validate_and_build(candidate)
+        piece_max = int(validated.get("retrieval.chunk_max_tokens"))
+        overlap = int(validated.get("retrieval.chunk_overlap_tokens"))
+        if overlap >= piece_max:
+            raise ConfigError(self.get_message("MSG-DOC-06"))
+        model_cap = self.installed_model_max_tokens(validated)
+        if model_cap is not None and piece_max > model_cap:
+            raise ConfigError(self.get_message("MSG-DOC-14", value=piece_max, model_cap=model_cap))
 
         dest.parent.mkdir(parents=True, exist_ok=True)
         payload = yaml.safe_dump(validated.to_dict(), sort_keys=False, allow_unicode=True)
