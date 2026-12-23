@@ -140,7 +140,7 @@ class TestCommitFailure(_Rec):
         store = self.reopen(cls=_FlakyStore)  # type: ignore[assignment]
         _FlakyStore.commit_state = {"fails": fails, "attempts": 0}  # only the action under test sees the failures
         store._commit_wait_sec = wait  # type: ignore[attr-defined]
-        store._commit_interval_sec = interval  # type: ignore[attr-defined]
+        store._commit_pause_sec = interval  # type: ignore[attr-defined]
         return store  # type: ignore[return-value]
 
     def test_commit_that_never_succeeds_aborts_the_entry_and_nobody_is_locked_out(self) -> None:
@@ -194,7 +194,7 @@ class TestCommitFailure(_Rec):
         store = self.reopen()
         store._busy_sec = 0.2
         store._commit_wait_sec = 0.6
-        store._commit_interval_sec = 0.05
+        store._commit_pause_sec = 0.05
         reader = sqlite3.connect(self.store.db_path, isolation_level=None)
         try:
             reader.execute("BEGIN")
@@ -482,7 +482,7 @@ class TestRedoAbort(_Rec):
         rolling = self.reopen(cls=_AutoRollbackStore)
         _AutoRollbackStore.state = {"rollback_once": True, "begin_count": 0}
         rolling._commit_wait_sec = 0.2
-        rolling._commit_interval_sec = 0.05
+        rolling._commit_pause_sec = 0.05
         other = self.reopen()
         seen_in_tx: list[int] = []
         real_append = AuthStore._append_ledger
@@ -521,7 +521,7 @@ class TestRedoAbort(_Rec):
         flaky = self.reopen(cls=_FlakyStore)
         _FlakyStore.commit_state = {"fails": None, "attempts": 0}
         flaky._commit_wait_sec = 0.1
-        flaky._commit_interval_sec = 0.05
+        flaky._commit_pause_sec = 0.05
         real_append = flaky._append_ledger
 
         def _fail_abort(kind: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -551,7 +551,7 @@ class TestRedoAbort(_Rec):
         flaky = self.reopen(cls=_FlakyStore)
         _FlakyStore.commit_state = {"fails": None, "attempts": 0}
         flaky._commit_wait_sec = 0.1
-        flaky._commit_interval_sec = 0.05
+        flaky._commit_pause_sec = 0.05
         with self.assertRaises(AuthError) as ctx:
             flaky.disable_user("u1")
         self.assertEqual(ctx.exception.message_id, "MSG-SEC-13")

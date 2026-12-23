@@ -293,6 +293,9 @@ class LoopbackForwarder:
                 pass
 
     def _handle_client(self, client_sock: socket.socket) -> None:
+        """One session. `connect_timeout_sec` limits ONLY the connect to the pinned target; after that the session lives as
+        long as both sides want it. It ends when (a) one side closes and the other side then goes quiet for
+        `forwarder_join_timeout_sec`, or (b) stop()/the egress halt hook shuts the sockets (also a silent session, at once)."""
         try:
             upstream = socket.create_connection(
                 (self.target_host, self.target_port),
@@ -301,24 +304,44 @@ class LoopbackForwarder:
         except OSError:
             client_sock.close()
             return
+        upstream.settimeout(None)  # the connect timeout must not become a read timeout
+        client_sock.settimeout(None)
         with self._lock:
             self._active_sockets.add(client_sock)
             self._active_sockets.add(upstream)
+        activity = [time.monotonic()]
+        done = [threading.Event(), threading.Event()]
+
+        def _count(feed: Callable[[bytes], None]) -> Callable[[bytes], None]:
+            def _on(data: bytes) -> None:
+                activity[0] = time.monotonic()
+                feed(data)
+
+            return _on
+
+        def _run(idx: int, src: socket.socket, dst: socket.socket, feed: Callable[[bytes], None]) -> None:
+            try:
+                self._pipe(src, dst, self._stop_event, _count(feed))
+            finally:
+                done[idx].set()
+
+        threads = [
+            threading.Thread(target=_run, args=(0, client_sock, upstream, self._counter.feed_client), daemon=True),
+            threading.Thread(target=_run, args=(1, upstream, client_sock, self._counter.feed_server), daemon=True),
+        ]
         try:
-            t1 = threading.Thread(
-                target=self._pipe,
-                args=(client_sock, upstream, self._stop_event, self._counter.feed_client),
-                daemon=True,
-            )
-            t2 = threading.Thread(
-                target=self._pipe,
-                args=(upstream, client_sock, self._stop_event, self._counter.feed_server),
-                daemon=True,
-            )
-            t1.start()
-            t2.start()
-            t1.join(timeout=self._connect_timeout_sec)
-            t2.join(timeout=self._connect_timeout_sec)
+            for t in threads:
+                t.start()
+            if self._stop_event.is_set():  # stop() ran before the sockets were registered
+                raise OSError("forwarder stopped")
+            while not (done[0].is_set() or done[1].is_set()):
+                time.sleep(0.05)  # no lifetime limit: ends when one direction ends or stop() shuts the sockets
+            while not (done[0].is_set() and done[1].is_set()) and not self._stop_event.is_set():
+                if time.monotonic() - activity[0] > self._join_timeout_sec:
+                    break  # the other direction went quiet after the first one ended: bounded wait, then close
+                time.sleep(0.05)
+        except OSError:
+            pass
         finally:
             with self._lock:
                 self._active_sockets.discard(client_sock)
@@ -328,6 +351,8 @@ class LoopbackForwarder:
                     s.close()
                 except OSError:
                     pass
+            for t in threads:
+                t.join(timeout=self._join_timeout_sec)
 
     def _serve_loop(self) -> None:
         while not self._stop_event.is_set():

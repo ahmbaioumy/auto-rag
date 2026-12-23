@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from autorag.engine.stop_errors import ModelAdapterError, ModelCancelledError, ModelDeadlineError, ModelStoppedError  # noqa: F401 (re-exported: same class objects)
 from autorag.engine.audit import AuditStore, mask_released, scrub_text
 from autorag.engine.config import ConfigService, EngineConfig, get_message, get_prompt
 from autorag.engine.egress_guard import (
@@ -48,29 +49,7 @@ _DB_CREDENTIAL_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
-class ModelAdapterError(RuntimeError):
-    """Raised when loopback, offline, checksum, timeout, backlog, or schema checks fail."""
-
-
 LlmLoopbackError = ModelAdapterError
-
-
-class ModelStoppedError(ModelAdapterError):
-    """The caller's deadline passed or the caller cancelled; carries the catalogue message ID, never an answer."""
-
-    message_id = ""
-
-
-class ModelDeadlineError(ModelStoppedError):
-    """conversation.max_answer_sec (end-to-end budget) ran out: MSG-OFF-05, no partial answer."""
-
-    message_id = "MSG-OFF-05"
-
-
-class ModelCancelledError(ModelStoppedError):
-    """The caller cancelled the request: MSG-SEC-05, never reported as a completed answer."""
-
-    message_id = "MSG-SEC-05"
 
 
 class CancelToken:
@@ -394,7 +373,7 @@ class LocalModelAdapter:
 
     def _acquire_slot(self, port: int, deadline: float | None = None, cancel: CancelToken | None = None) -> None:
         stop: str | None = None
-        overflow = False
+        pending_full = False
         with self._cond:
             if cancel is not None:
                 cancel._attach(self._cond)
@@ -405,7 +384,7 @@ class LocalModelAdapter:
                         self._in_flight += 1
                         return
                     if self._waiting >= self._slot.pending_limit:
-                        overflow = True
+                        pending_full = True
                     else:
                         self._waiting += 1
                         try:
@@ -427,7 +406,7 @@ class LocalModelAdapter:
             finally:
                 if cancel is not None:
                     cancel._detach(self._cond)
-        if overflow:
+        if pending_full:
             msg = self.config_service.get_message("MSG-OFF-06")
             self._record_audit(
                 kind="model_refusal",

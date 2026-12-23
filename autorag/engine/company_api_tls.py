@@ -24,7 +24,7 @@ from autorag.engine.egress_guard import (
     EgressGuard,
     build_guarded_httpx_client,
 )
-from autorag.engine.model_adapter import ModelDeadlineError
+from autorag.engine.stop_errors import ModelDeadlineError
 
 C3_CLOSURE_STATUS = "PENDING_OWNER_COMPANY_ENDPOINT"
 EPHEMERAL_CA_EVIDENCE_LABEL = "injected trust, not user-store evidence"

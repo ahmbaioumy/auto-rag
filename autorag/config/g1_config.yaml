@@ -66,7 +66,7 @@ g9_security:
   # Waiting limits for the database lock and for a COMMIT that cannot finish yet (seconds); then the action fails cleanly.
   db_busy_timeout_sec: 5.0
   commit_wait_limit_sec: 10.0
-  commit_retry_interval_sec: 0.25
+  commit_retry_pause_sec: 0.25
   ledger_seal_nonce_bytes: 12
   hash_scheme: pbkdf2_sha256
   hash_digest: sha256

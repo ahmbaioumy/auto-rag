@@ -188,7 +188,7 @@ class AuthStore:
         self._store_version = int(self.svc.engine_setting(_SECTION, "store_version"))
         self._busy_sec = float(self.svc.engine_setting(_SECTION, "db_busy_timeout_sec"))
         self._commit_wait_sec = float(self.svc.engine_setting(_SECTION, "commit_wait_limit_sec"))
-        self._commit_interval_sec = float(self.svc.engine_setting(_SECTION, "commit_retry_interval_sec"))
+        self._commit_pause_sec = float(self.svc.engine_setting(_SECTION, "commit_retry_pause_sec"))
         self._nonce_bytes = int(self.svc.engine_setting(_SECTION, "ledger_seal_nonce_bytes"))
         self._tl = threading.local()
         self._abort_lock = threading.Lock()
@@ -217,7 +217,7 @@ class AuthStore:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def _queue_audit(self, kind: str, principal_id: str, **extra: Any) -> None:
+    def _defer_audit(self, kind: str, principal_id: str, **extra: Any) -> None:
         pending = getattr(self._tl, "audits", None)
         if pending is None:
             pending = self._tl.audits = []
@@ -269,7 +269,7 @@ class AuthStore:
                 failure = exc
             if not conn.in_transaction or time.monotonic() >= give_up:
                 break
-            time.sleep(self._commit_interval_sec)
+            time.sleep(self._commit_pause_sec)
         self._abort_open_intent(conn)
         self._tl.audits = []
         try:
@@ -762,7 +762,7 @@ class AuthStore:
             with self._cut_lock:
                 self._cut_fsync_pending = False
                 self._cut_report_offset = None
-            self._queue_audit("ledger_tail_cut", "", cut_at_byte=report_offset if report_offset is not None else torn)
+            self._defer_audit("ledger_tail_cut", "", cut_at_byte=report_offset if report_offset is not None else torn)
         elif fsync_pending:  # no torn tail: never truncate; fsync the file as it is
             if not self._fsync_ledger():
                 raise self._damaged()
@@ -770,7 +770,7 @@ class AuthStore:
                 self._cut_fsync_pending = False
                 self._cut_report_offset = None
             if report_offset is not None:
-                self._queue_audit("ledger_tail_cut", "", cut_at_byte=report_offset)
+                self._defer_audit("ledger_tail_cut", "", cut_at_byte=report_offset)
         if not records:
             return
         last = records[-1]
@@ -808,10 +808,10 @@ class AuthStore:
         conn.execute("UPDATE meta SET value = ? WHERE key = ?", (int(rec["acl_epoch"]), _EPOCH_KEY))
         conn.execute("UPDATE meta SET value = ? WHERE key = ?", (gen, _GEN_KEY))
         kind, revokes = _ACTION_KINDS[action]
-        self._queue_audit("ledger_redo", pid, action=action, acl_epoch=int(rec["acl_epoch"]))
-        self._queue_audit(kind, pid, acl_epoch=int(rec["acl_epoch"]))
+        self._defer_audit("ledger_redo", pid, action=action, acl_epoch=int(rec["acl_epoch"]))
+        self._defer_audit(kind, pid, acl_epoch=int(rec["acl_epoch"]))
         if revokes:
-            self._queue_audit("acl_revoked", pid, acl_epoch=int(rec["acl_epoch"]), action=action)
+            self._defer_audit("acl_revoked", pid, acl_epoch=int(rec["acl_epoch"]), action=action)
 
     # ---- reads --------------------------------------------------------------------------------------------------
     @staticmethod

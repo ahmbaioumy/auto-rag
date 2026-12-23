@@ -16,3 +16,5 @@ Fix 2c note (2026-12-23, test only): test_finding_8 expectation for the "total d
 Fix 2d note (2026-12-23, test only): test_queue_overflow_rejected_msg_off_06 and two parked-thread tests in test_g9_release_boundary.py now release and join their threads in a finally (no assert weakened, engine unchanged); the "no pending backlog" mutant expects "0 != 1".
 
 Fix 2e note (2026-12-23, test only): the queue test polls with its own _QUEUE_WAIT_SEC (180.0); the "no pending backlog" mutant shortens only that, so waiting for the first request to start (entered) keeps its full wait.
+
+Fix 2f note (2026-12-23): forwarder sessions no longer limited by the connect timeout (egress_guard._handle_client; tests test_g9_forwarder_session.py); core-purity renames (commit_retry_pause_sec, _defer_audit, pending_full); test_c3_company_api expects the two named audit rows; ModelDeadlineError and its bases moved to engine/stop_errors.py (model_adapter re-exports the same classes).
