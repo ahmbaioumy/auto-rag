@@ -29,7 +29,7 @@ from sqlglot import expressions as exp
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
-from autorag.engine.config import get_message
+from autorag.engine.config import get_engine_setting, get_message
 
 MSG_FINER_GRAIN = "MSG-SEM-04"
 MSG_NON_ADDITIVE = "MSG-GRD-01"
@@ -46,6 +46,10 @@ MSG_WHY_SEMI = "MSG-GRD-WHY-semi"
 MSG_WHY_MIXED = "MSG-GRD-WHY-mixed"
 MSG_WHY_NOT_METRIC = "MSG-GRD-WHY-not-metric"
 MSG_GRAIN_AND = "MSG-GRD-AND"
+# M1 rule 8: two accepted ways to reach a table = refuse and ask the admin. The kit has no "two ways" text yet (MSG-GRD-10 is only
+# proposed in the M1 report), so the "link not confirmed" text stands in; the reason tells the two cases apart.
+MSG_PATH_AMBIGUOUS = MSG_LINK_UNCONFIRMED
+REASON_AMBIGUOUS = "ambiguous_path"
 
 REASON_FINER = "finer_than_grain"
 REASON_NON_ADDITIVE = "non_additive_sum"
@@ -58,6 +62,7 @@ REASON_UNKNOWN = "unknown_name"
 REASON_CANNOT = "cannot_plan"
 REASON_PERIOD = "bad_period"
 REASON_CONFLICT = kr.REASON_CONFLICT
+REASON_COLUMN_TYPE = "unknown_column_type"
 
 VALUE_COLUMN = "value"
 _SEMI_PREFIX = "semi_additive:"
@@ -74,6 +79,16 @@ _MEASURE_PREFIX = "m"
 _BLOCK_PREFIX = "b"
 _KEYS_ALIAS = "k"
 _DOUBLE = "DOUBLE"
+_BIGINT = "BIGINT"
+# declared source column types (lower case, size suffix removed); any other declared type fails closed
+_INTEGER_TYPES = frozenset({"int", "integer", "bigint", "smallint", "tinyint", "bit"})
+_NUMERIC_TYPES = _INTEGER_TYPES | {"float", "double", "real", "decimal", "numeric", "money", "smallmoney"}
+_OTHER_TYPES = frozenset({"date", "datetime", "datetime2", "smalldatetime", "time", "char", "varchar", "nchar", "nvarchar", "text", "ntext", "uniqueidentifier"})
+_SUMMING = frozenset({"SUM", "AVG"})
+_COMPLETE, _SAMPLE = "complete", "sample"
+MSG_INCOMPLETE = "MSG-SEM-03"
+MSG_UNKNOWN_TYPE = "MSG-SEM-08"
+REASON_COMPLETENESS = "incompatible_completeness"
 _TSQL_NAMES = frozenset({"tsql", "mssql"})
 _END_MARK = "# end:"
 _QUOTE_PAIRS = frozenset({("[", "]"), ("\"", "\""), ("`", "`")})
@@ -104,6 +119,7 @@ class Table:
     time_column: str | None = None
     time_unit: str | None = None
     label: str = ""
+    completeness: str = _COMPLETE  # "complete" or "sample" (SEMANTIC_CONTRACT fact declaration, R7)
 
 
 @dataclass(frozen=True)
@@ -111,8 +127,9 @@ class Measure:
     id: str
     table: str
     column: str
-    additivity: str = "additive"
+    additivity: str  # always given (G-3): no measure is ever summed by default; unknown = "non_additive"
     aggregate: str | None = None  # "distinct_count" for a field whose base aggregate is a distinct count
+    column_type: str | None = None  # declared source type; drives safe integer widening
 
 
 @dataclass(frozen=True)
@@ -120,6 +137,7 @@ class Dimension:
     id: str
     table: str
     column: str
+    column_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -129,7 +147,7 @@ class Link:
     child_column: str
     parent_table: str
     parent_column: str
-    accepted: bool = True
+    accepted: bool  # always given (G-3): a link is never confirmed by default
 
 
 @dataclass(frozen=True)
@@ -161,6 +179,9 @@ class Request:
     sum_across_time: bool = False  # ... or across time
     filters: tuple[Filter, ...] = ()
     join_tables: tuple[str, ...] = ()  # tables a view or the planner joined without needing a column from them
+    require_column_types: bool = False  # the answer path: an undeclared type is as unknown as an unrecognised one
+    parameters: tuple[tuple[str, int | float], ...] = ()  # declared pack parameters with validated numbers
+    row_filters: tuple[tuple[str, exp.Expression], ...] = ()  # (table, ACL row predicate over that table's columns)
 
 
 @dataclass(frozen=True)
@@ -173,6 +194,7 @@ class Decision:
     columns: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     side_ids: tuple[str, ...] = ()
+    details: tuple[tuple[str, str], ...] = ()  # message fields or admin record: names and types, never values
 
     def sql(self, dialect: str) -> str:
         if self.plan is None:
@@ -305,9 +327,22 @@ class _Names:
         return name
 
 
+def _base_type(declared: str) -> str:
+    return declared.split("(", 1)[0].strip().lower()
+
+
+def is_integer_type(declared: str | None) -> bool:
+    return declared is not None and _base_type(declared) in _INTEGER_TYPES
+
+
+def is_numeric_type(declared: str | None) -> bool:
+    return declared is not None and _base_type(declared) in _NUMERIC_TYPES
+
+
 class _World:
     def __init__(self, model: Model) -> None:
         self.model = model
+        self.widen = frozenset(m.id for m in model.measures if is_integer_type(m.column_type))
         self.names = _Names(model)
         self._aliases: dict[str, str] = {}
         self.tables = {t.name: t for t in model.tables}
@@ -315,7 +350,8 @@ class _World:
         self.dimensions = {d.id: d for d in model.dimensions}
         self.up: dict[str, list[Link]] = {}
         self.down: dict[str, list[Link]] = {}
-        for link in model.links:
+        self.step_limit = int(get_engine_setting("answer_model", "route_step_limit"))
+        for link in dict.fromkeys(model.links):  # the same link listed twice is one way, not two
             self.up.setdefault(link.child_table, []).append(link)
             self.down.setdefault(link.parent_table, []).append(link)
 
@@ -353,13 +389,38 @@ class _World:
                     pending.append((nxt, [*path, link]))
         return None
 
+    def _up_paths(self, start: str, goal: str) -> tuple[list[list[Link]], bool]:
+        """Accepted up-paths from `start` to `goal` (no table twice), stopping at the second: (paths, searched to the end). The search
+        takes at most `answer_model.route_step_limit` steps; a search cut short proves nothing."""
+        found: list[list[Link]] = []
+        budget = [self.step_limit]
+
+        def walk(here: str, path: list[Link], seen: frozenset[str]) -> None:
+            for link in self.up.get(here, ()):
+                if len(found) > 1 or budget[0] <= 0:
+                    return
+                if not link.accepted or link.parent_table in seen:
+                    continue
+                budget[0] -= 1
+                if link.parent_table == goal:
+                    found.append([*path, link])
+                else:
+                    walk(link.parent_table, [*path, link], seen | {link.parent_table})
+
+        walk(start, [], frozenset({start}))
+        return found, budget[0] > 0 or len(found) > 1
+
     def route(self, start: str, goal: str) -> tuple[str, list[Link]]:
-        """How a column of `goal` is reached from rows of `start`: same, up (safe), down (multiplies rows), unconfirmed or none."""
+        """How a column of `goal` is reached from rows of `start`: same, up (safe, exactly one accepted way), ambiguous (two accepted
+        ways, or a search cut short: the admin must choose; M1 rule 8, never "the shortest"), down (multiplies rows), unconfirmed or
+        none. For "ambiguous" the list holds the first link of each way found."""
         if start == goal:
             return "same", []
-        path = self._walk(start, goal, self.up, accepted_only=True, forward=True)
-        if path is not None:
-            return "up", path
+        paths, complete = self._up_paths(start, goal)
+        if len(paths) == 1 and complete:
+            return "up", paths[0]
+        if paths:
+            return "ambiguous", [path[0] for path in paths]
         if self._walk(start, goal, self.up, accepted_only=False, forward=True) is not None:
             return "unconfirmed", []
         if self._walk(start, goal, self.down, accepted_only=False, forward=False) is not None:
@@ -487,6 +548,11 @@ class _Scope:
             for link in path:
                 self.joins.setdefault(link.parent_table, link)
             return exp.column(column, table=self.world.alias_of(table))
+        if how == "ambiguous":  # admin record: table and column names only, never a value
+            ways = "; ".join(f"{k.child_table}.{k.child_column} -> {k.parent_table}.{k.parent_column}" for k in path)
+            text = get_message(MSG_PATH_AMBIGUOUS, metric=self.metric, other=name, table_a=self.table, table_b=table)
+            raise _Refusal(Decision(False, MSG_PATH_AMBIGUOUS, text, REASON_AMBIGUOUS,
+                                    details=(("table_a", self.table), ("table_b", table), ("first_links", ways))))
         label = self.world.tables[self.table].label or ", ".join(self.world.tables[self.table].grain)
         if how == "down":
             if purpose == "group":
@@ -516,11 +582,22 @@ def _paren(expression: exp.Expression) -> exp.Expression:
 
 
 class _Compiler:
-    def __init__(self, ref: Callable[[str], exp.Expression], hook: Callable[[dict[str, Any]], exp.Expression | None] | None = None) -> None:
-        self.ref, self.hook = ref, hook
+    def __init__(
+        self, ref: Callable[[str], exp.Expression], hook: Callable[[dict[str, Any]], exp.Expression | None] | None = None,
+        widen: frozenset[str] = frozenset(),
+    ) -> None:
+        self.ref, self.hook, self.widen = ref, hook, widen
 
     def inner(self) -> "_Compiler":
-        return _Compiler(self.ref)
+        return _Compiler(self.ref, widen=self.widen)
+
+    def _widened(self) -> "_Compiler":
+        """Inside SUM every integer measure is read as BIGINT, so neither the row arithmetic nor the total can overflow 32 bits."""
+        def ref(name: str) -> exp.Expression:
+            column = self.ref(name)
+            return exp.Cast(this=column, to=exp.DataType.build(_BIGINT)) if name in self.widen else column
+
+        return _Compiler(ref, widen=self.widen)
 
     def sql(self, node: dict[str, Any]) -> exp.Expression:
         tag = node["t"]
@@ -573,7 +650,8 @@ class _Compiler:
                 hooked = self.hook(node)
                 if hooked is not None:
                     return hooked
-            argument = self.inner().sql(node["a"][0])
+            inner = self._widened() if name == "SUM" and not node.get("d") else self.inner()
+            argument = inner.sql(node["a"][0])
             if node.get("d"):
                 return exp.Count(this=exp.Distinct(expressions=[argument]))
             return _AGGREGATES[name](this=_floating(argument) if name == "AVG" else argument)
@@ -632,6 +710,63 @@ def _metric_additivity(request: Request, world: _World, names: Iterable[str]) ->
     return kinds[0] if kinds else ""
 
 
+def _check_column_types(world: _World, request: Request, ast: Any, where_ast: Any) -> None:
+    """Fail closed before any SQL is built: every measure and filter column has a recognised type; SUM / AVG need a numeric one."""
+    summed = {n for node in _walk_nodes(ast) if _is_aggregate(node) and node.get("n") in _SUMMING and not node.get("d") for n in _names(node)}
+    used = {*_names(ast), *_names(where_ast), *request.group_by, *(f.dimension for f in request.filters)}
+    for name in sorted(used):
+        item = world.measures.get(name) or world.dimensions.get(name)
+        if item is None or (item.column_type is None and not request.require_column_types):
+            continue
+        kind = _base_type(item.column_type or "")
+        allowed = _NUMERIC_TYPES if name in summed and name in world.measures else _NUMERIC_TYPES | _OTHER_TYPES
+        if kind not in allowed:
+            record = (("table", item.table), ("column", item.column), ("column_type", item.column_type or ""))
+            raise _Refusal(Decision(False, MSG_UNKNOWN_TYPE, get_message(MSG_UNKNOWN_TYPE), REASON_COLUMN_TYPE, details=record))
+
+
+def _is_rate(node: Any) -> bool:
+    """Every summed or counted value sits over a column denominator (or is averaged): a total divided by a constant is a total."""
+    if not _names(node):
+        return True
+    tag = node.get("t")
+    if tag == "div" and _names(node["a"][1]):
+        return True
+    if tag == "fn" and node.get("n") == "AVG":
+        return True
+    if tag == "col" or _is_aggregate(node) or "a" not in node:
+        return False
+    return _is_rate(node["a"][0]) if tag == "div" else all(_is_rate(child) for child in node["a"] if isinstance(child, dict))
+
+
+def _check_completeness(world: _World, request: Request, blocks: list[_Block], ast: Any) -> tuple[str, ...]:
+    """R7: sample and complete facts are never combined, and a sample is never presented as a total; a rate inside one
+    sample is allowed and labelled."""
+    tables = [b.table for b in blocks]
+    kinds = {world.tables[t].completeness for t in tables}
+    if kinds == {_COMPLETE}:
+        return ()
+    if kinds == {_SAMPLE} and _is_rate(ast):
+        return (_SAMPLE,)
+    names = [n for n in _names(ast) if n in world.measures]
+    fields = (("metric_a", request.metric), ("metric_b", names[-1] if names else request.metric),
+              ("table_a", tables[0]), ("table_b", tables[-1]))
+    message = get_message(MSG_INCOMPLETE, **dict(fields))
+    raise _Refusal(Decision(False, MSG_INCOMPLETE, message, REASON_COMPLETENESS, details=fields))
+
+
+def _check_row_filter_reach(world: _World, request: Request, blocks: list[_Block], built: list[_Built]) -> None:
+    """A row predicate is applied to a block's own table only; a filtered table reached by a join would be read unfiltered: refuse."""
+    restricted = {name for name, _ in request.row_filters}
+    if not restricted:
+        return
+    for block, query in zip(blocks, built):
+        names = [f"g{n}" for n in range(len(request.group_by))]
+        read = {f"{t.db}.{t.name}" if t.db else t.name for t in query.blockwise(names).find_all(exp.Table)}
+        if (read & restricted) - {block.table}:
+            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_MIXED))
+
+
 def _finish(decision: Decision, hidden_names: Collection[str], *, message_done: bool = False) -> Decision:
     """The ONE exit every decision leaves through: every owner-visible text (message, notes, side ids) is redacted with the caller's
     hidden-name registry, whatever refusal built it and whatever parameter carried the name. `message_done` is for a message the
@@ -669,8 +804,10 @@ def _check_tables(model: Model, request: Request) -> None:
 def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     _check_period(request)
     _check_tables(world.model, request)
+    values = dict(request.parameters)
     check = fa.check_formula(
         request.formula, measures=world.measures, dimensions=world.dimensions, dialect=dialect, where=request.where,
+        parameters=values, parameter_values=values,
     )
     if not check.ok or check.ast is None:
         reason = REASON_UNKNOWN if check.reason == fa.REASON_UNKNOWN_IDENTIFIER else REASON_CANNOT
@@ -697,10 +834,13 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
             raise _refuse(REASON_UNKNOWN, MSG_UNKNOWN_NAME, metric=request.metric, name=name)
 
     lifted = _lift(check.ast, world, request.metric, request.group_by)
+    _check_column_types(world, request, lifted, check.where_ast)
     blocks, terms = _blocks(world, request, lifted)
+    completeness = _check_completeness(world, request, blocks, check.ast)
     where_ast = check.where_ast
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
-    notes = tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
+    _check_row_filter_reach(world, request, blocks, plan_blocks)
+    notes = completeness + tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
     if len(blocks) == 1:
         select = plan_blocks[0].single(lifted)
         return Decision(True, plan=_quote_reserved(select), columns=(*request.group_by, VALUE_COLUMN), notes=notes)
@@ -779,6 +919,12 @@ class _Built:
             conditions.append(exp.EQ(this=scope.ref(item.dimension), expression=exp.Literal.string(item.value)))
         if self.where_ast is not None:
             conditions.append(_Compiler(scope.ref).sql(self.where_ast))
+        for name, predicate in self.request.row_filters:
+            if name == table.name:
+                own = predicate.copy()
+                for column in own.find_all(exp.Column):
+                    column.set("table", exp.to_identifier(self.world.alias_of(name)))
+                conditions.append(exp.Paren(this=own))
         return conditions
 
     def query(
@@ -858,10 +1004,12 @@ class _Built:
         return outer.group_by(*[ref.copy() for ref in group_refs]) if group_refs else outer
 
     def single(self, lifted: Any) -> exp.Select:
-        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(lifted), VALUE_COLUMN)], self.request.group_by)
+        widen = self.world.widen
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref, widen=widen).sql(lifted), VALUE_COLUMN)], self.request.group_by)
 
     def blockwise(self, group_names: Sequence[str]) -> exp.Select:
-        return self.query(lambda ref: [exp.alias_(_Compiler(ref).sql(t.node), t.alias) for t in self.block.terms], group_names)
+        widen = self.world.widen
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref, widen=widen).sql(t.node), t.alias) for t in self.block.terms], group_names)
 
 
 def _build_block(world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> _Built:

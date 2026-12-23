@@ -1,0 +1,248 @@
+"""The one English language file (kit `config/language.en.yaml`) and its single loader.
+
+Every English word list the answer path needs (latest and breakdown words, filler and document words, number and magnitude words,
+months and relative periods, units, currencies, count nouns, the language-check word lists) lives in that versioned file and is
+read only here. Admins add their own terms through the pack glossary, not here. The file is read once per process; the engine
+loads it when it is built, so a missing or malformed file is a clear start error (catalogue messages MSG-CFG-14 / MSG-CFG-15 /
+MSG-CFG-03) and never an empty list.
+"""
+
+from __future__ import annotations
+
+import functools
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
+
+from autorag.engine.config import ConfigError, ConfigService, get_engine_setting, get_message
+
+LANGUAGE_FILE = "language.en.yaml"
+_VERSION_KEY = "version"
+_LISTS = ("latest_words", "grouping_words", "grouping_exceptions", "filler_words", "filler_signs", "document_words", "magnitude_words", "months",
+          "months_capitalised_only", "month_abbreviations", "weekdays", "relative_words", "relative_prefixes", "relative_units",
+          "count_nouns", "qualifier_words", "article_words", "percent_words", "joiner_words", "assignment_words", "describing_words", "english_words", "foreign_words", "foreign_marks")
+_MAPS = ("time_units", "currencies")
+_NUMBER_LISTS = ("units", "tens", "scales", "ambiguous")
+_REFUSAL = "refusal_words"
+_NUMBER_WORDS = "number_words"
+_MONTHS = "months"
+_TEN = "ten"  # the answer verifier reads the number base from this word's position
+_MARKUP = "<>&\""  # never shown in a plain-text message: markup characters are dropped (no &lt; in the text, nothing for a page to run)
+_TOKEN = re.compile(r"[^\W_]+(?:[-'\u2019][^\W_]+)*")
+_POSSESSIVE = "'s"
+Span = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class Language:
+    version: int
+    latest_words: tuple[str, ...]
+    grouping_words: tuple[str, ...]
+    grouping_exceptions: tuple[str, ...]
+    filler_words: tuple[str, ...]
+    filler_signs: tuple[str, ...]  # punctuation that carries no meaning ("?", ","); every other sign left in a question is refused
+    document_words: tuple[str, ...]
+    magnitude_words: tuple[str, ...]
+    months: tuple[str, ...]  # january .. december: the position is the month number
+    months_capitalised_only: tuple[str, ...]  # month words that are also ordinary words ("may")
+    month_abbreviations: tuple[str, ...]
+    weekdays: tuple[str, ...]
+    relative_words: tuple[str, ...]
+    relative_prefixes: tuple[str, ...]
+    relative_units: tuple[str, ...]
+    count_nouns: tuple[str, ...]
+    qualifier_words: tuple[str, ...]  # words that introduce a stated filter value ("for Tier1")
+    article_words: tuple[str, ...]
+    percent_words: tuple[str, ...]
+    assignment_words: tuple[str, ...]  # "concurrency TO 3"
+    describing_words: tuple[str, ...]  # "definition OF / FOR the AHT"
+    joiner_words: tuple[str, ...]  # joins the parts of a spelled number ("one hundred AND five")
+    english_words: tuple[str, ...]
+    foreign_words: tuple[str, ...]
+    foreign_marks: tuple[str, ...]
+    time_units: Mapping[str, tuple[str, ...]]  # canonical unit -> spellings
+    currencies: Mapping[str, tuple[str, ...]]  # currency code -> spellings and symbols
+    units: tuple[str, ...]  # zero .. nineteen, in order: the position is the value
+    tens: tuple[str, ...]  # twenty .. ninety, in order: (position + 2) * 10
+    scales: tuple[str, ...]  # hundred, thousand
+    ambiguous: tuple[str, ...]  # number words with no single exact value (half, dozen, none ...)
+    max_shown: int
+    max_length: int
+    cut_mark: str
+
+    @property
+    def time_unit_of(self) -> dict[str, str]:
+        return {spelling: unit for unit, spellings in self.time_units.items() for spelling in spellings}
+
+    @property
+    def currency_of(self) -> dict[str, str]:
+        return {spelling: code for code, spellings in self.currencies.items() for spelling in spellings}
+
+    @property
+    def currency_symbols(self) -> tuple[str, ...]:
+        return tuple(s for s in self.currency_of if not any(ch.isalpha() for ch in s))
+
+    def alternatives(self, words: Iterable[str]) -> str:
+        return "|".join(re.escape(w) for w in sorted(set(words), key=lambda w: (-len(w), w))) or r"(?!)"
+
+    def asks_for_latest(self, question: str) -> bool:
+        return re.search(rf"(?<!\w)(?:{self.alternatives(self.latest_words)})(?!\w)", question, re.IGNORECASE) is not None
+
+    def asks_for_breakdown(self, question: str, dimension_words: Iterable[str] = ()) -> bool:
+        """A grouping word followed by a word that is not one of its exceptions ("per cent" is a percentage, not a breakdown).
+        The counted-thing exception ("per answered contact") never applies when the word after the grouping word is a dimension (its
+        id, label or synonym exactly as configured): "by team contacts" and "per queue call" are breakdowns. No word form is made
+        up here (M5): a plural the pack does not list ("per answered contacts") is not a counted thing, so it is a breakdown (fail closed)."""
+        dimension = rf"(?:{self.alternatives(w.strip() for w in dimension_words if w.strip())})(?!\w)"
+        keep = self.alternatives(self.grouping_exceptions)
+        pattern = rf"(?<!\w)(?:{self.alternatives(self.grouping_words)})\s+(?!(?:{keep})(?!\w))(\w+)(?:\s+(\w+))?"
+        for match in re.finditer(pattern, question, re.IGNORECASE):
+            first, second = (g.casefold() if g else "" for g in match.groups())
+            if re.match(dimension, question[match.start(1):], re.IGNORECASE):
+                return True
+            if second in self.count_nouns and first not in self.count_nouns:
+                continue  # "per answered contact" divides by a counted thing; "by agent" and "per queue" still group
+            return True
+        return False
+
+    def show_words(self, words: Sequence[str], mask: Callable[[str], str]) -> str:
+        """Unknown words for a refusal text: at most `max_shown`, each masked like any question text, printable, cut to
+        `max_length`, with markup characters dropped. More words than shown end with the cut mark."""
+        shown = []
+        for word in words[: self.max_shown]:
+            clean = mask("".join(ch for ch in word if ch.isprintable() and ch not in _MARKUP))
+            cut = clean[: self.max_length] + (self.cut_mark if len(clean) > self.max_length else "")
+            shown.append(cut)
+        return ", ".join(shown) + (self.cut_mark if len(words) > self.max_shown else "")
+
+
+def _fail(key: str) -> ConfigError:
+    return ConfigError(get_message("MSG-CFG-03", config_key=f"{LANGUAGE_FILE}:{key}", detail=key))
+
+
+def _words(raw: Any, key: str) -> tuple[str, ...]:
+    if not isinstance(raw, list) or not raw or not all(isinstance(w, str) and w.strip() for w in raw):
+        raise _fail(key)
+    return tuple(w.strip().casefold() for w in raw)
+
+
+def _mapping(raw: Any, key: str) -> dict[str, tuple[str, ...]]:
+    if not isinstance(raw, dict) or not raw or not all(isinstance(k, str) and k for k in raw):
+        raise _fail(key)
+    return {k: _words(v, f"{key}.{k}") for k, v in raw.items()}
+
+
+def _whole(raw: Any, key: str) -> int:
+    if not isinstance(raw, int) or isinstance(raw, bool) or raw < 1:
+        raise _fail(key)
+    return raw
+
+
+def parse(raw: Any) -> Language:
+    """Validate and build; used by `load` and by tests."""
+    if not isinstance(raw, dict) or not isinstance(raw.get(_VERSION_KEY), int) or isinstance(raw.get(_VERSION_KEY), bool):
+        raise _fail(_VERSION_KEY)
+    numbers, refusal = raw.get(_NUMBER_WORDS), raw.get(_REFUSAL)
+    if not isinstance(numbers, dict):
+        raise _fail(_NUMBER_WORDS)
+    if not isinstance(refusal, dict) or not isinstance(refusal.get("cut_mark"), str) or not refusal["cut_mark"]:
+        raise _fail(_REFUSAL)
+    lists = {key: _words(raw.get(key), key) for key in _LISTS}
+    maps = {key: _mapping(raw.get(key), key) for key in _MAPS}
+    spelled = {key: _words(numbers.get(key), f"{_NUMBER_WORDS}.{key}") for key in _NUMBER_LISTS}
+    units, tens, scales = spelled["units"], spelled["tens"], spelled["scales"]
+    # the value of a unit or ten word is its position, so the order is checked at both ends
+    if len(units) != get_engine_setting("language_file", "unit_word_count") or len(tens) != get_engine_setting("language_file", "tens_word_count") \
+            or units[0] != "zero" or units[-1] != "nineteen" or tens[0] != "twenty" or tens[-1] != "ninety" or scales != ("hundred", "thousand") \
+            or _TEN not in units:
+        raise _fail(_NUMBER_WORDS)
+    months = lists[_MONTHS]
+    if months[0] != "january" or months[-1] != "december" or not set(lists["months_capitalised_only"]) <= set(months):
+        raise _fail(_MONTHS)
+    return Language(
+        version=raw[_VERSION_KEY], **lists, **maps, **spelled, max_shown=_whole(refusal.get("max_shown"), f"{_REFUSAL}.max_shown"),
+        max_length=_whole(refusal.get("max_length"), f"{_REFUSAL}.max_length"), cut_mark=refusal["cut_mark"],
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def load(path: str | None = None) -> Language:
+    """The language file next to the kit strings file (or an explicit path)."""
+    service = ConfigService()
+    target = Path(path) if path else service.strings_path.with_name(LANGUAGE_FILE)
+    return parse(service._read_yaml_dict(target, "language"))
+
+
+def phrase_spans(text: str, phrases: Collection[str], taken: Sequence[Span] = ()) -> list[Span]:
+    """Where the known phrases stand in `text`, by position: longest phrase first, whole words, any letter case, each occurrence once
+    and never inside a span already taken (`taken`, or a longer phrase). Nothing is erased by text: two occurrences are two spans."""
+    found: list[Span] = []
+    busy = list(taken)
+    for phrase in sorted({p.strip() for p in phrases if p and p.strip()}, key=lambda p: (-len(p), p)):
+        for match in re.finditer(rf"(?<![\w-]){re.escape(phrase)}(?![\w-])", text, re.IGNORECASE):
+            start, end = match.span()
+            if any(start < b and a < end for a, b in busy):
+                continue
+            busy.append((start, end))
+            found.append((start, end))
+    return found
+
+
+def blank(text: str, spans: Iterable[Span]) -> str:
+    """`text` with every span replaced by spaces of the same length: the positions of everything else never move."""
+    chars = list(text)
+    for start, end in spans:
+        chars[start:end] = " " * (end - start)
+    return "".join(chars)
+
+
+def mask_phrases(text: str, phrases: Collection[str]) -> str:
+    """The text with every known phrase (longest first, whole words, any letter case) replaced by spaces, position by position."""
+    return blank(text, phrase_spans(text, phrases))
+
+
+@dataclass(frozen=True)
+class Leftovers:
+    """What is left of a question after every part the engine recognised was consumed by position (`rest_of`)."""
+
+    numbers: tuple[str, ...] = ()  # a token with no letter: a number, a date part, a time, a percentage value
+    words: tuple[str, ...] = ()  # a word that is no known word (first spelling of each, in question order)
+    signs: tuple[str, ...] = ()  # any other character that is no filler sign ("%", "/", ":", "-", an invisible character)
+
+    def __bool__(self) -> bool:
+        return bool(self.numbers or self.words or self.signs)
+
+
+def rest_of(text: str, *, words: Collection[str], signs: Collection[str], explained: Callable[[str], bool] = lambda token: False) -> Leftovers:
+    """THE rest rule (one function for every class: number words, percentages, ranges, times, plural forms, Unicode variants). `text`
+    is the question with every recognised part already blanked (`blank`); every token and sign still in it must be a known word
+    (`words`, letter case never matters, a possessive 's is allowed) or a filler sign (`signs`), or be accepted by `explained`.
+    Everything else is returned: the caller refuses, never answers around it."""
+    known = {w.casefold() for w in words}
+    allowed = set(signs)
+    numbers: list[str] = []
+    left: list[str] = []
+    rest = list(text)
+    for match in _TOKEN.finditer(text):
+        token = match.group(0)
+        rest[match.start():match.end()] = " " * (match.end() - match.start())
+        if not any(ch.isalpha() for ch in token):
+            numbers.append(token)
+            continue
+        folded = token.casefold().replace("\u2019", "'").removesuffix(_POSSESSIVE)
+        if folded in known or token.casefold() in known or explained(token):
+            continue
+        if token not in left:
+            left.append(token)
+    marks = [ch for ch in rest if not ch.isspace() and ch not in allowed]
+    return Leftovers(tuple(numbers), tuple(left), tuple(dict.fromkeys(marks)))
+
+
+def unexplained_words(question: str, *, phrases: Collection[str], words: Collection[str],
+                      explained: Callable[[str], bool] = lambda token: False) -> list[str]:
+    """Words of the question that nothing accounts for. Known phrases (metric names, glossary terms and their synonyms, listed
+    filter values, dimension names) are removed first; then each remaining word must be a known filler/cue word or be accepted by
+    `explained`. Digit-only tokens (numbers, dates) and signs are not returned here (`rest_of` reports them). Letter case never
+    matters."""
+    return list(rest_of(mask_phrases(question, phrases), words=words, signs=(), explained=explained).words)

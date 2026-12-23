@@ -1,0 +1,2 @@
+# Snapshot file list for ci/g4-m1 (from g4-model f2842b0a359ad06c44778b2bfaaa07287eb1cd43)
+ALL
