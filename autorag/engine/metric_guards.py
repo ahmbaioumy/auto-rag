@@ -626,7 +626,7 @@ class _Compiler:
         if tag == "switch":
             ifs = [exp.If(this=self.sql(w["c"]), true=self.sql(w["v"])) for w in node["w"]]
             default = self.sql(node["e"]) if node.get("e") else None
-            return fa._BRANCH_NODE(ifs=ifs, default=default)
+            return fa.BRANCH_NODE(ifs=ifs, default=default)
         if tag in _COMPARISONS:
             return _COMPARISONS[tag](this=self.sql(args[0]), expression=self.sql(args[1]))
         if tag in {"and", "or"}:
