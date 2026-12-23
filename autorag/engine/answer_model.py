@@ -12,13 +12,16 @@ import dataclasses
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any, Collection, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence
 
 from autorag.engine import discovery
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
 from autorag.engine.join_evidence import JoinEdge, JoinEvidence
+
+if TYPE_CHECKING:
+    from autorag.engine.binding_proof import ProofResult
 
 _SECTION = "answer_model"
 UNCHECKED = "unchecked"
@@ -36,6 +39,8 @@ Q_LINK, Q_BINDING, Q_TIME, Q_NAME = "link", "binding", "time_column", "name"
 R_NOT_PROVEN, R_SHAPE, R_PARENT_KEY, R_COLUMN = "not_proven", "not_single_many_to_one", "parent_not_unique", "column_not_checked"
 R_NO_PROOF, R_ADMIN_UNUSABLE, R_SEVERAL_DATES, R_NAME_CLASH = "binding_not_proven", "admin_choice_not_usable", "several_date_columns", "name_clash"
 _EDGE_EVIDENCE = ("trust_level", "inclusion", "orphan_rows", "checked_rows", "chance_p")
+EXACT_NAME = 100  # name_score of a column spelled exactly like the field (above any count of shared words)
+_FIELD_JOIN = ","  # one doubt over several interchangeable fields names them in one subject
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,7 @@ class ModelBuild:
     model: mg.Model
     fingerprint: str  # sha256 of the model's canonical JSON: names and types only
     admin_queue: tuple[QueueEntry, ...]
+    bound: tuple[QueueEntry, ...] = ()  # evidence of each binding the data proved (rule id, rows checked, share, rivals)
 
 
 @dataclass(frozen=True)
@@ -102,23 +108,36 @@ def _norm(name: str) -> str:
     return _WORDS.sub("_", km.normalize_hidden_name(name)).strip("_")
 
 
-def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
-                       pack: Mapping[str, Any], confirmations: Sequence[Confirmation] = (), *, config_service: ConfigService,
-                       hidden_names: Collection[str] = (), evidence: JoinEvidence | None = None,
-                       rule_shares: Mapping[str, float] | None = None) -> ModelBuild:
-    """`classes`: (schema, table, column) -> tag; a missing column is "unchecked". `rule_shares`: pack validation rule id -> share of
-    rows that pass, measured by the caller (M1 rule 7c); no share = no automatic binding. `evidence`: the join evidence of the same
-    scan, only to show the admin why a link is unproven."""
-    settings = _Settings.read(config_service)
+def field_spellings(pack: Mapping[str, Any], field: str) -> set[str]:
+    """The normalised names a pack field may carry: its id, its `field_name_hints`, and the term and English synonyms of a glossary
+    entry that names the field (`field:`)."""
+    spelled = {_norm(field), *(_norm(str(h)) for h in (pack.get("field_name_hints") or {}).get(field) or ())}
+    for entry in pack.get("glossary") or ():
+        if isinstance(entry, Mapping) and entry.get("field") == field:
+            spelled |= {_norm(str(t)) for t in [entry.get("term", ""), *(entry.get("synonyms_en") or ())] if t}
+    return spelled - {""}
+
+
+def name_score(spelled: Collection[str], column: str) -> int:
+    """How strongly a column name matches a field: `EXACT_NAME` for one of its spellings, else the number of shared words."""
+    own = _norm(column)
+    if own in spelled:
+        return EXACT_NAME
+    words = {w for n in spelled for w in n.split("_") if w}
+    return len(words & set(own.split("_")))
+
+
+def usable_columns(snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str], hidden_names: Collection[str] = (),
+                   ) -> tuple[dict[str, tuple[str, discovery.TableInfo]], dict[tuple[str, str], discovery.ColumnInfo]]:
+    """Rule 1: ("schema.table" as items spell it -> (plan name, table)), ((plan name, column) -> a column that may enter the model:
+    classified public or restricted and no hidden name)."""
     hidden = tuple(hidden_names)
 
     def is_hidden(name: str) -> bool:
         return bool(hidden) and km.redact_hidden(name, hidden) != name
 
-    chosen = {(c.kind, c.subject): c for c in confirmations}
-    queue: list[QueueEntry] = []
-    names: dict[str, tuple[str, discovery.TableInfo]] = {}  # "schema.table" as items spell it -> (plan name, table)
-    usable: dict[tuple[str, str], discovery.ColumnInfo] = {}  # (plan name, column) -> a column that may enter the model
+    names: dict[str, tuple[str, discovery.TableInfo]] = {}
+    usable: dict[tuple[str, str], discovery.ColumnInfo] = {}
     for table in snapshot.tables:
         if is_hidden(table.name):
             continue
@@ -128,12 +147,28 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
             tag = classes.get((table.schema_name, table.name, column.name), UNCHECKED)
             if tag in _MODEL_CLASSES and not is_hidden(column.name):
                 usable[(name, column.name)] = column
+    return names, usable
+
+
+def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
+                       pack: Mapping[str, Any], confirmations: Sequence[Confirmation] = (), *, config_service: ConfigService,
+                       hidden_names: Collection[str] = (), evidence: JoinEvidence | None = None,
+                       rule_shares: Mapping[str, float] | None = None, proof: ProofResult | None = None) -> ModelBuild:
+    """`classes`: (schema, table, column) -> tag; a missing column is "unchecked". `proof`: the measured binding proof of the same
+    data (binding_proof.prove_bindings, rule 7c); `rule_shares` (rule id -> measured share) is the older, name-exact form of it.
+    `evidence`: the join evidence of the same scan, only to show the admin why a link is unproven."""
+    settings = _Settings.read(config_service)
+    chosen = {(c.kind, c.subject): c for c in confirmations}
+    queue: list[QueueEntry] = list(proof.doubts) if proof is not None else []  # one question per doubt, with its measured shares
+    names, usable = usable_columns(snapshot, classes, hidden_names)
     keys: dict[str, list[tuple[str, ...]]] = {}  # plan name -> proven keys (declared primary key first, then unique keys)
     for item in items:
         if item.kind == _GRAIN and item.usable and not item.admin_conflict and item.subject in names:
             keys.setdefault(names[item.subject][0], []).append(tuple(item.content.get("keys") or ()))
     links, joined = _links(items, names, usable, keys, chosen, evidence, queue)
-    measures = _bindings(pack, usable, chosen, rule_shares or {}, settings, queue)
+    proven = {p.subject: (dict(p.evidence)["table"], dict(p.evidence)["column"]) for p in (proof.bound if proof is not None else ())}
+    doubted = {f for d in (proof.doubts if proof is not None else ()) for f in d.subject.split(_FIELD_JOIN)}
+    measures = _bindings(pack, usable, chosen, rule_shares or {}, settings, queue, proven=proven, doubted=doubted)
     taken = {_norm(str(f)) for f in pack.get("standard_fields") or {}}
     taken |= {_norm(str(k.get("id"))) for k in pack.get("kpis") or () if isinstance(k, Mapping)}
     keyed = joined | {(t, c) for t, sets in keys.items() for k in sets for c in k} | {(m.table, m.column) for m in measures}
@@ -141,7 +176,8 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     tables = tuple(_table(name, info, keys, usable, chosen, settings, queue) for name, info in names.values())
     model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units)
     fingerprint = km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
-    return ModelBuild(model, fingerprint, tuple(sorted(queue, key=lambda e: (e.kind, e.subject, e.reason))))
+    bound = tuple(p for p in (proof.bound if proof is not None else ()) if any(m.id == p.subject for m in measures))
+    return ModelBuild(model, fingerprint, tuple(sorted(queue, key=lambda e: (e.kind, e.subject, e.reason))), bound)
 
 
 def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, discovery.TableInfo]],
@@ -195,16 +231,16 @@ def _type_fits(meta: Mapping[str, Any], declared: str) -> bool:
 
 def _bindings(pack: Mapping[str, Any], usable: Mapping[tuple[str, str], discovery.ColumnInfo],
               chosen: Mapping[tuple[str, str], Confirmation], shares: Mapping[str, float], settings: _Settings,
-              queue: list[QueueEntry]) -> list[mg.Measure]:
-    """Rules 6 and 7: a pack field -> one physical column, automatic only when (a) exactly one usable column is named like the field
-    or one of its hints, (b) its type fits, and (c) a validation rule over bound fields holds at `auto_build.rule_match_share`.
+              queue: list[QueueEntry], *, proven: Mapping[str, tuple[str, str]], doubted: Collection[str]) -> list[mg.Measure]:
+    """Rules 6 and 7: a pack field -> one physical column. Automatic when the measured proof bound it (`proven`), or when (a) exactly
+    one usable column is named like the field or one of its hints, (b) its type fits, and (c) a validation rule over bound fields
+    holds at `auto_build.rule_match_share`.
     Else ranked proposals for the admin. Additivity is always written: the binding's, else the pack's, else non_additive."""
     fields = {str(k): v if isinstance(v, Mapping) else {} for k, v in (pack.get("standard_fields") or {}).items()}
-    hints = pack.get("field_name_hints") or {}
     by_name: dict[str, list[tuple[str, str]]] = {}
     for place in usable:
         by_name.setdefault(_norm(place[1]), []).append(place)
-    spelled = {f: {_norm(f), *(_norm(str(h)) for h in hints.get(f) or ())} for f in fields}
+    spelled = {f: field_spellings(pack, f) for f in fields}
     found: dict[str, tuple[str, str]] = {}
     for field, meta in fields.items():
         hits = list(dict.fromkeys(p for n in spelled[field] for p in by_name.get(n, ())))
@@ -213,11 +249,16 @@ def _bindings(pack: Mapping[str, Any], usable: Mapping[tuple[str, str], discover
     measures: list[mg.Measure] = []
     for field, meta in fields.items():
         decision = chosen.get((Q_BINDING, field))
-        place = (decision.table, decision.column) if decision is not None else found.get(field)
+        measured = proven.get(field)
+        by_proof = decision is None and measured in usable and _type_fits(meta, usable[measured].type_name)
+        place = (decision.table, decision.column) if decision is not None else (measured if by_proof else found.get(field))
         if decision is not None and (place not in usable or not _type_fits(meta, usable[place].type_name)):
             queue.append(QueueEntry(Q_BINDING, field, R_ADMIN_UNUSABLE))
             continue
-        if place is None or (decision is None and not _rule_holds(field, found, fields, pack, shares, settings.rule_share)):
+        if field in doubted and decision is None:
+            continue  # its one question is already in the queue, with the measured shares
+        if place is None or (decision is None and not by_proof
+                             and not _rule_holds(field, found, fields, pack, shares, settings.rule_share)):
             queue.append(QueueEntry(Q_BINDING, field, R_NO_PROOF, choices=_proposals(spelled[field], meta, usable, settings)))
             continue
         additivity = (decision.additivity if decision is not None else None) or meta.get("additivity") or _NON_ADDITIVE
@@ -240,12 +281,10 @@ def _rule_holds(field: str, found: Mapping[str, tuple[str, str]], fields: Collec
 
 def _proposals(spelled: set[str], meta: Mapping[str, Any], usable: Mapping[tuple[str, str], discovery.ColumnInfo],
                settings: _Settings) -> tuple[str, ...]:
-    """Up to `max_binding_proposals` columns of a fitting type: the field's own spelling first, then a shared word."""
-    words = {w for n in spelled for w in n.split("_") if w}
+    """Up to `max_binding_proposals` columns of a fitting type: the field's own spelling first, then the most shared words."""
     ranked = []
     for (table, column), info in usable.items():
-        own = _norm(column)
-        score = 2 if own in spelled else (1 if words & set(own.split("_")) else 0)
+        score = name_score(spelled, column)
         if score and _type_fits(meta, info.type_name):
             ranked.append((-score, table, column))
     return tuple(f"{t}.{c}" for _, t, c in sorted(ranked)[: settings.proposals])
