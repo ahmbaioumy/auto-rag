@@ -22,6 +22,10 @@ from autorag.engine.audit import record_egress_block
 from autorag.engine.config import ConfigService, EngineConfig, get_engine_setting, get_message
 
 
+# ONE lock for the answer-release decision, halt and cancel: whoever holds it sees a stable world (see model_adapter).
+RELEASE_LOCK = threading.RLock()
+
+
 class EgressBlockedError(RuntimeError):
     """Raised when the egress guard blocks a non-allowlisted or unsafe outbound target."""
 
@@ -77,6 +81,10 @@ def _is_ipv6_literal(host: str) -> bool:
         return isinstance(ipaddress.ip_address(host), ipaddress.IPv6Address)
     except ValueError:
         return False
+
+
+MSG_NAME_LOOKUP = "MSG-SEC-10"
+_SYSTEM_RESOLVER = socket.getaddrinfo
 
 
 class SocketGuard:
@@ -135,11 +143,21 @@ class SocketGuard:
             self._audit_refusal(host, port, "not_in_allowlist")
             raise EgressBlockedError(get_message("MSG-EGR-04", ip_str=host, port=port))
 
+    def check_name_lookup(self, host: Any) -> None:
+        """Refuse every name lookup; only an allow-listed IPv4 literal may pass through a resolver call."""
+        text = host.decode("ascii", errors="replace") if isinstance(host, bytes) else str(host)
+        if text in {allowed_host for allowed_host, _port in self.allowlist}:
+            return
+        self._audit_refusal(text, 0, "dns_lookup_blocked")
+        raise EgressBlockedError(get_message(MSG_NAME_LOOKUP, host=text))
+
     @contextmanager
     def intercept_sockets(self) -> Iterator[None]:
-        """Monkey-patch socket.socket.connect / connect_ex to intercept real Python connections."""
+        """Monkey-patch socket connect / connect_ex / sendto / sendmsg and the resolver calls (getaddrinfo, gethostbyname*, gethostbyaddr, getnameinfo)."""
         orig_connect = socket.socket.connect
         orig_connect_ex = socket.socket.connect_ex
+        orig_sendto = socket.socket.sendto
+        orig_sendmsg = getattr(socket.socket, "sendmsg", None)
         guard = self
 
         def _guarded_connect(sock_self: socket.socket, address: Any) -> Any:
@@ -150,13 +168,44 @@ class SocketGuard:
             guard.check_target(address)
             return orig_connect_ex(sock_self, address)
 
+        def _guarded_sendto(sock_self: socket.socket, data: Any, *args: Any) -> Any:
+            guard.check_target(args[-1])
+            return orig_sendto(sock_self, data, *args)
+
+        def _guarded_sendmsg(sock_self: socket.socket, buffers: Any, *args: Any) -> Any:
+            if len(args) > 2:
+                guard.check_target(args[2])
+            return orig_sendmsg(sock_self, buffers, *args)  # type: ignore[misc]
+
+        resolver_names = ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo")
+        originals = {name: getattr(socket, name) for name in resolver_names}
+
+        def _wrap_resolver(name: str) -> Any:
+            real = originals[name]
+
+            def _guarded(first: Any, *args: Any, **kwargs: Any) -> Any:
+                guard.check_name_lookup(first[0] if name == "getnameinfo" else first)
+                return real(first, *args, **kwargs)
+
+            return _guarded
+
         socket.socket.connect = _guarded_connect  # type: ignore[method-assign]
         socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign]
+        socket.socket.sendto = _guarded_sendto  # type: ignore[method-assign]
+        if orig_sendmsg is not None:
+            socket.socket.sendmsg = _guarded_sendmsg  # type: ignore[method-assign]
+        for name in resolver_names:
+            setattr(socket, name, _wrap_resolver(name))
         try:
             yield
         finally:
+            for name, real in originals.items():
+                setattr(socket, name, real)
             socket.socket.connect = orig_connect  # type: ignore[method-assign]
             socket.socket.connect_ex = orig_connect_ex  # type: ignore[method-assign]
+            socket.socket.sendto = orig_sendto  # type: ignore[method-assign]
+            if orig_sendmsg is not None:
+                socket.socket.sendmsg = orig_sendmsg  # type: ignore[method-assign]
 
 
 class LoopbackForwarder:
@@ -190,7 +239,7 @@ class LoopbackForwarder:
         try:
             self._target_ip = str(ipaddress.IPv4Address(target_host))
         except (ipaddress.AddressValueError, ValueError) as exc:
-            raise EgressBlockedError(get_message("MSG-EGR-01", address=target_host)) from exc
+            raise EgressBlockedError(get_message(MSG_NAME_LOOKUP, host=target_host)) from exc
         self.target_host = target_host
         self.target_port = int(target_port)
         self._timeout_sec = (
@@ -769,7 +818,7 @@ class EgressGuard:
         hostname: str,
         port: int,
         *,
-        resolver: Callable[..., list[Any]] = socket.getaddrinfo,
+        resolver: Callable[..., list[Any]] | None = None,
     ) -> str:
         """Resolve hostname via IPv4 (AF_INET) only, reject public/IPv6 IPs, and pin literal."""
         clean_host = hostname.strip()
@@ -803,7 +852,8 @@ class EgressGuard:
             self.socket_guard.allowlist.add((str(ip_lit), int(port)))
             return str(ip_lit)
 
-        records = resolver(clean_host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
+        active_resolver = resolver if resolver is not None else _SYSTEM_RESOLVER
+        records = active_resolver(clean_host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
         if not records:
             raise EgressBlockedError(self._msg_off_01(dest))
 
@@ -830,15 +880,16 @@ class EgressGuard:
         hostname: str,
         port: int,
         *,
-        resolver: Callable[..., list[Any]] = socket.getaddrinfo,
+        resolver: Callable[..., list[Any]] | None = None,
     ) -> str:
         """Detect DNS rebinding (OFF-REBIND-012) if a hostname resolves to a different or public IP."""
         clean_host = hostname.strip()
+        active_resolver = resolver if resolver is not None else _SYSTEM_RESOLVER
         pinned = self.pinned_hosts.get((clean_host, port))
         if pinned is None:
-            return self.resolve_host_ipv4(clean_host, port, resolver=resolver)
+            return self.resolve_host_ipv4(clean_host, port, resolver=active_resolver)
 
-        records = resolver(clean_host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
+        records = active_resolver(clean_host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
         for rec in records:
             sockaddr = rec[4]
             candidate = str(sockaddr[0])
@@ -925,8 +976,18 @@ class EgressGuard:
         with self._halt_lock:
             self._halt_hooks = [h for h in self._halt_hooks if h != hook]
 
+    def _set_halted(self) -> None:
+        """Set EGRESS_HALTED immediately (before taking RELEASE_LOCK) so new checks stop at once."""
+        self.state = "EGRESS_HALTED"
+        with RELEASE_LOCK:
+            self.state = "EGRESS_HALTED"
+
     def halt(self, *, reason: str = "", block_info: dict[str, Any] | None = None) -> None:
-        """Transition guard to EGRESS_HALTED and terminate all managed child processes."""
+        """Set EGRESS_HALTED and terminate all managed child processes BEFORE taking RELEASE_LOCK.
+
+        Guarantee: the stop flag is set and managed children are killed before waiting on RELEASE_LOCK (even if an
+        audit DB write is locked or slow). Once this method returns, no answer is released any more.
+        """
         self.state = "EGRESS_HALTED"
         if block_info is not None:
             self.last_block = block_info
@@ -948,6 +1009,8 @@ class EgressGuard:
                 hook()
             except Exception:
                 pass
+        with RELEASE_LOCK:
+            self.state = "EGRESS_HALTED"
 
     def check_http_target(self, host: str | None, port: int) -> str:
         self.ensure_healthy()
@@ -994,7 +1057,7 @@ class EgressGuard:
             seen_violations=self._audited_violations,
         )
         if hit is not None:
-            self.state = "EGRESS_HALTED"
+            self._set_halted()
             self.last_block = hit
             violating_pid = int(hit["pid"])
             if violating_pid != target_root:
@@ -1037,7 +1100,7 @@ class EgressGuard:
             try:
                 self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
             except Exception as exc:
-                self.state = "EGRESS_HALTED"
+                self._set_halted()
                 self._watchdog_error = exc
                 self._terminate_managed_children()
                 raise
@@ -1058,7 +1121,7 @@ class EgressGuard:
                     try:
                         self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
                     except Exception as exc:
-                        self.state = "EGRESS_HALTED"
+                        self._set_halted()
                         self._watchdog_error = exc
                         stop_event.set()
                         self._terminate_managed_children()

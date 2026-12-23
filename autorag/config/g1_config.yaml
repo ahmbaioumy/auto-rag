@@ -58,6 +58,86 @@ model_adapter:
 audit:
   sentinel_no_port: 0
 
+# ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
+# (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
+g9_security:
+  signing_key_bytes: 32
+  password_salt_bytes: 32
+  bootstrap_token_bytes: 32
+  account_id_bytes: 16
+  # Version of the auth_acl.sqlite + revocation ledger layout. No migration code: another version is refused (MSG-SEC-11).
+  store_version: 2
+  # Waiting limits for the database lock and for a COMMIT that cannot finish yet (seconds); then the action fails cleanly.
+  db_busy_timeout_sec: 5.0
+  commit_wait_limit_sec: 10.0
+  commit_retry_pause_sec: 0.25
+  ledger_seal_nonce_bytes: 12
+  hash_scheme: pbkdf2_sha256
+  hash_digest: sha256
+  hash_separator: "$"
+  token_separator: "."
+  # Floor value-pattern ids (sensitive_floor.value_patterns) masked in every audit/log string and long-digit number.
+  audit_pii_pattern_ids: [email, phone_plus, phone_plain, digit_run]
+  # EngineDigest provenance markers are applied only at internal hash computation sites in the Python engine.
+  # Windows API protocol constants (token / ACL / security-descriptor calls), engine-internal.
+  win32:
+    owner_security_information: 1
+    token_query: 8
+    token_user_class: 1
+    se_file_object: 1
+    dacl_information: 4
+    protected_dacl_information: 2147483648
+    acl_revision: 2
+    file_all_access: 2032127
+    acl_size_information_class: 2
+    sd_dacl_protected_flag: 4096
+    acl_header_bytes: 8
+    ace_header_bytes: 8
+    dword_bytes: 4
+    ace_sid_offset: 8
+    ace_mask_offset: 4
+    access_allowed_ace_type: 0
+  # llama-server child: offline option of the pinned build (see `llama-server --help`), flags that download weights
+  # and variable prefixes that can redirect it to a download source. Anything listed here is removed before launch.
+  llama_offline_flag: "--offline"
+  llama_cors_flag: "--cors-origins"
+  llama_forbidden_flags: [-mu, --model-url, -dr, --docker-repo, -hf, -hfr, --hf-repo, -hff, --hf-file, -hft, --hf-token, -hfd, -hfrd, --spec-draft-hf, --hf-repo-draft, -mmu, --mmproj-url]
+  llama_forbidden_flag_suffixes: ["-default"]
+  llama_forbidden_env_prefixes: [LLAMA_ARG_, HF_, HUGGINGFACE_]
+  ledger_genesis: "0000000000000000000000000000000000000000000000000000000000000000"
+  # Rows 1-4: separate ledger keys per id, recovery code KDF/backoff floors, and data identity (OWN-10).
+  ledger_key_bytes: 32
+  ledger_key_id_bytes: 16
+  data_identity_bytes: 32
+  keyring_service: autorag
+  ledger_key_prefix: "ledger_key:"
+  ledger_active_key_id_slot: ledger_key_id
+  session_key_slot: session_signing_key
+  session_key_pending_slot: session_key_pending
+  data_key_prefix: "data_key:"
+  recovery_code_bytes: 32
+  recovery_code_file: recovery_code.json
+  recovery_code_lock_file: recovery_code.lock
+  recovery_code_version: 1
+  recovery_kdf: scrypt
+  recovery_kdf_fallback: pbkdf2_hmac
+  recovery_salt_bytes: 32
+  recovery_scrypt_n: 16384
+  recovery_scrypt_r: 8
+  recovery_scrypt_p: 1
+  recovery_scrypt_dklen: 32
+  recovery_scrypt_min_n: 16384
+  recovery_scrypt_min_r: 8
+  recovery_scrypt_min_p: 1
+  recovery_scrypt_min_dklen: 32
+  recovery_pbkdf2_iterations: 210000
+  recovery_pbkdf2_min_iterations: 210000
+  recovery_backoff_base_sec: 1.0
+  recovery_backoff_max_sec: 300.0
+  recovery_lock_timeout_sec: 10.0
+  recovery_lock_poll_sec: 0.05
+  start_again_loss_statement: "Starting again permanently deletes all existing local accounts, roles, active sessions, revocation ledger history, and makes all previously protected data rows permanently unreadable under the new admin identity."
+
 pack_validator:
   formula_error_snippet_len: 25
 
@@ -225,6 +305,11 @@ sensitive_floor:
   # A token with an underscore is a phrase: its words must follow each other (contact_no matches Contact_No and ContactNo).
   # "tel" is whole-word only, so words such as hotel, title and telescope stay visible.
   whole_name_tokens: [pin, otp, cvv, tel, contact_no, contactno, contact_number, contactnumber, contact_num, contactnum]
+  # Release classes (WO mask-at-release): "secret" columns are never released, whatever privacy.mask_customer_data says.
+  # Everything else the floor flags is "contact_data" (masked while privacy.mask_customer_data is on).
+  secret_name_tokens: [password, passwd, pwd, hash, salt, secret, token]
+  secret_whole_tokens: [pin, otp, cvv]
+  secret_value_ids: [bcrypt, argon, hex_hash, base64_blob]
   value_match_min_share: 0.5
   value_patterns:
     email: '[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}'

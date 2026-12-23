@@ -25,7 +25,7 @@ else:
     import fcntl
 
 from autorag.engine import knowledge_model as km
-from autorag.engine.audit import AuditStore
+from autorag.engine.audit import AuditStore, EngineDigest
 from autorag.engine.config import ConfigService, _resolve_repo_path, get_engine_setting, get_message
 
 SCHEMA_VERSION = 1
@@ -885,7 +885,7 @@ class KnowledgeStore:
                 renamed = True
                 fsync_root = self._fsync_dir(self.root)
                 self._kill_point(_STEP_RENAMED)
-                manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+                manifest_sha = EngineDigest(hashlib.sha256(manifest_bytes).hexdigest())
                 if not self._verify_folder(final, manifest_sha).ok:
                     raise StoreRefusedError(_MSG_INTEGRITY, generation=gen_id)
                 self._commit_meta(
