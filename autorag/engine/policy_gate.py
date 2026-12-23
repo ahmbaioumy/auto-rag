@@ -317,18 +317,47 @@ class Released:
     message_id: str | None = None
 
 
+CurrentIdentity = Callable[[rc.AnswerHandoff], "rc.CacheIdentity | str"]
+"""The entrypoint's fresh recomputation of a handoff's cache identity at release time (a message id when it refuses now)."""
+
+MSG_PRIVACY_CHANGED = "MSG-PRV-04"  # mask setting or hide list changed since the answer was prepared (item_gate.MSG_HIDE_CHANGED)
+
+
 def _refusal(gate: PolicyGate, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], surface: Surface,
-             used_sources: Collection[str] | None) -> Released | None:
-    """None when the handoff may still be used now; otherwise the refusal."""
+             used_sources: Collection[str] | None, current: CurrentIdentity | None = None) -> Released | None:
+    """None when the handoff may still be used now; otherwise the refusal.
+
+    The WHOLE cache identity is compared, every field. With `current` (the entrypoint's fresh recomputation) rights, generation,
+    watermarks, mask setting and hide list are recomputed now, and mode and approved sources are what is allowed now; a changed
+    mask setting or hide list refuses with MSG-PRV-04, any other change with MSG-ACC-02. Without `current` the identity is
+    rebuilt from the fresh rights and the handoff's pin and watermarks with the contract defaults for the other fields, and must
+    equal the handoff's identity exactly (a handoff that carries more than that is refused, never released on a shorter check)."""
     now = gate.check(handoff.principal_id, resource_ids, surface=surface)
     before = handoff.authorization
-    identity = rc.CacheIdentity(
-        handoff.question, handoff.principal_id, now.effective_role_scope, handoff.pin.generation, now.acl_version, handoff.source_watermarks,
-    )
+    expected = handoff.cache_identity
     if before.acl_version != now.acl_version or before.effective_role_scope != now.effective_role_scope:
         return Released(None, MSG_CHANGED)
-    if not (now.allowed and before.principal_id == handoff.principal_id and handoff.cache_identity == identity):
+    if not (now.allowed and before.principal_id == handoff.principal_id and expected.principal_id == handoff.principal_id
+            and expected.question == handoff.question):
         return Released(None, MSG_DENIED)
+    if current is None:
+        rebuilt = rc.CacheIdentity(
+            handoff.question, handoff.principal_id, now.effective_role_scope, handoff.pin.generation, now.acl_version,
+            handoff.source_watermarks,
+        )
+        if expected != rebuilt:
+            return Released(None, MSG_DENIED)
+    else:
+        fresh = current(handoff)
+        if isinstance(fresh, str):
+            return Released(None, fresh or MSG_DENIED)
+        if (fresh.effective_role_scope, fresh.acl_version) != (now.effective_role_scope, now.acl_version):
+            return Released(None, MSG_CHANGED)  # the two rights reads disagree: something changed in between
+        if fresh != expected:
+            privacy = (fresh.mask_enabled, fresh.hidden_names_key) != (expected.mask_enabled, expected.hidden_names_key)
+            return Released(None, MSG_PRIVACY_CHANGED if privacy else MSG_CHANGED)
+        if (expected.knowledge_generation, expected.source_watermarks) != (handoff.pin.generation, handoff.source_watermarks):
+            return Released(None, MSG_DENIED)  # the identity does not describe this handoff
     freshness = dict(handoff.freshness)
     needed = set(used_sources) if used_sources is not None else {s for s, _ in handoff.source_watermarks} | set(freshness)
     if not needed:
@@ -351,9 +380,9 @@ def _bypass(handoff: rc.AnswerHandoff, latest: bool, latest_bypasses: bool) -> b
 
 def cached(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], *,
            surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None, latest: bool = False,
-           latest_bypasses: bool = True) -> Any:
-    """Authorise first, then read (ACCESS_CONTRACT section 3)."""
-    refused = _refusal(gate, handoff, resource_ids, surface, used_sources)
+           latest_bypasses: bool = True, current: CurrentIdentity | None = None) -> Any:
+    """Authorise first, then read (ACCESS_CONTRACT section 3). `current`: see `_refusal`."""
+    refused = _refusal(gate, handoff, resource_ids, surface, used_sources, current)
     cache.evict_stale(gate.epoch())
     if refused is not None or _bypass(handoff, latest, latest_bypasses):
         return None
@@ -362,9 +391,10 @@ def cached(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, reso
 
 def release(gate: PolicyGate, cache: AnswerCache, handoff: rc.AnswerHandoff, resource_ids: Sequence[str], response: Any, *,
             surface: Surface = Surface.CONTEXT, used_sources: Collection[str] | None = None, latest: bool = False,
-            latest_bypasses: bool = True, cache_response: bool = True) -> Released:
-    """The recheck before release: a changed permission, epoch or freshness discards the response and writes no cache entry."""
-    refused = _refusal(gate, handoff, resource_ids, surface, used_sources)
+            latest_bypasses: bool = True, cache_response: bool = True, current: CurrentIdentity | None = None) -> Released:
+    """The recheck before release: a changed permission, epoch, generation, watermark, mask setting, hide list or freshness
+    discards the response and writes no cache entry. `current`: see `_refusal`."""
+    refused = _refusal(gate, handoff, resource_ids, surface, used_sources, current)
     if refused is not None:
         return refused
     if cache_response and not _bypass(handoff, latest, latest_bypasses):

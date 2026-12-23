@@ -315,6 +315,17 @@ def _hidden_names_digest(hidden_names: Collection[str]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _acl_targets(source_ids: Sequence[str], resource_ids: Sequence[str]) -> tuple[str, ...]:
+    """What the ACL decides on: the given resources when there are any (each must lie inside one of `source_ids`, else nothing is
+    authorized), otherwise the source ids. Empty = refused (deny by default)."""
+    sources = tuple(str(s) for s in source_ids if str(s))
+    if not resource_ids:
+        return sources
+    paths = tuple(str(r) for r in resource_ids)
+    inside = all(any(p == s or p.startswith(s + "/") for s in sources) for p in paths)
+    return paths if sources and inside and all(paths) else ()
+
+
 def is_english_question(question: str) -> bool:
     """Return True when question contains only ASCII English characters."""
     stripped = question.strip()
@@ -1629,10 +1640,13 @@ class AnswerOrchestrator:
         max_age_hours: float | None = None,
         hidden_names: Collection[str] = (),
         trace: list[str] | None = None,
+        resource_ids: Sequence[str] = (),
     ) -> tuple[rc.AnswerHandoff | None, list[km.KnowledgeItem], set[str], str | None, str | None, bool, frozenset[str]]:
         if trace is not None:
             trace.append("acl_check")
-        auth = self.acl.check(principal_id, source_ids)
+        targets = _acl_targets(source_ids, resource_ids)
+        auth = self.acl.check(principal_id, targets) if targets else rc.AuthorizationSnapshot(
+            principal_id, (), self.acl.current_version(), False)
         if not auth.allowed:
             # GATE OUT (a): the ACL decision comes first and reads no item. The reply is the same for every data state.
             self._audit_privacy_for_denial(reader, source_ids, hidden_names)
@@ -1710,6 +1724,7 @@ class AnswerOrchestrator:
             source_watermarks=relevant_marks,
             cache_identity=cache_id,
             freshness=tuple(freshness_pairs),
+            resource_ids=tuple(resource_ids),
         )
         blocked_msg = req_refuse_msg or (any_refuse_msg if not allowed_sources else None)
         return handoff, items, allowed_sources, hist_label, blocked_msg, mask_enabled, effective_hidden
@@ -1726,7 +1741,11 @@ class AnswerOrchestrator:
         max_age_hours: float | None = None,
         hidden_names: Collection[str] = (),
         trace: list[str] | None = None,
+        resource_ids: Sequence[str] = (),
     ) -> rc.AnswerHandoff:
+        """`resource_ids`: the ACL paths (tables or columns inside `source_ids`) the answer will read; given, the ACL decides on
+        exactly these, so table-only rights work and nothing else of the source is authorized. A refusal raises
+        `rc.PrepareRefused` (a RuntimeError whose text is the catalogue text) with the message id."""
         active = self.store.active_generation()
         ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
         with ctx as reader:
@@ -1741,10 +1760,38 @@ class AnswerOrchestrator:
                 max_age_hours=max_age_hours,
                 hidden_names=hidden_names,
                 trace=trace,
+                resource_ids=resource_ids,
             )
             if handoff is None:  # a denied caller (MSG-ACL-01) gets no handoff either
-                raise RuntimeError(get_message(blocked_msg or _MSG_PRIVACY))
+                message_id = blocked_msg or _MSG_PRIVACY
+                raise rc.PrepareRefused(message_id, get_message(message_id))
             return handoff
+
+    def release_identity(self, handoff: rc.AnswerHandoff) -> rc.CacheIdentity | str:
+        """The cache identity computed FRESH at release time, for the release check to compare field by field with the one of
+        `prepare`: rights and ACL version, the ACTIVE generation, its watermarks, the mask setting and the hide list in force now,
+        and the sources whose freshness passes NOW in the handoff's mode. Nothing is copied from the handoff except what names the
+        request (question, principal, sources, resources, mode). Returns a message id when prepare would refuse now.
+        Caller-supplied hidden names or age limits of the original prepare are not repeated, so such a handoff never matches
+        (refused, never released on a weaker check)."""
+        try:
+            mode = rc.FreshnessMode(handoff.cache_identity.mode)
+        except ValueError:
+            return _MSG_ACL_DENIED
+        active = self.store.active_generation()
+        ctx = self.store.reader_for(active) if active is not None else nullcontext(None)
+        with ctx as reader:
+            fresh, _, _, _, blocked_msg, _, _ = self._prepare_with_reader(
+                reader,
+                handoff.question,
+                handoff.principal_id,
+                source_ids=tuple(src for src, _ in handoff.freshness),
+                mode=mode,
+                resource_ids=handoff.resource_ids,
+            )
+        if fresh is None:
+            return blocked_msg or _MSG_PRIVACY
+        return fresh.cache_identity
 
     def _denied(self, message_id: str, source_ids: Sequence[str]) -> AnswerResponse:
         """The one denial response: no handoff, no data-state. The admin record keeps the message id and the sources asked for."""
@@ -1759,7 +1806,7 @@ class AnswerOrchestrator:
         handoff: rc.AnswerHandoff,
         resource_ids: Sequence[str] = (),
     ) -> rc.AuthorizationSnapshot:
-        targets = tuple(resource_ids) if resource_ids else tuple(src for src, _ in handoff.freshness)
+        targets = tuple(resource_ids) or handoff.resource_ids or tuple(src for src, _ in handoff.freshness)
         current = self.acl.check(handoff.principal_id, targets)
         unchanged = current.allowed and current.acl_version == handoff.authorization.acl_version
         return rc.AuthorizationSnapshot(

@@ -1,4 +1,4 @@
-"""G4 answer engine: authorize, retrieve / query, verify, recheck, release. Every outcome is audited.
+"""G4 answer engine: authorize, retrieve / query, verify, recheck, release. Every result is audited.
 
 G5 SEAM: the `AnswerEntrypoint` (generation pin, watermarks, freshness) is consumed through the G5 types only; its
 implementation is wired after the G5 merge. Refusals carry catalogue ids; admin records name things and types, never values.
@@ -193,7 +193,7 @@ class _Items:
 
 @dataclass
 class _Call:
-    """What one answer call learned along the way and must still audit, whatever the outcome."""
+    """What one answer call learned along the way and must still audit, whatever the result."""
 
     left_out: int = 0
     members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
@@ -274,6 +274,10 @@ class AnswerEngine:
         self._catalogue_for = catalogue_for
         # step C: an entrypoint that takes `source_ids` (the G5 coordinator) is told the sources of the tables the plan reads
         self._scoped_prepare = "source_ids" in inspect.signature(entrypoint.prepare).parameters
+        # an entrypoint that takes `resource_ids` authorizes exactly the tables the plan reads (table-only rights work)
+        self._resource_prepare = "resource_ids" in inspect.signature(entrypoint.prepare).parameters
+        # the entrypoint's fresh recomputation of the cache identity at release (all fields compared); None = strict rebuild
+        self._current_identity = getattr(entrypoint, "release_identity", None)
         self._router = router or ar.RouterSettings.from_config(config)
         self._ignore = tuple(config.get("answer.search_ignore_words") if search_ignore_words is None else search_ignore_words)
         self._today, self._clock, self._wall = today, clock, wall_clock
@@ -424,12 +428,12 @@ class AnswerEngine:
         # M1: the answer model's fingerprint is part of the key, so an answer made on another model is never served
         keyed = json.dumps([question, span, applied, default_period, self._today().isoformat(), self._gate.masking(), hidden_key,
                             self._catalogue.model_fingerprint], ensure_ascii=False, sort_keys=True)
-        sources = self._plan_sources(first)
+        sources, tables = self._plan_scope(first)
         if self._scoped_prepare and not sources:
             # seam 2: no data source matches the question. Honest "no saved fact / no matching data" (MSG-KNW-01), never the
             # access refusal the coordinator gives an empty source list.
             raise _Stop(self._nothing_found(first.kind, question))
-        handoff = self._prepare(keyed, principal_id, sources)
+        handoff = self._prepare(keyed, principal_id, sources, tables, first.kind)
         if self._catalogue_for is not None and handoff.pin.generation != generation:
             raise _Moved(handoff.pin.generation)
         with self._store.reader_for(handoff.pin.generation) as reader:
@@ -446,7 +450,8 @@ class AnswerEngine:
         latest = language.load().asks_for_latest(question)
         bypasses = self._config.get("conversation.latest_bypasses_cache")
         if draft is None and not builds:
-            hit = pg.cached(self._gate, self._cache, handoff, resources, latest=latest, latest_bypasses=bypasses)
+            hit = pg.cached(self._gate, self._cache, handoff, resources, latest=latest, latest_bypasses=bypasses,
+                            current=self._current_identity)
             if hit is not None:
                 self._recheck(route, handoff)
                 return hit
@@ -476,7 +481,7 @@ class AnswerEngine:
         # G5 SEAM: masking. Before release, the shared G5 check refuses (MSG-PRV-01) when any hidden or masked column VALUE is in the
         # text, labels, evidence ids, citations or filenames. Wired with the G5 merge (WO-G4-QA-STAMP "after G5 merge").
         released = pg.release(self._gate, self._cache, handoff, resources, out, latest=latest, latest_bypasses=bypasses,
-                              cache_response=not builds)
+                              cache_response=not builds, current=self._current_identity)
         self._egress.ensure_healthy()
         if released.message_id is not None:
             raise _Stop(Answer(route.kind, message_id=released.message_id))
@@ -492,23 +497,32 @@ class AnswerEngine:
             lines.append(SourceLine(self._clean(spec.name or spec.metric_id), self._catalogue.source_id, tuple(tables), "", "", read_at))
         return tuple(lines)
 
-    def _prepare(self, keyed: str, principal_id: str, sources: tuple[str, ...]) -> rc.AnswerHandoff:
+    def _prepare(self, keyed: str, principal_id: str, sources: tuple[str, ...], tables: tuple[str, ...], kind: str) -> rc.AnswerHandoff:
         """Step C: the coordinator authorizes and checks freshness for exactly these sources, never for all of them by default
-        (an empty list is refused by the G5 coordinator: nothing is authorized without a named source)."""
-        if self._scoped_prepare:
-            return self._entry.prepare(keyed, principal_id, source_ids=sources)  # type: ignore[call-arg]
-        return self._entry.prepare(keyed, principal_id)
+        (an empty list is refused by the G5 coordinator: nothing is authorized without a named source). Where the coordinator takes
+        `resource_ids`, the ACL decides on the measures' tables, not on the whole source. A refusal is an answer with its message
+        id, never an exception for the web page."""
+        try:
+            if self._resource_prepare and tables:
+                return self._entry.prepare(keyed, principal_id, source_ids=sources, resource_ids=tables)  # type: ignore[call-arg]
+            if self._scoped_prepare:
+                return self._entry.prepare(keyed, principal_id, source_ids=sources)  # type: ignore[call-arg]
+            return self._entry.prepare(keyed, principal_id)
+        except rc.PrepareRefused as refused:
+            raise _Stop(Answer(kind, message_id=refused.message_id)) from None
 
-    def _plan_sources(self, route: ar.Route) -> tuple[str, ...]:
-        """The sources of the tables the asked measures read (the measures' home tables in the model). The catalogue holds one
-        source, so every such table belongs to `source_id`. No measure (a text question) or no table: no source."""
+    def _plan_scope(self, route: ar.Route) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """(sources, table ACL paths) of the tables the asked measures read (the measures' home tables in the model). The catalogue
+        holds one source, so every such table belongs to `source_id`. No measure (a text question) or no table: nothing."""
         cat = self._catalogue
         if not route.metrics or not cat.source_id:
-            return ()
+            return (), ()
         names = {token for spec in cat.metrics if spec.metric_id in route.metrics
                  for token in re.findall(r"[A-Za-z_]\w*", f"{spec.formula} {spec.where or ''}")}
-        tables = {measure.table for measure in cat.model.measures if measure.id in names}
-        return (cat.source_id,) if tables else ()
+        tables = sorted({measure.table for measure in cat.model.measures if measure.id in names})
+        if not tables:
+            return (), ()
+        return (cat.source_id,), tuple(f"{cat.source_id}/{table.replace('.', '/')}" for table in tables)
 
     def _definition_request(self, question: str, route: ar.Route) -> bool:
         """A metric named as a definition subject routes to text retrieval, never to a measure query."""

@@ -102,6 +102,17 @@ class AnswerHandoff:
     source_watermarks: tuple[tuple[str, str], ...]
     cache_identity: CacheIdentity
     freshness: tuple[tuple[str, FreshnessResult], ...]
+    # The ACL paths the authorization was decided on (empty = the source ids themselves). A user with rights on some tables of a
+    # source only is authorized on exactly these tables, never on the whole source.
+    resource_ids: tuple[str, ...] = ()
+
+
+class PrepareRefused(RuntimeError):
+    """`prepare` gave no handoff. `message_id` is the catalogue id the caller shows; str() stays the catalogue text."""
+
+    def __init__(self, message_id: str, text: str) -> None:
+        super().__init__(text)
+        self.message_id = message_id
 
 
 class SourceReader(Protocol):
