@@ -274,7 +274,7 @@ class RefreshScheduler:
 
 def _no_runner_configured(source_id: str) -> rc.SourceCapture:
     """Fail closed: no source runner was given, so nothing is read; the source stays stale (MSG-REF-04), never 'ok'."""
-    raise RuntimeError("no source runner configured")
+    raise RuntimeError()
 
 
 def run_startup_or_wake(
