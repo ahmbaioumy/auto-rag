@@ -187,13 +187,13 @@ class RefreshScheduler:
         runner: Callable[[str], rc.SourceCapture],
         *,
         now: datetime | None = None,
-        interval_hours: float | None = None,
+        poll_wait_hours: float | None = None,
     ) -> StartupCatchUpResult:
         cfg = self._config_service.load()
         host_mode = str(cfg.get("refresh.host_mode"))
         deployment_mode = str(cfg.get("app.deployment_mode"))
         eval_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        step_hours = float(interval_hours) if interval_hours is not None else float(cfg.get("refresh.sql_max_age_hours"))
+        step_hours = float(poll_wait_hours) if poll_wait_hours is not None else float(cfg.get("refresh.sql_max_age_hours"))
 
         if host_mode != "catch_up_on_wake" or deployment_mode != "single_pc":
             return StartupCatchUpResult(
@@ -220,7 +220,7 @@ class RefreshScheduler:
             for src_id in due:
                 conn.execute(
                     "UPDATE scheduler_state SET "
-                    "status = CASE WHEN status = ? THEN ? ELSE ? END, "
+                    "status = iif(status = ?, ?, ?), "
                     "last_error_id = COALESCE(last_error_id, ?) "
                     "WHERE source_id = ?",
                     (_STATUS_BLOCKED, _STATUS_BLOCKED, _STATUS_STALE, _MSG_REF_04, src_id),
@@ -396,7 +396,7 @@ def run_startup_or_wake(
     source_runner: Callable[[str], rc.SourceCapture] | None = None,
     config_service: ConfigService | None = None,
     now: datetime | None = None,
-    interval_hours: float | None = None,
+    poll_wait_hours: float | None = None,
 ) -> StartupCatchUpResult:
     """F12: Production engine startup/wake entrypoint invoking RefreshScheduler."""
     svc = config_service or ConfigService()
@@ -405,4 +405,4 @@ def run_startup_or_wake(
     coord = kr.RefreshCoordinator(store)
     sched = RefreshScheduler(store, coord, config_service=svc)
     runner = source_runner if source_runner is not None else _default_source_runner(coord, svc)
-    return sched.on_startup_or_wake(runner, now=now, interval_hours=interval_hours)
+    return sched.on_startup_or_wake(runner, now=now, poll_wait_hours=poll_wait_hours)

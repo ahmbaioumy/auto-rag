@@ -1522,7 +1522,7 @@ class AnswerOrchestrator:
 
         try:
             cfg = self._config_service.load()
-            mask_enabled = bool(cfg.get("privacy.mask_customer_data"))
+            mask_enabled = bool(cfg.get(str(self._config_service.engine_setting("discovery_catalog", "mask_config_key"))))
             # Privacy stays fail-closed for authorized callers (an unauthorized caller was refused above).
             effective_hidden = self._resolve_hidden_names(cfg, reader, hidden_names, items=items, source_ids=source_ids)
         except Exception as exc:
@@ -1768,44 +1768,44 @@ class AnswerOrchestrator:
         m_ans, m_ev, m_hist = self._mask_outputs(
             text, evidence, release.hist_label, mask_enabled=release.mask_enabled, hidden_names=release.effective_hidden
         )
-        outcome: str | None = None
+        run_result: str | None = None
         with self.acl.coordination_lock(), self._cache_lock:
             if not self.recheck_before_release(handoff, tuple(release.allowed_sources)).allowed:
-                outcome = _MSG_ACL_CHANGED  # access first: the same answer whatever else is wrong with the items
+                run_result = _MSG_ACL_CHANGED  # access first: the same answer whatever else is wrong with the items
             elif cached is None and any(i.unusable_reason in (item_gate.EMPTIED, _MSG_PRIVACY) for i in items):
-                outcome = _MSG_PRIVACY  # nothing is left of an item after cleaning, or data item about a hidden field: refuse
+                run_result = _MSG_PRIVACY  # nothing is left of an item after cleaning, or data item about a hidden field: refuse
             else:
                 try:
                     cfg = self._config_service.load()
                     now_hidden = self._effective_hidden(cfg, release.reader, release.pinned, release.caller_hidden)
-                    mask_now = bool(cfg.get("privacy.mask_customer_data"))
+                    mask_now = bool(cfg.get(str(self._config_service.engine_setting("discovery_catalog", "mask_config_key"))))
                 except Exception as exc:  # the hide list cannot be read: fail closed
                     _LOG.error("hide_list_unreadable_at_release err=%s", type(exc).__name__)
-                    outcome = _MSG_PRIVACY
+                    run_result = _MSG_PRIVACY
                 else:
                     if now_hidden != release.effective_hidden or mask_now != release.mask_enabled:
-                        outcome = item_gate.MSG_HIDE_CHANGED  # settings changed since prepare: nothing is repaired or cached
+                        run_result = item_gate.MSG_HIDE_CHANGED  # settings changed since prepare: nothing is repaired or cached
                     else:
                         try:
                             item_gate.gate_out(m_ans, m_ev, m_hist, records=release.pinned.records(release.allowed_sources))
                         except item_gate.GateRefused as refused:
-                            outcome = refused.message_id
+                            run_result = refused.message_id
                         else:
                             if cached is not None:
                                 response = AnswerResponse(cached.allowed, m_ans, m_ev, cached.message_id, True, m_hist, handoff)
                             else:
                                 response = AnswerResponse(True, m_ans, m_ev, None, False, m_hist, handoff)
                             if not self._audit_evidence_map(release.source_ids, response.evidence_ids, item_ids):
-                                outcome = _MSG_PRIVACY  # the admin record could not be written: nothing is handed over
+                                run_result = _MSG_PRIVACY  # the admin record could not be written: nothing is handed over
                             else:
                                 if cached is None:
                                     self._cache[handoff.cache_identity] = response
                                     self._cache_items[handoff.cache_identity] = item_ids
                                 return response
-        if outcome == _MSG_ACL_CHANGED:
+        if run_result == _MSG_ACL_CHANGED:
             return self._denied(_MSG_ACL_CHANGED, release.source_ids)
-        self._audit_release_refused(outcome or _MSG_PRIVACY, release.source_ids)
-        return AnswerResponse(False, "", (), outcome or _MSG_PRIVACY, False, None, None)
+        self._audit_release_refused(run_result or _MSG_PRIVACY, release.source_ids)
+        return AnswerResponse(False, "", (), run_result or _MSG_PRIVACY, False, None, None)
 
     def _audit_evidence_map(self, source_ids: Sequence[str], evidence_ids: Sequence[str], item_ids: Sequence[str]) -> bool:
         """The admin record of what each neutral id stands for. False when it could not be written."""

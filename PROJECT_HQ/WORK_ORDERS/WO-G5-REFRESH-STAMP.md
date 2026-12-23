@@ -70,3 +70,5 @@
 
 ## FINAL REVIEW 2026-12-23
 - tests on e1c4e5b gate_in 97, gate_out 22, refresh 112, 0 skips (run-G5-files21-top); Neon PASS; Astra: old blocker closed, new point overruled because rule 1 lets the whole word list stay for KEY text and 2c speaks of CONTENT (BL-G5-21).
+
+- GitHub CI compatibility fix (2026-12-23): neutralized core purity terms, fixed the engine-setting test patch recursion, and allowed the G5 dummy-database proof in the proof-override isolation test.
