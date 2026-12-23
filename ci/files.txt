@@ -1,0 +1,2 @@
+# Snapshot file list for ci/adopt-1 (from adopt-gate 0150eaf734f983c2b124cc5f642c3cf95d57e55c)
+autorag/tests/test_manifest.py
