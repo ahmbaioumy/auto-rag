@@ -216,9 +216,11 @@ sensitive_floor:
     argon: '\$argon2[a-z]*\$[A-Za-z0-9$=,+/.\-]{10,}'
     hex_hash: '(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{128}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})(?![0-9A-Fa-f])'
     base64_blob: '(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*[0-9])(?=[A-Za-z0-9+/]*[A-Z])(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{40,}={0,2}'
-    # Fix 2r: phone spaces are any white space EXCEPT the tab ([^\S\t]): a tab separates table cells, so amounts in
-    # neighbouring cells never form a phone number. Line breaks stay allowed (a number wrapped in prose stays hidden).
-    phone_plus: '\+\d(?:[\d().\-]|[^\S\t]){6,}\d'
+    # Fix 2r: phone_plain spaces are any white space EXCEPT the tab ([^\S\t]): a tab separates table cells, so amounts
+    # in neighbouring cells never form a phone number. phone_plus keeps \s (tabs too): a "+" number such as
+    # "+971<TAB>50<TAB>1234567" in prose or one SQL value stays hidden; table cells are masked one by one, so it
+    # cannot eat a cell separator there. Line breaks stay allowed in both (a number wrapped in prose stays hidden).
+    phone_plus: '\+\d[\d\s().\-]{6,}\d'
     phone_plain: '(?<!\d)\(?\d{3}\)?(?:[.\-]|[^\S\t])?\d{3}(?:[.\-]|[^\S\t])?\d{4}(?!\d)'
     digit_run: '(?<!\d)\d{9,15}(?!\d)'
   card_pattern: '(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'

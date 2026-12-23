@@ -114,8 +114,8 @@ class TestChunker(unittest.TestCase):
         across_line = "+1 (234)\n567-8901"
         across_cell = "+1 (234)\t567-8901"
         self.assertNotIn("+1", policy.mask_text(across_line))
-        # Fix 2r rule 1: no masking pattern crosses a tab any more (old: assertNotIn).
-        self.assertEqual(policy.mask_text(across_cell), across_cell)
+        # Fix 2r follow-up: phone_plus crosses a tab again (prose / one SQL value), as on 3913cfd: Luna's assert restored.
+        self.assertNotIn("+1", policy.mask_text(across_cell))
         text = "Phone\n" + across_line
         doc = doc_ingest.ExtractedDocument(
             source_path=Path("masked-table.txt"), format_name="txt",
@@ -4281,6 +4281,47 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
         self.assertEqual(lines[2], "Cy\tx\t120\t350\t4200")  # covered headers Line/Ext/Total are no contact names
         self.assertNotIn("\t4567", self._stored(idx))
 
+    def test_sol_plus_number_with_tabs_in_prose_txt_and_one_sql_value_is_hidden(self) -> None:
+        sentence = "Call +971\t50\t1234567 today."
+        self.assertEqual(self.policy.mask_text(sentence), f"Call {self.token} today.")  # one SQL value / comment
+        path = _write(self.tmp, "sol-prose.txt", (sentence + "\n").encode("utf-8"))
+        gated, _cut, idx = self._index(path)
+        self.assertIn(f"Call {self.token} today.", gated.sections[0].text)
+        stored = self._stored(idx)
+        for canary in ("+971", "\t50\t", "1234567"):
+            self.assertNotIn(canary, stored)
+
+    def test_sol_plus_number_over_three_table_cells_hides_three_cells_and_keeps_the_shape(self) -> None:
+        path = self._xlsx(
+            {
+                "Dial": [
+                    ["Name", "Dial", "A", "B"],
+                    ["Ann", "+971", "50", "1234567"],
+                    ["Tel +1", "2345678", "x", "y"],  # the MATCH starts with "+", the cell does not
+                ]
+            },
+            "sol-cells.xlsx",
+        )
+        extracted = doc_ingest.extract_document(path, config=self.cfg, svc=self.svc)
+        gated, _cut, idx = self._index(path)
+        lines = gated.sections[0].text.splitlines()
+        self.assertEqual(len(lines), len(extracted.sections[0].text.splitlines()))
+        self.assertEqual([line.count("\t") for line in lines], [3, 3, 3])
+        self.assertEqual(lines[1], f"Ann\t{self.token}\t{self.token}\t{self.token}")
+        self.assertEqual(lines[2], f"{self.token}\t{self.token}\tx\ty")
+        stored = self._stored(idx)
+        for canary in ("+971", "1234567", "2345678"):
+            self.assertNotIn(canary, stored)
+
+    def test_plus_small_number_before_amounts_hides_the_three_cells(self) -> None:
+        # "+5<TAB>120<TAB>4500": over the cells this reads "+5 120 4500", a "+" number for phone_plus, so all three
+        # cells are hidden (safe side: a "+" in front of digits counts as a phone number). Held here on purpose.
+        path = self._xlsx({"Signs": [["Change", "Q1", "Q2"], ["+5", 120, 4500], ["5", 120, 4500]]}, "signs.xlsx")
+        gated, _cut, _idx = self._index(path)
+        lines = gated.sections[0].text.splitlines()
+        self.assertEqual(lines[1], f"{self.token}\t{self.token}\t{self.token}")
+        self.assertEqual(lines[2], "5\t120\t4500")  # without "+": amounts stay readable
+
     def test_whole_number_in_one_cell_is_unchanged(self) -> None:
         path = self._xlsx({"One": [["Name", "Number", "Note"], ["Dan", "+971501234567", "ok"]]}, "one.xlsx")
         gated, _cut, idx = self._index(path)
@@ -4289,7 +4330,7 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
 
     def test_number_wrapped_over_a_line_in_prose_above_a_table_stays_hidden(self) -> None:
         body = "# Contacts\nCall +1 555\n123 4567 today.\n| Region | Q1 |\n|---|---|\n| East | 120 |\n"
-        path = _write(self.tmp, "wrapped.md", body)
+        path = _write(self.tmp, "wrapped.md", body.encode("utf-8"))  # bytes: exact LF line ends, no Windows CRLF
         gated, cut, idx = self._index(path)
         self.assertTrue(gated.sections[0].text.startswith(f"# Contacts\nCall {self.token} today.\n| Region | Q1 |"))
         stored = self._stored(idx)
@@ -4298,6 +4339,13 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
         region = cut.parents[0].table_regions[0]
         self.assertIn("| Region | Q1 |", cut.parents[0].text[region[0] : region[1]])
         self.assertIn("| East | 120 |", self._hit(idx, "120", gated.sections[0].label))
+        # The same file with Windows line ends (CRLF): the gate keeps each line's own ending, as before fix 2r.
+        crlf = _write(self.tmp, "wrapped-crlf.md", body.replace("\n", "\r\n").encode("utf-8"))
+        crlf_gated, _crlf_cut, crlf_idx = self._index(crlf)
+        self.assertTrue(
+            crlf_gated.sections[0].text.startswith(f"# Contacts\r\nCall {self.token} today.\r\n| Region | Q1 |\r\n")
+        )
+        self.assertNotIn("+1 555", self._stored(crlf_idx))
 
     def test_no_masking_pattern_in_the_config_crosses_a_tab(self) -> None:
         import random
@@ -4362,8 +4410,10 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
         patterns["card"] = str(self.svc.engine_setting("sensitive_floor", "card_pattern"))
         for pid, raw in patterns.items():
             with self.subTest(pattern=pid):
-                self.assertFalse(can_take_tab(sre_p.parse(raw)), pid)
-        compiled = {pid: re.compile(raw) for pid, raw in patterns.items()}
+                # Only exception: phone_plus. Its "+" makes it a phone number even over tabs (prose, one SQL value);
+                # table cells are gated one by one, so it can never eat a cell separator there.
+                self.assertEqual(can_take_tab(sre_p.parse(raw)), pid == "phone_plus", pid)
+        compiled = {pid: re.compile(raw) for pid, raw in patterns.items() if pid != "phone_plus"}
         rng = random.Random(20261223)
         alphabet = "0123456789" * 4 + "+-(). \t\t\t\n@abcXYZ_%/="
         probes = ["+1\t2345678\t7654321", "East\t120\t350\t4200", "555\t123\t4567", "4111\t1111\t1111\t1111"]
@@ -4395,7 +4445,7 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
                 if len(covered) < 2:
                     continue
                 named = header is not None and any(self.policy.name_match(header[k]) for k in covered)
-                if cells[covered[0]].lstrip().startswith(self.mark) or named:
+                if " ".join(cells).startswith(self.mark, start) or named:
                     hidden.update(k for k in covered if cells[k].strip())
             return hidden
 

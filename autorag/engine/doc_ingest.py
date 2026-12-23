@@ -437,7 +437,7 @@ def _split_number_cells(
 
     Positions are known, not guessed: every cell separator is replaced by ONE character (same length), the policy's
     own match core runs on that text, and each match is mapped to the cells it covers. A match over several cells
-    hides ALL of them only when it starts in a cell that starts with the mark, or when a covered cell's column header
+    hides ALL of them only when the match itself starts with the mark ("+"), or when a covered cell's column header
     is a sensitive column name (without a header line of the same width only the mark counts). Overlapping matches
     are all mapped, so the longest one always counts.
     """
@@ -448,16 +448,17 @@ def _split_number_cells(
         starts.append(cursor)
         cursor += len(cell) + len(cell_sep)
     hidden: set[int] = set()
-    for start, end in policy.match_spans(row.replace(cell_sep, join)):
+    spaced = row.replace(cell_sep, join)
+    for start, end in policy.match_spans(spaced):
         first = bisect_right(starts, start) - 1
         last = bisect_right(starts, end - 1) - 1
         if start >= starts[first] + len(cells[first]):  # begins on a separator: no character of this cell is in it
             first += 1
-        if first >= last:  # inside one cell: the row gate already hides it
+        if first >= last:  # inside one cell: the cell gate already hides it
             continue
         covered = [index for index in range(first, last + 1) if cells[index].strip()]
         named = header_cells is not None and any(policy.name_match(header_cells[index]) for index in covered)
-        if cells[first].lstrip().startswith(mark) or named:
+        if spaced.startswith(mark, start) or named:
             hidden.update(covered)
     return hidden
 
@@ -471,10 +472,11 @@ def _gate_table_line(
     cell_sep: str,
     svc: ConfigService,
 ) -> str:
-    """Gate ONE table line on its own; keep its cells; hide split numbers cell by cell (``_split_number_cells``)."""
+    """Gate ONE table line: every CELL on its own (no match can eat a separator); hide split numbers cell by cell
+    (``_split_number_cells``). Last lock: same cells, and a second gate over the whole line changes nothing."""
     cells = row.split(cell_sep)
-    out = str(gate(row)).split(cell_sep)
-    if len(out) != len(cells) or _line_count(cell_sep.join(out)) != _line_count(row):
+    out = [str(gate(cell)) for cell in cells]
+    if any(cell_sep in cell or "".join(cell.splitlines()) != cell for cell in out):  # no separator, no line break
         refuse(svc, "MSG-DOC-06")
     if policy is not None and len(cells) > 1:
         mask_token = str(svc.engine_setting("discovery_catalog", "mask_token"))
