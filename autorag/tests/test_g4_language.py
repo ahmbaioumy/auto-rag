@@ -29,6 +29,10 @@ _RAW = {
     "relative_units": ["month"],
     "time_units": {"seconds": ["s", "second"], "minutes": ["min"]},
     "currencies": {"usd": ["$", "usd"], "eur": ["\u20ac", "eur"]},
+    "range_words": {"between": ["and"], "from": ["to"]},
+    "meaning_question_words": {"what does": ["mean"]},
+    "measure_reference_words": ["for"],
+    "definition_words": ["definition", "define", "meaning", "means"],
     "count_nouns": ["ticket", "contact"],  # fix4: "contact" was missing, so the "per answered contact" case could never hold
     "qualifier_words": ["for"],
     "article_words": ["the"],

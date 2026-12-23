@@ -286,7 +286,7 @@ def _gate(row_rules: tuple[pg.RowRule, ...] = (), docs: tuple[str, ...] = ("docs
     config = service.load()
     rules = tuple(pg.Rule("analyst", r, pg.Effect.ALLOW) for r in ("src/obs", *docs))
     state = pg.PolicyState(1, {"ann": pg.Principal("ann", roles=("analyst",))}, rules, row_rules, {})
-    return pg.PolicyGate(_Policy(state), sensitive=build_policy(config, service), mask_customer_data=config.get("privacy.mask_customer_data"))
+    return pg.PolicyGate(_Policy(state), sensitive=build_policy(config, service), mask_enabled=config.get("privacy.mask_customer_data"))
 
 
 def _passages() -> list[tr.Passage]:

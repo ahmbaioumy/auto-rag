@@ -267,6 +267,9 @@ discovery_catalog:
   mask_config_key: privacy.mask_customer_data
   snapshot_filename: structure_snapshot.json
 
+policy_gate:
+  masked_tags: [contact_data]
+
 sensitive_floor:
   # Built-in floor (locked): admin keys can only ADD to these.
   name_tokens:

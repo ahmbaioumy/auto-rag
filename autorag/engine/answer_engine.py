@@ -71,6 +71,7 @@ class Catalogue:
     # so a member list is never shared between users with different rights (answer_factory.list_members)
     member_reader: Callable[[str], tuple[tuple[str, str], ...]] | None = None
     dimension_words: tuple[str, ...] = ()  # pack terms and synonyms (English) that name a dimension: "by team" is a breakdown
+    dimension_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # dimension id -> pack terms/synonyms
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
 
 
@@ -239,6 +240,14 @@ class AnswerEngine:
     def _answer(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call) -> Answer:
         first = self._route(question, ())  # language and parameter refusals need no read at all
+        if self._definition_request(question, first):
+            first = self._definition_text_route(question, ())
+        second_name = self._unassigned_second_measure(question, first)
+        if second_name:
+            cleaned = self._clean(second_name)
+            shown = language.load().show_words([cleaned], lambda text: text)
+            raise _Stop(Answer(first.kind, message_id=MSG_UNKNOWN_WORD, message=get_message(MSG_UNKNOWN_WORD, words=shown),
+                               refused_words=(cleaned,)))
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
         if first.metrics:
@@ -258,6 +267,8 @@ class AnswerEngine:
             items = reader.read_items()
         passages, items = self._permitted_passages(items, principal_id, call)
         route = self._route(question, [p.passage_id for p in passages])
+        if self._definition_request(question, route):
+            route = self._definition_text_route(question, [p.passage_id for p in passages])
         builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         found = self._passages(route, question, principal_id, passages, items)
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
@@ -265,7 +276,7 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED) if builds else self._nothing_found(route.kind, question))
         latest = language.load().asks_for_latest(question)
         bypasses = self._config.get("conversation.latest_bypasses_cache")
-        if draft is None:
+        if draft is None and not builds:
             hit = pg.cached(self._gate, self._cache, handoff, resources, latest=latest, latest_bypasses=bypasses)
             if hit is not None:
                 self._recheck(route, handoff)
@@ -292,11 +303,46 @@ class AnswerEngine:
             latest, bypasses = True, True
         # G5 SEAM: masking. Before release, the shared G5 check refuses (MSG-PRV-01) when any hidden or masked column VALUE is in the
         # text, labels, evidence ids, citations or filenames. Wired with the G5 merge (WO-G4-QA-STAMP "after G5 merge").
-        released = pg.release(self._gate, self._cache, handoff, resources, out, latest=latest, latest_bypasses=bypasses)
+        released = pg.release(self._gate, self._cache, handoff, resources, out, latest=latest, latest_bypasses=bypasses,
+                              cache_response=not builds)
         self._egress.ensure_healthy()
         if released.message_id is not None:
             raise _Stop(Answer(route.kind, message_id=released.message_id))
         return released.response
+
+    def _definition_request(self, question: str, route: ar.Route) -> bool:
+        """A metric named as a definition subject routes to text retrieval, never to a measure query."""
+        if not route.metrics:
+            return False
+        lang = language.load()
+        definition_words = lang.alternatives(lang.definition_words)
+        metric_aliases = [alias for metric in self._catalogue.metrics if metric.metric_id in route.metrics for alias in metric.aliases]
+        definition_subject = any(re.search(rf"\b(?:{definition_words})\b[^?]*\b{re.escape(alias)}\b", question, re.IGNORECASE)
+                                 for alias in metric_aliases)
+        meaning_question = any(
+            re.search(rf"(?<!\w){re.escape(opener)}\b.*\b(?:{lang.alternatives(closers)})\s*\??$", question, re.IGNORECASE)
+            for opener, closers in lang.meaning_question_words.items()
+        )
+        return definition_subject or meaning_question
+
+    def _definition_text_route(self, question: str, identifiers: Sequence[str]) -> ar.Route:
+        """Reroute a definition request through the existing text path and retain any passage identifiers."""
+        return ar.route(question, metrics=(), parameters=self._catalogue.parameters, identifiers=identifiers, settings=self._router,
+                        dimensions=[d.id for d in self._catalogue.model.dimensions])
+
+    def _unassigned_second_measure(self, question: str, route: ar.Route) -> str | None:
+        """Name a second metric used as the object of a measure-reference word without another applied role."""
+        if len(route.metrics) < 2:
+            return None
+        second = next((metric for metric in self._catalogue.metrics if metric.metric_id == route.metrics[1]), None)
+        if second is None:
+            return None
+        lang = language.load()
+        references = lang.alternatives(lang.measure_reference_words)
+        articles = lang.alternatives(lang.article_words)
+        return next((alias for alias in second.aliases if re.search(
+            rf"(?<![\w-])(?:{references})\s+(?:(?:{articles})\s+)?{re.escape(alias)}(?![\w-])", question, re.IGNORECASE
+        )), None)
 
     # ---- the period and filters a question states --------------------------------------------------------------------------
 
@@ -310,7 +356,7 @@ class AnswerEngine:
         if len(stated) != len(set(stated)):  # "concurrency 1 and concurrency 2": one value would be dropped silently
             raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
         spans = [(start, end) for _, start, end in first.parameter_spans]
-        spans += language.phrase_spans(question, self._phrases(first, call), spans)
+        spans += language.phrase_spans(question, self._phrases(first, call, question), spans)
         # a year inside a listed name ("Team 2026") or a parameter value is no period: those parts are blanked before reading it
         found, period_spans = self._period_in(language.blank(question, spans), kind)
         spans += period_spans
@@ -345,6 +391,10 @@ class AnswerEngine:
                 assigned = re.search(rf"(?<![\w-]){re.escape(dimension)}\s*=\s*$", question[:start], re.IGNORECASE)
                 if assigned:
                     taken.append((assigned.start(), start))
+                spoken_dimension = dimension.replace("_", " ")
+                applied = re.search(rf"(?<![\w-]){re.escape(spoken_dimension)}\s+$", question[:start], re.IGNORECASE)
+                if applied:
+                    taken.append((applied.start(), start))
                 if re.search(rf"\b(?:{exclusion})\s+(?:(?:{article})\s+)?$", question[:start], re.IGNORECASE):
                     raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))  # "excluding Tier1" is not built in G4
                 values = per_dimension.setdefault(dimension, [])
@@ -389,6 +439,15 @@ class AnswerEngine:
         if sum(bool(x) for x in (days, year_months, months, years)) > 1 or len(days) > 2 or len(year_months) > 1 or len(months) > 1 \
                 or len(years) > 1:
             raise refuse
+        # fix5 (audit 40, points 1-2): a word may only be consumed when it had an effect. Two days are one range ONLY in the
+        # configured forms ("between X and Y", "from X to Y"); "on X and Y", "X or Y", "X, Y" and two equal days in any other form
+        # are refused. A range word right before a single day, month or year ("from 2026-12-10", "to December") has its other half
+        # missing: refused, never read as the single period.
+        if len(days) == 2:
+            if not self._range_form(text, spans[0], spans[1]):
+                raise refuse
+        elif any(self._half_range(text, start) for start, _ in spans):
+            raise refuse
         try:  # a year outside the calendar ("in 0000", "December 9999", "2026-13") is refused, never a crash
             if days:
                 if days[-1] < days[0]:
@@ -407,6 +466,27 @@ class AnswerEngine:
         except ValueError:
             raise refuse from None
         return None, spans
+
+    @staticmethod
+    def _range_form(text: str, first: tuple[int, int], second: tuple[int, int]) -> bool:
+        """The two day spans stand in a configured range form: an opening word (optionally with an article) right before the first,
+        and only one of ITS closing words between the two (language file `range_words`)."""
+        lang = language.load()
+        article = lang.alternatives(lang.article_words)
+        for opener, closers in lang.range_words.items():
+            opens = re.search(rf"(?<![\w-]){re.escape(opener)}\s+(?:(?:{article})\s+)?$", text[:first[0]], re.IGNORECASE)
+            joined = re.fullmatch(rf"\s+(?:{lang.alternatives(closers)})\s+(?:(?:{article})\s+)?", text[first[1]:second[0]], re.IGNORECASE)
+            if opens and joined:
+                return True
+        return False
+
+    @staticmethod
+    def _half_range(text: str, start: int) -> bool:
+        """An opening or closing range word stands right before the period that starts at `start`: half a range."""
+        lang = language.load()
+        words = [*lang.range_words, *(word for closers in lang.range_words.values() for word in closers)]
+        article = lang.alternatives(lang.article_words)
+        return re.search(rf"(?<![\w-])(?:{lang.alternatives(words)})\s+(?:(?:{article})\s+)?$", text[:start], re.IGNORECASE) is not None
 
     @staticmethod
     def _month_range(year: int, month: int, months_in_year: int) -> tuple[_dt.date, _dt.date]:
@@ -500,6 +580,11 @@ class AnswerEngine:
         values = self._values(call)
         specs = [m for m in cat.metrics if m.metric_id in route.metrics]
         names = [alias for m in specs for alias in m.aliases]
+        for parameter, value in route.parameters.items():
+            used = any(re.search(rf"(?<![\w-]){re.escape(str(parameter))}(?![\w-])", f"{spec.formula} {spec.where or ''}", re.IGNORECASE)
+                       for spec in specs)
+            if not used and value != cat.parameters.get(parameter):
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         # THE rest rule (top PM ruling M2+M4): after recognition every word and sign of the question must have been consumed (a
         # measure, a period, a group, a member, a parameter value, a document id, or a filler word or sign of language.en.yaml).
         # Anything left over is refused here, before any measure query and before any cache read or write.
@@ -507,8 +592,12 @@ class AnswerEngine:
         if rest.numbers:
             # a number nothing accounts for ("last 30 days", "top 5", "01/12/2026", "at 9:00"): never a number for another scope
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+        if rest.signs:  # punctuation with meaning or an unrecognized mark is refused before words are considered
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         if language.load().asks_for_breakdown(question, self._dimension_words()):
             raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))  # grouped answers are not built in G4
+        if rest.words and any(word.casefold() in {name.casefold() for name in self._dimension_words()} for word in rest.words):
+            raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))
         if rest.words:  # a word nothing accounts for may be a filter or change the meaning: never answer as if it were not there
             cleaned = [self._clean(w) for w in rest.words]
             shown = language.load().show_words(cleaned, lambda text: text)
@@ -563,12 +652,25 @@ class AnswerEngine:
         spoken = [d.id.replace("_", " ") for d in cat.model.dimensions]
         return [*(d.id for d in cat.model.dimensions), *spoken, *cat.dimension_words]
 
-    def _phrases(self, route: ar.Route, call: _Call) -> list[str]:
-        """Everything the catalogue names: measure names and aliases, glossary terms, listed values, dimensions, measures, parameters,
-        document ids."""
+    def _phrases(self, route: ar.Route, call: _Call, question: str) -> list[str]:
+        """Only a requested measure alias or a listed member can be consumed here. Dimensions, unrelated measures and glossary
+        concepts need a role in the question; their presence in the catalogue alone does not explain them."""
         cat = self._catalogue
-        phrases = [alias for m in cat.metrics for alias in m.aliases] + list(cat.glossary_terms) + list(self._values(call))
-        return phrases + [d.id for d in cat.model.dimensions] + [m.id for m in cat.model.measures] + list(cat.parameters) + list(route.identifiers)
+        asked = set(route.metrics)
+        phrases = [alias for metric in cat.metrics if metric.metric_id in asked for alias in metric.aliases]
+        for term in cat.glossary_terms:
+            member_role = any(
+                term.casefold() in {dim_id.casefold(), dim_id.replace("_", " ").casefold(),
+                                    *(alias.casefold() for alias in cat.dimension_aliases.get(dim_id, ()))}
+                and re.search(
+                    rf"(?:\b{re.escape(value)}\b\s+{re.escape(term)}\b|"
+                    rf"\b{re.escape(term)}\s+\b{re.escape(value)}\b)", question, re.IGNORECASE
+                )
+                for dim_id, value in call.members
+            )
+            if member_role:
+                phrases.append(term)
+        return phrases + [value for _, value in call.members]
 
     def _claims(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], span: tuple[str, str] | None,
                 applied: Mapping[str, str]) -> list[av.ClaimRecord]:
@@ -587,13 +689,13 @@ class AnswerEngine:
         parts += [f"{p.text} [{p.passage_id}]" for p in found]
         rendered = "\n".join(parts)
         text = draft(rendered, claims, found) if draft else rendered
-        outcome = av.verify(
+        verification = av.verify(
             text, claims, settings=settings, sensitive=self._sensitive, clock=self._clock,
             citations=[av.Citation(p.passage_id, p.text) for p in found], sources={p.passage_id: p.text for p in found},
             restricted_values=self._catalogue.hidden_names, known_values=self._values(call),
         )
-        if not outcome.ok:
-            raise _Stop(Answer(route.kind, message_id=outcome.message_id))
+        if not verification.ok:
+            raise _Stop(Answer(route.kind, message_id=verification.message_id))
         labels = tuple(dict.fromkeys(note for _, built in builds for note in built.decision.notes))
         evidence = tuple(p.passage_id for p in found) + tuple(c.plan_certificate_id for c in claims)
         return replace(Answer(route.kind), text=text, evidence=evidence, labels=labels)

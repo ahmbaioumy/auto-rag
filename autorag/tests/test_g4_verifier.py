@@ -43,7 +43,7 @@ def _rows(sql: str, *inserts: tuple[object, ...]) -> list[dict[str, object]]:
         conn.close()
 
 
-def _verify(draft: str, claims: list[av.ClaimRecord], **more: object) -> av.Outcome:
+def _verify(draft: str, claims: list[av.ClaimRecord], **more: object) -> av.VerificationResult:
     service = ConfigService()
     config = service.load()
     more.setdefault("sensitive", build_policy(config, service))

@@ -238,9 +238,10 @@ class FactoryTests(unittest.TestCase):
                 self.assertEqual((out.text, out.message_id, measure, cache_calls), ("", expected, [], []), (question, period))
                 self.assertEqual(readers, ["ann"], question)  # the live list was read once, for this user
                 self.assertTrue(queries, question)  # ... and it really ran its member query
-        out = self.engine.answer("What was AHT for North in December 2026?", "ann")  # the spies see a real answer's query and cache use
+        out = self.engine.answer("What was AHT for North in December 2026?", "ann")  # a real number answer still runs its query
         self.assertEqual(out.text, "Average handle time: 90.00 seconds")
-        self.assertTrue([sql for sql in queries if af._MEMBER_ALIAS not in sql] and cache_calls)
+        self.assertTrue([sql for sql in queries if af._MEMBER_ALIAS not in sql])
+        self.assertEqual(cache_calls, [])
 
 
 
