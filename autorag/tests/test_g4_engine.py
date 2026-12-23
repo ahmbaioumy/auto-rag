@@ -137,7 +137,7 @@ class World:
         columns = ("answered", "talk", "points", "possible")
         model = mg.Model(
             tables=(mg.Table("obs", ("row_id",), time_column="day", time_unit="day", label="observation", completeness=completeness),),
-            measures=tuple(mg.Measure(n, "obs", n, column_type=kind) for n in columns),
+            measures=tuple(mg.Measure(n, "obs", n, column_type=kind, additivity="additive") for n in columns),
             dimensions=(mg.Dimension("team", "obs", "team", column_type="nvarchar"),), links=(), time_units=("day",),
         )
         metrics = (mb.MetricSpec("AHT", "v", "talk / answered", None, ("AHT",), "seconds", "Average handle time"),

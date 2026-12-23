@@ -148,7 +148,7 @@ class FactoryPackTests(unittest.TestCase):
         self.gate = af.make_gate(self.service, tk._Policy())
         self.model = mg.Model(
             tables=(mg.Table("obs", ("row_id",), time_column="day", time_unit="day", label="observation"),),
-            measures=(mg.Measure("closed", "obs", "closed", column_type="int"), mg.Measure("opened", "obs", "opened", column_type="int")),
+            measures=(mg.Measure("closed", "obs", "closed", column_type="int", additivity="additive"), mg.Measure("opened", "obs", "opened", column_type="int", additivity="additive")),
             dimensions=(), links=(), time_units=("day",))
 
     def engine(self, pack: dict) -> ae.AnswerEngine:

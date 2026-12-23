@@ -80,7 +80,7 @@ def tearDownModule() -> None:
 def _model() -> mg.Model:
     return mg.Model(
         tables=(mg.Table("obs", ("row_id",), time_column="day", time_unit="day", label="observation"),),
-        measures=tuple(mg.Measure(c, "obs", c, column_type="int") for c in _COLUMNS),
+        measures=tuple(mg.Measure(c, "obs", c, column_type="int", additivity="additive") for c in _COLUMNS),
         dimensions=(mg.Dimension("queue", "obs", "queue", column_type="nvarchar"),), links=(), time_units=("day",),
     )
 
@@ -288,7 +288,7 @@ class MemberTests(unittest.TestCase):
         self.connector.execute_query = spy  # type: ignore[method-assign]
         self.model = mg.Model(
             tables=(mg.Table("obs", ("row_id",), time_column="day", time_unit="day", label="observation"),),
-            measures=(mg.Measure("talk_time", "obs", "talk_time", column_type="int"),),
+            measures=(mg.Measure("talk_time", "obs", "talk_time", column_type="int", additivity="additive"),),
             dimensions=(mg.Dimension("queue", "obs", "queue", column_type="nvarchar"), mg.Dimension("tier", "obs", "group", column_type="nvarchar"),
                         mg.Dimension("customer", "obs", "customer", column_type="nvarchar")),
             links=(), time_units=("day",),

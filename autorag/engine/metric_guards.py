@@ -29,7 +29,7 @@ from sqlglot import expressions as exp
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
-from autorag.engine.config import get_message
+from autorag.engine.config import get_engine_setting, get_message
 
 MSG_FINER_GRAIN = "MSG-SEM-04"
 MSG_NON_ADDITIVE = "MSG-GRD-01"
@@ -46,6 +46,10 @@ MSG_WHY_SEMI = "MSG-GRD-WHY-semi"
 MSG_WHY_MIXED = "MSG-GRD-WHY-mixed"
 MSG_WHY_NOT_METRIC = "MSG-GRD-WHY-not-metric"
 MSG_GRAIN_AND = "MSG-GRD-AND"
+# M1 rule 8: two accepted ways to reach a table = refuse and ask the admin. The kit has no "two ways" text yet (MSG-GRD-10 is only
+# proposed in the M1 report), so the "link not confirmed" text stands in; the reason tells the two cases apart.
+MSG_PATH_AMBIGUOUS = MSG_LINK_UNCONFIRMED
+REASON_AMBIGUOUS = "ambiguous_path"
 
 REASON_FINER = "finer_than_grain"
 REASON_NON_ADDITIVE = "non_additive_sum"
@@ -123,7 +127,7 @@ class Measure:
     id: str
     table: str
     column: str
-    additivity: str = "additive"
+    additivity: str  # always given (G-3): no measure is ever summed by default; unknown = "non_additive"
     aggregate: str | None = None  # "distinct_count" for a field whose base aggregate is a distinct count
     column_type: str | None = None  # declared source type; drives safe integer widening
 
@@ -143,7 +147,7 @@ class Link:
     child_column: str
     parent_table: str
     parent_column: str
-    accepted: bool = True
+    accepted: bool  # always given (G-3): a link is never confirmed by default
 
 
 @dataclass(frozen=True)
@@ -331,6 +335,10 @@ def is_integer_type(declared: str | None) -> bool:
     return declared is not None and _base_type(declared) in _INTEGER_TYPES
 
 
+def is_numeric_type(declared: str | None) -> bool:
+    return declared is not None and _base_type(declared) in _NUMERIC_TYPES
+
+
 class _World:
     def __init__(self, model: Model) -> None:
         self.model = model
@@ -342,7 +350,8 @@ class _World:
         self.dimensions = {d.id: d for d in model.dimensions}
         self.up: dict[str, list[Link]] = {}
         self.down: dict[str, list[Link]] = {}
-        for link in model.links:
+        self.step_limit = int(get_engine_setting("answer_model", "route_step_limit"))
+        for link in dict.fromkeys(model.links):  # the same link listed twice is one way, not two
             self.up.setdefault(link.child_table, []).append(link)
             self.down.setdefault(link.parent_table, []).append(link)
 
@@ -380,13 +389,38 @@ class _World:
                     pending.append((nxt, [*path, link]))
         return None
 
+    def _up_paths(self, start: str, goal: str) -> tuple[list[list[Link]], bool]:
+        """Accepted up-paths from `start` to `goal` (no table twice), stopping at the second: (paths, searched to the end). The search
+        takes at most `answer_model.route_step_limit` steps; a search cut short proves nothing."""
+        found: list[list[Link]] = []
+        budget = [self.step_limit]
+
+        def walk(here: str, path: list[Link], seen: frozenset[str]) -> None:
+            for link in self.up.get(here, ()):
+                if len(found) > 1 or budget[0] <= 0:
+                    return
+                if not link.accepted or link.parent_table in seen:
+                    continue
+                budget[0] -= 1
+                if link.parent_table == goal:
+                    found.append([*path, link])
+                else:
+                    walk(link.parent_table, [*path, link], seen | {link.parent_table})
+
+        walk(start, [], frozenset({start}))
+        return found, budget[0] > 0 or len(found) > 1
+
     def route(self, start: str, goal: str) -> tuple[str, list[Link]]:
-        """How a column of `goal` is reached from rows of `start`: same, up (safe), down (multiplies rows), unconfirmed or none."""
+        """How a column of `goal` is reached from rows of `start`: same, up (safe, exactly one accepted way), ambiguous (two accepted
+        ways, or a search cut short: the admin must choose; M1 rule 8, never "the shortest"), down (multiplies rows), unconfirmed or
+        none. For "ambiguous" the list holds the first link of each way found."""
         if start == goal:
             return "same", []
-        path = self._walk(start, goal, self.up, accepted_only=True, forward=True)
-        if path is not None:
-            return "up", path
+        paths, complete = self._up_paths(start, goal)
+        if len(paths) == 1 and complete:
+            return "up", paths[0]
+        if paths:
+            return "ambiguous", [path[0] for path in paths]
         if self._walk(start, goal, self.up, accepted_only=False, forward=True) is not None:
             return "unconfirmed", []
         if self._walk(start, goal, self.down, accepted_only=False, forward=False) is not None:
@@ -514,6 +548,11 @@ class _Scope:
             for link in path:
                 self.joins.setdefault(link.parent_table, link)
             return exp.column(column, table=self.world.alias_of(table))
+        if how == "ambiguous":  # admin record: table and column names only, never a value
+            ways = "; ".join(f"{k.child_table}.{k.child_column} -> {k.parent_table}.{k.parent_column}" for k in path)
+            text = get_message(MSG_PATH_AMBIGUOUS, metric=self.metric, other=name, table_a=self.table, table_b=table)
+            raise _Refusal(Decision(False, MSG_PATH_AMBIGUOUS, text, REASON_AMBIGUOUS,
+                                    details=(("table_a", self.table), ("table_b", table), ("first_links", ways))))
         label = self.world.tables[self.table].label or ", ".join(self.world.tables[self.table].grain)
         if how == "down":
             if purpose == "group":
