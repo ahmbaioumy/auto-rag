@@ -83,11 +83,13 @@ _LEDGER_FIELDS = (
 )
 _LEDGER_KEYS = frozenset(_LEDGER_FIELDS) | {"sha256", "mac"}
 _INT_FIELDS = ("before_epoch", "before_gen_seq", "acl_epoch", "gen_seq")
+_EFFECT_ALLOW, _EFFECT_DENY = "allow", "deny"  # the values of policy_gate.Effect
 _ACTION_KINDS = {
     "disable": ("user_disabled", True),
     "delete": ("user_deleted", True),
     "role_revoke": ("role_changed", True),
     "policy_revoke": ("role_changed", True),
+    "grant_revoke": ("grant_revoked", True),  # a role loses resource rights (app join step B); ledgered like every revocation
     _RESET_ACTION: ("password_reset", False),
 }
 
@@ -350,6 +352,12 @@ class AuthStore:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS user_roles (principal_id TEXT NOT NULL, role_name TEXT NOT NULL, "
                 "untrusted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (principal_id, role_name))"
+            )
+            # resource rights per role (app join step B: the one store of grants; AclStore and PolicyGate read them from here).
+            # Deny by default: a resource without an ALLOW row of one of the user's trusted roles is never readable.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS role_grants (role_name TEXT NOT NULL, resource_id TEXT NOT NULL, effect TEXT NOT NULL, "
+                "PRIMARY KEY (role_name, resource_id))"
             )
             conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
             conn.execute("CREATE TABLE IF NOT EXISTS meta_text (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -785,6 +793,16 @@ class AuthStore:
     def _redo(self, conn: sqlite3.Connection, rec: dict[str, Any]) -> None:
         """Finish the one ledger entry that is ahead of the database (idempotent: the same final state every time)."""
         pid, account_id, action = str(rec["principal_id"]), str(rec["account_id"]), str(rec["action"])
+        if action == "grant_revoke":  # a role-level revocation names no account
+            role = str(rec["arg"].get("role"))
+            for resource in rec["arg"].get("resources") or ():
+                conn.execute("DELETE FROM role_grants WHERE role_name = ? AND resource_id = ?", (role, str(resource)))
+            conn.execute("UPDATE meta SET value = ? WHERE key = ?", (int(rec["acl_epoch"]), _EPOCH_KEY))
+            kind, _revokes = _ACTION_KINDS[action]
+            self._defer_audit("ledger_redo", pid, action=action, acl_epoch=int(rec["acl_epoch"]))
+            self._defer_audit(kind, pid, acl_epoch=int(rec["acl_epoch"]), role=role)
+            self._defer_audit("acl_revoked", pid, acl_epoch=int(rec["acl_epoch"]), action=action)
+            return
         row = self._user(conn, pid)
         if row is None or str(row["account_id"]) != account_id:
             raise AuthError(MSG_ROLLBACK, self.svc.get_message(MSG_ROLLBACK))
@@ -992,7 +1010,9 @@ class AuthStore:
             conn.execute("INSERT OR IGNORE INTO roles (name, can_admin) VALUES (?, ?)", (name, int(can_admin)))
 
     def _role_in_use(self, conn: sqlite3.Connection, name: str) -> bool:
-        return conn.execute("SELECT 1 FROM user_roles WHERE role_name = ?", (name,)).fetchone() is not None
+        """Users OR resource rules attached (MSG-SEC-03): a role recreated under the same name never inherits old grants."""
+        return (conn.execute("SELECT 1 FROM user_roles WHERE role_name = ?", (name,)).fetchone() is not None
+                or conn.execute("SELECT 1 FROM role_grants WHERE role_name = ?", (name,)).fetchone() is not None)
 
     def delete_role(self, name: str) -> None:
         with self._tx() as conn:
@@ -1179,6 +1199,56 @@ class AuthStore:
 
     def revoke_policy(self, principal_id: str) -> None:
         self._revoke(principal_id, "policy_revoke", lambda c: None, "role_changed")
+
+    # ---- resource rights (app join step B) -------------------------------------------------------------------------
+    def grant_resource(self, role_name: str, resource_ids: Iterable[str], *, deny_rule: bool = False) -> int:
+        """Give (or, with `deny_rule`, explicitly take away) a role's right to resources; the ACL epoch advances, so every cached
+        answer made under the old rights is stale. Unknown role = refused. Returns the new epoch."""
+        resources = [str(r) for r in resource_ids if str(r)]
+        effect = _EFFECT_DENY if deny_rule else _EFFECT_ALLOW
+        with self._tx() as conn:
+            if conn.execute("SELECT 1 FROM roles WHERE name = ?", (role_name,)).fetchone() is None or not resources:
+                raise deny(self.svc)
+            for resource in resources:
+                conn.execute("INSERT OR REPLACE INTO role_grants (role_name, resource_id, effect) VALUES (?, ?, ?)",
+                             (role_name, resource, effect))
+            epoch = self._epoch(conn) + 1
+            conn.execute("UPDATE meta SET value = ? WHERE key = ?", (epoch, _EPOCH_KEY))
+        self._audit("grant_added", "", acl_epoch=epoch, role=role_name, effect=effect)
+        return epoch
+
+    def revoke_resource(self, role_name: str, resource_ids: Iterable[str]) -> int:
+        """Remove a role's rules on resources. A revocation: epoch bump + ledger INTENT in the same transaction (a restored older
+        database is refused by the ledger check, so a removed right never comes back). Returns the new epoch."""
+        resources = sorted({str(r) for r in resource_ids if str(r)})
+        with self._tx() as conn:
+            before = (self._epoch(conn), self._generation_seq(conn))
+            for resource in resources:
+                conn.execute("DELETE FROM role_grants WHERE role_name = ? AND resource_id = ?", (role_name, resource))
+            epoch = before[0] + 1
+            conn.execute("UPDATE meta SET value = ? WHERE key = ?", (epoch, _EPOCH_KEY))
+            self._append_intent(conn, "", "", "grant_revoke", before, {"role": role_name, "resources": resources})
+        self._audit("grant_revoked", "", acl_epoch=epoch, role=role_name)
+        self._audit("acl_revoked", "", acl_epoch=epoch, action="grant_revoke")
+        return epoch
+
+    def policy_snapshot(self) -> tuple[int, list[tuple[str, bool, tuple[str, ...]]], list[tuple[str, str, str]]]:
+        """(epoch, users as (principal, active, trusted roles), rules as (role, resource, effect)) read in ONE transaction, so the
+        rights and their epoch always belong together."""
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN")
+            try:
+                epoch = self._epoch(conn)
+                users = [(str(r[0]), bool(r[1])) for r in conn.execute("SELECT principal_id, active FROM users ORDER BY principal_id")]
+                roles: dict[str, list[str]] = {}
+                for pid, role in conn.execute(
+                        "SELECT principal_id, role_name FROM user_roles WHERE untrusted = 0 ORDER BY principal_id, role_name"):
+                    roles.setdefault(str(pid), []).append(str(role))
+                rules = [(str(r[0]), str(r[1]), str(r[2])) for r in conn.execute(
+                    "SELECT role_name, resource_id, effect FROM role_grants ORDER BY role_name, resource_id")]
+            finally:
+                conn.execute("ROLLBACK")
+        return epoch, [(pid, active, tuple(roles.get(pid, ()))) for pid, active in users], rules
 
     def reset_password(self, principal_id: str, new_password: str) -> None:
         """Admin reset: password floor enforced, lockout cleared, session generation and ACL epoch advance."""
