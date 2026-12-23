@@ -15,7 +15,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterator
+from typing import Any, Callable, Collection, Iterator, Mapping
 
 import psutil
 
@@ -750,8 +750,10 @@ class KnowledgeStore:
         watermarks: dict[str, str] | None = None,
         build_started_at: float | None = None,
         hidden_names: Collection[str] | None = None,
+        files: Mapping[str, bytes] | None = None,
     ) -> PublishResult:
-        """`hidden_names` redacts the item id in a refusal message; left out (None), the id is hidden altogether (fail closed)."""
+        """`hidden_names` redacts the item id in a refusal message; left out (None), the id is hidden altogether (fail closed).
+        `files`: extra named files of the same generation (e.g. the discovery snapshot); names are checked like every payload name."""
         from autorag.engine import knowledge_import as ki  # late import: keeps the store free of the import module's load cost
 
         def carry(previous: list[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
@@ -766,7 +768,10 @@ class KnowledgeStore:
                 seen.add(item.item_id)
             return ki.mark_admin_conflicts(carried)
 
-        return self.publish({ITEMS_FILE_NAME: items}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry)
+        extra = dict(files or {})
+        if any(name.lower() == ITEMS_FILE_NAME.lower() or not isinstance(data, bytes) for name, data in extra.items()):
+            raise StoreRefusedError(_MSG_BAD_NAME)
+        return self.publish({ITEMS_FILE_NAME: items, **extra}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry)
 
     def _active_items(self) -> list[km.KnowledgeItem]:
         if self.active_generation() is None:
