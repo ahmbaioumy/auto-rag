@@ -1,0 +1,11 @@
+[once] 13:04:13 TestKillPointsKNWATOM001.test_a_reader_never_sees_a_mixed_generation_during_clean_publishes #1 PASS 8.7s barrier_hold=0.05 publish_commit_meta=0.09 publish_minus_hold=1.20 reader_pin=0.16 reader_unpin=0.09
+[once] 13:04:21 TestKillPointsKNWATOM001.test_kill_2_after_files_written_into_staging #1 PASS 7.7s barrier_hold=0.00 publish_commit_meta=0.00 publish_minus_hold=1.14 reader_pin=0.17 reader_unpin=0.14 recover_total=0.34
+[once] 13:04:37 TestKillPointsKNWATOM001.test_kill_3_after_manifest_written_inside_staging #1 PASS 16.6s barrier_hold=0.00 publish_commit_meta=0.00 publish_minus_hold=1.28 reader_pin=6.73 reader_unpin=0.31 recover_total=0.83
+[once] 13:05:00 TestKillPointsKNWATOM001.test_kill_4_with_a_reader_running #1 PASS 22.9s barrier_hold=0.00 publish_commit_meta=0.05 publish_minus_hold=1.48 reader_pin=0.14 reader_unpin=0.08 recover_total=0.14
+[once] 13:05:04 TestKillPointsKNWATOM001.test_kill_5_after_the_meta_transaction_new_generation_is_active #1 PASS 3.4s barrier_hold=0.00 publish_commit_meta=0.05 publish_minus_hold=0.59 reader_pin=0.17 reader_unpin=0.08 recover_total=0.14
+[once] 13:05:16 TestKillPointsKNWATOM001.test_kill_5_recovery_succeeds_with_8_readers_at_the_product_lock_wait #1 PASS 12.0s barrier_hold=0.00 publish_commit_meta=0.16 publish_minus_hold=8.95 reader_pin=2.73 reader_unpin=0.31 recover_total=0.25
+[once] 13:05:20 TestKillPointsKNWATOM001.test_kill_6_after_release_no_lock_remains #1 PASS 4.6s barrier_hold=0.00 publish_commit_meta=0.02 publish_minus_hold=0.94 reader_pin=0.17 reader_unpin=0.06 recover_total=0.16
+[once] 13:05:49 TestPinsAndGC.test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned #1 PASS 28.7s publish_commit_meta=0.03 publish_minus_hold=0.77 reader_pin=0.02 reader_unpin=0.06
+[once] 13:06:08 TestKernelLockR1.test_a_holder_killed_while_holding_never_blocks_the_next_starter #1 PASS 19.4s 
+[once] 13:06:38 TestStaleMarkers.test_lock_002_two_real_starters_on_one_stale_lock_exactly_one_holds_it #1 PASS 29.4s 
+[once] remaining 0

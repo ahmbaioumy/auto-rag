@@ -419,7 +419,7 @@ class AuditStore:
         )
         ts = timestamp_utc or datetime.now(timezone.utc).isoformat()
         safe_details = redact_mapping(details or {}, log_sensitive_text=self.log_sensitive_text)
-        details_str = json.dumps(safe_details, sort_keys=True)
+        details_str = json.dumps(safe_details)  # the stored text keeps the caller's key order (the chain hashes this text as stored)
         row = conn.execute("SELECT event_hash FROM audit_events ORDER BY id DESC LIMIT 1").fetchone()
         prev_hash = str(row[0]) if row is not None else _GENESIS_HASH
         ev_hash = _compute_event_hash(

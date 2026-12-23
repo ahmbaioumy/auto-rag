@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import ipaddress
 import os
+import select
 import socket
 import threading
 import time
@@ -158,7 +160,12 @@ class SocketGuard:
 
 
 class LoopbackForwarder:
-    """In-process TCP forwarder bound to 127.0.0.1:<ephemeral> forwarding only to a pinned IPv4:port."""
+    """In-process TCP forwarder bound to 127.0.0.1:<ephemeral> forwarding only to a pinned IPv4:port.
+
+    One thread per session relays both directions with select() on non-blocking sockets, so a blocked send never
+    blocks the other direction or a stop. `connect_timeout_sec` (the query timeout) limits the connect and, after one
+    direction ended, the quiet time of the other one; an open session without an ended direction has no lifetime limit.
+    """
 
     def __init__(
         self,
@@ -178,18 +185,28 @@ class LoopbackForwarder:
         resolved_listen = listen_host if listen_host is not None else expected_host
         if resolved_listen != expected_host:
             raise EgressConfigError(svc.get_message("MSG-EGR-05", expected_host=expected_host))
+        # Callers supply an IP pinned by EgressGuard.resolve_host_ipv4. Parse it before any socket exists:
+        # a name or an invalid address is refused here, in the caller's thread, with nothing listening.
+        try:
+            self._target_ip = str(ipaddress.IPv4Address(target_host))
+        except (ipaddress.AddressValueError, ValueError) as exc:
+            raise EgressBlockedError(get_message("MSG-EGR-01", address=target_host)) from exc
         self.target_host = target_host
         self.target_port = int(target_port)
-        self._connect_timeout_sec = (
+        self._timeout_sec = (
             float(connect_timeout_sec)
             if connect_timeout_sec is not None
             else float(svc.load().get("sources.query_timeout_sec"))
         )
         self._join_timeout_sec = float(svc.engine_setting("egress", "forwarder_join_timeout_sec"))
+        self._session_poll_sec = float(svc.engine_setting("egress", "forwarder_session_poll_sec"))
+        self._max_sessions = int(svc.engine_setting("egress", "forwarder_max_sessions"))
         self._counter = TdsTlsStreamCounter(config_service=svc)
         self._lock = threading.Lock()
         self._accepted = 0
-        self._active_sockets: set[socket.socket] = set()
+        self._refused = 0
+        # Session thread -> its sockets. A thread is entered BEFORE it starts, its sockets before they connect.
+        self._sessions: dict[threading.Thread, list[socket.socket]] = {}
         self._egress_guard = egress_guard
 
         self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -209,6 +226,17 @@ class LoopbackForwarder:
             return self._accepted
 
     @property
+    def refused(self) -> int:
+        """Accepted clients closed at once: session limit reached, stop() already ran, or the session thread failed to start."""
+        with self._lock:
+            return self._refused
+
+    @property
+    def active_sessions(self) -> int:
+        with self._lock:
+            return len(self._sessions)
+
+    @property
     def cleartext_login7_count(self) -> int:
         return self._counter.cleartext_login7_count
 
@@ -220,66 +248,6 @@ class LoopbackForwarder:
     def server_bytes_after_handshake(self) -> int:
         return self._counter.server_bytes_after_handshake
 
-    @staticmethod
-    def _pipe(
-        src: socket.socket,
-        dst: socket.socket,
-        stop_event: threading.Event,
-        on_data: Callable[[bytes], None] | None = None,
-    ) -> None:
-        try:
-            while not stop_event.is_set():
-                data = src.recv(4096)
-                if not data:
-                    break
-                if on_data is not None:
-                    on_data(data)
-                dst.sendall(data)
-        except OSError:
-            pass
-        finally:
-            try:
-                dst.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-
-    def _handle_client(self, client_sock: socket.socket) -> None:
-        try:
-            upstream = socket.create_connection(
-                (self.target_host, self.target_port),
-                timeout=self._connect_timeout_sec,
-            )
-        except OSError:
-            client_sock.close()
-            return
-        with self._lock:
-            self._active_sockets.add(client_sock)
-            self._active_sockets.add(upstream)
-        try:
-            t1 = threading.Thread(
-                target=self._pipe,
-                args=(client_sock, upstream, self._stop_event, self._counter.feed_client),
-                daemon=True,
-            )
-            t2 = threading.Thread(
-                target=self._pipe,
-                args=(upstream, client_sock, self._stop_event, self._counter.feed_server),
-                daemon=True,
-            )
-            t1.start()
-            t2.start()
-            t1.join(timeout=self._connect_timeout_sec)
-            t2.join(timeout=self._connect_timeout_sec)
-        finally:
-            with self._lock:
-                self._active_sockets.discard(client_sock)
-                self._active_sockets.discard(upstream)
-            for s in (client_sock, upstream):
-                try:
-                    s.close()
-                except OSError:
-                    pass
-
     def _serve_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
@@ -288,40 +256,175 @@ class LoopbackForwarder:
                 continue
             except OSError:
                 break
+            try:
+                self._admit(client_sock)
+            except Exception:  # an error of one session never ends the accept loop
+                _close_quietly(client_sock)
+
+    def _admit(self, client_sock: socket.socket) -> None:
+        thread: threading.Thread | None = None
+        with self._lock:
+            self._accepted += 1
+            if not self._stop_event.is_set() and len(self._sessions) < self._max_sessions:
+                thread = threading.Thread(target=self._handle_client, args=(client_sock,), daemon=True)
+                self._sessions[thread] = [client_sock]  # registered before the connect: stop() reaches it
+            else:
+                self._refused += 1
+        if thread is None:
+            _close_quietly(client_sock)
+            return
+        try:
+            thread.start()
+        except Exception:  # e.g. RuntimeError "can't start new thread"
             with self._lock:
-                self._accepted += 1
-            threading.Thread(target=self._handle_client, args=(client_sock,), daemon=True).start()
+                self._sessions.pop(thread, None)
+                self._refused += 1
+            _close_quietly(client_sock)
+
+    def _handle_client(self, client_sock: socket.socket) -> None:
+        me = threading.current_thread()
+        try:
+            if self._stop_event.is_set():
+                return
+            upstream = self._connect_upstream(me)
+            if upstream is not None:
+                self._relay(client_sock, upstream)
+        except Exception:  # reset, guard refusal, socket shut by stop(): the session ends
+            pass
+        finally:
+            with self._lock:
+                sockets = self._sessions.pop(me, [client_sock])
+            for sock in sockets:
+                _close_quietly(sock)
+
+    def _connect_upstream(self, me: threading.Thread) -> socket.socket | None:
+        """Non-blocking connect that stop() can abort within one poll step; None when stopped, failed or timed out."""
+        if self._stop_event.is_set():
+            return None
+        address = (self._target_ip, self.target_port)  # parsed once in __init__: no resolver, no message load here
+        upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        with self._lock:
+            sockets = self._sessions.get(me)
+            if sockets is not None:
+                sockets.append(upstream)
+        if sockets is None:
+            _close_quietly(upstream)
+            return None
+        if self._stop_event.is_set():  # checked again after registration
+            return None
+        upstream.setblocking(False)
+        code = upstream.connect_ex(address)
+        if code not in _CONNECT_PENDING_CODES:
+            return None
+        deadline = time.monotonic() + self._timeout_sec
+        while code != 0:
+            if self._stop_event.is_set() or time.monotonic() >= deadline:
+                return None
+            _r, ready, failed = select.select([], [upstream], [upstream], self._session_poll_sec)
+            if failed:
+                return None
+            if ready:
+                code = upstream.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                if code != 0:
+                    return None
+        return upstream
+
+    def _relay(self, client: socket.socket, upstream: socket.socket) -> None:
+        """Both directions in one loop. A half-close is passed on once the data before it is delivered. After the first
+        direction ended, the session ends when the other one also ended and all is delivered, or when nothing moved for
+        the query timeout counted from the later of "first direction ended" and "last data"."""
+        client.setblocking(False)
+        peer = {client: upstream, upstream: client}
+        feed = {client: self._counter.feed_client, upstream: self._counter.feed_server}
+        pending = {client: b"", upstream: b""}  # bytes still to be sent TO this socket
+        open_sources = {client, upstream}
+        first_end: float | None = None
+        last_data = time.monotonic()
+        while not self._stop_event.is_set():
+            if not open_sources and not pending[client] and not pending[upstream]:
+                return
+            if first_end is not None and time.monotonic() - max(first_end, last_data) > self._timeout_sec:
+                return
+            to_read = [s for s in open_sources if not pending[peer[s]]]  # back-pressure: read only after the peer took all
+            to_write = [s for s in (client, upstream) if pending[s]]
+            readable, writable, _x = select.select(to_read, to_write, [], self._session_poll_sec)
+            for sock in writable:
+                try:
+                    sent = sock.send(pending[sock])
+                except BlockingIOError:
+                    continue
+                pending[sock] = pending[sock][sent:]
+                if sent == 0:
+                    return
+                last_data = time.monotonic()
+                if not pending[sock] and peer[sock] not in open_sources:
+                    _half_close(sock)
+            for sock in readable:
+                try:
+                    data = sock.recv(4096)
+                except BlockingIOError:
+                    continue
+                if data:
+                    feed[sock](data)
+                    pending[peer[sock]] = data
+                    last_data = time.monotonic()
+                    continue
+                open_sources.discard(sock)
+                if first_end is None:
+                    first_end = time.monotonic()
+                if not pending[peer[sock]]:
+                    _half_close(peer[sock])
 
     def stop(self) -> None:
-        """Stop accepting and shut down all active forwarded sockets immediately."""
+        """Stop accepting and shut down every session at once, also one still connecting; its thread closes the sockets."""
         self._stop_event.set()
-        try:
-            self._server_sock.close()
-        except OSError:
-            pass
+        _close_quietly(self._server_sock)
         with self._lock:
-            sockets = list(self._active_sockets)
+            sockets = [sock for group in self._sessions.values() for sock in group]
         for sock in sockets:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-            try:
-                sock.close()
-            except OSError:
-                pass
 
     def close(self) -> None:
+        """stop(), then wait (bounded by forwarder_join_timeout_sec in total) for the accept thread and every session thread."""
         self.stop()
         if self._egress_guard is not None:
             self._egress_guard.unregister_halt_hook(self.stop)
+        deadline = time.monotonic() + self._join_timeout_sec
         self._thread.join(timeout=self._join_timeout_sec)
+        with self._lock:
+            threads = list(self._sessions)
+        for thread in threads:
+            if thread.is_alive():  # only started threads can be joined
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
     def __enter__(self) -> LoopbackForwarder:
         return self
 
     def __exit__(self, *_args: Any) -> None:
         self.close()
+
+
+# connect_ex() results that mean "connected" or "still connecting" on a non-blocking socket (POSIX and Windows codes).
+_CONNECT_PENDING_CODES = frozenset(
+    {0, errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY, getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK)}
+)
+
+
+def _close_quietly(sock: socket.socket) -> None:
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+def _half_close(sock: socket.socket) -> None:
+    try:
+        sock.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
 
 
 def _collect_tree_pids(

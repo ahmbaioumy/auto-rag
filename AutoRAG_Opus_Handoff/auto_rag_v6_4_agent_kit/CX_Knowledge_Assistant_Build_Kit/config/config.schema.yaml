@@ -2896,6 +2896,19 @@ privacy:
     recommended: true
     group: privacy
     tier: Basic
+  release_check_min_length:
+    type: int
+    default: 4
+    range:
+    - 1
+    - 4
+    screen: Settings > Privacy
+    help: Values shorter than this are not checked. Hidden values shorter than this many letters or digits are not searched for in answer text (short or numeric codes would block ordinary answers). Their fields are still removed, and each skip is recorded as "not release-checked".
+    admin_label: Shortest hidden value checked before release
+    description: "Values shorter than this are not checked. The last check before an answer is released looks for hidden values as whole words; shorter values are skipped so that small numbers and codes do not block ordinary answers. The highest allowed value is 4. Limit: a hidden date is recognised only in ISO form (YYYY-MM-DD); the same date written another way is not found."
+    recommended: 4
+    group: privacy
+    tier: Advanced
   log_customer_text:
     type: bool
     default: false
@@ -3191,4 +3204,57 @@ discovery:
     description: Folder where each structure scan saves its result file. Earlier results are kept so you can go back to them.
     recommended: null
     group: discovery
+    tier: Advanced
+refresh_capture:
+  default_max_pages:
+    type: int
+    default: 100
+    range:
+    - 1
+    - 10000
+    screen: Refresh > Sources > Advanced
+    help: Maximum number of paginated source pages fetched during a single refresh capture before failing closed as incomplete.
+    admin_label: Max pages per source capture
+    description: Maximum number of pages fetched during a single source refresh capture. Captures exceeding this limit fail closed without publishing or pruning.
+    recommended: 100
+    group: refresh_capture
+    tier: Advanced
+  default_max_records:
+    type: int
+    default: 50000
+    range:
+    - 1
+    - 1000000
+    screen: Refresh > Sources > Advanced
+    help: Maximum number of records fetched during a single refresh capture before failing closed as incomplete.
+    admin_label: Max records per source capture
+    description: Maximum number of records fetched during a single source refresh capture. Captures exceeding this limit fail closed without publishing or pruning.
+    recommended: 50000
+    group: refresh_capture
+    tier: Advanced
+  default_sql_page_size:
+    type: int
+    default: 100
+    range:
+    - 1
+    - 10000
+    screen: Refresh > Sources > Advanced
+    help: Default number of rows requested per keyset SQL page during refresh capture (clamped below sources.max_rows_per_query minus lookahead_rows so completion is never decided on a capped query).
+    admin_label: Default SQL capture page size
+    description: Default number of rows requested per keyset SQL page during a source refresh capture.
+    recommended: 100
+    group: refresh_capture
+    tier: Advanced
+  lookahead_rows:
+    type: int
+    default: 1
+    range:
+    - 1
+    - 100
+    screen: Refresh > Sources > Advanced
+    help: Number of extra lookahead rows requested beyond the page size to detect whether more rows exist without relying on a capped query result.
+    admin_label: SQL capture lookahead rows
+    description: Extra rows fetched per keyset SQL page beyond the page size to prove whether additional pages remain.
+    recommended: 1
+    group: refresh_capture
     tier: Advanced
