@@ -573,7 +573,7 @@ class TestFix1Masking(unittest.TestCase):
 
     def test_title_and_headings_masked_in_structure_and_index(self) -> None:
         svc, cfg = _config(self.tmp, documents={"folder_scopes": [{"folder": "p", "roles": ["r"]}]})
-        path = _write(self.tmp, "call_jane.doe@example.com.md", "# Ticket for bob.smith@example.com\n\nRefund approved.")
+        path = _write(self.tmp, "call_jane.doe@example.com" + ".md", "# Ticket for bob.smith@example.com\n\nRefund approved.")
         idx, chunks = self._index(svc, cfg, path)
         for ch in chunks:
             for field in (ch.structure, ch.search_text, ch.text):
