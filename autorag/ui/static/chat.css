@@ -1,0 +1,16 @@
+.chat-layout { display: grid; grid-template-columns: minmax(12rem, 0.8fr) minmax(24rem, 2fr); gap: 1.5rem; }
+.chat-layout aside { border-right: 1px solid #777; padding-right: 1rem; }
+.chat-layout section { min-width: 0; }
+.chat-layout textarea { min-height: 7rem; }
+.chat-layout article { border-bottom: 1px solid #777; margin-bottom: 1rem; padding-bottom: 1rem; }
+.error-card { border: 1px solid #777; padding: 1rem; margin: 1rem 0; }
+@media (max-width: 44rem) {
+  .chat-layout { grid-template-columns: 1fr; }
+  .chat-layout aside { border-right: 0; border-bottom: 1px solid #777; padding: 0 0 1rem; }
+}
+/* The conversation id is internal: never show it (htmx swaps it in as a plain text box). */
+#conversation-id { display: none; }
+.chat-layout label { display: block; margin-top: 1rem; font-weight: 600; }
+.chat-layout textarea { display: block; width: 100%; box-sizing: border-box; margin: .25rem 0 .5rem; }
+.chat-layout article form { display: inline-block; margin: .25rem .5rem .25rem 0; }
+
