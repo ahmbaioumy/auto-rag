@@ -391,8 +391,9 @@ class AskBack:
                     if found is not None:
                         periods.append(found)
             else:
-                found, _ = e._period_in(language.blank(question, spans), route.kind)  # noqa: SLF001
+                found, read = e._period_in(language.blank(question, spans), route.kind)  # noqa: SLF001
                 periods = [found] if found is not None else []
+                spans += read  # the day of "2 December 2026" belongs to the period, not to the left-over numbers
             spans += phrases
         except ae._Stop:  # noqa: SLF001
             return None

@@ -21,6 +21,7 @@ _SHOP = (mb.MetricSpec("SALES", "v", "SUM(points)", None, ("total sales",), "cou
 _STAFF = (mb.MetricSpec("ABSENCE", "v", "SUM(talk)", None, ("absence days",), "count", "Absence days"),
           mb.MetricSpec("OVERTIME", "v", "SUM(possible)", None, ("overtime hours",), "count", "Overtime hours"))
 _NO, _NONE = "No, something else", "None of these"
+NO_DATA = "MSG-SEM-15"
 
 
 class _Answers(wt.Answers):
@@ -159,13 +160,26 @@ class MistakeLine(unittest.TestCase):
         "What is total sales in Decembr 2026?", "What is absnce days in December 2026?",
         "What is overtime hurs in December 2026?",
     )
+    # (question, what stands on its buttons: (complete question, the right answer after the click); () = no button at all).
+    # Own sums from the rows: R1 2 Dec Tier1 answered 10, talk 900, points 80, possible 100; R2 3 Dec Tier2 5, 330, 46, 50;
+    # Anna/Hanna worlds add R3 4 Dec Anna 1,1,1,1. NO_DATA = the click gets the true "no data", which is the right answer.
     ASKED = (
-        "What is total salex in Decmbr 2026?", "What is totl salse in December 2026?", "What is unitz solt in December 2026?",
-        "What is answered contacts for Teir1 in December 2026?", "What is AHTX in December 2026?", "What is ttl sales in December 2026?",
-        "What is total sales in Juny 2026?", "What is total sales in Dcmbr 2026?", "What is total sails in December 2026?",
-        "What is absense dayz in December 2026?", "What is total sales for Anna in Dec 2026?",
-        "What is total sales for Hana in December 2026?", "What is overtme hrs in December 2026?",
-        "What is total sales on 2 December?", "What is units sold excluding refunds in December 2026?",
+        ("What is total salex in Decmbr 2026?", (("What is total sales in December 2026?", "126"),)),
+        ("What is totl salse in December 2026?", ()),  # NO BUTTON: two mistakes in one name
+        ("What is unitz solt in December 2026?", ()),  # NO BUTTON: two mistakes in one name
+        ("What is answered contacts for Teir1 in December 2026?", (("What is answered contacts in December 2026?", "15"),)),
+        ("What is AHTX in December 2026?", (("What is AHT in December 2026?", "82.00"),)),
+        ("What is ttl sales in December 2026?", (("What is total sales in December 2026?", "126"),)),
+        ("What is total sales in Juny 2026?", (("What is total sales in July 2026?", NO_DATA),
+                                             ("What is total sales in June 2026?", NO_DATA))),
+        ("What is total sales in Dcmbr 2026?", (("What is total sales in December 2026?", "126"),)),
+        ("What is total sails in December 2026?", (("What is total sales in December 2026?", "126"),)),
+        ("What is absense dayz in December 2026?", ()),  # NO BUTTON: two mistakes in one name
+        ("What is total sales for Anna in Dec 2026?", (("What is total sales for Anna in December 2026?", "1"),)),
+        ("What is total sales for Hana in December 2026?", (("What is total sales for Hanna in December 2026?", NO_DATA),)),
+        ("What is overtme hrs in December 2026?", ()),  # NO BUTTON: two mistakes in one name
+        ("What is total sales on 2 December?", (("What is total sales on 2 December 2026?", "80"),)),
+        ("What is units sold excluding refunds in December 2026?", (("What is units sold in December 2026?", "150"),)),
     )
 
     def _run(self, question: str) -> tuple[_Chat, str]:
@@ -182,9 +196,29 @@ class MistakeLine(unittest.TestCase):
             self.assertIn("I read '", card, question)
 
     def test_every_other_mistake_is_asked_or_refused_never_answered(self) -> None:
-        for question in self.ASKED:
+        for question, expected in self.ASKED:
             chat, card = self._run(question)
             self.assertFalse(_number(chat), (question, card))
+            buttons = chat.buttons()
+            if not expected:
+                self.assertEqual(buttons, [], question)
+                continue
+            several = len(expected) > 1
+            self.assertEqual([value for value, _ in buttons], [q for q, _ in expected] + [_NONE if several else _NO], question)
+            if several:
+                self.assertEqual([label for _, label in buttons][:-1], [q for q, _ in expected], question)
+            else:  # "Yes": the complete question stands in the text above it
+                self.assertEqual(buttons[0][1], "Yes", question)
+                self.assertIn(f"Do you mean: {expected[0][0]}", card, question)
+            for asked, figure in expected:
+                chat, _ = self._run(question)
+                clicked = chat.ask(asked)
+                out = chat.answers.out
+                if figure == NO_DATA:
+                    self.assertEqual((out.text, out.message_id), ("", NO_DATA), (question, asked))
+                else:
+                    self.assertTrue(_number(chat), (question, clicked))
+                    self.assertEqual(re.findall(r":\s*([\d.]+)", out.text), [figure], (question, asked))
 
 
 class NoSuggestion(unittest.TestCase):
