@@ -80,7 +80,7 @@ class SourcesController:
 
     def _configured_connections(self) -> list[dict[str, Any]]:
         cfg = self.svc.load()
-        limit = int(self.svc.engine_setting("sources_admin", "connection_limit")["default"])
+        limit = int(self.svc.engine_setting("sources_admin", "connection_limit"))
         return [{key: value for key, value in dict(item).items() if key != "password"}
                 for item in (cfg.get("sources.sql_connections") or [])[:limit] if isinstance(item, Mapping)]
 
@@ -275,7 +275,7 @@ class SourcesController:
         previous = next((item for item in connections if str(item.get("id") or "") == ident), None)
         if previous is not None and not values.get("id") and str(previous.get("name") or "").casefold() != name.casefold():
             raise SourceOperationError("UI-SOURCE-NAME-TAKEN")
-        connection_limit = int(self.svc.engine_setting("sources_admin", "connection_limit")["default"])
+        connection_limit = int(self.svc.engine_setting("sources_admin", "connection_limit"))
         if previous is None and len(connections) >= connection_limit:
             raise SourceOperationError("UI-SOURCE-ONE-DATABASE")
         if previous is not None:
@@ -670,7 +670,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
                     with contextlib.suppress(Exception):
                         ctx.auth.audit_admin_action(admin_id, "source_tables_failed", record["reason"])
         state["table_error"] = table_error
-        poll_seconds = int(ctx.config.engine_setting("sources_admin", "progress_poll")["default"])
+        poll_seconds = int(ctx.config.engine_setting("sources_admin", "progress_poll"))
         html = sources_view.build_page(
             controller._connections(), preview["tables"], preview["selected"], state,
             lambda key, **values: _text(ctx.config, key, **values), request.cookies.get("csrf", ""),
@@ -696,7 +696,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             return checked
         _admin, token, _data = checked
         state = controller.state()
-        poll_seconds = int(ctx.config.engine_setting("sources_admin", "progress_poll")["default"])
+        poll_seconds = int(ctx.config.engine_setting("sources_admin", "progress_poll"))
         html = sources_view.progress_html(state, lambda key, **values: _text(ctx.config, key, **values),
                                           poll_seconds=poll_seconds)
         # only the progress fragment: the whole page is loaded again once, when the build has ended (buttons and reason)

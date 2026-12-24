@@ -53,7 +53,7 @@ class BuildKnowledge(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        db = self.root / "shop.sqlite"
+        db = self.db = self.root / "shop.sqlite"
         conn = sqlite3.connect(db)
         for statement in _SQL:
             conn.execute(statement)
@@ -233,6 +233,46 @@ class BuildKnowledge(unittest.TestCase):
         answers = app_main.Answers(None, "UI-SOURCE-NOT-CONNECTED")
         self.assertEqual(answers.ask("admin", "conversation", "What is AHT?").message_id,
                          "UI-SOURCE-NOT-CONNECTED")
+
+    def test_between_publish_and_republish_the_new_hidden_column_is_already_listed(self) -> None:
+        """V6: generation N is active before the build is complete; it must already carry the hidden names of THIS build, and the
+        running real engine must answer as before the build."""
+        from unittest.mock import MagicMock, patch
+        from autorag import app_main
+
+        pack = dict(_PACK, kpis=[{"id": "TOTAL_GROSS", "name": "total gross", "unit": "count", "formula": "SUM(gross)"}],
+                    answerable_metrics=["TOTAL_GROSS"], pack={"id": "p", "name": "p", "version": "1"})
+        kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg, pack=pack)
+        gate = MagicMock()
+        gate.check.return_value.allowed = True
+        gate.epoch.return_value = "1"
+        engine, _entrypoint, _admin = app_main.build_source_components(
+            self.source, store=self.store, config=self.cfg, config_service=self.svc, pack=pack, egress=None, audit=None,
+            gate=gate, auth=MagicMock())
+        questions = ("What is total gross?", "What is total password?")
+
+        def replies() -> list:
+            out = [engine.answer(q, "admin") for q in questions]
+            return [(a.status, a.message_id, a.text) for a in out]
+
+        before = replies()
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("CREATE TABLE staff (staff_id INTEGER PRIMARY KEY, password NVARCHAR(40))")
+            conn.executemany("INSERT INTO staff VALUES (?, ?)", [(i, f"word-{i}") for i in range(1, 41)])
+        conn.close()
+        seen: dict = {}
+        real = kb.republish
+
+        def paused(store: Any, generation: int, **kwargs: Any):
+            seen["hidden"] = kb.read_hidden_names(store, generation)
+            seen["replies"] = replies()
+            return real(store, generation, **kwargs)
+
+        with patch.object(kb, "republish", side_effect=paused):
+            result = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg, pack=pack)
+        self.assertIn("password", result.hidden_names)
+        self.assertIn("password", seen["hidden"])
+        self.assertEqual(seen["replies"], before)
 
     def test_allowed_tables_come_from_the_snapshot(self) -> None:
         result = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)

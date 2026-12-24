@@ -488,7 +488,7 @@ class WebServer:
 
     def shutdown(self) -> None:
         self._listener.close()  # uvicorn stops on Ctrl+C and returns from serve()
-        wait_seconds = float(self._parts.config_service.engine_setting("app_main", "build_shutdown_wait_seconds")["default"])
+        wait_seconds = float(self._parts.config_service.engine_setting("app_main", "build_shutdown_wait_seconds"))
         self._source_controller.stop_and_wait(wait_seconds)
         self._parts.answers.close_engines()
 

@@ -16,6 +16,7 @@ REPLACED_WORD = "replacement secret"  # invented test value
 CHANGED_WORD = "replacement"  # invented test value
 UNSHOWN_WORD = "never-render-me"  # invented test value
 HIDDEN_WORD = "private-secret"  # invented test value
+LONG_WORD = "long-invented-" * 200  # invented test value
 
 
 class SourcesViewTests(unittest.TestCase):
@@ -45,7 +46,7 @@ class SourcesViewTests(unittest.TestCase):
         html = build_page([], [], (), {"state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING",
                                        "done": 2, "total": 9, "started_by": "admin", "elapsed_seconds": 4},
                           lambda key, **values: key,
-                          progress_poll_sec=ConfigService().engine_setting("sources_admin", "progress_poll")["default"])
+                          progress_poll_sec=ConfigService().engine_setting("sources_admin", "progress_poll"))
         self.assertIn("hx-get=\"/admin/sources/state\"", html)
         self.assertIn("UI-SOURCE-BUILD-STOP", html)
         self.assertNotIn("UI-SOURCE-BUILD-START", html)
@@ -110,7 +111,7 @@ class SourcesControllerTests(unittest.TestCase):
         from autorag.ui.sources_pages import SourcesController
 
         service = Mock()
-        service.engine_setting.return_value = {"default": 1}
+        service.engine_setting.return_value = 1
         current = {"sources.sql_connections": [{"id": "first"}], "sources.selected_tables": ["a"]}
         loaded = Mock()
         loaded.get.side_effect = lambda key: current[key]
@@ -216,11 +217,33 @@ class SourcesControllerTests(unittest.TestCase):
         controller.remove_connection("sales")
         self.assertEqual(vault.delete_password.call_count, 2)
 
+    def test_a_password_too_long_for_windows_is_explained_and_nothing_is_half_saved(self) -> None:
+        from win32ctypes.pywin32 import pywintypes
+        from autorag.ui.sources_pages import SourceOperationError, SourcesController
+
+        service, vault, probe = Mock(), Mock(), Mock(return_value={"ok": True, "error_code": ""})
+        service.engine_setting.return_value = 1
+        old = {"id": "sales", "name": "Sales", "dialect": "sql_server", "server": "127.0.0.1", "database": "sales",
+               "username": "reporter", "credential_id": "kept"}
+        loaded = Mock()
+        loaded.get.side_effect = lambda key: {"sources.sql_connections": [old]}.get(key, [])
+        service.load.return_value = loaded
+        vault.set_password.side_effect = pywintypes.error(1783, "CredWrite", "The stub received bad data.")
+        controller = SourcesController(service, vault=vault, probe=probe)
+        values = {"id": "sales", "name": "Sales", "dialect": "sql_server", "server": "127.0.0.1",
+                  "database": "sales", "username": "reporter", "password": LONG_WORD}
+        with self.assertNoLogs("autorag.ui.sources", level="DEBUG"), self.assertRaises(SourceOperationError) as caught:
+            controller.test_and_save(values)
+        self.assertEqual(caught.exception.message_id, "UI-SOURCE-PW-TOO-LONG")
+        self.assertNotIn(LONG_WORD, str(caught.exception))
+        service.save.assert_not_called()
+        vault.delete_password.assert_not_called()
+
     def test_save_requires_a_successful_test_of_the_same_values(self) -> None:
         from autorag.ui.sources_pages import SourcesController
 
         service, vault, probe = Mock(), Mock(), Mock(return_value={"ok": False, "error_code": "CONNECT"})
-        service.engine_setting.return_value = {"default": 1}
+        service.engine_setting.return_value = 1
         loaded = Mock()
         loaded.get.return_value = []
         service.load.return_value = loaded
@@ -238,7 +261,7 @@ class SourcesControllerTests(unittest.TestCase):
         from autorag.ui.sources_pages import SourcesController
 
         service = Mock()
-        service.engine_setting.return_value = {"default": 1}
+        service.engine_setting.return_value = 1
         loaded = Mock()
         loaded.get.return_value = []
         service.load.return_value = loaded

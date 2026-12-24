@@ -129,8 +129,22 @@ def make_pack(folder: Path) -> None:
     (folder / "definitions.yaml").write_text(yaml.safe_dump(definitions, sort_keys=False), encoding="utf-8")
 
 
-def admin_settings(packs: Path) -> dict:
+def admin_settings(database: Path, packs: Path) -> dict:
+    """Settings WITH the source (ui_shots.py); the real start itself begins without one (`pack_settings`)."""
+    return {"sources": {"sql_connections": [{"id": SOURCE_ID, "dialect": "sqlite", "server": "local", "database": str(database)}]},
+            **pack_settings(packs)}
+
+
+def pack_settings(packs: Path) -> dict:
     return {"knowledge": {"domain_packs_folder": str(packs), "active_domain_pack": PACK_ID}}
+
+
+def merge_into(target: dict, extra: dict) -> None:
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(target.get(key), dict):
+            merge_into(target[key], value)
+        else:
+            target[key] = value
 
 
 # ---- the question list, each with its own SQL ----------------------------------------------------------------------------------
@@ -362,7 +376,7 @@ def main(out_dir: str) -> int:
         make_pack(work / "packs" / PACK_ID)
         run.step("invented database", True, json.dumps(counts))
 
-        settings = admin_settings(work / "packs")
+        settings = pack_settings(work / "packs")
         from autorag.engine.config import ConfigService
 
         from autorag import app_main
@@ -850,13 +864,9 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             run.crashed(step, exc)
 
         step = "close the app during a build"
-        try:
-            from autorag.engine.config import ConfigService
+        from autorag.engine.config import ConfigService
 
-            wait = float(ConfigService(user_config_path=None).engine_setting("app_main", "build_shutdown_wait_seconds")["default"])
-        except Exception:  # noqa: BLE001 - the setting is in the page's own proposal file
-            wait = float(yaml.safe_load((REPO / "autorag" / "ui" / "settings.proposal.yaml").read_text(
-                encoding="utf-8"))["app_main"]["build_shutdown_wait_seconds"]["default"])
+        wait = float(ConfigService().engine_setting("app_main", "build_shutdown_wait_seconds"))
         try:
             press_build(page, url)
             running = build_state().get("state") == "running"

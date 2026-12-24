@@ -44,7 +44,7 @@ class SourceRefused(RuntimeError):
 def configured_entry(cfg: EngineConfig, svc: ConfigService | None = None) -> Mapping[str, Any] | None:
     entries = [e for e in (cfg.get("sources.sql_connections") or []) if isinstance(e, Mapping)]
     service = svc or ConfigService()
-    limit = int(service.engine_setting("sources_admin", "connection_limit")["default"])
+    limit = int(service.engine_setting("sources_admin", "connection_limit"))
     limited = entries[:limit]
     return limited[0] if limited else None
 
