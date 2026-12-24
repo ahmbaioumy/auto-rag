@@ -16,12 +16,12 @@ import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 import sqlglot
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr, SerializerFunctionWrapHandler, model_serializer
 from sqlglot import exp
 
 from autorag.engine.audit import AuditStore
@@ -103,6 +103,21 @@ class JoinEvidence(BaseModel):
     queries_used: int = 0
     candidates_total: int = 0
     candidates_checked: int = 0
+    _hidden: set[str] = PrivateAttr(default_factory=set)  # rel ids of links with a hidden column: used, never written out
+
+    def hide(self, rel_ids: Iterable[str]) -> None:
+        self._hidden = set(rel_ids)
+
+    def shown_edges(self) -> list[JoinEdge]:
+        return [edge for edge in self.edges if edge.rel_id not in self._hidden]
+
+    @model_serializer(mode="wrap")
+    def _without_hidden(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out = handler(self)
+        if self._hidden:
+            out["edges"] = [edge for edge in out.get("edges", []) if edge["rel_id"] not in self._hidden]
+            out["blind_spots"] = [spot for spot in out.get("blind_spots", []) if spot["rel_id"] not in self._hidden]
+        return out
 
 
 # --------------------------------------------------------------------------------------------------
@@ -455,6 +470,7 @@ class _Joiner:
         self.conn: ReadOnlySqlConnector | None = None
         self.partial: set[tuple[str, str, str]] = set()
         self.over_time: list[_Pair] = []  # pairs stopped by their time budget
+        self.failed: list[_Pair] = []  # pairs whose measurement failed
 
     # ---- small helpers ---------------------------------------------------------------------------
     def j(self, key: str) -> Any:
@@ -1136,7 +1152,8 @@ class _Joiner:
                 if role_sibling is not None:
                     # two columns to one parent are normally both true links: noted (the question groups show the roles), no veto
                     edge.corroboration_flags.append("second_role_column")
-                    edge.evidence.append(Evidence(kind="role_candidate", detail=role_sibling.from_cols[0]))
+                    shown = not self.col_info(role_sibling.from_schema, role_sibling.from_table, role_sibling.from_cols[0]).sensitive
+                    edge.evidence.append(Evidence(kind="role_candidate", detail=role_sibling.from_cols[0] if shown else None))
                     if not named:  # without name evidence it stays a question, never "not asked"
                         keep_as_question.append(edge)
                         continue
@@ -1367,6 +1384,8 @@ class _Joiner:
         dropped = 0
         chosen: list[_Pair] = []
         total = checked = 0
+        ordered: list[_Pair] = []
+        unmeasured: list[_Pair] = []
         if wanted:
             self.conn = self.factory([_allowed_name(self.dialect, s, t) for s, t in wanted])
             if not self.conn.test_connection().ok:
@@ -1382,9 +1401,11 @@ class _Joiner:
                 if total > len(chosen):
                     self.spot("limit_reached", count=total - len(chosen))
                 found: dict[int, JoinEdge | None] = {}
+                reached: set[int] = set()
                 try:
                     for _first, child, members in self.chunks(chosen):
                         measured = self.measure_chunk(child, members, chosen)
+                        reached.update(members)
                         for i in members:
                             if measured.get(i) is not None:
                                 try:
@@ -1394,6 +1415,7 @@ class _Joiner:
                                 except _PairOverTime:
                                     self.not_checked_in_time(chosen[i])
                                 except Exception as exc:
+                                    self.failed.append(chosen[i])
                                     self.spot("join_check_failed", table=chosen[i].child_table, schema=chosen[i].child_schema, error_type=type(exc).__name__)
                             checked += 1
                     checked -= len(self.over_time)
@@ -1402,6 +1424,8 @@ class _Joiner:
                         self.spot("limit_reached", table=table, schema=schema, count=count, label="not checked")
                 finally:
                     edges = [found[i] for i in sorted(found) if found[i] is not None]  # type: ignore[misc]
+                    unmeasured = [*self.over_time, *self.failed, *(p for i, p in enumerate(chosen) if i not in reached),
+                                  *(p for p in ordered[self.cap:] if p.view_names or name_score(p.child_cols[0], p.parent_table, p.parent_cols[0]) is not None)]
             except _BudgetExhausted:
                 # during profiling nothing is chosen yet: what was not checked are the declared links (and the undeclared candidates
                 # that were never built)
@@ -1418,15 +1442,18 @@ class _Joiner:
             if hidden_unmeasured:
                 self.spot("join_column_hidden", count=hidden_unmeasured)
             edges, dropped = self.resolve_columns(edges)
+            self.open_unmeasured(edges, unmeasured)
+            self.identical_keys(edges)
             competing = self.competing(self.structural_fks())
             affected = sum(1 for e in edges if "declared_fk" in e.sources and self.group_of(e) in self.route_stopped)
             if affected:
                 self.spot("route_search_stopped", count=affected)
             self.finish_edges(edges, competing)
-        question_groups = self.question_groups(edges)
+        hidden = {edge.rel_id for edge in edges if self.touches_hidden(edge)}
+        question_groups = self.question_groups([edge for edge in edges if edge.rel_id not in hidden])
         self.questions(edges)
         self.audit_done(len(edges), total, checked)
-        return JoinEvidence(
+        evidence = JoinEvidence(
             edges=edges,
             blind_spots=self.spots,
             question_groups=question_groups,
@@ -1436,6 +1463,8 @@ class _Joiner:
             candidates_total=total,
             candidates_checked=checked,
         )
+        evidence.hide(hidden)
+        return evidence
 
     def chunks(self, chosen: list[_Pair]) -> list[tuple[int, tuple[str, str], list[int]]]:
         """Group the chosen pairs by child table and cut each group into statements of the configured size, best-ranked first."""
@@ -1474,11 +1503,78 @@ class _Joiner:
             if error == _PairOverTime.__name__:
                 self.not_checked_in_time(pairs[k])
                 continue
+            self.failed.append(pairs[k])
             self.spot("join_check_failed", table=pairs[k].child_table, schema=pairs[k].child_schema, error_type=error)
         return out
 
     def not_checked_in_time(self, pair: _Pair) -> None:
         self.over_time.append(pair)
+
+    def touches_hidden(self, edge: JoinEdge) -> bool:
+        ends = [(edge.from_schema, edge.from_table, c) for c in edge.from_cols] + [(edge.to_schema, edge.to_table, c) for c in edge.to_cols]
+        return any(column is not None and column.sensitive for column in (self.col_info(*end) for end in ends))
+
+    def demote(self, edge: JoinEdge, flag: str) -> None:
+        """Not live by itself any more: a question for the admin."""
+        edge.accepted = False
+        if edge.trust_level == VERIFIED:
+            edge.trust_level = INFERRED
+            edge.status_text = self.msg(f"MSG-JOIN-STATUS-{INFERRED}")
+        edge.corroboration_flags.append(flag)
+
+    def open_unmeasured(self, edges: list[JoinEdge], pairs: list[_Pair]) -> None:
+        """A pair that was stopped, failed or never reached is an open alternative for its column, never "no counter-evidence":
+        it is asked, and nothing that only measuring made live for that column stays live. A declared key is authoritative."""
+        declared = {self.group_of(e) for e in edges if "declared_fk" in e.sources}
+        have = {(self.group_of(e), e.to_schema, e.to_table, e.to_cols) for e in edges}
+        open_columns: set[tuple] = set()
+        for pair in pairs:
+            column = (pair.child_schema, pair.child_table, pair.child_cols)
+            if pair.declared or column in declared or (column, pair.parent_schema, pair.parent_table, pair.parent_cols) in have:
+                continue
+            open_columns.add(column)
+            have.add((column, pair.parent_schema, pair.parent_table, pair.parent_cols))
+            rel_id = "rel_" + hashlib.sha256(repr(pair.key).encode()).hexdigest()[: int(self.j("id_length"))]
+            edges.append(JoinEdge(
+                rel_id=rel_id, from_schema=pair.child_schema, from_table=pair.child_table, from_cols=pair.child_cols,
+                to_schema=pair.parent_schema, to_table=pair.parent_table, to_cols=pair.parent_cols,
+                cardinality="many_to_one", trust_level=INFERRED, accepted=False, parent_key_origin=pair.parent_key_origin,
+                status_text=self.msg(f"MSG-JOIN-STATUS-{INFERRED}"), sources=["inference"],
+                corroboration_flags=["not_checked"], evidence=[Evidence(kind="not_checked", ok=False)],
+            ))
+        for edge in edges:
+            if edge.accepted and self.group_of(edge) in open_columns and not {"declared_fk", "view_sql"} & set(edge.sources):
+                self.demote(edge, "open_alternative")
+
+    def identical_keys(self, edges: list[JoinEdge]) -> None:
+        """Two tables with the very same keys: equal numbers do not prove the same things. Only a declared foreign key makes the
+        link live (in its own direction); else the admin gets ONE question, never both directions live."""
+        ends = {(self.group_of(e), e.to_schema, e.to_table, e.to_cols): e for e in edges}
+        # a declared link first; else keep, as the one question, the direction whose column is named after its parent table
+        def closeness(e: JoinEdge) -> float:
+            score = name_score(e.from_cols[0], e.to_table, e.to_cols[0])  # smaller is closer
+            return math.inf if score is None else score
+
+        for edge in sorted(edges, key=lambda e: ("declared_fk" not in e.sources, closeness(e), e.from_table, e.to_table)):
+            if edge.dropped or len(edge.from_cols) != 1:
+                continue
+            table = self.tables.get((edge.from_schema, edge.from_table))
+            stat = self.stats.get((edge.from_schema, edge.from_table, edge.from_cols[0]))
+            own_key = table is not None and stat is not None and stat.nonnull == stat.rows == stat.distinct and (
+                edge.from_cols[0] in self.single_keys(table) or not self.single_keys(table)
+            )
+            identical = (
+                own_key and edge.unique_parent_key and edge.orphan_rows == 0 and edge.child_distinct == edge.key_domain
+            )
+            if not identical:
+                continue
+            if "declared_fk" not in edge.sources:
+                self.demote(edge, "identical_key")
+            back = ends.get(((edge.to_schema, edge.to_table, edge.to_cols), edge.from_schema, edge.from_table, edge.from_cols))
+            if back is not None and "declared_fk" not in back.sources and not back.dropped:
+                back.accepted, back.dropped, back.trust_level = False, True, REJECTED
+                back.status_text = self.msg(f"MSG-JOIN-STATUS-{REJECTED}")
+                back.corroboration_flags.append("identical_key_reverse")
 
     @staticmethod
     def group_of(e: JoinEdge) -> tuple[str, str, tuple[str, ...]]:

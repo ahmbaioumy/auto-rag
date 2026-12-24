@@ -97,7 +97,7 @@ class _Renderer:
         self.edges = sorted(
             (
                 e
-                for e in ev.edges
+                for e in ev.shown_edges()
                 if (e.from_schema, e.from_table) in self.visible and (e.to_schema, e.to_table) in self.visible
             ),
             key=lambda e: (order.index(e.trust_level) if e.trust_level in order else len(order), e.from_table, e.to_table, e.rel_id),
