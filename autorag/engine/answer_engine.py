@@ -950,7 +950,7 @@ class AnswerEngine:
         spans += [match.span() for match in months]
         years = list(_BARE_YEAR.finditer(left(spans)))
         spans += [match.span() for match in years]
-        if sum(bool(x) for x in (days or named_days, year_months, quarters, months, years)) > 1 or len(days) + len(named_days) > 2 \
+        if sum(bool(x) for x in (days or named_days, year_months, quarters, months, years)) > 1 or len([*days, *named_days]) > 2 \
                 or len(year_months) > 1 or len(quarters) > 1 or len(months) > 1 or len(years) > 1:
             raise _Stop(Answer(kind, message_id=self._two_periods(text, spans)))
         if named_days:
