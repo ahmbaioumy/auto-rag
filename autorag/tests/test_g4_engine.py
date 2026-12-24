@@ -742,6 +742,23 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(every.text, "Answered contacts: 15 contacts")
         self.assertTrue(any(note.kind == "rows_after_today" for note in every.answer_notes), every.answer_notes)
 
+    def test_n10_c_range_notes_describe_each_part_and_each_shown_group(self) -> None:
+        # obs has rows on 12-02 and 12-03, goals on 12-20 and 12-21. Before n10 the note intersected both: "12-20 to 12-03"
+        world = World(self, extra_sql=(*_GOALS_SQL, "INSERT INTO goals VALUES ('G1', '2026-12-20', 40), ('G2', '2026-12-21', 10)"),
+                      extra_tables=("goals",))
+        _with_goals(world)
+        out = world.ask("What is attainment?", period=(dt.date(2026, 12, 1), dt.date(2026, 12, 22)))
+        self.assertFalse(any(note.kind == "partial_data_range" for note in out.answer_notes), out.answer_notes)
+        parts = sorted(dict(note.values)["start"] + ".." + dict(note.values)["end"]
+                       for note in out.answer_notes if note.kind == "partial_data_range_part")
+        self.assertEqual(parts, ["2026-12-02..2026-12-03", "2026-12-20..2026-12-21"])
+        # a breakdown: Tier1 has rows only on 12-02, Tier2 from 12-01 to 12-21: only Tier1 is named
+        grouped = World(self, rows=(("R3", "2026-12-01", "Tier2", 5, 100, 10, 20), ("R4", "2026-12-21", "Tier2", 5, 100, 10, 20)))
+        by_team = grouped.ask("Show AHT by team", period=(dt.date(2026, 12, 1), dt.date(2026, 12, 22)))
+        self.assertIsNone(by_team.message_id, by_team.answer_notes)
+        note = next(note for note in by_team.answer_notes if note.kind == "partial_groups")
+        self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-56", {"groups": "Tier1"}))
+
     def test_n9_5_partial_period_uses_the_filters_of_the_number(self) -> None:
         # Tier2 has rows from 12-01 to 12-31, Tier1 only on 12-02: the Tier1 December figure covers one day. Before n9 the range
         # was read over the whole table (12-01 to 12-31) and no partial-period note was given
