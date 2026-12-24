@@ -665,7 +665,10 @@ class AnswerEngine:
             if bounded != period:
                 period = bounded
                 builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
-            self._stock_answer_coverage(route, builds, principal_id, period, filters, call)  # n10 point F: every stock answer
+            window = self._stock_answer_coverage(route, builds, principal_id, period, filters, call)  # n10 point F: every stock answer
+            if window is not None and window != period:  # n11 K4: the number reads the stock day(s), as the notes say
+                period = window
+                builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         found = self._passages(route, question, principal_id, passages, items)
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
         if not resources or not self._gate.check(principal_id, resources).allowed:
@@ -1219,19 +1222,25 @@ class AnswerEngine:
         return _Newest(_FOUND, day, notes)
 
     def _stock_coverage(self, route: ar.Route, groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]],
-                        day: _dt.date, call: _Call) -> None:
+                        day: _dt.date | Mapping[str, _dt.date], call: _Call) -> None:
         """n9 point 3: a stock on its newest day counts only the entities with a row that day (never carried forward: a closed
         account would come back). The entities of the data day before that have no row on the newest day are counted and noted
-        ("N of M"); above the empty-value limit no number is given and the day before is offered. Counts only, never names."""
-        limit = float(self._service.engine_setting("answer", "max_empty_value_share"))
+        ("N of M"); above the empty-value limit no number is given and the day before is offered. Counts only, never names.
+        n11 K4: `day` per source table (each source its own stock day) or one day for all; missing items always give the number
+        with the note, a refusal only above answer.stock_missing_refuse_share (its own setting); items without a row in the
+        lookback days count as ended."""
+        limit = float(self._service.engine_setting("answer", "stock_missing_refuse_share"))
         lookback = int(self._service.engine_setting("answer", "stock_lookback_days"))
-        start = day - _dt.timedelta(days=lookback)
         for _, sources in groups:
             for source in sources or ():
                 if not source.entities or source.time is None:
                     continue
+                own = day.get(source.table) if isinstance(day, Mapping) else day
+                if own is None:
+                    continue
+                day_of_source, start = own, own - _dt.timedelta(days=lookback)
                 filled = [condition for _, ref in source.measures for condition in _filled(ref)]
-                before = exp.and_(exp.LT(this=source.time.copy(), expression=mg._day(day)), *filled)
+                before = exp.and_(exp.LT(this=source.time.copy(), expression=mg._day(day_of_source)), *filled)
                 row, columns = self._probe(source, [("previous_day", exp.Max(this=exp.If(this=before, true=source.time.copy(),
                                                                                             false=exp.Null())))])
                 previous = _as_day(row.get(columns[0]))
@@ -1239,8 +1248,8 @@ class AnswerEngine:
                     continue
                 # n10 point F: every entity with a row in the `lookback` days before the day shown, not only on the data day before
                 on_previous = exp.and_(exp.GTE(this=source.time.copy(), expression=mg._day(start)),
-                                       exp.LT(this=source.time.copy(), expression=mg._day(day)))
-                on_day = exp.and_(*_on_day(source.time, day))
+                                       exp.LT(this=source.time.copy(), expression=mg._day(day_of_source)))
+                on_day = exp.and_(*_on_day(source.time, day_of_source))
                 inner, (was, now) = source.query(
                     [("on_previous", exp.Max(this=_flag(on_previous))), ("on_day", exp.Max(this=_flag(on_day)))],
                     where=[exp.or_(on_previous.copy(), on_day.copy()), *filled], group=source.entities)
@@ -1256,7 +1265,7 @@ class AnswerEngine:
                 if not missing or not entities:
                     continue
                 call.probe_notes.append(AnswerNote("stock_entities_missing", (("missing", missing), ("entities", entities),
-                                                                             ("day", day.isoformat())), MSG_STOCK_MISSING))
+                                                                             ("day", day_of_source.isoformat())), MSG_STOCK_MISSING))
                 if missing / entities > limit:
                     offer = AnswerNote("ask_previous_day", (("day", previous.isoformat()),), MSG_ASK_PREVIOUS_DAY)
                     raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(*call.probe_notes, offer)))
@@ -1327,15 +1336,18 @@ class AnswerEngine:
         return first, limit
 
     def _stock_answer_coverage(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
-                               period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call) -> None:
+                               period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call
+                               ) -> tuple[_dt.date, _dt.date] | None:
         """n10 point F: a stock answer for a named day or a period is checked like "latest": the day it belongs to is the last day
         with a value in the period (never after today), its entities are compared with those of the days before (_stock_coverage),
-        and a period answer names that day."""
+        and a period answer names that day. n11 K4: every source has its OWN stock day (differing days are all named) and is
+        checked against it. When every part is a stock, the period the number must read is returned (from the first to the last
+        stock day), so an item without an entry on its source's day is really not included (None: keep the period)."""
         inside = self._probe_groups(route, builds, principal_id, period, filters)
         if not any(source.entities for _, sources in inside for source in sources or ()):
-            return
+            return None
         limit = self._today_limit()
-        day: _dt.date | None = None
+        days: dict[str, _dt.date] = {}
         for _, sources in inside:
             for source in sources or ():
                 if not source.entities or source.time is None:
@@ -1345,12 +1357,16 @@ class AnswerEngine:
                 row, columns = self._probe(source, [("stock_day", exp.Max(this=exp.If(this=before, true=source.time.copy(),
                                                                                          false=exp.Null())))])
                 found = _as_day(row.get(columns[0]))
-                day = found if day is None or (found is not None and found > day) else day
-        if day is None:
-            return
-        if period is None or period[1] - period[0] > _dt.timedelta(days=1):
-            call.probe_notes.append(AnswerNote("stock_day", (("day", day.isoformat()),), MSG_STOCK_DAY))
-        self._stock_coverage(route, self._probe_groups(route, builds, principal_id, None, filters), day, call)
+                if found is not None:
+                    days[source.table] = max(found, days.get(source.table, found))
+        if not days:
+            return None
+        shown = sorted(set(days.values()))
+        if period is None or period[1] - period[0] > _dt.timedelta(days=1) or len(shown) > 1:
+            call.probe_notes.extend(AnswerNote("stock_day", (("day", day.isoformat()),), MSG_STOCK_DAY) for day in shown)
+        self._stock_coverage(route, self._probe_groups(route, builds, principal_id, None, filters), days, call)
+        every_stock = all(sources is not None and all(source.entities for source in sources) for _, sources in inside)
+        return (shown[0], shown[-1] + _dt.timedelta(days=1)) if every_stock else None
 
     def _no_rows(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                  period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:

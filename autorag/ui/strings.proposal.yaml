@@ -51,7 +51,7 @@ MSG-SEM-26: "There is no data for {requested_day}. The latest day with data is {
 MSG-SEM-32: "There are also rows dated after today ({today}); they were not used."
 MSG-SEM-33: "This could not be checked against the data, so no number was shown."
 MSG-SEM-34: "The parts of this measure have no day with data for all of them, so no number was shown."
-MSG-SEM-35: "{missing} of {entities} have no row on {day} yet."
+MSG-SEM-35: "{missing} of {entities} items have no entry on {day} and are not included."
 MSG-SEM-36: "Ask for {day} to get a number for that day."
 MSG-SEM-37: "I could not check whether the data covers the whole period."
 MSG-SEM-38: "Please check: this answer has a remark that could not be put into words."
