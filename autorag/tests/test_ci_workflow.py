@@ -55,6 +55,7 @@ _REQUIRED_SYNTHETIC_TESTS = (
     "test_app6_first_run",
     "test_app6_integrated",
     "test_app8_requirements",
+    "test_app8_settings_file",
 )
 
 

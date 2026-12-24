@@ -272,6 +272,104 @@ def load_pack(cfg: EngineConfig) -> tuple[Mapping[str, Any], Path | None]:
     return pack, folder
 
 
+class SettingsFileError(RuntimeError):
+    """The admin's settings file can not be used; `text` is the catalogue text (file, line or key; never a value)."""
+
+    def __init__(self, message_id: str, text: str) -> None:
+        super().__init__(text)
+        self.message_id, self.text = message_id, text
+
+
+def proposal_text(svc: ConfigService, key: str, **values: Any) -> str:
+    """A catalogue text: the settings catalogue first, then the UI proposal file (autorag/ui/strings.proposal.yaml)."""
+    try:
+        return str(svc.get_message(key, **values))
+    except Exception:
+        pass
+    catalogue = yaml.safe_load((Path(__file__).parent / "ui" / "strings.proposal.yaml").read_text(encoding="utf-8")) or {}
+    return str(catalogue.get(key, key)).format(**values)
+
+
+def settings_path(override: Path | str | None, svc: ConfigService) -> Path:
+    """The admin's settings file: the start option, else <app folder>\\<app_main.settings_file>."""
+    return Path(override) if override else app_root(svc) / str(svc.engine_setting(_APP, "settings_file"))
+
+
+def _one_line(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def write_default_settings(svc: ConfigService, path: Path) -> None:
+    """The settings file of a first start: every setting with its default, each with the explanation of the schema (label, help,
+    allowed values, locked) as comments. Secret settings are never written (they live in the OS vault)."""
+    schema = svc._schema  # noqa: SLF001 - the one schema the service validates against
+    secrets_ = svc._secret_keys  # noqa: SLF001
+    values = svc.load().to_dict()
+    lines = [f"# {proposal_text(svc, 'UI-SETTINGS-FILE-HEADER')}", ""]
+    for group, entries in values.items():
+        if not isinstance(entries, dict):
+            continue
+        lines.append(f"{group}:")
+        for key, value in entries.items():
+            if f"{group}.{key}" in secrets_:
+                continue
+            meta = (schema.get(group) or {}).get(key) or {}
+            if isinstance(meta, dict):
+                label, help_ = _one_line(meta.get("admin_label")), _one_line(meta.get("help") or meta.get("description"))
+                if label or help_:
+                    lines.append(f"  # {label}: {help_}" if label and help_ else f"  # {label or help_}")
+                if meta.get("allowed"):
+                    lines.append("  # " + proposal_text(svc, "UI-SETTINGS-FILE-ALLOWED", values=", ".join(str(v) for v in meta["allowed"])))
+                if meta.get("locked"):
+                    lines.append("  # " + proposal_text(svc, "UI-SETTINGS-FILE-LOCKED"))
+            dumped = yaml.safe_dump({key: value}, sort_keys=False, allow_unicode=True, default_flow_style=False).rstrip("\n")
+            lines += ["  " + line for line in dumped.splitlines()]
+        lines.append("")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".new")
+    temporary.write_text("\n".join(lines), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def settings_service(path: Path) -> ConfigService:
+    """THE settings service of the app: the admin's file at `path` (created from the defaults when missing). A file that is not
+    readable YAML stops with its line; a value the schema refuses (also a secret typed into the file) stops with its key. Never
+    a silent fall back to the defaults."""
+    base = ConfigService()
+    if not path.exists():
+        write_default_settings(base, path)
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        line = mark.line + 1 if mark is not None else 1
+        raise SettingsFileError("UI-SETTINGS-FILE-BROKEN", proposal_text(
+            base, "UI-SETTINGS-FILE-BROKEN", path=path, line=line, problem=_one_line(getattr(exc, "problem", "")))) from None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SettingsFileError("UI-SETTINGS-FILE-BROKEN", proposal_text(
+            base, "UI-SETTINGS-FILE-BROKEN", path=path, line=1, problem=type(exc).__name__)) from None
+    if not isinstance(loaded, dict):
+        raise SettingsFileError("UI-SETTINGS-FILE-BROKEN", proposal_text(
+            base, "UI-SETTINGS-FILE-BROKEN", path=path, line=1, problem=type(loaded).__name__))
+    svc = ConfigService(user_config_path=path)
+    try:
+        svc.load()
+    except Exception as exc:  # ConfigError names the key; pydantic errors are cut to their first line (no value is echoed)
+        raise SettingsFileError("UI-SETTINGS-FILE-INVALID", proposal_text(
+            base, "UI-SETTINGS-FILE-INVALID", path=path, detail=_one_line(str(exc).splitlines()[0] if str(exc) else type(exc).__name__))) from None
+    return svc
+
+
+def start_options(argv: Sequence[str]) -> Any:
+    """python -m autorag.app_main [--settings <file>] [--confirm-review]; no secret is ever a start option."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="autorag.app_main")
+    parser.add_argument("--settings", type=Path, default=None)
+    parser.add_argument("--confirm-review", action="store_true")
+    return parser.parse_args(list(argv))
+
+
 def _codec(vault: Any, cfg: EngineConfig, svc: ConfigService) -> SessionTokenCodec:
     slot = str(svc.engine_setting(_SEC, "session_key_slot"))
     raw = vault.get(slot)
@@ -317,10 +415,20 @@ def confirm_source_review(config_service: ConfigService | None = None, *, data_d
 
 def run(server_factory: ServerFactory, *, config_service: ConfigService | None = None, config: EngineConfig | None = None,
         data_dir: Path | None = None, vault: Any | None = None, pack_loader: Callable[[EngineConfig], tuple[Mapping[str, Any], Path | None]]
-        = load_pack, watchdog: bool = True, on_step: Callable[[str], None] | None = None) -> int:
-    """Start, serve until the server stops, stop cleanly. 0 = stopped normally, 1 = a start step failed (message id logged)."""
+        = load_pack, watchdog: bool = True, on_step: Callable[[str], None] | None = None,
+        settings_file: Path | str | None = None) -> int:
+    """Start, serve until the server stops, stop cleanly. 0 = stopped normally, 1 = a start step failed (message id logged).
+    Without `config_service` the settings are the admin's file (`settings_path`, created on the first start); a broken file stops
+    the start with its line or key (`settings_file_refused`), never with the defaults."""
     step_done = on_step or (lambda _name: None)
-    svc = config_service or ConfigService()
+    if config_service is None:
+        try:
+            svc = settings_service(settings_path(settings_file, ConfigService()))
+        except SettingsFileError as exc:
+            _LOG.error("settings_file_refused message_id=%s text=%s", exc.message_id, exc.text)
+            return 1
+    else:
+        svc = config_service
     with contextlib.ExitStack() as stack:
         step = STEPS[0]
         try:
@@ -400,11 +508,22 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
     return 0
 
 
-if __name__ == "__main__":  # python -m autorag.app_main [--confirm-review] ; no secret on the command line (settings file only)
+def main(argv: Sequence[str]) -> int:
+    """python -m autorag.app_main [--settings <file>] [--confirm-review]; no secret on the command line (settings file only)."""
+    options = start_options(argv)
+    if options.confirm_review:  # the admin accepts the build's proposal for the configured source (WO-APP5 point 2)
+        try:
+            svc = settings_service(settings_path(options.settings, ConfigService()))
+        except SettingsFileError as exc:
+            _LOG.error("settings_file_refused message_id=%s text=%s", exc.message_id, exc.text)
+            return 1
+        _LOG.info("confirm_review result=%s", confirm_source_review(svc))
+        return 0
+    return run(web_server_factory, settings_file=options.settings)
+
+
+if __name__ == "__main__":
     import sys
 
     logging.basicConfig(level=logging.INFO)
-    if sys.argv[1:] == ["--confirm-review"]:  # the admin accepts the build's proposal for the configured source (WO-APP5 point 2)
-        _LOG.info("confirm_review result=%s", confirm_source_review())
-        raise SystemExit(0)
-    raise SystemExit(run(web_server_factory))
+    raise SystemExit(main(sys.argv[1:]))

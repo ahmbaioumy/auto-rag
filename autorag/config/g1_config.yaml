@@ -762,6 +762,8 @@ appcontainer_worker:
 # a relative knowledge.store_folder or logging.folder is placed under it (config.schema.yaml: "the exact base is set by the engine").
 app_main:
   app_folder: AutoRAG
+  # the admin's settings file in the app folder (start option --settings <path> overrides); created from the defaults on the first start
+  settings_file: settings.yaml
   audit_file: audit.sqlite
   egress_block_file: last_egress_block.json
   auth_file: auth_acl.sqlite

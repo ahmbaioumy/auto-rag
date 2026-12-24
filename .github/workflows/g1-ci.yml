@@ -70,7 +70,8 @@ jobs:
             autorag.tests.test_web_ui `
             autorag.tests.test_app6_first_run `
             autorag.tests.test_app6_integrated `
-            autorag.tests.test_app8_requirements
+            autorag.tests.test_app8_requirements `
+            autorag.tests.test_app8_settings_file
           if ($LASTEXITCODE -ne 0) { throw "Synthetic autorag tests failed" }
 
           python -m pytest -q -p no:cacheprovider autorag/tests/test_g3_oracle.py
