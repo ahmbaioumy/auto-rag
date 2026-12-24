@@ -222,6 +222,16 @@ class EndToEndTests(unittest.TestCase):
         out = world.ask("Show AHT by team")
         self.assertEqual((out.message_id, out.text), (None, "Tier1: 25.25 seconds\nTier2: 66.00 seconds"))
 
+    def test_n10_e_two_measures_in_one_breakdown_name_measure_and_group(self) -> None:
+        # before n10 each line carried only the group ("Tier1: ..." twice), so a number could not be told to its measure
+        world = World(self)
+        out = world.ask("Show AHT and QA score by team")
+        self.assertIsNone(out.message_id, out.answer_notes)
+        self.assertEqual(sorted(out.text.splitlines()),
+                         ["Average handle time - Tier1: 90.00 seconds", "Average handle time - Tier2: 66.00 seconds",
+                          "QA score - Tier1: 80.00%", "QA score - Tier2: 92.00%"])
+        self.assertEqual(len(set(out.evidence)), 2)  # one certificate per measure
+
     def test_a_company_column_named_value_is_shown_as_the_group_not_as_the_figure(self) -> None:
         # the query's figure is also called "value": the whole answer path has to take the group name from the plan
         world = World(self)
