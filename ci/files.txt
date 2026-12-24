@@ -1,0 +1,2 @@
+# Snapshot file list for ci/rights-2 (from loop-rights e67791104077e33e560ad0515cac9a97dcbf4730)
+ALL

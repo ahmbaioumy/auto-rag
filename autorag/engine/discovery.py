@@ -75,6 +75,10 @@ class ColumnInfo(_SnapModel):
     min_value: Any = None
     max_value: Any = None
     comment: str | None = None
+    declared_type_name: str | None = None
+    type_inferred: bool = False
+    type_inference_mixed: bool = False
+    type_inference_shares: dict[str, float] = Field(default_factory=dict)
 
     @field_validator("min_value", "max_value", mode="before")
     @classmethod
@@ -585,11 +589,15 @@ class _Scanner:
             c.not_comparable = not self._comparable(c.type_name)
         aggregate: dict[str, Any] | None = None
         while readable:
+            infer = [(i, c) for i, c in enumerate(readable) if self._needs_type_inference(c.type_name)]
             parts = "".join(
                 f", COUNT({self._q(c.name)}) AS c{i}"
                 + ("" if by_name[c.name] or c.not_comparable else f", COUNT(DISTINCT {self._q(c.name)}) AS d{i}")
                 for i, c in enumerate(readable)
             )
+            for i, c in infer:
+                for family in ("integer", "number", "date", "text"):
+                    parts += f", SUM(CASE WHEN {self._type_predicate(c.name, family)} THEN 1 ELSE 0 END) AS type_{family}_{i}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
             try:
                 aggregate = self._run(conn, f"SELECT COUNT(*) AS n{parts} FROM {source}")[0]
@@ -620,6 +628,8 @@ class _Scanner:
         elif t.row_count is None:
             t.row_count = total
         min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
+        for i, c in infer:
+            self._apply_value_type(c, aggregate, i)
         value_rows = int(self.cat("value_check_rows"))
         candidates: list[tuple[int, ColumnInfo]] = []
         for i, c in enumerate(readable):
@@ -636,6 +646,52 @@ class _Scanner:
                 c.distinct_count, c.checked = self._distinct(aggregate, i), True
         if candidates:
             self._value_checks(conn, t, raw, ref, candidates, aggregate, value_rows, values)
+
+    def _needs_type_inference(self, declared: str) -> bool:
+        normalized = str(declared or "").split("(", 1)[0].strip().casefold()
+        return normalized in {str(t).strip().casefold() for t in self.cat("type_inference_uninformative")}
+
+    def _type_predicate(self, column: str, family: str) -> str:
+        name = self._q(column)
+        if self.dialect == "sqlite":
+            if family == "integer":
+                return f"typeof({name}) = 'integer'"
+            if family == "number":
+                return f"typeof({name}) IN ('integer', 'real')"
+            if family == "date":
+                return (f"typeof({name}) = 'text' AND ({name} LIKE '____-__-__' OR {name} LIKE '____-__-__ %' "
+                        f"OR {name} LIKE '____-__-__T%') AND date({name}) IS NOT NULL")
+            return f"typeof({name}) = 'text'"
+        canonical_number = (f"TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '0[0-9]%' "
+                            f"AND TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '-0[0-9]%' "
+                            f"AND TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '+0[0-9]%' ")
+        if family == "integer":
+            return f"TRY_CONVERT(bigint, {name}) IS NOT NULL AND {canonical_number}"
+        if family == "number":
+            return f"TRY_CONVERT(float, {name}) IS NOT NULL AND {canonical_number}"
+        if family == "date":
+            converted = f"TRY_CONVERT(nvarchar(max), {name})"
+            return (f"TRY_CONVERT(date, {name}, 23) IS NOT NULL AND {converted} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
+                    f"AND (LEN({converted}) = 10 OR SUBSTRING({converted}, 11, 1) IN (' ', 'T'))")
+        return f"TRY_CONVERT(nvarchar(max), {name}) IS NOT NULL"
+
+    def _apply_value_type(self, column: ColumnInfo, aggregate: Mapping[str, Any], index: int) -> None:
+        non_null = int(aggregate.get(f"c{index}") or 0)
+        if non_null < int(self.cat("type_inference_min_values")):
+            return
+        shares = {family: int(aggregate.get(f"type_{family}_{index}") or 0) / non_null
+                  for family in ("integer", "number", "date", "text")}
+        column.type_inference_shares = shares
+        threshold = float(self.cat("type_inference_min_share"))
+        inferred = next((family for family in ("integer", "number", "date", "text") if shares[family] >= threshold), None)
+        candidate_count = int(aggregate.get(f"type_{inferred}_{index}") or 0) if inferred else 0
+        mixed = inferred is None or candidate_count != non_null
+        effective = "text" if mixed else {"integer": "integer", "number": "numeric", "date": "date", "text": "text"}[inferred]
+        if column.type_name:
+            column.declared_type_name = column.type_name
+        column.type_name = effective
+        column.type_inferred = True
+        column.type_inference_mixed = mixed
 
     def _value_checks(
         self,
