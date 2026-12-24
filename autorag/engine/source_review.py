@@ -15,7 +15,8 @@ it takes effect without a build (new generation = new answer model) and survives
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from autorag.engine import answer_model as am
@@ -123,7 +124,7 @@ def pending_fields(review: Mapping[str, Any], accepted_review: Mapping[str, Any]
 
 
 def pending_places(review: Mapping[str, Any], accepted_review: Mapping[str, Any]) -> dict[str, str]:
-    """`pending_fields` with the proposed place of each ("table.column", the table as plans spell it)."""
+    """`pending_fields` with the proposed place of each ("table.column", the table as plans spell it). (n10 point H, from app-join)"""
     waiting = pending_fields(review, accepted_review)
     return {str(f): str(place) for f, place in (review.get("bindings") or {}).items() if f in waiting}
 
@@ -135,9 +136,22 @@ def review_item(review: Mapping[str, Any]) -> km.KnowledgeItem:
                          trust_level=None, source=km.ItemSource(kind="admin", locator=KIND), inputs=(), content=dict(review))
 
 
+def on_page(review: Mapping[str, Any], hidden_names: Collection[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """(columns, bindings) of a proposal that the "Confirm data" page shows: an entry that names a hidden table, column or field
+    is left out. The same rule decides what `confirm` accepts: nobody confirms what he can not see."""
+    hidden = {km.normalize_hidden_name(str(n)) for n in hidden_names}
+
+    def shown(*names: str) -> bool:
+        return not any(km.normalize_hidden_name(part) in hidden for name in names for part in re.split(r"[./]", str(name)) if part)
+
+    columns = {str(path): str(tag) for path, tag in sorted((review.get("columns") or {}).items()) if shown(path)}
+    bindings = {str(f): str(place) for f, place in sorted((review.get("bindings") or {}).items()) if shown(f, place)}
+    return columns, bindings
+
+
 def confirm(store: KnowledgeStore, source_id: str, *, expected_fingerprint: str | None = None) -> PublishResult:
-    """THE admin call: accept the proposal of `source_id` in the active generation. `expected_fingerprint` (what the admin saw) must
-    still match. Publishes the active generation again (files kept); refused with MSG-SEC-13 if another generation became active
+    """THE admin call: accept the proposal of `source_id` in the active generation, as far as the page shows it (`on_page`); a
+    column or binding it does not show stays undecided. `expected_fingerprint` (what the admin saw) must still match. Publishes the active generation again (files kept); refused with MSG-SEC-13 if another generation became active
     meanwhile (nothing lost)."""
     from autorag.engine import knowledge_build as kb  # late import: the build module imports this one
 
@@ -145,4 +159,5 @@ def confirm(store: KnowledgeStore, source_id: str, *, expected_fingerprint: str 
     review = read_reviews(store, generation).get(source_id) if generation is not None else None
     if not review or (expected_fingerprint is not None and review.get("fingerprint") != expected_fingerprint):
         raise ReviewMissing(source_id)
-    return kb.republish(store, generation, add_items=[review_item(review)])
+    columns, bindings = on_page(review, kb.read_hidden_names(store, generation))
+    return kb.republish(store, generation, add_items=[review_item({**review, "columns": columns, "bindings": bindings})])

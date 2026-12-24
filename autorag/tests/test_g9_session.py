@@ -50,8 +50,10 @@ class TestSessionToken(unittest.TestCase):
         token = codec.issue("alice", 3)
         payload = json.loads(_b64d(token.split(".")[0]))
         self.assertEqual(
-            sorted(payload), ["issued_at", "last_seen_at", "principal_id", "session_generation"]
+            sorted(payload), ["issued_at", "last_seen_at", "principal_id", "session_generation", "token_id"]
         )
+        self.assertTrue(payload["token_id"])
+        self.assertNotEqual(codec.issue("alice", 3), token)  # same user, same second: still two different tokens
         claims = codec.verify(token, current_generation=3)
         self.assertIsInstance(claims, SessionClaims)
         self.assertEqual((claims.principal_id, claims.session_generation), ("alice", 3))

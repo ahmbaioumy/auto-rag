@@ -318,7 +318,7 @@ class Released:
 
 
 CurrentIdentity = Callable[[rc.AnswerHandoff], "rc.CacheIdentity | str"]
-"""The entrypoint's fresh recomputation of a handoff's cache identity at release time (a message id when it refuses now)."""
+# the entrypoint's fresh recomputation of a handoff's cache identity at release time (a message id when it refuses now)
 
 MSG_PRIVACY_CHANGED = "MSG-PRV-04"  # mask setting or hide list changed since the answer was prepared (item_gate.MSG_HIDE_CHANGED)
 

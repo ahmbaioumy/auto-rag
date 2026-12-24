@@ -38,11 +38,59 @@ HIDDEN_NAMES_FILE = kref._HIDDEN_NAMES_NAME  # noqa: SLF001
 READ_TIMES_FILE = kref._SNAPSHOTS_FILE_NAME  # noqa: SLF001 - source id -> when it was read; the G5 freshness check reads it
 PROOF_FILE = kref._BINDING_PROOF_NAME  # noqa: SLF001 - the refresh re-measures or withdraws it (R4)
 STRUCTURE_FILE = kref._STRUCTURE_SNAPSHOTS_NAME  # noqa: SLF001 - per-source structure snapshot (no values) the answer model reads
+BUILD_STATE_FILE = "source_build_state.json"  # durable UI build state, including fail-closed startup recovery
 STEPS = ("scan", "joins", "import", "publish", "bindings")
+_RUNNING_STATE = "running"
+_NO_BASE_REASON = "UI-SOURCE-BUILD-NO-BASE"
+_RESTORE_FAILED_REASON = "UI-SOURCE-BUILD-RESTORE-FAILED"
+_STOPPED_KEPT_REASON = "UI-SOURCE-BUILD-STOPPED-KEPT"
 _ADMIN_KIND = "admin_confirmation"
+_CONFIRM_STEP = "confirm"  # step and error type of a refused republish: internal codes, never shown as text
+_NO_GENERATION = "NoGeneration"
 _CONFIRMATION_FIELDS = tuple(f.name for f in dataclasses.fields(am.Confirmation))
 
 Progress = Callable[[str, int, int], None]
+
+
+def recover_interrupted_build(store: KnowledgeStore) -> bool:
+    """Restore the last proven generation before any startup component reads the active generation.
+
+    False means the interrupted run had no prior proven generation or its restoration failed; callers must refuse answers.
+    """
+    with kref.source_operation_lock(store):
+        path = Path(store.root) / BUILD_STATE_FILE
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+        if not isinstance(state, dict):
+            return False
+        if state.get("state") == _RUNNING_STATE or state.get("step") in (*STEPS, _RUNNING_STATE):
+            previous = state.get("previous_generation")
+            if previous is None:
+                state.update({"state": "failed", "step": "failed", "step_text": "UI-SOURCE-BUILD-FAILED",
+                              "reason": _NO_BASE_REASON})
+            else:
+                try:
+                    generation = int(previous)
+                    if store.active_generation() != generation:
+                        store.activate(generation)
+                    state.update({"state": "stopped", "step": "stopped", "step_text": "UI-SOURCE-BUILD-STOPPED",
+                                  "reason": _STOPPED_KEPT_REASON})
+                except Exception:
+                    state.update({"state": "failed", "step": "failed", "step_text": "UI-SOURCE-BUILD-FAILED",
+                                  "reason": _RESTORE_FAILED_REASON})
+            temp_path = path.with_name(path.name + ".recovering")
+            try:
+                temp_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+                temp_path.replace(path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    temp_path.unlink()
+                return False
+        return state.get("reason") not in {_NO_BASE_REASON, _RESTORE_FAILED_REASON}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -141,19 +189,24 @@ def _build_knowledge_locked(
     step = STEPS[0]
     try:
         with source.network():
-            snapshot, evidence, imported = scan_and_import(source, config_service, cfg, audit_store, tell)
-            step = STEPS[3]
+            def reached(name: str, done: int, count: int) -> None:
+                nonlocal step
+                step = name  # a failure names the step it happened in
+                tell(name, done, count)
+
+            snapshot, evidence, imported = scan_and_import(source, config_service, cfg, audit_store, reached)
             # B4: the production refresh measures every validation rule again on its own scan before it publishes, so a valid
             # binding survives an ordinary refresh; measuring not possible = the bindings are withdrawn and wait for the admin
             coordinator = production_coordinator(store, config_service, source=source, pack=pack)
             capture = coordinator.build_structure_capture(source.source_id, snapshot, imported.items,
                                                           str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
-            published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000)}")
+            published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000.0)}",
+                                            hidden_names=imported.hidden_names)
             if not published.published or published.generation is None:
                 raise BuildFailed(step, published.message_id or "refused")
             generation = published.generation
             step = STEPS[4]
-            tell(step, 4, total)
+            tell(step, STEPS.index(step), total)
             rows = sr.column_rows(store, generation, source.source_id)
             proposed = sr.proposed_columns(rows, snapshot, config_service)
             classes = sr.classes(store, generation, source.source_id, snapshot, proposed)  # proof and proposals see proposed tags
@@ -194,7 +247,7 @@ def republish(store: KnowledgeStore, generation: int | None, *, add_items: Seque
     `add_items` (same id = replaced). The files and watermarks are carried by the store UNDER its commit lock, after it checked
     that `generation` is still the active one; otherwise MSG-SEC-13 and nothing changes (seam 7)."""
     if generation is None:
-        raise BuildFailed("confirm", "NoGeneration")
+        raise BuildFailed(_CONFIRM_STEP, _NO_GENERATION)
     with store.reader_for(generation) as reader:
         items = reader.read_items()
     new = {i.item_id: i for i in add_items}
@@ -280,8 +333,15 @@ def confirmation_item(confirmation: am.Confirmation) -> km.KnowledgeItem:
 
 
 def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Confirmation, ...]:
-    return tuple(am.Confirmation(**{k: i.content.get(k) for k in _CONFIRMATION_FIELDS if k in i.content})
-                 for i in items if i.kind == _ADMIN_KIND and i.owner == "admin")
+    restored: list[am.Confirmation] = []
+    for item in items:
+        if item.kind != _ADMIN_KIND or item.owner != "admin":
+            continue
+        values = {key: item.content.get(key) for key in _CONFIRMATION_FIELDS if key in item.content}
+        if "exceptions" in values:
+            values["exceptions"] = tuple(values["exceptions"] or ())
+        restored.append(am.Confirmation(**values))
+    return tuple(restored)
 
 
 def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:

@@ -248,10 +248,11 @@ def sqlserver_catalog_statements(
     n, c = int(page_rows), int(cursor)
     return {
         "objects": (
-            f"SELECT TOP {n} o.object_id AS oid, s.name AS sch, o.name AS nm, o.type AS typ "
+            f"SELECT TOP {n} o.object_id AS oid, s.name AS sch, o.name AS nm, o.type AS typ, COUNT(c.column_id) AS columns "
             "FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id "
+            "LEFT JOIN sys.columns c ON c.object_id = o.object_id "
             f"WHERE o.is_ms_shipped = 0 AND o.type IN ('{tab}', '{view}', '{proc}') AND o.object_id > {c} "
-            "ORDER BY o.object_id"
+            "GROUP BY o.object_id, s.name, o.name, o.type ORDER BY o.object_id"
         ),
         "definitions": (
             f"SELECT TOP {n} m.object_id AS oid, m.definition AS def "

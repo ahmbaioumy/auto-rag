@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import hashlib
 import unittest
 from pathlib import Path
 
@@ -21,7 +22,16 @@ KIT_CONFIG_DIR = (
 )
 
 
+
+def _metadata(section: str, key: str) -> dict:
+    """The declaration of an engine setting (the service itself hands out the value only)."""
+    document = yaml.safe_load((REPO_ROOT / "autorag" / "config" / "g1_config.yaml").read_text(encoding="utf-8"))
+    return document[section][key]
+
 class TestConfigService(unittest.TestCase):
+    def test_max_empty_value_share_defaults_to_five_percent(self) -> None:
+        self.assertEqual(ConfigService().engine_setting("answer", "max_empty_value_share"), 0.05)
+
     def setUp(self) -> None:
         self.service = ConfigService(
             schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
@@ -41,6 +51,50 @@ class TestConfigService(unittest.TestCase):
         self.assertFalse(cfg.get("model.company_api_enabled"))
         # app join: 248 base + 7 (G4, was 255) + 5 (G5, was 253) + 6 (G6, was 254) = 266
         self.assertEqual(len(self.service.schema_keys), 266)
+
+    def test_legacy_sql_connection_password_is_ignored_then_removed_on_next_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "settings.yaml"
+            target.write_text(
+                "sources:\n  sql_connections:\n    - id: sales\n      dialect: sql_server\n      server: localhost\n      database: sales\n      username: reader\n      password: old-secret\n",
+                encoding="utf-8")
+            service = ConfigService(schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
+                                    defaults_path=KIT_CONFIG_DIR / "default.yaml",
+                                    strings_path=KIT_CONFIG_DIR / "strings.en.yaml",
+                                    v6_defaults_path=KIT_CONFIG_DIR / "v6-defaults.json",
+                                    user_config_path=target)
+            cfg = service.load()
+            self.assertTrue(service.legacy_connection_password_seen)
+            self.assertNotIn("password", cfg.get("sources.sql_connections")[0])
+            service.save({"sources": {"sql_connections": [{"id": "sales", "dialect": "sql_server",
+                                                              "server": "localhost", "database": "sales",
+                                                              "username": "reader", "credential_id": "new-ref"}]}})
+            written = target.read_text(encoding="utf-8")  # other settings have "password" in their names
+            self.assertNotIn("old-secret", written)
+            self.assertNotIn("password", yaml.safe_load(written)["sources"]["sql_connections"][0])
+            self.assertFalse(service.legacy_connection_password_seen)
+
+    def test_kit_schema_matches_its_manifest_hash(self) -> None:
+        manifest = KIT_CONFIG_DIR.parent.parent / "MANIFEST.sha256"
+        expected = next(line.split()[0] for line in manifest.read_text(encoding="utf-8").splitlines()
+                        if line.endswith("config/config.schema.yaml"))
+        self.assertEqual(hashlib.sha256((KIT_CONFIG_DIR / "config.schema.yaml").read_bytes()).hexdigest(), expected)
+
+    def test_source_progress_poll_is_a_named_setting_with_recommendation_range_and_topic(self) -> None:
+        for name in ("progress_poll", "connection_limit"):
+            with self.subTest(name=name):
+                setting = _metadata("sources_admin", name)
+                self.assertEqual(setting["default"], setting["recommended"])
+                self.assertGreaterEqual(setting["default"], setting["range"][0])
+                self.assertLessEqual(setting["default"], setting["range"][1])
+                self.assertEqual(setting["topic"], "source_admin")
+
+    def test_shutdown_wait_is_a_named_setting_with_recommendation_range_and_topic(self) -> None:
+        setting = _metadata("app_main", "build_shutdown_wait_seconds")
+        self.assertEqual(setting["default"], setting["recommended"])
+        self.assertGreaterEqual(setting["default"], setting["range"][0])
+        self.assertLessEqual(setting["default"], setting["range"][1])
+        self.assertEqual(setting["topic"], "source_admin")
 
 
     def test_get_message_loads_msg_off_and_msg_acc(self) -> None:

@@ -168,7 +168,7 @@ class RefreshScheduler:
         self.store = store
         self.coordinator = coordinator
         self._config_service = config_service or ConfigService()
-        self._history_limit = int(history_limit) if history_limit is not None else int(self._config_service.load().get("update.history_limit"))
+        self._history_limit = int(history_limit) if history_limit is not None else int(self._config_service.engine_setting("update", "history_limit"))
         self.state_db_path = Path(state_db_path) if state_db_path is not None else (store.root / _SCHEDULER_DB_NAME)
         self.state_db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -407,6 +407,16 @@ class RefreshScheduler:
         return due
 
     def on_startup_or_wake(
+        self,
+        runner: Callable[[str], rc.SourceCapture],
+        *,
+        now: datetime | None = None,
+        poll_wait_hours: float | None = None,
+    ) -> StartupCatchUpResult:
+        with kr.source_operation_lock(self.coordinator.store):
+            return self._on_startup_or_wake_locked(runner, now=now, poll_wait_hours=poll_wait_hours)
+
+    def _on_startup_or_wake_locked(
         self,
         runner: Callable[[str], rc.SourceCapture],
         *,

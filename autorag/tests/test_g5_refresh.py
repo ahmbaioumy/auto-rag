@@ -7,6 +7,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -108,6 +109,35 @@ def test_contract_carries_complete_g4_handoff() -> None:
     assert rc.CacheIdentity.__dataclass_fields__.keys() >= {
         "question", "principal_id", "effective_role_scope", "knowledge_generation", "acl_version", "source_watermarks"
     }
+
+
+def test_source_operation_lock_serializes_two_store_instances(tmp_path: Path) -> None:
+    kr = _kr()
+    first = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    second = ks.KnowledgeStore(_store_settings(tmp_path / "store"))
+    held, release, entered, finished = threading.Event(), threading.Event(), threading.Event(), threading.Event()
+
+    def building() -> None:
+        with kr.source_operation_lock(first):
+            held.set()
+            release.wait()
+
+    def refreshing() -> None:
+        entered.set()
+        with kr.source_operation_lock(second):
+            finished.set()
+
+    build_thread = threading.Thread(target=building)
+    refresh_thread = threading.Thread(target=refreshing)
+    build_thread.start()
+    assert held.wait()
+    refresh_thread.start()
+    assert entered.wait()
+    assert not finished.is_set()
+    release.set()
+    build_thread.join()
+    refresh_thread.join()
+    assert finished.is_set()
 
 
 def test_changed_answer_through_source_path(tmp_path: Path) -> None:
@@ -1360,7 +1390,7 @@ def test_sqlite_source_other_than_the_local_file_is_refused(tmp_path: Path, chan
     cfg["sources"]["sql_connections"] = [{**local, **change}]
     with pytest.raises(cfg_mod.ConfigError) as refused:
         svc._validate_and_build(cfg)
-    assert str(refused.value) == svc.get_message("MSG-SQL-32", server=change.get("server", "local"))
+    assert str(refused.value) == svc.get_message("MSG-SQL-33", server=change.get("server", "local"))  # the SQLite wording
 
 
 def test_run_startup_or_wake_rejects_runner_and_factory_together(tmp_path: Path) -> None:

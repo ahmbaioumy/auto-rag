@@ -107,7 +107,7 @@ async def update_body(ctx: AdminContext, request: Request) -> str:
     running = ""
     if snapshot.get("running_since"):
         running = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-RUNNING", at=_date_time(ctx, snapshot["running_since"])))
-    poll = ctx.config.load().get("update.poll_interval_seconds")
+    poll = ctx.config.engine_setting("update", "poll_interval_seconds")
     attrs = _text(ctx.config, "UI-ADMIN-UPDATE-POLL-ATTRIBUTE", seconds=poll)
     panel = '<section id="update-panel" {}>{}{}<h2>{}</h2>{}{}</section>'.format(
         attrs, running, failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"), _rows(ctx, snapshot["runs"]), active_text)

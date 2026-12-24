@@ -263,10 +263,10 @@ class AppUpdateService:
         daily_time = str(config_service.load().get("refresh.daily_time"))
         config = config_service.load()
         self.supervisor = UpdateSupervisor(self._run, daily_time=daily_time,
-                                           poll_seconds=float(config.get("update.poll_interval_seconds")),
-                                           stop_join_seconds=float(config.get("update.stop_join_seconds")),
-                                           retry_base_seconds=int(config.get("update.retry_base_wait_minutes")) * 60,
-                                           max_attempts_per_day=int(config.get("update.retry_max_tries_per_day")),
+                                           poll_seconds=float(config_service.engine_setting("update", "poll_interval_seconds")),
+                                           stop_join_seconds=float(config_service.engine_setting("update", "stop_join_seconds")),
+                                           retry_base_seconds=int(config_service.engine_setting("update", "retry_base_wait_minutes")) * 60,
+                                           max_attempts_per_day=int(config_service.engine_setting("update", "retry_max_tries_per_day")),
                                            failure_handler=self._record_unhandled_failure)
 
     def _record_unhandled_failure(self, trigger: str, exc: BaseException) -> RefreshRun | bool:
@@ -417,9 +417,8 @@ def build_source_runner(source: kb.KnowledgeSource, store: KnowledgeStore, confi
 def create_update_service(*, store: KnowledgeStore, source: kb.KnowledgeSource | None, pack: Mapping[str, Any] | None,
                           config_service: ConfigService, audit: AuditStore) -> AppUpdateService:
     coordinator = kb.production_coordinator(store, config_service, source=source, pack=pack)
-    cfg = config_service.load()
     scheduler = RefreshScheduler(store, coordinator, config_service=config_service,
-                                 history_limit=int(cfg.get("update.history_limit")))
+                                 history_limit=int(config_service.engine_setting("update", "history_limit")))
     runner = build_source_runner(source, store, config_service, audit, pack, coordinator) if source is not None else None
     return AppUpdateService(store=store, scheduler=scheduler, source=source, runner=runner,
                             config_service=config_service, audit=audit, pack=pack)

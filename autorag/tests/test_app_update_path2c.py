@@ -69,7 +69,9 @@ class Path2cUpdatePolicyTests(unittest.TestCase):
         service = ConfigService()
         for key in ("refresh.daily_time", "update.history_limit", "update.poll_interval_seconds",
                     "update.stop_join_seconds", "update.retry_max_tries_per_day", "update.retry_base_wait_minutes"):
-            self.assertIsNotNone(service.setting_default(key), key)
+            group, name = key.split(".", 1)
+            value = service.setting_default(key) if group == "refresh" else service.engine_setting(group, name)
+            self.assertIsNotNone(value, key)
 
     def test_failure_kind_has_plain_actionable_reason_without_raw_error(self) -> None:
         reason = classify_update_failure("database_unreachable", "private server text")

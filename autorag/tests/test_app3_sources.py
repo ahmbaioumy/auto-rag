@@ -51,6 +51,7 @@ class SourceFromSettings(unittest.TestCase):
         self.assertEqual(source.source_id, "cc_poc")
         connector = source.connect(["calls"])
         self.addCleanup(connector.close)
+        connector.test_connection()  # no query before the read-only check (MSG-SQL-07 otherwise), as every caller does
         self.assertEqual(connector.execute_query("SELECT COUNT(*) AS c FROM calls")[0]["c"], 0)
 
     def test_missing_file_is_refused(self) -> None:
@@ -58,6 +59,17 @@ class SourceFromSettings(unittest.TestCase):
         with self.assertRaises(src.SourceRefused) as caught:
             src.knowledge_source(_Cfg(**{"sources.sql_connections": [entry]}), _SVC, audit=self.audit, egress=None)  # type: ignore[arg-type]
         self.assertEqual(caught.exception.message_id, "MSG-REP-CLI-file-missing")
+
+    def test_sqlite_inside_app_data_is_refused_at_startup(self) -> None:
+        app_data = self.root / "app-data"
+        app_data.mkdir()
+        protected_db = app_data / "users.sqlite"
+        protected_db.write_bytes(self.db.read_bytes())
+        entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(protected_db)}
+        with self.assertRaises(src.SourceRefused) as caught:
+            src.knowledge_source(_Cfg(**{"sources.sql_connections": [entry]}), _SVC, audit=self.audit,
+                                 egress=None, data_root=app_data)  # type: ignore[arg-type]
+        self.assertEqual(caught.exception.message_id, "UI-SOURCE-PROTECTED-PATH")
 
     def test_sql_server_needs_the_locks_open(self) -> None:
         entry = {"id": "s", "server": "127.0.0.1", "database": "d", "username": "u"}
@@ -77,6 +89,7 @@ class SourceFromSettings(unittest.TestCase):
         self.assertEqual(src.answer_tables(_Cfg(), None), ())
         self.assertEqual(set(src.answer_tables(_Cfg(), snap)), {"calls", "agents"})
         self.assertEqual(src.answer_tables(_Cfg(**{"sources.selected_tables": ["CALLS", "other"]}), snap), ("calls",))
+        self.assertEqual(src.answer_tables(_Cfg(**{"sources.selected_tables": [src.NO_TABLES_SELECTED]}), snap), ())
 
 
 if __name__ == "__main__":

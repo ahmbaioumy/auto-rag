@@ -51,12 +51,69 @@ egress:
   max_poll_gap_alert_ms: 500
   min_cidr_prefixlen: 24
   self_test_detect_exit_code: 99
+  # Connect and accept of the guard's own socketpair (Windows self-pipe); an expired one halts the guard.
+  pair_timeout_sec: 2.0
+  # Longest the watchdog (or a socketpair) waits for the lock of the own-connection records.
+  scan_lock_timeout_sec: 10.0
+  # No finished watchdog scan for this long: the guard is not healthy.
+  scan_max_age_sec: 10.0
+  # A loopback client of the web listener may wait this long for the server's accept (a busy event loop).
+  pending_accept_max_sec: 5.0
 
 model_adapter:
   startup_error_tail_chars: 400
 
 audit:
   sentinel_no_port: 0
+
+# Words a database driver puts in its error text, by kind: the source test shows a plain message, never the driver's text.
+connection_errors:
+  login_markers:
+    default: ["login failed", "18456", "cannot open database", "authentication"]
+    topic: source_admin
+  certificate_markers:
+    default: ["certificate", "unknown ca", "hostname mismatch", "tls", "ssl"]
+    topic: source_admin
+
+# Topic: Daily update. Names and ranges: autorag/ui/settings.proposal.yaml
+update:
+  history_limit:
+    default: 50
+    recommended: 50
+    range: [1, 500]
+    topic: daily_update
+  poll_interval_seconds:
+    default: 30
+    recommended: 30
+    range: [1, 300]
+    topic: daily_update
+  stop_join_seconds:
+    default: 1
+    recommended: 1
+    range: [0, 10]
+    topic: daily_update
+  retry_max_tries_per_day:
+    default: 4
+    recommended: 4
+    range: [1, 10]
+    topic: daily_update
+  retry_base_wait_minutes:
+    default: 5
+    recommended: 5
+    range: [1, 120]
+    topic: daily_update
+
+sources_admin:
+  connection_limit:
+    default: 1
+    recommended: 1
+    range: [1, 1]
+    topic: source_admin
+  progress_poll:
+    default: 3
+    recommended: 3
+    range: [1, 30]
+    topic: source_admin
 
 # ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
 # (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
@@ -362,6 +419,25 @@ join_evidence:
   type_families:
     integer: [int, integer, bigint, smallint, tinyint]
     text: [char, nchar, varchar, nvarchar, text, ntext]
+
+answer:
+  max_empty_value_share: 0.05
+  # Topic: answers. Plain name: "Steps to search a day with data for every part". Default 10, recommended 10, range 1-100.
+  # A formula over several fields uses the newest day on which all of them have a value; after this many steps without such a
+  # day the answer says it could not be checked (n10 point D).
+  common_day_search_steps: 10
+  # Topic: answers. Plain name: "Days to look back for missing items of a balance". Default 31, recommended 31, range 1-366.
+  # A balance answer compares the items of its day with every item that had a row in this many days before (n10 point F).
+  # An item without any row in these days counts as ended (closed) and is not counted as missing.
+  stock_lookback_days: 31
+  # Topic: answers. Plain name: "Share of balance items without an entry that stops the answer". Default 0.5, recommended 0.5,
+  # range 0-1. Items without an entry on the day shown are always named with a count; only above this share no number is
+  # given (separate from max_empty_value_share for empty entries; n11 K4).
+  stock_missing_refuse_share: 0.5
+  suggested_measure_limit: 5
+  # Topic: answers. Plain name: "Names listed in a note". Default 5, recommended 5, range 1-20.
+  # A note that lists names (for example groups with entries for only part of the period) names this many, then "and N more".
+  note_name_limit: 5
 
 answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
@@ -770,3 +846,8 @@ app_main:
   egress_block_file: last_egress_block.json
   auth_file: auth_acl.sqlite
   first_admin_token_file: first_admin.token
+  build_shutdown_wait_seconds:
+    default: 10
+    recommended: 10
+    range: [0, 60]
+    topic: source_admin

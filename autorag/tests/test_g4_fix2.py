@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import datetime as dt
 import re
 import sqlite3
 import tempfile
@@ -67,14 +68,21 @@ def _tickets(**more: Any) -> dict:
     return pack
 
 
-class _Setting:
-    """A config service that answers only the metric setting (the factory reads nothing else to build a catalogue)."""
+class _Setting(ConfigService):
+    """The real settings service with only the metric setting changed (the factory also reads the privacy policy from it)."""
 
     def __init__(self, override: list[str]) -> None:
+        super().__init__()
         self.override = override
 
-    def load(self) -> dict:
-        return {"answer.metric_ids": self.override}
+    def load(self):
+        doc = super().load().to_dict()
+        doc["answer"]["metric_ids"] = self.override
+        return self._validate_and_build(doc)
+
+    @staticmethod
+    def engine_setting(section: str, key: str) -> object:
+        return ConfigService().engine_setting(section, key)
 
 
 class ResolveTests(unittest.TestCase):
@@ -175,7 +183,7 @@ class FactoryPackTests(unittest.TestCase):
         engine = self.engine(pack)
         self.assertEqual(engine._catalogue.metrics, ())
         out = engine.answer("What was the ticket close rate in December 2026?", "ann")
-        self.assertEqual((out.text, out.message_id), ("", "MSG-KNW-01"))
+        self.assertEqual((out.text, out.message_id), ("", ae.MSG_NOTHING_FOUND))
         last = self.events()[-1]
         self.assertEqual(len(last["admin_notices"]), 1)
         self.assertIn("support_tickets", last["admin_notices"][0])
@@ -193,6 +201,18 @@ class FactoryPackTests(unittest.TestCase):
         self.assertEqual(tuple(m.metric_id for m in catalogue.metrics), ("OPENED_TOTAL",))
         self.assertEqual(catalogue.admin_notices, ())
 
+    def test_n11_k1_a_waiting_measure_carries_the_column_paths_it_depends_on(self) -> None:
+        # Sol 8: allow obs, deny obs/payroll. Before n11 only the table path src/obs was checked, so "Payroll" was named as waiting
+        payroll = {"id": "PAYROLL", "name": "Payroll", "unit": "count", "active_variant": "v",
+                   "formula_variants": {"v": {"formula": "SUM(payroll)"}}}
+        pack = _tickets(kpis=[*_tickets()["kpis"], payroll], answerable_metrics=["CLOSE_RATE", "PAYROLL"],
+                        standard_fields={"closed": {}, "opened": {}, "payroll": {}})  # payroll is a field without a binding yet
+        catalogue = af.build_catalogue(config_service=_Setting(["CLOSE_RATE", "PAYROLL"]), pack=pack, model=self.model,
+                                       source_id="src", connector=self.connector, gate=self.gate,
+                                       pending_fields={"payroll": "obs.payroll"})
+        paths = {found for term, _, found in catalogue.pending_terms if term == "Payroll"}
+        self.assertEqual(paths, {("src/obs", "src/obs/day", "src/obs/payroll")})
+
     def test_the_audit_row_of_an_answer_is_a_local_event(self) -> None:
         self.engine(_tickets()).answer("What was the ticket close rate in December 2026?", "ann")
         conn = sqlite3.connect(self.audit.db_path)
@@ -208,10 +228,19 @@ class PeriodWordTests(unittest.TestCase):
     def test_relative_periods_are_refused_not_named_as_unknown(self) -> None:
         world = te.World(self)
         for question in ("What was AHT last month?", "What was AHT yesterday?", "What was AHT this week?", "What was AHT last year?",
-                         "What was AHT next quarter?", "What was AHT in Q3?", "What was AHT on Monday?", "What was AHT today?"):
+                         "What was AHT next quarter?", "What was AHT on Monday?"):
             out = world.ask(question)
             self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
-        self.assertEqual(world.sql, [])
+        # a quarter without a year is read like a month name without a year (the last such quarter), no longer refused
+        quarter = world.ask("What was AHT in Q3?")
+        self.assertEqual((quarter.message_id, quarter.period), (ae.MSG_NO_DATA, ("2026-07-01", "2026-10-01")))
+        today = te._TODAY  # "today" is the calendar day (n4): no rows that day, so no figure, only the newest day with data is named
+        out = world.ask("What was AHT today?")
+        self.assertEqual((out.text, out.message_id, out.period),
+                         ("", ae.MSG_NO_DATA, (today.isoformat(), (today + dt.timedelta(days=1)).isoformat())))
+        self.assertEqual([(note.kind, dict(note.values)["latest_day"]) for note in out.answer_notes],
+                         [("latest_available_day", "2026-12-03")])
+        self.assertEqual(world.ask("What was AHT on 2026-12-03?").text, "Average handle time: 66.00 seconds")
 
     def test_a_word_nothing_accounts_for_is_still_named(self) -> None:
         world = te.World(self)
@@ -227,11 +256,12 @@ class PeriodWordTests(unittest.TestCase):
 
 
 class DeepReadTests(unittest.TestCase):
-    def test_23_nothing_found_has_a_text_naming_the_question(self) -> None:
+    def test_23_nothing_found_uses_generic_text_and_visible_measure_names(self) -> None:
         world = te.World(self)
         out = world.ask("What is the zorp policy?")
-        self.assertEqual(out.message_id, "MSG-KNW-01")
-        self.assertIn("zorp", out.message)
+        self.assertEqual(out.message_id, ae.MSG_NOTHING_FOUND)
+        self.assertIn("I don't know a figure for this.", out.message)
+        self.assertNotIn("zorp", out.message)
         self.assertNotIn("{", out.message)
 
     def test_23_an_id_that_needs_no_field_gets_its_text(self) -> None:
@@ -315,6 +345,45 @@ class DeepReadTests(unittest.TestCase):
     def test_30_a_non_ascii_row_rule_value_is_a_plain_string(self) -> None:
         literal = pg._literal("Zo\u00eb")
         self.assertEqual(literal.sql(dialect="sqlite"), "'Zo\u00eb'")
+
+
+class StockGuardTests(unittest.TestCase):
+    def test_stock_member_filter_applies_after_last_day_per_entity(self) -> None:
+        model = mg.Model(
+            tables=(mg.Table("snapshots", ("queue", "day"), time_column="day", time_unit="day", entity_columns=("queue",)),),
+            measures=(mg.Measure("backlog", "snapshots", "level", "semi_additive:last", column_type="int"),),
+            dimensions=(mg.Dimension("status", "snapshots", "status", column_type="nvarchar"),),
+            links=(), time_units=("day",),
+        )
+        request = mg.Request(metric="BACKLOG", formula="SUM(backlog)",
+                             period=(dt.date(2026, 11, 1), dt.date(2026, 12, 1)),
+                             filters=(mg.Filter("status", "Escalated"),))
+        decision = mg.plan_metric(model, request, dialect="sqlite")
+        self.assertTrue(decision.allowed, decision.message)
+        with sqlite3.connect(":memory:") as conn:
+            conn.execute("CREATE TABLE snapshots (queue TEXT, day TEXT, status TEXT, level INTEGER)")
+            conn.executemany("INSERT INTO snapshots VALUES (?, ?, ?, ?)", (
+                ("A", "2026-11-01", "Escalated", 50), ("A", "2026-11-30", "Normal", 0),
+                ("B", "2026-11-01", "Escalated", 3), ("B", "2026-11-30", "Escalated", 2),
+            ))
+            value = conn.execute(decision.sql("sqlite")).fetchone()[0]
+        self.assertEqual(value, 2)
+        unproven = dataclasses.replace(
+            model, tables=(mg.Table("snapshots", ("snapshot_id", "day"), time_column="day", time_unit="day"),))
+        refused = mg.plan_metric(unproven, request, dialect="sqlite")
+        self.assertFalse(refused.allowed)
+
+
+class CompletenessEvidenceTests(unittest.TestCase):
+    def test_unknown_completeness_is_labelled(self) -> None:
+        model = mg.Model(
+            tables=(mg.Table("facts", ("row_id",), completeness="unknown"),),
+            measures=(mg.Measure("amount", "facts", "amount", "additive", column_type="int"),),
+            dimensions=(), links=(),
+        )
+        decision = mg.plan_metric(model, mg.Request(metric="TOTAL", formula="SUM(amount)"), dialect="sqlite")
+        self.assertTrue(decision.allowed, decision.message)
+        self.assertIn("unknown_completeness", decision.notes)
 
 
 if __name__ == "__main__":

@@ -614,6 +614,114 @@
       "weight_licence": null,
       "source_origin": "https://pypi.org/simple",
       "install_mode": "--no-deps (its Requires-Dist huggingface-hub is deliberately NOT installed)"
+    },
+    {
+      "asset_id": "annotated-doc==0.0.4",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "0.0.4",
+      "local_path": "wheelhouse/annotated_doc-0.0.4-py3-none-any.whl",
+      "sha256": "571AC1DC6991C450B25A9C2D84A3705E2AE7A53467B5D111C24FA8BAABBED320",
+      "size_bytes": 5303,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "click==8.3.1",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "8.3.1",
+      "local_path": "wheelhouse/click-8.3.1-py3-none-any.whl",
+      "sha256": "981153A64E25F12D547D3426C367A4857371575EE7AD18DF2A6183AB0545B2A6",
+      "size_bytes": 108274,
+      "code_licence": "BSD-3-Clause",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "fastapi==0.168.0",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "0.168.0",
+      "local_path": "wheelhouse/fastapi-0.168.0-py3-none-any.whl",
+      "sha256": "9F16E57AB409C564C4E344BC40630150A37777F68166E83CAC170EC23617BC98",
+      "size_bytes": 162023,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "jinja2==3.1.6",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "3.1.6",
+      "local_path": "wheelhouse/jinja2-3.1.6-py3-none-any.whl",
+      "sha256": "85ECE4451F492D0C13C5DD7C13A64681A86AFAE63A5F347908DAF103CE6D2F67",
+      "size_bytes": 134899,
+      "code_licence": "BSD-3-Clause",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "markupsafe==3.0.3",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "3.0.3",
+      "local_path": "wheelhouse/markupsafe-3.0.3-cp312-cp312-win_amd64.whl",
+      "sha256": "26A5784DED40C9E318CFC2BDB30FE164BDB8665DED9CD64D500A34FB42067B1C",
+      "size_bytes": 15105,
+      "code_licence": "BSD-3-Clause",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "opentelemetry-api==1.46.2",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "1.46.2",
+      "local_path": "wheelhouse/opentelemetry_api-1.46.2-py3-none-any.whl",
+      "sha256": "FABDE235081AFC2C5A5203D5DF75E15297720295C423A6258AC729B60D6AC15E",
+      "size_bytes": 66146,
+      "code_licence": "Apache-2.0",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "sniffio==1.3.1",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "1.3.1",
+      "local_path": "wheelhouse/sniffio-1.3.1-py3-none-any.whl",
+      "sha256": "2F6DA418D1F1E0FDDD844478F41680E794E6051915791A034FF65E5F100525A2",
+      "size_bytes": 10235,
+      "code_licence": "MIT / Apache-2.0",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "starlette==1.6.0",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "1.6.0",
+      "local_path": "wheelhouse/starlette-1.6.0-py3-none-any.whl",
+      "sha256": "A86DD39D14BB45F85A3D18525215A9EF0CFD1F192AC793220E72598C90335F0C",
+      "size_bytes": 75969,
+      "code_licence": "BSD-3-Clause",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "uvicorn==0.30.3",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "0.30.3",
+      "local_path": "wheelhouse/uvicorn-0.30.3-py3-none-any.whl",
+      "sha256": "94A3608DA0E530CEA8F69683AA4126364AC18E3826B6630D1A65F4638AADE503",
+      "size_bytes": 62760,
+      "code_licence": "BSD-3-Clause",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
     }
   ]
 }

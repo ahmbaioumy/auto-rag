@@ -117,6 +117,11 @@ class SensitivePolicy:
         self._mask_token = str(mask_token)
 
     @property
+    def mask_token(self) -> str:
+        """The text `mask_text` puts where it took a value out (`discovery_catalog.mask_token`)."""
+        return self._mask_token
+
+    @property
     def floor_whole_tokens(self) -> tuple[str, ...]:
         """Floor words that count only as a whole word of the column name (so "pin" never matches "shipping")."""
         return self._floor_whole_tokens

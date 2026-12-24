@@ -13,6 +13,7 @@ Which repair makes each test green (RED before it):
   * DependencyFunction (path limit) ................ B2 (the planner's step limit; reached = None = refused)
   * NameHiddenAfterTheStart ........................ B3 with A5 (hidden names read per answer, one pass for every refusal)
   * PermutedDataRefreshRuleBroken .................. B4 (no digest: not measured = withdrawn and waiting for the admin)
+  * ProductionRefreshKeepsValidBinding ............. B4 (the build/refresh measures again before it publishes)
   * ScheduledRefreshKeepsProof ..................... B4/C2 (the start/wake refresh measures again before it publishes)
   * OneProductionCoordinator ....................... C2 (one function builds the production coordinator)
   * CaptureCarriesItsOwnData ....................... C1 (hidden values, columns and watermark fields travel in the capture)
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import sqlite3
 import tempfile
 import unittest
@@ -145,7 +147,9 @@ class PendingMeasureWithDimensionOfAnotherTable(unittest.TestCase):
         unknown = self.answers.ask("cid", "c", "What is quorble sales?")
         self.assertNotEqual(out.message_id, _WAITING, out)
         self.assertEqual(out.message_id, unknown.message_id)
-        self.assertEqual(out.message, unknown.message.replace("quorble", "cross"))  # the same reply; only the user's own words differ
+        # The reply repeats the asked words; apart from them it is exactly the reply to a word nobody knows.
+        self.assertEqual(out.message, unknown.message.replace("quorble", "cross"))
+        self.assertEqual(out.text, unknown.text)
 
 
 class LiteralEqualToADimensionId(unittest.TestCase):
@@ -365,6 +369,45 @@ class OneProductionCoordinator(unittest.TestCase):
         self.assertEqual(found, ["knowledge_build.py"])
 
 
+class ScheduledRefreshKeepsProof(unittest.TestCase):
+    """C2: the REAL start/wake entry (run_startup_or_wake -> scheduler -> coordinator) measures the proof again."""
+
+    def setUp(self) -> None:
+        self.app = _App(self)
+        self.app.build()
+        self.app.confirm_review()
+
+    def _wake(self) -> None:
+        coordinator = kref.RefreshCoordinator(self.app.store, config_service=self.app.svc)
+        scheduler = rs.RefreshScheduler(self.app.store, coordinator, config_service=self.app.svc)
+        scheduler.register_schedule(SRC, next_due_at=datetime.now(timezone.utc) - timedelta(hours=1))
+        result = rs.run_startup_or_wake(
+            self.app.store.root, config_service=self.app.svc, source=self.app.source, pack=self.app.pack,
+            runner_factory=lambda coord, _svc: (lambda _sid: _scan_capture(self.app, coord)))
+        self.assertTrue(result.publications[SRC].published, result)
+
+    def test_valid_binding_stays(self) -> None:
+        before = self.app.store.active_generation()
+        self._wake()
+        self.assertGreater(self.app.store.active_generation(), before)
+        self.assertIn("gross", _bound(self.app))
+        _gate, _entry, answers = self.app.parts()
+        self.assertIn(self.app.total("invoice", "gross"), _numbers(answers.ask("ann", "c", _GROSS_Q).text))
+
+    def test_broken_rule_is_withdrawn(self) -> None:
+        _break_rule(self.app)
+        self._wake()
+        self.assertNotIn("gross", _bound(self.app))
+
+
+class OneProductionCoordinator(unittest.TestCase):
+    def test_only_one_place_builds_it(self) -> None:
+        root = Path(app_main.__file__).parent
+        found = [path.name for path in (root / "app_main.py", *sorted((root / "engine").glob("*.py")))
+                 for _ in range(path.read_text(encoding="utf-8").count("RefreshCoordinator("))]
+        self.assertEqual(found, ["knowledge_build.py"])
+
+
 class LastCheckTime(unittest.TestCase):
     def setUp(self) -> None:
         self.app = _App(self)
@@ -403,18 +446,31 @@ class TwoOverlappingCaptures(unittest.TestCase):
 class OlderStoredSnapshot(unittest.TestCase):
     """WO-APP10 G1: a snapshot stored before the model gained fields is still read; a changed one is still refused."""
 
-    FIXTURE = Path(__file__).parent / "fixtures" / "g3" / "fixture_snapshot.json"  # stored before the type-inference fields
+    FIXTURE = Path(__file__).parent / "fixtures" / "g3" / "fixture_snapshot.json"
+    ADDED = ("declared_type_name", "type_inferred", "type_inference_mixed", "type_inference_shares")
+    OLDER_HASH = "eecd09c31665d33a8a49b80c1f5b68e6c7bf378f3fbc8adc0aef89bc0844613d"  # the file as stored before those fields
+
+    def _older(self) -> dict:
+        """Today's fixture in the form it was stored in before the type-inference fields (the old hash proves it is that file)."""
+        stored = six.json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        for table in stored["tables"]:
+            for column in table["columns"]:
+                for name in self.ADDED:
+                    del column[name]
+        stored["content_sha256"] = self.OLDER_HASH
+        body = {k: v for k, v in stored.items() if k not in ("content_sha256", "hash_source")}
+        raw = six.json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), self.OLDER_HASH)  # control: really the older file
+        return stored
 
     def test_the_file_as_stored_is_what_the_hash_covers(self) -> None:
-        stored = six.json.loads(self.FIXTURE.read_text(encoding="utf-8"))
-        self.assertNotIn("type_inferred", stored["tables"][0]["columns"][0])  # control: really the older form
-        read = discovery.read_snapshot(self.FIXTURE.read_bytes())
+        read = discovery.read_snapshot(six.json.dumps(self._older()).encode("utf-8"))
         self.assertEqual(read.content_sha256, discovery.snapshot_content_sha256(read))
         self.assertEqual(discovery.read_snapshot(read).content_sha256, read.content_sha256)  # reading it again works
 
     def test_a_changed_file_is_still_refused(self) -> None:
         for change in ({"sensitive": True}, {"name": "other"}, {"type_inferred": True}):
-            stored = six.json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+            stored = self._older()
             stored["tables"][0]["columns"][0].update(change)
             with self.assertRaises(discovery.SnapshotHashMismatchError, msg=change):
                 discovery.read_snapshot(stored)

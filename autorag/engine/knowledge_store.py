@@ -289,46 +289,6 @@ class KnowledgeStore:
     def _poll_seconds(self) -> float:
         return self.settings.rename_retry_wait_ms / 1000.0
 
-    @contextmanager
-    def coordination_lock(self) -> Iterator[None]:
-        """Cross-process lock shared by source builds, refreshes, and live answers."""
-        key = str(self.operation_lock_path.resolve())
-        with _OPERATION_LOCKS_GUARD:
-            local_lock = _OPERATION_LOCKS.setdefault(key, threading.RLock())
-        with local_lock:
-            depths = getattr(_OPERATION_DEPTH, "paths", None)
-            if depths is None:
-                depths = {}
-                _OPERATION_DEPTH.paths = depths
-            if depths.get(key, 0):
-                depths[key] += 1
-                try:
-                    yield
-                finally:
-                    depths[key] -= 1
-                return
-            try:
-                fd = os.open(self.operation_lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
-            except OSError as exc:
-                raise StoreRefusedError(_MSG_LOCK_BUSY) from exc
-            deadline = time.monotonic() + self.settings.commit_lock_wait_sec
-            while True:
-                try:
-                    self._os_lock(fd)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        os.close(fd)
-                        raise StoreRefusedError(_MSG_LOCK_BUSY)
-                    time.sleep(self._poll_seconds())
-            depths[key] = 1
-            try:
-                yield
-            finally:
-                depths.pop(key, None)
-                self._os_unlock(fd)
-                os.close(fd)
-
     def _kill_point(self, step: int) -> None:
         if self.kill_hook is not None:
             self.kill_hook(step)
@@ -704,6 +664,46 @@ class KnowledgeStore:
                 if held.committed:
                     raise StoreRefusedError(_MSG_POST_COMMIT) from exc
                 raise
+
+    @contextmanager
+    def coordination_lock(self) -> Iterator[None]:
+        """Cross-process lock shared by source builds, refresh publication, and connection changes."""
+        key = str(self.operation_lock_path.resolve())
+        with _OPERATION_LOCKS_GUARD:
+            local_lock = _OPERATION_LOCKS.setdefault(key, threading.RLock())
+        with local_lock:
+            depths = getattr(_OPERATION_DEPTH, "paths", None)
+            if depths is None:
+                depths = {}
+                _OPERATION_DEPTH.paths = depths
+            if depths.get(key, 0):
+                depths[key] += 1
+                try:
+                    yield
+                finally:
+                    depths[key] -= 1
+                return
+            try:
+                fd = os.open(self.operation_lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
+            except OSError as exc:
+                raise StoreRefusedError(_MSG_LOCK_BUSY) from exc
+            deadline = time.monotonic() + self.settings.commit_lock_wait_sec
+            while True:
+                try:
+                    self._os_lock(fd)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        os.close(fd)
+                        raise StoreRefusedError(_MSG_LOCK_BUSY)
+                    time.sleep(self._poll_seconds())
+            depths[key] = 1
+            try:
+                yield
+            finally:
+                depths.pop(key, None)
+                self._os_unlock(fd)
+                os.close(fd)
 
     # ---- file helpers ------------------------------------------------------------
 
