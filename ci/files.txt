@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-3b-3 (from app-join bfca27bacd880478616de0fdb9ea5d6bfc7f30c1)
+ALL
