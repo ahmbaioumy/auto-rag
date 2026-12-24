@@ -200,6 +200,20 @@ def _with_goals(world: World) -> None:
     world.engine._catalogue = dataclasses.replace(catalogue, model=model, metrics=(*catalogue.metrics, metric))
 
 
+def _with_balances(world: World) -> None:
+    """n9: a stock measure (balance per account, the last value of the period) in its own table."""
+    catalogue = world.engine._catalogue
+    table = mg.Table("bal", ("account_id", "day"), time_column="day", time_unit="day", label="balance", entity_columns=("account_id",))
+    model = dataclasses.replace(
+        catalogue.model, tables=(*catalogue.model.tables, table),
+        measures=(*catalogue.model.measures, mg.Measure("balance", "bal", "balance", column_type="real", additivity="semi_additive:last")))
+    metric = mb.MetricSpec("BAL", "v", "SUM(balance)", None, ("balance",), "", "Balance")
+    world.engine._catalogue = dataclasses.replace(catalogue, model=model, metrics=(*catalogue.metrics, metric))
+
+
+_BAL_SQL = ("CREATE TABLE bal (account_id TEXT, day TEXT, balance REAL)",)
+
+
 class EndToEndTests(unittest.TestCase):
     def test_breakdown_collapses_raw_spellings_and_uses_weighted_ratio_parts(self) -> None:
         world = World(self, values=("Tier1", "TIER1", "Tier1 ", "Tier2"),
@@ -582,6 +596,27 @@ class EndToEndTests(unittest.TestCase):
         none = only_later.ask("What is the latest AHT?")  # only rows after today: no data up to today, and the later rows noted
         self.assertEqual((none.text, none.message_id), ("", "MSG-SEM-15"))
         self.assertTrue(any(note.kind == "rows_after_today" for note in none.answer_notes), none.answer_notes)
+
+    def test_n9_3_latest_stock_notes_accounts_without_a_row_on_the_newest_day(self) -> None:
+        # A=100 and B=50 on 12-21; the 12-22 load so far has only B=55. Before n9 "latest balance" was 55 for 2026-12-22 without
+        # a note. 1 of 2 accounts missing is above the 5% limit: no number, the day before is offered
+        world = World(self, extra_sql=(*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-21', 100), ('B', '2026-12-21', 50), "
+                                                  "('B', '2026-12-22', 55)"), extra_tables=("bal",))
+        _with_balances(world)
+        out = world.ask("What is the latest balance?")
+        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), out.answer_notes)
+        notes = {note.kind: (note.message_id, dict(note.values)) for note in out.answer_notes}
+        self.assertEqual(notes["stock_entities_missing"], ("MSG-SEM-30", {"missing": 1, "entities": 2, "day": "2026-12-22"}))
+        self.assertEqual(notes["ask_previous_day"], ("MSG-SEM-31", {"day": "2026-12-21"}))
+        self.assertNotIn("A", [value for _, values in notes.values() for value in values.values()])  # counts only, no names
+        # 1 of 21 accounts missing (4.8%, under the limit): the number is shown with the note
+        rows = ", ".join([f"('A{n}', '2026-12-21', 10)" for n in range(21)] + [f"('A{n}', '2026-12-22', 10)" for n in range(20)])
+        small = World(self, extra_sql=(*_BAL_SQL, f"INSERT INTO bal VALUES {rows}"), extra_tables=("bal",))
+        _with_balances(small)
+        shown = small.ask("What is the latest balance?")
+        self.assertEqual((shown.message_id, shown.period), (None, ("2026-12-22", "2026-12-23")))
+        note = next(note for note in shown.answer_notes if note.kind == "stock_entities_missing")
+        self.assertEqual(dict(note.values), {"missing": 1, "entities": 21, "day": "2026-12-22"})
 
     def test_today_is_calendar_day_and_names_latest_data_day_when_empty(self) -> None:
         world = World(self)
