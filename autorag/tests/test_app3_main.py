@@ -93,7 +93,8 @@ class AppMainTests(unittest.TestCase):
         self.assertEqual(server.parts.answers.ask("ann", "c1", "What is AHT?").message_id, "MSG-REP-CLI-need-source")
 
     def test_sqlite_source_builds_the_first_generation(self) -> None:
-        db = self.root / "cc.sqlite"
+        db = self.root.parent / (self.root.name + "-cc.sqlite")  # outside the app's data folder (files in it are refused)
+        self.addCleanup(lambda: db.unlink(missing_ok=True))
         conn = sqlite3.connect(db)
         conn.execute("CREATE TABLE calls (call_id INTEGER PRIMARY KEY, handled INTEGER)")
         conn.executemany("INSERT INTO calls VALUES (?, ?)", [(i, i % 3) for i in range(1, 30)])
@@ -195,9 +196,9 @@ class AppMainTests(unittest.TestCase):
 
         code, _steps, _logs = self._run(cfg, svc)
         self.assertEqual(code, 0)
-        answers = self.servers[-1].parts.answers
-        self.assertEqual(answers._entry.store.active_generation(), previous)
-        self.assertEqual(answers._entry.pin(None).generation, previous)
+        parts = self.servers[-1].parts  # the app is closed again, so its own entry point, not the closed answers
+        self.assertEqual(parts.store.active_generation(), previous)
+        self.assertEqual(parts.entrypoint.pin(None).generation, previous)
 
     def test_close_engines_uses_answer_counter_without_operation_lock(self) -> None:
         import inspect

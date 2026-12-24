@@ -155,10 +155,12 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
 def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_token: str = "", *, poll_seconds: int | None = None) -> str:
     t = lambda key, **values: escape(messages(key, **values))
     status = t(str(state.get("step_text") or "UI-SOURCE-BUILD-IDLE"))
+    if not state.get("state"):  # nothing has run yet: no counts, no starter, no time
+        return '<div id="source-build-progress"><p>{}</p></div>'.format(status)
     counts = t("UI-SOURCE-PROGRESS-COUNTS", done=state.get("done", 0), total=state.get("total", 0),
                tables_done=state.get("tables_done", 0), tables_total=state.get("tables_total", 0),
                figures=state.get("figures", 0))
-    started = t("UI-SOURCE-PROGRESS-STARTED-BY", admin=state.get("started_by") or "UI-UNKNOWN")
+    started = t("UI-SOURCE-PROGRESS-STARTED-BY", admin=state.get("started_by") or messages("UI-UNKNOWN"))
     elapsed = t("UI-SOURCE-PROGRESS-ELAPSED", seconds=state.get("elapsed_seconds", 0))
     trigger = (' hx-get="/admin/sources/state" hx-trigger="every {}s" hx-swap="outerHTML"'.format(poll_seconds)
                if state.get("state") == "running" and poll_seconds is not None else "")

@@ -55,7 +55,7 @@ def redact(text: object) -> str:
 
 
 def say(text: str) -> None:
-    print(redact(text), flush=True)
+    print(redact(text).encode("ascii", "backslashreplace").decode("ascii"), flush=True)  # the runner console is cp1252
 
 
 # ---- invented data -----------------------------------------------------------------------------------------------------------
@@ -576,6 +576,7 @@ def kill_first_build(run: Run, app: App, url: str, database: Path, work: Path, s
     from autorag.engine.config import ConfigService
 
     old = os.environ.get("LOCALAPPDATA", "")
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(old) / "ms-playwright"))  # the browsers stay where they are
     os.environ["LOCALAPPDATA"] = str(work / "second-install")
     try:
         write_settings(settings)

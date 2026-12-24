@@ -156,9 +156,9 @@ class BuildKnowledge(unittest.TestCase):
             def build_structure_capture(self, *args: Any, **kwargs: Any):
                 return self.real.build_structure_capture(*args, **kwargs)
 
-            def publish(self, captures: Any, run_id: str):
+            def publish(self, captures: Any, run_id: str, **kwargs: Any):
                 observed.extend(capture.proof is not None for capture in captures)
-                return self.real.publish(captures, run_id)
+                return self.real.publish(captures, run_id, **kwargs)
 
         with patch.object(kb, "production_coordinator",
                           side_effect=lambda *args, **kwargs: Coordinator(factory(*args, **kwargs))):
@@ -247,7 +247,8 @@ class BuildKnowledge(unittest.TestCase):
         gate.check.return_value.allowed = True
         gate.epoch.return_value = "1"
         engine, _entrypoint, _admin = app_main.build_source_components(
-            self.source, store=self.store, config=self.cfg, config_service=self.svc, pack=pack, egress=None, audit=None,
+            self.source, store=self.store, config=self.cfg, config_service=self.svc, pack=pack, egress=MagicMock(),
+            audit=MagicMock(),
             gate=gate, auth=MagicMock())
         questions = ("What is total gross?", "What is total password?")
 

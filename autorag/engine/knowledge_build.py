@@ -29,7 +29,7 @@ from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import source_review as sr
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import NO_TABLES_SELECTED, ConfigService, EngineConfig
+from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.knowledge_store import KnowledgeStore, PublishResult
 from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
 
@@ -167,7 +167,7 @@ def _build_knowledge_locked(
                 if not status.ok:
                     raise ConnectorSecurityError(status.message)
                 configured_tables = cfg.get("sources.selected_tables") or []
-                selected_tables = () if NO_TABLES_SELECTED in configured_tables else configured_tables or None
+                selected_tables = configured_tables or None  # the "none chosen" marker names no table, so nothing is read
                 snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=cfg,
                                           audit_store=audit_store, selected_tables=selected_tables,
                                           write_output=False)

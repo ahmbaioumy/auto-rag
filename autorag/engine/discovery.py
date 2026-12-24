@@ -313,7 +313,6 @@ class _Scanner:
     ) -> None:
         self.catalog, self.factory, self.svc, self.cfg, self.audit = catalog, factory, svc, config, audit_store
         # Selection acts before profiling: a table outside it is never assembled, so it is never profiled or sampled.
-        self.selection_limited = selected_tables is not None
         self.selected = [str(t).strip() for t in (selected_tables or []) if str(t).strip()]
         self.write_output = write_output
         self.dialect = "sqlite" if catalog.dialect == "sqlite" else "tsql"
@@ -363,7 +362,7 @@ class _Scanner:
         return _norm_ident(sel) in (_norm_ident(f"{schema}.{name}"), _norm_ident(name))
 
     def is_selected(self, schema: str, name: str) -> bool:
-        return not self.selection_limited or any(self._sel_match(s, schema, name) for s in self.selected)
+        return not self.selected or any(self._sel_match(s, schema, name) for s in self.selected)
 
     def spot_missing_selection(self, tables: list[TableInfo]) -> None:
         """A selected table that is not a table with visible columns for this login is a blind spot (refresh: incomplete)."""
@@ -1163,7 +1162,7 @@ def scan(
 ) -> Snapshot:
     """Run the two-phase structure scan and return a snapshot that holds no sensitive value.
 
-    `selected_tables=None` means every table; an explicit empty sequence means no table. A supplied selection limits tables BEFORE profiling; `write_output=False` writes no file
+    `selected_tables` (None/empty = all) limits the tables BEFORE profiling; `write_output=False` writes no file
     (the refresh path stores the snapshot only inside a published generation)."""
     svc = config_service or ConfigService()
     cfg = config or svc.load()

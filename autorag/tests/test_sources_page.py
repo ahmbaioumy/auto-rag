@@ -167,7 +167,7 @@ class SourcesControllerTests(unittest.TestCase):
         from autorag.engine.sql_connector import ConnectionStatus
 
         service = Mock()
-        service.engine_setting.side_effect = lambda group, key: ({"default": 1} if key == "connection_limit" else
+        service.engine_setting.side_effect = lambda group, key: (1 if key == "connection_limit" else
                                                                  3 if key == "catalog_page_rows" else "U")
         connector = Mock()
         connector.test_connection.return_value = ConnectionStatus(True, "sql_server", True, True, "ok")
@@ -191,7 +191,7 @@ class SourcesControllerTests(unittest.TestCase):
         loaded = Mock()
         loaded.get.side_effect = lambda key: current[key]
         service.load.return_value = loaded
-        service.engine_setting.side_effect = lambda group, key: ({"default": 1} if key == "connection_limit" else
+        service.engine_setting.side_effect = lambda group, key: (1 if key == "connection_limit" else
                                                                  "test-source-service")
         service.save.side_effect = lambda updates: current.update({
             "sources.sql_connections": updates["sources"].get("sql_connections", current["sources.sql_connections"]),
@@ -238,6 +238,16 @@ class SourcesControllerTests(unittest.TestCase):
         self.assertNotIn(LONG_WORD, str(caught.exception))
         service.save.assert_not_called()
         vault.delete_password.assert_not_called()
+
+    def test_starting_a_build_keeps_the_connection_checks_and_table_choices(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        controller = SourcesController(Mock())
+        controller._state = {"connection_checks": {"sales": {"ok": True}}, "table_choices": {"sales": ["a"]}}
+        controller._run_build = controller._run_lock.release
+        controller.start_build("admin")
+        self.assertEqual(controller.state()["connection_checks"], {"sales": {"ok": True}})
+        self.assertEqual(controller.state()["table_choices"], {"sales": ["a"]})
 
     def test_save_requires_a_successful_test_of_the_same_values(self) -> None:
         from autorag.ui.sources_pages import SourcesController
@@ -307,7 +317,7 @@ class SourcesControllerTests(unittest.TestCase):
         service = Mock()
         cfg = __import__("autorag.engine.config", fromlist=["ConfigService"]).ConfigService().load()
         service.load.return_value = cfg
-        service.engine_setting.side_effect = lambda group, key: {"default": 1} if key == "connection_limit" else "test"
+        service.engine_setting.side_effect = lambda group, key: 1 if key == "connection_limit" else "test"
         with tempfile.TemporaryDirectory() as tmp:
             store = Mock(root=__import__("pathlib").Path(tmp))
             store.active_generation.return_value = 5
@@ -345,7 +355,7 @@ class SourcesControllerTests(unittest.TestCase):
         loaded = Mock()
         loaded.get.side_effect = lambda key: current[key]
         service.load.return_value = loaded
-        service.engine_setting.side_effect = lambda group, key: ({"default": 1} if key == "connection_limit" else
+        service.engine_setting.side_effect = lambda group, key: (1 if key == "connection_limit" else
                                                                  "test-service")
         service.save.side_effect = lambda updates: current.update({
             "sources.sql_connections": updates["sources"].get("sql_connections", current["sources.sql_connections"]),
@@ -367,11 +377,12 @@ class SourcesControllerTests(unittest.TestCase):
 
 class SourcesAdminRouteTests(unittest.TestCase):
     def setUp(self) -> None:
+        from autorag.tests.test_app6_integrated import _PASSWORD
         from autorag.tests.test_app8_admin_users import AdminWorld
         from autorag.ui.server import create_app
 
         self.world = AdminWorld(self, confirmed=False)
-        self.world.app.auth.create_user("bob", "Temporary password 12", roles=("admin",), must_change=False)
+        self.world.app.auth.create_user("bob", _PASSWORD, roles=("admin",), must_change=False)
         self.controller = __import__("autorag.ui.sources_pages", fromlist=["SourcesController"]).SourcesController(
             self.world.app.svc, probe=Mock(return_value={"ok": True}), store=self.world.app.store)
         _gate, _entry, answers = self.world.app.parts()
@@ -379,6 +390,13 @@ class SourcesAdminRouteTests(unittest.TestCase):
                          admin=self.world.knowledge, sources=self.controller)
         app.state.bound_port = 8000
         self.world.web = app
+
+    def _shown(self, key: str) -> str:
+        """The text as the page shows it."""
+        from html import escape
+        from autorag.ui.server import _text
+
+        return escape(_text(self.world.app.svc, key))
 
     def test_every_sources_route_uses_the_admin_and_origin_guard(self) -> None:
         from autorag.tests.test_app8_admin_users import _EVIL, _HOST
@@ -402,6 +420,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         from autorag.tests.test_app8_admin_users import _HOST, _POST
 
         admin = self.world.signed_in("ada")
+        self.world.app.svc.save({"sources": {"sql_connections": []}})  # one database per installation: none yet
         self.controller.vault = Mock()
         result = self.world.post(admin, "/admin/sources/connect", {"name": "Sales", "dialect": "sql_server",
                                                                  "server": "127.0.0.1", "database": "sales",
@@ -421,7 +440,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
                                                                      "server": "127.0.0.1", "database": "sales",
                                                                      "username": "private-user", "password": HIDDEN_WORD}, _POST)
         self.assertEqual(result.status_code, 200)
-        self.assertIn("UI-SOURCE-TEST-UNREACHABLE", result.text)
+        self.assertIn(self._shown("UI-SOURCE-TEST-UNREACHABLE"), result.text)
         self.assertNotIn("private-user", str(self.world.audit()))
         self.assertNotIn("private-secret", str(self.world.audit()))
         self.assertIn("source_connect_failed", str(self.world.audit()))
@@ -443,7 +462,8 @@ class SourcesAdminRouteTests(unittest.TestCase):
         for path in paths:
             result = self.world.post(admin, "/admin/sources/connect", {"name": "Blocked", "dialect": "sqlite",
                                                                          "database": str(path)}, _POST)
-            self.assertIn("UI-SOURCE-PATH-", result.text)
+            self.assertTrue(any(self._shown(key) in result.text for key in
+                                ("UI-SOURCE-PATH-REFUSED", "UI-SOURCE-PROTECTED-PATH")), str(path))
 
     def test_two_admins_can_open_the_page_concurrently(self) -> None:
         from autorag.tests.test_app8_admin_users import _HOST

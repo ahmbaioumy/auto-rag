@@ -28,6 +28,7 @@ from autorag.ui.server import _text
 
 
 _SERVICE_SEPARATOR = ":"
+_WINDOWS_STUB_DATA_ERROR = 1783  # what CredWrite answers when the password is longer than Windows stores
 _LOG = logging.getLogger("autorag.ui.sources")
 
 
@@ -291,7 +292,11 @@ class SourcesController:
         if entry["dialect"] == "sqlite":
             entry["server"] = "local"
         if entry["dialect"] == "sql_server" and not keep_saved_password:
-            self._vault_set(self._vault_service(credential_id), str(entry["username"]), secret)
+            try:
+                self._vault_set(self._vault_service(credential_id), str(entry["username"]), secret)
+            except Exception as exc:  # nothing is saved yet: the old connection stays as it was
+                too_long = getattr(exc, "winerror", None) == _WINDOWS_STUB_DATA_ERROR
+                raise SourceOperationError("UI-SOURCE-PW-TOO-LONG" if too_long else "UI-SOURCE-PW-STORE-FAILED", exc) from exc
         connections.append(entry)
         was_active = bool(previous is not None and str(previous.get("id") or "") == active_before)
         same_database = bool(previous is not None and self.same_database(previous, entry))
@@ -494,7 +499,8 @@ class SourcesController:
         try:
             self._stop.clear()
             with self._lock:
-                self._state = {"state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
+                kept = {key: self._state[key] for key in ("connection_checks", "table_choices") if key in self._state}
+                self._state = {**kept, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
                                "done": 0, "total": len(kb.STEPS), "tables_done": 0, "tables_total": 0, "figures": 0,
                                "started_at": datetime.now(timezone.utc).isoformat(),
                                "previous_generation": self.store.active_generation() if self.store is not None else None,
