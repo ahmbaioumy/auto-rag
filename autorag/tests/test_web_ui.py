@@ -362,10 +362,14 @@ class WebUiTests(unittest.TestCase):
             ("GET", "/password-change"), ("POST", "/password-change"), ("POST", "/logout"),
             ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"),
         }
+        admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
+                       "/admin/roles/create", "/admin/rights", "/admin/data/confirm")
+        admin_gets = ("/admin", "/admin/users", "/admin/data")
+        expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
                          for method in route.methods - {"HEAD", "OPTIONS"}}
         self.assertEqual(actual_routes, expected_routes)
-        client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+        client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False, client=("127.0.0.1", 50123))
         saved_session = self.login(client)
         saved_csrf = client.cookies["csrf"]
         client.post("/logout", data={"csrf_token": saved_csrf}, headers=self.headers())
@@ -375,6 +379,7 @@ class WebUiTests(unittest.TestCase):
             ("POST", "/ask", {"question": "x"}),
             ("POST", "/password-change", {"current_password": "old", "password": "new", "confirm": "new"}),
             ("POST", "/logout", {}),
+            ("GET", "/", None), *(("GET", path, None) for path in admin_gets), *(("POST", path, {}) for path in admin_posts),
         )
         for method, path, fields in routes:
             with self.subTest(method=method, path=path):
