@@ -48,6 +48,7 @@ MSG_NOTHING_FOUND = "MSG-KNW-01"
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
 MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_NO_DATA = "MSG-SEM-15"
+MSG_NO_LATEST = "MSG-SEM-19"  # a latest/now question and no period applied: no number
 MSG_UNCONFIRMED = "MSG-KNW-04"  # {subject}: "... nobody has confirmed it. Ask your admin to confirm it." (nearest kit text)
 _SCOPE, _NO_FILTERS, _ALL_DATES, _DEFAULT_PERIOD = "MSG-SEM-11", "MSG-SEM-12", "MSG-SEM-13", "MSG-SEM-14"
 _ROW_LIMITED = "MSG-SEM-16"
@@ -369,7 +370,7 @@ class AnswerEngine:
                     out = stop.answer
                     if not out.resources and call.resources:  # B1: a refusal made once the dependencies are known carries them
                         out = replace(out, resources=call.resources)
-                out = self._hidden_now_pass(self._worded(out))
+                out = self._hidden_now_pass(self._worded(self._latest_guard(question, out)))
             except Exception as error:
                 self._record_failure(principal_id, error, call)  # a connector, egress or store failure is written down, then still raised
                 raise
@@ -377,6 +378,16 @@ class AnswerEngine:
             return out
         finally:
             self._tls.catalogue = None
+
+    @staticmethod
+    def _latest_guard(question: str, out: Answer) -> Answer:
+        """The ONE check, after every path (fresh, cached, model-worded) and before the answer leaves the engine: a question for
+        the latest/current value releases no number unless a period the USER asked for was applied."""
+        if out.message_id or (out.period is not None and not out.period_default) or not language.load().asks_for_latest(question):
+            return out
+        if out.filters is None and not any(ch.isdigit() for ch in out.text):  # a text without a number (a definition) stays
+            return out
+        return Answer(out.kind, message_id=MSG_NO_LATEST, resources=out.resources)
 
     def _on_generation(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                        filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call) -> Answer:
@@ -951,6 +962,7 @@ class AnswerEngine:
         spans = list(call.consumed)
         spans += language.phrase_spans(question, route.identifiers, spans)
         lang = language.load()
+        spans += language.phrase_spans(question, [w for w in lang.latest_words if " " in w], spans)  # "most recent", "so far"
         return language.rest_of(language.blank(question, spans), words=(*lang.filler_words, *lang.document_words, *lang.latest_words),
                                 signs=lang.filler_signs)
 

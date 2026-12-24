@@ -159,7 +159,13 @@ def main(out_dir: str) -> int:
             page.fill("#confirm", passwords["admin"])
             with page.expect_navigation():
                 page.click("button[type=submit]")
-            rs.add_plain_user(passwords["first"])
+            def submit(target, selector: str) -> None:
+                with target.expect_navigation():
+                    target.click(selector)
+
+            sign_in(page, url, rs.ADMIN_USER, passwords["admin"])
+            rs.add_plain_user(page, url, passwords["first"], submit)  # on the administrator's own pages
+            context.clear_cookies()
             done = subprocess.run([sys.executable, "-m", "autorag.app_main", "--confirm-review"], cwd=rs.REPO, capture_output=True,
                                   text=True, timeout=180, env=dict(os.environ, PYTHONPATH=str(rs.REPO)))
             check("review confirmed", done.returncode == 0, (done.stdout + done.stderr)[-300:])
