@@ -122,6 +122,12 @@ def pending_fields(review: Mapping[str, Any], accepted_review: Mapping[str, Any]
     return frozenset(f for f, place in (review.get("bindings") or {}).items() if done.get(f) != place)
 
 
+def pending_places(review: Mapping[str, Any], accepted_review: Mapping[str, Any]) -> dict[str, str]:
+    """`pending_fields` with the proposed place of each ("table.column", the table as plans spell it)."""
+    waiting = pending_fields(review, accepted_review)
+    return {str(f): str(place) for f, place in (review.get("bindings") or {}).items() if f in waiting}
+
+
 def review_item(review: Mapping[str, Any]) -> km.KnowledgeItem:
     source_id = str(review["source_id"])
     return km.build_item(item_id=_item_id(source_id), kind=KIND, subject=source_id, scope={KIND: source_id}, effective_from=None,

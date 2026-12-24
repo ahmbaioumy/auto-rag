@@ -27,6 +27,7 @@ from sqlglot import expressions as exp
 
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
+from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import language
 from autorag.engine import metric_builder as mb
@@ -62,6 +63,7 @@ _COUNT_FN = "COUNT"
 _ADDITIVE_FNS = frozenset({_COUNT_FN, "SUM", "AVG"})
 _STRICT_FN = "SUM"  # COUNT mixed with SUM/AVG: stated as SUM, so EVERY column read must be plain (the stricter rule)
 _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
+_STAND_IN = "-"  # the resource of the one rights read when the catalogue has no waiting measure and no source (never allowed)
 _ADMIN_KEY = "message_id"
 # refusal ids whose catalogue text takes no field
 _PLAIN = frozenset({"MSG-ACC-01", "MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08", MSG_BREAKDOWN,
@@ -95,8 +97,11 @@ class Catalogue:
     dimension_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # dimension id -> pack terms/synonyms
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
     model_fingerprint: str = ""  # M1: sha256 of the answer model; part of the answer cache key
-    # (word, measure name) of measures that wait for the admin's source review (WO-APP5 2): asked = MSG-KNW-04, never a number
-    pending_terms: tuple[tuple[str, str], ...] = ()
+    # (word, measure name, ACL paths of every table of the proposed binding) of measures that wait for the admin's source review
+    # (WO-APP5 2): asked by a user with rights on all those tables = MSG-KNW-04; anybody else = the unknown-word reply; never a number
+    pending_terms: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    # B5: when the binding proof of this generation was measured ("at" of measured_on); "" = no measured proof
+    proof_checked_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -118,6 +123,13 @@ class Answer:
     source_lines: tuple[SourceLine, ...] = ()  # point G: where each number came from (released data answers only)
     source_text: str = ""  # the catalogue text of those lines (MSG-SEM-18), "" while the kit has no text for it
     resources: tuple[str, ...] = ()  # ACL paths the answer was released on; an old answer is shown again only if they still pass
+    # the handoff a released answer was made under (rights, pinned generation, cache identity): the app compares it with the
+    # identity in force before every display (app_main.Answers.can_release); None for a refusal
+    handoff: Any = field(default=None, compare=False, repr=False)
+    release_id: str = ""  # set by the app for every answer it hands to the page: the key of its release record
+    # B5 (PM ruling): the time the binding proof was last measured. The proof shows WHICH column is meant, not that every row
+    # read later is right; it is renewed at every refresh. Shown under "How I got this"; no measuring per question.
+    checked_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -201,6 +213,9 @@ class _Call:
     # everything outside them must be a filler word or sign, else the question is refused (the rest rule, `_rest`)
     consumed: list[tuple[int, int]] = field(default_factory=list)
     masked: list[tuple[str, str]] = field(default_factory=list)  # (measure label, released text) of values the release masked
+    # B1: ACL paths of every table the measures of this call depend on (mb.dependencies), once known; a refusal made after that
+    # carries them as its resources, so it is checked at every display like an answer
+    resources: tuple[str, ...] = ()
 
 
 Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
@@ -265,8 +280,11 @@ class AnswerEngine:
                  catalogue: Catalogue, router: ar.RouterSettings | None = None, search_ignore_words: Collection[str] | None = None,
                  today: Callable[[], _dt.date] = _dt.date.today, clock: Callable[[], float] = time.monotonic,
                  catalogue_for: Callable[[int], Catalogue] | None = None, config_service: ConfigService | None = None,
-                 wall_clock: Callable[[], _dt.datetime] = lambda: _dt.datetime.now().astimezone()) -> None:
-        """`catalogue_for` (M1 wiring): the catalogue of one published generation; `catalogue` is then the empty fallback."""
+                 wall_clock: Callable[[], _dt.datetime] = lambda: _dt.datetime.now().astimezone(),
+                 hidden_names_reader: Callable[[], Collection[str]] | None = None) -> None:
+        """`catalogue_for` (M1 wiring): the catalogue of one published generation; `catalogue` is then the empty fallback.
+        `hidden_names_reader`: the hidden names in force now, read for every answer (B3; added to the catalogue's)."""
+        self._hidden_reader = hidden_names_reader
         self._gate, self._cache, self._entry = gate, cache, entrypoint
         self._store, self._connector, self._egress, self._audit = store, connector, egress, audit
         self._tls = threading.local()  # the catalogue of the generation THIS answer runs on (answers may run in parallel)
@@ -301,14 +319,32 @@ class AnswerEngine:
     def _values(self, call: _Call) -> tuple[str, ...]:
         return tuple(dict.fromkeys([*self._catalogue.dimension_values, *(value for _, value in call.members)]))
 
+    def _hidden(self) -> tuple[str, ...]:
+        """B3: the hidden names in force NOW (the generation's catalogue, read per answer, plus the engine's live reader); never
+        those of the app start alone. A reader that fails raises: the answer fails and is recorded, nothing is shown."""
+        live = tuple(str(n) for n in self._hidden_reader()) if self._hidden_reader is not None else ()
+        return tuple(dict.fromkeys([*self._catalogue.hidden_names, *live]))
+
     def _hidden_words(self) -> set[str]:
-        return {w.casefold() for name in self._catalogue.hidden_names for w in re.split(r"[\W_]+", str(name)) if w}
+        return {w.casefold() for name in self._hidden() for w in re.split(r"[\W_]+", str(name)) if w}
+
+    def _hidden_now_pass(self, out: Answer) -> Answer:
+        """B3, the ONE place for every refusal text: whatever step wrote it, its message, admin text and refused words are cleaned
+        with the hidden names in force now before the answer leaves the engine."""
+        if not out.message_id:
+            return out
+        hidden = self._hidden()
+        if not hidden:
+            return out
+        return replace(out, message=km.redact_hidden(out.message, hidden) if out.message else out.message,
+                       admin_message=km.redact_hidden(out.admin_message, hidden) if out.admin_message else out.admin_message,
+                       refused_words=tuple(self._clean(w) for w in out.refused_words))
 
     def _clean(self, text: str) -> str:
         """A word or name typed by the user, for a refusal text or the audit log: contact values masked, and the whole text replaced
         by the hidden label when it holds a hidden name or any word of one (over-hiding is accepted)."""
         masked = self._sensitive.mask_text(text)
-        hidden = self._catalogue.hidden_names
+        hidden = self._hidden()
         words = self._hidden_words()
         if any(part.casefold() in words for part in re.split(r"[\W_]+", masked) if part) or (
                 hidden and pg.PolicyGate.redact_names(masked, hidden) != masked):
@@ -328,7 +364,9 @@ class AnswerEngine:
                     out = self._on_generation(question, principal_id, period, filters, draft, default_period and period is not None, call)
                 except _Stop as stop:
                     out = stop.answer
-                out = self._worded(out)
+                    if not out.resources and call.resources:  # B1: a refusal made once the dependencies are known carries them
+                        out = replace(out, resources=call.resources)
+                out = self._hidden_now_pass(self._worded(out))
             except Exception as error:
                 self._record_failure(principal_id, error, call)  # a connector, egress or store failure is written down, then still raised
                 raise
@@ -350,16 +388,27 @@ class AnswerEngine:
                 return self._answer(question, principal_id, period, filters, draft, default_period, call, generation)
             except _Moved as moved:
                 generation = moved.generation
-                call.left_out, call.members, call.consumed, call.masked = 0, (), [], []
+                call.left_out, call.members, call.consumed, call.masked, call.resources = 0, (), [], [], ()
         raise _Stop(Answer(ar.REFUSAL, message_id=pg.MSG_CHANGED))
 
-    def _waiting(self, kind: str, question: str) -> Answer | None:
-        """A measure the question names that waits for the admin's confirmation of the source review: MSG-KNW-04 with its name."""
-        for term, name in self._catalogue.pending_terms:
-            if re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", question, re.IGNORECASE):
-                shown = language.load().show_words([self._clean(name)], lambda text: text)
-                return Answer(kind, message_id=MSG_UNCONFIRMED, message=get_message(MSG_UNCONFIRMED, subject=shown))
-        return None
+    def _waiting(self, kind: str, question: str, principal_id: str, call: _Call) -> Answer | None:
+        """A measure the question names that waits for the admin's confirmation of the source review: MSG-KNW-04 with its name,
+        ONLY for a user with rights on every table it depends on (mb.dependencies of the proposed binding). For anybody else None:
+        the question goes on exactly like one with an unknown word (the measure is not in the answerable list), so id, text and
+        audit record are the same. Exactly ONE rights read for every question, whether a waiting word is in it or not (the same
+        work for both replies). The reply carries those tables as its resources (B1)."""
+        cat = self._catalogue
+        found = [(term, name, tables) for term, name, tables in cat.pending_terms
+                 if re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", question, re.IGNORECASE)]
+        found.sort(key=lambda entry: -len(entry[0]))  # the longest (most exact) waiting word decides
+        tables = found[0][2] if found else ()
+        stand_in = next((t for _, _, t in cat.pending_terms if t), ()) or (cat.source_id or _STAND_IN,)
+        allowed = self._gate.check(principal_id, tables or stand_in).allowed  # always read, even without a waiting word
+        if not found or not tables or not allowed:
+            return None
+        call.resources = tuple(tables)
+        shown = language.load().show_words([self._clean(found[0][1])], lambda text: text)
+        return Answer(kind, message_id=MSG_UNCONFIRMED, message=get_message(MSG_UNCONFIRMED, subject=shown), resources=tuple(tables))
 
     def _nothing_found(self, kind: str, question: str) -> Answer:
         """MSG-KNW-01 names its subject: the question as the user wrote it, cleaned like any user text (contact values masked, hidden
@@ -401,8 +450,8 @@ class AnswerEngine:
     def _answer(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call,
                 generation: int | None = None) -> Answer:
-        waiting = self._waiting(ar.REFUSAL, question)  # a measure that waits for the admin's source review (WO-APP5 2): never
-        if waiting is not None:  # routed (it is not in the measure list), never "unknown word"; the same text for every user
+        waiting = self._waiting(ar.REFUSAL, question, principal_id, call)  # a measure that waits for the admin's source review (WO-APP5
+        if waiting is not None:  # 2): never routed (it is not in the measure list); told only to a user with rights on its tables
             raise _Stop(waiting)
         first = self._route(question, ())  # language and parameter refusals need no read at all
         if self._definition_request(question, first):
@@ -424,11 +473,11 @@ class AnswerEngine:
         # G5 SEAM: authorize first; the handoff carries the principal, the pinned generation and the cache identity. The key also
         # holds period, filters, today's date (a definition can expire overnight), the mask setting and the hidden-name list (an
         # answer made under other privacy settings is never served).
-        hidden_key = hashlib.sha256(json.dumps(sorted(self._catalogue.hidden_names), ensure_ascii=False).encode("utf-8")).hexdigest()
+        hidden_key = hashlib.sha256(json.dumps(sorted(self._hidden()), ensure_ascii=False).encode("utf-8")).hexdigest()
         # M1: the answer model's fingerprint is part of the key, so an answer made on another model is never served
         keyed = json.dumps([question, span, applied, default_period, self._today().isoformat(), self._gate.masking(), hidden_key,
                             self._catalogue.model_fingerprint], ensure_ascii=False, sort_keys=True)
-        sources, tables = self._plan_scope(first)
+        sources, tables = self._plan_scope(first, filters, call)
         if self._scoped_prepare and not sources:
             # seam 2: no data source matches the question. Honest "no saved fact / no matching data" (MSG-KNW-01), never the
             # access refusal the coordinator gives an empty source list.
@@ -444,7 +493,9 @@ class AnswerEngine:
             route = self._definition_text_route(question, [p.passage_id for p in passages])
         builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         found = self._passages(route, question, principal_id, passages, items)
-        resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
+        # the release covers every table the measures depend on (B2), not only the columns the plan reads
+        resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]
+                                        + (list(call.resources) if builds else [])))
         if not resources or not self._gate.check(principal_id, resources).allowed:
             raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED) if builds else self._nothing_found(route.kind, question))
         latest = language.load().asks_for_latest(question)
@@ -454,7 +505,7 @@ class AnswerEngine:
                             current=self._current_identity)
             if hit is not None:
                 self._recheck(route, handoff)
-                return hit
+                return replace(hit, handoff=handoff) if isinstance(hit, Answer) else hit
         stale = self._stale(handoff)
         if stale is not None:
             raise _Stop(Answer(route.kind, message_id=stale))
@@ -474,7 +525,7 @@ class AnswerEngine:
         out = replace(self._verified(route, claims, builds, found, draft, call), **scope)
         out = replace(out, resources=resources)
         if builds:
-            out = replace(out, source_lines=self._source_lines(builds))
+            out = replace(out, source_lines=self._source_lines(builds), checked_at=self._catalogue.proof_checked_at)
         self._recheck(route, handoff)
         if draft is not None:  # a model-worded answer is never stored
             latest, bypasses = True, True
@@ -485,7 +536,7 @@ class AnswerEngine:
         self._egress.ensure_healthy()
         if released.message_id is not None:
             raise _Stop(Answer(route.kind, message_id=released.message_id))
-        return released.response
+        return replace(released.response, handoff=handoff) if isinstance(released.response, Answer) else released.response
 
     def _source_lines(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[SourceLine, ...]:
         """One line per measure; period and filters are filled from the answer's own scope when it is worded."""
@@ -511,18 +562,28 @@ class AnswerEngine:
         except rc.PrepareRefused as refused:
             raise _Stop(Answer(kind, message_id=refused.message_id)) from None
 
-    def _plan_scope(self, route: ar.Route) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """(sources, table ACL paths) of the tables the asked measures read (the measures' home tables in the model). The catalogue
-        holds one source, so every such table belongs to `source_id`. No measure (a text question) or no table: nothing."""
+    def _plan_scope(self, route: ar.Route, filters: Sequence[mg.Filter], call: _Call) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """(sources, table ACL paths) of every table the asked measures depend on (mb.dependencies: measures, saved filter,
+        dimensions, the question's filters, connection paths). The catalogue holds one source, so every such table belongs to
+        `source_id`. No measure (a text question) or no table: nothing. Dependencies that can not be known: refused."""
         cat = self._catalogue
         if not route.metrics or not cat.source_id:
             return (), ()
-        names = {token for spec in cat.metrics if spec.metric_id in route.metrics
-                 for token in re.findall(r"[A-Za-z_]\w*", f"{spec.formula} {spec.where or ''}")}
-        tables = sorted({measure.table for measure in cat.model.measures if measure.id in names})
+        tables: set[str] = set()
+        for spec in cat.metrics:
+            if spec.metric_id in route.metrics:
+                tables |= set(self._dependencies(spec, filters, route.kind))
         if not tables:
             return (), ()
-        return (cat.source_id,), tuple(f"{cat.source_id}/{table.replace('.', '/')}" for table in tables)
+        call.resources = mb.table_paths(tables, cat.source_id)
+        return (cat.source_id,), call.resources
+
+    def _dependencies(self, spec: mb.MetricSpec, filters: Sequence[mg.Filter], kind: str) -> tuple[str, ...]:
+        """The model tables one measure depends on (THE function, mb.dependencies); unknown = refused, no name."""
+        found = mb.dependencies(spec, self._catalogue.model, parameters=self._catalogue.parameters, filters=filters)
+        if found is None:
+            raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
+        return found.tables
 
     def _definition_request(self, question: str, route: ar.Route) -> bool:
         """A metric named as a definition subject routes to text retrieval, never to a measure query."""
@@ -762,7 +823,7 @@ class AnswerEngine:
                   items: Sequence[Any]) -> list[tr.Passage]:
         if route.kind == ar.METRIC:
             return []
-        hidden = self._catalogue.hidden_names
+        hidden = self._hidden()
         reader, winners = _Items(items), set()
         for item in items:
             out = kr.resolve(item.subject, dict(item.scope), self._today(), reader, self._resolve)
@@ -828,6 +889,16 @@ class AnswerEngine:
             # never answer without it
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         source = cat.source_id
+        # R3: rights on EVERY table each asked measure refers to (measures, saved filter, the question's filters, the tables on
+        # the connection paths between them), for all measures before any is planned: a planner refusal may then only name
+        # tables this user may read. Without them: the general denial, no table, column or measure name.
+        referenced: set[str] = set()
+        for spec in specs:
+            tables = set(self._dependencies(spec, filters, route.kind))
+            if tables and not self._gate.check(principal_id, self._table_paths(tables)).allowed:
+                raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
+            referenced |= tables
+        call.resources = tuple(dict.fromkeys([*call.resources, *self._table_paths(referenced)]))
         builds = []
         for spec in sorted(specs, key=lambda m: route.metrics.index(m.metric_id)):
             built = mb.build(
@@ -835,6 +906,8 @@ class AnswerEngine:
                 source_id=source, row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"),
             )
             if not built.decision.allowed:
+                if self._names_other_table(str(built.decision.message or ""), referenced):
+                    raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))  # backstop: never the name of another table
                 # only a refusal with its own admin message carries an admin record; the others are fully told by their message
                 record = {_ADMIN_KEY: _ADMIN_TYPE, **dict(built.decision.details)} if built.decision.message_id == mg.MSG_UNKNOWN_TYPE else {}
                 if built.decision.reason == mg.REASON_AMBIGUOUS:  # M1 rule 8: two accepted ways, the admin must reject one
@@ -845,6 +918,20 @@ class AnswerEngine:
                                    admin_record=record))
             builds.append((spec, built))
         return builds
+
+    def _table_paths(self, tables: Collection[str]) -> tuple[str, ...]:
+        source = self._catalogue.source_id
+        return tuple(sorted("/".join((*((source,) if source else ()), *table.split("."))) for table in tables))
+
+    def _names_other_table(self, text: str, allowed: Collection[str]) -> bool:
+        """A refusal text that names a model table (its name, its last part or its label) outside `allowed`."""
+        for table in self._catalogue.model.tables:
+            if table.name in allowed:
+                continue
+            for name in {table.name, table.name.split(".")[-1], table.label or ""} - {""}:
+                if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text, re.IGNORECASE):
+                    return True
+        return False
 
     def _incomplete_text(self, fields: Mapping[str, str]) -> str:
         """MSG-SEM-03 for the user: the measures' names stand where the catalogue text has table names (table names are technical)."""
@@ -918,7 +1005,7 @@ class AnswerEngine:
         verification = av.verify(
             text, claims, settings=settings, sensitive=self._sensitive, clock=self._clock,
             citations=[av.Citation(p.passage_id, p.text) for p in found], sources={p.passage_id: p.text for p in found},
-            restricted_values=self._catalogue.hidden_names, known_values=self._values(call),
+            restricted_values=self._hidden(), known_values=self._values(call),
             scope_shown=bool(builds),  # every data answer is shown with its scope line (filters and period), see _worded
         )
         if not verification.ok:

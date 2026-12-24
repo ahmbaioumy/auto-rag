@@ -9,6 +9,7 @@ data value). Join proof comes from join_evidence (via the relationship items); g
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -39,6 +40,9 @@ Q_LINK, Q_BINDING, Q_TIME, Q_NAME, Q_TYPE = "link", "binding", "time_column", "n
 R_NOT_PROVEN, R_SHAPE, R_PARENT_KEY, R_COLUMN = "not_proven", "not_single_many_to_one", "parent_not_unique", "column_not_checked"
 R_NO_PROOF, R_ADMIN_UNUSABLE, R_SEVERAL_DATES, R_NAME_CLASH = "binding_not_proven", "admin_choice_not_usable", "several_date_columns", "name_clash"
 R_TYPE_MIXED = "mixed_values"
+# R4: a measured proof that no longer fits the data, structure or pack it was measured on; an admin choice the measured rule
+# now contradicts (asked again, refused until then); the proof's own reason when no assignment held
+R_PROOF_OUTDATED, R_ADMIN_CONTRADICTED, R_NO_HOLDING = "proof_outdated", "admin_choice_contradicted", "no_holding_assignment"
 _EDGE_EVIDENCE = ("trust_level", "inclusion", "orphan_rows", "checked_rows", "chance_p")
 EXACT_NAME = 100  # name_score of a column spelled exactly like the field (above any count of shared words)
 _FIELD_JOIN = ","  # one doubt over several interchangeable fields names them in one subject
@@ -151,6 +155,76 @@ def usable_columns(snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str
     return names, usable
 
 
+def pack_identity(pack: Mapping[str, Any]) -> str:
+    """sha256 of the pack parts a binding proof depends on: its id and version, standard fields, validation rules, field name
+    hints and the glossary entries that name a field. Another value = the proof was measured for another pack."""
+    head = pack.get("pack") or {}
+    doc = {"pack": [str(head.get("id", "")), str(head.get("version", ""))] if isinstance(head, Mapping) else [],
+           "fields": pack.get("standard_fields") or {}, "rules": list(pack.get("validation_rules") or ()),
+           "hints": pack.get("field_name_hints") or {},
+           "glossary": [e for e in pack.get("glossary") or () if isinstance(e, Mapping) and e.get("field")]}
+    return km.sha256_hex(json.dumps(doc, sort_keys=True, ensure_ascii=False, default=str))
+
+
+def table_identities(snapshot: discovery.Snapshot) -> dict[str, dict[str, str]]:
+    """Per table as plans spell it: "structure" (schema, name, column names and types) and "content" (the whole scanned table:
+    counts, keys, column statistics). Only sha256 digests, never a value. The stored structure snapshot has no min/max, so its
+    "content" differs from the scan's; compare "content" only between two scans."""
+    out = {}
+    for table in snapshot.tables:
+        shape = [table.schema_name, table.name, [[c.name, str(c.type_name)] for c in table.columns]]
+        whole = table.model_dump(mode="json")
+        out[physical_name(snapshot.dialect, table.schema_name, table.name)] = {
+            "structure": km.sha256_hex(json.dumps(shape, ensure_ascii=False)),
+            "content": km.sha256_hex(json.dumps(whole, sort_keys=True, ensure_ascii=False, default=str))}
+    return out
+
+
+def proof_current_tables(proof: ProofResult | None, snapshot: discovery.Snapshot, pack: Mapping[str, Any]) -> frozenset[str]:
+    """The tables whose measured proof still fits: measured for this pack, and the table's structure unchanged. A proof without
+    its measuring record (older generation) fits nothing: no automatic binding on it (fail closed). Data changes are judged by
+    the refresh, which measures again or withdraws the entries (knowledge_refresh)."""
+    measured = getattr(proof, "measured_on", None)
+    if not isinstance(measured, Mapping) or measured.get("pack") != pack_identity(pack):
+        return frozenset()
+    now = table_identities(snapshot)
+    tables = measured.get("tables") or {}
+    return frozenset(t for t, ident in tables.items() if isinstance(ident, Mapping) and t in now
+                     and ident.get("structure") == now[t]["structure"])
+
+
+def _contradicted(proof: ProofResult | None, current: Collection[str], chosen: Mapping[tuple[str, str], Confirmation],
+                  share: float) -> set[str]:
+    """Pack fields whose admin binding a CURRENT measured proof contradicts: the proof binds the field to another column, or the
+    proof measured the admin's column for that field and no assignment held (rule fails)."""
+    if proof is None or not current:
+        return set()
+    out = set()
+    for entry in proof.bound:
+        place = (dict(entry.evidence).get("table"), dict(entry.evidence).get("column"))
+        decision = chosen.get((Q_BINDING, entry.subject))
+        if decision is not None and place[0] in current and place != (decision.table, decision.column):
+            out.add(entry.subject)
+    for doubt in proof.doubts:
+        if doubt.reason != R_NO_HOLDING:
+            continue
+        fields = doubt.subject.split(_FIELD_JOIN)
+        for key, value in doubt.evidence:
+            table, sep, columns = str(key).partition(":")
+            if not sep or table not in current:
+                continue
+            cols = columns.split(",")
+            try:
+                failed = float(value) < share
+            except ValueError:
+                continue
+            for index, field in enumerate(fields):
+                decision = chosen.get((Q_BINDING, field))
+                if failed and decision is not None and index < len(cols) and (decision.table, decision.column) == (table, cols[index]):
+                    out.add(field)
+    return out
+
+
 def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
                        pack: Mapping[str, Any], confirmations: Sequence[Confirmation] = (), *, config_service: ConfigService,
                        hidden_names: Collection[str] = (), evidence: JoinEvidence | None = None,
@@ -171,9 +245,14 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
         if item.kind == _GRAIN and item.usable and not item.admin_conflict and item.subject in names:
             keys.setdefault(names[item.subject][0], []).append(tuple(item.content.get("keys") or ()))
     links, joined = _links(items, names, usable, keys, chosen, evidence, admin_items)
-    proven = {p.subject: (dict(p.evidence)["table"], dict(p.evidence)["column"]) for p in (proof.bound if proof is not None else ())}
+    current = proof_current_tables(proof, snapshot, pack) if proof is not None else frozenset()
+    entries = proof.bound if proof is not None else ()
+    proven = {p.subject: (dict(p.evidence)["table"], dict(p.evidence)["column"]) for p in entries if dict(p.evidence).get("table") in current}
+    outdated = {p.subject for p in entries if p.subject not in proven}  # measured on other data, structure or pack: never used
     doubted = {f for d in (proof.doubts if proof is not None else ()) for f in d.subject.split(_FIELD_JOIN)}
-    measures = _bindings(pack, usable, chosen, rule_shares or {}, settings, admin_items, proven=proven, doubted=doubted)
+    contradicted = _contradicted(proof, current, chosen, settings.rule_share)
+    measures = _bindings(pack, usable, chosen, rule_shares or {}, settings, admin_items, proven=proven, doubted=doubted,
+                         outdated=outdated, contradicted=contradicted)
     taken = {_norm(str(f)) for f in pack.get("standard_fields") or {}}
     taken |= {_norm(str(k.get("id"))) for k in pack.get("kpis") or () if isinstance(k, Mapping)}
     keyed = joined | {(t, c) for t, sets in keys.items() for k in sets for c in k} | {(m.table, m.column) for m in measures}
@@ -181,7 +260,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     tables = tuple(_table(name, info, keys, usable, chosen, settings, admin_items) for name, info in names.values())
     model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units)
     fingerprint = km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
-    bound = tuple(p for p in (proof.bound if proof is not None else ()) if any(m.id == p.subject for m in measures))
+    bound = tuple(p for p in entries if p.subject in proven and any(m.id == p.subject for m in measures))
     return ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound)
 
 
@@ -236,11 +315,14 @@ def _type_fits(meta: Mapping[str, Any], declared: str) -> bool:
 
 def _bindings(pack: Mapping[str, Any], usable: Mapping[tuple[str, str], discovery.ColumnInfo],
               chosen: Mapping[tuple[str, str], Confirmation], shares: Mapping[str, float], settings: _Settings,
-              admin_items: list[AdminRecord], *, proven: Mapping[str, tuple[str, str]], doubted: Collection[str]) -> list[mg.Measure]:
+              admin_items: list[AdminRecord], *, proven: Mapping[str, tuple[str, str]], doubted: Collection[str],
+              outdated: Collection[str] = (), contradicted: Collection[str] = ()) -> list[mg.Measure]:
     """Rules 6 and 7: a pack field -> one physical column. Automatic when the measured proof bound it (`proven`), or when (a) exactly
     one usable column is named like the field or one of its hints, (b) its type fits, and (c) a validation rule over bound fields
     holds at `auto_build.rule_match_share`.
-    Else ranked proposals for the admin. Additivity is always written: the binding's, else the pack's, else non_additive."""
+    Else ranked proposals for the admin. Additivity is always written: the binding's, else the pack's, else non_additive.
+    R4: a field whose proof is `outdated` waits for the admin (no automatic binding); an admin choice stays valid while its column
+    exists with a fitting type, unless a current measured proof `contradicted` it: then it is asked again and not bound."""
     fields = {str(k): v if isinstance(v, Mapping) else {} for k, v in (pack.get("standard_fields") or {}).items()}
     by_name: dict[str, list[tuple[str, str]]] = {}
     for place in usable:
@@ -259,6 +341,12 @@ def _bindings(pack: Mapping[str, Any], usable: Mapping[tuple[str, str], discover
         place = (decision.table, decision.column) if decision is not None else (measured if by_proof else found.get(field))
         if decision is not None and (place not in usable or not _type_fits(meta, usable[place].type_name)):
             admin_items.append(AdminRecord(Q_BINDING, field, R_ADMIN_UNUSABLE))
+            continue
+        if decision is not None and field in contradicted:
+            admin_items.append(AdminRecord(Q_BINDING, field, R_ADMIN_CONTRADICTED))
+            continue
+        if field in outdated and decision is None:
+            admin_items.append(AdminRecord(Q_BINDING, field, R_PROOF_OUTDATED))
             continue
         if field in doubted and decision is None:
             continue  # its one question is already in the administrator review list, with the measured shares

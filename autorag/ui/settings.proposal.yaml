@@ -1,3 +1,7 @@
 web:
   max_request_body_bytes: 1024
   max_question_chars: 200
+  # admin pages (admin_pages.py): a larger body for the rights boxes and the CSV text; CSV limits of csv_import
+  max_admin_body_bytes: 131072
+  csv_max_bytes: 65536
+  csv_max_rows: 500

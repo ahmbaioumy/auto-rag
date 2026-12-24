@@ -152,22 +152,39 @@ def bound_metric_ids(pack: Mapping[str, Any], metric_ids: Sequence[str], metrics
 def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], model: mg.Model, source_id: str,
                     connector: ReadOnlySqlConnector, gate: pg.PolicyGate, hidden_names: Sequence[str] = (),
                     members: Sequence[tuple[str, str]] | None = None, audit: AuditStore | None = None,
-                    fingerprint: str | None = None, pending_fields: Collection[str] = ()) -> ae.Catalogue:
+                    fingerprint: str | None = None, pending_fields: Collection[str] | Mapping[str, str] = (),
+                    proof_checked_at: str = "") -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
-    principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review): the words
-    of an unbound measure that reads one of them are refused with MSG-KNW-04, never answered and never "unknown"."""
+    principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review), with their
+    proposed place ("table.column") when known: the words of an unbound measure that reads one of them are refused with MSG-KNW-04
+    for a user with rights on every table of that binding, never answered; everybody else gets the unknown-word reply."""
     answerable = mb.resolve_metric_ids(pack, tuple(config_service.load().get(_METRICS_KEY) or ()))  # setting overrides, else the pack's list
     candidates = mb.load_metrics(pack, answerable.ids)
     metric_ids = bound_metric_ids(pack, answerable.ids, candidates, model)
-    waiting = set(pending_fields)
+    places = dict(pending_fields) if isinstance(pending_fields, Mapping) else {str(f): "" for f in pending_fields}
     answered = {str(t).casefold() for spec in candidates if spec.metric_id in metric_ids
                 for t in (spec.name, spec.metric_id, *spec.aliases) if t}  # a word of a measure that answers is never held back
-    pending_terms = tuple(
-        (term, spec.name or spec.metric_id)
-        for spec in candidates if spec.metric_id not in metric_ids
-        and waiting & set(re.findall(r"[A-Za-z_]\w*", f"{spec.formula} {spec.where or ''}"))
-        for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in answered
-    )
+    parameters = mb.load_parameters(pack)
+    pending_list = []
+    for spec in candidates:
+        if spec.metric_id in metric_ids:
+            continue
+        # B2: every table the waiting measure depends on (THE function mb.dependencies on the checked formula and filter tree:
+        # the proposed places of the waiting fields, the homes of the bound measures and dimensions, the connection paths)
+        found = mb.dependencies(spec, model, parameters=parameters, places={f: p for f, p in places.items() if p})
+        unplaced = {f for f, p in places.items() if not p}
+        if found is None:  # not checkable, a waiting field without a known place, or the path limit: nobody is told it waits
+            check = mb.dependencies(spec, model, parameters=parameters, places={f: p or "-.-" for f, p in places.items()})
+            if check is None or not check.names & set(places):
+                continue
+            paths: tuple[str, ...] = ()
+        elif not found.names & set(places) or found.names & unplaced:
+            continue
+        else:
+            paths = mb.table_paths(found.tables, source_id)
+        pending_list += [(term, spec.name or spec.metric_id, paths)
+                         for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in answered]
+    pending_terms = tuple(pending_list)
     metrics = mb.load_metrics(pack, metric_ids)
     known = tuple(members) if members is not None else ()
     hidden = tuple(hidden_names)
@@ -190,7 +207,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         hidden_names=hidden, members=known,
         member_reader=None if members is not None else reader, admin_notices=answerable.notices,
         model_fingerprint=fingerprint if fingerprint is not None else model_fingerprint(model),
-        pending_terms=pending_terms,
+        pending_terms=pending_terms, proof_checked_at=proof_checked_at,
     )
 
 
@@ -206,21 +223,38 @@ class GenerationModels:
 
     def __init__(self, *, config_service: ConfigService, pack: Mapping[str, Any], source_id: str, store: KnowledgeStore,
                  connector: ReadOnlySqlConnector, gate: pg.PolicyGate, audit: AuditStore | None, hidden_names: Sequence[str] = (),
-                 members: Sequence[tuple[str, str]] | None = None, confirmations: Sequence[am.Confirmation] = ()) -> None:
+                 members: Sequence[tuple[str, str]] | None = None, confirmations: Sequence[am.Confirmation] = (),
+                 hidden_names_reader: Callable[[int], Collection[str]] | None = None) -> None:
+        """`hidden_names_reader(generation)`: the hidden names in force for an answer on that generation, read on EVERY answer
+        (a name hidden after the start applies at once). Default: the hidden-names file of that generation. `hidden_names` are
+        always added. A reader that fails gives the empty model (no number)."""
         self._service, self._pack, self._source_id, self._store = config_service, pack, source_id, store
+        self._hidden_reader = hidden_names_reader
         self._connector, self._gate, self._audit = connector, gate, audit
         self._hidden, self._members, self._confirmations = tuple(hidden_names), members, tuple(confirmations)
         self._pack_hash = km.sha256_hex(km.canonical_json(json.loads(json.dumps(pack, default=str))))
         self._lock = threading.Lock()
         self._memo: dict[tuple[Any, ...], ae.Catalogue] = {}
 
-    def empty(self) -> ae.Catalogue:
-        return self._catalogue(_empty_model(self._service), None)
+    def empty(self, hidden: Sequence[str] | None = None) -> ae.Catalogue:
+        return self._catalogue(_empty_model(self._service), None, hidden=hidden)
 
-    def _catalogue(self, model: mg.Model, fingerprint: str | None, pending: Collection[str] = ()) -> ae.Catalogue:
+    def _catalogue(self, model: mg.Model, fingerprint: str | None, pending: Collection[str] | Mapping[str, str] = (),
+                   hidden: Sequence[str] | None = None, checked_at: str = "") -> ae.Catalogue:
         return build_catalogue(config_service=self._service, pack=self._pack, model=model, source_id=self._source_id,
-                               connector=self._connector, gate=self._gate, hidden_names=self._hidden, members=self._members,
-                               audit=self._audit, fingerprint=fingerprint, pending_fields=pending)
+                               connector=self._connector, gate=self._gate, hidden_names=self._hidden if hidden is None else hidden,
+                               members=self._members, audit=self._audit, fingerprint=fingerprint, pending_fields=pending,
+                               proof_checked_at=checked_at)
+
+    def hidden_now(self, generation: int) -> tuple[str, ...] | None:
+        """The hidden names in force for `generation` (sorted, with the start list); None when they can not be read."""
+        from autorag.engine import knowledge_build as kb  # late import, see __call__
+
+        try:
+            read = self._hidden_reader(generation) if self._hidden_reader is not None else kb.read_hidden_names(self._store, generation)
+            return tuple(sorted({*self._hidden, *(str(n) for n in read)}))
+        except Exception:
+            return None
 
     def _snapshot(self, generation: int, reader: Any) -> tuple[discovery.Snapshot | None, bool]:
         """(snapshot, from the G5 structure): this source's structure snapshot (g5-step2, no values); else the older single
@@ -238,7 +272,10 @@ class GenerationModels:
 
     def __call__(self, generation: int) -> ae.Catalogue:
         metric_ids = tuple(self._service.load().get(_METRICS_KEY) or ())
-        key = (generation, self._pack_hash, metric_ids, self._hidden)
+        hidden = self.hidden_now(generation)
+        if hidden is None:  # the hide list can not be read: no model, so no number (fail closed); never memoised
+            return self.empty()
+        key = (generation, self._pack_hash, metric_ids, hidden)
         with self._lock:
             found = self._memo.get(key)
         if found is not None:
@@ -250,7 +287,7 @@ class GenerationModels:
             items = reader.read_items()
             snapshot, structured = self._snapshot(generation, reader)
         if snapshot is None:
-            catalogue = self.empty()
+            catalogue = self.empty(hidden)
         else:
             accepted = sr.accepted(items, self._source_id)  # the admin's confirmed review of this source (carried across builds)
             if structured:  # the G5 per-column tags, `unchecked` replaced only by the admin's accepted tags
@@ -259,10 +296,12 @@ class GenerationModels:
                 classes = am.classes_from_column_info(snapshot)  # older generation without a G5 structure
             review = sr.read_reviews(self._store, generation).get(self._source_id) or {}
             stored = (*sr.confirmations(accepted), *kb.confirmations_from_items(items))  # admin items win over passed-in ones
+            proof = kb.read_proof(self._store, generation)
             build = am.build_answer_model(items, snapshot, classes, self._pack, (*self._confirmations, *stored),
-                                          config_service=self._service, hidden_names=self._hidden,
-                                          proof=kb.read_proof(self._store, generation))
-            catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_fields(review, accepted))
+                                          config_service=self._service, hidden_names=hidden, proof=proof)
+            measured = proof.measured_on if proof is not None and isinstance(proof.measured_on, Mapping) else {}
+            catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_places(review, accepted), hidden=hidden,
+                                        checked_at=str(measured.get("at", "") or ""))
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
             self._memo[key] = catalogue
@@ -273,7 +312,8 @@ def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], sour
                  connector: ReadOnlySqlConnector, egress: EgressGuard, audit: AuditStore, gate: pg.PolicyGate,
                  entrypoint: rc.AnswerEntrypoint, model: mg.Model | None = None, hidden_names: Sequence[str] = (),
                  members: Sequence[tuple[str, str]] | None = None, confirmations: Sequence[am.Confirmation] = (),
-                 today: Callable[[], _dt.date] = _dt.date.today) -> ae.AnswerEngine:
+                 today: Callable[[], _dt.date] = _dt.date.today,
+                 hidden_names_reader: Callable[[int], Collection[str]] | None = None) -> ae.AnswerEngine:
     """`model` given (tests, tools): that model for every answer. Left out (the app): the model of each published generation."""
     # M1c: a connector that fails its read-only probe never answers
     status = connector.test_connection()
@@ -286,8 +326,21 @@ def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], sour
     else:
         per_generation = GenerationModels(config_service=config_service, pack=pack, source_id=source_id, store=store,
                                           connector=connector, gate=gate, audit=audit, hidden_names=hidden_names, members=members,
-                                          confirmations=confirmations)
+                                          confirmations=confirmations, hidden_names_reader=hidden_names_reader)
         catalogue = per_generation.empty()
+    live: Callable[[], Collection[str]] | None = None
+    if per_generation is not None:
+        models = per_generation
+
+        def _live() -> Collection[str]:  # B3: the hidden names in force now, for every refusal text (one place in the engine)
+            generation = store.active_generation()
+            if generation is None:
+                return tuple(hidden_names)
+            names = models.hidden_now(generation)
+            if names is None:
+                raise RuntimeError("hidden_names_unreadable")
+            return names
+        live = _live
     return ae.AnswerEngine(gate=gate, cache=pg.AnswerCache(), entrypoint=entrypoint, store=store, connector=connector, egress=egress,
                            audit=audit, config=config_service.load(), catalogue=catalogue, today=today,
-                           catalogue_for=per_generation, config_service=config_service)
+                           catalogue_for=per_generation, config_service=config_service, hidden_names_reader=live)

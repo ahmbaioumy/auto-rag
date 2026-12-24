@@ -1000,6 +1000,22 @@ class AuthStore:
         with closing(self._connect()) as conn:
             return self._admin_count(conn)
 
+    def role_names(self) -> list[str]:
+        with closing(self._connect()) as conn:
+            return [str(r[0]) for r in conn.execute("SELECT name FROM roles ORDER BY name")]
+
+    def is_admin(self, principal_id: str) -> bool:
+        """An active user with a trusted administrator role."""
+        with closing(self._connect()) as conn:
+            return conn.execute(
+                "SELECT 1 FROM users u JOIN user_roles ur ON ur.principal_id = u.principal_id JOIN roles r ON r.name = ur.role_name "
+                "WHERE u.principal_id = ? AND u.active = 1 AND ur.untrusted = 0 AND r.can_admin = 1", (principal_id,)
+            ).fetchone() is not None
+
+    def audit_admin_action(self, actor: str, action: str, target: str) -> None:
+        """One audit row per change made on the admin pages: who (the signed-in admin), what, on which user or role. Names only."""
+        self._audit("admin_action", actor, action=action, target=target, acl_epoch=self.acl_epoch())
+
     def admin_role_names(self) -> list[str]:
         with closing(self._connect()) as conn:
             return [str(r[0]) for r in conn.execute("SELECT name FROM roles WHERE can_admin = 1 ORDER BY name")]
@@ -1007,7 +1023,9 @@ class AuthStore:
     # ---- roles ----------------------------------------------------------------------------------------------------
     def ensure_role(self, name: str, *, can_admin: bool = False) -> None:
         with self._tx() as conn:
-            conn.execute("INSERT OR IGNORE INTO roles (name, can_admin) VALUES (?, ?)", (name, int(can_admin)))
+            added = conn.execute("INSERT OR IGNORE INTO roles (name, can_admin) VALUES (?, ?)", (name, int(can_admin))).rowcount
+        if added:
+            self._audit("role_created", "", role=name, can_admin=bool(can_admin))
 
     def _role_in_use(self, conn: sqlite3.Connection, name: str) -> bool:
         """Users OR resource rules attached (MSG-SEC-03): a role recreated under the same name never inherits old grants."""
@@ -1250,11 +1268,13 @@ class AuthStore:
                 conn.execute("ROLLBACK")
         return epoch, [(pid, active, tuple(roles.get(pid, ()))) for pid, active in users], rules
 
-    def reset_password(self, principal_id: str, new_password: str) -> None:
-        """Admin reset: password floor enforced, lockout cleared, session generation and ACL epoch advance."""
+    def reset_password(self, principal_id: str, new_password: str, *, must_change: bool | None = None) -> None:
+        """Admin reset: password floor enforced, lockout cleared, session generation and ACL epoch advance. `must_change` None =
+        the setting auth.force_password_change_on_first_login; the admin page passes True (a temporary password)."""
         check_new_password(new_password, self.cfg, self.svc)
         stored = hash_password(new_password, self.cfg, config_service=self.svc)
-        self._set_password(principal_id, stored, bool(self.cfg.get("auth.force_password_change_on_first_login")))
+        force = bool(self.cfg.get("auth.force_password_change_on_first_login")) if must_change is None else must_change
+        self._set_password(principal_id, stored, force)
         self._audit("password_reset", principal_id, acl_epoch=self.acl_epoch())
 
     def unlock_user(self, principal_id: str) -> None:

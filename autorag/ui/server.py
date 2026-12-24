@@ -1,6 +1,8 @@
 """Loopback-only login and chat web adapter for the existing AutoRAG services."""
 from __future__ import annotations
 
+import collections
+import contextlib
 import hmac
 import hashlib
 import logging
@@ -10,7 +12,7 @@ import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 from urllib.parse import parse_qs, urlsplit
 
 import yaml
@@ -19,6 +21,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from autorag.engine.auth_session import AuthError
 from autorag.engine.config import ConfigError
@@ -61,11 +64,42 @@ class HistoryStore(Protocol):
 
 
 class MemoryHistory:
-    """Per-process answer history; only answers returned by ask are initially stored."""
+    """Per-process answer history; only answers returned by ask are initially stored.
 
-    def __init__(self) -> None:
+    B7: `max_turns` (the answer service's `max_records`, one common limit) bounds the turns of all users together; the oldest
+    turn goes first and `on_drop(principal_id, release_id)` lets the answer service drop its release record too; the service
+    calls `drop_release` when it drops a record first. Never one without the other. Callbacks run outside the lock."""
+
+    def __init__(self, max_turns: int | None = None, on_drop: Callable[[str, str], None] | None = None) -> None:
         self.items: dict[str, Conversation] = {}
         self._lock = threading.RLock()
+        self._max = max_turns
+        self._on_drop = on_drop
+        self._order: collections.deque[tuple[str, Turn]] = collections.deque()  # every stored turn, oldest first
+
+    @staticmethod
+    def _release_id(turn: Turn) -> str:
+        answer = turn.answer
+        return str((answer.get("release_id", "") if isinstance(answer, dict) else getattr(answer, "release_id", "")) or "")
+
+    def _remove(self, ident: str, turn: Turn) -> None:
+        item = self.items.get(ident)
+        if item is None:
+            return
+        item.turns = [t for t in item.turns if t is not turn]
+        if not item.turns:
+            self.items.pop(ident, None)
+
+    def drop_release(self, principal_id: str, release_id: str) -> None:
+        """B7: the answer service dropped this release record: its turn goes too."""
+        if not release_id:
+            return
+        with self._lock:
+            for ident, turn in [(i, t) for i, t in self._order if self._release_id(t) == release_id]:
+                item = self.items.get(ident)
+                if item is not None and hmac.compare_digest(item.owner.encode("utf-8"), principal_id.encode("utf-8")):
+                    self._remove(ident, turn)
+                    self._order = collections.deque((i, t) for i, t in self._order if t is not turn)
 
     def create(self, principal_id: str) -> str:
         with self._lock:
@@ -90,7 +124,18 @@ class MemoryHistory:
             if item is None or not hmac.compare_digest(item.owner.encode("utf-8"), principal_id.encode("utf-8")):
                 return False
             item.turns.append(turn)
-            return True
+            self._order.append((ident, turn))
+            dropped: list[tuple[str, str]] = []
+            while self._max is not None and len(self._order) > max(int(self._max), 1):  # B7: the oldest turn goes first
+                old_ident, old_turn = self._order.popleft()
+                owner = self.items[old_ident].owner if old_ident in self.items else ""
+                self._remove(old_ident, old_turn)
+                dropped.append((owner, self._release_id(old_turn)))
+        for owner, release_id in dropped:  # outside the lock: the answer service takes its own lock
+            if self._on_drop is not None and owner and release_id:
+                with contextlib.suppress(Exception):
+                    self._on_drop(owner, release_id)
+        return True
 
 
 def _text(config: Any, key: str, **values: Any) -> str:
@@ -125,8 +170,8 @@ def _form(request_body: bytes) -> dict[str, str]:
     return {key: values[0] for key, values in parsed.items() if values}
 
 
-async def _request_form(request: Request, config: Any) -> dict[str, str] | None:
-    limit = int(_ui_setting(config, "web", "max_request_body_bytes"))
+async def _request_form(request: Request, config: Any, limit_key: str = "max_request_body_bytes") -> dict[str, str] | None:
+    limit = int(_ui_setting(config, "web", limit_key))
     content_length = request.headers.get("content-length", "")
     if content_length:
         try:
@@ -231,29 +276,40 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
     if not reading_time:
         reading_time = next((item["read_at"] for item in source_lines if isinstance(item, dict) and item["read_at"]),
                             _text(config, "UI-READING-TIME-UNKNOWN"))
+    steps = str(_answer_value(answer, "steps", _answer_value(answer, "why", _answer_value(answer, "scope", ""))))
+    checked_at = str(_answer_value(answer, "checked_at", "") or "")
+    if checked_at:  # B5: when the binding proof was last measured (renewed at every refresh)
+        steps = " ".join(part for part in (steps, _text(config, "UI-PROOF-CHECKED", at=checked_at)) if part)
     return {
         "text": str(text),
         "sources": source_lines,
         "period": period,
         "reading_time": str(reading_time),
-        "steps": str(_answer_value(answer, "steps", _answer_value(answer, "why",
-                                                                     _answer_value(answer, "scope", "")))),
+        "steps": steps,
+        "checked_at": checked_at,
         "choices": [str(item) for item in raw_choices],
         "message_id": message_id,  # a refusal shows its id next to the text (the admin can look it up)
+        "release_id": str(_answer_value(answer, "release_id", "") or ""),  # the key of its release record; never rendered
     }
 
 
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
-               status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None) -> FastAPI:
+               status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
+               admin: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
     setup code from the owner-only token file. The code travels only in a POST body (never in a URL), is never logged, and
-    works once (the manager deletes the file; a second admin is refused inside the creating transaction)."""
+    works once (the manager deletes the file; a second admin is refused inside the creating transaction).
+    `admin` (app_main.AdminKnowledge): the knowledge layer the admin pages show (admin_pages.py; None = no data source yet)."""
     started = int(time.time()) if not_before is None else int(not_before)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config_service = config_service
-    history: HistoryStore = MemoryHistory()
+    limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
+    history: HistoryStore = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
+    listen = getattr(answers, "on_drop", None)
+    if callable(listen) and isinstance(history, MemoryHistory):
+        listen(history.drop_release)
     app.state.history = history
     app.state.bound_port = None
     revoked_families: dict[tuple[str, int, int, str], int] = {}
@@ -381,6 +437,26 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         result.delete_cookie("csrf", path="/")
         return result
 
+    @app.get("/")
+    async def start_page(request: Request) -> Response:
+        """The plain address: first-run while no user exists, else the chat for a signed-in user, else the sign-in page."""
+        if first_run_open():
+            return RedirectResponse("/first-run", status_code=303)
+        try:
+            identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        return RedirectResponse("/chat", status_code=303)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def friendly_error(request: Request, exc: StarletteHTTPException) -> Response:
+        """Unknown address: a plain page with a link to the start; other framework errors: the general refusal card."""
+        if exc.status_code == 404:
+            body = '<section><h1>{}</h1><p><a href="/">{}</a></p></section>'.format(
+                _escape(_text(config_service, "UI-PAGE-NOT-FOUND")), _escape(_text(config_service, "UI-GO-START")))
+            return response_html(render_app_shell(shell(False), body), 404)
+        return _error_response(config_service, request, "UI-REQUEST-REFUSED", exc.status_code)
+
     @app.get("/login")
     async def login_page(request: Request) -> Response:
         if first_run_open():
@@ -478,10 +554,21 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         value = request.cookies.get("csrf", "")
         return '<input type="hidden" name="csrf_token" value="{}">'.format(_escape(value))
 
+    def shown_question(principal_id: str, question: str) -> str:
+        """The question cleaned with the names hidden NOW (the answer service decides); a failing check shows the hidden label."""
+        clean = getattr(answers, "shown_question", None)
+        if not callable(clean):
+            return question
+        try:
+            return str(clean(principal_id, question))
+        except Exception:
+            return _text(config_service, "MSG-KRP-HIDDEN-FIELD")
+
     def chat_body(request: Request, principal_id: str, current: str = "", oob: bool = False) -> str:
+        """Every turn is checked again on every display (`can_release`), the turn just answered included."""
         chats = []
         for ident, conv in history.for_principal(principal_id):
-            label = conv.turns[-1].question if conv.turns else _text(config_service, "UI-NEW-CONVERSATION")
+            label = shown_question(principal_id, conv.turns[-1].question) if conv.turns else _text(config_service, "UI-NEW-CONVERSATION")
             chats.append('<li><a href="/chat?conversation_id={}">{}</a></li>'.format(ident, _escape(label)))
         transcript = []
         conv = history.owned(principal_id, current) if current else None
@@ -492,12 +579,13 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     released = callable(release_check) and bool(release_check(principal_id, turn.answer))
                 except Exception:
                     released = False
+                question = shown_question(principal_id, turn.question)
                 if released:
-                    transcript.append(_answer_html(turn.question, turn.answer, config_service, current,
+                    transcript.append(_answer_html(question, turn.answer, config_service, current,
                                                    request.cookies.get("csrf", "")))
                 else:
                     transcript.append("<article><p>{}</p><p>{}</p></article>".format(
-                        _escape(turn.question), _escape(_text(config_service, "UI-ANSWER-NO-LONGER-AVAILABLE"))))
+                        _escape(question), _escape(_text(config_service, "UI-ANSWER-NO-LONGER-AVAILABLE"))))
         if oob:
             oob_id = '<input id="conversation-id" name="conversation_id" value="{}" hx-swap-oob="outerHTML">'.format(_escape(current))
             oob_history = '<ul id="history-list" hx-swap-oob="innerHTML">{}</ul>'.format("".join(chats))
@@ -527,7 +615,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         requested = request.query_params.get("conversation_id", "")
         current = requested if history.owned(principal, requested) else ""
         body = chat_body(request, principal, current)
-        result = response_html(render_app_shell(shell(), body))
+        navigation = shell()
+        if callable(getattr(auth_store, "is_admin", None)) and auth_store.is_admin(principal):
+            navigation["navigation"].append({"href": "/admin", "label": _text(config_service, "UI-ADMIN")})
+        result = response_html(render_app_shell(navigation, body))
         set_session(result, token)
         return result
 
@@ -604,6 +695,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         set_session_response(result, token)
         return result
 
+    from autorag.ui import admin_pages  # late import: admin_pages uses this module's helpers
+
+    admin_pages.register(app, admin_pages.AdminContext(
+        config_service, auth_store, sessions, identity, lambda body, code: response_html(render_app_shell(shell(), body), code),
+        set_session_response, from_this_computer, admin))
     return app
 
 
