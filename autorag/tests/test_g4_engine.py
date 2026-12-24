@@ -189,6 +189,21 @@ class EndToEndTests(unittest.TestCase):
         out = world.ask("Show AHT by team")
         self.assertEqual((out.message_id, out.text), (None, "Tier1: 25.25 seconds\nTier2: 66.00 seconds"))
 
+    def test_a_company_column_named_value_is_shown_as_the_group_not_as_the_figure(self) -> None:
+        # the query's figure is also called "value": the whole answer path has to take the group name from the plan
+        world = World(self)
+        conn = sqlite3.connect(world.db)
+        conn.execute("ALTER TABLE obs ADD COLUMN value TEXT")
+        conn.execute("UPDATE obs SET value = CASE row_id WHEN 'R1' THEN 'North' ELSE 'South' END")
+        conn.commit()
+        conn.close()
+        catalogue = world.engine._catalogue
+        model = dataclasses.replace(catalogue.model, dimensions=(mg.Dimension("value", "obs", "value", column_type="nvarchar"),))
+        world.engine._catalogue = dataclasses.replace(catalogue, model=model, dimension_values=("North", "South"),
+                                                      members=(("value", "North"), ("value", "South")))
+        out = world.ask("Show AHT by value")
+        self.assertEqual((out.message_id, out.text), (None, "North: 90.00 seconds\nSouth: 66.00 seconds"))
+
     def test_metric_text_identifier_and_mixed_paths(self) -> None:
         world = World(self)
         self.assertEqual(world.ask("What is AHT?").text, "Average handle time: 82.00 seconds")  # (900+330) / 15
