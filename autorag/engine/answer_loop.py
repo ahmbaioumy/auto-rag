@@ -14,8 +14,10 @@ text, an export, the cache or the audit; they are dropped when they hold a hidde
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -311,6 +313,9 @@ def _message(message_id: str, **fields: str) -> str:
 
 def _has(words: Sequence[str], text: str) -> list[tuple[int, int]]:
     return language.phrase_spans(text, words)
+
+
+_QUARTERS = ("q1", "q2", "q3", "q4")  # the notation the verifier already reads as a period
 
 
 class AnswerLoop:
@@ -777,6 +782,7 @@ class AnswerLoop:
                     _loop_text("LOOP-BLOCK-ALL-DATA-GENERIC")  # noqa: SLF001
         asked_days = av._days(question)  # noqa: SLF001
         shown_periods = [period for cell in shown for period in (cell.period, cell.compare) if period is not None]
+        shown_text = ", ".join(dict.fromkeys(self._bare_period(period) for period in shown_periods))
         for raw_day in asked_days:
             try:
                 asked_day = dt.date.fromisoformat(raw_day)
@@ -784,7 +790,11 @@ class AnswerLoop:
                 continue
             if not any(period.start <= asked_day < period.end for period in shown_periods
                        if period.start is not None and period.end is not None):
-                return raw_day, ", ".join(dict.fromkeys(period.phrase() for period in shown_periods))
+                day = lt.Period(asked_day, asked_day + dt.timedelta(days=1), lt.DAY)
+                return self._bare_period(day), shown_text
+        for asked_period, is_range in self._asked_periods(question, box):
+            if not self._period_shown(asked_period, is_range, shown_periods):
+                return self._bare_period(asked_period), shown_text
         visible_metric = next((metric for metric in visible_metrics if metric.metric_id in shown_measures), None)
         if visible_metric is not None:
             for phrase in language.load().relative_words:
@@ -792,11 +802,91 @@ class AnswerLoop:
                     continue
                 try:
                     asked_period = box._period(phrase, visible_metric)  # noqa: SLF001
-                except lt.ToolError:
+                except (lt.ToolError, lt.BudgetSpent, lt.DeadlineSpent):
                     continue
                 if not any(period.bounds == asked_period.bounds for period in shown_periods):
-                    return phrase, ", ".join(dict.fromkeys(period.phrase() for period in shown_periods))
+                    return phrase, shown_text
         return None
+
+    @staticmethod
+    def _bare_period(period: lt.Period) -> str:
+        """The period without its leading "on" / "in" / "from", to stand after "for" and "about"."""
+        return period.phrase().split(" ", 1)[-1]
+
+    @staticmethod
+    def _period_shown(asked: lt.Period, is_range: bool, shown: Sequence[lt.Period]) -> bool:
+        """A day: inside a shown period. A range: shown itself, or from its first to its last day (compare, trend). A month,
+        quarter or year: shown itself, or covered day for day by the shown parts."""
+        bounded = {period.bounds for period in shown if period.bounds is not None}
+        start, end = asked.start, asked.end
+        if asked.unit == lt.DAY:
+            return any(first <= start and end <= last for first, last in bounded)
+        inside = [(first, last) for first, last in bounded if start <= first and last <= end]
+        if not inside:
+            return False
+        if is_range:
+            return min(first for first, _ in inside) == start and max(last for _, last in inside) == end
+        return (start, end) in inside or sum((last - first).days for first, last in inside) == asked.days()
+
+    def _asked_periods(self, question: str, box: lt.Toolbox) -> list[tuple[lt.Period, bool]]:
+        """(period, is a range) as the question states it: written days here, everything else by the reader of the calculated
+        path (ISO days, year-month, month name, year, range), quarters (q1 to q4) and the named weeks, months and years."""
+        lang, today = language.load(), box.s.today
+        names = [name for metric in box.cat.metrics for name in (metric.name, *metric.aliases) if name]
+        names += [member for _, member in box.s.members]
+        text = language.blank(question, language.phrase_spans(question, names))
+        out: list[tuple[lt.Period, bool]] = []
+        for phrase, (unit, _back) in lt._named_periods().items():  # noqa: SLF001
+            if unit != lt.DAY and language.phrase_spans(text, [phrase]):
+                out.append((lt.resolve_period(phrase, today, box.s.week_start), False))
+        quarter_months = len(lang.months) // len(_QUARTERS)
+        quarter_re = re.compile(rf"\b({lang.alternatives(_QUARTERS)})\b(?:\s+(\d{{4}}))?", re.IGNORECASE)
+        quarters = list(quarter_re.finditer(text))
+        for match in quarters:
+            month = _QUARTERS.index(match.group(1).casefold()) * quarter_months + 1
+            year = int(match.group(2)) if match.group(2) else today.year - (dt.date(today.year, month, 1) > today)
+            start = dt.date(year, month, 1)
+            out.append((lt.Period(start, lt._month_start(start, -quarter_months), lt.RANGE), False))  # noqa: SLF001
+        text = language.blank(text, [match.span() for match in quarters])
+        plain = [month for month in lang.months if month not in lang.months_capitalised_only]
+        capital = [month.capitalize() for month in lang.months if month in lang.months_capitalised_only]
+        month_name = rf"(?:(?i:{lang.alternatives(plain)})|{lang.alternatives(capital)})"
+        closers = lang.alternatives(word for words in lang.range_words.values() for word in words)
+        written = re.compile(
+            rf"(?<![\w.-])(?:(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?P<month>{month_name})\b(?:,?\s+(?P<year>\d{{4}}))?"
+            rf"|(?P<month2>{month_name})\s+(?P<day2>\d{{1,2}})(?:st|nd|rd|th)?(?![\w-])(?:,?\s+(?P<year2>\d{{4}}))?"
+            rf"|(?P<first>\d{{1,2}})(?=\s+(?i:{closers})\s+\d{{1,2}}\s+{month_name}\b))")
+        found = list(written.finditer(text))
+        days: list[tuple[dt.date, tuple[int, int]]] = []
+        month_of = year_of = None
+        for match in reversed(found):  # a bare first day ("1 to 3 December") takes month and year of the day after it
+            number = match.group("day") or match.group("day2") or match.group("first")
+            name = match.group("month") or match.group("month2")
+            if name:
+                month_of = lang.months.index(name.casefold()) + 1
+                stated = match.group("year") or match.group("year2")
+                year_of = int(stated) if stated else year_of or today.year - (month_of > today.month)
+            try:
+                days.append((dt.date(year_of, month_of, int(number)), match.span()))
+            except (TypeError, ValueError):
+                continue
+        days.reverse()
+        one = dt.timedelta(days=1)
+        if len(days) == 2 and self.e._range_form(text, days[0][1], days[1][1]) and days[0][0] <= days[1][0]:  # noqa: SLF001
+            out.append((lt.Period(days[0][0], days[1][0] + one, lt.RANGE), True))
+        else:
+            out.extend((lt.Period(day, day + one, lt.DAY), False) for day, _span in days)
+        rest = language.blank(text, [match.span() for match in found])
+        try:
+            bounds, spans = self.e._period_in(rest, KIND)  # noqa: SLF001
+        except ae._Stop:  # noqa: SLF001 - two periods or half a range: the reader does not guess, nothing to check
+            return out
+        if bounds is not None and not days:
+            start, end = bounds
+            whole_month = start.day == 1 and end == lt._month_start(start, -1)  # noqa: SLF001
+            unit = lt.MONTH if whole_month else lt.DAY if end - start == one else lt.RANGE
+            out.append((lt.Period(start, end, unit), unit == lt.RANGE and len(spans) > 1))
+        return out
 
     def _limit(self, box: lt.Toolbox, which: str) -> ae.Answer:
         lines = self._lines(box)
@@ -876,7 +966,7 @@ class AnswerLoop:
                 lines.append(_loop_text("LOOP-BLOCK-SOURCE").format(title=self._quoted_text(title), quote=safe_quote))
                 cited.append(passage_id)
             elif kind == "remark":
-                if remarks >= 2:
+                if remarks >= loop_setting_values.get(self.e._service, "remarks_max"):  # noqa: SLF001
                     continue
                 remark = block["text"].strip()
                 if not self._remark_ok(remark, box):

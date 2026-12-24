@@ -715,7 +715,10 @@ class Toolbox:
                     raise ToolError(pg.MSG_DENIED, _message(pg.MSG_DENIED))  # never tell whether hidden rows exist
                 return NO_DATA, None, ""
         if value == 0:
-            return VALUE, value, ""  # rows cover the period: a count or sum of 0 is right
+            facts = built.certificate.get("home_facts", ())
+            if filters and facts and not sum(self._count(table, period, filters) for table in facts):
+                return NO_DATA, None, ""  # a group without a row is no data, also when other groups have rows
+            return VALUE, value, ""  # rows cover the period and the group: a count or sum of 0 is right
         in_scope = sum(self._count(table, period, filters) for table in built.certificate.get("home_facts", ()))
         return (NOT_DEFINED if in_scope else NO_DATA), None, ""
 
@@ -840,10 +843,11 @@ class Toolbox:
         period = self._period(args.get("period"), spec, filters)
         points = buckets(period, str(args.get("unit", "")), self.s.week_start)
         self.s.result_kinds[ref] = "trend"
-        self.s.result_complete[ref] = True
         if len(points) > self.s.max_queries - self.s.queries:
             raise ToolError(WHY_TOO_MANY_POINTS)
-        return self._out([self._value_cell(ref, spec, point, filters, group=ref) for point in points])
+        cells = [self._value_cell(ref, spec, point, filters, group=ref) for point in points]
+        self.s.result_complete[ref] = all(cell.state == VALUE for cell in cells)  # no ranking over a part without data
+        return self._out(cells)
 
     def breakdown(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
         spec, filters = self._spec(args), self._filters(args.get("filters"))
@@ -883,7 +887,8 @@ class Toolbox:
         state, raw, shown = self._state(spec, total_built, total_value, period, filters)
         total = self._cell(ref, spec, filters, period, state, raw, total_built, shown)
         self.s.result_complete[ref] = not (built.row_limited or total_built.row_limited or built.result_capped or
-                                           total_built.result_capped or synthesized_members)
+                                           total_built.result_capped or synthesized_members or
+                                           any(cell.state != VALUE for cell in cells))
         self.s.result_groups[ref] = tuple(cell.ref for cell in cells)
         self.s.result_group_totals[ref] = None if built.result_capped or total_built.result_capped else len(cells)
         notes = []

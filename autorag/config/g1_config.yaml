@@ -65,6 +65,7 @@ answer_loop:
   find_plan_limit: 8
   clarification_choices_max: 4
   source_quote_max_chars: 300
+  remarks_max: 2
 
 audit:
   sentinel_no_port: 0

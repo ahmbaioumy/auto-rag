@@ -1576,6 +1576,82 @@ class Loopsafe6RegressionTests(unittest.TestCase):
         self.assertIn("already have this", json.dumps(model.transcripts[2]).casefold())
         self.assertEqual(result.answer.message_id, pg.MSG_STOPPED)
 
+class AskedPeriodTests(unittest.TestCase):
+    """loopci6 S4 and P1 to P4."""
+
+    def _answer(self, question: str, **args: Any) -> str:
+        tool = args.pop("tool", "query")
+        def finish(transcript: list[dict[str, Any]]) -> dict[str, Any]:
+            data = next(e["result"] for e in reversed(transcript) if "result" in e)["data"]
+            cells = data["cells"]
+            if tool == "compare":
+                blocks = [{"type": "change", "ref": next(c["ref"] for c in cells if c["kind"] == lt.KIND_DIFFERENCE)}]
+            elif tool in ("trend", "breakdown"):
+                blocks = [{"type": "table", "result": cells[0]["ref"].split(".")[0]}]
+            else:
+                blocks = [{"type": "figure", "ref": cells[0]["ref"]}]
+            return step("finish", blocks=blocks)
+        model = Scripted(step(tool, measure="ANSWERED", **args), finish, finish)
+        self.world = getattr(self, "world", None) or World(self)
+        return self.world.run(model, question=question).answer.text
+
+    def test_named_periods_that_are_not_shown_are_said(self) -> None:
+        day = {"period": "2026-12-02"}
+        for question in ("in November 2026", "in December 2026", "in Q4 2026", "in 2025", "from 1 to 3 December 2026",
+                         "last month", "on 1 December 2026"):
+            with self.subTest(question=question):
+                self.assertIn("You asked about", self._answer(f"How many answered contacts {question}?", **day))
+    def test_periods_that_are_shown_get_no_mismatch_sentence(self) -> None:
+        day = {"period": "2026-12-02"}
+        fine = (("Compare the answered contacts on 1 December 2026 and 2 December 2026.",
+                 {"tool": "compare", "period": "2026-12-02", "compare_to": "2026-12-01"}),
+                ("How did the answered contacts go from 1 to 3 December 2026?",
+                 {"tool": "compare", "period": "2026-12-03", "compare_to": "2026-12-01"}),
+                ("How did the answered contacts go from 1 to 3 December 2026?",
+                 {"tool": "trend", "period": "2026-12-01..2026-12-03", "unit": "day"}),
+                ("List the answered contacts per site, also East, on 2 December 2026.",
+                 {"tool": "breakdown", "period": "2026-12-02", "dimension": "site"}),
+                ("How many answered contacts are there now?", {"period": "latest"}),
+                ("How many answered contacts on December 2, 2026?", day))
+        for question, args in fine:
+            with self.subTest(question=question, args=args):
+                self.assertNotIn("You asked about", self._answer(question, **args))
+        self.assertNotIn("You asked about", World(self).run(
+            Scripted(step("search_documents", text="review form"), step("finish", blocks=[{"type": "source", "passage": "D-1"}])),
+            question="Why did the QA score fall in November 2026?").answer.text)
+
+    def test_count_of_a_group_without_rows_is_no_data_not_zero(self) -> None:
+        world = World(self)
+        rows = mb.MetricSpec("ROWS", "v", "COUNT(answered)", None, ("answered rows",), "contacts", "Answered rows")
+        world.engine._catalogue = dataclasses.replace(world.engine._catalogue,  # noqa: SLF001
+                                                      metrics=(*world.engine._catalogue.metrics, rows))  # noqa: SLF001
+        box = lt.Toolbox(lt.ToolSession(world.engine, "ann", world.entry.prepare("ROWS", "ann"), _TODAY, 0, 30,
+                                        members=world.engine._catalogue.members))  # noqa: SLF001
+        box.query({"measure": "ROWS", "period": "2026-12-03", "filters": [{"dimension": "site", "member": "East"}]}, "r1")
+        box.query({"measure": "ROWS", "period": "2026-12-03", "filters": [{"dimension": "site", "member": "West"}]}, "r2")
+        self.assertEqual(box.s.cells["r1.1"].state, lt.NO_DATA)
+        self.assertEqual(box.s.cells["r2.1"].state, lt.VALUE)
+
+    def test_no_ranking_when_a_result_has_a_part_without_data(self) -> None:
+        world = World(self)
+        box = lt.Toolbox(lt.ToolSession(world.engine, "ann", world.entry.prepare("QA", "ann"), _TODAY, 0, 30,
+                                        members=world.engine._catalogue.members))  # noqa: SLF001
+        box.trend({"measure": "QA", "period": "2026-12-01..2026-12-03", "unit": "day"}, "r1")
+        self.assertFalse(box.s.result_complete["r1"])
+        with self.assertRaises(al._Bounce):
+            al.AnswerLoop(world.engine, Scripted())._render_ranking("r1", "highest", box)  # noqa: SLF001
+
+    def test_limited_rows_still_give_a_table_with_the_note(self) -> None:
+        world = World(self)
+        world.policy.change(row_rules=(pg.RowRule("analyst", "src/obs", pg.Effect.ALLOW,
+                                                  (pg.Condition("site", ("East",)),)),))
+        answer = world.run(Scripted(step("breakdown", measure="ANSWERED", dimension="site", period="2026-12-01"),
+                                    step("finish", blocks=[{"type": "table", "result": "r1"}])),
+                           question="List the answered contacts per site for 1 December 2026.").answer
+        self.assertIn("10 contacts", answer.text)
+        self.assertIn("Only rows allowed by your access rules are included.", answer.text)
+
+
 class PeriodTests(unittest.TestCase):
     def p(self, raw: str) -> lt.Period:
         return lt.resolve_period(raw, _TODAY, 0)

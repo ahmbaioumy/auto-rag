@@ -20,6 +20,7 @@ import unittest
 from unittest import mock
 
 from autorag.engine import answer_loop as al
+from autorag.engine import loop_string_values
 from autorag.engine import loop_tools as lt
 from autorag.engine.config import ConfigService, get_message
 from autorag.engine.model_adapter import LocalModelAdapter, ModelSlotConfig
@@ -44,6 +45,23 @@ _MORE = (
 )
 
 
+_NEW = (  # order loopci6: 13 new questions, a measurement
+    ("How many contacts were answered in the East on 1 December 2026?", "ann"),
+    ("By how much did the QA score of East change from 1 December to 2 December 2026?", "ann"),
+    ("List the answered contacts per site for 2 December 2026.", "ann"),
+    ("Which site had the highest QA score on 1 December 2026?", "ann"),
+    ("What was the overall QA score on 2 December 2026?", "ann"),
+    ("How many contacts were answered in West on 3 December 2026?", "ann"),
+    ("How many answered contacts are there now?", "ann"),
+    ("What is the latest QA score for East?", "ann"),
+    ("What was the average waiting time on 1 December 2026?", "ann"),
+    ("Give me the numbers.", "ann"),
+    ("Compare the QA score of East and West on 1 December 2026.", "eve"),
+    ("What will the QA score be next month?", "ann"),
+    ("How did the answered contacts in West go from 1 to 3 December 2026?", "ann"),
+)
+
+
 def _env(name: str, default: str = "") -> str:
     return os.environ.get("AUTORAG_LOOP_" + name, "").strip() or default
 
@@ -53,14 +71,15 @@ class RealModelLoopTests(unittest.TestCase):
     """RED when fewer of the first five questions are answered than the target of the model (AUTORAG_LOOP_TARGET)."""
 
     def test_every_figure_is_written_by_code(self) -> None:
-        questions = _QUESTIONS + (_MORE if _env("SET") == "all" else ())
+        questions = _NEW if _env("SET") == "new" else _QUESTIONS + (_MORE if _env("SET") == "all" else ())
+        first, last = (int(x) for x in _env("RANGE", f"1-{len(questions)}").split("-"))
         repeats, target = int(_env("REPEAT", "1")), int(_env("TARGET", "0"))
         reasoning = _env("REASONING") or None
         end = time.monotonic() + float(_env("BUDGET_SEC", "100000"))
         answered: list[int] = []
         for round_no in range(1, repeats + 1):
             count = 0
-            for number, (question, principal) in enumerate(questions, 1):
+            for number, (question, principal) in enumerate(questions[first - 1:last], first):
                 if time.monotonic() > end:
                     print(f"LOOPREPORT-SKIPPED round {round_no} from question {number}: time budget of the job", flush=True)
                     break
@@ -107,6 +126,17 @@ class RealModelLoopTests(unittest.TestCase):
             shown, total = (int(value) for value in re.findall(r"\d+", match.group(0)))
             if shown <= total and any(total == len(refs) for refs in box.s.result_groups.values()):
                 prose = prose.replace(match.group(0), " ")
+        loop = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, reasoning=reasoning))
+        for group in box.s.result_kinds:  # a ranking sentence and the sentences about the asked period are code written too
+            for which in ("highest", "lowest"):
+                try:
+                    prose = prose.replace(loop._render_ranking(group, which, box)[1], " ")  # noqa: SLF001
+                except al._Bounce:  # noqa: SLF001
+                    pass
+        for key in ("LOOP-ASKED-SHOWN", "LOOP-FUTURE-PERIOD"):
+            template = loop_string_values.load()[key]
+            pattern = re.sub(r"\\\{\w+\\\}", "[^;]*?", re.escape(template))
+            prose = re.sub(pattern, " ", prose)
         with w.store.reader() as reader:
             for item in reader.read_items():
                 if item.item_id in out.evidence:
@@ -117,7 +147,8 @@ class RealModelLoopTests(unittest.TestCase):
         line = {"n": number, "round": round_no, "question": question, "principal": principal, "answered": worded,
                 "message_id": out.message_id, "table_only": out.text.startswith(get_message("MSG-LOOP-08")), "steps": result.steps, "tools": tools, "invented_digit": invented,
                 "seconds": seconds, "model_seconds": round(sum(t.get("seconds", 0) for t in trace), 1),
-                "answer": out.text or out.message, "calls": trace}
+                "answer": out.text or out.message,
+                "shown": "\n".join(part for part in (out.message, out.text, out.scope, out.source_text) if part), "calls": trace}
         print("LOOPREPORT " + json.dumps(line, ensure_ascii=False), flush=True)
         self.assertFalse(invented, (question, out.text))  # no digit outside a code-written statement
         self.assertEqual(w.cache_puts, [])
