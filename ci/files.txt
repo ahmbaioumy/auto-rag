@@ -1,0 +1,2 @@
+# Snapshot file list for ci/loop-6-2 (from loop-rights-src 71024c1c1b8f9597f51134d7cd270cdec39f3e6a)
+ALL
