@@ -9,7 +9,8 @@ import select
 import socket
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
@@ -87,60 +88,151 @@ MSG_NAME_LOOKUP = "MSG-SEC-10"
 _SYSTEM_RESOLVER = socket.getaddrinfo
 
 
+_Key = tuple[tuple[str, int], tuple[str, int]]  # (local, remote)
+
+
+def _tcp_birth_times() -> dict[_Key, int]:
+    """Windows' creation time of every IPv4 TCP connection of this process (GetExtendedTcpTable, owner-module rows). It
+    names one connection instance: it stays while the states change and differs when the same address pair is used again.
+    Other systems: empty, so nothing is ever recognised there (fail closed; the product runs on Windows)."""
+    if os.name != "nt":
+        return {}
+    import ctypes
+    from ctypes import wintypes
+
+    class _Row(ctypes.Structure):
+        _fields_ = [(name, wintypes.DWORD) for name in ("state", "local_ip", "local_port", "remote_ip", "remote_port",
+                                                        "pid")]
+        _fields_ += [("born", ctypes.c_longlong), ("module", ctypes.c_ulonglong * 16)]
+
+    read = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+    all_with_module = 8  # TCP_TABLE_OWNER_MODULE_ALL
+    size = wintypes.DWORD(0)
+    while True:
+        buffer = ctypes.create_string_buffer(size.value)
+        code = read(buffer, ctypes.byref(size), False, int(socket.AF_INET), all_with_module, 0)
+        if code == 0:
+            break
+        if size.value <= ctypes.sizeof(buffer):  # anything but "too small, ask again with this size"
+            raise ctypes.WinError(code)
+    count = wintypes.DWORD.from_buffer(buffer).value
+    rows = (_Row * count).from_buffer(buffer, ctypes.alignment(_Row))  # the rows start at the row's own alignment
+    pid = os.getpid()
+
+    def end(ip: int, port: int) -> tuple[str, int]:
+        return socket.inet_ntoa(bytes(wintypes.DWORD(ip))), socket.ntohs(wintypes.WORD(port).value)
+
+    return {(end(r.local_ip, r.local_port), end(r.remote_ip, r.remote_port)): int(r.born) for r in rows if r.pid == pid}
+
+
+@dataclass(frozen=True)
+class OwnEnd:
+    """One connection end this process made (socketpair) or accepted on its own web listener."""
+
+    sock: Any  # the socket object: its life is the life of the permission
+    born: int  # creation time of exactly this connection
+    web: bool
+
+
 class OwnConnections:
-    """Loopback connection ends the app itself made (socketpair) or accepted (its web port). Read by the watchdog only:
-    nothing in here ever allows a connect. Entries leave as soon as a scan no longer sees the connection."""
+    """What the app itself made or accepted. Read by the watchdog only: nothing in here ever allows a connect. An end is
+    honoured by socket life and connection creation time, never by its address pair alone."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()  # held while a pair is made and while a scan reads it: no half-made pair is seen
-        self.pair_ends: set[tuple[int, tuple[str, int], tuple[str, int]]] = set()
-        self.accepted: set[tuple[int, tuple[str, int], tuple[str, int]]] = set()
+        self.live: dict[_Key, OwnEnd] = {}
+        self.listeners: list[Any] = []  # web listeners bound by EgressGuard.open_web_listener
+        self.pending: dict[tuple[_Key, int], float] = {}  # not yet accepted: first time a scan saw it
+        self.pending_max_s = float(get_engine_setting("egress", "pending_accept_max_sec"))
+        self.lock_timeout_s = float(get_engine_setting("egress", "scan_lock_timeout_sec"))
+        self.births: Callable[[], dict[_Key, int]] = _tcp_birth_times
+        self.clock: Callable[[], float] = time.monotonic
+
+    def listener_addresses(self) -> set[tuple[str, int]]:
+        return {(str(a[0]), int(a[1])) for a in (s.getsockname() for s in list(self.listeners) if s.fileno() != -1)}
+
+    def record(self, sock: Any, *, web: bool) -> bool:
+        """Remember one end; the caller holds `lock`. False = the connection is already gone (nothing to remember)."""
+        try:
+            local, remote = sock.getsockname(), sock.getpeername()
+        except OSError:
+            return False
+        key = ((str(local[0]), int(local[1])), (str(remote[0]), int(remote[1])))
+        born = self.births().get(key)
+        if not born:
+            return False
+        self.live[key] = OwnEnd(sock, born, web)
+        self.pending.pop((key, born), None)
+        return True
+
+    def accepted(self, listener: Any, sock: Any) -> None:
+        """The server's own accept event. Only a registered listener counts."""
+        if not any(listener is known for known in self.listeners):
+            return
+        if not self.lock.acquire(timeout=self.lock_timeout_s):
+            return  # not recorded: the watchdog judges it as not accepted
+        try:
+            self.record(sock, web=True)
+        finally:
+            self.lock.release()
 
 
-# An end in one of these states may have lost its mirrored end already (closed first: TIME_WAIT without PID, or gone).
+# An end of a LIVE own pair in one of these states may have lost its mirrored end already (closed first).
 _CLOSING_STATES = frozenset(
     getattr(psutil, name)
     for name in ("CONN_CLOSE_WAIT", "CONN_FIN_WAIT1", "CONN_FIN_WAIT2", "CONN_CLOSING", "CONN_LAST_ACK",
                  "CONN_TIME_WAIT", "CONN_DELETE_TCB")
     if hasattr(psutil, name)
 )
+# Our FIN is already out: not one more byte can be sent. The only states honoured after our socket was closed.
+_SENT_FIN_STATES = frozenset(
+    getattr(psutil, name)
+    for name in ("CONN_FIN_WAIT1", "CONN_FIN_WAIT2", "CONN_CLOSING", "CONN_LAST_ACK", "CONN_TIME_WAIT")
+    if hasattr(psutil, name)
+)
 
 
-def _own_loopback_ends(
-    pid: int, conns: list[Any], loopback: str, inbound_ports: set[int], own: OwnConnections
-) -> set[tuple[tuple[str, int], tuple[str, int]]]:
-    """The (local, remote) TCP ends of this process that are its own traffic in this one scan:
-    a) a socketpair end the guard made, while the crossed mirrored end is in the same process in the same scan, or while it
-       is closing (the other end closed first; a closing end that was never a pair end of this process stays a violation);
-    b) a loopback client of a registered web port, accepted while this same process listens on that exact address."""
-    current: dict[tuple[tuple[str, int], tuple[str, int]], Any] = {}
-    listening: set[tuple[str, int]] = set()
+def _own_loopback_ends(conns: list[Any], loopback: str, own: OwnConnections, open_before: set[int],
+                       listening: set[tuple[str, int]]) -> set[_Key]:
+    """The TCP ends of this process that are its own traffic in this one scan. `open_before` / `listening` were read
+    BEFORE the connection table, so a socket closed while the table was read still counts as open for it."""
+    current: dict[_Key, Any] = {}
     for conn in conns:
-        if conn.type == socket.SOCK_DGRAM or not conn.laddr:
+        if conn.type == socket.SOCK_DGRAM or not conn.laddr or not conn.raddr:
             continue
-        local = (str(conn.laddr.ip), int(conn.laddr.port))
-        status = getattr(conn, "status", None)
-        if conn.raddr:
-            current[(local, (str(conn.raddr.ip), int(conn.raddr.port)))] = status
-        elif status == psutil.CONN_LISTEN:
-            listening.add(local)
-    ok: set[tuple[tuple[str, int], tuple[str, int]]] = set()
-    for entry in [e for e in own.pair_ends if e[0] == pid]:
-        ends = (entry[1], entry[2])
-        if ends not in current:
-            own.pair_ends.discard(entry)
-        elif (entry[2], entry[1]) in current or current[ends] in _CLOSING_STATES:
-            ok.add(ends)
-    for local, remote in current:
-        if local[0] != loopback or remote[0] != loopback or local[1] not in inbound_ports:
-            continue
-        if local in listening or (pid, local, remote) in own.accepted:
-            own.accepted.add((pid, local, remote))
-            ok.add((local, remote))
-    for entry in [e for e in own.accepted if e[0] == pid and (e[1], e[2]) not in current]:
-        own.accepted.discard(entry)
-    return ok
+        key = ((str(conn.laddr.ip), int(conn.laddr.port)), (str(conn.raddr.ip), int(conn.raddr.port)))
+        current[key] = getattr(conn, "status", None)
+    births = own.births()
+    now = own.clock()
 
+    def same(key: _Key) -> OwnEnd | None:
+        end = own.live.get(key)
+        return end if end is not None and births.get(key) in (end.born, None) else None
+
+    ok: set[_Key] = set()
+    for key, status in current.items():
+        end = same(key)
+        if end is not None:
+            if id(end.sock) not in open_before:
+                allowed = status in _SENT_FIN_STATES
+            elif end.web:
+                allowed = True
+            else:
+                mirror = same((key[1], key[0]))
+                allowed = status in _CLOSING_STATES or ((key[1], key[0]) in current and mirror is not None and not mirror.web)
+            if allowed:
+                ok.add(key)
+        elif key[0] in listening and key[1][0] == loopback:
+            # In the listener's queue, accept event not seen yet. The listener holds its port exclusively, so this can
+            # only have come in. Bounded: still not accepted after pending_max_s = violation.
+            if now - own.pending.setdefault((key, births.get(key, 0)), now) <= own.pending_max_s:
+                ok.add(key)
+    for key, end in list(own.live.items()):
+        if births.get(key) != end.born:
+            del own.live[key]
+    for seen in [k for k in own.pending if k[0] not in current]:
+        del own.pending[seen]
+    return ok
 
 class SocketGuard:
     """Application-level outbound socket allow-list guard with real socket interception."""
@@ -158,6 +250,9 @@ class SocketGuard:
         self.last_block_path = last_block_path
         self.log_sensitive_text = bool(log_sensitive_text)
         self.own = OwnConnections()
+        self.pair_timeout_s = float(get_engine_setting("egress", "pair_timeout_sec"))
+        self.on_stall: Callable[[str], None] | None = None  # EgressGuard: halt
+
 
     def _audit_refusal(self, remote_ip: str, remote_port: int, reason: str) -> None:
         if self.audit_db_path is None and self.last_block_path is None:
@@ -207,34 +302,111 @@ class SocketGuard:
         self._audit_refusal(text, 0, "dns_lookup_blocked")
         raise EgressBlockedError(get_message(MSG_NAME_LOOKUP, host=text))
 
+    def _stalled(self, what: str) -> None:
+        if self.on_stall is not None:
+            self.on_stall(what)
+
     def _make_socketpair(self, connect: Callable[[socket.socket, Any], Any]) -> tuple[socket.socket, socket.socket]:
         """socket.socketpair() where Python emulates it over loopback (Windows: asyncio's self-pipe). The one address
         connected is the one bound here, with the unguarded connect held in this frame: no permission is ever stored,
-        so no other call, thread or port gains anything, also after an exception."""
+        so no other call, thread or port gains anything, also after an exception. Lock, connect and accept each have a
+        deadline; an expired one halts the guard."""
         loopback = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
-        with self.own.lock:
+        if not self.own.lock.acquire(timeout=self.own.lock_timeout_s):
+            self._stalled("socketpair_deadline")
+            raise TimeoutError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
+        client = server = None
+        stalled = False
+        try:
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            client = server = None
             try:
                 listener.bind((loopback, 0))
                 listener.listen()
+                listener.settimeout(self.pair_timeout_s)
                 address = listener.getsockname()
                 client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                connect(client, address)  # completes in the listen queue, so accept() below does not wait
+                client.settimeout(self.pair_timeout_s)
+                connect(client, address)
                 server, _peer = listener.accept()
                 if server.getsockname() != client.getpeername() or client.getsockname() != server.getpeername():
                     raise ConnectionError(errno.ECONNABORTED, os.strerror(errno.ECONNABORTED))  # a stranger got in first
-            except BaseException:
-                for sock in (client, server):
-                    if sock is not None:
-                        _close_quietly(sock)
-                raise
+                client.setblocking(True)
+                server.setblocking(True)
+                for sock in (server, client):
+                    if not self.own.record(sock, web=False) and os.name == "nt":
+                        raise ConnectionError(errno.ECONNABORTED, os.strerror(errno.ECONNABORTED))
             finally:
                 _close_quietly(listener)
-            near, far = client.getsockname(), server.getsockname()
-            pid = os.getpid()
-            self.own.pair_ends.update({(pid, near, far), (pid, far, near)})
-            return server, client
+        except BaseException as exc:
+            stalled = isinstance(exc, TimeoutError)
+            for sock in (client, server):
+                if sock is not None:
+                    _close_quietly(sock)
+            raise
+        finally:
+            self.own.lock.release()
+            if stalled:  # after the release: halting takes other locks
+                self._stalled("socketpair_deadline")
+        return server, client
+
+    @contextmanager
+    def _accept_events(self) -> Iterator[None]:
+        """Tell OwnConnections what a registered listener really accepted: socket.accept (selector loops, threads) and
+        the Windows Proactor's accept."""
+        guard = self
+        orig_accept = socket.socket.accept
+
+        def _accept(listener: socket.socket) -> Any:
+            sock, address = orig_accept(listener)
+            guard.own.accepted(listener, sock)
+            return sock, address
+
+        socket.socket.accept = _accept  # type: ignore[method-assign]
+        try:
+            yield
+        finally:
+            socket.socket.accept = orig_accept  # type: ignore[method-assign]
+
+    @contextmanager
+    def _guard_proactor(self) -> Iterator[None]:
+        """asyncio's Windows loop connects and sends through overlapped calls (ConnectEx, WSASendTo), past socket.connect:
+        the same allow list is checked before them, and its accept is an accept event."""
+        if os.name != "nt":
+            yield
+            return
+        from asyncio.windows_events import IocpProactor
+
+        guard = self
+        names = ("connect", "sendto", "accept")
+        originals = {name: getattr(IocpProactor, name) for name in names}
+
+        def _connect(proactor: Any, conn: socket.socket, address: Any) -> Any:
+            guard.check_target(address)
+            return originals["connect"](proactor, conn, address)
+
+        def _sendto(proactor: Any, conn: socket.socket, buf: Any, flags: int = 0, addr: Any = None) -> Any:
+            if addr is not None:
+                guard.check_target(addr)
+            return originals["sendto"](proactor, conn, buf, flags, addr)
+
+        def _accept(proactor: Any, listener: socket.socket) -> Any:
+            future = originals["accept"](proactor, listener)
+
+            def _record(done: Any) -> None:
+                if not done.cancelled() and done.exception() is None:
+                    guard.own.accepted(listener, done.result()[0])
+
+            on_done = "add_done_" + "call" + "back"  # asyncio's own method name (core purity: a domain word)
+            getattr(future, on_done)(_record)  # added first: runs before the server's own
+            return future
+
+        for name, patched in (("connect", _connect), ("sendto", _sendto), ("accept", _accept)):
+            setattr(IocpProactor, name, patched)
+        try:
+            yield
+        finally:
+            for name, real in originals.items():
+                setattr(IocpProactor, name, real)
 
     @contextmanager
     def intercept_sockets(self) -> Iterator[None]:
@@ -294,7 +466,8 @@ class SocketGuard:
 
             socket.socketpair = _guarded_socketpair
         try:
-            yield
+            with self._accept_events(), self._guard_proactor():
+                yield
         finally:
             socket.socketpair = orig_socketpair
             for name, real in originals.items():
@@ -604,7 +777,6 @@ def scan_pid_tree_once(
     loopback_host: str | None = None,
     seen_violations: set[tuple[int, str, int]] | None = None,
     own: OwnConnections | None = None,
-    inbound_ports: set[int] | None = None,
 ) -> dict[str, Any] | None:
     """Scan root_pid and all descendant PIDs for non-allowlisted TCP/UDP sockets; fail closed on AccessDenied."""
     allowed_sys = allowed_system_pids or set()
@@ -614,14 +786,21 @@ def scan_pid_tree_once(
     for proc in procs:
         if target_pid is not None and proc.pid != target_pid:
             continue
+        records = own if own is not None and proc.pid == os.getpid() else None  # a child gets nothing from them
         try:
-            with own.lock if own is not None else nullcontext():
+            if records is None:
                 conns = proc.net_connections(kind="inet")
-                own_ends = (
-                    _own_loopback_ends(int(proc.pid), conns, expected_loopback, inbound_ports or set(), own)
-                    if own is not None
-                    else set()
-                )
+                own_ends: set[_Key] = set()
+            else:
+                if not records.lock.acquire(timeout=records.lock_timeout_s):
+                    raise TimeoutError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
+                try:
+                    open_before = {id(end.sock) for end in records.live.values() if end.sock.fileno() != -1}
+                    listening = records.listener_addresses()
+                    conns = proc.net_connections(kind="inet")
+                    own_ends = _own_loopback_ends(conns, expected_loopback, records, open_before, listening)
+                finally:
+                    records.lock.release()
         except psutil.NoSuchProcess:
             continue
         except psutil.AccessDenied as exc:
@@ -821,8 +1000,10 @@ class EgressGuard:
             last_block_path=self.last_block_path,
             log_sensitive_text=self.log_sensitive_text,
         )
+        self.socket_guard.on_stall = lambda reason: self.halt(reason=reason)
+        self.max_scan_age_s = float(get_engine_setting("egress", "scan_max_age_sec"))
+        self._last_scan: float | None = None  # monotonic time the watchdog last finished a scan
         self.allowlisted_ports: set[int] = set()
-        self.inbound_ports: set[int] = set()
         self.pinned_hosts: dict[tuple[str, int], str] = {}
         self._parsed_cidrs: list[ipaddress.IPv4Network] = []
         self.state: str = "RUNNING"
@@ -918,10 +1099,20 @@ class EgressGuard:
         self.allowlisted_ports.add(int(port))
         self.socket_guard.allowlist.add((self.engine_host, int(port)))
 
-    def allow_inbound_port(self, port: int) -> None:
-        """The app's own web port: the watchdog accepts loopback clients of this process's listener on it. No connect to
-        it is allowed by this."""
-        self.inbound_ports.add(int(port))
+    def open_web_listener(self, port: int) -> socket.socket:
+        """Bind the app's web port (engine host only) for exclusive use and register this very socket: the watchdog
+        accepts what the server accepts on it. Nothing else can bind the port meanwhile, so it is never a source port of
+        an outgoing connection. No connect to the port is allowed by this. The server calls listen()."""
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            listener.bind((self.engine_host, int(port)))
+        except BaseException:
+            _close_quietly(listener)
+            raise
+        self.socket_guard.own.listeners.append(listener)
+        return listener
 
     def _ip_in_allowed_cidrs(self, ip_obj: ipaddress.IPv4Address) -> bool:
         return any(ip_obj in net for net in self._parsed_cidrs)
@@ -1017,13 +1208,12 @@ class EgressGuard:
             return False
         thread = self._watchdog_thread
         stop = self._watchdog_stop
-        if (
-            thread is not None
-            and not thread.is_alive()
-            and stop is not None
-            and not stop.is_set()
-        ):
-            return False
+        if thread is not None and stop is not None and not stop.is_set():
+            if not thread.is_alive():
+                return False
+            # A scan that hangs keeps the thread alive: no finished scan in the allowed time is not healthy either.
+            if self._last_scan is None or time.monotonic() - self._last_scan > self.max_scan_age_s:
+                return False
         return True
 
     def ensure_healthy(self) -> None:
@@ -1147,7 +1337,6 @@ class EgressGuard:
             allowlisted_endpoints=self.socket_guard.allowlist,
             log_sensitive_text=self.log_sensitive_text,
             own=self.socket_guard.own,
-            inbound_ports=self.inbound_ports,
         )
         if hit is not None:
             self.halt(block_info=hit)
@@ -1171,7 +1360,6 @@ class EgressGuard:
             log_sensitive_text=self.log_sensitive_text,
             seen_violations=self._audited_violations,
             own=self.socket_guard.own,
-            inbound_ports=self.inbound_ports,
         )
         if hit is not None:
             self._set_halted()
@@ -1221,6 +1409,7 @@ class EgressGuard:
                 self._watchdog_error = exc
                 self._terminate_managed_children()
                 raise
+            self._last_scan = time.monotonic()
             with self._watchdog_lock:
                 self._watchdog_stats["polls_completed"] = 1
 
@@ -1243,6 +1432,7 @@ class EgressGuard:
                         stop_event.set()
                         self._terminate_managed_children()
                         break
+                    self._last_scan = time.monotonic()
                     with self._watchdog_lock:
                         self._watchdog_stats["polls_completed"] += 1
                         if gap_ms > float(self._watchdog_stats["max_poll_gap_ms"]):

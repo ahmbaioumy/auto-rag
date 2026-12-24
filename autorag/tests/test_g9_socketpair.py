@@ -1,5 +1,6 @@
-"""WO-EGRESS-1: the web server's own self-pipe (socket.socketpair) and its browser connections pass the egress guard and the
-watchdog; everything else stays refused. Real sockets; the "browser" is a process outside the watched process tree."""
+"""WO-EGRESS-1/2: the web server's own self-pipe (socket.socketpair) and the connections it really accepted pass the egress
+guard and the watchdog; everything else stays refused. Real sockets on loopback only; the "browser" is a process outside
+the watched process tree. Outside addresses appear only as refused arguments and in fixed connection tables."""
 
 from __future__ import annotations
 
@@ -20,7 +21,8 @@ from unittest import mock
 import psutil
 
 from autorag.engine.config import ConfigService
-from autorag.engine.egress_guard import EgressBlockedError, EgressGuard, OwnConnections, scan_pid_tree_once
+from autorag.engine.egress_guard import (EgressBlockedError, EgressGuard, OwnConnections, OwnEnd, WatchdogFailureError,
+                                          scan_pid_tree_once)
 
 _WAIT_S = 60.0  # a cap only against a hung test
 _LOOP = "127.0.0.1"
@@ -48,12 +50,6 @@ with socket.create_connection(("127.0.0.1", port), timeout=60) as s:
 """
 _LAUNCHER = "import subprocess, sys; subprocess.Popen([sys.executable, '-I', '-B', '-c', *sys.argv[1:]], " \
             "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind((_LOOP, 0))
-        return int(s.getsockname()[1])
 
 
 def _start_browser(port: int, work: Path) -> None:
@@ -106,23 +102,32 @@ class _GuardCase(unittest.TestCase):
 
 class TestServerUnderGuard(_GuardCase):
     def test_asyncio_server_answers_a_browser_and_stays_up(self) -> None:
-        port = _free_port()
-        self.guard.allow_inbound_port(port)
+        listener = self.guard.open_web_listener(0)
+        port = listener.getsockname()[1]
+        self.guard.socket_guard.own.pending_max_s = 2.0  # so only the accept record can keep the connection allowed
 
         async def main() -> bytes:
+            close_now, closed = asyncio.Event(), asyncio.Event()
+
             async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
                 await reader.readuntil(b"\r\n\r\n")
                 body = await asyncio.get_running_loop().run_in_executor(None, lambda: b"pong")  # thread pool
                 writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n" + body)
                 await writer.drain()
-                await reader.read()  # until the browser closes
-                writer.close()
+                await close_now.wait()
+                writer.close()  # the server closes first: its end stays in FIN_WAIT while the browser holds on
+                closed.set()
 
-            server = await asyncio.start_server(handle, _LOOP, port)
+            server = await asyncio.start_server(handle, sock=listener)
             async with server:
                 await asyncio.to_thread(_start_browser, port, self.work)
                 await asyncio.to_thread(_wait, (self.work / "reply").exists)
-                await asyncio.to_thread(self.rounds)
+                await asyncio.sleep(2.5)  # past the time an unaccepted client is tolerated
+                await asyncio.to_thread(self.rounds)  # accepted and open
+                close_now.set()
+                await closed.wait()
+                await asyncio.to_thread(self.rounds)  # closed by us, browser still connected
+                self.assertTrue(self.guard.is_healthy(), self.guard.last_block)
                 (self.work / "release").write_text("x")
                 await asyncio.to_thread(self.rounds)
             return (self.work / "reply").read_bytes()
@@ -138,8 +143,9 @@ class TestServerUnderGuard(_GuardCase):
     def test_real_uvicorn_answers_a_browser_and_stays_up(self) -> None:
         import uvicorn
 
-        port = _free_port()
-        self.guard.allow_inbound_port(port)
+        listener = self.guard.open_web_listener(0)
+        port = listener.getsockname()[1]
+        self.guard.socket_guard.own.pending_max_s = 2.0  # so only the accept record can keep the connection allowed
 
         async def app(scope, receive, send) -> None:
             if scope["type"] == "lifespan":
@@ -151,7 +157,7 @@ class TestServerUnderGuard(_GuardCase):
             await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"4")]})
             await send({"type": "http.response.body", "body": b"pong"})
 
-        server = uvicorn.Server(uvicorn.Config(app, host=_LOOP, port=port, access_log=False))  # as ui.server.serve
+        server = uvicorn.Server(uvicorn.Config(app, host=_LOOP, port=port, access_log=False))
         failures: list[BaseException] = []
 
         def drive() -> None:
@@ -159,6 +165,7 @@ class TestServerUnderGuard(_GuardCase):
                 _wait(lambda: server.started)
                 _start_browser(port, self.work)
                 _wait((self.work / "reply").exists)
+                time.sleep(2.5)  # past the time an unaccepted client is tolerated
                 self.rounds()
                 (self.work / "release").write_text("x")
                 self.rounds()
@@ -170,7 +177,7 @@ class TestServerUnderGuard(_GuardCase):
         with self.as_app():
             driver = threading.Thread(target=drive, daemon=True)
             driver.start()
-            server.run()
+            server.run(sockets=[listener])  # as ui.server.serve
             driver.join(_WAIT_S)
             self.rounds()
             self.assert_running()
@@ -253,22 +260,202 @@ class TestCounter(_GuardCase):
             self._refused(trap_address)
             self._refused(trap_address, "connect_ex")
 
-    def test_foreign_process_on_loopback_is_still_a_violation(self) -> None:
-        port = _free_port()
-        self.guard.allow_inbound_port(port)
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as web:
-            web.bind((_LOOP, port))
-            web.listen(1)
-            # A CHILD of the app (watched, unlike the browser) connecting on loopback, even to the web port.
-            child = subprocess.Popen(
-                [sys.executable, "-I", "-B", "-c",
-                 f"import socket, time; s = socket.create_connection(('{_LOOP}', {port}), 30); time.sleep(60)"])
-            self.addCleanup(child.wait, _WAIT_S)
-            self.addCleanup(child.kill)
+    def _web(self) -> tuple[socket.socket, int]:
+        listener = self.guard.open_web_listener(0)
+        self.addCleanup(listener.close)
+        listener.listen(8)
+        return listener, listener.getsockname()[1]
+
+    def _child(self, code: str) -> None:
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", code + "; time.sleep(60)"])
+        self.addCleanup(child.wait, _WAIT_S)
+        self.addCleanup(child.kill)
+
+    def _halts(self) -> None:
+        with self.as_app():
+            _wait(lambda: self.guard.state == "EGRESS_HALTED")
+
+    def test_child_connecting_to_the_web_port_is_a_violation(self) -> None:
+        _listener, port = self._web()
+        # A CHILD of the app (watched, unlike the browser) connecting on loopback, even to the web port.
+        self._child(f"import socket, time; s = socket.create_connection(('{_LOOP}', {port}), 30)")
+        self._halts()
+        self.assertEqual(self.guard.last_block["remote_port"], port)
+        self.assertNotEqual(self.guard.last_block["pid"], os.getpid())
+        self.assertIn(str(port), self._audit_text())
+
+    def test_child_with_its_own_listener_gets_nothing(self) -> None:
+        self._web()
+        self._child("import socket, time; l = socket.socket(); l.bind(('127.0.0.1', 0)); l.listen(); "
+                    "c = socket.create_connection(l.getsockname(), 30); a = l.accept()")
+        self._halts()
+        self.assertNotEqual(self.guard.last_block["pid"], os.getpid())
+
+    def test_web_port_cannot_be_the_source_of_an_outgoing_connection(self) -> None:
+        _listener, port = self._web()
+        for reuse in (False, True):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                if reuse:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                with self.assertRaises(OSError):
+                    s.bind((_LOOP, port))
+
+    def test_a_loopback_client_that_is_never_accepted_becomes_a_violation(self) -> None:
+        _listener, port = self._web()
+        self.guard.socket_guard.own.pending_max_s = 1.0
+        _start_browser(port, self.work)
+        self.addCleanup((self.work / "release").write_text, "x")
+        _wait(lambda: any(c.raddr and c.status == psutil.CONN_ESTABLISHED for c in psutil.Process().net_connections("tcp")))
+        self.assertIsNone(self.guard.scan_own_pid_once())  # still in the queue
+        time.sleep(1.5)
+        self.assertIsNotNone(self.guard.scan_own_pid_once())
+        self.assertEqual(self.guard.state, "EGRESS_HALTED")
+
+    def _reconnect(self, client_address: tuple[str, int], server_address: tuple[str, int]) -> socket.socket:
+        """The same address pair again, both ends in this process, made past the guard (as native code would)."""
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        for sock, address in ((listener, server_address), (client, client_address)):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(address)
+            self.addCleanup(sock.close)
+        listener.listen(1)
+        client.connect(server_address)
+        server, _peer = listener.accept()
+        self.addCleanup(server.close)
+        listener.close()
+        return server
+
+    def test_reused_address_pair_of_the_self_pipe_is_a_violation_also_half_closed(self) -> None:
+        with self.as_app(watchdog=False):
+            left, right = socket.socketpair()
+        a, b = left.getsockname(), right.getsockname()
+        self.assertIsNone(self.guard.scan_own_pid_once())
+        left.close()  # this end first: only then can the same pair be connected again from the other side
+        time.sleep(0.2)
+        right.close()
+        time.sleep(0.2)
+        replacement = self._reconnect(b, a)  # no scan since the close
+        replacement.shutdown(socket.SHUT_WR)
+        self.assertIsNotNone(self.guard.scan_own_pid_once())
+
+    def test_reused_address_pair_of_an_accepted_connection_is_a_violation(self) -> None:
+        listener, port = self._web()
+        with self.guard.socket_guard.intercept_sockets():
+            client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            client.settimeout(_WAIT_S)
+            self.guard.allow_loopback_port(port)  # this test's client is in the process itself
+            client.connect((_LOOP, port))
+            accepted, client_address = listener.accept()
+        self.assertEqual(len(self.guard.socket_guard.own.live), 1)
+        self.guard.allowlisted_ports.clear()
+        accepted.close()  # the server end first: only then can the same pair be connected again
+        time.sleep(0.2)
+        client.close()
+        time.sleep(0.2)
+        listener.close()
+        server = self._reconnect(client_address, (_LOOP, port))
+        self.assertEqual(server.getsockname(), (_LOOP, port))
+        self.assertIsNotNone(self.guard.scan_own_pid_once())
+
+    def test_asyncio_connect_and_sendto_are_refused_before_anything_leaves(self) -> None:
+        trap, address = self._trap()
+        trap.settimeout(0.5)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sink, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            sink.bind((_LOOP, 0))
+            sink.settimeout(0.5)
+            sender.bind((_LOOP, 0))
+            sender.setblocking(False)
+
+            async def main() -> None:
+                with self.assertRaises(EgressBlockedError):
+                    await asyncio.open_connection(*address)
+                loop = asyncio.get_running_loop()
+                with self.assertRaises(EgressBlockedError):
+                    await loop.sock_sendto(sender, b"x", sink.getsockname())
+
+            with self.as_app(watchdog=False):
+                asyncio.run(main())
+            with self.assertRaises(TimeoutError):
+                trap.accept()
+            with self.assertRaises(TimeoutError):
+                sink.recvfrom(16)
+
+    def test_asyncio_connect_to_an_allowed_port_still_works(self) -> None:
+        _trap, address = self._trap()
+
+        async def main() -> None:
+            _reader, writer = await asyncio.open_connection(*address)
+            writer.close()
+
+        self.guard.allow_loopback_port(address[1])
+        with self.as_app(watchdog=False):
+            asyncio.run(main())
+
+    def test_full_listen_queue_ends_the_pair_within_its_deadline_and_halts(self) -> None:
+        real_listen, real_connect = socket.socket.listen, socket.socket.connect
+        fillers: list[socket.socket] = []
+        self.addCleanup(lambda: [s.close() for s in fillers])
+
+        def listen_and_fill(listener: socket.socket, *_backlog) -> None:
+            real_listen(listener, 1)
+            for _ in range(8):  # other clients of the temporary port until the queue takes no more
+                filler = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                fillers.append(filler)
+                filler.settimeout(0.3)
+                try:
+                    real_connect(filler, listener.getsockname())
+                except OSError:
+                    return
+
+        self.guard.socket_guard.pair_timeout_s = 0.5
+        with self.as_app(watchdog=False):
+            began = time.monotonic()
+            with mock.patch.object(socket.socket, "listen", listen_and_fill):
+                with self.assertRaises(OSError):
+                    socket.socketpair()
+            self.assertLess(time.monotonic() - began, 15)
+            self.assertFalse(self.guard.socket_guard.own.lock.locked())
+        self.assertEqual(self.guard.state, "EGRESS_HALTED")
+
+    def test_accept_deadline_of_the_pair_halts(self) -> None:
+        self.guard.socket_guard.pair_timeout_s = 0.3
+        with self.assertRaises(TimeoutError):
+            self.guard.socket_guard._make_socketpair(lambda _sock, _address: None)  # noqa: SLF001 - nobody connects
+        self.assertFalse(self.guard.socket_guard.own.lock.locked())
+        self.assertEqual(self.guard.state, "EGRESS_HALTED")
+
+    def test_watchdog_that_cannot_get_the_lock_halts(self) -> None:
+        own = self.guard.socket_guard.own
+        own.lock_timeout_s = 0.2
+        with self.assertRaises(WatchdogFailureError):  # stop_watchdog hands the failure on
             with self.as_app():
-                _wait(lambda: self.guard.state == "EGRESS_HALTED")
-                self.assertEqual(self.guard.last_block["remote_port"], port)
-                self.assertIn(str(port), self._audit_text())
+                with own.lock:
+                    _wait(lambda: self.guard.state == "EGRESS_HALTED")
+
+    def test_a_hanging_scan_is_not_healthy(self) -> None:
+        release = threading.Event()
+        self.guard.max_scan_age_s = 0.5
+        with self.as_app():
+            self.assertTrue(self.guard.is_healthy())
+            with mock.patch("autorag.engine.egress_guard.scan_pid_tree_once", lambda **_kw: release.wait(_WAIT_S) and None):
+                _wait(lambda: not self.guard.is_healthy())
+                with self.assertRaises(EgressBlockedError):
+                    self.guard.ensure_healthy()
+                release.set()
+            _wait(self.guard.is_healthy)
+
+
+class _FakeSocket:
+    def __init__(self, address=None) -> None:
+        self.address, self.closed = address, False
+
+    def fileno(self) -> int:
+        return -1 if self.closed else 7
+
+    def getsockname(self):
+        return self.address
 
 
 class TestWatchdogRule(unittest.TestCase):
@@ -278,66 +465,115 @@ class TestWatchdogRule(unittest.TestCase):
 
     def setUp(self) -> None:
         self.own = OwnConnections()
-        pid = os.getpid()
-        self.own.pair_ends.update({(pid, self.A, self.B), (pid, self.B, self.A)})
+        self.now = 1000.0
+        self.own.clock = lambda: self.now
+        self.births: dict = {}
+        self.own.births = lambda: self.births
 
-    def _conn(self, local, remote, status=psutil.CONN_ESTABLISHED):
+    def _end(self, local, remote, *, web: bool = False) -> _FakeSocket:
+        sock = _FakeSocket()
+        self.own.live[(local, remote)] = OwnEnd(sock, 1, web)
+        return sock
+
+    def _pair(self) -> tuple[_FakeSocket, _FakeSocket]:
+        return self._end(self.A, self.B), self._end(self.B, self.A)
+
+    def _listener(self) -> _FakeSocket:
+        sock = _FakeSocket(self.WEB)
+        self.own.listeners.append(sock)
+        return sock
+
+    def _conn(self, local, remote, status=psutil.CONN_ESTABLISHED, born: int = 1):
         def address(value):
-            return mock.Mock(ip=value[0], port=value[1]) if value else ()
+            return mock.Mock(ip=value[0], port=value[1])
 
+        self.births[(local, remote)] = born
         return mock.Mock(laddr=address(local), raddr=address(remote), status=status, type=socket.SOCK_STREAM)
 
-    def _scan(self, *conns, inbound: set[int] | None = None):
-        proc = mock.Mock(pid=os.getpid())
+    def _scan(self, *conns, pid: int | None = None):
+        keys = {((c.laddr.ip, c.laddr.port), (c.raddr.ip, c.raddr.port)) for c in conns}
+        for gone in set(self.births) - keys:
+            del self.births[gone]
+        proc = mock.Mock(pid=os.getpid() if pid is None else pid)
         proc.children.return_value = []
         proc.net_connections.return_value = list(conns)
         return scan_pid_tree_once(root_pid=os.getpid(), allowlisted_ports=set(), audit_db_path=None, last_block_path=None,
-                                  process_factory=lambda _pid: proc, own=self.own, inbound_ports=inbound)
+                                  process_factory=lambda _pid: proc, own=self.own)
 
     def test_both_ends_of_an_own_pair(self) -> None:
+        self._pair()
         self.assertIsNone(self._scan(self._conn(self.A, self.B), self._conn(self.B, self.A)))
 
     def test_one_open_end_alone_is_a_violation(self) -> None:
+        self._pair()
         self.assertIsNotNone(self._scan(self._conn(self.A, self.B)))
 
-    def test_closing_end_of_an_own_pair_is_no_alarm_until_it_is_gone(self) -> None:
-        for status in (psutil.CONN_CLOSE_WAIT, psutil.CONN_FIN_WAIT2):
-            self.assertIsNone(self._scan(self._conn(self.A, self.B, status)))
+    def test_open_end_whose_other_end_is_gone_may_be_closing(self) -> None:
+        self._pair()
+        self.assertIsNone(self._scan(self._conn(self.A, self.B, psutil.CONN_CLOSE_WAIT)))
+
+    def test_closed_socket_is_honoured_only_after_its_fin(self) -> None:
+        left, right = self._pair()
+        left.closed = right.closed = True
+        self.assertIsNone(self._scan(self._conn(self.A, self.B, psutil.CONN_FIN_WAIT2)))
+        for status in (psutil.CONN_CLOSE_WAIT, psutil.CONN_ESTABLISHED):
+            self._pair()[0].closed = True
+            self.assertIsNotNone(self._scan(self._conn(self.A, self.B, status), self._conn(self.B, self.A)))
+
+    def test_same_addresses_another_connection_is_a_violation_in_every_state(self) -> None:
+        for status in (psutil.CONN_CLOSE_WAIT, psutil.CONN_FIN_WAIT2, psutil.CONN_ESTABLISHED):
+            self._pair()
+            self.assertIsNotNone(self._scan(self._conn(self.A, self.B, status, born=2),
+                                            self._conn(self.B, self.A, born=2)), status)
+
+    def test_entry_goes_with_its_connection(self) -> None:
+        self._pair()
         self.assertIsNone(self._scan())
-        self.assertEqual(self.own.pair_ends, set())
-        self.assertIsNotNone(self._scan(self._conn(self.A, self.B, psutil.CONN_CLOSE_WAIT)))
+        self.assertEqual(self.own.live, {})
 
     def test_pair_not_made_by_the_guard_is_a_violation_also_when_closing(self) -> None:
         other = (_LOOP, 3128)
         self.assertIsNotNone(self._scan(self._conn(self.A, other), self._conn(other, self.A)))
         self.assertIsNotNone(self._scan(self._conn(self.A, other, psutil.CONN_CLOSE_WAIT)))
 
-    def test_ends_of_another_process_do_not_count(self) -> None:
-        self.own.pair_ends = {(os.getpid() + 1, self.A, self.B), (os.getpid() + 1, self.B, self.A)}
-        self.assertIsNotNone(self._scan(self._conn(self.A, self.B), self._conn(self.B, self.A)))
+    def test_records_say_nothing_about_another_process(self) -> None:
+        self._pair()
+        self.assertIsNotNone(self._scan(self._conn(self.A, self.B), self._conn(self.B, self.A), pid=os.getpid() + 1))
 
-    def test_web_port_clients(self) -> None:
-        listen = self._conn(self.WEB, None, psutil.CONN_LISTEN)
-        client = self._conn(self.WEB, self.BROWSER)
-        self.assertIsNotNone(self._scan(listen, client))  # port not registered
-        self.assertIsNotNone(self._scan(client, inbound={8765}))  # registered, but this process does not listen
-        outside = self._conn(self.WEB, ("203.0.113.9", 443))
-        self.assertIsNotNone(self._scan(listen, outside, inbound={8765}))
-        self.assertIsNotNone(self._scan(listen, self._conn(self.BROWSER, self.WEB), inbound={8765}))  # we connect to it
-        self.assertIsNone(self._scan(listen, client, inbound={8765}))
-        self.assertIsNone(self._scan(client, inbound={8765}))  # shutdown: listener closed first, client still served
-        self.assertIsNone(self._scan(inbound={8765}))
-        self.assertEqual(self.own.accepted, set())
+    def test_web_accepted_connections(self) -> None:
+        sock = self._end(self.WEB, self.BROWSER, web=True)
+        self.assertIsNone(self._scan(self._conn(self.WEB, self.BROWSER)))  # also after the listener is gone
+        self.assertIsNone(self._scan(self._conn(self.WEB, self.BROWSER, psutil.CONN_CLOSE_WAIT)))
+        sock.closed = True
+        self.assertIsNone(self._scan(self._conn(self.WEB, self.BROWSER, psutil.CONN_FIN_WAIT2)))
+        self.assertIsNotNone(self._scan(self._conn(self.WEB, self.BROWSER, psutil.CONN_CLOSE_WAIT)))
 
-    def test_inbound_port_gives_no_connect_permission(self) -> None:
+    def test_web_source_port_alone_is_nothing(self) -> None:
+        self.assertIsNotNone(self._scan(self._conn(self.WEB, self.BROWSER)))  # no registered listener
+        listener = self._listener()
+        listener.closed = True
+        self.assertIsNotNone(self._scan(self._conn(self.WEB, self.BROWSER)))
+
+    def test_queue_of_the_listener_is_bounded(self) -> None:
+        self._listener()
+        self.assertIsNone(self._scan(self._conn(self.WEB, self.BROWSER)))
+        self.now += self.own.pending_max_s + 1
+        self.assertIsNotNone(self._scan(self._conn(self.WEB, self.BROWSER)))
+
+    def test_listener_covers_only_loopback_clients_of_its_own_address(self) -> None:
+        self._listener()
+        self.assertIsNotNone(self._scan(self._conn(self.WEB, ("203.0.113.9", 443))))
+        self.assertIsNotNone(self._scan(self._conn(self.BROWSER, self.WEB)))  # we connect to it, past the guard
+
+    def test_web_listener_gives_no_connect_permission(self) -> None:
         svc = ConfigService()
         with tempfile.TemporaryDirectory() as tmp:
             guard = EgressGuard.from_config(svc.load(), config_service=svc, audit_db_path=Path(tmp) / "a.sqlite",
                                             last_block_path=Path(tmp) / "b.json")
-            guard.allow_inbound_port(8765)
-            with guard.socket_guard.intercept_sockets(), socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            with guard.open_web_listener(0) as listener, guard.socket_guard.intercept_sockets(), \
+                    socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 with self.assertRaises(EgressBlockedError):
-                    s.connect(self.WEB)
+                    s.connect(listener.getsockname())
 
 
 if __name__ == "__main__":
