@@ -422,7 +422,6 @@ messages:
   MSG-SEM-14: "{period} (default)"
   MSG-SEM-15: "There is no data for this question with the filters and period used, so no number was shown."
   MSG-SEM-16: "The number only counts the rows you are allowed to see."
-  MSG-SEM-19: "I can't work out the latest value yet. Please ask for a date or a month."
   MSG-GRD-01: "{metric} cannot be added up across groups, so I did not combine it that way. It has to be worked out again for each group from the saved records."
   MSG-GRD-02: "{metric} is a balance at one point in time, so it cannot be added up over time. Ask for its value at the end of a period instead."
   MSG-GRD-03: "{metric} has to be worked out as a total divided by a total, not as an average of row-by-row ratios, so I did not answer."

@@ -50,10 +50,10 @@ MSG_NOTHING_FOUND = "MSG-KNW-01"
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
 MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_NO_DATA = "MSG-SEM-15"
-# texts in ui/strings.proposal.yaml (32-35)
-MSG_OR, MSG_WHOSE_FILTER, MSG_AVERAGE_OF_AVERAGES, MSG_FILLED_IN = "MSG-SEM-32", "MSG-SEM-33", "MSG-SEM-34", "MSG-SEM-35"
+# texts in ui/strings.proposal.yaml (40-44; 32-36 are reserved for the number repairs)
+MSG_OR, MSG_WHOSE_FILTER, MSG_AVERAGE_OF_AVERAGES, MSG_FILLED_IN = "MSG-SEM-41", "MSG-SEM-42", "MSG-SEM-43", "MSG-SEM-44"
 _PROPOSED = Path(__file__).resolve().parent.parent / "ui" / "strings.proposal.yaml"
-MSG_NO_LATEST = "MSG-SEM-19"  # a latest/now question and no period applied: no number
+MSG_NO_LATEST = "MSG-SEM-40"  # a latest/now question and no period applied: no number
 MSG_UNCONFIRMED = "MSG-KNW-04"  # {subject}: "... nobody has confirmed it. Ask your admin to confirm it." (nearest kit text)
 _SCOPE, _NO_FILTERS, _ALL_DATES, _DEFAULT_PERIOD = "MSG-SEM-11", "MSG-SEM-12", "MSG-SEM-13", "MSG-SEM-14"
 _ROW_LIMITED = "MSG-SEM-16"
