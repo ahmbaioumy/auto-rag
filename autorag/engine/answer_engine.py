@@ -67,6 +67,7 @@ MSG_ROWS_AFTER_TODAY = "MSG-SEM-32"  # {today}
 MSG_NOT_CHECKABLE = "MSG-SEM-33"
 MSG_LATEST_UNCLEAR = "MSG-SEM-34"
 MSG_STOCK_MISSING = "MSG-SEM-35"  # {missing} {entities} {day}
+MSG_STOCK_BY_DATE = "MSG-SEM-46"  # a stock grouped by a date column: refused (n12 F3)
 MSG_STOCK_DAYS_DIFFER = "MSG-SEM-45"  # {first} {last}: stock sources whose own days differ are not added up (n12 F2)
 MSG_ASK_PREVIOUS_DAY = "MSG-SEM-36"  # {day}
 MSG_RANGE_NOT_CHECKED = "MSG-SEM-37"
@@ -1464,6 +1465,11 @@ class AnswerEngine:
         inside = self._probe_groups(route, builds, principal_id, period, filters)
         if not any(source.entities for _, sources in inside for source in sources or ()):
             return None
+        times = {(t.name, t.time_column) for t in self._catalogue.model.tables if t.time_column}
+        by_date = any(d.id in call.group_by and ((d.table, d.column) in times or "date" in (d.column_type or "").lower())
+                      for d in self._catalogue.model.dimensions)
+        if by_date:  # n12 F3: the plan picks each item's value before grouping by the date, so days would vanish: refused
+            raise _Stop(Answer(route.kind, message_id=MSG_STOCK_BY_DATE))
         limit = self._today_limit()
         days: dict[str, _dt.date] = {}
         for _, sources in inside:
@@ -1487,11 +1493,7 @@ class AnswerEngine:
         # is neither narrowed nor announced as "the value of that day"; grouped by a date, every step keeps its own days
         ids = {measure for _, sources in inside for source in sources or () if source.entities for measure, _ in source.measures}
         if any(m.id in ids and m.additivity in ("semi_additive:first", "semi_additive:avg") for m in self._catalogue.model.measures):
-            self._stock_coverage(route, self._probe_groups(route, builds, principal_id, None, filters), days, call)
-            return None
-        times = {(t.name, t.time_column) for t in self._catalogue.model.tables if t.time_column}
-        by_date = any(d.id in call.group_by and ((d.table, d.column) in times or "date" in (d.column_type or "").lower())
-                      for d in self._catalogue.model.dimensions)
+            return None  # n12 F3: the missing-items note is about the last day: not attached to a first or average stock
         if period is None or period[1] - period[0] > _dt.timedelta(days=1) or len(shown) > 1:
             call.probe_notes.extend(AnswerNote("stock_day", (("day", day.isoformat()),), MSG_STOCK_DAY) for day in shown)
         self._stock_coverage(route, self._probe_groups(route, builds, principal_id, None, filters), days, call)
