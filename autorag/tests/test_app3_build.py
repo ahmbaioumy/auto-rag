@@ -241,6 +241,7 @@ class BuildKnowledge(unittest.TestCase):
         from autorag import app_main
         from autorag.engine import answer_factory as af
         from autorag.engine import policy_gate as pg
+        from autorag.engine.audit import AuditStore  # real: the engine releases every result row through it
 
         source_id = self.source.source_id
 
@@ -257,7 +258,7 @@ class BuildKnowledge(unittest.TestCase):
         auth.acl_epoch.return_value = 1
         engine, _entrypoint, _admin = app_main.build_source_components(
             self.source, store=self.store, config=self.cfg, config_service=self.svc, pack=pack, egress=MagicMock(),
-            audit=MagicMock(),
+            audit=AuditStore(self.root / "audit.sqlite"),
             gate=gate, auth=auth)
         questions = ("What is total gross?", "What is total password?")
 
