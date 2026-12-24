@@ -68,6 +68,8 @@ MSG_ROWS_AFTER_TODAY = "MSG-SEM-32"  # {today}
 MSG_NOT_CHECKABLE = "MSG-SEM-33"
 MSG_LATEST_UNCLEAR = "MSG-SEM-34"
 MSG_STOCK_MISSING = "MSG-SEM-35"  # {missing} {entities} {day}
+MSG_STOCK_BY_DATE = "MSG-SEM-46"  # a stock grouped by a date column: refused (n12 F3)
+MSG_STOCK_DAYS_DIFFER = "MSG-SEM-45"  # {first} {last}: stock sources whose own days differ are not added up (n12 F2)
 MSG_ASK_PREVIOUS_DAY = "MSG-SEM-36"  # {day}
 MSG_RANGE_NOT_CHECKED = "MSG-SEM-37"
 MSG_NOTE_UNKNOWN = "MSG-SEM-38"
@@ -87,7 +89,7 @@ _NOTE_IDS = {
     "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
     "group_member_unknown": "MSG-SEM-24", "group_rows_limited": "MSG-SEM-25", "rows_after_today": MSG_ROWS_AFTER_TODAY,
     "check_not_possible": MSG_NOT_CHECKABLE, "latest_day_unclear": MSG_LATEST_UNCLEAR,
-    "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY,
+    "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY, "stock_days_differ": MSG_STOCK_DAYS_DIFFER,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
@@ -315,6 +317,7 @@ class _Call:
 
     left_out: int = 0
     resources: tuple[str, ...] = ()  # n10 point H (from app-join): the tables a waiting measure depends on
+    checked: tuple[str, ...] = ()  # n12 F1: every table AND column path the rights check passed (mb.dependency_paths)
     group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # n10 point C: the grouping the plans use
     shown_groups: set[str] = field(default_factory=set)  # n10 point C: the group labels this answer shows (released)
     shown_keys: list[Any] = field(default_factory=list)  # n11 K3: their keys as the plan returned them (only a probe filter)
@@ -556,7 +559,11 @@ class AnswerEngine:
         except _Stop as stop:
             out = stop.answer
             # T7: the unknown-figure reply carries nothing about what was asked, so a forbidden measure stays unknown
-            if not out.resources and call.resources and out.message_id != MSG_NOTHING_FOUND:  # B1: otherwise a refusal carries them
+            if out.answer_notes and (call.checked or call.resources):
+                # n12 F1: a refusal with notes from the data keeps EVERY checked path (tables and columns), so a right
+                # taken away later hides it on every display (history and reload included)
+                out = replace(out, resources=tuple(dict.fromkeys([*out.resources, *call.resources, *call.checked])))
+            elif not out.resources and call.resources and out.message_id != MSG_NOTHING_FOUND:  # B1: otherwise a refusal carries them
                 out = replace(out, resources=call.resources)
         return self._hidden_now_pass(self._worded(self._latest_guard(question, out))), call
 
@@ -583,7 +590,7 @@ class AnswerEngine:
                 return self._answer(question, principal_id, period, filters, draft, default_period, call, generation)
             except _Moved as moved:
                 generation = moved.generation
-                call.left_out, call.members, call.consumed, call.masked, call.resources = 0, (), [], [], ()
+                call.left_out, call.members, call.consumed, call.masked, call.resources, call.checked = 0, (), [], [], (), ()
         raise _Stop(Answer(ar.REFUSAL, message_id=pg.MSG_CHANGED))
 
     def _waiting(self, kind: str, question: str, principal_id: str, call: _Call) -> Answer | None:
@@ -708,7 +715,7 @@ class AnswerEngine:
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
         if first.metrics:
-            self._measure_rights(first, question, principal_id, filters)  # n9 point 8: before the member read and any other query
+            self._measure_rights(first, question, principal_id, filters, call=call)  # n9 point 8: before the member read and any query
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 try:
                     call.members = tuple(reader(principal_id))
@@ -716,7 +723,7 @@ class AnswerEngine:
                     raise _Stop(Answer(first.kind, message_id=av.MSG_REFUSED)) from None
             period, filters, default_period = self._stated(question, first, period, filters, default_period, call)
             if filters or call.group_by:  # n11 K1: the filter and group columns the question names, before any plan
-                self._measure_rights(first, question, principal_id, filters, call.group_by)
+                self._measure_rights(first, question, principal_id, filters, call.group_by, call)
         span = (period[0].isoformat(), period[1].isoformat()) if period else None
         applied = {f.dimension: f.value for f in filters}
         # G5 SEAM: authorize first; the handoff carries the principal, the pinned generation and the cache identity. The key also
@@ -1218,7 +1225,7 @@ class AnswerEngine:
     # ---- release checks ----------------------------------------------------------------------------------------------------
 
     def _measure_rights(self, route: ar.Route, question: str, principal_id: str, filters: Sequence[mg.Filter] = (),
-                        group_by: Sequence[str] = ()) -> None:
+                        group_by: Sequence[str] = (), call: _Call | None = None) -> None:
         """n9 point 8: the rights on every table and column the asked measures read, checked BEFORE any query of this answer (the
         member list, the latest day, today, the data range, the empty rows). The plans are built without reading data; a user
         without the right gets the same refusal whether the table is empty or filled, and the same one as for a measure that does
@@ -1240,6 +1247,8 @@ class AnswerEngine:
         allowed = not resources or self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed
         if unplannable or not allowed:
             raise _Stop(self._nothing_found(route.kind, question, principal_id))
+        if call is not None:
+            call.checked = tuple(dict.fromkeys([*call.checked, *resources]))
 
     def _row_rules(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str) -> dict[str, Any]:
         """The principal's row rule for every table the measures read (None: the table has no row rule)."""
@@ -1475,6 +1484,11 @@ class AnswerEngine:
         inside = self._probe_groups(route, builds, principal_id, period, filters)
         if not any(source.entities for _, sources in inside for source in sources or ()):
             return None
+        times = {(t.name, t.time_column) for t in self._catalogue.model.tables if t.time_column}
+        by_date = any(d.id in call.group_by and ((d.table, d.column) in times or "date" in (d.column_type or "").lower())
+                      for d in self._catalogue.model.dimensions)
+        if by_date:  # n12 F3: the plan picks each item's value before grouping by the date, so days would vanish: refused
+            raise _Stop(Answer(route.kind, message_id=MSG_STOCK_BY_DATE))
         limit = self._today_limit()
         days: dict[str, _dt.date] = {}
         for _, sources in inside:
@@ -1491,15 +1505,14 @@ class AnswerEngine:
         if not days:
             return None
         shown = sorted(set(days.values()))
+        if len(shown) > 1:  # n12 F2: one plan can not read each source on its own day: refused, both days named, never a mix
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(AnswerNote(
+                "stock_days_differ", (("first", shown[0].isoformat()), ("last", shown[-1].isoformat())), MSG_STOCK_DAYS_DIFFER),)))
         # J1: only the "last value" kind of a stock belongs to one day. A first or average value needs the whole period, so it
         # is neither narrowed nor announced as "the value of that day"; grouped by a date, every step keeps its own days
         ids = {measure for _, sources in inside for source in sources or () if source.entities for measure, _ in source.measures}
         if any(m.id in ids and m.additivity in ("semi_additive:first", "semi_additive:avg") for m in self._catalogue.model.measures):
-            self._stock_coverage(route, self._probe_groups(route, builds, principal_id, None, filters), days, call)
-            return None
-        times = {(t.name, t.time_column) for t in self._catalogue.model.tables if t.time_column}
-        by_date = any(d.id in call.group_by and ((d.table, d.column) in times or "date" in (d.column_type or "").lower())
-                      for d in self._catalogue.model.dimensions)
+            return None  # n12 F3: the missing-items note is about the last day: not attached to a first or average stock
         if period is None or period[1] - period[0] > _dt.timedelta(days=1) or len(shown) > 1:
             call.probe_notes.extend(AnswerNote("stock_day", (("day", day.isoformat()),), MSG_STOCK_DAY) for day in shown)
         self._stock_coverage(route, self._probe_groups(route, builds, principal_id, None, filters), days, call)

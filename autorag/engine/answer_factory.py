@@ -39,6 +39,7 @@ from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore
 from autorag.engine.sensitive import build_policy
 from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
+from autorag.engine.sql_guard import SERVER_MEMBER_COLLATION
 
 _METRICS_KEY = "answer.metric_ids"
 _KPI_KIND = "kpi"
@@ -48,14 +49,13 @@ _MEMBER_COUNT_ALIAS = "member_count"
 _SEPARATOR = "/"  # resource paths: source/schema/table/column
 _HIDDEN_UNREADABLE = "hidden_names_unreadable"  # internal reason code, never shown as text
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_MEMBER_BINARY_COLLATION = "Latin1_General_100_BIN2"
 
 
 def _member_query(table: str, column: str, dialect: str, row_filter: exp.Expression | None = None) -> exp.Select:
     """Select distinct raw member spellings; SQL Server compares them under a binary collation."""
     member = exp.column(exp.to_identifier(column))
     if dialect in {"tsql", "mssql"}:
-        member = exp.Collate(this=member, expression=exp.Var(this=_MEMBER_BINARY_COLLATION))
+        member = exp.Collate(this=member, expression=exp.Var(this=SERVER_MEMBER_COLLATION))
     query = exp.select(exp.alias_(member, _MEMBER_ALIAS)).distinct().from_(mg._table_node(table))
     if row_filter is not None:
         query = query.where(row_filter.copy())
@@ -65,7 +65,7 @@ def _member_query(table: str, column: str, dialect: str, row_filter: exp.Express
 def _member_count_query(table: str, column: str, dialect: str, row_filter: exp.Expression | None = None) -> exp.Select:
     member = exp.column(exp.to_identifier(column))
     if dialect in {"tsql", "mssql"}:
-        member = exp.Collate(this=member, expression=exp.Var(this=_MEMBER_BINARY_COLLATION))
+        member = exp.Collate(this=member, expression=exp.Var(this=SERVER_MEMBER_COLLATION))
     distinct = exp.Distinct(expressions=[member])
     query = exp.select(exp.alias_(exp.Count(this=distinct), _MEMBER_COUNT_ALIAS)).from_(mg._table_node(table))
     if row_filter is not None:

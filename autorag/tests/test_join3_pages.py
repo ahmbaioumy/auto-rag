@@ -14,8 +14,10 @@ import unittest
 from fastapi.testclient import TestClient
 
 from autorag.engine import metric_builder as mb
+from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine.config import get_message
+from autorag.tests import test_app6_integrated as ti
 from autorag.tests import test_g4_engine as te
 from autorag.tests import test_web_ui as wt
 from autorag.ui.server import create_app
@@ -113,12 +115,11 @@ class PageTests(unittest.TestCase):
         self.assertIn("21 Dec 2026", card)
 
     def test_a_stock_with_accounts_missing_on_the_newest_day_is_refused_with_the_reason(self) -> None:
-        # n11 K4: a refusal only above answer.stock_missing_refuse_share (here 2 of 3); 1 of 2 gives the number with the note
-        card, out = self._page(self._balances("('A', '2026-12-20', 100), ('B', '2026-12-21', 50), ('B', '2026-12-22', 55)"),
-                               "What is the latest balance?")
-        self.assertIsNone(out.message_id, card)
-        self.assertRegex(out.text, r"^Balance: 55(\.00)?$")
-        self._noted(out, "stock_entities_missing")
+        # n12 F4 (changed expectation): a refusal above answer.stock_missing_refuse_share (0.2): 1 of 2 is refused, and the
+        # reason names how many entries are missing (before n12 it gave 55 with the note)
+        card = self._refused(self._balances("('A', '2026-12-20', 100), ('B', '2026-12-21', 50), ('B', '2026-12-22', 55)"),
+                             "What is the latest balance?", "MSG-SEM-01")
+        self.assertIn("1 of 2 items have no entry", card)
         world = self._balances("('A', '2026-12-20', 100), ('C', '2026-12-20', 10), ('B', '2026-12-21', 50), "
                                "('B', '2026-12-22', 55)")
         for question in ("What is the latest balance?", "What is balance on 2026-12-22?"):
@@ -182,10 +183,33 @@ class PageTests(unittest.TestCase):
     # ---- questions that are refused ------------------------------------------------------------------------------------------
 
     def test_or_is_never_read_as_and(self) -> None:
-        self._refused(te.World(self), "What is answered contacts for Tier1 or Tier2?", "MSG-SEM-41")
+        self._refused(te.World(self), "What is answered contacts for Tier1 or Tier2?", "MSG-SEM-10")  # two groups of one column: one at a time
 
     def test_a_filter_that_belongs_to_one_of_two_measures_is_refused(self) -> None:
-        self._refused(te.World(self), "What is answered contacts for Tier1 and QA score for Tier2?", "MSG-SEM-42")
+        self._refused(te.World(self), "What is answered contacts for Tier1 and QA score for Tier2?", "MSG-SEM-10")  # two groups of one column: one at a time
+
+    def _two_columns(self) -> te.World:
+        """n12 F5: a second dimension (channel) on the same rows, so two filters stand on two DIFFERENT columns."""
+        world = te.World(self, extra_sql=("ALTER TABLE obs ADD COLUMN channel TEXT", "UPDATE obs SET channel = 'Web'"))
+        catalogue = world.engine._catalogue  # noqa: SLF001
+        model = dataclasses.replace(catalogue.model, dimensions=(
+            *catalogue.model.dimensions, mg.Dimension("channel", "obs", "channel", column_type="nvarchar")))
+        world.engine._catalogue = dataclasses.replace(  # noqa: SLF001
+            catalogue, model=model, members=(*catalogue.members, ("channel", "Web"), ("channel", "Phone")),
+            dimension_values=(*catalogue.dimension_values, "Web", "Phone"))
+        return world
+
+    def test_n12_f5_or_between_two_columns_is_never_read_as_and(self) -> None:
+        # MSG-SEM-41 is raised at one place only (_refuse_unclear_combination, the "or" guard): without that guard "or" between
+        # a team and a channel would be read as both filters together (an intersection), or give another id; either turns red
+        card = self._refused(self._two_columns(), "What is answered contacts for Tier1 or Web?", "MSG-SEM-41")
+        self.assertIn(get_message("MSG-SEM-41"), card)
+
+    def test_n12_f5_a_filter_before_the_second_measure_is_refused(self) -> None:
+        # MSG-SEM-42 is raised at one place only (the whose-filter guard): without it Tier1 and Web would both be applied to both
+        # measures, or another id would come; either turns red
+        card = self._refused(self._two_columns(), "What is answered contacts for Tier1 and QA score for Web?", "MSG-SEM-42")
+        self.assertIn(get_message("MSG-SEM-42"), card)
 
     def test_an_average_of_stored_averages_is_refused(self) -> None:
         world = te.World(self, extra_metrics=(mb.MetricSpec("MEAN", "v", "AVG(talk)", None, ("mean talk",), "seconds", "Mean talk"),))
@@ -204,7 +228,10 @@ class PageTests(unittest.TestCase):
 
     def test_a_forbidden_measure_looks_like_an_unknown_one_on_the_page(self) -> None:
         def world(exists: bool) -> te.World:  # the same question, where the measure is forbidden and where there is none
-            built = te.World(self, kind="int")
+            # where there is no AHT there is no definition document for it either
+            items = None if exists else [te._doc("D-18", "quality", "Quality score is points divided by possible points.",
+                                                 "docs/quality/D-18")]
+            built = te.World(self, kind="int", items=items)
             built.policy.change(rules=(*built.policy.state.rules, pg.Rule("analyst", "src/obs/talk", pg.Effect.DENY)))
             if not exists:
                 catalogue = built.engine._catalogue  # noqa: SLF001
@@ -215,6 +242,51 @@ class PageTests(unittest.TestCase):
         forbidden, _ = self._page(world(True), "What is AHT?")
         missing, _ = self._page(world(False), "What is AHT?")
         self.assertEqual(forbidden, missing)
+
+    def test_n12_f6_a_list_refusal_shown_again_reads_its_fixed_text(self) -> None:
+        # demo finding: the "I don't know a figure" refusal with its list of measures (no dependencies, shown once) read "This
+        # answer is no longer available under your current access." on the next question and after a reload. Now its fixed
+        # catalogue text, never the list, the same before and after a right was taken away; answers with dependencies as before.
+        # The app as app_main.run wires it (real gate, entrypoint, engine, records and pages: the harness of the integrated test)
+        app = ti._App(self)
+        app.build()
+        app.confirm_review()
+        _gate, _entrypoint, answers = app.parts()
+        client = app.web(answers)
+        ti._sign_in(self, client, "ann")
+        conversation = ""
+
+        def ask(question: str) -> str:
+            nonlocal conversation
+            page = ti._ask(self, client, question, conversation)
+            conversation = ti._conversation(page)
+            return page
+
+        def cards(page: str) -> list[str]:
+            return [html.unescape(part.split("turn-answer", 1)[1]) for part in ti._articles(page)]
+
+        total = f"{app.total('sale', 'amount'):,}"
+        first = cards(ask("What is total zorble?"))[0]
+        self.assertIn("total amount", first)  # the list, shown this once
+        self.assertIn(total, cards(ask("What is total amount?"))[1])
+        third = cards(ask("What is total amount on the latest day?"))[2]  # a refusal with a note from the data
+        self.assertIn("answer-notes", third)
+        fixed = get_message("MSG-SEM-31", suggestions="")
+        for page in (ask("What is total refund?"), ti._reopen(client, conversation)):
+            shown = cards(page)
+            self.assertIn(fixed, shown[0])
+            self.assertNotIn("total amount", shown[0])
+            self.assertNotIn("no longer available", shown[0])
+            self.assertIn(total, shown[1])  # the number, as before
+            self.assertNotIn("no longer available", shown[2])  # the refusal with notes, as before
+        before = cards(ti._reopen(client, conversation))
+        app.auth.revoke_resource("analyst", [ti.SRC])  # the right is taken away
+        ti._sign_in(self, client, "ann")  # (a new session, whatever the change did to the old one)
+        after = cards(ti._reopen(client, conversation))
+        self.assertEqual(after[0], before[0])  # the same fixed text: nothing tells that a right changed
+        self.assertIn("no longer available", after[1])  # an answer with a number: as today
+        self.assertNotIn(total, after[1])
+        self.assertIn("no longer available", after[2])  # a refusal with notes: as F1
 
     def test_a_waiting_measure_is_not_named_to_a_user_without_rights(self) -> None:
         def world(waiting: bool) -> te.World:

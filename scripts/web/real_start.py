@@ -166,6 +166,11 @@ QUESTIONS = (
 )
 _LATEST = ("08-latest-day", "12-latest-short", "14-latest-stock")  # the answer names the day of its number
 _LATEST_DAY = "28 Feb 2026"
+# "How I got this": question -> what the source line must name (measure, source, period)
+_HOW = {"05-total-month": ("total units", "depot", "1 Mar 2025", "31 Mar 2025"),
+        "07-ratio": ("average charge", "depot", "1 Mar 2025", "31 Mar 2025"),
+        "14-latest-stock": ("total stock", "depot", _LATEST_DAY)}
+_TAKEN = "shipment"  # the right the administrator takes away again
 _NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?(?![\w])")
 _DATES = re.compile(r"\d{4}-\d{2}(?:-\d{2})?(?:T[\d:+.]*)?")
 
@@ -266,6 +271,17 @@ def add_plain_user(page, url: str, password: str, submit) -> None:
     rights = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{ROLE}']"))
     for table in GRANTED:
         rights.locator(f"input[type=checkbox][name='r:{SOURCE_ID}/{table}']").check()
+    with page.expect_navigation():
+        rights.locator("button[type=submit]").click()
+    page.wait_for_load_state("load")
+
+
+def set_right(page, url: str, table: str, granted: bool) -> None:
+    """The administrator ticks or clears one table box of the role and saves."""
+    page.goto(url + "/admin/users")
+    rights = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{ROLE}']"))
+    box = rights.locator(f"input[type=checkbox][name='r:{SOURCE_ID}/{table}']")
+    box.check() if granted else box.uncheck()
     with page.expect_navigation():
         rights.locator("button[type=submit]").click()
     page.wait_for_load_state("load")
@@ -588,9 +604,30 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
                         note = "WRONG NUMBER: shows the total of ALL days as the latest day"
                         run.fault("question: latest day", note, "autorag/engine/answer_engine.py:862")
                 record(name, kind, question, statement, got, equal, note)
+                if name in _HOW:
+                    how = user.locator("#answer article").last.locator("details").filter(has_text="How I got this").first
+                    how.locator("summary").click()
+                    said = how.inner_text()
+                    shot(user, name + "-how")
+                    run.step(f"how I got this: {kind}", all(word.lower() in said.lower() for word in _HOW[name]), said[:400])
             except Exception as exc:  # noqa: BLE001
                 shot(user, name)
                 run.crashed(f"question: {kind}", exc)
+
+        step = "a right taken away refuses the user"
+        try:
+            name, kind, question, statement = QUESTIONS[0]
+            set_right(page, url, _TAKEN, False)
+            shot(page, "15-right-taken-away")
+            got = ask(user, question)
+            shot(user, "16-user-refused")
+            own = sql(statement)[0][0]
+            run.step(step, got["status"] == 200 and not got["card"] and bool(got["message_id"]) and not shows(got["all"], own),
+                     f"http={got['status']} id={got['message_id']} text={got['answer']!r}")
+            set_right(page, url, _TAKEN, True)  # the timings after the restart ask the same question
+        except Exception as exc:  # noqa: BLE001
+            shot(user, "error-right-taken-away")
+            run.crashed(step, exc)
 
         try:
             user.goto(url + "/status")
