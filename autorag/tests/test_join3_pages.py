@@ -182,10 +182,10 @@ class PageTests(unittest.TestCase):
     # ---- questions that are refused ------------------------------------------------------------------------------------------
 
     def test_or_is_never_read_as_and(self) -> None:
-        self._refused(te.World(self), "What is answered contacts for Tier1 or Tier2?", "MSG-SEM-41")
+        self._refused(te.World(self), "What is answered contacts for Tier1 or Tier2?", "MSG-SEM-10")  # two groups of one column: one at a time
 
     def test_a_filter_that_belongs_to_one_of_two_measures_is_refused(self) -> None:
-        self._refused(te.World(self), "What is answered contacts for Tier1 and QA score for Tier2?", "MSG-SEM-42")
+        self._refused(te.World(self), "What is answered contacts for Tier1 and QA score for Tier2?", "MSG-SEM-10")  # two groups of one column: one at a time
 
     def test_an_average_of_stored_averages_is_refused(self) -> None:
         world = te.World(self, extra_metrics=(mb.MetricSpec("MEAN", "v", "AVG(talk)", None, ("mean talk",), "seconds", "Mean talk"),))
@@ -204,7 +204,10 @@ class PageTests(unittest.TestCase):
 
     def test_a_forbidden_measure_looks_like_an_unknown_one_on_the_page(self) -> None:
         def world(exists: bool) -> te.World:  # the same question, where the measure is forbidden and where there is none
-            built = te.World(self, kind="int")
+            # where there is no AHT there is no definition document for it either
+            items = None if exists else [te._doc("D-18", "quality", "Quality score is points divided by possible points.",
+                                                 "docs/quality/D-18")]
+            built = te.World(self, kind="int", items=items)
             built.policy.change(rules=(*built.policy.state.rules, pg.Rule("analyst", "src/obs/talk", pg.Effect.DENY)))
             if not exists:
                 catalogue = built.engine._catalogue  # noqa: SLF001
