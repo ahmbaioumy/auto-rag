@@ -56,3 +56,5 @@ details ul { padding-left: 1.25rem; }
   .turn-question p { max-width: 90%; }
   .turn-answer { max-width: 100%; }
 }
+/* a new chat has no list yet: no heading over nothing */
+.chat-layout aside h2:has(+ #history-list:empty) { display: none; }

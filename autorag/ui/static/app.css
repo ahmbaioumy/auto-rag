@@ -72,3 +72,4 @@ td { font-variant-numeric: tabular-nums; }
 .setting dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; color: var(--muted); }
 .setting dd { margin: 0; }
 .setting-value { display: none; } /* the field below shows the same value */
+code, kbd, pre { font-size: 1rem; } /* browsers default these to 13px */
