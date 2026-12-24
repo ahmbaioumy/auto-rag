@@ -343,9 +343,8 @@ def table_name_score(child_column: str, parent_table: str) -> int | None:
         return 3
     if child == table + "_id":
         return 4
-    if any(child.endswith(suffix) and child[: -len(suffix)] in forms for suffix in ("_key", "_no", "_ref")):
-        return 5
-    if child.startswith("link_to_") and child.removeprefix("link_to_") in forms:
+    weak = any(child.endswith(suffix) and child[: -len(suffix)] in forms for suffix in ("_key", "_no", "_ref"))
+    if weak or (child.startswith("link_to_") and child.removeprefix("link_to_") in forms):
         return 5
     return None
 

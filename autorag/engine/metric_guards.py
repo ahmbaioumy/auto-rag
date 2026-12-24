@@ -629,10 +629,9 @@ class _Scope:
         for index, link in enumerate(link for link in self.joins.values() if link.orphans):
             child = exp.column(link.child_column, table=self.world.alias_of(link.child_table))
             parent = exp.column(link.parent_column, table=self.world.alias_of(link.parent_table))
-            marker = exp.Case(
-                ifs=[exp.If(this=exp.and_(exp.Not(this=exp.Is(this=child, expression=exp.Null())),
-                                          exp.Is(this=parent, expression=exp.Null())), true=exp.Literal.number(1))],
-                default=exp.Literal.number(0),
+            marker = exp.If(
+                this=exp.and_(exp.Not(this=exp.Is(this=child, expression=exp.Null())), exp.Is(this=parent, expression=exp.Null())),
+                true=exp.Literal.number(1), false=exp.Literal.number(0),
             )
             markers.append(marker)
             select = select.select(exp.Sum(this=marker.copy()).as_(f"{WITHOUT_PARTNER_PREFIX}{index}"))

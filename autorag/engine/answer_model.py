@@ -257,10 +257,10 @@ def group_confirmations(group: Mapping[str, Any], items: Sequence[km.KnowledgeIt
     if to_table is None and len(targets) == 1:
         to_table = next(iter(targets))
     ids = {str(i.content.get("rel_id") or i.content.get("hidden_rel_id")): i.item_id for i in items if i.kind == _RELATION}
-    answered = {(link["from_table"], tuple(link["from_columns"])) for link in group["links"] if link["to_table"] == to_table}
+    covered = {(link["from_table"], tuple(link["from_columns"])) for link in group["links"] if link["to_table"] == to_table}
     out = []
     for link in group["links"]:
-        if (link["from_table"], tuple(link["from_columns"])) in answered and link["rel_id"] in ids:
+        if (link["from_table"], tuple(link["from_columns"])) in covered and link["rel_id"] in ids:
             keep = link["to_table"] == to_table and link["rel_id"] not in removed
             out.append(Confirmation(Q_LINK, ids[link["rel_id"]], ACCEPT if keep else REJECT))
     return tuple(out)
