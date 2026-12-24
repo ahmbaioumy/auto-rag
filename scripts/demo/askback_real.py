@@ -228,6 +228,8 @@ def run(out: Path) -> None:
     from autorag.engine.config import ConfigService
 
     base = str(ConfigService().engine_setting("discovery_report", "default_base_env"))
+    if os.environ.get(base):  # the browser stays where the job installed it (it is looked up under the same variable)
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(os.environ[base]) / "ms-playwright"))
     os.environ[base] = str(work / "appdata")  # an app data folder of its own: empty, so the first-run page opens
     database, log = work / "shop.sqlite", work / "server.log"
     passwords = {key: "Aa1-" + secrets.token_urlsafe(18) for key in ("admin", "first", "chosen")}
