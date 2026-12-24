@@ -933,6 +933,21 @@ def _check_grain(world: _World, request: Request, block: _Block) -> None:
         raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
 
 
+def _stock_entity(world: _World, request: Request, table: Table) -> list[str]:
+    """The entity columns of a stock (semi-additive) measure. `entity_columns` given (the answer model's proof, n9 point 7): used
+    as given, and () means NOT proven, so the measure is refused (never guessed from the dimensions). Not given (None, a model
+    built by hand): the dimension columns of the grain besides the time column."""
+    if table.time_column is None or table.time_column not in table.grain:
+        raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+    entity_columns = table.entity_columns if table.entity_columns is not None else tuple(dict.fromkeys(
+        dimension.column for dimension in world.dimensions.values()
+        if dimension.table == table.name and dimension.column in table.grain and dimension.column != table.time_column
+    ))
+    if not entity_columns or any(column not in table.grain or column == table.time_column for column in entity_columns):
+        raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
+    return list(entity_columns)
+
+
 class _Built:
     """One block ready to be put together: it produces its own select, or the final select when it is the only block."""
 
@@ -990,15 +1005,7 @@ class _Built:
         table = world.tables[block.table]
         names = world.names
         alias = world.alias_of(table.name)  # what the columns of this table are called inside the plan
-        if table.time_column is None or table.time_column not in table.grain:
-            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
-        entity_columns = table.entity_columns or tuple(dict.fromkeys(
-            dimension.column for dimension in world.dimensions.values()
-            if dimension.table == table.name and dimension.column in table.grain and dimension.column != table.time_column
-        ))
-        if not entity_columns or any(column not in table.grain or column == table.time_column for column in entity_columns):
-            raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=request.metric, why=get_message(MSG_WHY_SEMI))
-        entity = list(entity_columns)
+        entity = _stock_entity(world, request, table)
         filter_dimensions = [item.dimension for item in request.filters]
         wanted = [*request.group_by, *filter_dimensions,
                   *(n for n in needed if n not in request.group_by and n not in filter_dimensions)]

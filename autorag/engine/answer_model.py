@@ -37,6 +37,8 @@ _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # admin-queue kinds and reasons
 Q_LINK, Q_BINDING, Q_TIME, Q_NAME, Q_TYPE = "link", "binding", "time_column", "name", "column_type"
 Q_COMPLETENESS = "completeness"
+Q_ENTITY = "stock_entity"  # n9 point 7: subject = table, choice = the entity columns joined by _FIELD_JOIN
+R_ENTITY_UNPROVEN = "entity_not_proven"
 R_NOT_PROVEN, R_SHAPE, R_PARENT_KEY, R_COLUMN = "not_proven", "not_single_many_to_one", "parent_not_unique", "column_not_checked"
 R_NO_PROOF, R_ADMIN_UNUSABLE, R_SEVERAL_DATES, R_NAME_CLASH = "binding_not_proven", "admin_choice_not_usable", "several_date_columns", "name_clash"
 R_TYPE_MIXED = "mixed_values"
@@ -182,7 +184,9 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items)
     declared_completeness = pack.get("table_completeness") if isinstance(pack.get("table_completeness"), Mapping) else {}
     source_confirmation = chosen.get((Q_COMPLETENESS, "source"))
-    tables = tuple(_table(name, info, keys, usable, chosen, settings, admin_items, declared_completeness, source_confirmation)
+    stock_tables = frozenset(m.table for m in measures if (m.additivity or "").startswith(mg._SEMI_PREFIX))  # noqa: SLF001
+    tables = tuple(_table(name, info, keys, usable, chosen, settings, admin_items, declared_completeness, source_confirmation,
+                          stock_tables=stock_tables)
                    for name, info in names.values())
     unknown_tables = tuple(table.name for table in tables if table.completeness == "unknown")
     if unknown_tables and source_confirmation is None:
@@ -327,7 +331,7 @@ def _dimensions(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Ma
 def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[str, ...]]],
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], chosen: Mapping[tuple[str, str], Confirmation],
            settings: _Settings, admin_items: list[AdminRecord], declared_completeness: Mapping[str, Any],
-           source_confirmation: Confirmation | None = None) -> mg.Table:
+           source_confirmation: Confirmation | None = None, *, stock_tables: Collection[str] = ()) -> mg.Table:
     """Rules 4 and 5: grain = the first proven key, () without one (such a table is never a parent: rule 2 needs the key). Exactly one
     usable date column is the time column; several wait for the admin's choice, so a period question is refused until then."""
     dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types]  # noqa: SLF001
@@ -347,4 +351,33 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
         completeness = "unknown"
     return mg.Table(name, grain, time_column=time, time_unit=settings.time_units[0] if time else None,
                     label=info.name, completeness=completeness,
-                    entity_columns=tuple(column for column in grain if column != time) if time else ())
+                    entity_columns=_entity_columns(name, time, keys, chosen, admin_items, name in stock_tables))
+
+
+def _entity_columns(name: str, time: str | None, keys: Mapping[str, list[tuple[str, ...]]],
+                    chosen: Mapping[tuple[str, str], Confirmation], admin_items: list[AdminRecord], stock: bool) -> tuple[str, ...]:
+    """n9 point 7: the entity of a level-at-a-time (stock) measure is the SMALLEST proven key that holds the time column, without
+    the time column. One entity column is used; several only when they are together a proven key of another table or the admin
+    chose them; two different smallest keys wait for the admin. () = not proven: a stock measure on this table is refused."""
+    if not time:
+        return ()
+    own = [key for key in keys.get(name, ()) if time in key]
+    if not own:
+        return ()
+    size = min(len(key) for key in own)
+    candidates = list(dict.fromkeys(tuple(column for column in key if column != time) for key in own if len(key) == size))
+    picked = chosen.get((Q_ENTITY, name))
+    if picked is not None:
+        choice = tuple(column for column in picked.choice.split(_FIELD_JOIN) if column)
+        if choice in candidates:
+            return choice
+    if candidates == [()]:
+        return ()
+    if len(candidates) == 1:
+        entity = candidates[0]
+        other_keys = {frozenset(key) for table, sets in keys.items() if table != name for key in sets}
+        if len(entity) == 1 or frozenset(entity) in other_keys:
+            return entity
+    if stock:
+        admin_items.append(AdminRecord(Q_ENTITY, name, R_ENTITY_UNPROVEN, choices=tuple(_FIELD_JOIN.join(c) for c in candidates)))
+    return ()
