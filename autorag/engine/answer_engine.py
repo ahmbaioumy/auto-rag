@@ -12,6 +12,7 @@ the query, BEFORE the rows reach claims, the model draft, the answer text, the a
 from __future__ import annotations
 
 import datetime as _dt
+from decimal import Decimal
 import difflib
 import hashlib
 import inspect
@@ -68,6 +69,7 @@ MSG_MEASURE_GROUP = "MSG-SEM-54"  # {measure} {group}: the label of one number w
 MSG_RANGE_PART = "MSG-SEM-55"  # {part} {start} {end}: the range of ONE part of the formula when the parts differ
 MSG_PARTIAL_GROUPS = "MSG-SEM-56"  # {groups}: shown groups whose data does not cover the whole period
 MSG_UNDATED_PART = "MSG-SEM-57"  # {part}: a part without a date column, read in full
+MSG_GROUPS_UNCHECKED = "MSG-SEM-58"  # the range could not be checked for every shown group
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -78,7 +80,7 @@ _NOTE_IDS = {
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
-    "undated_part": MSG_UNDATED_PART,
+    "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
 }
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
@@ -281,6 +283,8 @@ class _Call:
     resources: tuple[str, ...] = ()  # n10 point H (from app-join): the tables a waiting measure depends on
     group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # n10 point C: the grouping the plans use
     shown_groups: set[str] = field(default_factory=set)  # n10 point C: the group labels this answer shows (released)
+    shown_keys: list[Any] = field(default_factory=list)  # n11 K3: their keys as the plan returned them (only a probe filter)
+    keys_known: bool = True  # n11 K3: False when a key can not be matched to its shown row
     members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
     group_by: tuple[str, ...] = ()
     today_requested: bool = False
@@ -316,6 +320,15 @@ def _filled(ref: exp.Expression | None) -> list[exp.Expression]:
 def _on_day(time: exp.Expression, day: _dt.date) -> list[exp.Expression]:
     return [exp.GTE(this=time.copy(), expression=mg._day(day)),
             exp.LT(this=time.copy(), expression=mg._day(day + _dt.timedelta(days=1)))]
+
+
+def _key_literal(value: Any) -> exp.Expression | None:
+    """n11 K3: a group key as a literal of a probe filter (None: a type that can not be written as one)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float, Decimal)):
+        return exp.Literal.number(str(value))
+    return exp.Literal.string(value) if isinstance(value, str) else None
 
 
 def _asks_why(text: str) -> bool:
@@ -1394,15 +1407,27 @@ class AnswerEngine:
     def _partial_groups(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                         period: tuple[_dt.date, _dt.date], filters: Sequence[mg.Filter], call: _Call) -> tuple[AnswerNote, ...]:
         """n10 point C: in a breakdown the range is checked per group; the shown groups whose data does not cover the whole period
-        are named (only groups this answer shows to this user, released like the answer's own group labels)."""
+        are named (only groups this answer shows to this user, released like the answer's own group labels). n11 K3: the probe reads
+        only the shown groups (their keys filter it, never a text), so no full scan and no cap hides a shown group; a key that can
+        not be written as a filter gives "could not be checked for every group"."""
         columns = {dim.id: dim.column for dim in self._catalogue.model.dimensions}
         partial: list[str] = []
+        literals = [_key_literal(key) for key in call.shown_keys if key is not None]
+        if not call.keys_known or any(literal is None for literal in literals):
+            return (AnswerNote("partial_groups_unchecked", (), MSG_GROUPS_UNCHECKED),)
+        if not call.shown_keys:
+            return ()
         for _, sources in self._probe_groups(route, builds, principal_id, period, filters, call):
             for source in sources or ():
                 if source.time is None or not source.groups:
                     continue
-                select, names = source.query([("group_key", source.groups[0]), ("first_day", exp.Min(this=source.time.copy())),
-                                              ("last_day", exp.Max(this=source.time.copy()))], group=source.groups)
+                key = source.groups[0]
+                shown = [exp.In(this=key.copy(), expressions=[literal.copy() for literal in literals])] if literals else []
+                if None in call.shown_keys:
+                    shown.append(exp.Is(this=key.copy(), expression=exp.Null()))
+                select, names = source.query([("group_key", key), ("first_day", exp.Min(this=source.time.copy())),
+                                              ("last_day", exp.Max(this=source.time.copy()))], where=[exp.or_(*shown)],
+                                             group=source.groups)
                 decision = mg.probe_decision(select, names)
                 rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision,
                                      {names[0]: columns[call.group_by[0]]})
@@ -1692,11 +1717,15 @@ class AnswerEngine:
         for spec, built in builds:
             columns = {dim.id: dim.column for dim in self._catalogue.model.dimensions}
             grouped = {shown: columns[dimension] for shown, dimension in zip(built.decision.columns, call.group_by)}
-            rows = self._release(self._connector.execute_query(built.decision.sql(self._connector.dialect)), built.decision, grouped)
+            raw = self._connector.execute_query(built.decision.sql(self._connector.dialect))
+            rows = self._release(raw, built.decision, grouped)
             label = spec.name or spec.metric_id
             if call.group_by:
-                call.shown_groups.update(str(row.get(built.decision.columns[0])) for row in rows
-                                         if _is_number(row.get(mg.VALUE_COLUMN)))
+                shown = [(before.get(built.decision.columns[0]), after) for before, after in zip(raw, rows)
+                         if _is_number(after.get(mg.VALUE_COLUMN))]
+                call.shown_groups.update(str(after.get(built.decision.columns[0])) for _, after in shown)
+                call.keys_known = call.keys_known and len(raw) == len(rows)
+                call.shown_keys.extend(key for key, _ in shown if key not in call.shown_keys)
             if call.group_by and any(row.get(built.decision.columns[0]) == "MSG-SEM-24" for row in rows):
                 call.group_notes.append(AnswerNote("group_member_unknown", (), "MSG-SEM-24"))
             if call.group_by:
