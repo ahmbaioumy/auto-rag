@@ -1,0 +1,11 @@
+# Snapshot file list for ci/ui-3 (from ui-run b7c3c74f6e5f507a75c37b04e6964740355804a5)
+autorag/tests/test_web_ui.py
+autorag/tests/test_app4_web.py
+autorag/tests/test_app5_web.py
+autorag/tests/test_app6_first_run.py
+autorag/tests/test_app6_integrated.py
+autorag/tests/test_speed_parse_once.py
+autorag/tests/test_g8_early_render.py
+autorag/tests/test_g9_socketpair.py
+autorag/tests/test_app3_source_lines.py
+autorag/tests/test_app3_main.py
