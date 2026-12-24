@@ -245,6 +245,10 @@ join_evidence:
   id_length: 10
   # Pairs of one child table answered by one statement (one table scan per statement).
   pairs_per_statement: 20
+  max_seconds_per_pair:
+    label: Time limit for checking one possible table link (seconds)
+    help: A link whose check takes longer is reported as not checked. The SQL query timeout and the total discovery time still apply.
+    default: 30
   max_question_groups:
     label: Question groups shown first
     help: Every group remains in question_groups; this sets the visible review queue size.

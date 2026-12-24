@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -211,6 +212,18 @@ def _table_node(dialect: str, table: tuple[str, str], alias: str) -> exp.Express
     return exp.table_(name, db=None if dialect == "sqlite" and schema == "main" else schema, quoted=True, alias=alias)
 
 
+def _digits_as_number(dialect: str, value: exp.Expression) -> tuple[exp.Expression, exp.Expression]:
+    """(is a plain digit string, the number it stands for) for a text key compared with a number key."""
+    text_sql = value.sql(dialect=dialect)
+    valid = (
+        f"{text_sql} <> '' AND TRIM({text_sql}, '0123456789') = ''"
+        if dialect == "sqlite"
+        else f"{text_sql} <> '' AND {text_sql} NOT LIKE '%[^0-9]%' AND TRY_CONVERT(BIGINT, {text_sql}) IS NOT NULL"
+    )
+    number = exp.Cast if dialect == "sqlite" else exp.TryCast
+    return exp.condition(valid, dialect=dialect), number(this=value.copy(), to=exp.DataType.build("BIGINT"))
+
+
 def orphan_batch_sql(
     dialect: str, child: tuple[str, str], items: Sequence[tuple[Sequence[str], tuple[str, str], Sequence[str]]],
     numeric_text_sides: dict[int, bool] | None = None,
@@ -229,31 +242,24 @@ def orphan_batch_sql(
         present = [exp.Not(this=exp.Is(this=_col(c, "c"), expression=exp.Null())) for c in child_cols]
         alias = f"p{i}"
         source_alias = f"src{i}"
-        parent_query = exp.select(
-            *( _col(pc, source_alias).as_(f"k{j}") for j, pc in enumerate(parent_cols))
-        ).from_(_table_node(dialect, parent, source_alias))
-        parent_nonnull = [exp.Not(this=exp.Is(this=_col(pc, source_alias), expression=exp.Null())) for pc in parent_cols]
-        parent_query = parent_query.where(exp.and_(*parent_nonnull)).distinct()
-        parent_values = parent_query.subquery(alias)
+        keys = [_col(pc, source_alias) for pc in parent_cols]
+        usable = [exp.Not(this=exp.Is(this=_col(pc, source_alias), expression=exp.Null())) for pc in parent_cols]
+        # A text parent key compared with a number is converted here, inside the parent list: a conversion in the join
+        # condition would hide the key from the database's join index and compare every child row with every parent row.
+        if numeric_text_sides.get(i) is False:
+            valid, keys[0] = _digits_as_number(dialect, keys[0])
+            usable.append(valid)
+        parent_query = exp.select(*(key.as_(f"k{j}") for j, key in enumerate(keys))).from_(
+            _table_node(dialect, parent, source_alias)
+        )
+        parent_values = parent_query.where(exp.and_(*usable)).distinct().subquery(alias)
         match = []
         for j, cc in enumerate(child_cols):
             parent_value = exp.column(f"k{j}", table=alias, quoted=True)
             child_value = _col(cc, "c")
-            if i in numeric_text_sides:
-                text_value = child_value if numeric_text_sides[i] else parent_value
-                text_sql = text_value.sql(dialect=dialect)
-                valid = (
-                    f"{text_sql} <> '' AND TRIM({text_sql}, '0123456789') = ''"
-                    if dialect == "sqlite"
-                    else f"{text_sql} <> '' AND {text_sql} NOT LIKE '%[^0-9]%' AND TRY_CONVERT(BIGINT, {text_sql}) IS NOT NULL"
-                )
-                match.append(exp.condition(valid, dialect=dialect))
-                converted = (
-                    exp.Cast(this=text_value.copy(), to=exp.DataType.build("BIGINT"))
-                    if dialect == "sqlite"
-                    else exp.TryCast(this=text_value.copy(), to=exp.DataType.build("BIGINT"))
-                )
-                parent_value, child_value = (parent_value, converted) if numeric_text_sides[i] else (converted, child_value)
+            if numeric_text_sides.get(i) is True:
+                valid, child_value = _digits_as_number(dialect, child_value)
+                match.append(valid)
             match.append(exp.EQ(this=parent_value, expression=child_value))
         joins.append((parent_values, exp.and_(*match)))
         missing = exp.and_(*present, exp.Is(this=exp.column("k0", table=alias, quoted=True), expression=exp.Null()))
@@ -286,6 +292,10 @@ def distinct_values_sql(dialect: str, ref: str, column: str) -> str:
 # --------------------------------------------------------------------------------------------------
 class _BudgetExhausted(Exception):
     """Raised internally when the discovery query budget is used up."""
+
+
+class _PairOverTime(Exception):
+    """One statement used up the time budget of its pair(s): they are reported as not checked."""
 
 
 def _norm(name: str) -> str:
@@ -439,6 +449,7 @@ class _Joiner:
         self.values: dict[tuple[str, str, str], set[str]] = {}
         self.conn: ReadOnlySqlConnector | None = None
         self.partial: set[tuple[str, str, str]] = set()
+        self.over_time: list[_Pair] = []  # pairs stopped by their time budget
 
     # ---- small helpers ---------------------------------------------------------------------------
     def j(self, key: str) -> Any:
@@ -534,10 +545,29 @@ class _Joiner:
             tier = 2
         return tier, pair.rank, 0 if pair.parent_key_origin == "declared" else 1, pair.key
 
-    def run(self, sql: str) -> list[dict[str, Any]]:
+    def pair_seconds(self) -> float:
+        setting = self.j("max_seconds_per_pair")
+        return float(setting["default"] if isinstance(setting, dict) else setting)
+
+    def run(self, sql: str, pairs: int = 0) -> list[dict[str, Any]]:
+        """One statement, stopped by the database when the step's time (and, for `pairs` > 0, their time) is used up."""
         assert self.conn is not None
         self.take()
-        return self.conn.execute_query(sql)
+        started = time.monotonic()
+        left = self.elapsed_limit - (started - self.started)
+        limit = min(left, self.pair_seconds() * pairs) if pairs else left
+        self.conn.statement_timeout_sec = limit
+        try:
+            return self.conn.execute_query(sql)
+        except EgressBlockedError:
+            raise
+        except Exception as exc:
+            now = time.monotonic()
+            if now - self.started >= self.elapsed_limit:
+                raise _BudgetExhausted from exc
+            if pairs and now - started >= limit:
+                raise _PairOverTime from exc
+            raise
 
     def ref(self, schema: str, table: str) -> str:
         return _table_ref(self.dialect, schema, table)
@@ -654,6 +684,14 @@ class _Joiner:
                     else pair.parent_key_origin
                 )
         return pairs
+
+    def never_usable(self, pair: _Pair) -> bool:
+        """A number compared with a text key with no declaration, view or name evidence: no chance test exists for two
+        different types, so such a pair can be neither asked about nor linked, and it is not measured at all."""
+        return (
+            not pair.declared and not pair.view_names and self.numeric_text_child_side(pair) is not None
+            and name_score(pair.child_cols[0], pair.parent_table, pair.parent_cols[0]) is None
+        )
 
     # ---- view text -------------------------------------------------------------------------------
     def resolve_table(self, node: exp.Table, view_schema: str) -> tuple[str, str] | None:
@@ -793,7 +831,7 @@ class _Joiner:
     def distinct_values(self, schema: str, table: str, column: str) -> tuple[set[str], bool]:
         key = (schema, table, column)
         if key not in self.values:
-            rows = self.run(distinct_values_sql(self.dialect, self.ref(schema, table), column))
+            rows = self.run(distinct_values_sql(self.dialect, self.ref(schema, table), column), pairs=1)
             self.values[key] = {str(r["v"]) for r in rows}
             if len(rows) >= self.row_cap:
                 self.partial.add(key)
@@ -821,7 +859,7 @@ class _Joiner:
             i: side for i, pair in enumerate(pairs)
             if (side := self.numeric_text_child_side(pair)) is not None
         }
-        row = self.run(orphan_batch_sql(self.dialect, child, items, numeric_text_sides))[0]
+        row = self.run(orphan_batch_sql(self.dialect, child, items, numeric_text_sides), pairs=len(pairs))[0]
         out: dict[int, tuple[int, int | None, int | None]] = {}
         for i, q in enumerate(pairs):
             single = len(q.child_cols) == 1
@@ -1192,7 +1230,9 @@ class _Joiner:
             )
             for name in names
         ]
-        if any(column is None or column.sensitive for column in columns):
+        if any(late.key == pair.key for late in self.over_time):
+            reason = "not_checked"
+        elif any(column is None or column.sensitive for column in columns):
             reason = "hidden_column"
         elif any(column is not None and column.unreadable for column in columns):
             reason = "unreadable_column"
@@ -1285,6 +1325,7 @@ class _Joiner:
                 self.profile_tables(wanted)
                 pairs = self.build_candidates(fks)
                 self.mark_views(pairs)
+                pairs = {key: pair for key, pair in pairs.items() if not self.never_usable(pair)}
                 ordered = sorted(pairs.values(), key=self.pair_priority)
                 total = len(ordered)
                 chosen = ordered[: self.cap]
@@ -1300,9 +1341,15 @@ class _Joiner:
                                     found[i] = self.check(chosen[i], measured[i])  # type: ignore[arg-type]
                                 except (_BudgetExhausted, EgressBlockedError):
                                     raise
+                                except _PairOverTime:
+                                    self.not_checked_in_time(chosen[i])
                                 except Exception as exc:
                                     self.spot("join_check_failed", table=chosen[i].child_table, schema=chosen[i].child_schema, error_type=type(exc).__name__)
                             checked += 1
+                    checked -= len(self.over_time)
+                    stopped = Counter((pair.child_schema, pair.child_table) for pair in self.over_time)
+                    for (schema, table), count in sorted(stopped.items()):
+                        self.spot("limit_reached", table=table, schema=schema, count=count, label="not checked")
                 finally:
                     edges = [found[i] for i in sorted(found) if found[i] is not None]  # type: ignore[misc]
             except _BudgetExhausted:
@@ -1374,8 +1421,14 @@ class _Joiner:
                     raise
                 except Exception as exc:
                     error = type(exc).__name__
+            if error == _PairOverTime.__name__:
+                self.not_checked_in_time(pairs[k])
+                continue
             self.spot("join_check_failed", table=pairs[k].child_table, schema=pairs[k].child_schema, error_type=error)
         return out
+
+    def not_checked_in_time(self, pair: _Pair) -> None:
+        self.over_time.append(pair)
 
     @staticmethod
     def group_of(e: JoinEdge) -> tuple[str, str, tuple[str, ...]]:

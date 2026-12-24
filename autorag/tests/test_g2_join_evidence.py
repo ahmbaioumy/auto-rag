@@ -7,9 +7,11 @@ import math
 import random
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import yaml
 
@@ -746,6 +748,110 @@ class WholeColumnDecisionTests(unittest.TestCase):
 # --------------------------------------------------------------------------------------------------
 # Hypergeometric maths (stdlib)
 # --------------------------------------------------------------------------------------------------
+class StandstillTests(unittest.TestCase):
+    """A text key made of digits against number columns must stay linear, and every step has a time budget."""
+
+    def _world(self, rows: int) -> Any:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        codes = [str(410000000000 + i * 977) for i in range(rows)]
+        return _mini_world(tmp.name, [
+            "CREATE TABLE depots (depot_code TEXT PRIMARY KEY, bays INTEGER)",
+            "CREATE TABLE tallies (depot_code TEXT PRIMARY KEY, inbound INTEGER, outbound INTEGER, damaged INTEGER, "
+            "FOREIGN KEY(depot_code) REFERENCES depots(depot_code))",
+            *_inserts("depots", [(code, i % 40) for i, code in enumerate(codes)]),
+            *_inserts("tallies", [(code, i * 3, i * 7, i % 11) for i, code in enumerate(codes)]),
+        ])
+
+    def test_hidden_digit_text_key_against_number_columns_finishes_and_checks_every_pair(self) -> None:
+        g2 = self._world(2500)
+        snap = _sqlite_scan(g2, _cfg())
+        hidden = next(c for t in snap.tables if t.name == "depots" for c in t.columns if c.name == "depot_code")
+        self.assertTrue(hidden.sensitive)
+        started = time.monotonic()
+        _, ev = _propose(g2, _cfg(), snap=snap)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(ev.candidates_checked, ev.candidates_total)
+        self.assertFalse([b for b in ev.blind_spots if b.reason_id in ("join_check_failed", "limit_reached")])
+
+    def test_number_columns_without_name_evidence_are_not_compared_with_a_text_digit_key(self) -> None:
+        g2 = self._world(30)
+        _, ev = _propose(g2, _cfg())
+        compared = {(e.from_table, e.from_cols[0], e.to_cols[0]) for e in ev.edges}
+        self.assertEqual({item for item in compared if item[1] != "depot_code" and item[2] == "depot_code"}, set())
+        self.assertIn(("tallies", "depot_code", "depot_code"), compared)
+
+    def test_a_number_column_named_like_a_text_digit_key_is_checked_in_linear_time(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        codes = [str(410000000000 + i * 977) for i in range(3000)]
+        g2 = _mini_world(tmp.name, [
+            "CREATE TABLE depots (depot_code TEXT PRIMARY KEY)",
+            "CREATE TABLE visits (visit_no INTEGER PRIMARY KEY, depot_code INTEGER)",
+            *_inserts("depots", [(code,) for code in codes]),
+            *_inserts("visits", [(i + 1, int(code)) for i, code in enumerate(codes)]),
+        ])
+        snap = _sqlite_scan(g2, _cfg())
+        started = time.monotonic()
+        _, ev = _propose(g2, _cfg(), snap=snap)
+        self.assertLess(time.monotonic() - started, 8)
+        edge = next(e for e in ev.edges if e.from_table == "visits" and e.to_table == "depots")
+        self.assertEqual((edge.orphan_rows, edge.checked_rows, edge.accepted), (0, 3000, False))
+
+    def _slow_joins(self, seen: list[float]) -> Any:
+        def wrap(conn: ReadOnlySqlConnector) -> ReadOnlySqlConnector:
+            real = conn.execute_query
+
+            def slow(sql: str, params: Any = None) -> Any:
+                if "LEFT JOIN" in sql:
+                    seen.append(conn.statement_timeout_sec)
+                    time.sleep(conn.statement_timeout_sec + 0.02)
+                    raise TimeoutError
+                return real(sql, params)
+
+            conn.execute_query = slow  # type: ignore[method-assign]
+            return conn
+
+        return wrap
+
+    def test_a_pair_over_its_time_budget_is_reported_as_not_checked(self) -> None:
+        g2 = self._world(30)
+        real = je._Joiner.j
+
+        def setting(joiner: Any, key: str) -> Any:
+            return {"default": 0.05} if key == "max_seconds_per_pair" else real(joiner, key)
+
+        seen: list[float] = []
+        with mock.patch.object(je._Joiner, "j", setting):
+            _, ev = _propose(g2, _cfg(), wrap=self._slow_joins(seen))
+        self.assertTrue(seen)
+        spots = [b for b in ev.blind_spots if b.reason_id == "limit_reached" and b.label == "not checked"]
+        self.assertEqual(sum(b.count for b in spots), ev.candidates_total - ev.candidates_checked)
+        self.assertEqual(ev.candidates_checked, 0)
+        self.assertGreater(ev.candidates_total, 0)
+        declared = [e for e in ev.edges if "declared_fk" in e.sources]
+        self.assertTrue(declared and all("not_checked" in e.corroboration_flags and not e.accepted for e in declared))
+
+    def test_a_running_statement_never_outlives_the_whole_step_budget(self) -> None:
+        g2 = self._world(30)
+        seen: list[float] = []
+        started = time.monotonic()
+        _, ev = _propose(g2, _with_auto(_cfg(), max_join_discovery_seconds=1), wrap=self._slow_joins(seen))
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertTrue(seen and all(limit <= 1 for limit in seen))
+        self.assertTrue(any(b.reason_id == "limit_reached" and b.label == "not checked" for b in ev.blind_spots))
+
+    def test_the_connector_stops_a_statement_at_the_lowered_limit(self) -> None:
+        g2 = self._world(2500)
+        conn = _attached_connector(g2, ["depots"], _cfg())
+        self.assertTrue(conn.test_connection().ok)
+        conn.statement_timeout_sec = 0.2
+        started = time.monotonic()
+        with self.assertRaises(Exception):
+            conn.execute_query("SELECT COUNT(*) AS n FROM depots a, depots b, depots c WHERE a.bays + b.bays > c.bays")
+        self.assertLess(time.monotonic() - started, 5)
+
+
 class HypergeometricTests(unittest.TestCase):
     KW = {"exact_max_population": 5000}
 
