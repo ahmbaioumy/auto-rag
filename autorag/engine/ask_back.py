@@ -81,7 +81,7 @@ class _Vocabulary:
         by_label = {e._clean(s.name or s.metric_id): s for s in cat.metrics}  # noqa: SLF001
         self.specs = tuple(by_label[label] for label in self.labels if label in by_label)
         self.hidden_aliases = {alias.casefold() for s in cat.metrics if s not in self.specs for alias in (*s.aliases, s.name or "")}
-        self.members = ask._members(principal_id)  # noqa: SLF001
+        self.members = ask._members(principal_id) if self.specs else ()  # noqa: SLF001 - nothing to read without a measure
         self.entries: list[_Entry] = []
         for spec in self.specs:
             for alias in spec.aliases:
@@ -189,7 +189,9 @@ class AskBack:
         if confirmed:
             audit.update(confirmed_after_ask=True, asked_for=e._clean(state.asked))  # noqa: SLF001
         state.shown_buttons, state.change = (), ()
+        e._tls.ask_members = None  # noqa: SLF001
         out, call = run(question)
+        e._tls.ask_members = tuple(call.members) if call is not None and call.members else None  # noqa: SLF001
         if confirmed:
             out = self._noted(out, "confirmed", (("question", e._clean(question)),), NOTE_CONFIRMED)  # noqa: SLF001
         text_instead = None
@@ -302,10 +304,12 @@ class AskBack:
         e = self.engine
         cat = e._catalogue  # noqa: SLF001
         if cat.member_reader is not None:
-            try:
-                found = tuple(cat.member_reader(principal_id))
-            except mg.MemberListLimitExceeded:
-                return ()
+            found = getattr(e._tls, "ask_members", None)  # noqa: SLF001 - the live list is read once per answer
+            if found is None:
+                try:
+                    found = e._tls.ask_members = tuple(cat.member_reader(principal_id))  # noqa: SLF001
+                except mg.MemberListLimitExceeded:
+                    return ()
         else:
             tables = {d.id: d.table for d in cat.model.dimensions}
             found = tuple((dim, value) for dim, value in cat.members
@@ -394,7 +398,8 @@ class AskBack:
         rest = language.rest_of(language.blank(question, spans), words=words, signs=lang.filler_signs)
         if rest.numbers or rest.signs:
             return None
-        never = {w.casefold() for w in self._set("ask_back_never_drop_words")}
+        never = {w.casefold() for w in (*self._set("ask_back_never_drop_words"), *lang.units, *lang.tens, *lang.scales,
+                                        *lang.ambiguous, *lang.magnitude_words)}  # a number in words is never left out
         if not why and not several_periods and any(w.casefold() in never for w in rest.words):
             return None
         filters = tuple((dim, value) for dim, value in named.items())

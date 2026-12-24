@@ -89,7 +89,7 @@ class OwnerCases(unittest.TestCase):
         self.assertIn("Which one did you mean?", card)
         self.assertIn("units sold", card)
         self.assertNotIn("number-value", card)
-        self.assertIn("150", chat.ask(chat.buttons()[0][0]))
+        self.assertIn("150", chat.ask(next(v for v, _ in chat.buttons() if "units sold" in v)))
 
     def test_an_unknown_word_is_named_and_the_question_without_it_is_offered(self) -> None:
         world = _world(self)

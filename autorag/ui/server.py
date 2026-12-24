@@ -922,7 +922,7 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
                            '<button type="submit" class="secondary" name="question" value="{}">{}</button></form>').format(
                                _escape(csrf), _escape(conversation_id), _escape(_choice(item)["value"]),
                                _escape(_choice(item)["label"])) for item in choices)
-    if choices and message_id:
+    if choices and (message_id or not source):  # a question back; with a number the buttons stand under it
         body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p><div class="choices">{}</div>{}{}'.format(
             t("UI-QUESTION-BACK"), _escape(text), buttons, notes_html, id_html)
         kind = "ask-back"
