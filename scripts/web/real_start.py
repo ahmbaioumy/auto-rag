@@ -4,9 +4,10 @@ The app runs as its own process (`python -m autorag.app_main`) on 127.0.0.1 over
 does the first-run page, sign-in, password change and the questions. Every shown number is compared with handwritten SQL run
 here, separately from the app. No test doubles, no TestClient, no added or changed browser headers.
 
-The normal user and the rights are made on the administrator's pages. One thing has no way in the product and is done here
-by hand (written into results.json as a fault):
-  * `app_main` reads no admin settings file, so the settings are merged into the kit default.yaml of THIS throwaway checkout.
+The start has NO data source. The administrator connects the database on the pages (Test and save), chooses the tables and
+builds with progress; then makes the normal user and the rights. Also: a question while a build runs, stopping a build, the
+app's own users file, closing and killing the app during a build, and removing the connection. The admin's settings file is
+written with the domain pack only (the pack has no page yet).
 
 Usage: python scripts/web/real_start.py <out_dir>     (exit 0 = everything works and all comparisons agree)
 """
@@ -18,6 +19,7 @@ import os
 import random
 import re
 import secrets
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -127,17 +129,8 @@ def make_pack(folder: Path) -> None:
     (folder / "definitions.yaml").write_text(yaml.safe_dump(definitions, sort_keys=False), encoding="utf-8")
 
 
-def admin_settings(database: Path, packs: Path) -> dict:
-    return {"sources": {"sql_connections": [{"id": SOURCE_ID, "dialect": "sqlite", "server": "local", "database": str(database)}]},
-            "knowledge": {"domain_packs_folder": str(packs), "active_domain_pack": PACK_ID}}
-
-
-def merge_into(target: dict, extra: dict) -> None:
-    for key, value in extra.items():
-        if isinstance(value, dict) and isinstance(target.get(key), dict):
-            merge_into(target[key], value)
-        else:
-            target[key] = value
+def admin_settings(packs: Path) -> dict:
+    return {"knowledge": {"domain_packs_folder": str(packs), "active_domain_pack": PACK_ID}}
 
 
 # ---- the question list, each with its own SQL ----------------------------------------------------------------------------------
@@ -229,7 +222,8 @@ class App:
         env = dict(os.environ, PYTHONPATH=str(REPO), PYTHONUNBUFFERED="1")
         began = time.monotonic()
         self.proc = subprocess.Popen([sys.executable, *self.command], cwd=REPO, env=env, stdout=handle,
-                                     stderr=subprocess.STDOUT)
+                                     stderr=subprocess.STDOUT,
+                                     creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         while time.monotonic() - began < limit:
             if self.proc.poll() is not None:
@@ -242,6 +236,18 @@ class App:
             except OSError:
                 time.sleep(0.2)
         raise RuntimeError("the app served no page in time")
+
+    def kill(self) -> None:
+        """The process is ended in the middle of whatever it does (power cut, task manager)."""
+        self.proc.kill()
+        self.proc.wait(20)
+
+    def close(self, limit: float) -> float:
+        """The person closes the app (Ctrl+Break in its window); returns the seconds until the process ended."""
+        began = time.monotonic()
+        os.kill(self.proc.pid, getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
+        self.proc.wait(limit)
+        return round(time.monotonic() - began, 2)
 
     def stop(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
@@ -356,35 +362,35 @@ def main(out_dir: str) -> int:
         make_pack(work / "packs" / PACK_ID)
         run.step("invented database", True, json.dumps(counts))
 
-        settings = admin_settings(database, work / "packs")
-        (work / "settings.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+        settings = admin_settings(work / "packs")
         from autorag.engine.config import ConfigService
-
-        defaults = ConfigService().defaults_path
-        data = yaml.safe_load(defaults.read_text(encoding="utf-8"))
-        merge_into(data, settings)
-        defaults.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
-        run.fault("settings", "the app reads no admin settings file (ConfigService() without user_config_path, no argument or "
-                  "environment variable); settings were merged into the kit default.yaml of this checkout", "autorag/app_main.py:223")
-        cfg = ConfigService().load()  # refused settings stop here with their message id
-        url = f"http://127.0.0.1:{int(cfg.get('network.engine_port'))}"
-        run.step("settings accepted", True)
 
         from autorag import app_main
 
+        cfg = write_settings(settings)
+        url = f"http://127.0.0.1:{int(cfg.get('network.engine_port'))}"
+        run.step("settings accepted, no data source in them", not cfg.get("sources.sql_connections"))
+
         token_file = app_main.app_root(ConfigService()) / str(ConfigService().engine_setting("app_main", "first_admin_token_file"))
         app = App(log, url)
-        run.timing["first_start_with_build"] = app.start()
-        run.step("app starts and serves a page", True, f"{run.timing['first_start_with_build']} s")
+        run.timing["first_start_without_source"] = app.start()
+        run.step("app starts and serves a page", True, f"{run.timing['first_start_without_source']} s")
         browse(run, app, url, database, token_file, passwords)
         app.stop()
         run.timing["second_start_without_build"] = app.start()
         app.stop()
-        run.timing["build_estimate"] = round(run.timing["first_start_with_build"] - run.timing["second_start_without_build"], 2)
         try:
             measure(run, work, url, passwords["chosen"])
         except Exception as exc:  # noqa: BLE001
             say(f"MEASURE failed: {type(exc).__name__}: {str(exc)[:300]}")
+        for part, call in (("remove the connection", lambda: remove_connection(run, app, url, passwords)),
+                           ("kill during the first build", lambda: kill_first_build(run, app, url, database, work, settings))):
+            try:
+                call()
+            except Exception as exc:  # noqa: BLE001
+                run.crashed(part, exc)
+            finally:
+                app.stop()
     except Exception as exc:  # noqa: BLE001 - every fault is listed, none hidden
         run.crashed("run", exc)
     finally:
@@ -409,6 +415,197 @@ def main(out_dir: str) -> int:
     return 0 if works else 1
 
 
+# ---- the data source, set up on the administrator's page -----------------------------------------------------------------------
+
+_STRINGS: dict[str, str] = {}
+
+
+def text(key: str) -> str:
+    if not _STRINGS:
+        _STRINGS.update(yaml.safe_load((REPO / "autorag" / "ui" / "strings.proposal.yaml").read_text(encoding="utf-8")))
+    return str(_STRINGS[key])
+
+
+def write_settings(settings: dict):
+    """The admin's settings file of this install (app data folder of the current LOCALAPPDATA)."""
+    from autorag import app_main
+    from autorag.engine.config import ConfigService
+
+    path = app_main.settings_path(None, ConfigService())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    return ConfigService(user_config_path=path).load()  # refused settings stop here with their message id
+
+
+def app_folder(setting_of_cfg: str = "", engine_setting: str = "") -> Path:
+    from autorag import app_main
+    from autorag.engine.config import ConfigService
+
+    svc = ConfigService()
+    value = svc.load().get(setting_of_cfg) if setting_of_cfg else svc.engine_setting("app_main", engine_setting)
+    return app_main._under(app_main.app_root(svc), value)  # noqa: SLF001
+
+
+def build_state() -> dict:
+    from autorag.engine import knowledge_build as kb
+
+    try:
+        return json.loads((app_folder("knowledge.store_folder") / kb.BUILD_STATE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def pictures(run: Run, page, name: str) -> None:
+    """The same page as a person sees it on a computer and on a narrow screen."""
+    try:
+        for width in (1100, 360):
+            page.set_viewport_size({"width": width, "height": 800})
+            page.screenshot(path=str(run.out / f"{name}-{width}.png"), full_page=True)
+        page.set_viewport_size({"width": 1100, "height": 800})
+    except Exception as exc:  # noqa: BLE001
+        run.fault(name, f"no picture: {type(exc).__name__}")
+
+
+def press(page, selector: str) -> None:
+    with page.expect_navigation():
+        page.click(selector)
+    page.wait_for_load_state("load")
+
+
+def sign_in_on(page, url: str, user: str, password: str) -> None:
+    page.goto(url + "/login")
+    page.fill("#username", user)
+    page.fill("#password", password)
+    press(page, "button[type=submit]")
+
+
+def fill_connection(page, url: str, name: str, database: Path) -> None:
+    page.goto(url + "/admin/sources")
+    page.fill("#sqlite-name", name)
+    page.fill("#sqlite-database", str(database))
+    press(page, "#sqlite-source-form button[type=submit]")
+
+
+def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> None:
+    page.goto(url + "/admin/sources")
+    pictures(run, page, tag + "-1-no-connection")
+    run.step(tag + " the page starts without a connection", text("UI-SOURCE-TABLES-NEED-CONNECTION") in page.inner_text("body"))
+    fill_connection(page, url, SOURCE_ID, database)
+    pictures(run, page, tag + "-2-test-and-save")
+    run.step(tag + " Test and save", text("UI-SOURCE-TEST-OK") in page.inner_text("body"), page.url)
+    page.goto(url + "/admin/sources?select=all")
+    press(page, "form[action='/admin/sources/choice'] button")
+    pictures(run, page, tag + "-3-tables-chosen")
+    chosen = page.locator("form[action='/admin/sources/choice'] input[type=checkbox]:checked").count()
+    run.step(tag + " choose tables and save", chosen == 6, f"{chosen} tables checked")
+
+
+def press_build(page, url: str) -> None:
+    page.goto(url + "/admin/sources")
+    press(page, "form[action='/admin/sources/build'] button")
+
+
+def wait_build(run: Run, page, url: str, name: str, limit: float = 300.0) -> str:
+    """The person only waits: the page itself must show the end. Returns the stored state."""
+    began = time.monotonic()
+    ends = tuple(text(k) for k in ("UI-SOURCE-BUILD-READY", "UI-SOURCE-BUILD-STOPPED", "UI-SOURCE-BUILD-FAILED"))
+    seen = ""
+    while time.monotonic() - began < limit:
+        try:
+            seen = page.locator("#source-build-progress").inner_text(timeout=2000)
+        except Exception:  # noqa: BLE001 - the page is loading again
+            seen = ""
+        if any(end in seen for end in ends):
+            break
+        if build_state().get("state") != "running" and time.monotonic() - began > 30:
+            run.fault(name, "the build ended but the page did not show it by itself; loaded again by hand")
+            page.goto(url + "/admin/sources")
+            break
+        time.sleep(0.5)
+    run.timing[name] = round(time.monotonic() - began, 2)
+    pictures(run, page, name)
+    return str(build_state().get("state"))
+
+
+def remove_connection(run: Run, app: App, url: str, passwords: dict[str, str]) -> None:
+    from playwright.sync_api import sync_playwright
+
+    app.start()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        admin = browser.new_context(viewport={"width": 1100, "height": 800}).new_page()
+        sign_in_on(admin, url, ADMIN_USER, passwords["admin"])
+        admin.goto(url + "/admin/sources")
+        form = "form[action='/admin/sources/remove']"
+        admin.check(form + " input[name=confirmed]")
+        press(admin, form + " button")
+        pictures(run, admin, "70-connection-removed")
+        run.step("remove the connection", text("UI-SOURCE-TABLES-NEED-CONNECTION") in admin.inner_text("body"), admin.url)
+        user = browser.new_context(viewport={"width": 1100, "height": 800}).new_page()
+        sign_in_on(user, url, PLAIN_USER, passwords["chosen"])
+        user.goto(url + "/chat")
+        user.fill("#question", QUESTIONS[0][2])
+        user.click("form[action='/ask'] button[type=submit]")
+        article = user.locator("#answer article").last
+        article.wait_for(timeout=60000)
+        pictures(run, user, "71-question-after-removal")
+        run.step("after removal a question says that no source is connected",
+                 text("UI-SOURCE-NOT-CONNECTED") in article.inner_text(), article.inner_text()[:200])
+        browser.close()
+
+
+def kill_first_build(run: Run, app: App, url: str, database: Path, work: Path, settings: dict) -> None:
+    """A new install; the process is killed during its very first build."""
+    from playwright.sync_api import sync_playwright
+
+    from autorag import app_main
+    from autorag.engine.config import ConfigService
+
+    old = os.environ.get("LOCALAPPDATA", "")
+    os.environ["LOCALAPPDATA"] = str(work / "second-install")
+    try:
+        write_settings(settings)
+        password = "Aa1-" + secrets.token_urlsafe(18)
+        SECRETS.append(password)
+        app.start()
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_context(viewport={"width": 1100, "height": 800}).new_page()
+            token_file = app_main.app_root(ConfigService()) / str(
+                ConfigService().engine_setting("app_main", "first_admin_token_file"))
+            page.goto(url + "/first-run")
+            token = json.loads(token_file.read_text(encoding="utf-8"))["token"]
+            SECRETS.append(token)
+            page.fill("#setup_code", token)
+            page.fill("#username", ADMIN_USER)
+            page.fill("#password", password)
+            page.fill("#confirm", password)
+            press(page, "button[type=submit]")
+            sign_in_on(page, url, ADMIN_USER, password)
+            connect_and_choose(run, page, url, database, "80")
+            press_build(page, url)
+            caught = build_state().get("state") == "running"
+            app.kill()
+            run.step("first build: the process was killed while it ran", caught, str(build_state().get("step")))
+            app.start()
+            page = browser.new_context(viewport={"width": 1100, "height": 800}).new_page()
+            sign_in_on(page, url, ADMIN_USER, password)
+            page.goto(url + "/chat")
+            page.fill("#question", QUESTIONS[0][2])
+            page.click("form[action='/ask'] button[type=submit]")
+            article = page.locator("#answer article").last
+            article.wait_for(timeout=60000)
+            pictures(run, page, "81-question-after-killed-first-build")
+            run.step("after a killed first build a question says that no source is connected",
+                     text("UI-SOURCE-NOT-CONNECTED") in article.inner_text(), article.inner_text()[:200])
+            page.goto(url + "/admin/sources")
+            pictures(run, page, "82-page-after-killed-first-build")
+            app.stop()
+            browser.close()
+    finally:
+        os.environ["LOCALAPPDATA"] = old
+
+
 def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passwords: dict[str, str]) -> None:
     from playwright.sync_api import sync_playwright
 
@@ -425,10 +622,7 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
         page.on("response", on_response)
 
     def shot(page, name: str) -> None:
-        try:
-            page.screenshot(path=str(run.out / (name + ".png")), full_page=True)
-        except Exception as exc:  # noqa: BLE001
-            run.fault(name, f"no picture: {type(exc).__name__}")
+        pictures(run, page, name)
 
     def submit(page, selector: str) -> None:
         with page.expect_navigation():
@@ -517,6 +711,19 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             shot(current, "error-" + step.replace(" ", "-"))
             run.crashed(step, exc)
 
+        step = "connect, choose tables, build"
+        try:
+            got = ask(page, QUESTIONS[0][2])
+            run.step("without a source no number is shown", not shows(got["all"], sql(QUESTIONS[0][3])[0][0]), got["answer"][:200])
+            connect_and_choose(run, page, url, database, "20")
+            press_build(page, url)
+            pictures(run, page, "21-build-running")
+            state = wait_build(run, page, url, "22-build-first")
+            run.step("first build ends ready", state == "ready", f"{state} in {run.timing['22-build-first']} s")
+        except Exception as exc:  # noqa: BLE001
+            shot(current, "error-" + step.replace(" ", "-"))
+            run.crashed(step, exc)
+
         user_context = browser.new_context(viewport={"width": 1100, "height": 800})
         user = user_context.new_page()
         watch(user)
@@ -597,6 +804,85 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             shot(user, "13-status")
         except Exception as exc:  # noqa: BLE001
             run.crashed("status page", exc)
+
+        name0, kind0, question0, statement0 = QUESTIONS[0]
+
+        def same_number(label: str, picture: str, who) -> None:
+            got = ask(who, question0)
+            pictures(run, who, picture)
+            own = sql(statement0)[0][0]
+            run.step(label, not got["card"] and not got["message_id"] and shows(got["answer"], own),
+                     f"shown={got['answer']!r} id={got['message_id']} own={own}")
+
+        step = "question while a second build runs"
+        try:
+            press_build(page, url)
+            before = build_state().get("state")
+            got_at_start = time.monotonic()
+            same_number("a question of another user during a build gives the old number", "30-question-during-build", user)
+            run.step("the build was still running when the question was asked", before == "running",
+                     f"state={before}, answer took {round(time.monotonic() - got_at_start, 2)} s")
+            state = wait_build(run, page, url, "31-build-second")
+            run.step("second build ends ready", state == "ready", state)
+            same_number("after the second build the number is the same", "32-after-second-build", user)
+        except Exception as exc:  # noqa: BLE001
+            shot(user, "error-second-build")
+            run.crashed(step, exc)
+
+        step = "stop a build"
+        try:
+            press_build(page, url)
+            pictures(run, page, "40-build-running-stop-button")
+            press(page, "form[action='/admin/sources/stop'] button")
+            state = wait_build(run, page, url, "41-build-stopped")
+            run.step("a stopped build ends stopped", state == "stopped", state)
+            same_number("after a stopped build the number is the same", "42-question-after-stop", user)
+        except Exception as exc:  # noqa: BLE001
+            shot(page, "error-stop")
+            run.crashed(step, exc)
+
+        step = "the app's own users file as a source"
+        try:
+            fill_connection(page, url, "users", app_folder(engine_setting="auth_file"))
+            pictures(run, page, "50-users-file-refused")
+            run.step(step, text("UI-SOURCE-PROTECTED-PATH") in page.inner_text("body"), page.inner_text("body")[:200])
+        except Exception as exc:  # noqa: BLE001
+            run.crashed(step, exc)
+
+        step = "close the app during a build"
+        try:
+            from autorag.engine.config import ConfigService
+
+            wait = float(ConfigService(user_config_path=None).engine_setting("app_main", "build_shutdown_wait_seconds")["default"])
+        except Exception:  # noqa: BLE001 - the setting is in the page's own proposal file
+            wait = float(yaml.safe_load((REPO / "autorag" / "ui" / "settings.proposal.yaml").read_text(
+                encoding="utf-8"))["app_main"]["build_shutdown_wait_seconds"]["default"])
+        try:
+            press_build(page, url)
+            running = build_state().get("state") == "running"
+            took = app.close(wait * 3)
+            run.step(step, running and took <= wait + 10, f"running={running}, ended after {took} s, set time {wait} s")
+            app.start()
+            sign_in(user, PLAIN_USER, passwords["chosen"])
+            same_number("after closing during a build the number is the same", "55-after-close", user)
+        except Exception as exc:  # noqa: BLE001
+            run.crashed(step, exc)
+
+        step = "kill during a second build"
+        try:
+            sign_in(page, ADMIN_USER, passwords["admin"])
+            press_build(page, url)
+            running = build_state().get("state") == "running"
+            app.kill()
+            run.step("second build: the process was killed while it ran", running, str(build_state().get("step")))
+            app.start()
+            sign_in(user, PLAIN_USER, passwords["chosen"])
+            same_number("after a killed second build the old number is shown", "60-after-kill", user)
+            sign_in(page, ADMIN_USER, passwords["admin"])
+            page.goto(url + "/admin/sources")
+            pictures(run, page, "61-page-after-kill")
+        except Exception as exc:  # noqa: BLE001
+            run.crashed(step, exc)
         run.step("the browser asked only 127.0.0.1", not run.external, ", ".join(sorted(set(run.external))))
         browser.close()
 
