@@ -224,7 +224,7 @@ def _readable_days(config: Any, value: str) -> str:
     return re.sub(r"(\d{1,2} \S+ \d{4}) - \1(?!\d)", r"\1", _ISO_DAY.sub(day, value))
 
 
-def _local_time(value: str) -> str:
+def _local_time(config: Any, value: str) -> str:
     """An ISO time stamp as this computer's local date and time; anything else stays as written."""
     try:
         moment = datetime.fromisoformat(value) if "T" in value else None
@@ -233,8 +233,7 @@ def _local_time(value: str) -> str:
     if moment is None:
         return value
     local = moment.astimezone() if moment.tzinfo else moment
-    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-    return "{} {} {}, {:02d}:{:02d}".format(local.day, months[local.month - 1], local.year, local.hour, local.minute)
+    return _text(config, "UI-DATE-TIME", date=_readable_days(config, local.date().isoformat()), time=local.strftime("%H:%M"))
 
 
 def _grouped(number: str) -> str:
@@ -693,7 +692,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 "source": str(_answer_value(source, "source", _answer_value(source, "name", unknown))),
                 "refresh_health": _text(config_service, "UI-SOURCE-STATUS",
                                          health=str(_answer_value(source, "health", unknown)),
-                                         last_reading_time=_local_time(str(_answer_value(source, "last_reading_time", unknown)))),
+                                         last_reading_time=_local_time(config_service, str(_answer_value(source, "last_reading_time", unknown)))),
             })
         data = {"title": _text(config_service, "UI-STATUS"), "sources": sources,
                 "engine_state": str(_answer_value(snapshot, "engine", unknown)),
@@ -840,7 +839,7 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
     read = str(_answer_value(answer, "reading_time", "") or "")
     facts = (("UI-PERIOD", _readable_days(config, period)),
              ("UI-SOURCES", _unique(item.get("source", "") for item in lines) or _unique(other)),
-             ("UI-READING-TIME", _local_time(read)))
+             ("UI-READING-TIME", _local_time(config, read)))
     pairs = "".join('<div><dt>{}</dt><dd>{}</dd></div>'.format(t(key), _escape(value)) for key, value in facts if value)
     card = '<dl class="source-card">{}</dl>'.format(pairs) if pairs else ""
     steps = _readable_days(config, str(_answer_value(answer, "steps", _answer_value(answer, "why", "")) or ""))
@@ -848,7 +847,7 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
         card += '<p class="notice">{}</p>'.format(_escape(steps))  # the limit on the user's rows is never folded away
     details = "".join("<li>{}</li>".format(_escape(_text(config, "UI-SOURCE-LINE",
         measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
-        period=_readable_days(config, str(item.get("period", ""))), filters=item.get("filters", ""), read_at=_local_time(str(item.get("read_at", "")))))) for item in lines)
+        period=_readable_days(config, str(item.get("period", ""))), filters=item.get("filters", ""), read_at=_local_time(config, str(item.get("read_at", "")))))) for item in lines)
     inner = ("<ul>{}</ul>".format(details) if details else "") + ("<p>{}</p>".format(_escape(steps)) if steps else "")
     if inner:
         card += '<details><summary>{}</summary>{}</details>'.format(t("UI-WHY"), inner)

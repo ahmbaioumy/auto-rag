@@ -489,9 +489,13 @@ class WebUiTests(unittest.TestCase):
     def test_reading_time_uses_period_style_and_mobile_history_wraps(self) -> None:
         from autorag.ui.server import _local_time
 
-        with mock.patch("autorag.ui.server.datetime") as clock:
-            clock.fromisoformat.return_value = datetime(2026, 12, 24, 6, 36)
-            self.assertEqual(_local_time("2026-12-24T06:36:00"), "24 Dec 2026, 06:36")
+        self.assertEqual(_local_time(Config(), "2026-12-24T06:36:00"), "24 Dec 2026, 06:36")
+
+        class OtherMonths(Config):  # OWN-27: the month names are a text, not code
+            def get_message(self, key: str, **values: object) -> str:
+                return "m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12" if key == "UI-MONTHS" else super().get_message(key, **values)
+
+        self.assertEqual(_local_time(OtherMonths(), "2026-12-24T06:36:00"), "24 m12 2026, 06:36")
         css = (_UI / "static" / "chat.css").read_text(encoding="utf-8")
         mobile = css.split("@media (max-width: 44rem)", 1)[1]
         self.assertRegex(mobile, r"#history-list\s*\{[^}]*flex-wrap:\s*wrap")
