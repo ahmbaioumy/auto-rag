@@ -1,0 +1,26 @@
+# Snapshot file list for ci/any-6 (from any-data-3 84b50e4a5e617a544577d7ee90814bc3105ce584)
+autorag/testsupport/anydata.py
+autorag/tests/test_anydata_financial_replay.py
+autorag/tests/test_anydata_student_club_replay.py
+autorag/tests/test_anydata_codebase_community_replay.py
+autorag/tests/anydata_key/README_KEY_NOT_FOR_BUILDERS.md
+autorag/tests/anydata_key/__init__.py
+autorag/tests/anydata_key/key_california_schools.py
+autorag/tests/anydata_key/key_chinook.py
+autorag/tests/anydata_key/key_codebase_community.py
+autorag/tests/anydata_key/key_debit_card_specializing.py
+autorag/tests/anydata_key/key_european_football_2.py
+autorag/tests/anydata_key/key_financial.py
+autorag/tests/anydata_key/key_northwind.py
+autorag/tests/anydata_key/key_sakila.py
+autorag/tests/anydata_key/key_student_club.py
+autorag/tests/anydata_key/key_superhero.py
+autorag/tests/anydata_key/key_toxicology.py
+autorag/engine/join_evidence.py
+autorag/engine/discovery.py
+autorag/engine/discovery_report.py
+autorag/engine/knowledge_import.py
+autorag/config/g1_config.yaml
+AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/config.schema.yaml
+AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/default.yaml
+AutoRAG_Opus_Handoff/auto_rag_v6_4_agent_kit/CX_Knowledge_Assistant_Build_Kit/config/strings.en.yaml
