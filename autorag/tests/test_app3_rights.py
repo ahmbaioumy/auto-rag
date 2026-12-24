@@ -121,7 +121,7 @@ class RightsInTheAnswerTests(unittest.TestCase):
         world, _auth_store = self.world()
         self.assertEqual(world.ask("What is AHT?").text, "Average handle time: 82.00 seconds")
         other = world.engine.answer("What is AHT?", "bob")
-        self.assertEqual((other.text, other.message_id), ("", "MSG-ACC-01"))
+        self.assertEqual((other.text, other.message_id), ("", "MSG-SEM-31"))  # forbidden reads like not existing
 
     def test_a_revoke_during_the_answer_releases_nothing(self) -> None:
         world, auth = self.world()

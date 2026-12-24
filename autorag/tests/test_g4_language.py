@@ -23,6 +23,9 @@ _RAW = {
                "december"],
     "months_capitalised_only": ["may"],
     "month_abbreviations": ["jan"],
+    "day_ordinal_suffixes": ["st", "nd", "rd", "th"],
+    "quarter_words": {"1": ["q1", "first quarter", "1st quarter"], "2": ["q2", "second quarter", "2nd quarter"],
+                      "3": ["q3", "third quarter", "3rd quarter"], "4": ["q4", "fourth quarter", "4th quarter"]},
     "weekdays": ["monday"],
     "relative_words": ["today"],
     "relative_prefixes": ["last"],
@@ -35,6 +38,7 @@ _RAW = {
     "definition_words": ["definition", "define", "meaning", "means"],
     "all_scope_words": ["overall"],
     "alternative_words": ["or"],
+    "why_question_words": ["why"],
     "count_nouns": ["ticket", "contact"],  # fix4: "contact" was missing, so the "per answered contact" case could never hold
     "qualifier_words": ["for"],
     "article_words": ["the"],

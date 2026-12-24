@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import unittest
 
 from autorag.engine import answer_engine as ae
@@ -37,7 +38,15 @@ class Fix5AuditTests(unittest.TestCase):
         world = World(self)
         answer = world.ask("AHT and QA score in December")
         self.assertIsNone(answer.message_id)
-        self.assertEqual(len(world.sql), 2)
+        # Seven reads: the visible date range, numerator and denominator empty-row probes for each ratio, then two metric queries.
+        self.assertEqual(len(world.sql), 7)
+        range_reads = [query for query in world.sql if "first_day" in query]
+        empty_row_reads = [query for query in world.sql if "empty_rows" in query]
+        self.assertEqual(len(range_reads), 1)
+        self.assertEqual(len(empty_row_reads), 4)
+        self.assertEqual(len(world.sql) - len(range_reads) - len(empty_row_reads), 2)
+        for column in ("talk", "answered", "points", "possible"):
+            self.assertTrue(any(column in query for query in empty_row_reads), column)
         self.assertIn("Average handle time", answer.text)
         self.assertIn("QA score", answer.text)
 
@@ -51,8 +60,19 @@ class Fix5AuditTests(unittest.TestCase):
             else:
                 self.assertEqual(answer.message_id, ae.MSG_NOTHING_FOUND, question)
 
-    def test_grouping_questions_remain_msg_sem_10(self) -> None:
-        for question in ("AHT by team", "Which team had AHT in December?", "QA score for Tier1 and Tier2"):
+    def test_supported_grouping_returns_independent_values_and_ambiguous_grouping_refuses(self) -> None:
+        world = World(self)
+        answer = world.ask("AHT by team")
+        self.assertIsNone(answer.message_id)
+        with sqlite3.connect(world.db) as connection:
+            independently_calculated = connection.execute(
+                "SELECT team, SUM(talk)*1.0/SUM(answered) FROM obs GROUP BY team ORDER BY team"
+            ).fetchall()
+        self.assertEqual(independently_calculated, [("Tier1", 90.0), ("Tier2", 66.0)])
+        self.assertIn("Tier1: 90.00 seconds", answer.text)
+        self.assertIn("Tier2: 66.00 seconds", answer.text)
+        self.assertTrue(world.sql)
+        for question in ("Which team had AHT in December?", "QA score for Tier1 and Tier2"):
             world = World(self)
             answer = world.ask(question)
             self.assertEqual((answer.message_id, world.sql, world.cache_calls), (ae.MSG_BREAKDOWN, [], []), question)
@@ -116,21 +136,31 @@ class AdminQuestionExpectations(unittest.TestCase):
         ("What were sales in December?", None),
         ("Could you show me sales for Tier1, please?", None),
         ("What were sales in 2026?", None),
-        ("AHT by team", ae.MSG_BREAKDOWN),
+        ("AHT by team", None),
         ("Which team had AHT in December?", ae.MSG_BREAKDOWN),
         ("QA score for Tier1 and Tier2", ae.MSG_BREAKDOWN),
     )
 
-    def test_predeclared_admin_questions(self) -> None:
+    def _check_predeclared_admin_questions(self, start: int, stop: int) -> None:
         refused: list[tuple[str, str]] = []
-        for question, expected in self.CASES:
+        cases = self.CASES[start:stop]
+        for question, expected in cases:
             world = _ordinary_world(self)
             actual = world.ask(question).message_id
             self.assertEqual(actual, expected, question)
             if actual is not None:
                 reason = "grouping comes later" if actual == ae.MSG_BREAKDOWN else actual
                 refused.append((question, actual, reason))
-        print(f"ADMIN ordinary_refused={len(refused)}/{len(self.CASES)} {refused}")
+        print(f"ADMIN ordinary_refused={len(refused)}/{len(cases)} {refused}")
+
+    def test_predeclared_admin_questions_first_slice(self) -> None:
+        self._check_predeclared_admin_questions(0, 10)
+
+    def test_predeclared_admin_questions_second_slice(self) -> None:
+        self._check_predeclared_admin_questions(10, 20)
+
+    def test_predeclared_admin_questions_third_slice(self) -> None:
+        self._check_predeclared_admin_questions(20, len(self.CASES))
 
 
 def _ordinary_world(case: unittest.TestCase) -> World:

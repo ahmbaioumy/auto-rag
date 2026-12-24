@@ -124,7 +124,7 @@ def pending_fields(review: Mapping[str, Any], accepted_review: Mapping[str, Any]
 
 
 def pending_places(review: Mapping[str, Any], accepted_review: Mapping[str, Any]) -> dict[str, str]:
-    """`pending_fields` with the proposed place of each ("table.column", the table as plans spell it)."""
+    """`pending_fields` with the proposed place of each ("table.column", the table as plans spell it). (n10 point H, from app-join)"""
     waiting = pending_fields(review, accepted_review)
     return {str(f): str(place) for f, place in (review.get("bindings") or {}).items() if f in waiting}
 

@@ -118,6 +118,10 @@ class ConfigError(ValueError):
     """Raised when configuration loading, validation, or saving fails."""
 
 
+# user texts of the app that the hashed kit catalogue does not carry (the kit always wins)
+_APP_STRINGS_PATH = Path(__file__).resolve().parents[1] / "ui" / "strings.proposal.yaml"
+
+
 def _message_template(strings: dict[str, Any], message_id: str, strings_path: Path) -> str:
     messages = strings.get("messages", {})
     if isinstance(messages, dict) and message_id in messages:
@@ -910,8 +914,14 @@ class ConfigService:
 
     def get_message(self, message_id: str, /, **kwargs: Any) -> str:
         """Load a user-facing string from strings.en.yaml by message ID or dotted path."""
-        strings = self._shared_yaml_dict(self.strings_path, "strings")  # only a str is taken out
-        template = _message_template(strings, message_id, self.strings_path)
+        strings = self._shared_yaml_dict(self.strings_path, "strings")
+        try:
+            template = _message_template(strings, message_id, self.strings_path)
+        except ConfigError:  # only a text the kit does not have: the app's own file; missing in both stays this error
+            app = self._shared_yaml_dict(_APP_STRINGS_PATH, "strings") if _APP_STRINGS_PATH.is_file() else {}
+            if not isinstance(app.get(message_id), str):
+                raise
+            template = app[message_id]
         return template.format(**kwargs) if kwargs else template
 
 

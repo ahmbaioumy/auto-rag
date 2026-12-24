@@ -5,3 +5,15 @@ web:
   max_admin_body_bytes: 131072
   csv_max_bytes: 65536
   csv_max_rows: 500
+
+answer:
+  suggested_measure_limit:
+    default: 5
+    recommended: 5
+    range: [0, 5]
+    topic: "answering"
+  note_name_limit:
+    default: 5
+    recommended: 5
+    range: [1, 20]
+    topic: "answering"

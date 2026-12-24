@@ -371,6 +371,20 @@ join_evidence:
     integer: [int, integer, bigint, smallint, tinyint]
     text: [char, nchar, varchar, nvarchar, text, ntext]
 
+answer:
+  max_empty_value_share: 0.05
+  # Topic: answers. Plain name: "Steps to search a day with data for every part". Default 10, recommended 10, range 1-100.
+  # A formula over several fields uses the newest day on which all of them have a value; after this many steps without such a
+  # day the answer says it could not be checked (n10 point D).
+  common_day_search_steps: 10
+  # Topic: answers. Plain name: "Days to look back for missing items of a balance". Default 31, recommended 31, range 1-366.
+  # A balance answer compares the items of its day with every item that had a row in this many days before (n10 point F).
+  stock_lookback_days: 31
+  suggested_measure_limit: 5
+  # Topic: answers. Plain name: "Names listed in a note". Default 5, recommended 5, range 1-20.
+  # A note that lists names (for example groups with entries for only part of the period) names this many, then "and N more".
+  note_name_limit: 5
+
 answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
   # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
