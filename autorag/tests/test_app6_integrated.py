@@ -183,7 +183,7 @@ class _App:
         entrypoint = kref.AnswerOrchestrator(self.store, AuthAcl(self.auth, gate), config_service=self.svc)
         engine = af.build_engine(config_service=self.svc, pack=self.pack, source_id=SRC, store=self.store, connector=connector,
                                  egress=egress, audit=self.audit, gate=gate, entrypoint=entrypoint, hidden_names=hidden)  # type: ignore[arg-type]
-        return gate, entrypoint, app_main.Answers(engine, None, gate)
+        return gate, entrypoint, app_main.Answers(engine, None, gate, entrypoint=entrypoint)
 
     def web(self, answers: app_main.Answers) -> TestClient:
         app = create_app(self.svc, self.auth, self.auth.codec, answers)
