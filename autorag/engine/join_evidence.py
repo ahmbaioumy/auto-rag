@@ -689,6 +689,8 @@ class _Joiner:
                     own = pc in own_keys or (pk is not None and (_norm(pc) == "id" or table_name_score(pc, pt) is not None))
                     if cc == pc or cc in own_keys or not own:
                         continue
+                    if not (_norm(cc).endswith(_KEY_SUFFIXES) or self.may_point_upwards((cs, ct, cc), (ps, pt, pc))):
+                        continue
                 if ((cs, ct, cc) in counted_only or (ps, pt, pc) in counted_only) and name_score(cc, pt, pc) is None:
                     continue
                 if pk is None and (self_reference or table_name_score(cc, pt) not in {2, 3, 4}):
@@ -1243,6 +1245,13 @@ class _Joiner:
             dropped += not_asked_count
             self.spot("not_asked", count=not_asked_count)
         return kept, dropped
+
+    def may_point_upwards(self, child: tuple[str, str, str], parent: tuple[str, str, str]) -> bool:
+        """Before measuring, from the column counts alone: an empty "top" row, several repeated values, all inside the key's range."""
+        c, k = self.stats[child], self.stats[parent]
+        if c.nonnull >= c.rows or c.distinct >= c.nonnull or c.distinct < self.min_child_values:
+            return False
+        return c.low is None or k.low is None or (k.low <= c.low and c.high <= k.high)
 
     def points_upwards(self, edge: JoinEdge) -> bool:
         """A column of any name that looks like "my parent in this table": every value found, several values, repeated, and
