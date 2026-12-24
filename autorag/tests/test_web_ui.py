@@ -532,6 +532,12 @@ class WebUiTests(unittest.TestCase):
         self.assertIn('xhr.status === 0) byId("send-failed").hidden = false',
                       (_UI / "static" / "chat.js").read_text(encoding="utf-8"))
 
+    def test_htmx_is_told_not_to_copy_style_attributes(self) -> None:
+        # The content security policy blocks a style attribute set from script.
+        self.login()
+        page = self.client.get("/chat").text
+        self.assertIn('"attributesToSettle":["class","width","height"]', page)
+
     def test_the_current_page_is_marked(self) -> None:
         self.login()
         self.assertIn('<a href="/chat" aria-current="page">', self.client.get("/chat").text)
