@@ -1360,7 +1360,7 @@ def test_sqlite_source_other_than_the_local_file_is_refused(tmp_path: Path, chan
     cfg["sources"]["sql_connections"] = [{**local, **change}]
     with pytest.raises(cfg_mod.ConfigError) as refused:
         svc._validate_and_build(cfg)
-    assert str(refused.value) == svc.get_message("MSG-SQL-32", server=change.get("server", "local"))
+    assert str(refused.value) == svc.get_message("MSG-SQL-33", server=change.get("server", "local"))  # the SQLite wording
 
 
 def test_run_startup_or_wake_rejects_runner_and_factory_together(tmp_path: Path) -> None:
