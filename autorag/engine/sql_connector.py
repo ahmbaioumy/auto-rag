@@ -462,6 +462,7 @@ class ReadOnlySqlConnector:
         self._principal_checked = False
         self._connection_verified = False
         self._egress_guard = egress_guard
+        self.statement_timeout_sec: float | None = None  # lowers the query timeout for one statement
         if executor is not None:
             self._executor: _SqlExecutor = executor
         else:
@@ -801,11 +802,14 @@ class ReadOnlySqlConnector:
             config_service=self._config_service,
         )
         correlation_id = uuid.uuid4().hex
+        timeout = float(guarded.timeout_sec)
+        if self.statement_timeout_sec is not None:
+            timeout = min(timeout, self.statement_timeout_sec)  # a caller's time budget can only shorten the limit
         try:
             rows = self._executor._execute(  # noqa: SLF001
                 guarded.sql,
                 params,
-                float(guarded.timeout_sec),
+                timeout,
                 max_rows=guarded.max_rows,
             )
         except EgressBlockedError:

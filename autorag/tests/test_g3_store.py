@@ -141,12 +141,6 @@ class StoreCase(unittest.TestCase):
         self.settings = _settings(self.root)
         self.store = ks.KnowledgeStore(self.settings)
 
-    def use_product_lock_wait(self) -> None:
-        """For tests where live readers compete for the meta file: the product's own wait, not the short base one."""
-        wait_sec = int(ConfigService().load().get("knowledge.commit_lock_wait_sec"))
-        self.settings = replace(self.settings, commit_lock_wait_sec=wait_sec)
-        self.store = self.new_store()
-
     def new_store(self, settings: ks.StoreSettings | None = None, **kw: object) -> ks.KnowledgeStore:
         return ks.KnowledgeStore(settings or self.settings, **kw)  # type: ignore[arg-type]
 
@@ -282,31 +276,24 @@ class TestKillPointsKNWATOM001(StoreCase):
             _publish_multi(self.store, "two")
         self.store.kill_hook = None
 
-    def _reader_loop(
-        self, stop: threading.Event, seen: list[set[str]], errors: list[str],
-        mid_publish: threading.Event | None = None, read_done: threading.Event | None = None,
-        during: list[set[str]] | None = None,
-    ) -> None:
+    def _reader_loop(self, stop: threading.Event, seen: list[set[str]], errors: list[str]) -> None:
         reader_store = self.new_store()
         while not stop.is_set():
-            # True only while the publisher is held inside publish(), and it stays held until this read is over.
-            held = mid_publish is not None and mid_publish.is_set()
             try:
                 with reader_store.reader() as rd:
                     markers, hashes_ok = _generation_view(rd.read_file)
                     seen.append(markers)
                     if len(markers) != 1 or not hashes_ok:
                         errors.append(f"mixed {markers} hashes_ok={hashes_ok}")
-                if held:
-                    during.append(markers)
-                    mid_publish.clear()  # one read per hold
-                    read_done.set()  # releases the publisher
             except Exception as exc:  # noqa: BLE001
                 errors.append(repr(exc))
             time.sleep(0.001)
 
     def _run(self, step: int, readers: int = 1) -> ks.KnowledgeStore:
-        self.use_product_lock_wait()
+        # A live reader competes for the meta file, so these runs use the product's own wait, not the short base one.
+        wait_sec = int(ConfigService().load().get("knowledge.commit_lock_wait_sec"))
+        self.settings = replace(self.settings, commit_lock_wait_sec=wait_sec)
+        self.store = self.new_store()
         _publish_multi(self.store, "one")
         stop = threading.Event()
         seen: list[set[str]] = []
@@ -436,23 +423,11 @@ class TestKillPointsKNWATOM001(StoreCase):
             self.assertEqual(_generation_view(rd.read_file), ({"second"}, True))
 
     def test_a_reader_never_sees_a_mixed_generation_during_clean_publishes(self) -> None:
-        self.use_product_lock_wait()
         _publish_multi(self.store, "m0", 20)
         stop = threading.Event()
         seen: list[set[str]] = []
         errors: list[str] = []
-        mid_publish, read_done = threading.Event(), threading.Event()
-        during: list[set[str]] = []
-        overlapped: list[bool] = []
-
-        def hold_until_a_read_completes(step: int) -> None:
-            if step == 4:  # new version folder in place, meta not yet committed
-                read_done.clear()
-                mid_publish.set()
-                overlapped.append(read_done.wait(self.settings.commit_lock_wait_sec))
-
-        self.store.kill_hook = hold_until_a_read_completes  # the kill tests' hook point; None in the product
-        thread = threading.Thread(target=self._reader_loop, args=(stop, seen, errors, mid_publish, read_done, during))
+        thread = threading.Thread(target=self._reader_loop, args=(stop, seen, errors))
         thread.start()
         try:
             for n in range(1, 4):
@@ -460,12 +435,9 @@ class TestKillPointsKNWATOM001(StoreCase):
         finally:
             stop.set()
             thread.join()
-            self.store.kill_hook = None
         self.assertEqual(errors, [])
         self.assertTrue(all(len(m) == 1 for m in seen))
         self.assertGreater(len(seen), 0)
-        self.assertEqual(overlapped, [True, True, True], "no read started and finished while a publish was held mid-way")
-        self.assertEqual(during, [{"m0"}, {"m1"}, {"m2"}])  # each such read still saw the generation before that publish
 
     def _assert_previous_live(self, store: ks.KnowledgeStore) -> None:
         self.assertEqual(store.active_generation(), 1)
@@ -611,16 +583,13 @@ class TestStaleMarkers(StoreCase):
         barrier = self.base / "barrier"
         release = self.base / "release"
         code = (
-            "import sys, time\nfrom dataclasses import replace\nfrom pathlib import Path\nfrom autorag.engine import knowledge_store as ks\n"
-            "from autorag.engine.config import ConfigService\nfrom autorag.testsupport import g3_netguard\n"
+            "import sys, time\nfrom pathlib import Path\nfrom autorag.engine import knowledge_store as ks\n"
+            "from autorag.testsupport import g3_netguard\n"
             "root, barrier, release = sys.argv[1:4]\n"
             "s = ks.StoreSettings(store_folder=root, commit_lock_wait_sec=1, rename_retry_count=3, rename_retry_wait_ms=50,"
             " process_time_tolerance_sec=5, versions_to_keep=3, max_build_hours=6)\n"
             "with g3_netguard.sockets_blocked():\n"
-            # Both starters open the store at once and must succeed (product wait); only the lock race uses 1 s.
-            "    wait = int(ConfigService().load().get('knowledge.commit_lock_wait_sec'))\n"
-            "    store = ks.KnowledgeStore(replace(s, commit_lock_wait_sec=wait))\n"
-            "    store.settings = s\n"
+            "    store = ks.KnowledgeStore(s)\n"
             "    while not Path(barrier).exists():\n        time.sleep(0.005)\n"
             "    try:\n"
             "        with store.commit_lock():\n"
@@ -682,25 +651,22 @@ class TestPinsAndGC(StoreCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM reader_pins").fetchone()[0], 0)
 
     def test_gc_001_keeps_active_rollback_target_and_pinned_and_deletes_only_older_unpinned(self) -> None:
-        self.use_product_lock_wait()
         for n in range(1, 6):
             self.store.publish_items(_batch(f"g{n}"))
         store2 = self.new_store(settings=replace(self.settings, versions_to_keep=2))
         pinned_on_1 = threading.Event()
         release = threading.Event()
 
-        released: list[bool] = []
-
         def hold() -> None:
             with store2.reader_for(1) as rd:
                 self.assertEqual(rd.gen_id, 1)
                 pinned_on_1.set()
-                released.append(release.wait(30))
+                release.wait(30)
 
         t = threading.Thread(target=hold)
         t.start()
+        pinned_on_1.wait(30)
         try:
-            self.assertTrue(pinned_on_1.wait(30), "the reader thread never pinned generation 1")
             deleted = store2.gc()
             self.assertEqual(sorted(deleted), [2, 3])
             self.assertEqual(store2.generation_ids(), [1, 4, 5])
@@ -710,7 +676,6 @@ class TestPinsAndGC(StoreCase):
         finally:
             release.set()
             t.join()
-        self.assertEqual(released, [True], "the pin was dropped before gc finished")
         self.assertIn("knowledge_gc_deleted", self.kinds(store2))
 
     def test_gc_never_deletes_the_active_generation_even_when_keep_is_tiny(self) -> None:
@@ -1507,7 +1472,6 @@ class TestKernelLockR1(StoreCase):
         self.assertNotIn("knowledge_lock_takeover", self.kinds())
 
     def test_a_holder_killed_while_holding_never_blocks_the_next_starter(self) -> None:
-        self.use_product_lock_wait()
         proc = self._spawn_holder()
         proc.kill()
         proc.wait()

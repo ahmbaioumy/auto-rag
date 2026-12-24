@@ -797,6 +797,32 @@ auto_build:
     recommended: 20
     group: auto_build
     tier: Advanced
+  min_child_values_for_auto_link:
+    type: int
+    default: 3
+    range:
+    - 1
+    - 100
+    screen: Knowledge > Build > Advanced
+    help: Fewest different non-empty child values required before an automatic table link can go live; smaller counts stay questions.
+    admin_label: Minimum child values for automatic links
+    description: Fewest different non-empty child values required before an automatic table link can go live; smaller counts stay questions.
+    recommended: 3
+    group: auto_build
+    tier: Advanced
+  min_numeric_text_key_conversion_share:
+    type: float
+    default: 0.99
+    range:
+    - 0.99
+    - 1.0
+    screen: Knowledge > Build > Advanced
+    help: Minimum share of non-empty text key values that must be canonical digits before text-to-integer links are compared; they remain questions.
+    admin_label: Minimum numeric text key conversion share
+    description: Minimum share of non-empty text key values that must be canonical digits before text-to-integer links are compared; they remain questions.
+    recommended: 0.99
+    group: auto_build
+    tier: Advanced
   sample_coverage_max_share:
     type: float
     default: 0.2
@@ -1013,6 +1039,20 @@ auto_build:
     admin_label: Most column pairs to check
     description: Upper limit on column pairs checked as possible links between tables. Pairs beyond the limit are listed as not checked.
     recommended: 2000
+    group: auto_build
+    tier: Advanced
+  max_join_discovery_seconds:
+    type: int
+    default: 1800
+    range:
+    - 1
+    - 86400
+    screen: Knowledge > Build > Advanced
+    help: Maximum wall-clock time in seconds for discovering table links. Declared links are checked first, then similar names, then other candidates. When time expires, the report lists how many pairs remain unchecked.
+    admin_label: Maximum table-link discovery time (seconds)
+    description: Upper time budget for link discovery, measured in seconds. The build retains every measured result and reports the number of candidate pairs left unchecked when the budget expires.
+    unit: seconds
+    recommended: 1800
     group: auto_build
     tier: Advanced
   max_route_search_steps:
@@ -2639,6 +2679,58 @@ answer:
     recommended: true
     group: answer
     tier: Basic
+  text_cue_words:
+    type: list[string]
+    default: &answer_text_cue_words
+    - guide
+    - definition
+    - document
+    - quote
+    - policy
+    - evidence
+    screen: Settings > Answers > Advanced
+    help: Words in a question that ask for the document text instead of the number.
+    admin_label: Words that ask for document text
+    description: Words in a question that ask for the document text instead of the number.
+    recommended: *answer_text_cue_words
+    group: answer
+    tier: Advanced
+  exclusion_words:
+    type: list[string]
+    default: &answer_exclusion_words
+    - excluding
+    - except
+    - without
+    - 'not'
+    screen: Settings > Answers > Advanced
+    help: A measure named right after one of these words is left out of the answer.
+    admin_label: Words that leave a measure out
+    description: A measure named right after one of these words is left out of the answer.
+    recommended: *answer_exclusion_words
+    group: answer
+    tier: Advanced
+  search_ignore_words:
+    type: list[string]
+    default: &answer_search_ignore_words
+    - the
+    - what
+    - does
+    - say
+    - give
+    - and
+    - its
+    - from
+    - for
+    - is
+    - a
+    - of
+    screen: Settings > Answers > Advanced
+    help: Common words that are not used to find document passages.
+    admin_label: Words ignored when searching documents
+    description: Common words that are not used to find document passages.
+    recommended: *answer_search_ignore_words
+    group: answer
+    tier: Advanced
   assumption_sensitivity_tolerance:
     type: float
     default: 0.01
@@ -2662,6 +2754,16 @@ answer:
     recommended: true
     group: answer
     tier: Basic
+  metric_ids:
+    type: list[string]
+    default: []
+    screen: Settings > Answers > Advanced
+    help: The measures that may be answered with a number. Leave this empty to use the list of the active pack; fill it only to replace that list. Each one must exist in the pack with a formula.
+    admin_label: Measures answered with a number
+    description: The measures that may be answered with a number. Leave this empty to use the list of the active pack; fill it only to replace that list. Each one must exist in the pack with a formula.
+    recommended: []
+    group: answer
+    tier: Advanced
 retrieval:
   chunk_max_tokens:
     type: int
@@ -2759,6 +2861,19 @@ retrieval:
     admin_label: Final knowledge chunks sent to model
     description: Pieces of knowledge given to the model per question.
     recommended: 8
+    group: retrieval
+    tier: Advanced
+  text_match_share:
+    type: float
+    default: 1.0
+    range:
+    - 0.0
+    - 1.0
+    screen: Knowledge > Search
+    help: How many of the question's search words a passage must contain, compared with the best passage (1.0 = as many as the best one).
+    admin_label: Required share of matching search words
+    description: A passage is quoted only when it holds at least this share of the search words found in the best passage.
+    recommended: 1.0
     group: retrieval
     tier: Advanced
   context_tokens:
@@ -3080,6 +3195,32 @@ verifier:
     tier: Advanced
     recommended: 0.0005
     group: verifier
+  display_decimals:
+    type: int
+    default: 2
+    range:
+    - 0
+    - 6
+    screen: Settings > Answers > Advanced
+    help: Decimal places shown for a number that is not whole. Fewer places than the rounding tolerance allows makes answers refused.
+    admin_label: Decimal places shown
+    description: Decimal places shown for a number that is not whole (rounded half up).
+    recommended: 2
+    group: verifier
+    tier: Advanced
+  display_percent_decimals:
+    type: int
+    default: 2
+    range:
+    - 0
+    - 6
+    screen: Settings > Answers > Advanced
+    help: Decimal places shown for a percentage. Fewer places than the percent tolerance allows makes answers refused.
+    admin_label: Percentage decimal places shown
+    description: Decimal places shown for a percentage (rounded half up).
+    recommended: 2
+    group: verifier
+    tier: Advanced
 discovery:
   output_dir:
     type: path
