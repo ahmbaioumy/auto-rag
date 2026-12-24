@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import ipaddress
 import os
 import select
 import socket
+import subprocess
 import threading
+import weakref
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -91,7 +94,7 @@ _SYSTEM_RESOLVER = socket.getaddrinfo
 _Key = tuple[tuple[str, int], tuple[str, int]]  # (local, remote)
 
 
-def _tcp_birth_times() -> dict[_Key, int]:
+def _tcp_birth_times(timeout_s: float) -> dict[_Key, int]:
     """Windows' creation time of every IPv4 TCP connection of this process (GetExtendedTcpTable, owner-module rows). It
     names one connection instance: it stays while the states change and differs when the same address pair is used again.
     Other systems: empty, so nothing is ever recognised there (fail closed; the product runs on Windows)."""
@@ -108,7 +111,10 @@ def _tcp_birth_times() -> dict[_Key, int]:
     read = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
     all_with_module = 8  # TCP_TABLE_OWNER_MODULE_ALL
     size = wintypes.DWORD(0)
+    deadline = time.monotonic() + timeout_s
     while True:
+        if time.monotonic() > deadline:  # a table that grows at every read: give up, the scan then halts
+            raise TimeoutError(errno.ETIMEDOUT, os.strerror(errno.ETIMEDOUT))
         buffer = ctypes.create_string_buffer(size.value)
         code = read(buffer, ctypes.byref(size), False, int(socket.AF_INET), all_with_module, 0)
         if code == 0:
@@ -145,7 +151,7 @@ class OwnConnections:
         self.pending: dict[tuple[_Key, int], float] = {}  # not yet accepted: first time a scan saw it
         self.pending_max_s = float(get_engine_setting("egress", "pending_accept_max_sec"))
         self.lock_timeout_s = float(get_engine_setting("egress", "scan_lock_timeout_sec"))
-        self.births: Callable[[], dict[_Key, int]] = _tcp_birth_times
+        self.births: Callable[[], dict[_Key, int]] = lambda: _tcp_birth_times(self.lock_timeout_s)
         self.clock: Callable[[], float] = time.monotonic
 
     def listener_addresses(self) -> set[tuple[str, int]]:
@@ -250,6 +256,8 @@ class SocketGuard:
         self.last_block_path = last_block_path
         self.log_sensitive_text = bool(log_sensitive_text)
         self.own = OwnConnections()
+        self.children: weakref.WeakSet[Any] = weakref.WeakSet()  # every process Python started while guarded
+        self._children_lock = threading.Lock()  # held only to add or copy
         self.pair_timeout_s = float(get_engine_setting("egress", "pair_timeout_sec"))
         self.on_stall: Callable[[str], None] | None = None  # EgressGuard: halt
 
@@ -293,6 +301,37 @@ class SocketGuard:
         if (host, port) not in self.allowlist:
             self._audit_refusal(host, port, "not_in_allowlist")
             raise EgressBlockedError(get_message("MSG-EGR-04", ip_str=host, port=port))
+
+    def check_pipe(self, address: Any) -> None:
+        """A named pipe of another computer (a UNC name) is a network connection; only local pipe names pass."""
+        if str(address).lower().startswith(os.sep * 2 + "." + os.sep + "pipe" + os.sep):
+            return
+        self._audit_refusal(str(ipaddress.IPv4Address(0)), 0, "remote_pipe")
+        raise EgressBlockedError(get_message("MSG-EGR-01", address=repr(address)))
+
+    def kill_children(self) -> None:
+        """End the processes this app started, by their own handles: no psutil, no settings, no wait."""
+        with self._children_lock:
+            started = list(self.children)
+        for child in started:
+            with contextlib.suppress(Exception):
+                child.kill()
+
+    @contextmanager
+    def _child_events(self) -> Iterator[None]:
+        guard = self
+        orig_init = subprocess.Popen.__init__
+
+        def _init(child: Any, *args: Any, **kwargs: Any) -> None:
+            orig_init(child, *args, **kwargs)
+            with guard._children_lock:
+                guard.children.add(child)
+
+        subprocess.Popen.__init__ = _init  # type: ignore[method-assign]
+        try:
+            yield
+        finally:
+            subprocess.Popen.__init__ = orig_init  # type: ignore[method-assign]
 
     def check_name_lookup(self, host: Any) -> None:
         """Refuse every name lookup; only an allow-listed IPv4 literal may pass through a resolver call."""
@@ -377,7 +416,7 @@ class SocketGuard:
         from asyncio.windows_events import IocpProactor
 
         guard = self
-        names = ("connect", "sendto", "accept")
+        names = ("connect", "sendto", "accept", "connect_pipe")
         originals = {name: getattr(IocpProactor, name) for name in names}
 
         def _connect(proactor: Any, conn: socket.socket, address: Any) -> Any:
@@ -400,7 +439,12 @@ class SocketGuard:
             getattr(future, on_done)(_record)  # added first: runs before the server's own
             return future
 
-        for name, patched in (("connect", _connect), ("sendto", _sendto), ("accept", _accept)):
+        def _connect_pipe(proactor: Any, address: Any) -> Any:
+            guard.check_pipe(address)
+            return originals["connect_pipe"](proactor, address)
+
+        for name, patched in (("connect", _connect), ("sendto", _sendto), ("accept", _accept),
+                              ("connect_pipe", _connect_pipe)):
             setattr(IocpProactor, name, patched)
         try:
             yield
@@ -466,7 +510,7 @@ class SocketGuard:
 
             socket.socketpair = _guarded_socketpair
         try:
-            with self._accept_events(), self._guard_proactor():
+            with self._accept_events(), self._guard_proactor(), self._child_events():
                 yield
         finally:
             socket.socketpair = orig_socketpair
@@ -777,12 +821,13 @@ def scan_pid_tree_once(
     loopback_host: str | None = None,
     seen_violations: set[tuple[int, str, int]] | None = None,
     own: OwnConnections | None = None,
+    processes: list[psutil.Process] | None = None,
 ) -> dict[str, Any] | None:
     """Scan root_pid and all descendant PIDs for non-allowlisted TCP/UDP sockets; fail closed on AccessDenied."""
     allowed_sys = allowed_system_pids or set()
     allowed_eps = allowlisted_endpoints or set()
     expected_loopback = loopback_host or str(ConfigService().safety_floor("network.engine_host"))
-    procs = _collect_tree_pids(root_pid, process_factory=process_factory)
+    procs = processes if processes is not None else _collect_tree_pids(root_pid, process_factory=process_factory)
     for proc in procs:
         if target_pid is not None and proc.pid != target_pid:
             continue
@@ -987,6 +1032,9 @@ class EgressGuard:
         self.poll_ms = int(poll_ms)
         self.log_sensitive_text = bool(log_sensitive_text)
         self.config_service = config_service or ConfigService()
+        # read once: a locked safety value, and the timer and the scan must not build a settings service
+        self._loopback_host = str(self.config_service.safety_floor("network.engine_host"))
+        self._no_port = int(self.config_service.engine_setting("audit", "sentinel_no_port"))
         self.audit_db_path = audit_db_path
         self.last_block_path = last_block_path
         self.request_timeout_sec = (
@@ -1315,6 +1363,53 @@ class EgressGuard:
         with RELEASE_LOCK:
             self.state = "EGRESS_HALTED"
 
+    def _trip(self, reason: str) -> None:
+        """Halt without any lock a stuck thread may hold, without psutil and without reading a file."""
+        self.state = "EGRESS_HALTED"  # latched: nothing sets it back
+        if self.last_block is None:
+            self.last_block = {"timestamp_utc": datetime.now(timezone.utc).isoformat(), "rule_id": "OFF-HALT-017",
+                               "pid": os.getpid(), "remote_ip": self.engine_host, "remote_port": self._no_port,
+                               "protocol": "UNKNOWN", "reason": reason}
+        for listener in list(self.socket_guard.own.listeners):
+            _close_quietly(listener)
+        self.socket_guard.kill_children()
+        # The rest may block (a hook, psutil): each on its own thread, nothing above waits for it.
+        for hook in list(self._halt_hooks):  # copied without the halt lock, which a stuck thread may hold
+            threading.Thread(target=hook, daemon=True).start()
+        threading.Thread(target=self._terminate_managed_children, daemon=True).start()
+
+    def _supervise(self, stop: threading.Event, tick_s: float) -> None:
+        """The independent timer: only compares the last finished scan with the allowed age."""
+        looked = time.monotonic()
+        resumed = 0.0
+        while not stop.wait(tick_s):
+            now = time.monotonic()
+            if now - looked > self.max_scan_age_s:  # this thread did not run either (the computer slept): count anew
+                resumed = now
+            looked = now
+            if now - max(self._last_scan or 0.0, resumed) > self.max_scan_age_s:
+                self._trip("scan_overdue")
+                return
+
+    def _first_scan(self, target_root: int, kill_on_violation: bool) -> None:
+        """The start's own scan, with a deadline: a hang ends the start instead of hanging it."""
+        failures: list[BaseException] = []
+
+        def scan() -> None:
+            try:
+                self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
+            except BaseException as exc:  # noqa: BLE001 - handed to the starting thread
+                failures.append(exc)
+
+        worker = threading.Thread(target=scan, daemon=True, name="autorag-egress-first-scan")
+        worker.start()
+        worker.join(self.max_scan_age_s)
+        if worker.is_alive():
+            self._trip("first_scan_overdue")
+            raise WatchdogFailureError(get_message("MSG-EGR-11", state=self.state))
+        if failures:
+            raise failures[0]
+
     def check_http_target(self, host: str | None, port: int) -> str:
         self.ensure_healthy()
         if not host:
@@ -1337,6 +1432,7 @@ class EgressGuard:
             allowlisted_endpoints=self.socket_guard.allowlist,
             log_sensitive_text=self.log_sensitive_text,
             own=self.socket_guard.own,
+            loopback_host=self._loopback_host,
         )
         if hit is not None:
             self.halt(block_info=hit)
@@ -1360,6 +1456,8 @@ class EgressGuard:
             log_sensitive_text=self.log_sensitive_text,
             seen_violations=self._audited_violations,
             own=self.socket_guard.own,
+            loopback_host=self._loopback_host,
+            processes=procs,  # the tree is walked once per scan
         )
         if hit is not None:
             self._set_halted()
@@ -1403,11 +1501,12 @@ class EgressGuard:
         try:
             # Fail-closed startup verification before returning
             try:
-                self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
+                self._first_scan(target_root, kill_on_violation)
             except Exception as exc:
-                self._set_halted()
                 self._watchdog_error = exc
-                self._terminate_managed_children()
+                if self.state != "EGRESS_HALTED":  # else the deadline already halted; the scan still hangs
+                    self._set_halted()
+                    self._terminate_managed_children()
                 raise
             self._last_scan = time.monotonic()
             with self._watchdog_lock:
@@ -1440,6 +1539,8 @@ class EgressGuard:
 
             thread = threading.Thread(target=_loop, daemon=True, name="autorag-egress-watchdog")
             thread.start()
+            threading.Thread(target=self._supervise, args=(stop_event, poll_delay_s), daemon=True,
+                             name="autorag-egress-timer").start()
             with self._watchdog_lock:
                 self._watchdog_thread = thread
                 self._watchdog_starting = False

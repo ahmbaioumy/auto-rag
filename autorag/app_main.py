@@ -38,7 +38,7 @@ from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
 from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
 from autorag.engine.config import ConfigService, EngineConfig, get_message
-from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.rights import AuthAcl, AuthPolicySource
 
@@ -604,6 +604,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             step_done(step)
         except Exception as exc:
             _LOG.error("start_failed step=%s error_type=%s", step, type(exc).__name__)
+            if isinstance(exc, WatchdogFailureError):
+                _LOG.error("%s", exc)  # the network lock's own halt message (no data in it)
             return 1
         try:
             server.serve()

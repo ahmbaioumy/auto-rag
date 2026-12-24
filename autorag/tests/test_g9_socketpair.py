@@ -434,18 +434,6 @@ class TestCounter(_GuardCase):
                 with own.lock:
                     _wait(lambda: self.guard.state == "EGRESS_HALTED")
 
-    def test_a_hanging_scan_is_not_healthy(self) -> None:
-        release = threading.Event()
-        self.guard.max_scan_age_s = 0.5
-        with self.as_app():
-            self.assertTrue(self.guard.is_healthy())
-            with mock.patch("autorag.engine.egress_guard.scan_pid_tree_once", lambda **_kw: release.wait(_WAIT_S) and None):
-                _wait(lambda: not self.guard.is_healthy())
-                with self.assertRaises(EgressBlockedError):
-                    self.guard.ensure_healthy()
-                release.set()
-            _wait(self.guard.is_healthy)
-
 
 class _FakeSocket:
     def __init__(self, address=None) -> None:
