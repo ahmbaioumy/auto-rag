@@ -38,13 +38,13 @@ class Fix5AuditTests(unittest.TestCase):
         world = World(self)
         answer = world.ask("AHT and QA score in December")
         self.assertIsNone(answer.message_id)
-        # Seven reads: one member list, two metric queries, then numerator and denominator empty-row probes for each ratio.
+        # Seven reads: the visible date range, numerator and denominator empty-row probes for each ratio, then two metric queries.
         self.assertEqual(len(world.sql), 7)
-        member_reads = [query for query in world.sql if "DISTINCT" in query.upper()]
+        range_reads = [query for query in world.sql if "first_day" in query]
         empty_row_reads = [query for query in world.sql if "empty_rows" in query]
-        self.assertEqual(len(member_reads), 1)
+        self.assertEqual(len(range_reads), 1)
         self.assertEqual(len(empty_row_reads), 4)
-        self.assertEqual(len(world.sql) - len(member_reads) - len(empty_row_reads), 2)
+        self.assertEqual(len(world.sql) - len(range_reads) - len(empty_row_reads), 2)
         for column in ("talk", "answered", "points", "possible"):
             self.assertTrue(any(column in query for query in empty_row_reads), column)
         self.assertIn("Average handle time", answer.text)

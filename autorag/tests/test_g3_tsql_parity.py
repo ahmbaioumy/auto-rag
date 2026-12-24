@@ -162,7 +162,7 @@ class TestAveragesAndDivisionsAreFloatingInTsql(unittest.TestCase):
         conn.executescript("CREATE TABLE s(item_id INTEGER, day TEXT, qty INTEGER); INSERT INTO s VALUES (1,'2026-02-01',1),(1,'2026-02-02',2),(2,'2026-02-01',3);")
         for additivity, formula, expected in (("additive", "AVG(qty)", 2.0), ("semi_additive:avg", "SUM(qty)", 1.5 + 3.0)):
             model = mg.Model(
-                tables=(mg.Table("s", ("item_id", "day"), time_column="day", time_unit="day"),),
+                tables=(mg.Table("s", ("item_id", "day"), time_column="day", time_unit="day", entity_columns=("item_id",)),),
                 measures=(mg.Measure("qty", "s", "qty", additivity=additivity),), dimensions=(), links=(), time_units=("day", "month"),
             )
             decision = mg.plan_metric(model, mg.Request(metric="M", formula=formula), dialect=_SQLITE)
@@ -297,8 +297,10 @@ class TestTsqlRendering(unittest.TestCase):
         text = decision.sql(_TSQL)
         tree = sqlglot.parse_one(text, read=_TSQL)
         branches = list(tree.find_all(sx.Case))
-        self.assertEqual(len(branches), 1, text)
-        self.assertEqual(len(branches[0].args["ifs"]), 61, text)
+        self.assertEqual(len(branches), 2, text)  # the group column and its GROUP BY, the same flat selection
+        for branch in branches:
+            self.assertEqual(len(branch.args["ifs"]), 61, text)
+            self.assertIsNone(branch.find_ancestor(sx.Case), text)  # SQL Server refuses more than ten levels of nesting
         self.assertNotIn("IIF(", text)
 
     def test_generated_names_do_not_shadow_columns_in_a_company_table(self) -> None:
@@ -366,7 +368,8 @@ class TestTsqlRendering(unittest.TestCase):
         self.assertNotIn("CAST('2026", decision.sql(_SQLITE))
         # every plan form: the first/last/average rows, several facts and an ordinary filter all carry the same cast
         model = mg.Model(
-            tables=(mg.Table("snaps", ("account_id", "day"), time_column="day", time_unit="day"), mg.Table("other", ("id",), time_column="day", time_unit="day")),
+            tables=(mg.Table("snaps", ("account_id", "day"), time_column="day", time_unit="day", entity_columns=("account_id",)),
+                    mg.Table("other", ("id",), time_column="day", time_unit="day")),
             measures=(mg.Measure("bal", "snaps", "balance", additivity="semi_additive:last"), mg.Measure("units", "other", "units", additivity="additive")),
             dimensions=(), links=(), time_units=("day", "month"),
         )

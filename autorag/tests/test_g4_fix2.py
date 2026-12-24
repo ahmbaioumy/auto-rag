@@ -216,8 +216,13 @@ class PeriodWordTests(unittest.TestCase):
                          "What was AHT next quarter?", "What was AHT in Q3?", "What was AHT on Monday?"):
             out = world.ask(question)
             self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
-        latest = world.ask("What was AHT today?")
-        self.assertEqual((latest.text, latest.period), ("Average handle time: 66.00 seconds", ("2026-12-03", "2026-12-04")))
+        today = te._TODAY  # "today" is the calendar day (n4): no rows that day, so no figure, only the newest day with data is named
+        out = world.ask("What was AHT today?")
+        self.assertEqual((out.text, out.message_id, out.period),
+                         ("", ae.MSG_NO_DATA, (today.isoformat(), (today + dt.timedelta(days=1)).isoformat())))
+        self.assertEqual([(note.kind, dict(note.values)["latest_day"]) for note in out.answer_notes],
+                         [("latest_available_day", "2026-12-03")])
+        self.assertEqual(world.ask("What was AHT on 2026-12-03?").text, "Average handle time: 66.00 seconds")
 
     def test_a_word_nothing_accounts_for_is_still_named(self) -> None:
         world = te.World(self)
