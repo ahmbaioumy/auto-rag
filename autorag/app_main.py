@@ -149,10 +149,13 @@ class Answers:
         # kept and checked at every display like an answer; a refusal that names something (its text is more than the fixed
         # catalogue text of its id) but has no known dependencies is shown once only, later "no longer available".
         once = handoff is None and not out.resources and _names_something(out)
+        # A refusal that is only the fixed catalogue text of its id reveals nothing, so it needs no rights to be shown. Without
+        # this every denial would check the very right the user lacks and read "no longer available" instead of the denial.
+        needed = tuple(out.resources) if handoff is not None or _names_something(out) else ()
         release_id = secrets.token_urlsafe(18)
         dropped: list[tuple[str, str]] = []
         with self._lock:
-            self._released[(principal_id, release_id)] = _Release(_shown_texts(out), tuple(out.resources), handoff, state, columns,
+            self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
                                                                   once)
             while len(self._released) > self.max_records:  # B7: the oldest goes first
                 dropped.append(self._released.popitem(last=False)[0])
