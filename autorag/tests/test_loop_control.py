@@ -441,7 +441,7 @@ class HappyPathTests(unittest.TestCase):
                          step("search_documents", text="review form"),
                          step("finish", text="The review form changed [D-1]."))
         result = world.run(model)
-        self.assertIn("review form changed", result.answer.text)
+        self.assertIn("new review form", result.answer.text)  # the passage itself, quoted by code
         self.assertNotIn("MSG-SEM-", result.answer.text)
 
     def test_dates_in_multi_period_sentences_are_not_accepted_from_the_model(self) -> None:
@@ -699,7 +699,7 @@ class RedTests(unittest.TestCase):
         self.assertIsNone(result.answer.message_id)
         self.assertIn("QA score", result.answer.text)
         self.assertIn("on 2 December 2026", result.answer.text)
-        self.assertIn("result block", model.errors()[-1])
+        self.assertIn("r9.9", model.errors()[-1])
 
     def test_overlapping_and_unequal_periods_are_tool_errors(self) -> None:
         w = World(self)
@@ -1133,8 +1133,8 @@ class JoinTests(unittest.TestCase):
     def test_source_quote_uses_its_configured_character_limit(self) -> None:
         world = World(self)
         model = Scripted(step("search_documents", text="review form"),
-                         lambda transcript: step("finish", blocks=[{"type": "source",
-                                                                     "passage": transcript[-1]["result"]["data"]["passages"][0]["id"]}]))
+                         lambda transcript: step("finish", blocks=[{"type": "source", "passage": next(
+                             item for item in reversed(transcript) if "result" in item)["result"]["data"]["passages"][0]["id"]}]))
         with mock.patch.object(al.loop_setting_values, "get", return_value=40):
             answer = world.run(model, question="What does the review form say?").answer
         self.assertIn("...", answer.text)
@@ -1152,7 +1152,7 @@ class JoinTests(unittest.TestCase):
                          step("finish", text="The score changed because of the review form. [D-1]"),
                          step("finish", text="Nothing else."))
         result = world.run(model, question="Why did the QA score change?")
-        self.assertIn("The document D-1 says:", result.answer.text)
+        self.assertIn('The document "D-1" says:', result.answer.text)
         self.assertNotIn("because of", result.answer.text)
 
     def test_the_longest_measure_name_counts(self) -> None:
@@ -1281,7 +1281,7 @@ class Loopsafe6RegressionTests(unittest.TestCase):
         loop = al.AnswerLoop(world.engine, Scripted())
         self.assertIn("all data", loop._render_cell(cell, box))
         _used, ranking = loop._render_ranking("r1", "highest", box)
-        self.assertIn("2 December 2026", ranking)
+        self.assertIn("1 December 2026", ranking)
 
     def test_ranking_refuses_incomplete_breakdown(self) -> None:
         world, box = self._box()
@@ -1314,6 +1314,7 @@ class Loopsafe6RegressionTests(unittest.TestCase):
             box.s.cells[cell.ref] = cell
         box.s.result_kinds["r1"] = "breakdown"
         box.s.result_groups["r1"] = ("r1.East", "r1.West", "r1.North")
+        box.s.result_group_totals["r1"] = 3
         answer = al.AnswerLoop(world.engine, Scripted())._finish(
             [{"type": "figure", "ref": "r1.East"}], box)
         self.assertIn("1 of 3 groups shown", answer.text)
@@ -1439,6 +1440,7 @@ class Loopsafe6RegressionTests(unittest.TestCase):
         self.assertIn("visible-measure", json.dumps(neutral_catalogue))
         safe_measure = loop._safe_value({"measure": "QA"}, box)
         self.assertIn("visible-measure", json.dumps(safe_measure))
+        box.s.restricted_names = ("lockedname",)
         neutral = box.public_id("measure", "LOCKEDNAME_measure")
         self.assertNotIn("lockedname", neutral.casefold())
 
@@ -1501,9 +1503,10 @@ class Loopsafe6RegressionTests(unittest.TestCase):
         _world, box = self._box()
         spec = box._spec({"measure": "ANSWERED"})
         period = lt.resolve_period("2026-12-01", _TODAY, 0)
-        original_get = box.e._config.get
-        with mock.patch.object(box.e._config, "get", side_effect=lambda key, *args: 1 if key == "sources.max_rows_per_query"
-                               else original_get(key, *args)):
+        config = box.e._config
+        capped = mock.Mock(wraps=config)  # the loaded settings are frozen: one value is changed on a stand-in
+        capped.get.side_effect = lambda key, *args: 1 if key == "sources.max_rows_per_query" else config.get(key, *args)
+        with mock.patch.object(box.e, "_config", capped):
             _rows, built = box._run(spec, period, ())
         self.assertTrue(built.result_capped)
 
@@ -1574,7 +1577,7 @@ class Loopsafe6RegressionTests(unittest.TestCase):
         calls = [event for event in world.events() if event.get("tool") == "query"]
         self.assertEqual(len(calls), 1)
         self.assertIn("already have this", json.dumps(model.transcripts[2]).casefold())
-        self.assertEqual(result.answer.message_id, pg.MSG_STOPPED)
+        self.assertEqual(result.answer.message_id, al.MSG_STOPPED)
 
 class AskedPeriodTests(unittest.TestCase):
     """loopci6 S4 and P1 to P4."""

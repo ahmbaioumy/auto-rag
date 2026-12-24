@@ -188,7 +188,7 @@ class LengthTests(unittest.TestCase):
 
     def test_first_step_is_small_and_later_steps_leave_room_for_the_answer(self) -> None:
         query = json.dumps({"thought": "t", "tool": "query", "args": {"measure": "ANSWERED", "period": "2026-12-01"}})
-        finish = json.dumps({"thought": "t", "tool": "finish", "args": {"text": "{r1.1}"}})
+        finish = json.dumps({"thought": "t", "tool": "finish", "args": {"blocks": [{"type": "figure", "ref": "r1.1"}]}})
         server = Server(query, finish)
         result = run_loop(self, server, reasoning="off")
         self.assertIsNone(result.answer.message_id)
@@ -215,7 +215,7 @@ class LengthTests(unittest.TestCase):
 
     def test_one_server_error_is_repeated_and_the_answer_goes_on(self) -> None:
         server = Server(500, json.dumps({"thought": "t", "tool": "query", "args": {"measure": "ANSWERED", "period": "2026-12-01"}}),
-                        json.dumps({"thought": "t", "tool": "finish", "args": {"text": "{r1.1}"}}))
+                        json.dumps({"thought": "t", "tool": "finish", "args": {"blocks": [{"type": "figure", "ref": "r1.1"}]}}))
         self.assertIsNone(run_loop(self, server).answer.message_id)
 
 
@@ -233,7 +233,7 @@ class EmptyTextTests(unittest.TestCase):
             answer = run_loop(self, Server()).answer
         self.assertNotIn(":", answer.message[-1:])
         self.assertIn("No figure was found", answer.message)
-        bad = json.dumps({"thought": "t", "tool": "finish", "args": {"text": "It was 9."}})
+        bad = json.dumps({"thought": "t", "tool": "finish", "args": {"blocks": [{"type": "figure", "ref": "r9.9"}]}})
         answer = run_loop(self, Server(bad, bad)).answer
         self.assertEqual(answer.text, get_message("MSG-LOOP-22"))
 

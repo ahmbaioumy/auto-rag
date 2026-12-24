@@ -512,7 +512,7 @@ class AnswerLoop:
                 self._progress(_loop_text("LOOP-PROGRESS-CHOICE"))
                 visible_names = [self.e._clean(metric.name or metric.metric_id) for metric in box.cat.metrics
                                  if box._visible(metric)]  # noqa: SLF001
-                visible_names.extend(self.e._clean(d.label or d.id) for d in box.cat.model.dimensions
+                visible_names.extend(self.e._clean(d.id) for d in box.cat.model.dimensions
                                      if self.e._clean(d.id) == d.id)  # noqa: SLF001
                 visible_names.extend(alias for dimension in box.cat.model.dimensions
                                      for alias in box.cat.dimension_aliases.get(dimension.id, ())
@@ -639,7 +639,7 @@ class AnswerLoop:
             words = language.load()
             scope_words = (*words.all_scope_words, _loop_text("LOOP-WORD-ALL"), _loop_text("LOOP-WORD-EVERY"))
             dimensions = [dimension for dimension in box.cat.model.dimensions
-                          if language.phrase_spans(question, [dimension.label or dimension.id,
+                          if language.phrase_spans(question, [dimension.id,
                                                               *box.cat.dimension_aliases.get(dimension.id, ())])]
             if language.phrase_spans(question, scope_words) and dimensions:
                 return _loop_text("LOOP-ASK-RESOLVED-ALL")
@@ -1034,7 +1034,7 @@ class AnswerLoop:
         if after.value_text(self._settings).endswith("%"):
             point_value = lt.as_decimal(shown_delta.removesuffix("%")).normalize()
             shown_delta = f"{point_value:f} " + _loop_text("LOOP-UNIT-PERCENTAGE-POINTS")
-        elif change.unit in language.load().count_nouns:
+        elif lt.counts_things(change.unit):
             shown_delta = f"{lt.as_decimal(shown_delta).normalize():f}"
             shown_delta += av._unit_word(change.unit)  # noqa: SLF001
         else:
@@ -1101,7 +1101,9 @@ class AnswerLoop:
         """The existing verifier on one written figure and its own claim (masked values are shown as released, not checked)."""
         if cell.state == lt.MASKED:
             return True
-        known = tuple({v for _, v in box.s.members} | {v for c in box.s.cells.values() for _, v in c.filters})
+        applied = [v for _, v in cell.filters]  # "North East" is applied: the "North" inside it is no other group
+        known = tuple(v for v in {v for _, v in box.s.members} | {v for c in box.s.cells.values() for _, v in c.filters}
+                      if v in applied or not any(language.phrase_spans(other, [v]) for other in applied))
         check = av.verify(cell.core(self._settings), [cell.claim()], settings=self._settings, sensitive=self.e._sensitive,  # noqa: SLF001
                           restricted_values=box.cat.hidden_names, known_values=known, clock=self.e._clock)  # noqa: SLF001
         return check.ok
@@ -1179,6 +1181,7 @@ class AnswerLoop:
                 box._dimension(dimension.id)  # noqa: SLF001
             except lt.ToolError:
                 restricted.update((dimension.id, *box.cat.dimension_aliases.get(dimension.id, ())))
+                restricted.update(member for owner, member in box.cat.members if owner == dimension.id)  # its members too
         visible_members = set(box.s.members)
         restricted.update(member for dimension, member in box.cat.members if (dimension, member) not in visible_members)
         return tuple(sorted(name for name in restricted if name))
@@ -1192,7 +1195,7 @@ class AnswerLoop:
         """Keep document supplied text inside a plain inline quotation in Markdown output."""
         escaped: list[str] = []
         for char in text.replace("\r", " ").replace("\n", " "):
-            if char in '\\`*_{}[]<>#+-.!|"':
+            if char in '\\`*_[]<>|"':
                 escaped.append("\\")
             escaped.append(char)
         return "".join(escaped)

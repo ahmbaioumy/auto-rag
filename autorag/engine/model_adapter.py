@@ -601,9 +601,6 @@ class LocalModelAdapter:
                             cancel._detach(request_condition)
                     stop_reason = self._stop_reason(deadline, cancel)
                     if stop_reason is not None:
-                        active_client = request_client_box[0]
-                        if active_client is not None:
-                            active_client.close()
                         active_socket = request_socket[0]
                         if active_socket is not None:
                             try:
@@ -614,6 +611,9 @@ class LocalModelAdapter:
                                 active_socket.close()
                             except OSError:
                                 pass
+                        active_client = request_client_box[0]  # after the socket: closing the client first waits for the read
+                        if active_client is not None:
+                            active_client.close()
                         join_budget = call_timeout
                         if deadline is not None:
                             join_budget = max(0.0, min(join_budget, deadline - time.monotonic()))

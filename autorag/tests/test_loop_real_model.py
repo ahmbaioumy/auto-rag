@@ -118,14 +118,6 @@ class RealModelLoopTests(unittest.TestCase):
                 box.s.result_groups[group] = tuple(cell.ref for cell in result.cells
                                                    if cell.group == group and cell.filters)
         rendered = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, reasoning=reasoning))._lines(box)
-        for statement in sorted([*statements, *rendered], key=len, reverse=True):
-            prose = prose.replace(statement, " ")
-        prose = prose.replace(get_message("MSG-LOOP-08"), " ").replace(_INJECTION, " ")  # a member name is data, not a figure
-        prose = prose.replace("[D-1]", " ")  # the World's only document: a cited passage id is no figure
-        for match in list(re.finditer(r"\b\d+ of \d+ groups shown\.", prose)):
-            shown, total = (int(value) for value in re.findall(r"\d+", match.group(0)))
-            if shown <= total and any(total == len(refs) for refs in box.s.result_groups.values()):
-                prose = prose.replace(match.group(0), " ")
         loop = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, reasoning=reasoning))
         for group in box.s.result_kinds:  # a ranking sentence and the sentences about the asked period are code written too
             for which in ("highest", "lowest"):
@@ -137,6 +129,17 @@ class RealModelLoopTests(unittest.TestCase):
             template = loop_string_values.load()[key]
             pattern = re.sub(r"\\\{\w+\\\}", "[^;]*?", re.escape(template))
             prose = re.sub(pattern, " ", prose)
+        rendered += [loop._render_cell(cell, box) for cell in result.cells if cell.kind == lt.KIND_VALUE]  # noqa: SLF001
+        rendered += [loop._render_change(cell.ref, box)[1] for cell in result.cells  # noqa: SLF001
+                     if cell.kind == lt.KIND_DIFFERENCE and cell.state == lt.VALUE]
+        for statement in sorted([*statements, *rendered], key=len, reverse=True):
+            prose = prose.replace(statement, " ")
+        prose = prose.replace(get_message("MSG-LOOP-08"), " ").replace(_INJECTION, " ")  # a member name is data, not a figure
+        prose = prose.replace("[D-1]", " ")  # the World's only document: a cited passage id is no figure
+        for match in list(re.finditer(r"\b\d+ of \d+ groups shown\.", prose)):
+            shown, total = (int(value) for value in re.findall(r"\d+", match.group(0)))
+            if shown <= total and any(total == len(refs) for refs in box.s.result_groups.values()):
+                prose = prose.replace(match.group(0), " ")
         with w.store.reader() as reader:
             for item in reader.read_items():
                 if item.item_id in out.evidence:

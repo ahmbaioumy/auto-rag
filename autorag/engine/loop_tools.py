@@ -270,6 +270,11 @@ def buckets(period: Period, unit: str, week_start: int) -> list[Period]:
     return out
 
 
+def counts_things(unit: str) -> bool:
+    """A unit that counts things ("contacts"), by the same rule as the verifier: whole figures carry no decimals."""
+    return unit.casefold().removesuffix("s") in language.load().count_nouns
+
+
 # ---- result cells (LOOP-SPEC 1) --------------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -300,7 +305,7 @@ class Cell:
     def value_text(self, settings: av.VerifierSettings) -> str:
         if self.state == VALUE:
             shown = av._shown(self.claim(), settings)  # noqa: SLF001 - THE display of a value
-            if self.unit in language.load().count_nouns and self.raw is not None and as_decimal(self.raw) == as_decimal(self.raw).to_integral_value():
+            if counts_things(self.unit) and self.raw is not None and as_decimal(self.raw) == as_decimal(self.raw).to_integral_value():
                 shown = str(int(as_decimal(self.raw)))
             return f"{shown}{av._unit_word(self.unit)}"
         if self.state == MASKED:
@@ -532,7 +537,8 @@ class Toolbox:
                                    language.rest_of(self.s.question, words=(), signs=()).numbers)
         asks_latest = language.load().asks_for_latest(self.s.question)
         use_latest = spec is not None and (not token or asks_latest or
-                                           (not question_has_period and normalized in _named_periods()))
+                                           (bool(self.s.question) and not question_has_period  # the model said "today", the
+                                            and _named_periods().get(normalized) == (DAY, 0)))  # user named no period
         use_latest = use_latest or (spec is not None and normalized not in _named_periods()
                                     and normalized in latest | day_phrases | month_phrases)
         if use_latest:
@@ -937,7 +943,10 @@ class Toolbox:
 
     def has_documents(self) -> bool:
         if self.s.documents is None:
-            self._documents()
+            try:
+                self._documents()
+            except DeadlineSpent:  # asked before the first step too: no time is left, so none is offered and the loop ends honestly
+                return False
         return bool(self.s.documents)
 
     def search_documents(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
