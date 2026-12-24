@@ -1,0 +1,3 @@
+# Snapshot file list for ci/guard-red-3 (from guard-red-3 4ca40df76d0c33ecdc2bbe9df51320141675daeb)
+autorag/tests/test_g4_engine.py
+autorag/tests/test_app6_integrated.py
