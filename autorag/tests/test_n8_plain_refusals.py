@@ -40,6 +40,19 @@ class PlainRefusalTests(unittest.TestCase):
         self.assertEqual(unclear.message_id, ae.MSG_NOTHING_FOUND)
         self.assertNotEqual(unclear.message_id, "MSG-SEM-28")
 
+    def test_n10_i_why_anywhere_as_a_question_word_is_a_why_question(self) -> None:
+        # Sol: only a LEADING why was recognised; "Please tell me why ..." went on as a normal question (a number or a compare
+        # refusal instead of the why reason)
+        world = World(self)
+        for question in ("Please tell me why AHT was lower in December?",
+                         "Please tell me why AHT was lower in November and December?",
+                         "Can you explain why AHT was lower in December?"):
+            answer = world.ask(question)
+            self.assertEqual(answer.message_id, "MSG-SEM-28", question)
+        self.assertEqual((world.sql, world.cache_calls), ([], []))
+        # not a question word: a measure whose name only contains the letters is not a why question
+        self.assertNotEqual(world.ask("What is AHT in December?").message_id, "MSG-SEM-28")
+
     def test_unknown_and_forbidden_measure_share_generic_text_and_visible_only_list(self) -> None:
         world = World(self)
         forbidden = world.engine.answer("What is AHT?", "eve")
