@@ -1,0 +1,3 @@
+# Snapshot file list for ci/num-n9-red (from n9-red 6c3dae64a7b752d602b11bc2650e7aa7b1900551)
+autorag/tests/test_g4_engine.py
+autorag/tests/test_g4_answer_model.py
