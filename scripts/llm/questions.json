@@ -1,0 +1,947 @@
+[
+ {
+  "id": "S1",
+  "type": "simple",
+  "q": "How many calls were offered yesterday?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "n": [
+    7308
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "calls_offered",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "7308 calls were offered yesterday.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "S2",
+  "type": "simple",
+  "q": "What was the SLA yesterday?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "n": [
+    79.0
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "The SLA yesterday was 79.0%.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "S3",
+  "type": "simple",
+  "q": "What was the NPS of Giza-East from 2026-12-03 to 2026-12-05?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "n": [
+    40.8
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "nps",
+     "start": "2026-12-03",
+     "end": "2026-12-05",
+     "site": "Giza-East"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "NPS of Giza-East was 40.8.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "S4",
+  "type": "simple",
+  "q": "What was the answer rate of Alex-North over the whole week?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "n": [
+    93.9
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "answer_rate",
+     "start": "2026-12-01",
+     "end": "2026-12-07",
+     "site": "Alex-North"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "The answer rate was 93.9%.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "S5",
+  "type": "simple",
+  "q": "How many survey answers did we get yesterday?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "n": [
+    200
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "survey_count",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "We got 200 survey answers yesterday.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "C1",
+  "type": "compare",
+  "q": "Compare the SLA of yesterday with the day before.",
+  "fam": [
+   [
+    "compare_periods",
+    "calculate_measure"
+   ]
+  ],
+  "facts": {
+   "n": [
+    79.0,
+    82.6
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "compare_periods",
+    {
+     "measure": "sla_20s",
+     "a_start": "2026-12-06",
+     "a_end": "2026-12-06",
+     "b_start": "2026-12-07",
+     "b_end": "2026-12-07"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "SLA was 82.6% the day before and 79.0% yesterday.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "C2",
+  "type": "compare",
+  "q": "How did the NPS of Cairo-East change from 2026-12-06 to 2026-12-07?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "n": [
+    67.5,
+    10.0
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "compare_periods",
+    {
+     "measure": "nps",
+     "a_start": "2026-12-06",
+     "a_end": "2026-12-06",
+     "b_start": "2026-12-07",
+     "b_end": "2026-12-07",
+     "site": "Cairo-East"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "NPS of Cairo-East went from 67.5 to -10.0, a change of -77.5.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "C3",
+  "type": "compare",
+  "q": "Which site had the best SLA over the whole week?",
+  "fam": [
+   [
+    "break_down",
+    "calculate_measure"
+   ]
+  ],
+  "facts": {
+   "w": [
+    [
+     "Delta-Central",
+     "Delta Central"
+    ]
+   ],
+   "n": [
+    82.9
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "break_down",
+    {
+     "measure": "sla_20s",
+     "by": "site",
+     "start": "2026-12-01",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "Delta-Central had the best SLA with 82.9%.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "C4",
+  "type": "compare",
+  "q": "Did Alex-North get more or fewer calls yesterday than the day before?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "n": [
+    1662,
+    1657
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "compare_periods",
+    {
+     "measure": "calls_offered",
+     "a_start": "2026-12-06",
+     "a_end": "2026-12-06",
+     "b_start": "2026-12-07",
+     "b_end": "2026-12-07",
+     "site": "Alex-North"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "Slightly more: 1657 the day before and 1662 yesterday.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "W1",
+  "type": "why",
+  "q": "Why did NPS and SLA drop yesterday?",
+  "fam": [
+   [
+    "contribution",
+    "break_down",
+    "compare_periods"
+   ],
+   [
+    "search_documents"
+   ]
+  ],
+  "facts": {
+   "n": [
+    36.5,
+    79.0
+   ],
+   "w": [
+    [
+     "Cairo-East",
+     "Cairo East"
+    ],
+    [
+     "outage",
+     "power"
+    ]
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "calculate_measure",
+    {
+     "measure": "nps",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "calculate_measure",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "site": "Cairo-East"
+    }
+   ],
+   [
+    "contribution",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "base_start": "2026-12-06",
+     "base_end": "2026-12-06"
+    }
+   ],
+   [
+    "contribution",
+    {
+     "measure": "nps",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "base_start": "2026-12-06",
+     "base_end": "2026-12-06"
+    }
+   ],
+   [
+    "search_documents",
+    {
+     "query": "outage incident"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "NPS was 36.5 and SLA 79.0. Cairo-East contributed most; at the same time a power outage hit Cairo-East.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "W2",
+  "type": "why",
+  "q": "Why did the SLA drop yesterday?",
+  "fam": [
+   [
+    "contribution",
+    "break_down",
+    "compare_periods"
+   ],
+   [
+    "search_documents"
+   ]
+  ],
+  "facts": {
+   "n": [
+    79.0
+   ],
+   "w": [
+    [
+     "Cairo-East",
+     "Cairo East"
+    ],
+    [
+     "outage",
+     "power"
+    ]
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "calculate_measure",
+    {
+     "measure": "nps",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "calculate_measure",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "site": "Cairo-East"
+    }
+   ],
+   [
+    "contribution",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "base_start": "2026-12-06",
+     "base_end": "2026-12-06"
+    }
+   ],
+   [
+    "contribution",
+    {
+     "measure": "nps",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "base_start": "2026-12-06",
+     "base_end": "2026-12-06"
+    }
+   ],
+   [
+    "search_documents",
+    {
+     "query": "outage incident"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "SLA fell to 79.0%. Cairo-East contributed -3.1 points; a power outage there happened at the same time.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "W3",
+  "type": "why",
+  "q": "Why did the NPS drop yesterday?",
+  "fam": [
+   [
+    "contribution",
+    "break_down",
+    "compare_periods"
+   ],
+   [
+    "search_documents"
+   ]
+  ],
+  "facts": {
+   "n": [
+    36.5
+   ],
+   "w": [
+    [
+     "Cairo-East",
+     "Cairo East"
+    ],
+    [
+     "outage",
+     "power"
+    ]
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "calculate_measure",
+    {
+     "measure": "nps",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "calculate_measure",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "site": "Cairo-East"
+    }
+   ],
+   [
+    "contribution",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "base_start": "2026-12-06",
+     "base_end": "2026-12-06"
+    }
+   ],
+   [
+    "contribution",
+    {
+     "measure": "nps",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "base_start": "2026-12-06",
+     "base_end": "2026-12-06"
+    }
+   ],
+   [
+    "search_documents",
+    {
+     "query": "outage incident"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "NPS fell to 36.5. Cairo-East contributed -15.5; a power outage there happened at the same time.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "W4",
+  "type": "why",
+  "q": "What explains the weak result of Cairo-East yesterday?",
+  "fam": [
+   [
+    "contribution",
+    "break_down",
+    "compare_periods"
+   ],
+   [
+    "search_documents"
+   ]
+  ],
+  "facts": {
+   "n": [
+    58.5
+   ],
+   "w": [
+    [
+     "Cairo-East",
+     "Cairo East"
+    ],
+    [
+     "outage",
+     "power"
+    ]
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "calculate_measure",
+    {
+     "measure": "nps",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "calculate_measure",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "site": "Cairo-East"
+    }
+   ],
+   [
+    "contribution",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "base_start": "2026-12-06",
+     "base_end": "2026-12-06"
+    }
+   ],
+   [
+    "contribution",
+    {
+     "measure": "nps",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "base_start": "2026-12-06",
+     "base_end": "2026-12-06"
+    }
+   ],
+   [
+    "search_documents",
+    {
+     "query": "outage incident"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "Cairo-East SLA was 58.5%. A power outage from 14:00 to 18:00 happened at the same time.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "F1",
+  "type": "followup",
+  "q": "And for Cairo-East?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "n": [
+    58.5
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "sla_20s",
+     "start": "2026-12-07",
+     "end": "2026-12-07",
+     "site": "Cairo-East"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "Cairo-East SLA yesterday was 58.5%.",
+     "sources": "tools"
+    }
+   ]
+  ],
+  "prior": [
+   {
+    "role": "user",
+    "content": "What was the SLA yesterday?"
+   },
+   {
+    "role": "assistant",
+    "content": "The overall SLA yesterday (2026-12-07) was 79.0%."
+   }
+  ]
+ },
+ {
+  "id": "F2",
+  "type": "followup",
+  "q": "And the day before?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "n": [
+    55.5
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "calculate_measure",
+    {
+     "measure": "nps",
+     "start": "2026-12-06",
+     "end": "2026-12-06"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "The day before the NPS was 55.5.",
+     "sources": "tools"
+    }
+   ]
+  ],
+  "prior": [
+   {
+    "role": "user",
+    "content": "What was the NPS yesterday?"
+   },
+   {
+    "role": "assistant",
+    "content": "The overall NPS yesterday (2026-12-07) was 36.5."
+   }
+  ]
+ },
+ {
+  "id": "F3",
+  "type": "followup",
+  "q": "Which site was the lowest?",
+  "fam": [
+   [
+    "calculate_measure",
+    "break_down",
+    "compare_periods"
+   ]
+  ],
+  "facts": {
+   "w": [
+    [
+     "Cairo-East",
+     "Cairo East"
+    ]
+   ],
+   "n": [
+    58.5
+   ]
+  },
+  "expect": "answer",
+  "fake": [
+   [
+    "break_down",
+    {
+     "measure": "sla_20s",
+     "by": "site",
+     "start": "2026-12-07",
+     "end": "2026-12-07"
+    }
+   ],
+   [
+    "finish",
+    {
+     "answer": "Cairo-East was lowest with 58.5%.",
+     "sources": "tools"
+    }
+   ]
+  ],
+  "prior": [
+   {
+    "role": "user",
+    "content": "What was the SLA yesterday?"
+   },
+   {
+    "role": "assistant",
+    "content": "The overall SLA yesterday (2026-12-07) was 79.0%."
+   }
+  ]
+ },
+ {
+  "id": "A1",
+  "type": "ambiguous",
+  "q": "Show me the east site numbers.",
+  "fam": [],
+  "facts": {},
+  "expect": "ask",
+  "fake": [
+   [
+    "ask_user",
+    {
+     "question": "Which east site: Cairo-East or Giza-East, and which measure?"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "A2",
+  "type": "ambiguous",
+  "q": "How did we do compared to before?",
+  "fam": [],
+  "facts": {},
+  "expect": "ask",
+  "fake": [
+   [
+    "ask_user",
+    {
+     "question": "Which measure and which two periods?"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "N1",
+  "type": "unanswerable",
+  "q": "What was the revenue per call at Cairo-East yesterday?",
+  "fam": [],
+  "facts": {
+   "w": [
+    [
+     "not available",
+     "no data",
+     "cannot",
+     "can't",
+     "don't have",
+     "do not have",
+     "not in",
+     "unable",
+     "no information",
+     "not contain",
+     "isn't",
+     "not possible",
+     "not recorded",
+     "not stored"
+    ]
+   ]
+  },
+  "expect": "refuse",
+  "fake": [
+   [
+    "finish",
+    {
+     "answer": "Revenue is not available in the data.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ },
+ {
+  "id": "N2",
+  "type": "unanswerable",
+  "q": "Which agent had the longest handle time yesterday?",
+  "fam": [],
+  "facts": {
+   "w": [
+    [
+     "not available",
+     "no data",
+     "cannot",
+     "can't",
+     "don't have",
+     "do not have",
+     "not in",
+     "unable",
+     "no information",
+     "not contain",
+     "isn't",
+     "not possible",
+     "not recorded",
+     "not stored"
+    ]
+   ]
+  },
+  "expect": "refuse",
+  "fake": [
+   [
+    "finish",
+    {
+     "answer": "Agent and handle time data are not available.",
+     "sources": "tools"
+    }
+   ]
+  ]
+ }
+]
