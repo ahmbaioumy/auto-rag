@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from autorag.engine.auth_session import AuthError
 from autorag.engine.config import ConfigError
@@ -381,6 +382,26 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         result.delete_cookie("csrf_seed", path="/")
         result.delete_cookie("csrf", path="/")
         return result
+
+    @app.get("/")
+    async def start_page(request: Request) -> Response:
+        """The plain address: first-run while no user exists, else the chat for a signed-in user, else the sign-in page."""
+        if first_run_open():
+            return RedirectResponse("/first-run", status_code=303)
+        try:
+            identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        return RedirectResponse("/chat", status_code=303)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def friendly_error(request: Request, exc: StarletteHTTPException) -> Response:
+        """Unknown address: a plain page with a link to the start; other framework errors: the general refusal card."""
+        if exc.status_code == 404:
+            body = '<section><h1>{}</h1><p><a href="/">{}</a></p></section>'.format(
+                _escape(_text(config_service, "UI-PAGE-NOT-FOUND")), _escape(_text(config_service, "UI-GO-START")))
+            return response_html(render_app_shell(shell(False), body), 404)
+        return _error_response(config_service, request, "UI-REQUEST-REFUSED", exc.status_code)
 
     @app.get("/login")
     async def login_page(request: Request) -> Response:

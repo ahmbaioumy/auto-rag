@@ -95,3 +95,6 @@ UI-SETTINGS-FILE-ALLOWED: "Allowed values: {values}"
 UI-SETTINGS-FILE-LOCKED: "Locked: this value can not be changed."
 UI-SETTINGS-FILE-BROKEN: "The settings file {path} could not be read at line {line}: {problem}. Correct that line, or delete the file to start again from the defaults."
 UI-SETTINGS-FILE-INVALID: "The settings file {path} has a value that is not allowed: {detail}"
+# Start address and unknown addresses (server.py)
+UI-PAGE-NOT-FOUND: "This page does not exist."
+UI-GO-START: "Go to the start page"
