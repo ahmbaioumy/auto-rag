@@ -75,6 +75,10 @@ class ColumnInfo(_SnapModel):
     min_value: Any = None
     max_value: Any = None
     comment: str | None = None
+    declared_type_name: str | None = None
+    type_inferred: bool = False
+    type_inference_mixed: bool = False
+    type_inference_shares: dict[str, float] = Field(default_factory=dict)
 
     @field_validator("min_value", "max_value", mode="before")
     @classmethod
@@ -124,6 +128,7 @@ class ForeignKeyInfo(_SnapModel):
 
 
 SNAPSHOT_SCHEMA_VERSION = 2
+SELECTED_TABLE_MISSING = "selected_table_missing"
 _HASH_FIELDS = {"content_sha256", "hash_source"}
 
 
@@ -151,7 +156,10 @@ def snapshot_content_sha256(snap: Snapshot) -> str:
 
 
 def read_snapshot(source: Snapshot | dict[str, Any] | str | bytes) -> Snapshot:
-    """Read a stored snapshot. No `schema_version` = version 1 (hash computed here); a stored hash that does not match is refused."""
+    """Read a stored snapshot. No `schema_version` = version 1 (hash computed here); a stored hash that does not match is refused.
+
+    The stored hash covers the file as stored (`_SnapModel` allows no unknown field), so a snapshot written before the model
+    gained a field with a default is still read; the returned object carries the hash of its present form."""
     if isinstance(source, Snapshot):
         doc: dict[str, Any] = source.model_dump(mode="json")
     elif isinstance(source, dict):
@@ -165,9 +173,14 @@ def read_snapshot(source: Snapshot | dict[str, Any] | str | bytes) -> Snapshot:
     snap = Snapshot.model_validate(doc)
     computed = snapshot_content_sha256(snap)
     if stored and stored != computed:
-        raise SnapshotHashMismatchError(stored, computed)
+        body = {k: v for k, v in doc.items() if k not in _HASH_FIELDS}
+        as_stored = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if stored != hashlib.sha256(as_stored).hexdigest():
+            raise SnapshotHashMismatchError(stored, computed)
+    if stored != computed:
+        snap.content_sha256 = computed
     if not stored:
-        snap.content_sha256, snap.hash_source = computed, "computed"
+        snap.hash_source = "computed"
     return snap
 
 
@@ -235,10 +248,11 @@ def sqlserver_catalog_statements(
     n, c = int(page_rows), int(cursor)
     return {
         "objects": (
-            f"SELECT TOP {n} o.object_id AS oid, s.name AS sch, o.name AS nm, o.type AS typ "
+            f"SELECT TOP {n} o.object_id AS oid, s.name AS sch, o.name AS nm, o.type AS typ, COUNT(c.column_id) AS columns "
             "FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id "
+            "LEFT JOIN sys.columns c ON c.object_id = o.object_id "
             f"WHERE o.is_ms_shipped = 0 AND o.type IN ('{tab}', '{view}', '{proc}') AND o.object_id > {c} "
-            "ORDER BY o.object_id"
+            "GROUP BY o.object_id, s.name, o.name, o.type ORDER BY o.object_id"
         ),
         "definitions": (
             f"SELECT TOP {n} m.object_id AS oid, m.definition AS def "
@@ -294,8 +308,14 @@ class _Scanner:
         config: EngineConfig,
         audit_store: AuditStore | None,
         catalog_page_rows: int | None,
+        selected_tables: Sequence[str] | None = None,
+        write_output: bool = True,
     ) -> None:
         self.catalog, self.factory, self.svc, self.cfg, self.audit = catalog, factory, svc, config, audit_store
+        # Selection acts before profiling: a table outside it is never assembled, so it is never profiled or sampled.
+        self.selection_limited = selected_tables is not None
+        self.selected = [str(t).strip() for t in (selected_tables or []) if str(t).strip()]
+        self.write_output = write_output
         self.dialect = "sqlite" if catalog.dialect == "sqlite" else "tsql"
         self.policy: SensitivePolicy = build_policy(config, svc)
         self.budget = _Budget(int(config.get("auto_build.max_discovery_queries")))
@@ -336,6 +356,21 @@ class _Scanner:
         self.spots.append(
             BlindSpot(reason_id=reason, message=msg, schema_name=schema, table=table, column=column, count=count, error_type=error_type)
         )
+
+    @staticmethod
+    def _sel_match(sel: str, schema: str, name: str) -> bool:
+        """A "schema.name" entry matches exactly; a bare name matches that table name in any schema."""
+        return _norm_ident(sel) in (_norm_ident(f"{schema}.{name}"), _norm_ident(name))
+
+    def is_selected(self, schema: str, name: str) -> bool:
+        return not self.selection_limited or any(self._sel_match(s, schema, name) for s in self.selected)
+
+    def spot_missing_selection(self, tables: list[TableInfo]) -> None:
+        """A selected table that is not a table with visible columns for this login is a blind spot (refresh: incomplete)."""
+        for sel in self.selected:
+            if not any(self._sel_match(sel, t.schema_name, t.name) and t.columns for t in tables):
+                # Engine reason code; the admin wording is a kit gap (G5-STEP2-MESSAGES.md).
+                self.spots.append(BlindSpot(reason_id=SELECTED_TABLE_MISSING, message=SELECTED_TABLE_MISSING, table=sel))
 
     def is_hidden(self, schema: str, name: str) -> bool:
         return _norm_ident(name) in self.hidden_leaves or _norm_ident(f"{schema}.{name}") in self.hidden
@@ -585,11 +620,15 @@ class _Scanner:
             c.not_comparable = not self._comparable(c.type_name)
         aggregate: dict[str, Any] | None = None
         while readable:
+            infer = [(i, c) for i, c in enumerate(readable) if self._needs_type_inference(c.type_name)]
             parts = "".join(
                 f", COUNT({self._q(c.name)}) AS c{i}"
                 + ("" if by_name[c.name] or c.not_comparable else f", COUNT(DISTINCT {self._q(c.name)}) AS d{i}")
                 for i, c in enumerate(readable)
             )
+            for i, c in infer:
+                for family in ("integer", "number", "date", "text"):
+                    parts += f", SUM(CASE WHEN {self._type_predicate(c.name, family)} THEN 1 ELSE 0 END) AS type_{family}_{i}"
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
             try:
                 aggregate = self._run(conn, f"SELECT COUNT(*) AS n{parts} FROM {source}")[0]
@@ -620,6 +659,8 @@ class _Scanner:
         elif t.row_count is None:
             t.row_count = total
         min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
+        for i, c in infer:
+            self._apply_value_type(c, aggregate, i)
         value_rows = int(self.cat("value_check_rows"))
         candidates: list[tuple[int, ColumnInfo]] = []
         for i, c in enumerate(readable):
@@ -636,6 +677,52 @@ class _Scanner:
                 c.distinct_count, c.checked = self._distinct(aggregate, i), True
         if candidates:
             self._value_checks(conn, t, raw, ref, candidates, aggregate, value_rows, values)
+
+    def _needs_type_inference(self, declared: str) -> bool:
+        normalized = str(declared or "").split("(", 1)[0].strip().casefold()
+        return normalized in {str(t).strip().casefold() for t in self.cat("type_inference_uninformative")}
+
+    def _type_predicate(self, column: str, family: str) -> str:
+        name = self._q(column)
+        if self.dialect == "sqlite":
+            if family == "integer":
+                return f"typeof({name}) = 'integer'"
+            if family == "number":
+                return f"typeof({name}) IN ('integer', 'real')"
+            if family == "date":
+                return (f"typeof({name}) = 'text' AND ({name} LIKE '____-__-__' OR {name} LIKE '____-__-__ %' "
+                        f"OR {name} LIKE '____-__-__T%') AND date({name}) IS NOT NULL")
+            return f"typeof({name}) = 'text'"
+        canonical_number = (f"TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '0[0-9]%' "
+                            f"AND TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '-0[0-9]%' "
+                            f"AND TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '+0[0-9]%' ")
+        if family == "integer":
+            return f"TRY_CONVERT(bigint, {name}) IS NOT NULL AND {canonical_number}"
+        if family == "number":
+            return f"TRY_CONVERT(float, {name}) IS NOT NULL AND {canonical_number}"
+        if family == "date":
+            converted = f"TRY_CONVERT(nvarchar(max), {name})"
+            return (f"TRY_CONVERT(date, {name}, 23) IS NOT NULL AND {converted} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
+                    f"AND (LEN({converted}) = 10 OR SUBSTRING({converted}, 11, 1) IN (' ', 'T'))")
+        return f"TRY_CONVERT(nvarchar(max), {name}) IS NOT NULL"
+
+    def _apply_value_type(self, column: ColumnInfo, aggregate: Mapping[str, Any], index: int) -> None:
+        non_null = int(aggregate.get(f"c{index}") or 0)
+        if non_null < int(self.cat("type_inference_min_values")):
+            return
+        shares = {family: int(aggregate.get(f"type_{family}_{index}") or 0) / non_null
+                  for family in ("integer", "number", "date", "text")}
+        column.type_inference_shares = shares
+        threshold = float(self.cat("type_inference_min_share"))
+        inferred = next((family for family in ("integer", "number", "date", "text") if shares[family] >= threshold), None)
+        candidate_count = int(aggregate.get(f"type_{inferred}_{index}") or 0) if inferred else 0
+        mixed = inferred is None or candidate_count != non_null
+        effective = "text" if mixed else {"integer": "integer", "number": "numeric", "date": "date", "text": "text"}[inferred]
+        if column.type_name:
+            column.declared_type_name = column.type_name
+        column.type_name = effective
+        column.type_inferred = True
+        column.type_inference_mixed = mixed
 
     def _value_checks(
         self,
@@ -880,6 +967,7 @@ class _Scanner:
         if not raw.comments_supported:
             self.spot("comments_not_supported")
         tables = self._assemble(raw)
+        self.spot_missing_selection(tables)
         values: dict[tuple[str, str, str], list[Any]] = {}
         exempt: set[tuple[str, str, str]] = set()
         if not stopped and tables:
@@ -929,6 +1017,8 @@ class _Scanner:
         for o in raw.objects:
             if self.is_hidden(o.schema, o.name):
                 self.hidden_count += 1
+                continue
+            if not self.is_selected(o.schema, o.name):
                 continue
             key = (o.schema, o.name)
             cols = raw.columns.get(key, [])
@@ -1053,7 +1143,7 @@ class _Scanner:
 
     def _write(self) -> None:
         out = self.cfg.get("discovery.output_dir")
-        if not out:
+        if not out or not self.write_output:
             return
         target = Path(str(out))
         target.mkdir(parents=True, exist_ok=True)
@@ -1068,8 +1158,27 @@ def scan(
     config: EngineConfig | None = None,
     audit_store: AuditStore | None = None,
     catalog_page_rows: int | None = None,
+    selected_tables: Sequence[str] | None = None,
+    write_output: bool = True,
 ) -> Snapshot:
-    """Run the two-phase structure scan and return a snapshot that holds no sensitive value."""
+    """Run the two-phase structure scan and return a snapshot that holds no sensitive value.
+
+    `selected_tables=None` means every table; an explicit empty sequence means no table. A supplied selection limits tables BEFORE profiling; `write_output=False` writes no file
+    (the refresh path stores the snapshot only inside a published generation)."""
     svc = config_service or ConfigService()
     cfg = config or svc.load()
-    return _Scanner(catalog_connector, data_connector_factory, svc, cfg, audit_store, catalog_page_rows).run()
+    return _Scanner(
+        catalog_connector, data_connector_factory, svc, cfg, audit_store, catalog_page_rows, selected_tables, write_output
+    ).run()
+
+
+def without_values(snap: Snapshot) -> Snapshot:
+    """The snapshot as a generation stores it (PM ruling 2): structure, types, keys and counts; no samples, no min/max."""
+    doc = snap.model_dump(mode="json")
+    for table in doc["tables"]:
+        table["samples"] = []
+        for col in table["columns"]:
+            col["min_value"] = col["max_value"] = None
+    out = Snapshot.model_validate(doc)
+    out.content_sha256, out.hash_source = snapshot_content_sha256(out), "computed"
+    return out
