@@ -6,7 +6,7 @@ version: 1
 
 # Words that ask for the newest data (the answer cache is bypassed).
 latest_words: ["latest", "current", "currently", "now", "newest", "live", "today", "most recent", "up to date",
-  "at the moment", "so far"]
+  "at the moment", "so far", "latest day", "newest day", "most recent day"]
 # A grouping word followed by a word asks for a breakdown, which G4 does not build.
 grouping_words: ["by", "per", "each"]
 # Words after a grouping word that make it NOT a breakdown ("per cent" is a percentage).

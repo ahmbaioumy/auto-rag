@@ -1,0 +1,186 @@
+"""WO-join3-c: the number repairs seen where the user sees them. The real engine answers (test world of test_g4_engine), the real
+web routes render it (test sign-in of test_web_ui): the number or refusal, its notes under it, and the last counted day. One test
+per finding and way of run-num-sol/final.txt; own sums from the rows of the test world (R1 12-02 Tier1: 10 answered, talk 900;
+R2 12-03 Tier2: 5 answered, talk 330; today 2026-12-22)."""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import html
+import unittest
+
+from fastapi.testclient import TestClient
+
+from autorag.engine import metric_builder as mb
+from autorag.engine import policy_gate as pg
+from autorag.engine.config import get_message
+from autorag.tests import test_g4_engine as te
+from autorag.tests import test_web_ui as wt
+from autorag.ui.server import create_app
+
+setUpModule = te.setUpModule  # noqa: N816
+tearDownModule = te.tearDownModule  # noqa: N816
+
+
+class _Answers(wt.Answers):
+    def __init__(self, world: te.World) -> None:
+        super().__init__()
+        self.world = world
+        self.out = None
+
+    def ask(self, principal_id: str, conversation_id: str, question: str) -> object:
+        self.out = self.world.engine.answer(question, "ann")
+        return self.out
+
+
+class PageTests(unittest.TestCase):
+    def _page(self, world: te.World, question: str) -> tuple[str, object]:
+        """(the turn card of the real chat page, the engine's answer); every note of the answer stands on the card."""
+        answers = _Answers(world)
+        app = create_app(wt.Config(), wt.Auth(), wt.Sessions(), answers)
+        app.state.bound_port = 8000
+        client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+        origin = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
+        client.get("/login")
+        client.post("/login", data={"username": "alice", "password": "correct password", "csrf_token": client.cookies["csrf"]},
+                    headers={**origin, "Content-Type": "application/x-www-form-urlencoded"})
+        page = client.post("/ask", data={"question": question, "csrf_token": client.cookies["csrf"]},
+                           headers={**origin, "Content-Type": "application/x-www-form-urlencoded", "HX-Request": "true"}).text
+        card = html.unescape(page.split("<article>", 1)[1].split("</article>", 1)[0].split("turn-answer", 1)[1])
+        for note in answers.out.note_texts:
+            self.assertIn(note, card)
+            self.assertNotIn("<details", card[:card.index(note)])  # under the number, never only inside a folded block
+        return card, answers.out
+
+    def _refused(self, world: te.World, question: str, message_id: str) -> str:
+        card, out = self._page(world, question)
+        self.assertEqual((out.text, out.message_id), ("", message_id), card)
+        self.assertNotIn("number-value", card)
+        return card
+
+    def _noted(self, out: object, *kinds: str) -> None:
+        found = {note.kind for note in out.answer_notes}
+        self.assertTrue(set(kinds) <= found, (kinds, found))
+        self.assertTrue(out.note_texts)
+
+    # ---- latest day, latest, breakdown, stock (PM 16:05) ---------------------------------------------------------------------
+
+    def test_latest_day_and_latest_alone_show_that_days_value_with_the_day_named(self) -> None:
+        for question in ("What is answered contacts on the latest day?", "What is the latest answered contacts?"):
+            card, out = self._page(te.World(self), question)
+            self.assertEqual((out.message_id, out.text), (None, "Answered contacts: 5 contacts"), question)
+            self.assertIn("3 Dec 2026", card, question)
+            self.assertNotIn("4 Dec 2026", card, question)  # the end of the period is not counted and not shown
+
+    def test_a_breakdown_shows_each_groups_own_sum(self) -> None:
+        card, out = self._page(te.World(self), "answered contacts by team")
+        self.assertIsNone(out.message_id, card)
+        for group, value in (("Tier1", "10"), ("Tier2", "5")):
+            self.assertRegex(card, rf"{group}\D{{0,200}}(?<!\d){value}(?!\d)")
+
+    def test_two_measures_in_a_breakdown_name_measure_and_group(self) -> None:
+        card, out = self._page(te.World(self), "answered contacts and QA score by team")
+        self.assertIsNone(out.message_id, card)
+        for label in ("Answered contacts - Tier1", "QA score - Tier2"):
+            self.assertIn(label, card)
+
+    def _balances(self, rows: str) -> te.World:
+        world = te.World(self, extra_sql=(*te._BAL_SQL, "INSERT INTO bal VALUES " + rows), extra_tables=("bal",))  # noqa: SLF001
+        te._with_balances(world)  # noqa: SLF001
+        return world
+
+    def test_a_stock_shows_the_newest_day_only(self) -> None:
+        world = self._balances("('A', '2026-12-20', 100), ('B', '2026-12-20', 50), ('A', '2026-12-21', 120), "
+                               "('B', '2026-12-21', 60)")
+        card, out = self._page(world, "What is the latest balance?")
+        self.assertEqual((out.message_id, out.text), (None, "Balance: 180"), card)
+        self.assertIn("21 Dec 2026", card)
+
+    def test_a_stock_with_accounts_missing_on_the_newest_day_is_refused_with_the_reason(self) -> None:
+        world = self._balances("('A', '2026-12-20', 100), ('B', '2026-12-21', 50), ('B', '2026-12-22', 55)")
+        for question in ("What is the latest balance?", "What is balance on 2026-12-22?"):
+            self._refused(world, question, "MSG-SEM-01")
+
+    # ---- periods and empty rows ----------------------------------------------------------------------------------------------
+
+    def test_a_period_that_is_not_over_carries_its_note_and_later_rows_are_not_counted(self) -> None:
+        world = te.World(self, rows=(("R3", "2026-12-30", "Tier1", 7, 700, 1, 1),))
+        card, out = self._page(world, "What is answered contacts in December 2026?")
+        self.assertEqual((out.message_id, out.text), (None, "Answered contacts: 15 contacts"), card)
+        self._noted(out, "period_not_over")
+        self.assertIn("31 Dec 2026", card)
+        self.assertNotIn("1 Jan 2027", card)
+
+    def test_a_period_that_has_not_started_gives_no_number(self) -> None:
+        world = te.World(self, rows=(("R3", "2027-01-05", "Tier1", 3, 300, 1, 1),))
+        card, out = self._page(world, "What is answered contacts in January 2027?")
+        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), card)
+        self._noted(out, "period_in_future")
+
+    def test_empty_values_are_noted_beside_the_number(self) -> None:
+        rows = (*((f"R{n}", "2026-12-04", "Tier1", 1, 100, 10, 20) for n in range(3, 33)), ("R99", "2026-12-04", "Tier1", None, 1, 1, 1))
+        card, out = self._page(te.World(self, rows=rows), "Give answered contacts")
+        self.assertEqual((out.message_id, out.text), (None, "Answered contacts: 45 contacts"), card)
+        self._noted(out, "input_empty_rows")
+
+    def test_many_empty_values_give_no_number_and_say_why(self) -> None:
+        card, out = self._page(te.World(self, rows=(("R3", "2026-12-04", "Tier1", None, 100, 10, 20),)), "Give answered contacts")
+        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), card)
+        self._noted(out, "input_empty_rows")
+
+    def test_each_part_of_a_ratio_names_its_own_range(self) -> None:
+        world = te.World(self, extra_sql=(*te._GOALS_SQL, "INSERT INTO goals VALUES ('G1', '2026-12-20', 40)"),  # noqa: SLF001
+                         extra_tables=("goals",))
+        te._with_goals(world)  # noqa: SLF001
+        card, out = self._page(world, "What is attainment in December 2026?")
+        self._noted(out, "partial_data_range_part")
+
+    # ---- questions that are refused ------------------------------------------------------------------------------------------
+
+    def test_or_is_never_read_as_and(self) -> None:
+        self._refused(te.World(self), "What is answered contacts for Tier1 or Tier2?", "MSG-SEM-41")
+
+    def test_a_filter_that_belongs_to_one_of_two_measures_is_refused(self) -> None:
+        self._refused(te.World(self), "What is answered contacts for Tier1 and QA score for Tier2?", "MSG-SEM-42")
+
+    def test_an_average_of_stored_averages_is_refused(self) -> None:
+        world = te.World(self, extra_metrics=(mb.MetricSpec("MEAN", "v", "AVG(talk)", None, ("mean talk",), "seconds", "Mean talk"),))
+        catalogue = world.engine._catalogue  # noqa: SLF001
+        measures = tuple(dataclasses.replace(m, additivity="non_additive") if m.id == "talk" else m for m in catalogue.model.measures)
+        world.engine._catalogue = dataclasses.replace(catalogue, model=dataclasses.replace(catalogue.model, measures=measures))
+        self._refused(world, "What is mean talk?", "MSG-SEM-43")
+
+    def test_a_filled_in_total_is_refused(self) -> None:
+        filled = mb.MetricSpec("FILLED", "v", "COALESCE(SUM(answered), 0)", None, ("filled contacts",), "contacts", "Filled")
+        self._refused(te.World(self, extra_metrics=(filled,)), "What is filled contacts?", "MSG-SEM-44")
+
+    def test_a_why_question_gets_its_own_reason_wherever_why_stands(self) -> None:
+        card = self._refused(te.World(self), "Please tell me why answered contacts?", "MSG-SEM-28")
+        self.assertIn(get_message("MSG-SEM-28"), card)
+
+    def test_a_forbidden_measure_looks_like_an_unknown_one_on_the_page(self) -> None:
+        def world(extra: bool) -> te.World:
+            built = te.World(self, kind="int")
+            built.policy.change(rules=(*built.policy.state.rules, pg.Rule("analyst", "src/obs/talk", pg.Effect.DENY)))
+            return built
+
+        forbidden, _ = self._page(world(True), "What is AHT?")
+        unknown, _ = self._page(world(False), "What is zorble?")
+        self.assertEqual(forbidden, unknown)
+
+    def test_a_waiting_measure_is_not_named_to_a_user_without_rights(self) -> None:
+        def world() -> te.World:
+            built = te.World(self)
+            built.engine._catalogue = dataclasses.replace(built.engine._catalogue,  # noqa: SLF001
+                                                          pending_terms=(("payroll", "Payroll", ("src/secret",)),))
+            return built
+
+        hidden, _ = self._page(world(), "What is payroll?")
+        unknown, _ = self._page(world(), "What is zorble?")
+        self.assertEqual(hidden, unknown)
+        self.assertNotIn("Payroll", hidden)
+
+
+if __name__ == "__main__":
+    unittest.main()

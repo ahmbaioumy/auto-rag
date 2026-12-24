@@ -38,7 +38,7 @@ PACK_ID = "depot_pack"
 ROLE = "clerk"
 ADMIN_USER = "admin_one"
 PLAIN_USER = "clerk_one"
-GRANTED = ("shipment", "depot", "item", "return_note")  # not staff_cost
+GRANTED = ("shipment", "depot", "item", "return_note", "stock_level")  # not staff_cost
 FORBIDDEN_NAMES = ("staff_cost", "staff cost", "cost_amount", "cost_date")
 
 SECRETS: list[str] = []
@@ -79,6 +79,8 @@ def make_database(path: Path) -> dict[str, int]:
                                   returned_units INTEGER);
         CREATE TABLE staff_cost (cost_id INTEGER PRIMARY KEY, cost_date DATE, depot_id INTEGER REFERENCES depot(depot_id),
                                  cost_amount INTEGER);
+        CREATE TABLE stock_level (level_date DATE, item_id INTEGER REFERENCES item(item_id), stock_units INTEGER,
+                                  PRIMARY KEY (item_id, level_date));
     """)
     conn.executemany("INSERT INTO depot VALUES (?,?,?)", [(i, zones[i % 4], f"Depot {chr(64 + i)}") for i in range(1, 13)])
     conn.executemany("INSERT INTO item VALUES (?,?,?)", [(i, groups[i % 5], f"Item {i:03d}") for i in range(1, 41)])
@@ -90,9 +92,12 @@ def make_database(path: Path) -> dict[str, int]:
     conn.executemany("INSERT INTO staff_cost VALUES (?,?,?,?)",
                      [(m * 12 + d, f"{2025 + m // 12}-{m % 12 + 1:02d}-01", d, rnd.randint(4000, 9000))
                       for m in range(14) for d in range(1, 13)])
+    # a stock: one row per item and day, so only the newest day's rows may be added up, never the days
+    conn.executemany("INSERT INTO stock_level VALUES (?,?,?)",
+                     [(d.isoformat(), i, rnd.randint(5, 500)) for d in days for i in range(1, 41)])
     conn.commit()
     counts = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: S608 - fixed names
-              for t in ("depot", "item", "shipment", "return_note", "staff_cost")}
+              for t in ("depot", "item", "shipment", "return_note", "staff_cost", "stock_level")}
     conn.close()
     return counts
 
@@ -105,11 +110,13 @@ def make_pack(folder: Path) -> None:
                 "golden_tests": {}}
     fields = {name: {"type": "amount", "unit": "count", "additivity": "additive"}
               for name in ("units", "charge_amount", "returned_units", "cost_amount")}
+    fields["stock_units"] = {"type": "amount", "unit": "count", "additivity": "semi_additive:last"}
     kpis = [("TOTAL_UNITS", "total units", "count", "SUM(units)"),
             ("TOTAL_CHARGE", "total charge", "count", "SUM(charge_amount)"),
             ("AVG_CHARGE", "average charge", "currency", "SUM(charge_amount) / SUM(units)"),
             ("TOTAL_RETURNED", "total returned units", "count", "SUM(returned_units)"),
-            ("TOTAL_STAFF_COST", "total staff cost", "count", "SUM(cost_amount)")]
+            ("TOTAL_STAFF_COST", "total staff cost", "count", "SUM(cost_amount)"),
+            ("TOTAL_STOCK", "total stock", "count", "SUM(stock_units)")]
     definitions = {"pack": {"id": PACK_ID, "name": "Depot pack (invented)", "version": "1.0"}, "standard_fields": fields,
                    "time_grains": {}, "entities": {}, "relationships": [], "validation_rules": [],
                    "kpis": [{"id": i, "name": n, "unit": u, "formula": f} for i, n, u, f in kpis],
@@ -154,7 +161,11 @@ QUESTIONS = (
      "SELECT SUM(returned_units) FROM return_note WHERE return_date >= '2025-03-01' AND return_date < '2025-04-01'"),
     ("12-latest-short", "extra: latest, without the word day", "What is the latest total units?",
      "SELECT SUM(units) FROM shipment WHERE ship_date = (SELECT MAX(ship_date) FROM shipment)"),
+    ("14-latest-stock", "stock: newest day only", "What is the latest total stock?",
+     "SELECT SUM(stock_units) FROM stock_level WHERE level_date = (SELECT MAX(level_date) FROM stock_level)"),
 )
+_LATEST = ("08-latest-day", "12-latest-short", "14-latest-stock")  # the answer names the day of its number
+_LATEST_DAY = "28 Feb 2026"
 _NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?(?![\w])")
 _DATES = re.compile(r"\d{4}-\d{2}(?:-\d{2})?(?:T[\d:+.]*)?")
 
@@ -442,12 +453,14 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             article.wait_for(timeout=15000)
         except Exception:  # noqa: BLE001 - an error card has no article
             return {"status": status, "answer": page.locator("body").inner_text()[:400], "message_id": "", "all": page.content(),
-                    "seconds": round(time.monotonic() - began, 2), "card": True}
+                    "seconds": round(time.monotonic() - began, 2), "card": True, "full": ""}
         seconds = round(time.monotonic() - began, 2)
         ident = article.locator(".message-id code")  # inside a folded block: read the text, not what is painted
         whole = article.inner_text()
+        full = article.text_content()  # folded parts included
         return {"status": status, "answer": article.locator(".answer-text, .answer-table").first.inner_text(), "seconds": seconds, "card": False,
-                "message_id": ident.text_content().strip() if ident.count() else "", "all": whole.split("\n", 1)[-1]}
+                "message_id": ident.text_content().strip() if ident.count() else "", "all": whole.split("\n", 1)[-1],
+                "full": full}
 
     def sql(statement: str) -> list[tuple]:
         with sqlite3.connect(database) as conn:
@@ -569,6 +582,8 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
                     equal = all(zone in got["all"] and shows(got["all"], value) for zone, value in rows)
                 else:
                     equal = not got["card"] and not got["message_id"] and shows(got["answer"], rows[0][0])
+                    if equal and name in _LATEST and _LATEST_DAY not in got["full"]:
+                        equal, note = False, "the day of the latest value is not named"
                     if not equal and name in ("08-latest-day", "12-latest-short") and shows(got["answer"], sql("SELECT SUM(units) FROM shipment")[0][0]):
                         note = "WRONG NUMBER: shows the total of ALL days as the latest day"
                         run.fault("question: latest day", note, "autorag/engine/answer_engine.py:862")
