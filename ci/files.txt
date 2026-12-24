@@ -1,0 +1,4 @@
+# Snapshot file list for ci/guard-red (from guard-red-1 a07c1e85a1c5fe15049ff5b9e1aa8bbeacdb08bd)
+autorag/tests/test_g4_engine.py
+autorag/tests/test_g5_gate_out.py
+autorag/tests/test_g5_acl.py
