@@ -113,12 +113,11 @@ class PageTests(unittest.TestCase):
         self.assertIn("21 Dec 2026", card)
 
     def test_a_stock_with_accounts_missing_on_the_newest_day_is_refused_with_the_reason(self) -> None:
-        # n11 K4: a refusal only above answer.stock_missing_refuse_share (here 2 of 3); 1 of 2 gives the number with the note
-        card, out = self._page(self._balances("('A', '2026-12-20', 100), ('B', '2026-12-21', 50), ('B', '2026-12-22', 55)"),
-                               "What is the latest balance?")
-        self.assertIsNone(out.message_id, card)
-        self.assertRegex(out.text, r"^Balance: 55(\.00)?$")
-        self._noted(out, "stock_entities_missing")
+        # n12 F4 (changed expectation): a refusal above answer.stock_missing_refuse_share (0.2): 1 of 2 is refused, and the
+        # reason names how many entries are missing (before n12 it gave 55 with the note)
+        card = self._refused(self._balances("('A', '2026-12-20', 100), ('B', '2026-12-21', 50), ('B', '2026-12-22', 55)"),
+                             "What is the latest balance?", "MSG-SEM-01")
+        self.assertIn("1 of 2 items have no entry", card)
         world = self._balances("('A', '2026-12-20', 100), ('C', '2026-12-20', 10), ('B', '2026-12-21', 50), "
                                "('B', '2026-12-22', 55)")
         for question in ("What is the latest balance?", "What is balance on 2026-12-22?"):

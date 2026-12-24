@@ -686,14 +686,12 @@ class EndToEndTests(unittest.TestCase):
                             ("month", {"period": _PERIOD})):
             question = "What is the latest balance?" if label == "latest" else "What is balance?"
             out = world.ask(question, **more)
-            # n11 K4 (changed expectation): 1 of 2 missing is not above the stock limit (50%): the number of the day shown (55,
-            # A is not included, also not in the month) with the note; before n11 it was refused
-            self.assertIsNone(out.message_id, (label, out.answer_notes))
-            self.assertIn("55", out.text, label)
-            self.assertNotIn("155", out.text, label)
+            # n12 F4 (changed expectation, n11 K4 gave 55 with the note): 1 of 2 missing is above the stock limit (20%): refused,
+            # the reason names how many entries are missing and on which day, and the day before is offered
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), (label, out.answer_notes))
             notes = {note.kind: dict(note.values) for note in out.answer_notes}
             self.assertEqual(notes["stock_entities_missing"], {"missing": 1, "entities": 2, "day": "2026-12-22"}, label)
-            self.assertNotIn("ask_previous_day", notes, label)
+            self.assertEqual(notes["ask_previous_day"], {"day": "2026-12-21"}, label)
         # all accounts present on the day shown: the month answer names the day its balances belong to
         full = World(self, extra_sql=(*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-20', 100), ('A', '2026-12-22', 90), "
                                                  "('B', '2026-12-22', 55)"), extra_tables=("bal",))
@@ -780,6 +778,20 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(grouped.message_id, None, grouped.answer_notes)
         self.assertIn("120", grouped.text)
         self.assertIn("60", grouped.text)
+
+    def test_n12_f4_the_stock_limit_is_one_fifth_of_the_items(self) -> None:
+        # a half-loaded day looks like a collapse of the stock: answer.stock_missing_refuse_share is 0.2. 1 of 10 missing and 1 of
+        # 5 (exactly at the limit) give the number with the note; 1 of 2 is refused (test_n10_f, test_join3_pages)
+        for count, total in ((1, 10), (1, 5)):
+            rows = ", ".join([f"('A{n}', '2026-12-21', 10)" for n in range(total)] +
+                             [f"('A{n}', '2026-12-22', 10)" for n in range(total - count)])
+            world = World(self, extra_sql=(*_BAL_SQL, f"INSERT INTO bal VALUES {rows}"), extra_tables=("bal",))
+            _with_balances(world)
+            out = world.ask("What is the latest balance?")
+            self.assertIsNone(out.message_id, (total, out.answer_notes))
+            self.assertIn(str(10 * (total - count)), out.text)
+            note = next(note for note in out.answer_notes if note.kind == "stock_entities_missing")
+            self.assertEqual(dict(note.values), {"missing": count, "entities": total, "day": "2026-12-22"})
 
     def test_n9_3_latest_stock_notes_accounts_without_a_row_on_the_newest_day(self) -> None:
         # A=100, B=50 and C=10 on 12-21; the 12-22 load so far has only B=55. Before n9 "latest balance" was 55 for 2026-12-22
