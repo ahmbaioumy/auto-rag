@@ -18,6 +18,7 @@ from contextlib import closing
 from pathlib import Path
 
 from autorag.tests.fixtures import g2_discovery as g2
+from autorag.engine.join_evidence import table_name_score
 from autorag.testsupport.g2_fixture_driver import compare_g2_snapshots
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -360,7 +361,7 @@ class _StructureTests:
         self.assertLessEqual(pval, 0.001)
         self.assertGreaterEqual(len(b), 20)
         self.assertEqual(p["inclusion"], 1.0)
-        self.assertEqual(p["expected_label"], "inferred")  # inclusion 1.0, domain 25 >= 20, p <= alpha, no declared FK
+        self.assertIn(table_name_score(p["from"]["columns"][0], p["to"]["table"]), {2, 3, 4})
 
     def test_hand_chance_overlap_decoy_p(self) -> None:
         p = self._pair("chance_overlap_decoy")
