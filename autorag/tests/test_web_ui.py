@@ -670,7 +670,7 @@ class WebUiTests(unittest.TestCase):
         self.assertIn("1 Mar 2025 - 31 Mar 2025", card)
         self.assertNotIn("Apr 2025", card)  # the engine's end date is the first day outside the period
         local = datetime.fromisoformat("2026-12-23T10:05:09+00:00").astimezone()  # this computer's time
-        self.assertIn(local.strftime("%Y-%m-%d %H:%M"), card)
+        self.assertIn("{} {}".format(local.day, local.strftime("%b %Y, %H:%M")), card)
 
     def test_the_conversation_id_is_never_a_visible_field(self) -> None:
         self.login()
