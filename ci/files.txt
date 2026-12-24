@@ -1,0 +1,2 @@
+# Snapshot file list for ci/start-safe27 (from app-safe27 c1d150921448087eea0725f0bca374aa5a963d10)
+ALL
