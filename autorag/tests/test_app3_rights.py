@@ -124,18 +124,32 @@ class RightsInTheAnswerTests(unittest.TestCase):
         self.assertEqual((other.text, other.message_id), ("", "MSG-SEM-31"))  # forbidden reads like not existing
 
     def test_a_revoke_during_the_answer_releases_nothing(self) -> None:
-        world, auth = self.world()
-        real = world.connector.execute_query
+        """The revoke arrives after the k-th read, for every read the answer makes. An early one is told like a figure that does
+        not exist (T7); after the last read only the permission-changed refusal is right."""
+        world, _auth = self.world()
+        reads: list[str] = []
+        first = world.connector.execute_query
+        world.connector.execute_query = lambda sql, *args: (reads.append(sql), first(sql, *args))[1]  # type: ignore[method-assign]
+        self.assertIsNone(world.ask("What is AHT?").message_id)
+        self.assertTrue(reads)
+        for k in range(1, len(reads) + 1):
+            with self.subTest(revoked_after_read=k):
+                world, auth = self.world()
+                real = world.connector.execute_query
+                seen: list[str] = []
 
-        def revoke(sql: str, *args: object) -> list:
-            rows = real(sql, *args)
-            auth.revoke_resource("analyst", ["src/obs"])
-            return rows
+                def revoke(sql: str, *args: object, real=real, auth=auth, seen=seen, k=k) -> list:
+                    rows = real(sql, *args)
+                    seen.append(sql)
+                    if len(seen) == k:
+                        auth.revoke_resource("analyst", ["src/obs"])
+                    return rows
 
-        world.connector.execute_query = revoke  # type: ignore[method-assign]
-        out = world.ask("What is AHT?")
-        self.assertEqual(out.text, "")
-        self.assertIn(out.message_id, ("MSG-ACC-01", "MSG-ACC-02"))
+                world.connector.execute_query = revoke  # type: ignore[method-assign]
+                out = world.ask("What is AHT?")
+                self.assertEqual(out.text, "")
+                changed = ("MSG-ACC-01", "MSG-ACC-02")
+                self.assertIn(out.message_id, changed if k == len(reads) else (*changed, "MSG-SEM-31"))
 
 
 if __name__ == "__main__":

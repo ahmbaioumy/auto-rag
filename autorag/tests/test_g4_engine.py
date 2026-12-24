@@ -1433,9 +1433,10 @@ class EndToEndTests(unittest.TestCase):
 
     def test_a_year_is_read_without_a_fixed_century(self) -> None:
         world = World(self)
-        out = world.ask("What was AHT in December 2100?")
-        self.assertEqual((out.text, out.message_id, out.period), ("", "MSG-SEM-15", ("2100-12-01", "2101-01-01")))
-        self.assertEqual(world.ask("What was AHT in 2100?").period, ("2100-01-01", "2101-01-01"))
+        for question, start in (("What was AHT in December 2100?", "2100-12-01"), ("What was AHT in 2100?", "2100-01-01")):
+            out = world.ask(question)  # n10 point A: a period that has not started is refused with that reason
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
+            self.assertEqual([(note.kind, dict(note.values)["start"]) for note in out.answer_notes], [("period_in_future", start)])
         self.assertEqual(world.ask("What was AHT in 0000?").message_id, "MSG-SEM-01")  # outside the calendar: refused, no crash
 
 

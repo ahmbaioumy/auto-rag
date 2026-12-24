@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import sqlite3
 import unittest
+import warnings
 
 from autorag.engine import answer_engine as ae
 from autorag.engine import metric_builder as mb
@@ -80,16 +81,29 @@ class DemoQuestionTests(unittest.TestCase):
             18: ("What was total customer satisfaction in March 2025?", None, ae.MSG_NOTHING_FOUND),
             19: ("Why was total sales different in February 2025 than in January 2025?", None, ae.MSG_WHY_UNSUPPORTED),
         }
-        wrong = []
+        wrong, reads = [], {}
         for number, (question, figure, refusal) in cases.items():
+            before = len(world.sql)
             out = world.ask(question)
+            reads[number] = len(world.sql) - before
             right = (out.message_id == refusal and (figure is None and out.text == "" and bool(out.message)
                                                     or figure is not None and figure in out.text))
             print(f"DEMO | {number} | {question} | {out.text or out.message} {' '.join(out.note_texts)} | {out.message_id} | "
                   f"{'yes' if right else 'NO'}")
             if not right:
                 wrong.append(number)
+        warnings.warn(f"J4 queries per demo question (number: count), no limit: {reads}", stacklevel=1)  # shown by pytest -q
         self.assertEqual(wrong, [])
+        cat = world.engine._catalogue  # noqa: SLF001 - J3: no measure of the test database has unreadable dependencies
+        self.assertEqual([m.metric_id for m in cat.metrics
+                          if mb.dependencies(m, cat.model, parameters=cat.parameters) is None], [])
+
+    def test_a_plain_figure_over_all_dates_is_not_refused(self) -> None:
+        world = _shop(self)  # J2: a plain sum or ratio over a dated table must not be refused as "could not be checked"
+        for question in ("What is total sales?", "What is total units sold?", "What is average price per unit?",
+                         "What is stock on hand?"):
+            out = world.ask(question)
+            self.assertEqual(out.message_id, None, (question, out.note_texts))
 
 
 if __name__ == "__main__":

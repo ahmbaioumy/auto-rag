@@ -38,7 +38,7 @@ _RAW = {
     "definition_words": ["definition", "define", "meaning", "means"],
     "all_scope_words": ["overall"],
     "alternative_words": ["or"],
-    "why_question_words": ["why"],
+    "why_question_words": ["why"], "running_total_words": ["so far"],
     "count_nouns": ["ticket", "contact"],  # fix4: "contact" was missing, so the "per answered contact" case could never hold
     "qualifier_words": ["for"],
     "article_words": ["the"],

@@ -60,7 +60,6 @@ _PROPOSED = Path(__file__).resolve().parent.parent / "ui" / "strings.proposal.ya
 MSG_NO_LATEST = "MSG-SEM-40"  # a latest/now question and no period applied: no number
 MSG_COMPARE_PERIODS = "MSG-SEM-27"
 MSG_WHY_UNSUPPORTED = "MSG-SEM-28"
-MSG_TODAY_EMPTY = "MSG-SEM-29"
 # answer notes (n9); texts the kit does not carry are in the app's own strings file
 MSG_LATEST_AVAILABLE = "MSG-SEM-26"  # {requested_day} {latest_day}
 MSG_ROWS_AFTER_TODAY = "MSG-SEM-32"  # {today}
@@ -120,6 +119,7 @@ _PLAIN = frozenset({"MSG-ACC-01", "MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG
 _RELEASED, _REFUSED, _FAILED = "answer_released", "answer_refused", "answer_failed"
 _AUDIT_RULE = "CORE-MIX-01"
 _AUDIT_PROTOCOL = "SQLITE"
+_GROUP_LABELS = {"MSG-SEM-23": "MSG-SEM-60", "MSG-SEM-24": "MSG-SEM-61"}  # J6: id of the plan -> row label
 _ISO_DAY = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])")
 # a year-month ("2026-12") and a bare year ("2026"): not glued to a word, not part of a slash/dot/colon date or a longer number
 _YEAR_MONTH = re.compile(r"(?<![\w./:-])(\d{4})-(\d{2})(?![\w/:]|[.-]\d)")
@@ -224,6 +224,11 @@ def _period_text(out: Answer) -> str:
             period = get_message(_DEFAULT_PERIOD, period=period)
         return period
     return get_message(_ALL_DATES)
+
+
+def _group_label(label: str) -> str:
+    """J6: the words for the groups without a name and the groups not known when the app was set up."""
+    return get_message(_GROUP_LABELS[label]) if label in _GROUP_LABELS else label
 
 
 def _shown_value(value: object) -> object:
@@ -630,11 +635,6 @@ class AnswerEngine:
 
     @staticmethod
     def _worded(out: Answer) -> Answer:
-        if out.message_id == MSG_NO_DATA:
-            latest = next((dict(note.values).get("latest_day") for note in out.answer_notes
-                           if note.kind == "latest_available_day"), None)
-            if latest:
-                out = replace(out, message=get_message(MSG_TODAY_EMPTY, latest_day=latest))
         if not out.message and out.message_id in _PLAIN:
             out = replace(out, message=get_message(out.message_id))
         elif not out.message and out.message_id:  # any other catalogue id (e.g. a G5 freshness id): its text when it needs no field
@@ -723,6 +723,10 @@ class AnswerEngine:
             planned = tuple(dict.fromkeys(r for _, built in builds for r in built.resources))
             if not planned or not self._gate.check(principal_id, planned).allowed:
                 raise _Stop(self._nothing_found(route.kind, question, principal_id))
+        if builds and (stale := self._stale(handoff)) is not None:  # before any probe reads the data of a stale source
+            raise _Stop(Answer(route.kind, message_id=stale))
+        if builds and period is None and language.load().asks_for_running_total(question):  # "so far" is not the newest day
+            raise _Stop(Answer(route.kind, message_id=MSG_NO_LATEST))
         if builds and period is None and language.load().asks_for_latest(question):
             groups = self._probe_groups(route, builds, principal_id, None, filters)
             newest = self._newest_day(groups)
@@ -1465,11 +1469,20 @@ class AnswerEngine:
         if not days:
             return None
         shown = sorted(set(days.values()))
+        # J1: only the "last value" kind of a stock belongs to one day. A first or average value needs the whole period, so it
+        # is neither narrowed nor announced as "the value of that day"; grouped by a date, every step keeps its own days
+        ids = {measure for _, sources in inside for source in sources or () if source.entities for measure, _ in source.measures}
+        if any(m.id in ids and m.additivity in ("semi_additive:first", "semi_additive:avg") for m in self._catalogue.model.measures):
+            self._stock_coverage(route, self._probe_groups(route, builds, principal_id, None, filters), days, call)
+            return None
+        times = {(t.name, t.time_column) for t in self._catalogue.model.tables if t.time_column}
+        by_date = any(d.id in call.group_by and ((d.table, d.column) in times or "date" in (d.column_type or "").lower())
+                      for d in self._catalogue.model.dimensions)
         if period is None or period[1] - period[0] > _dt.timedelta(days=1) or len(shown) > 1:
             call.probe_notes.extend(AnswerNote("stock_day", (("day", day.isoformat()),), MSG_STOCK_DAY) for day in shown)
         self._stock_coverage(route, self._probe_groups(route, builds, principal_id, None, filters), days, call)
         every_stock = all(sources is not None and all(source.entities for source in sources) for _, sources in inside)
-        return (shown[0], shown[-1] + _dt.timedelta(days=1)) if every_stock else None
+        return (shown[0], shown[-1] + _dt.timedelta(days=1)) if every_stock and not by_date else None
 
     def _no_rows(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                  period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:
@@ -1562,7 +1575,7 @@ class AnswerEngine:
         # PM ruling: at most `answer.note_name_limit` names, then "and N more" (a long list is no sentence a user reads)
         lang, names = language.load(), sorted(partial)
         limit = int(self._service.engine_setting("answer", "note_name_limit"))
-        shown = ", ".join(lang.show_words([name], lambda text: text) for name in names[:limit])
+        shown = ", ".join(lang.show_words([_group_label(name)], lambda text: text) for name in names[:limit])
         if len(names) > limit:
             shown = get_message(MSG_AND_MORE, names=shown, count=len(names) - limit)
         return (AnswerNote("partial_groups", (("groups", shown),), MSG_PARTIAL_GROUPS),)
@@ -1928,6 +1941,8 @@ class AnswerEngine:
             bound = av.bind([row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))], metric_id=spec.metric_id, unit=spec.unit,
                             label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
                             certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
+            if call.group_by:  # J6: the row label a user reads is words, never the id the plan marks such a group with
+                bound = [replace(claim, label=_group_label(claim.label)) for claim in bound]
             if call.group_by and len(builds) > 1:  # n10 point E: several measures in one breakdown: measure AND group on every number
                 bound = [replace(claim, label=get_message(MSG_MEASURE_GROUP, measure=label, group=claim.label)) for claim in bound]
             claims += bound

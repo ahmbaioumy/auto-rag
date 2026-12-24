@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import html
+import re
 import unittest
 
 from fastapi.testclient import TestClient
@@ -79,6 +80,20 @@ class PageTests(unittest.TestCase):
         for group, value in (("Tier1", "10"), ("Tier2", "5")):
             self.assertRegex(card, rf"{group}\D{{0,200}}(?<!\d){value}(?!\d)")
 
+    def test_groups_without_a_name_and_new_groups_are_named_in_words(self) -> None:
+        rows = (("R3", "2026-12-04", "NewSinceBuild", 7, 700, 1, 1), ("R4", "2026-12-04", "", 9, 900, 1, 1))
+        card, out = self._page(te.World(self, rows=rows), "answered contacts by team")
+        self.assertIsNone(out.message_id, card)
+        for label, value in (("(no group name)", "9"), ("(group not known yet)", "7")):
+            self.assertRegex(card, rf"{re.escape(label)}\D{{0,200}}(?<!\d){value}(?!\d)")
+        self.assertNotIn("MSG-SEM-2", out.text + card)
+
+    def test_today_without_data_names_the_latest_day_once_in_the_shown_date_form(self) -> None:
+        card, out = self._page(te.World(self), "What is answered contacts today?")
+        self.assertEqual(out.message_id, "MSG-SEM-15", card)
+        self.assertEqual(card.count("3 December 2026"), 1, card)
+        self.assertNotIn("2026-12-03", card)
+
     def test_two_measures_in_a_breakdown_name_measure_and_group(self) -> None:
         card, out = self._page(te.World(self), "answered contacts and QA score by team")
         self.assertIsNone(out.message_id, card)
@@ -98,9 +113,31 @@ class PageTests(unittest.TestCase):
         self.assertIn("21 Dec 2026", card)
 
     def test_a_stock_with_accounts_missing_on_the_newest_day_is_refused_with_the_reason(self) -> None:
-        world = self._balances("('A', '2026-12-20', 100), ('B', '2026-12-21', 50), ('B', '2026-12-22', 55)")
+        # n11 K4: a refusal only above answer.stock_missing_refuse_share (here 2 of 3); 1 of 2 gives the number with the note
+        card, out = self._page(self._balances("('A', '2026-12-20', 100), ('B', '2026-12-21', 50), ('B', '2026-12-22', 55)"),
+                               "What is the latest balance?")
+        self.assertEqual((out.message_id, out.text), (None, "Balance: 55"), card)
+        self._noted(out, "stock_entities_missing")
+        world = self._balances("('A', '2026-12-20', 100), ('C', '2026-12-20', 10), ('B', '2026-12-21', 50), "
+                               "('B', '2026-12-22', 55)")
         for question in ("What is the latest balance?", "What is balance on 2026-12-22?"):
             self._refused(world, question, "MSG-SEM-01")
+
+    def test_a_stock_over_several_days_is_never_answered_with_the_last_day_alone(self) -> None:
+        rows = "('A', '2026-12-20', 100), ('B', '2026-12-20', 50), ('A', '2026-12-21', 120), ('B', '2026-12-21', 60)"
+        for additivity, value in (("semi_additive:first", "150"), ("semi_additive:avg", "165")):  # J1: not 180, the last day
+            world = self._balances(rows)
+            catalogue = world.engine._catalogue  # noqa: SLF001
+            measures = tuple(dataclasses.replace(m, additivity=additivity) if m.id == "balance" else m
+                             for m in catalogue.model.measures)
+            world.engine._catalogue = dataclasses.replace(catalogue, model=dataclasses.replace(catalogue.model, measures=measures))
+            card, out = self._page(world, "What is balance in December 2026?")
+            if out.message_id is None:  # right value or refused
+                self.assertIn(value, out.text, (additivity, card))
+                self.assertNotIn("180", out.text, additivity)
+                self.assertNotIn("stock_day", {note.kind for note in out.answer_notes}, additivity)
+        card, out = self._page(self._balances(rows), "What is balance by month in December 2026?")
+        self.assertEqual(out.text, "", card)
 
     # ---- periods and empty rows ----------------------------------------------------------------------------------------------
 
