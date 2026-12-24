@@ -1,0 +1,3 @@
+# Snapshot file list for ci/loop-1-2 (from loop-build c7f55edd139d7335cdd8301220b3cee233858462)
+autorag/tests/test_loop_real_model.py
+autorag/tests/test_loop_control.py
