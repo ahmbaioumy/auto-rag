@@ -62,7 +62,11 @@ def _unfinished_route_search(e: JoinEdge) -> bool:
 def question_edges(edges: Sequence[JoinEdge], svc: ConfigService) -> list[JoinEdge]:
     """The relationships that need an answer from the owner (config `question_labels`, first label first)."""
     labels = [str(x) for x in _setting(svc, "question_labels")]
-    asked = [e for e in edges if e.trust_level in labels or _unfinished_route_search(e)]
+    asked = [
+        e for e in edges
+        if not (e.dropped and "not_asked_no_name_evidence" in e.corroboration_flags)
+        and (e.trust_level in labels or _unfinished_route_search(e))
+    ]
     return sorted(asked, key=lambda e: (labels.index(e.trust_level) if e.trust_level in labels else len(labels), e.from_table, e.to_table, e.rel_id))
 
 
