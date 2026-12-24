@@ -732,6 +732,31 @@ class EndToEndTests(unittest.TestCase):
         self.assertIsNone(same.message_id, same.answer_notes)
         self.assertIn("150", same.text)
 
+    def test_n12_f3_a_stock_by_a_date_column_is_refused_and_first_stock_has_no_missing_note(self) -> None:
+        # Sol join 3: snapshot is a date dimension; rows (A,21,10),(A,22,20). The last row per account was chosen over the whole
+        # period before grouping by date: only 22 December = 20 survived, 21 December = 10 disappeared. Now refused, also for a
+        # first or average stock (no test proves their steps)
+        for additivity in ("semi_additive:last", "semi_additive:first", "semi_additive:avg"):
+            world = World(self, extra_sql=(*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-21', 10), ('A', '2026-12-22', 20)"),
+                          extra_tables=("bal",))
+            _with_balances(world)
+            catalogue = world.engine._catalogue
+            model = dataclasses.replace(
+                catalogue.model, dimensions=(*catalogue.model.dimensions, mg.Dimension("snapshot", "bal", "day", column_type="date")),
+                measures=tuple(dataclasses.replace(m, additivity=additivity) if m.id == "balance" else m for m in catalogue.model.measures))
+            world.engine._catalogue = dataclasses.replace(catalogue, model=model)
+            out = world.ask("Show balance by snapshot", period=_PERIOD)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-46"), (additivity, out.answer_notes))
+        # a first stock over a period: the missing-items note (about the last day) is not attached
+        first = World(self, extra_sql=(*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-20', 100), ('B', '2026-12-20', 50), "
+                                                  "('A', '2026-12-21', 120)"), extra_tables=("bal",))
+        _with_balances(first)
+        catalogue = first.engine._catalogue
+        first.engine._catalogue = dataclasses.replace(catalogue, model=dataclasses.replace(catalogue.model, measures=tuple(
+            dataclasses.replace(m, additivity="semi_additive:first") if m.id == "balance" else m for m in catalogue.model.measures)))
+        out = first.ask("What is balance?", period=_PERIOD)
+        self.assertFalse(any(note.kind == "stock_entities_missing" for note in out.answer_notes), out.answer_notes)
+
     def test_n12_normal_stock_questions_still_answer(self) -> None:
         # one source, one day; the latest; a stock by group (branch): every one still gives its number
         sql = ("CREATE TABLE bal (account_id TEXT, day TEXT, branch TEXT, balance REAL)",
