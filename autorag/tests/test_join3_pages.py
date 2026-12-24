@@ -43,9 +43,9 @@ class PageTests(unittest.TestCase):
         app.state.bound_port = 8000
         client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
         origin = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
-        client.get("/login")
-        client.post("/login", data={"username": "alice", "password": "correct password", "csrf_token": client.cookies["csrf"]},
-                    headers={**origin, "Content-Type": "application/x-www-form-urlencoded"})
+        signed_in = wt.WebUiTests()  # the sign-in of the web tests, with their test user
+        signed_in.client = client
+        signed_in.login()
         page = client.post("/ask", data={"question": question, "csrf_token": client.cookies["csrf"]},
                            headers={**origin, "Content-Type": "application/x-www-form-urlencoded", "HX-Request": "true"}).text
         card = html.unescape(page.split("<article>", 1)[1].split("</article>", 1)[0].split("turn-answer", 1)[1])
