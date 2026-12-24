@@ -35,6 +35,7 @@ from autorag.engine.stop_errors import ModelAdapterError, ModelStoppedError
 
 KIND = "loop"
 FINISH = "finish"
+_SEARCH = "search_documents"
 _STEP_ORDER = ("thought", "tool", "args")  # the order the model writes them in: think, choose, fill
 _STEP_KEYS = frozenset(_STEP_ORDER)
 _PROMPT_KEY = "loop_system_prompt"
@@ -53,6 +54,7 @@ _REF = re.compile(r"\{(r\d+\.\d+)\}")
 _BRACES = re.compile(r"[{}]")
 _LIMIT_STEPS, _LIMIT_TIME, _LIMIT_QUERIES = "answer.max_llm_calls_per_question", "conversation.max_answer_sec", \
     "answer.max_queries_per_question"
+_LIMIT_THOUGHT = "answer.max_thought_chars"
 # LOOP-SPEC 2: the draft goes back ONCE; LOOP-SPEC 6: the cause reminder comes ONCE; S3: one repair try for a bad step
 
 # argument schema of every tool: name -> (required, optional), each argument with its JSON type
@@ -69,10 +71,29 @@ TOOL_ARGS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
 }
 
 
-def step_schema() -> dict[str, Any]:
-    """The reply the server's grammar allows for one step."""
-    return {"type": "object", "properties": {k: {"type": "string"} for k in _STEP_ORDER}, "required": list(_STEP_ORDER),
-            "additionalProperties": False}
+def _arg_schema(name: str, kind: type) -> dict[str, Any]:
+    if kind is _LIST:
+        return {"type": "array", "items": _object({"dimension": {"type": "string"}, "member": {"type": "string"}},
+                                                  ("dimension", "member"))}
+    if name == "unit":
+        return {"type": "string", "enum": [lt.DAY, lt.WEEK, lt.MONTH]}
+    return {"type": "string", "minLength": 1}
+
+
+def _object(properties: Mapping[str, Any], required: Sequence[str]) -> dict[str, Any]:
+    return {"type": "object", "properties": dict(properties), "required": list(required), "additionalProperties": False}
+
+
+def step_schema(tools: Sequence[str], max_thought_chars: int) -> dict[str, Any]:
+    """The replies the server's grammar allows for one step: one branch per offered tool, each with that tool's own argument
+    object. It only narrows what the model can write; `parse_step` and the tools check everything again."""
+    branches = []
+    for tool in tools:
+        required, optional = TOOL_ARGS[tool]
+        args = _object({k: _arg_schema(k, t) for k, t in {**required, **optional}.items()}, tuple(required))
+        values = ({"type": "string", "maxLength": max_thought_chars}, {"type": "string", "const": tool}, args)
+        branches.append(_object(dict(zip(_STEP_ORDER, values)), _STEP_ORDER))
+    return {"anyOf": branches}
 
 
 class LoopModel(Protocol):
@@ -129,6 +150,16 @@ class LoopSettings:
     @classmethod
     def from_config(cls, config: Any) -> "LoopSettings":
         return cls(int(config.get(_LIMIT_STEPS)), float(config.get(_LIMIT_TIME)), int(config.get(_LIMIT_QUERIES)))
+
+
+@dataclass(frozen=True)
+class StepLimits:
+    """How much one step of the model may write."""
+    max_thought_chars: int
+
+    @classmethod
+    def from_config(cls, config: Any) -> "StepLimits":
+        return cls(int(config.get(_LIMIT_THOUGHT)))
 
 
 @dataclass(frozen=True)
@@ -269,6 +300,9 @@ class AnswerLoop:
         thoughts: list[str] = []
         repair_available = bounce_available = reminder_available = True
         steps = 0
+        limits = StepLimits.from_config(self.e._config)  # noqa: SLF001
+        offered = [t for t in box.tools if t != _SEARCH or box.has_documents()] + [FINISH]
+        schema = step_schema(offered, limits.max_thought_chars)
         while steps < settings.max_steps:
             remaining = settings.max_seconds - (self._clock() - started)
             if remaining <= 0:
@@ -276,7 +310,7 @@ class AnswerLoop:
             steps += 1
             try:
                 reply = self.model.next_step(self._system, lt.dumps(transcript), deadline=self._clock() + remaining,
-                                             schema=step_schema())
+                                             schema=schema)
             except ModelStoppedError:
                 return self._limit(box, _LIMIT_TIME), steps, thoughts
             except ModelAdapterError:

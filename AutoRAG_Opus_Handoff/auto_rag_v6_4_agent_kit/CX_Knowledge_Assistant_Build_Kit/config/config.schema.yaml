@@ -2609,6 +2609,19 @@ answer:
     recommended: 12
     group: answer
     tier: Advanced
+  max_thought_chars:
+    type: int
+    default: 300
+    range:
+    - 50
+    - 2000
+    screen: Settings > Answers > Advanced
+    help: Longest note the AI may write before it chooses a tool.
+    admin_label: Max length of the AI's step note (characters)
+    description: Longest note the AI may write before it chooses a tool, to keep each step short.
+    recommended: 300
+    group: answer
+    tier: Advanced
   max_alternative_values:
     type: int
     default: 2

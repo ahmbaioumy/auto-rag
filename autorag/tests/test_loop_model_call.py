@@ -7,10 +7,12 @@ import json
 import time
 import unittest
 from typing import Any
+from unittest import mock
 
 import httpx
 
 from autorag.engine import answer_loop as al
+from autorag.engine import loop_tools as lt
 from autorag.engine.config import ConfigService, get_message
 from autorag.engine.model_adapter import LocalModelAdapter, ModelSlotConfig
 from autorag.engine.stop_errors import ModelAdapterError, ModelStoppedError
@@ -105,3 +107,33 @@ class OrderTests(unittest.TestCase):
         for branch in schema.get("anyOf", [schema]):
             self.assertEqual(list(branch["properties"]), ["thought", "tool", "args"])
             self.assertEqual(branch["required"], ["thought", "tool", "args"])
+
+
+class TypeTests(unittest.TestCase):
+    """A3: only the offered tools, a short thought, a real object of each tool's own arguments."""
+
+    def test_one_branch_per_offered_tool(self) -> None:
+        server = Server()
+        run_loop(self, server)
+        branches = sent_schema(server)["anyOf"]
+        tools = [b["properties"]["tool"]["const"] for b in branches]
+        self.assertEqual(sorted(tools), sorted(al.TOOL_ARGS))
+        query = branches[tools.index("query")]["properties"]
+        self.assertGreater(query["thought"]["maxLength"], 0)
+        self.assertEqual(query["args"]["type"], "object")
+        self.assertEqual(query["args"]["required"], ["measure", "period"])
+        self.assertEqual(sorted(query["args"]["properties"]), ["filters", "measure", "period"])
+        self.assertFalse(query["args"]["additionalProperties"])
+
+    def test_document_search_is_offered_only_with_documents(self) -> None:
+        server = Server()
+        with mock.patch.object(lt.Toolbox, "has_documents", return_value=False):
+            run_loop(self, server)
+        offered = [b["properties"]["tool"]["const"] for b in sent_schema(server)["anyOf"]]
+        self.assertIn("query", offered)
+        self.assertNotIn("search_documents", offered)
+
+    def test_an_object_reply_is_read_and_the_code_checks_stay(self) -> None:
+        self.assertEqual(al.parse_step({"thought": "", "tool": "explain", "args": {"measure": "QA"}}), ("explain", {"measure": "QA"}))
+        with self.assertRaises(al.StepError):
+            al.parse_step({"thought": "", "tool": "query", "args": {"sql": "SELECT 1"}})
