@@ -744,7 +744,12 @@ class EndToEndTests(unittest.TestCase):
                 measures=tuple(dataclasses.replace(m, additivity=additivity) if m.id == "balance" else m for m in catalogue.model.measures))
             world.engine._catalogue = dataclasses.replace(catalogue, model=model)
             out = world.ask("Show balance by snapshot", period=_PERIOD)
-            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-46"), (additivity, out.answer_notes))
+            if additivity == "semi_additive:avg":  # no average stock is planned at all, by a date or not: that refusal is first
+                self.assertEqual((out.text, out.message_id), ("", "MSG-GRD-07"), out.answer_notes)
+                plain = world.ask("What is balance?", period=_PERIOD)
+                self.assertEqual((plain.text, plain.message_id), ("", "MSG-GRD-07"), plain.answer_notes)
+            else:
+                self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-46"), (additivity, out.answer_notes))
         # a first stock over a period: the missing-items note (about the last day) is not attached
         first = World(self, extra_sql=(*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-20', 100), ('B', '2026-12-20', 50), "
                                                   "('A', '2026-12-21', 120)"), extra_tables=("bal",))
