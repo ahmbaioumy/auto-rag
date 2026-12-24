@@ -67,6 +67,7 @@ MSG_ROWS_AFTER_TODAY = "MSG-SEM-32"  # {today}
 MSG_NOT_CHECKABLE = "MSG-SEM-33"
 MSG_LATEST_UNCLEAR = "MSG-SEM-34"
 MSG_STOCK_MISSING = "MSG-SEM-35"  # {missing} {entities} {day}
+MSG_STOCK_DAYS_DIFFER = "MSG-SEM-45"  # {first} {last}: stock sources whose own days differ are not added up (n12 F2)
 MSG_ASK_PREVIOUS_DAY = "MSG-SEM-36"  # {day}
 MSG_RANGE_NOT_CHECKED = "MSG-SEM-37"
 MSG_NOTE_UNKNOWN = "MSG-SEM-38"
@@ -86,7 +87,7 @@ _NOTE_IDS = {
     "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
     "group_member_unknown": "MSG-SEM-24", "group_rows_limited": "MSG-SEM-25", "rows_after_today": MSG_ROWS_AFTER_TODAY,
     "check_not_possible": MSG_NOT_CHECKABLE, "latest_day_unclear": MSG_LATEST_UNCLEAR,
-    "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY,
+    "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY, "stock_days_differ": MSG_STOCK_DAYS_DIFFER,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
@@ -1479,6 +1480,9 @@ class AnswerEngine:
         if not days:
             return None
         shown = sorted(set(days.values()))
+        if len(shown) > 1:  # n12 F2: one plan can not read each source on its own day: refused, both days named, never a mix
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(AnswerNote(
+                "stock_days_differ", (("first", shown[0].isoformat()), ("last", shown[-1].isoformat())), MSG_STOCK_DAYS_DIFFER),)))
         # J1: only the "last value" kind of a stock belongs to one day. A first or average value needs the whole period, so it
         # is neither narrowed nor announced as "the value of that day"; grouped by a date, every step keeps its own days
         ids = {measure for _, sources in inside for source in sources or () if source.entities for measure, _ in source.measures}
