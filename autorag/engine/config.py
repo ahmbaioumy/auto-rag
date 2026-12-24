@@ -384,7 +384,7 @@ def _is_local_sqlite_file(conn: SqlConnectionItem) -> bool:
     """Accept only an explicit SQLite source backed by a local drive file."""
     if conn.dialect != "sqlite" or conn.server.strip().casefold() != "local":
         return False
-    if conn.port is not None or conn.username is not None or conn.password is not None:
+    if conn.port is not None or conn.username is not None:
         return False
     database = conn.database.strip()
     if not database or any(marker in database for marker in (";", "://", "?", "=")):

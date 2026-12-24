@@ -23,7 +23,7 @@ from autorag.engine.path_allow import PathRejectedError, validate_path
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
 _SQLITE = "sqlite"
-_PARENT_DIRECTORY_SEGMENT = ".."
+_PARENT_PATH_PART = ".."
 
 
 # message ids of the catalogue (the texts themselves live in the strings file)
@@ -31,6 +31,8 @@ MSG_NEED_SOURCE = "MSG-REP-CLI-need-source"
 MSG_FILE_MISSING = "MSG-REP-CLI-file-missing"
 MSG_SERVER_LOCKED = "MSG-REP-CLI-locked"
 MSG_SERVER_NOT_LOCAL = "MSG-REP-CLI-not-local"
+MSG_PATH_REFUSED = "UI-SOURCE-PATH-REFUSED"
+MSG_PATH_PROTECTED = "UI-SOURCE-PROTECTED-PATH"
 
 
 class SourceRefused(RuntimeError):
@@ -56,14 +58,14 @@ def source_id_of(entry: Mapping[str, Any]) -> str:
 def validate_sqlite_source_path(raw: str | Path, svc: ConfigService, *, data_root: Path | None,
                                 protected_roots: Sequence[Path] = ()) -> Path:
     raw_path = Path(raw)
-    if _PARENT_DIRECTORY_SEGMENT in raw_path.parts:
-        raise SourceRefused("UI-SOURCE-PATH-REFUSED")
+    if _PARENT_PATH_PART in raw_path.parts:
+        raise SourceRefused(MSG_PATH_REFUSED)
     try:
         candidate = validate_path(raw, base=data_root or Path.cwd(), allow_lan=False, svc=svc)
     except PathRejectedError as exc:
-        raise SourceRefused("UI-SOURCE-PATH-REFUSED") from exc
+        raise SourceRefused(MSG_PATH_REFUSED) from exc
     except (OSError, ValueError) as exc:
-        raise SourceRefused("UI-SOURCE-PATH-REFUSED") from exc
+        raise SourceRefused(MSG_PATH_REFUSED) from exc
     roots = (*protected_roots, *((data_root,) if data_root is not None else ()))
     for protected in roots:
         try:
@@ -71,7 +73,7 @@ def validate_sqlite_source_path(raw: str | Path, svc: ConfigService, *, data_roo
         except ValueError:
             continue
         else:
-            raise SourceRefused("UI-SOURCE-PROTECTED-PATH")
+            raise SourceRefused(MSG_PATH_PROTECTED)
     return candidate
 
 

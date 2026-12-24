@@ -66,6 +66,15 @@ model_adapter:
 audit:
   sentinel_no_port: 0
 
+# Words a database driver puts in its error text, by kind: the source test shows a plain message, never the driver's text.
+connection_errors:
+  login_markers:
+    default: ["login failed", "18456", "cannot open database", "authentication"]
+    topic: source_admin
+  certificate_markers:
+    default: ["certificate", "unknown ca", "hostname mismatch", "tls", "ssl"]
+    topic: source_admin
+
 sources_admin:
   connection_limit:
     default: 1

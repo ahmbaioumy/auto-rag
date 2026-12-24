@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -391,7 +392,7 @@ class SourcesController:
         query = search.casefold().strip()
         filtered = [row for row in rows if query in str(row["name"]).casefold()]
         page_size = int(self.svc.engine_setting("discovery_catalog", "catalog_page_rows"))
-        page_count = max(1, (len(filtered) + page_size - 1) // page_size)
+        page_count = max(1, math.ceil(len(filtered) / page_size))
         current_page = min(max(page, 0), page_count - 1)
         start = current_page * page_size
         selected = set(self.selected_for(ident))
@@ -411,7 +412,7 @@ class SourcesController:
         with self._lock:
             chosen = [str(name) for name in names]
             active = self.active_id()
-            if source_id == active:
+            if source_id and source_id == active:
                 try:
                     self.svc.save({"sources": {"selected_tables": chosen or [app_sources.NO_TABLES_SELECTED]}})
                 except Exception as exc:

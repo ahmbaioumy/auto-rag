@@ -3,6 +3,7 @@ when no user exists, binds 127.0.0.1, never logs a secret and stops cleanly. Unt
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import sqlite3
 import tempfile
@@ -11,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 from autorag import app_main
 from autorag.engine.auth_store import InMemoryVault
@@ -157,7 +159,7 @@ class AppMainTests(unittest.TestCase):
 
         db = self.root.parent / (self.root.name + "-crashed-build.sqlite")
         self.addCleanup(lambda: db.unlink(missing_ok=True))
-        with sqlite3.connect(db) as connection:
+        with contextlib.closing(sqlite3.connect(db)) as connection, connection:
             connection.execute("CREATE TABLE calls (call_id INTEGER PRIMARY KEY, handled INTEGER)")
         entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})
@@ -176,7 +178,7 @@ class AppMainTests(unittest.TestCase):
     def test_real_startup_answers_pin_the_restored_previous_generation(self) -> None:
         db = self.root.parent / (self.root.name + "-previous-build.sqlite")
         self.addCleanup(lambda: db.unlink(missing_ok=True))
-        with sqlite3.connect(db) as connection:
+        with contextlib.closing(sqlite3.connect(db)) as connection, connection:
             connection.execute("CREATE TABLE calls (call_id INTEGER PRIMARY KEY, handled INTEGER)")
         entry = {"id": "cc_poc", "dialect": "sqlite", "server": "local", "database": str(db)}
         cfg = _with(self.svc.load(), sources={"sql_connections": [entry]})

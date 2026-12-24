@@ -22,6 +22,12 @@ KIT_CONFIG_DIR = (
 )
 
 
+
+def _metadata(section: str, key: str) -> dict:
+    """The declaration of an engine setting (the service itself hands out the value only)."""
+    document = yaml.safe_load((REPO_ROOT / "autorag" / "config" / "g1_config.yaml").read_text(encoding="utf-8"))
+    return document[section][key]
+
 class TestConfigService(unittest.TestCase):
     def test_max_empty_value_share_defaults_to_five_percent(self) -> None:
         self.assertEqual(ConfigService().engine_setting("answer", "max_empty_value_share"), 0.05)
@@ -63,7 +69,9 @@ class TestConfigService(unittest.TestCase):
             service.save({"sources": {"sql_connections": [{"id": "sales", "dialect": "sql_server",
                                                               "server": "localhost", "database": "sales",
                                                               "username": "reader", "credential_id": "new-ref"}]}})
-            self.assertNotIn("password", target.read_text(encoding="utf-8"))
+            written = target.read_text(encoding="utf-8")  # other settings have "password" in their names
+            self.assertNotIn("old-secret", written)
+            self.assertNotIn("password", yaml.safe_load(written)["sources"]["sql_connections"][0])
             self.assertFalse(service.legacy_connection_password_seen)
 
     def test_kit_schema_matches_its_manifest_hash(self) -> None:
@@ -75,14 +83,14 @@ class TestConfigService(unittest.TestCase):
     def test_source_progress_poll_is_a_named_setting_with_recommendation_range_and_topic(self) -> None:
         for name in ("progress_poll", "connection_limit"):
             with self.subTest(name=name):
-                setting = self.service.engine_setting("sources_admin", name)
+                setting = _metadata("sources_admin", name)
                 self.assertEqual(setting["default"], setting["recommended"])
                 self.assertGreaterEqual(setting["default"], setting["range"][0])
                 self.assertLessEqual(setting["default"], setting["range"][1])
                 self.assertEqual(setting["topic"], "source_admin")
 
     def test_shutdown_wait_is_a_named_setting_with_recommendation_range_and_topic(self) -> None:
-        setting = self.service.engine_setting("app_main", "build_shutdown_wait_seconds")
+        setting = _metadata("app_main", "build_shutdown_wait_seconds")
         self.assertEqual(setting["default"], setting["recommended"])
         self.assertGreaterEqual(setting["default"], setting["range"][0])
         self.assertLessEqual(setting["default"], setting["range"][1])

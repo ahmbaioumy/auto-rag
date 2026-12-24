@@ -15,7 +15,7 @@ def connection_result(result: Mapping[str, Any]) -> str:
     code = str(result.get("error_code") or "")
     if code in {"LOGIN_FAILED", "AUTH", "AUTHENTICATION_FAILED"}:
         return "UI-SOURCE-TEST-CREDENTIALS"
-    if code in {"CERTIFICATE", "CERTIFICATE_VERIFY_FAILED", "TLS_CERTIFICATE"}:
+    if code in {"CERTIFICATE", "CERTIFICATE_VERIFY_FAILED", "TLS_CERTIFICATE", "TLS"}:
         return "UI-SOURCE-TEST-CERTIFICATE"
     if code in {"WRITE", "READ_ONLY_NOT_ENFORCED", "WRITE_PERMISSION"}:
         return "UI-SOURCE-TEST-WRITE"
@@ -138,7 +138,8 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     ).format(
         t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"), t("UI-SOURCE-SQL-LOCAL-ONLY"),
         t("UI-SOURCE-STEP-1"), t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
-        ("<p role=\"status\">{}</p>".format(t(str(state["test_result"]))) if state.get("test_result") else "") + "".join(cards),
+        ("<p role=\"status\">{}</p>".format(t(str(state["test_result"]))) if state.get("test_result") else "")
+        + ("<p role=\"status\">{}</p>".format(t("UI-SOURCE-SAVED")) if state.get("saved") else "") + "".join(cards),
         t("UI-SOURCE-KIND-SQL"), sql_form, t("UI-SOURCE-KIND-SQLITE"), sqlite_form,
         t("UI-SOURCE-STEP-2"), t("UI-SOURCE-STEP-CHOOSE"), t("UI-SOURCE-STATUS-CHOOSE"), cannot_choose,
         t("UI-SOURCE-CONNECTION-TO-USE"), connection_options, t("UI-SOURCE-SEARCH"), escape(search), t("UI-SOURCE-SEARCH-BUTTON"),
