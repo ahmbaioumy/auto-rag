@@ -176,3 +176,28 @@ class LengthTests(unittest.TestCase):
         server = Server(500, json.dumps({"thought": "t", "tool": "query", "args": {"measure": "ANSWERED", "period": "2026-12-01"}}),
                         json.dumps({"thought": "t", "tool": "finish", "args": {"text": "{r1.1}"}}))
         self.assertIsNone(run_loop(self, server).answer.message_id)
+
+
+class EmptyTextTests(unittest.TestCase):
+    """A5: "here are the figures" never stands without a figure."""
+
+    def test_no_heading_without_figures(self) -> None:
+        for server, message_id in ((Server(500, 500), "MSG-LOOP-03"), (Server(_GOOD, _GOOD), "MSG-LOOP-03")):
+            answer = run_loop(self, server).answer
+            self.assertEqual((answer.message_id, answer.text), (message_id, ""))
+            self.assertEqual(answer.message, get_message("MSG-LOOP-21"))
+
+    def test_limit_and_table_without_figures(self) -> None:
+        with mock.patch.object(al.LoopSettings, "from_config", return_value=al.LoopSettings(1, 500.0, 5)):
+            answer = run_loop(self, Server()).answer
+        self.assertNotIn(":", answer.message[-1:])
+        self.assertIn("No figure was found", answer.message)
+        bad = json.dumps({"thought": "t", "tool": "finish", "args": {"text": "It was 9."}})
+        answer = run_loop(self, Server(bad, bad)).answer
+        self.assertEqual(answer.text, get_message("MSG-LOOP-22"))
+
+    def test_figures_keep_their_heading(self) -> None:
+        query = json.dumps({"thought": "t", "tool": "query", "args": {"measure": "ANSWERED", "period": "2026-12-01"}})
+        answer = run_loop(self, Server(query, query)).answer
+        self.assertEqual(answer.message, get_message("MSG-LOOP-03"))
+        self.assertIn("14", answer.text)

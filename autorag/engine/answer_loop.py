@@ -43,6 +43,7 @@ _SCHEMA_NAME = "loop_step"
 MSG_NUMBER, MSG_LIMIT, MSG_STOPPED, MSG_UNKNOWN_REF = "MSG-LOOP-01", "MSG-LOOP-02", "MSG-LOOP-03", "MSG-LOOP-04"
 MSG_CLAIM, MSG_NO_DOCS, MSG_BAD_STEP, MSG_TABLE = "MSG-LOOP-05", "MSG-LOOP-06", "MSG-LOOP-07", "MSG-LOOP-08"
 MSG_PERIODS, MSG_NEWEST, MSG_ALL_ASSUMED = "MSG-LOOP-14", "MSG-LOOP-15", "MSG-LOOP-16"
+MSG_LIMIT_NONE, MSG_STOPPED_NONE, MSG_TABLE_NONE = "MSG-LOOP-20", "MSG-LOOP-21", "MSG-LOOP-22"  # never a heading without figures
 WHY_FIELDS, WHY_UNKNOWN_TOOL = "fields", "unknown_tool"
 WHY_ARGS_NOT_JSON, WHY_ARGS_NOT_OBJECT = "args_not_json", "args_not_object"
 WHY_ARGS_KEYS, WHY_ARGS_TYPES = "args_keys", "args_types"
@@ -380,19 +381,22 @@ class AnswerLoop:
         return [c.statement(self._settings) for c in box.s.cells.values() if self._cell_ok(c, box)]
 
     def _limit(self, box: lt.Toolbox, which: str) -> ae.Answer:
-        message = _message(MSG_LIMIT, limit=self.e._service.setting_label(which))  # noqa: SLF001
-        return self._data_answer(box, "\n".join(self._lines(box)), list(box.s.cells.values()), message_id=MSG_LIMIT, message=message)
+        lines = self._lines(box)
+        message = _message(MSG_LIMIT if lines else MSG_LIMIT_NONE, limit=self.e._service.setting_label(which))  # noqa: SLF001
+        return self._data_answer(box, "\n".join(lines), list(box.s.cells.values()), message_id=MSG_LIMIT, message=message)
 
     def _stopped(self, box: lt.Toolbox) -> ae.Answer:
-        return self._data_answer(box, "\n".join(self._lines(box)), list(box.s.cells.values()), message_id=MSG_STOPPED,
-                                 message=_message(MSG_STOPPED))
+        lines = self._lines(box)
+        return self._data_answer(box, "\n".join(lines), list(box.s.cells.values()), message_id=MSG_STOPPED,
+                                 message=_message(MSG_STOPPED if lines else MSG_STOPPED_NONE))
 
     def _refused(self, box: lt.Toolbox) -> ae.Answer:
-        return self._data_answer(box, "", [], message_id=MSG_STOPPED, message=_message(MSG_STOPPED))
+        return self._data_answer(box, "", [], message_id=MSG_STOPPED, message=_message(MSG_STOPPED_NONE))
 
     def _table(self, box: lt.Toolbox) -> ae.Answer:
         lines = self._lines(box)
-        return self._data_answer(box, "\n".join([_message(MSG_TABLE), *lines]), list(box.s.cells.values()))
+        text = "\n".join([_message(MSG_TABLE), *lines]) if lines else _message(MSG_TABLE_NONE)
+        return self._data_answer(box, text, list(box.s.cells.values()))
 
     # ---- finish -----------------------------------------------------------------------------------------------------------
 
