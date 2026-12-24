@@ -611,9 +611,9 @@ class LocalModelAdapter:
                                 active_socket.close()
                             except OSError:
                                 pass
-                        active_client = request_client_box[0]  # after the socket: closing the client first waits for the read
+                        active_client = request_client_box[0]  # closing it can wait for the read: never make the question wait
                         if active_client is not None:
-                            active_client.close()
+                            threading.Thread(target=active_client.close, name="model-response-close", daemon=True).start()
                         join_budget = call_timeout
                         if deadline is not None:
                             join_budget = max(0.0, min(join_budget, deadline - time.monotonic()))

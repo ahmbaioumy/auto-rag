@@ -639,8 +639,9 @@ class AnswerLoop:
             words = language.load()
             scope_words = (*words.all_scope_words, _loop_text("LOOP-WORD-ALL"), _loop_text("LOOP-WORD-EVERY"))
             dimensions = [dimension for dimension in box.cat.model.dimensions
-                          if language.phrase_spans(question, [dimension.id,
-                                                              *box.cat.dimension_aliases.get(dimension.id, ())])]
+                          if language.phrase_spans(question, [
+                              form for name in (dimension.id, *box.cat.dimension_aliases.get(dimension.id, ()))
+                              for form in (name, f"{name}s")])]  # "all sites" names the dimension too
             if language.phrase_spans(question, scope_words) and dimensions:
                 return _loop_text("LOOP-ASK-RESOLVED-ALL")
         return ""
