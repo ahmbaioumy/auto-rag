@@ -969,6 +969,20 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-15"), question)
         self.assertEqual(world.ask("What was answered contacts in November 2026?").text, "Answered contacts: 0 contacts")  # SUM = 0
 
+    def test_n9_1_every_division_in_the_formula_gets_the_empty_row_check(self) -> None:
+        # points is empty in 1 of 3 rows (33%, above the 5% setting). The division sits under a minus, a multiplication or ABS:
+        # before n9 only a division at the very top was checked, so these figures were shown without any note
+        extra = (mb.MetricSpec("QA_GAP", "v", "1 - SUM(points) / SUM(possible)", None, ("QA gap",), "", "QA gap"),
+                 mb.MetricSpec("QA_PCT", "v", "SUM(points) / SUM(possible) * 100", None, ("QA points",), "", "QA points"),
+                 mb.MetricSpec("QA_ABS", "v", "ABS(SUM(points) / SUM(possible))", None, ("QA size",), "", "QA size"))
+        world = World(self, rows=(("R3", "2026-12-04", "Tier1", 4, 100, None, 50),), extra_metrics=extra)
+        for question in ("What is QA gap?", "What is QA points?", "What is QA size?"):
+            out = world.ask(question)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
+            note = next((note for note in out.answer_notes if note.kind == "ratio_empty_rows"), None)
+            self.assertIsNotNone(note, question)
+            self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-20", {"numerator": 1, "denominator": 0}), question)
+
     def test_ratio_with_a_small_measurable_empty_share_is_answered_with_structured_counts(self) -> None:
         rows = tuple((f"R{i}", "2026-12-04", "Tier1", 4, 100, None if i == 0 else 25, 50) for i in range(30))
         world = World(self, rows=rows)
