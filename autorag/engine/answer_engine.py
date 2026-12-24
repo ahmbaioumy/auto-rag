@@ -35,6 +35,7 @@ from autorag.engine import policy_gate as pg
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine.audit import AuditStore, release_rows
+from autorag.engine.periods import included_days
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore
@@ -138,8 +139,8 @@ def _filters_text(out: Answer) -> str:
 
 def _period_text(out: Answer) -> str:
     if out.period:
-        start, end = (_dt.date.fromisoformat(d) for d in out.period)
-        period = f"{start.isoformat()} - {(end - _dt.timedelta(days=1)).isoformat()}"
+        first, last = included_days(*out.period)
+        period = f"{first} - {last}"
         if out.period_default:  # never say "all dates" or hide that the app chose the period
             period = get_message(_DEFAULT_PERIOD, period=period)
         return period

@@ -66,6 +66,9 @@ table { border-collapse: collapse; width: 100%; background: var(--surface); }
 th, td { text-align: left; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
 td { font-variant-numeric: tabular-nums; }
 
+.notice { background: var(--warn-soft); border-radius: .5rem; padding: .5rem .9rem; }
+
 .setting { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; margin: 1rem 0; padding: 1rem 1.25rem; }
 .setting dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; color: var(--muted); }
 .setting dd { margin: 0; }
+.setting-value { display: none; } /* the field below shows the same value */

@@ -6,6 +6,7 @@ import re
 import time
 import unittest
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -13,7 +14,9 @@ import httpx
 import yaml
 from fastapi.testclient import TestClient
 
-from autorag.engine.auth_session import AuthError
+from autorag.engine.auth_session import AuthError, SessionTokenCodec
+from autorag.engine.config import ConfigService
+from autorag.engine.periods import included_days
 from autorag.ui.server import _text, create_app, serve
 
 
@@ -40,6 +43,10 @@ class Claims:
     principal_id: str
     session_generation: int
     issued_at: int
+    token_id: str = ""
+
+
+_ISSUED: dict[str, int] = {}  # token -> its one issue time (set at sign-in; the real codec carries it inside the token)
 
 
 class Sessions:
@@ -49,7 +56,7 @@ class Sessions:
     def peek(self, token: str) -> Claims:
         if not token.startswith("valid-token-"):
             raise AuthError("MSG-ACC-01", "denied")
-        return Claims("alice", 1, int(time.time()) + int(token.rsplit("-", 1)[1]))
+        return Claims("alice", 1, _ISSUED.setdefault(token, int(time.time())), token)
 
     def verify(self, token: str, *, current_generation: int) -> Claims:
         claims = self.peek(token)
@@ -77,7 +84,9 @@ class Auth:
         if (principal_id, password) != ("alice", "correct password"):
             raise AuthError("MSG-ACC-01", "denied")
         self.sequence += 1
-        return "valid-token-{}".format(self.sequence)
+        token = "valid-token-{}".format(self.sequence)
+        _ISSUED[token] = int(time.time())
+        return token
 
     def must_change_password(self, principal_id: str) -> bool:
         return False
@@ -287,6 +296,93 @@ class WebUiTests(unittest.TestCase):
         self.assertEqual(other.get("/chat", headers={"Host": "localhost:8000"}).status_code, 200)
         self.assertNotEqual(copied, other_token)
 
+    def test_logout_still_holds_when_the_clock_has_moved(self) -> None:
+        copied = self.login()
+        other = TestClient(self.app, base_url="http://localhost:8000", follow_redirects=False)
+        self.login(other)
+        self.client.post("/logout", data={"csrf_token": self.client.cookies["csrf"]}, headers=self.headers())
+        later = time.time() + 5
+        with mock.patch("time.time", return_value=later):
+            self.client.cookies.set("session", copied, domain="127.0.0.1", path="/")
+            self.assertEqual(self.client.get("/chat").headers["location"], "/login")
+            self.assertEqual(other.get("/chat", headers={"Host": "localhost:8000"}).status_code, 200)
+
+    def test_logout_with_the_real_session_class_refuses_only_the_copied_session(self) -> None:
+        svc = ConfigService()
+        codec = SessionTokenCodec(b"k" * 32, svc.load(), config_service=svc)
+
+        class RealSessions(Auth):
+            def sign_in(self, principal_id: str, password: str) -> str:
+                return codec.issue(principal_id, 1)
+
+            def validate(self, token: str, *, for_password_change: bool = False) -> object:
+                return codec.verify(token, current_generation=1)
+
+        app = create_app(Config(), RealSessions(), codec, Answers())
+        app.state.bound_port = 8000
+        first = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+        second = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+        copied, kept = self.login(first), self.login(second)
+        self.assertNotEqual(copied, kept)
+        first.post("/logout", data={"csrf_token": first.cookies["csrf"]}, headers=self.headers())
+        first.cookies.set("session", copied, domain="127.0.0.1", path="/")
+        self.assertEqual(first.get("/chat").headers["location"], "/login")
+        self.assertEqual(second.get("/chat").status_code, 200)
+
+    def test_the_period_names_the_last_included_day_for_a_month_a_year_and_one_day(self) -> None:
+        self.login()
+        for period, shown in ((("2025-03-01", "2025-04-01"), "From 2025-03-01 through 2025-03-31"),
+                              (("2025-01-01", "2026-01-01"), "From 2025-01-01 through 2025-12-31"),
+                              (("2024-02-28", "2024-03-01"), "From 2024-02-28 through 2024-02-29"),
+                              (("2025-03-05", "2025-03-06"), "2025-03-05")):
+            with self.subTest(period=period):
+                self.answers.answer = {"text": "things: 7", "period": period}
+                page = self._ask_htmx("how many").text
+                self.assertIn("<dd>{}</dd>".format(shown), page.split("<article>")[-1])
+                self.assertEqual(included_days(*period)[1], shown[-10:])
+
+    def test_numbers_get_thousands_separators_and_times_are_readable(self) -> None:
+        self.login()
+        self.answers.answer = {"text": "things: 52786", "reading_time": "2026-12-24T01:50:51+00:00"}
+        page = self._ask_htmx("how many").text
+        self.assertIn('<span class="number-value">52,786</span>', page)
+        self.assertRegex(page, r"<dd>2026-12-2\d \d\d:\d\d</dd>")
+        self.assertNotIn("T01:50:51", page)
+        for raw_text, shown in (("things: -1234567.5", "-1,234,567.5"), ("share: 15.3879", "15.3879"), ("n: 999", "999")):
+            self.answers.answer = {"text": raw_text}
+            self.assertIn('<span class="number-value">{}</span>'.format(shown), self._ask_htmx("how many").text)
+
+    def test_a_server_fault_shows_a_card_that_does_not_blame_sign_in(self) -> None:
+        self.login()
+        self.answers.fail = True
+        for htmx in (True, False):
+            headers = {**self.headers(), **({"HX-Request": "true"} if htmx else {})}
+            result = self.client.post("/ask", data={"question": "x", "csrf_token": self.client.cookies["csrf"]}, headers=headers)
+            self.assertEqual(result.status_code, 500)
+            self.assertIn('class="error-card" role="alert"', result.text)
+            self.assertIn(_STRINGS["UI-ERROR-WHY-SERVER"], result.text)
+            self.assertNotIn(_STRINGS["UI-ERROR-WHY-GENERIC"], result.text)
+            self.assertEqual(not htmx, 'aria-label="Main navigation"><a href="/chat" aria-current="page">' in result.text)
+
+    def test_a_fault_outside_the_answer_call_is_a_card_too(self) -> None:
+        self.login()
+        with mock.patch.object(self.app.state.history, "for_principal", side_effect=RuntimeError("inner secret")):
+            result = self.client.get("/chat")
+        self.assertEqual(result.status_code, 500)
+        self.assertIn('class="error-card"', result.text)
+        self.assertNotIn("inner secret", result.text)
+
+    def test_after_a_password_change_the_sign_in_page_says_why(self) -> None:
+        self.login()
+        token = self.client.cookies["csrf"]
+        fields = {"csrf_token": token, "current_password": "old", "password": "new", "confirm": "new"}
+        with mock.patch.object(self.auth, "change_password_with_token",
+                               side_effect=lambda *args: setattr(self.auth, "generation", 2)):
+            changed = self.client.post("/password-change", data=fields, headers=self.headers())
+        self.assertEqual(changed.headers["location"], "/login?notice=password-changed")
+        self.assertIn(_STRINGS["UI-PASSWORD-CHANGED"], self.client.get(changed.headers["location"]).text)
+        self.assertNotIn(_STRINGS["UI-PASSWORD-CHANGED"], self.client.get("/login").text)
+
     def test_status_unknown_without_provider_and_uses_injected_provider(self) -> None:
         self.login()
         unknown = self.client.get("/status")
@@ -379,7 +475,8 @@ class WebUiTests(unittest.TestCase):
         card = page[page.index('class="source-card"'):page.index("</dl>")]
         self.assertIn("2025-03-01 - 2025-03-31", card)
         self.assertNotIn("2025-04-01", card)  # the engine's end date is the first day outside the period
-        self.assertIn("2026-12-23 10:05", card)
+        local = datetime.fromisoformat("2026-12-23T10:05:09+00:00").astimezone()  # this computer's time
+        self.assertIn(local.strftime("%Y-%m-%d %H:%M"), card)
 
     def test_the_conversation_id_is_never_a_visible_field(self) -> None:
         self.login()

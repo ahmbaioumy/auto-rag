@@ -39,10 +39,11 @@ def _form(data: dict[str, Any], inner: str) -> str:
 
 
 def render_login(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
-    body = _form(data, _field("username", _t(catalog, "UI-USERNAME"), "text", data) +
+    body = '<p class="notice" role="status">{}</p>'.format(_e(data["notice"])) if data.get("notice") else ""
+    body += _form(data, _field("username", _t(catalog, "UI-USERNAME"), "text", data) +
                  _field("password", _t(catalog, "UI-PASSWORD"), "password", data) +
                  '<button type="submit">{}</button>'.format(_e(_t(catalog, "UI-SIGN-IN"))))
-    body += str(data.get("error_card", ""))
+    body = str(data.get("error_card", "")) + body  # the reason first, where it is seen on a small screen too
     return _page(data, shell, body)
 
 

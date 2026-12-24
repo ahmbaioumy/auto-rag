@@ -10,6 +10,7 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import parse_qs, urlsplit
@@ -23,8 +24,10 @@ from starlette.concurrency import run_in_threadpool
 
 from autorag.engine.auth_session import AuthError
 from autorag.engine.config import ConfigError
+from autorag.engine.periods import included_days
 from autorag.ui.pages import render_first_admin, render_login, render_password_change, render_status
 from autorag.ui.render import render_app_shell
+from autorag.tools.config_loader import own_copy, shared_yaml
 
 
 # Not "no-referrer": with it Chromium sends "Origin: null" on form posts, which _post_is_same_origin refuses.
@@ -103,7 +106,7 @@ def _text(config: Any, key: str, **values: Any) -> str:
         pass
     try:
         path = Path(__file__).with_name("strings.proposal.yaml")
-        catalogue = yaml.safe_load(path.read_text(encoding="utf-8"))
+        catalogue = shared_yaml(path)  # parsed once per file content; a changed file applies on the next call
         if isinstance(catalogue, dict) and key in catalogue:
             return str(catalogue[key]).format(**values)
     except (OSError, yaml.YAMLError, KeyError, IndexError, ValueError):
@@ -149,8 +152,7 @@ def _ui_setting(config: Any, section: str, key: str) -> Any:
     try:
         return config.engine_setting(section, key)
     except (KeyError, ConfigError):
-        settings = yaml.safe_load(Path(__file__).with_name("settings.proposal.yaml").read_text(encoding="utf-8"))
-        return settings[section][key]
+        return own_copy(shared_yaml(Path(__file__).with_name("settings.proposal.yaml"))[section][key])
 
 
 def _session_binding(sessions: Any, token: str) -> str:
@@ -194,6 +196,34 @@ def _answer_value(answer: Any, name: str, default: Any = "") -> Any:
     return getattr(answer, name, default)
 
 
+def _period_words(config: Any, start: str, end: str) -> str:
+    """The query's half-open period as the days that are in it; one day is named once."""
+    try:
+        first, last = included_days(start, end)
+    except ValueError:  # not ISO dates: say nothing rather than a wrong day
+        return ""
+    return first if first == last else _text(config, "UI-PERIOD-RANGE", start=first, end=last)
+
+
+def _local_time(value: str) -> str:
+    """An ISO time stamp as this computer's local date and time; anything else stays as written."""
+    try:
+        moment = datetime.fromisoformat(value) if "T" in value else None
+    except ValueError:
+        moment = None
+    if moment is None:
+        return value
+    return (moment.astimezone() if moment.tzinfo else moment).strftime("%Y-%m-%d %H:%M")
+
+
+def _grouped(number: str) -> str:
+    """52786 -> 52,786 (whole part only; the decimals stay as they are)."""
+    whole, dot, rest = number.partition(".")
+    if "," in whole:
+        return number
+    return re.sub(r"(?<=\d)(?=(\d{3})+(?!\d))", ",", whole) + dot + rest
+
+
 def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
     """Keep only fields rendered to the user; discard the original engine object."""
     raw_sources = _answer_value(answer, "sources", _answer_value(answer, "source_lines",
@@ -205,7 +235,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
     if not isinstance(raw_choices, (list, tuple)):
         raw_choices = [raw_choices]
     if isinstance(period_value, (list, tuple)) and len(period_value) == 2:
-        period = _text(config, "UI-PERIOD-RANGE", start=str(period_value[0]), end=str(period_value[1]))
+        period = _period_words(config, str(period_value[0]), str(period_value[1]))
     elif period_value is None:
         period = str(_answer_value(answer, "scope", ""))
     else:
@@ -314,7 +344,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if host_name.lower() not in {expected_host, "localhost"} or not port_ok:
             response: Response = _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
         else:
-            response = await call_next(request)
+            try:
+                response = await call_next(request)
+            except Exception as error:
+                response = _error_response(config_service, request, "UI-ANSWER-FAILED", 500,
+                                           reference=_log_fault(error))
         response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", _REFERRER_POLICY)
@@ -391,6 +425,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         cat = _catalog(config_service, ("UI-USERNAME", "UI-PASSWORD", "UI-SIGN-IN"))
         data = {"title": _text(config_service, "UI-SIGN-IN"), "action": "/login", "csrf_token": csrf,
                 "autocomplete": {"username": "username", "password": "current-password"}}
+        if request.query_params.get("notice") == "password-changed":
+            data["notice"] = _text(config_service, "UI-PASSWORD-CHANGED")
         result = response_html(render_login(data, cat, shell(False)))
         csrf_cookie(result, csrf)
         result.set_cookie("csrf_seed", seed, httponly=True, samesite="strict", secure=False, path="/")
@@ -413,7 +449,6 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             cat = _catalog(config_service, ("UI-USERNAME", "UI-PASSWORD", "UI-SIGN-IN"))
             info = {"title": _text(config_service, "UI-SIGN-IN"), "action": "/login", "csrf_token": csrf,
                     "autocomplete": {"username": "username", "password": "current-password"},
-                    "errors": {"password": _text(config_service, "UI-LOGIN-FAILED")},
                     "error_card": _error_card(config_service, "UI-LOGIN-FAILED")}
             result = response_html(render_login(info, cat, shell(False)), 401)
             csrf_cookie(result, csrf)
@@ -454,6 +489,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             auth_store.change_password_with_token(token, data.get("current_password", ""), data.get("password", ""))
         except AuthError:
             return _error_response(config_service, request, "UI-PASSWORD-CHANGE-FAILED", 400)
+        try:
+            identity(request)
+        except AuthError:  # the change ended this session: say why the sign-in page comes now
+            return RedirectResponse("/login?notice=password-changed", status_code=303)
         return RedirectResponse("/chat", status_code=303)
 
     @app.post("/logout")
@@ -573,12 +612,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             raw_answer = await run_in_threadpool(answers.ask, principal, ident, question)
             answer = _released_answer(raw_answer, config_service)
         except Exception as error:
-            reference = secrets.token_hex(8)
-            frame = traceback.extract_tb(error.__traceback__)[-1] if error.__traceback__ else None
-            logging.getLogger(__name__).error("Answer request failed ref=%s type=%s at=%s:%s", reference,
-                                              type(error).__name__, frame.name if frame else "unknown",
-                                              frame.lineno if frame else "unknown")
-            return _error_response(config_service, request, "UI-ANSWER-FAILED", 500, reference=reference)
+            return _error_response(config_service, request, "UI-ANSWER-FAILED", 500, reference=_log_fault(error))
         if not history.append(principal, ident, Turn(question, answer)):
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         is_htmx = _is_htmx(request)
@@ -606,7 +640,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 "source": str(_answer_value(source, "source", _answer_value(source, "name", unknown))),
                 "refresh_health": _text(config_service, "UI-SOURCE-STATUS",
                                          health=str(_answer_value(source, "health", unknown)),
-                                         last_reading_time=str(_answer_value(source, "last_reading_time", unknown))),
+                                         last_reading_time=_local_time(str(_answer_value(source, "last_reading_time", unknown)))),
             })
         data = {"title": _text(config_service, "UI-STATUS"), "sources": sources,
                 "engine_state": str(_answer_value(snapshot, "engine", unknown)),
@@ -627,16 +661,26 @@ def _escape(value: Any) -> str:
     return escape(str(value), quote=True)
 
 
-def _error_card(config: Any, message_key: str, *, script: bool = True, **values: Any) -> str:
+def _log_fault(error: BaseException) -> str:
+    """A reference number for the user and the log (kind and place only, never the question or a value)."""
+    reference = secrets.token_hex(8)
+    frame = traceback.extract_tb(error.__traceback__)[-1] if error.__traceback__ else None
+    logging.getLogger(__name__).error("Answer request failed ref=%s type=%s at=%s:%s", reference, type(error).__name__,
+                                      frame.name if frame else "unknown", frame.lineno if frame else "unknown")
+    return reference
+
+
+def _error_card(config: Any, message_key: str, *, script: bool = True, server_fault: bool = False, **values: Any) -> str:
     """`script=False` for a card swapped into the chat page, which already loads copy-details.js (no second click handler)."""
     message = _text(config, message_key, **values)
+    cause = "-SERVER" if server_fault else "-GENERIC"  # a fault of the app is never blamed on sign-in or rights
     return ('<section class="error-card" role="alert"><h1>{}</h1><p>{}</p>'
             '<h2>{}</h2><p>{}</p><h2>{}</h2><p>{}</p>'
             '<button type="button" data-copy-details="{}" data-copied="{}">{}</button>'
             '<span aria-live="polite"></span></section>' + (_COPY_SCRIPT if script else '')).format(
                 _escape(_text(config, "UI-ERROR-TITLE")), _escape(message),
-                _escape(_text(config, "UI-ERROR-WHY")), _escape(_text(config, "UI-ERROR-WHY-GENERIC")),
-                _escape(_text(config, "UI-ERROR-NEXT")), _escape(_text(config, "UI-ERROR-NEXT-GENERIC")),
+                _escape(_text(config, "UI-ERROR-WHY")), _escape(_text(config, "UI-ERROR-WHY" + cause)),
+                _escape(_text(config, "UI-ERROR-NEXT")), _escape(_text(config, "UI-ERROR-NEXT" + cause)),
                 _escape(message), _escape(_text(config, "UI-COPIED")), _escape(_text(config, "UI-COPY-DETAILS")))
 
 
@@ -647,9 +691,11 @@ def _is_htmx(request: Request | None) -> bool:
 def _error_response(config: Any, request: Request | None, message_key: str, status_code: int, **values: Any) -> HTMLResponse:
     """WO-APP5 point 5: an htmx request gets the card alone (static/htmx-errors.js lets htmx swap a 4xx/5xx into #answer); any other
     request (no JavaScript) gets a full page with the card. Text is escaped in `_error_card` either way."""
+    fault = status_code >= 500
     if _is_htmx(request):
-        return HTMLResponse(_error_card(config, message_key, script=False, **values), status_code=status_code)
-    page = render_app_shell(_shell(config), _error_card(config, message_key, **values))
+        return HTMLResponse(_error_card(config, message_key, script=False, server_fault=fault, **values), status_code=status_code)
+    current = "/chat" if request is not None and request.url.path == "/ask" else ""
+    page = render_app_shell(_shell(config, current=current), _error_card(config, message_key, server_fault=fault, **values))
     return HTMLResponse(page, status_code=status_code)
 
 
@@ -662,7 +708,6 @@ def _shell(config: Any, nav: bool = True, current: str = "") -> dict[str, Any]:
 
 # One result line as the engine words it: "<measure name>: <number>". Only the look changes; label and number stay as written.
 _VALUE_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
-_ISO_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*")
 
 
 def _text_html(text: str) -> str:
@@ -671,9 +716,9 @@ def _text_html(text: str) -> str:
     if not all(found):
         return '<p class="answer-text">{}</p>'.format(_escape(text))
     if len(found) == 1:
-        return ('<p class="answer-text answer-number"><span class="number-label">{}: </span>'
-                '<span class="number-value">{}</span></p>').format(_escape(found[0][1]), _escape(found[0][2]))
-    rows = "".join('<tr><th scope="row">{}</th><td>{}</td></tr>'.format(_escape(m[1]), _escape(m[2])) for m in found)
+        return ('<p class="answer-text answer-number"><span class="number-label">{}<span class="sr-only">: </span></span>'
+                '<span class="number-value">{}</span></p>').format(_escape(found[0][1]), _escape(_grouped(found[0][2])))
+    rows = "".join('<tr><th scope="row">{}</th><td>{}</td></tr>'.format(_escape(m[1]), _escape(_grouped(m[2]))) for m in found)
     return '<div class="table-scroll" tabindex="0"><table class="answer-table"><tbody>{}</tbody></table></div>'.format(rows)
 
 
@@ -691,7 +736,7 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
     text = str(_answer_value(answer, "text", _answer_value(answer, "answer", "")))
     choices = _answer_value(answer, "choices", []) or []
     message_id = str(_answer_value(answer, "message_id", "") or "")
-    id_html = '<p class="message-id muted"><code>{}</code></p>'.format(_escape(message_id)) if message_id else ""
+    id_html = '<p class="message-id"><code>{}</code></p>'.format(_escape(message_id)) if message_id else ""
     if choices:
         buttons = "".join(('<form method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">'
                            '<input type="hidden" name="csrf_token" value="{}">'
@@ -722,10 +767,9 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
     # the engine's own source period first: it names the last day that is inside the period
     period = _unique(item.get("period", "") for item in lines) or str(_answer_value(answer, "period", "") or "")
     read = str(_answer_value(answer, "reading_time", "") or "")
-    short = _ISO_TIME.fullmatch(read)
     facts = (("UI-PERIOD", period),
              ("UI-SOURCES", _unique(item.get("source", "") for item in lines) or _unique(other)),
-             ("UI-READING-TIME", "{} {}".format(short[1], short[2]) if short else read))
+             ("UI-READING-TIME", _local_time(read)))
     pairs = "".join('<div><dt>{}</dt><dd>{}</dd></div>'.format(t(key), _escape(value)) for key, value in facts if value)
     card = '<dl class="source-card">{}</dl>'.format(pairs) if pairs else ""
     steps = str(_answer_value(answer, "steps", _answer_value(answer, "why", "")) or "")
@@ -733,7 +777,7 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
         card += '<p class="notice">{}</p>'.format(_escape(steps))  # the limit on the user's rows is never folded away
     details = "".join("<li>{}</li>".format(_escape(_text(config, "UI-SOURCE-LINE",
         measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
-        period=item.get("period", ""), filters=item.get("filters", ""), read_at=item.get("read_at", "")))) for item in lines)
+        period=item.get("period", ""), filters=item.get("filters", ""), read_at=_local_time(str(item.get("read_at", "")))))) for item in lines)
     inner = ("<ul>{}</ul>".format(details) if details else "") + ("<p>{}</p>".format(_escape(steps)) if steps else "")
     if inner:
         card += '<details><summary>{}</summary>{}</details>'.format(t("UI-WHY"), inner)
