@@ -12,6 +12,7 @@ seen).
 from __future__ import annotations
 
 import os
+import dataclasses
 import json
 import re
 import time
@@ -75,7 +76,7 @@ class RealModelLoopTests(unittest.TestCase):
         adapter = LocalModelAdapter(slot, w.egress, audit_store=w.audit, config_service=service)
         trace: list[dict] = []
         real = al.LoopSettings.from_config(service.load(), service)  # a CPU runner is slow: only the time limit is raised for this test run
-        slow = al.LoopSettings(real.max_steps, float(_env("MAX_SEC", str(real.max_seconds))), real.max_queries)
+        slow = dataclasses.replace(real, max_seconds=float(_env("MAX_SEC", str(real.max_seconds))))
         started = time.monotonic()
         with mock.patch.object(al.LoopSettings, "from_config", return_value=slow):
             result = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, reasoning=reasoning, trace=trace)).answer(

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 from sqlglot import expressions as exp
 
 from autorag.engine import answer_verifier as av
+from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import language
 from autorag.engine import loop_setting_values
@@ -369,7 +370,8 @@ class Toolbox:
         before = self.s.queries
         status, count = _OK, 0
         try:
-            result = self.tools[name](args, ref)
+            with fa.one_context():
+                result = self.tools[name](args, ref)
             self.s.unknown_measure_error = None
             count = len(result.get("cells", ()))
             return {"tool": name, "data": result}
@@ -664,7 +666,12 @@ class Toolbox:
                 continue
         visible_dimension_ids = {dimension.id for dimension in visible_dimensions}
         measures: list[dict[str, Any]] = []
-        matching_metrics = [metric for metric in visible_metrics if hit(metric.metric_id, metric.name, *metric.aliases)][:plan_limit]
+        def closeness(metric: mb.MetricSpec) -> int:
+            folded = " ".join((metric.metric_id, metric.name, *metric.aliases)).casefold()
+            return sum(w in folded for w in words)
+
+        matching_metrics = sorted((metric for metric in visible_metrics if hit(metric.metric_id, metric.name, *metric.aliases)),
+                                  key=closeness, reverse=True)[:plan_limit]
         for metric in matching_metrics:
             if not self._visible(metric):
                 continue

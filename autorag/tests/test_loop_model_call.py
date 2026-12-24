@@ -13,6 +13,7 @@ from unittest import mock
 import httpx
 
 from autorag.engine import answer_loop as al
+from autorag.engine import loop_setting_values
 from autorag.engine import loop_tools as lt
 from autorag.engine.config import ConfigService, get_message
 from autorag.engine.model_adapter import LocalModelAdapter, ModelSlotConfig
@@ -91,7 +92,8 @@ class TimeTests(unittest.TestCase):
                 _, adapter = adapter_for(self, server)
                 adapter.swap_slot(replace(adapter.slot, malformed_output_retries=configured))
                 with self.assertRaises(ModelAdapterError):
-                    ask(al.AdapterLoopModel(adapter))
+                    ask(al.AdapterLoopModel(adapter, retry_limit=loop_setting_values.get(_loaded_service(),
+                                                                                        "malformed_output_retries")))
                 self.assertEqual(len(server.payloads), 2)
 
     def test_non_loop_callers_keep_configured_retry_value(self) -> None:
@@ -116,6 +118,12 @@ def sent_schema(server: Server) -> dict[str, Any]:
 def run_loop(case: unittest.TestCase, server: Server, world: tuple[World, LocalModelAdapter] | None = None, **more: Any) -> al.LoopResult:
     w, adapter = world or adapter_for(case, server)
     return al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, **more)).answer("How many answered contacts?", "ann", "test-conversation")
+
+
+def _loaded_service() -> ConfigService:
+    service = ConfigService()
+    service.load()
+    return service
 
 
 class OrderTests(unittest.TestCase):

@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 import sqlglot
 from sqlglot import exp
@@ -84,8 +86,24 @@ class FormulaCheck:
 _CONTEXT: dict[str, tuple[EngineConfig, frozenset[str], frozenset[str]]] = {}
 
 
+_PINNED: ContextVar[tuple[EngineConfig, frozenset[str], frozenset[str]] | None] = ContextVar("formula_context", default=None)
+
+
+@contextmanager
+def one_context() -> Iterator[None]:
+    """Many formulas checked in one piece of work read the schema and the defaults file once, not once each."""
+    token = _PINNED.set(_context())
+    try:
+        yield
+    finally:
+        _PINNED.reset(token)
+
+
 def _context() -> tuple[EngineConfig, frozenset[str], frozenset[str]]:
     """Default config, schema function superset and dialect list; reused only while the schema and defaults file contents are unchanged."""
+    pinned = _PINNED.get()
+    if pinned is not None:
+        return pinned
     paths = load_proof_config(_G1_PATHS_CONFIG)["paths"]
     stamp = sha256_hex(
         "".join(hashlib.sha256(_resolve_repo_path(paths[k]).read_bytes()).hexdigest() for k in ("schema_path", "defaults_path"))

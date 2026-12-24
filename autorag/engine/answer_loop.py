@@ -16,6 +16,7 @@ text, an export, the cache or the audit; they are dropped when they hold a hidde
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import re
@@ -27,6 +28,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
+from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import loop_tools as lt
@@ -314,6 +316,20 @@ def _sentences(text: str) -> list[str]:
     return out
 
 
+def _own_dates(sentence: str, periods: Sequence[tuple[str, str]]) -> set[str]:
+    """The dates written in the sentence that state a referenced period. The verifier's period check alone also accepts the day
+    after the period and one end of a range, which beside a figure would be a wrong statement."""
+    days = set(av._days(sentence))  # noqa: SLF001
+    own: set[str] = set()
+    for period in periods:
+        start, end = (datetime.date.fromisoformat(day) for day in period)
+        ends = {start, end - datetime.timedelta(days=1)}
+        for written in ({day.isoformat() for day in ends}, {day.strftime("%Y%m%d") for day in ends}):
+            if written <= days and all(av._period_ok(day, period) for day in written):  # noqa: SLF001
+                own |= written
+    return own
+
+
 class AnswerLoop:
     """Runs one question on an existing `AnswerEngine` (the same gate, connector, release, audit, entrypoint and catalogue)."""
 
@@ -394,7 +410,8 @@ class AnswerLoop:
                                  members=members)
         box = lt.Toolbox(session)
         level = self.thinking.effective(thinking) if self.thinking is not None else ""
-        out, steps, thoughts, pending = self._loop(question, box, clarification)
+        with fa.one_context():
+            out, steps, thoughts, pending = self._loop(question, box, clarification)
         out = self._release(out, handoff, session)
         return LoopResult(out, thoughts=self._thoughts(thoughts), thinking_level=level, steps=steps,
                           cells=tuple(session.cells.values()),
@@ -558,7 +575,7 @@ class AnswerLoop:
         filters = args.get("filters")
         members = [item.get("member") for item in filters if isinstance(item, Mapping)] if isinstance(filters, list) else []
         visible_measure = args.get("measure")
-        all_scope_words = language.load().all_scope_words
+        all_scope_words = (*language.load().all_scope_words, _loop_text("LOOP-WORD-ALL"), _loop_text("LOOP-WORD-EVERY"))
         if any(isinstance(member, str) and language.phrase_spans(member, all_scope_words) for member in members):
             accepted = {"tool": "query", "args": {"measure": visible_measure, "period": args.get("period")}}
             return f"{error.text} {_loop_text('LOOP-ASK-ALL-CORRECTION').format(form=lt.dumps(accepted))}"
@@ -628,11 +645,11 @@ class AnswerLoop:
         prose = self._blank("\n".join(self._blank_periods(sentence, cells) for sentence in written), self._names(box))
         for passage in box.s.passages:  # a citation of a searched passage is no figure ("[D-1]")
             prose = prose.replace(f"[{passage}]", " ")
+        if re.search(r"\d", prose) or any(ch.isnumeric() for ch in prose) or av._patterns().number_words.search(prose):  # noqa: SLF001
+            raise _Bounce(_message(MSG_NUMBER))
         cited: set[str] = set()
         for sentence in written:
             cited |= self._sentence_ok(sentence, box)
-        if re.search(r"\d", prose) or any(ch.isnumeric() for ch in prose) or av._patterns().number_words.search(prose):  # noqa: SLF001
-            raise _Bounce(_message(MSG_NUMBER))
         used = [cells[r] for r in dict.fromkeys(refs)]
         rendered = _REF.sub(lambda m: self._render_reference(m.group(1), text, cells), text)
         for cell in used:  # SECOND CHECK (LOOP-SPEC 8): every written figure against its own cell
@@ -656,7 +673,9 @@ class AnswerLoop:
         labels: list[str] = []
         if measure_differs:
             labels.append(cell.label)
-        if group_differs:
+        sentence = next(part for part in _sentences(text) if f"{{{reference}}}" in part)
+        unnamed = any(not _has([member], sentence) for _, member in cell.filters)  # a filtered figure never stands without its group
+        if group_differs or unnamed:
             labels.append(", ".join(f"{dimension}: {member}" for dimension, member in cell.filters) or
                           _message(lt.MSG_ALL_WORD))
         if len(cell_periods) > 1:
@@ -664,6 +683,8 @@ class AnswerLoop:
             if cell.compare is not None:
                 period += " " + _message(lt.MSG_COMPARED, period=cell.compare.text())
             labels.append(period)
+        elif cell.compare is not None and cell.compare.text() not in sentence:  # a change is nothing without what it compares to
+            labels.append(_message(lt.MSG_COMPARED, period=cell.compare.text()))
         if not labels:
             return value
         return f"{value} ({'; '.join(labels)})"
@@ -708,9 +729,7 @@ class AnswerLoop:
         """The sentence without the dates that are exactly a period of a cell it refers to."""
         refs = tuple(dict.fromkeys(_REF.findall(sentence)))
         periods = tuple(period for ref in refs for period in cls._cell_periods(cells[ref]))
-        dates = [match.group(0) for match in av._DATE.finditer(sentence)  # noqa: SLF001
-                 if any(av._period_ok(match.group(0), period) for period in periods)]  # noqa: SLF001
-        return language.blank(sentence, language.phrase_spans(sentence, dates))
+        return language.blank(sentence, language.phrase_spans(sentence, _own_dates(sentence, periods)))
 
     def _sentence_ok(self, sentence: str, box: lt.Toolbox) -> set[str]:
         """LOOP-SPEC 3: the claim words of one sentence against the cells it refers to. Returns the passage ids it cites."""
@@ -728,8 +747,7 @@ class AnswerLoop:
             raise no(CLAIM_PERIOD)
         if cells and av._patterns().relative.search(bare):  # noqa: SLF001
             raise no(CLAIM_PERIOD)
-        if any(not any(av._period_ok(match.group(0), period) for period in periods)  # noqa: SLF001
-               for match in av._DATE.finditer(bare)):  # noqa: SLF001
+        if set(av._DATE.findall(bare)) - _own_dates(bare, periods):  # noqa: SLF001
             raise no(CLAIM_PERIOD)
         if any(not any(av._period_ok(match.group(0), period) for period in periods)  # noqa: SLF001
                for match in av._patterns().month.finditer(bare)):  # noqa: SLF001

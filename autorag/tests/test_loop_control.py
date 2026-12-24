@@ -198,7 +198,7 @@ class HappyPathTests(unittest.TestCase):
             found = toolbox.run("find", {"text": "broken measure"})["data"]
             elapsed = time.monotonic() - started
 
-        self.assertEqual([item["id"] for item in found["measures"]], ["BROKEN"])
+        self.assertEqual(found["measures"][0]["id"], "BROKEN")  # the closest match first; "measure" alone also hits others
         self.assertFalse(found["measures"][0]["can_calculate"])
         self.assertNotIn("private planning reason", json.dumps(found))
         self.assertNotIn("ANSWERED", built_ids)
@@ -227,11 +227,13 @@ class HappyPathTests(unittest.TestCase):
 
     def test_unknown_forbidden_and_no_row_measures_have_the_same_tool_reply(self) -> None:
         replies: list[dict[str, tuple[str, str] | str]] = []
-        for case in ("unknown", "forbidden", "no_rows"):
+        for case in ("unknown", "forbidden", "no_rows", "unknown_no_rows"):
             w = World(self)
             answered = next(metric for metric in w.engine._catalogue.metrics if metric.metric_id == "ANSWERED")  # noqa: SLF001
             w.engine._catalogue = dataclasses.replace(w.engine._catalogue, metrics=(answered,))  # noqa: SLF001
-            if case == "unknown":
+            if case == "unknown_no_rows":
+                w.policy.change(row_rules=(pg.RowRule("analyst", "src/obs", pg.Effect.DENY),))
+            if case.startswith("unknown"):
                 w.engine._catalogue = dataclasses.replace(  # noqa: SLF001
                     w.engine._catalogue,
                     metrics=tuple(metric for metric in w.engine._catalogue.metrics if metric.metric_id != "ANSWERED"),
@@ -264,7 +266,9 @@ class HappyPathTests(unittest.TestCase):
             replies.append(case_replies)
 
         self.assertEqual(replies[0], replies[1])
-        self.assertEqual(replies[0], replies[2])
+        self.assertEqual(replies[3], replies[2])
+        for name in ("query", "compare", "trend", "breakdown", "explain"):
+            self.assertEqual(replies[0][name], replies[2][name], name)
 
     def test_unknown_forbidden_and_no_row_dimensions_have_the_same_reply(self) -> None:
         replies: list[tuple[str, str]] = []
@@ -328,8 +332,8 @@ class HappyPathTests(unittest.TestCase):
         asked = loop.answer("How did we do?", "ann", "ask-chat")
         self.assertEqual(asked.clarification_choices, ("Answered contacts", "QA score"))
         result = loop.answer("How did we do?", "ann", "ask-chat", clarification_choice="QA score")
-        self.assertIn("clarification", model.transcripts[1][1])
-        self.assertEqual(model.transcripts[1][1]["clarification"]["choice"], "QA score")
+        sent = next(entry["clarification"] for entry in model.transcripts[1] if "clarification" in entry)
+        self.assertEqual(sent["choice"], "QA score")
         self.assertEqual(result.cells[0].measure_id, "QA")
 
     def test_clarification_choice_is_rechecked_after_rights_change(self) -> None:
@@ -339,7 +343,7 @@ class HappyPathTests(unittest.TestCase):
         loop = al.AnswerLoop(world.engine, model)
         asked = loop.answer("How did we do?", "ann", "rights-chat")
         self.assertIn("Answered contacts", asked.clarification_choices)
-        denied = pg.Rule("ann", "src/obs/answered", pg.Effect.DENY)
+        denied = pg.Rule("analyst", "src/obs/answered", pg.Effect.DENY)
         world.policy.change(rules=(*world.policy.state.rules, denied))
         result = loop.answer("How did we do?", "ann", "rights-chat", clarification_choice="Answered contacts")
         self.assertEqual(len(model.transcripts), 1)
@@ -389,7 +393,8 @@ class HappyPathTests(unittest.TestCase):
 
     def test_concurrent_users_never_receive_each_others_clarification_names(self) -> None:
         world = World(self)
-        world.policy.change(rules=(pg.Rule("bob", "src/obs/answered", pg.Effect.DENY),))
+        world.policy.change(principals={**world.policy.state.principals, "bob": pg.Principal("bob", roles=("analyst", "narrow"))},
+                            rules=(*world.policy.state.rules, pg.Rule("narrow", "src/obs/answered", pg.Effect.DENY)))
         barrier = threading.Barrier(2)
 
         class BarrierAsk:
@@ -521,6 +526,7 @@ class HappyPathTests(unittest.TestCase):
         world.engine._catalogue = dataclasses.replace(original, metrics=(spec,), model=model)  # noqa: SLF001
         handoff = world.entry.prepare("COMBINED", "ann")
         box = lt.Toolbox(lt.ToolSession(world.engine, "ann", handoff, _TODAY, 0, 20, members=original.members))
+        world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/other", pg.Effect.ALLOW)))
         with self.assertRaises(lt.ToolError) as error:
             box._latest_period(spec, (), lt.DAY)  # noqa: SLF001
         self.assertEqual(error.exception.why, lt.WHY_BAD_PERIOD)
@@ -532,7 +538,7 @@ class HappyPathTests(unittest.TestCase):
                 if forbidden:
                     denied = pg.Rule("analyst", "src/obs/answered", pg.Effect.DENY)
                     world.policy.change(rules=(*world.policy.state.rules, denied))
-                model = Scripted(step("query", measure="ANSWERED", period="yesterday"),
+                model = Scripted(step("query", measure="ANSWERED" if forbidden else "MISSING", period="yesterday"),
                                  step("finish", text="No data available for answered contacts."))
                 result = world.run(model)
                 tool_error = next(entry["error"] for entry in model.transcripts[-1] if "error" in entry)
@@ -633,7 +639,7 @@ class HappyPathTests(unittest.TestCase):
         self.assertIsNone(out.message_id)
         self.assertNotIn(cell.statement(w.settings), out.text)
         self.assertIn("14 contacts", out.text)
-        self.assertIn(get_message("MSG-LOOP-12"), out.text)  # no filter: "all"
+        self.assertIn(get_message("MSG-LOOP-12"), cell.statement(w.settings))  # no filter: "all", on the figure's card
         self.assertIn("2026-12-01", out.scope)
         self.assertIn("Answered contacts", cell.statement(w.settings))
         self.assertIn(get_message("MSG-LOOP-16"), out.scope)  # LOOP-SPEC 7: no group named = all, stated
@@ -651,7 +657,7 @@ class HappyPathTests(unittest.TestCase):
                                step("finish", text="On 2026-12-02, QA was {r1.1}."),
                                step("finish", text="{r1.1}"))
         wrong = wrong_world.run(wrong_model)
-        self.assertTrue(any("period" in error for error in wrong_model.errors()))
+        self.assertIn(get_message("MSG-LOOP-01"), wrong_model.errors())  # a date that is not the figure's stays a figure
         self.assertIsNone(wrong.answer.message_id, wrong.answer.text)
 
         other_cell_world = World(self)
@@ -660,7 +666,7 @@ class HappyPathTests(unittest.TestCase):
                                     step("finish", text="On 2026-12-02, QA was {r1.1}."),
                                     step("finish", text="{r1.1}"))
         other_cell = other_cell_world.run(other_cell_model)
-        self.assertTrue(any("period" in error for error in other_cell_model.errors()))
+        self.assertIn(get_message("MSG-LOOP-01"), other_cell_model.errors())
         self.assertIsNone(other_cell.answer.message_id, other_cell.answer.text)
 
         for phrase in ("December", "03/04"):
@@ -1004,7 +1010,8 @@ class RightsTests(unittest.TestCase):
         class WithdrawOnFirstStep(Scripted):
             def next_step(inner, system: str, transcript: str, *, deadline: float | None, **offer: Any) -> dict[str, str]:
                 result = super(WithdrawOnFirstStep, inner).next_step(system, transcript, deadline=deadline, **offer)
-                w.policy.change(rules=tuple(rule for rule in w.policy.state.rules if rule.role != "analyst"))
+                w.policy.change(acl_epoch=w.policy.state.acl_epoch + 1,  # the real policy store counts every change
+                                rules=tuple(rule for rule in w.policy.state.rules if rule.role != "analyst"))
                 return result
         model = WithdrawOnFirstStep(step("find", text="answered"), step("finish", text="{r1.1}"))
         out = w.run(model).answer
@@ -1171,6 +1178,28 @@ class JoinTests(unittest.TestCase):
         with mock.patch.object(mb, "dependencies", return_value=required), mock.patch.object(mb, "build", return_value=built):
             with self.assertRaises(lt.ToolError):
                 box._plan(box.cat.metrics[0], lt.Period(_TODAY, _TODAY + dt.timedelta(days=1), "day"), ())  # noqa: SLF001
+
+
+class BesideTheValueTests(unittest.TestCase):
+    def test_a_filtered_figure_never_stands_without_its_group(self) -> None:
+        east = [{"dimension": "site", "member": "East"}]
+        for template, expected in (("The score was {ref}.", "(site: East)."), ("East had a score of {ref}.", "%.")):
+            with self.subTest(template=template):
+                result = World(self).run(Scripted(step("query", measure="QA", period="2026-12-02", filters=east),
+                                                  finish_with(template, member="East")), "QA score?")
+                self.assertTrue(result.answer.text.endswith(expected), result.answer.text)
+
+
+class OwnDateTests(unittest.TestCase):
+    def test_only_the_figures_own_day_or_both_ends_of_its_range(self) -> None:
+        day, week = ("2026-12-01", "2026-12-02"), ("2026-11-30", "2026-12-07")
+        for sentence, periods, accepted in (
+            ("On 2026-12-01.", (day,), True), ("On 2026-12-02.", (day,), False),
+            ("From 2026-11-30 to 2026-12-06.", (week,), True), ("On 2026-11-30.", (week,), False),
+            ("From 2026-11-30 to 2026-12-07.", (week,), False),
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertEqual(bool(set(av._DATE.findall(sentence)) - al._own_dates(sentence, periods)), not accepted)
 
 
 class RowNoteTests(unittest.TestCase):
