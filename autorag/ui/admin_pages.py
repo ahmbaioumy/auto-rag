@@ -1,4 +1,4 @@
-"""Admin pages (WO-APP8 A3, A4): users and rights; "Confirm data" (the open source review, confirmed with one button). Only administrators, only from this computer (127.0.0.1).
+"""Admin pages (WO-APP8 A3, A4): users and rights; "Confirm data" (the open source review, confirmed with one button). Only administrators, only from this computer (loopback address).
 
 Every route, GET and POST, runs the same guard in this order: this computer -> signed in (else the sign-in page) -> for a POST
 the body size, same origin and CSRF token -> administrator role. Every change writes one audit row (`AuthStore.audit_admin_action`:

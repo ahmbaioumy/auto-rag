@@ -67,14 +67,17 @@ def _tickets(**more: Any) -> dict:
     return pack
 
 
-class _Setting:
-    """A config service that answers only the metric setting (the factory reads nothing else to build a catalogue)."""
+class _Setting(ConfigService):
+    """The real settings service with only the metric setting changed (the factory also reads the privacy policy from it)."""
 
     def __init__(self, override: list[str]) -> None:
+        super().__init__()
         self.override = override
 
-    def load(self) -> dict:
-        return {"answer.metric_ids": self.override}
+    def load(self):
+        doc = super().load().to_dict()
+        doc["answer"]["metric_ids"] = self.override
+        return self._validate_and_build(doc)
 
 
 class ResolveTests(unittest.TestCase):
