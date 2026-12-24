@@ -505,6 +505,14 @@ class ConfigService:
             raise ConfigError(self.get_message("MSG-CFG-16", dotted_key=dotted_key))
         return spec["default"]
 
+    def setting_default(self, dotted_key: str) -> Any:
+        """Return the schema default for a user setting without reading proposal files."""
+        group, key = dotted_key.split(".", 1)
+        spec = self._schema.get(group, {}).get(key)
+        if not isinstance(spec, dict) or "default" not in spec:
+            raise ConfigError(self.get_message("MSG-CFG-16", dotted_key=dotted_key))
+        return spec["default"]
+
     def sql_allowed_functions(self) -> frozenset[str]:
         """Return the normalized SQL function allowlist from g1_config.yaml."""
         g1_cfg = load_proof_config(_G1_PATHS_CONFIG)

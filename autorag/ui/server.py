@@ -295,7 +295,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
 
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
                status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
-               admin: Any = None) -> FastAPI:
+               admin: Any = None, update_service: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
@@ -699,7 +699,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
 
     admin_pages.register(app, admin_pages.AdminContext(
         config_service, auth_store, sessions, identity, lambda body, code: response_html(render_app_shell(shell(), body), code),
-        set_session_response, from_this_computer, admin))
+        set_session_response, from_this_computer, admin, update_service))
     return app
 
 

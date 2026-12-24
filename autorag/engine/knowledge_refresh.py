@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 import threading
 import uuid
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -523,6 +523,13 @@ class DefaultFreshnessPolicy:
 
 _SCOPE_NAME_KEYS = ("field", "column", "measure", "dimension")
 _SCOPE_JOIN_KEY = "source_id"
+
+
+@contextmanager
+def source_operation_lock(store: ks.KnowledgeStore):
+    """The one cross-process lock for builds, refreshes, and live answers."""
+    with store.coordination_lock():
+        yield
 
 
 def _split_ready_items(
@@ -1256,7 +1263,11 @@ class RefreshCoordinator:
             if v is not None and not isinstance(v, bool) and str(v).strip() and sensitive.is_below_release_check(v, min_length)
         })
 
-    def publish(self, captures: Sequence[rc.SourceCapture], run_id: str) -> rc.PublicationResult:
+    def publish(self, captures: Sequence[rc.SourceCapture], run_id: str, *, cancelled: Callable[[], bool] | None = None) -> rc.PublicationResult:
+        with source_operation_lock(self.store):
+            return self._publish_locked(captures, run_id, cancelled=cancelled)
+
+    def _publish_locked(self, captures: Sequence[rc.SourceCapture], run_id: str, *, cancelled: Callable[[], bool] | None = None) -> rc.PublicationResult:
         cfg = self._config_service.load()
         page_limit = int(cfg.get("refresh_capture.default_max_pages"))
         rec_limit = int(cfg.get("refresh_capture.default_max_records"))
@@ -1459,13 +1470,15 @@ class RefreshCoordinator:
             pub = self.store.publish(
                 {},
                 _merge=_merge_under_lock,
+                _before_commit=(lambda: not cancelled()) if cancelled is not None else None,
                 source_cursors=cursors,
                 run_id=run_id,
             )
         except (ks.StoreRefusedError, item_gate.GateRefused, OSError, ValueError) as exc:
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             msg_id = exc.message_id if isinstance(exc, (ks.StoreRefusedError, item_gate.GateRefused)) and exc.message_id else _MSG_PRIVACY
-            return rc.PublicationResult(False, self.store.active_generation(), (), run_id, message_id=msg_id)
+            return rc.PublicationResult(False, self.store.active_generation(), (), run_id, message_id=msg_id,
+                                        failure_kind=getattr(exc, "failure_kind", None))
         self._audit_invalid_marks(invalid_marks)
         try:
             with self.store.reader_for(pub.gen_id) as reader:
@@ -1489,6 +1502,14 @@ class RefreshCoordinator:
         return rc.PublicationResult(True, pub.gen_id, tuple(cursors), run_id)
 
     def catch_up_missed_runs(
+        self,
+        pending_sources: Sequence[str],
+        runner: Callable[[str], rc.SourceCapture],
+    ) -> dict[str, rc.PublicationResult]:
+        with source_operation_lock(self.store):
+            return self._catch_up_missed_runs_locked(pending_sources, runner)
+
+    def _catch_up_missed_runs_locked(
         self,
         pending_sources: Sequence[str],
         runner: Callable[[str], rc.SourceCapture],

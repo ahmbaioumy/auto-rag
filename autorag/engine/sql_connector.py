@@ -66,6 +66,20 @@ class ConnectionStatus:
     principal_checked: bool
     message: str
     error_code: str | None = None
+    failure_kind: str | None = None
+
+
+def _connection_failure_kind(exc: BaseException) -> str:
+    details = getattr(exc, "args", ())
+    for value in details:
+        if not isinstance(value, str):
+            continue
+        folded = value.casefold()
+        if "28000" in folded or "login failed" in folded or "authentication" in folded:
+            return "credentials"
+        if "certificate" in folded or "ssl" in folded or "tls" in folded:
+            return "certificate"
+    return "database_unreachable"
 
 
 @dataclass(frozen=True)
@@ -839,6 +853,7 @@ class ReadOnlySqlConnector:
                 principal_checked=False,
                 message=self._config_service.get_message("MSG-SQL-07", error_type=type(exc).__name__),
                 error_code="CONNECTION_FAILED",
+                failure_kind=_connection_failure_kind(exc),
             )
 
     def execute_query(

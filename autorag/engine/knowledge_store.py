@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
 import functools
@@ -39,6 +40,10 @@ _GEN_DIR_RE = re.compile(r"^v(\d+)$")
 _GEN_DIR_FORMAT = "v{:03d}"
 _TMP_DIR_NAME = ".tmp"
 _LOCK_BYTE_OFFSET = 1 << 24
+_OPERATION_LOCK_SUFFIX = ".source-operation.lock"
+_OPERATION_LOCKS: dict[str, threading.RLock] = {}
+_OPERATION_LOCKS_GUARD = threading.Lock()
+_OPERATION_DEPTH = threading.local()
 
 _MSG_NONE_USABLE = "MSG-KNW-46"
 _MSG_LOCK_LOST = "MSG-KNW-47"
@@ -265,6 +270,7 @@ class KnowledgeStore:
         self.gc_hook: Callable[[int], None] | None = None
         self.meta_path = self.root / META_FILE_NAME
         self.lock_path = self.root / LOCK_FILE_NAME
+        self.operation_lock_path = self.lock_path.with_name(self.lock_path.name + _OPERATION_LOCK_SUFFIX)
         self.staging_root = self.root / STAGING_DIR_NAME
         self._takeovers = 0
         self.root.mkdir(parents=True, exist_ok=True)
@@ -282,6 +288,46 @@ class KnowledgeStore:
 
     def _poll_seconds(self) -> float:
         return self.settings.rename_retry_wait_ms / 1000.0
+
+    @contextmanager
+    def coordination_lock(self) -> Iterator[None]:
+        """Cross-process lock shared by source builds, refreshes, and live answers."""
+        key = str(self.operation_lock_path.resolve())
+        with _OPERATION_LOCKS_GUARD:
+            local_lock = _OPERATION_LOCKS.setdefault(key, threading.RLock())
+        with local_lock:
+            depths = getattr(_OPERATION_DEPTH, "paths", None)
+            if depths is None:
+                depths = {}
+                _OPERATION_DEPTH.paths = depths
+            if depths.get(key, 0):
+                depths[key] += 1
+                try:
+                    yield
+                finally:
+                    depths[key] -= 1
+                return
+            try:
+                fd = os.open(self.operation_lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
+            except OSError as exc:
+                raise StoreRefusedError(_MSG_LOCK_BUSY) from exc
+            deadline = time.monotonic() + self.settings.commit_lock_wait_sec
+            while True:
+                try:
+                    self._os_lock(fd)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        os.close(fd)
+                        raise StoreRefusedError(_MSG_LOCK_BUSY)
+                    time.sleep(self._poll_seconds())
+            depths[key] = 1
+            try:
+                yield
+            finally:
+                depths.pop(key, None)
+                self._os_unlock(fd)
+                os.close(fd)
 
     def _kill_point(self, step: int) -> None:
         if self.kill_hook is not None:
@@ -826,6 +872,7 @@ class KnowledgeStore:
             [list[km.KnowledgeItem], dict[str, str], Callable[[str], bytes | None]],
             tuple[dict[str, list[km.KnowledgeItem] | bytes], dict[str, str]],
         ] | None = None,
+        _before_commit: Callable[[], bool] | None = None,
         source_cursors: list[Any] | tuple[Any, ...] | None = None,
         run_id: str | None = None,
     ) -> PublishResult:
@@ -928,6 +975,8 @@ class KnowledgeStore:
                 manifest_sha = EngineDigest(hashlib.sha256(manifest_bytes).hexdigest())
                 if not self._verify_folder(final, manifest_sha).ok:
                     raise StoreRefusedError(_MSG_INTEGRITY, generation=gen_id)
+                if _before_commit is not None and not _before_commit():
+                    raise StoreRefusedError("MSG-REF-04")
                 self._commit_meta(
                     gen_id,
                     manifest_sha,

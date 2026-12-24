@@ -38,6 +38,7 @@ from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
 from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
 from autorag.engine.config import ConfigService, EngineConfig, get_message
+from autorag.engine.app_update import create_update_service
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.path_allow import PathRejectedError, check_lexical_path, validate_path
@@ -70,6 +71,7 @@ class AppParts:
     port: int
     source: kb.KnowledgeSource | None = None
     admin: AdminKnowledge | None = None  # the admin pages' view of the knowledge layer (None: no source configured)
+    update_service: Any = None
 
 
 ServerFactory = Callable[[AppParts], Server]
@@ -334,12 +336,15 @@ class WebServer:
         self._web, self._parts = web, parts
         status = AppStatus(parts.store, parts.source, lambda key: web._text(parts.config_service, key))  # noqa: SLF001
         self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status,
-                                  bootstrap=parts.bootstrap if parts.first_run else None, admin=parts.admin)
+                                  bootstrap=parts.bootstrap if parts.first_run else None, admin=parts.admin,
+                                  update_service=parts.update_service)
 
     def serve(self) -> None:
         self._web.serve(self.app, self._parts.port, self._parts.host)
 
     def shutdown(self) -> None:
+        if self._parts.update_service is not None:
+            self._parts.update_service.stop()
         return None  # uvicorn stops on Ctrl+C and returns from serve(); nothing else is held here
 
 
@@ -604,9 +609,15 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None,
                               max_records=int(svc.engine_setting(_APP, "release_records_max")))
             admin = AdminKnowledge(store, source.source_id, svc) if source is not None else None
-            parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin)
+            update_service = create_update_service(store=store, source=source, pack=pack or None,
+                                                   config_service=svc, audit=audit)
+            parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin,
+                             update_service)
             server = server_factory(parts)
             stack.callback(server.shutdown)
+            if update_service is not None:
+                stack.callback(update_service.stop)
+                update_service.start()
             step_done(step)
         except Exception as exc:
             _LOG.error("start_failed step=%s error_type=%s", step, type(exc).__name__)

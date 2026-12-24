@@ -66,6 +66,7 @@ class PublicationResult:
     cursors: tuple[SourceCursor, ...]
     run_id: str
     message_id: str | None = None
+    failure_kind: str | None = None
 
 
 @dataclass(frozen=True)

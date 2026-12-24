@@ -39,6 +39,7 @@ class AdminContext:
     keep_session: Callable[[Response, str], None]  # sets the refreshed session and its CSRF cookie
     this_computer: Callable[[Request], bool]
     knowledge: Any = None  # app_main.AdminKnowledge, or None when no source is configured
+    update: Any = None  # app_update.AppUpdateService, or None when no source is configured
 
 
 def _t(ctx: AdminContext, key: str, **values: Any) -> str:
@@ -178,8 +179,22 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         _principal, token, _ = checked
-        body = '<h1>{}</h1><ul><li><a href="/admin/users">{}</a></li><li><a href="/admin/data">{}</a></li></ul>'.format(
-            _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"))
+        body = '<h1>{}</h1><ul><li><a href="/admin/users">{}</a></li><li><a href="/admin/data">{}</a></li>' \
+               '<li><a href="/admin/update">{}</a></li></ul>'.format(
+            _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-UPDATE"))
+        if ctx.update is not None:
+            snapshot = await run_in_threadpool(ctx.update.snapshot)
+            failed = snapshot.get("failed")
+            if failed is not None:
+                from autorag.engine.app_update import classify_update_action, classify_update_failure
+
+                reason_id = classify_update_failure(failed.failure_kind, failed.message_id)
+                reason = _text(ctx.config, reason_id, error_id=failed.message_id or "MSG-REF-04",
+                               items=", ".join(failed.changed_items))
+                action = _text(ctx.config, classify_update_action(failed.failure_kind),
+                               error_id=failed.message_id or "MSG-REF-04")
+                body += '<p class="error-card"><a href="/admin/update">{}</a></p>'.format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
+                       reason=reason, next_step=action))
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result
@@ -317,3 +332,6 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED", 409)
         ctx.auth.audit_admin_action(admin, "data_confirm", str(ctx.knowledge.source_id))
         return done(ctx, token, "/admin/data")
+
+    from autorag.ui import update_pages
+    update_pages.register(app, ctx)
