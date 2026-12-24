@@ -1,0 +1,120 @@
+name: loop-real
+on:
+  push:
+    branches: ['ci/loop-**']
+permissions:
+  contents: read
+jobs:
+  loop-real:
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: qwen3-8b
+            model: qwen3-8b
+            repo: Qwen/Qwen3-8B-GGUF
+            file: Qwen3-8B-Q4_K_M.gguf
+            rev: 7c41481f57cb95916b40956ab2f0b139b296d974
+            sha256: d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
+            size: "5027783488"
+            target: "3"
+            set: five
+            repeat: "1"
+            reasoning: ""
+          - name: qwen2.5-0.5b
+            model: qwen2.5-0.5b
+            repo: Qwen/Qwen2.5-0.5B-Instruct-GGUF
+            file: qwen2.5-0.5b-instruct-q4_k_m.gguf
+            rev: 9217f5db79a29953eb74d5343926648285ec7e67
+            sha256: 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db
+            size: "491400032"
+            target: "0"
+            set: five
+            repeat: "1"
+            reasoning: ""
+    env:
+      LLAMA_TAG: b13269
+      LLAMA_ZIP: llama-b13269-bin-win-cpu-x64.zip
+      LLAMA_SHA256: a3e2427a5b3ad338328836e5a1567b3b93a0ac03a80551a3dc129255c45e5a8a
+      PYTHONNOUSERSITE: "1"
+      PYTHONPATH: ${{ github.workspace }}
+      PYTHONIOENCODING: utf-8
+      AUTORAG_LOOP_MODEL_URL: http://127.0.0.1:8080
+      AUTORAG_LOOP_MODEL_ID: ${{ matrix.model }}
+      AUTORAG_LOOP_TARGET: ${{ matrix.target }}
+      AUTORAG_LOOP_SET: ${{ matrix.set }}
+      AUTORAG_LOOP_REPEAT: ${{ matrix.repeat }}
+      AUTORAG_LOOP_REASONING: ${{ matrix.reasoning }}
+      AUTORAG_LOOP_MAX_SEC: "600"
+      AUTORAG_LOOP_BUDGET_SEC: "4200"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+      - name: Fetch llama.cpp release (pinned tag, SHA-256 checked)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $d = Join-Path $env:RUNNER_TEMP "llama"; New-Item -ItemType Directory -Force $d | Out-Null
+          curl.exe -fsSL --retry 3 -o "$d\llama.zip" "https://github.com/ggml-org/llama.cpp/releases/download/$env:LLAMA_TAG/$env:LLAMA_ZIP"
+          $h = (Get-FileHash "$d\llama.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne $env:LLAMA_SHA256) { throw "llama.cpp SHA-256 mismatch" }
+          Expand-Archive "$d\llama.zip" -DestinationPath "$d\bin"
+          $exe = Get-ChildItem "$d\bin" -Recurse -Filter llama-server.exe | Select-Object -First 1
+          if (-not $exe) { throw "llama-server.exe not found in the zip" }
+          "LLAMA_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Fetch model (fixed revision, SHA-256 checked)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $m = Join-Path $env:RUNNER_TEMP "model"; New-Item -ItemType Directory -Force $m | Out-Null
+          curl.exe -fsSL --retry 3 -o "$m\model.gguf" "https://huggingface.co/${{ matrix.repo }}/resolve/${{ matrix.rev }}/${{ matrix.file }}"
+          $sz = (Get-Item "$m\model.gguf").Length
+          $h = (Get-FileHash "$m\model.gguf" -Algorithm SHA256).Hash.ToLower()
+          "model ${{ matrix.name }} size $sz sha256 $h"
+          if ($h -ne "${{ matrix.sha256 }}" -or "$sz" -ne "${{ matrix.size }}") { throw "model SHA-256 or size mismatch" }
+          "MODEL_PATH=$m\model.gguf" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Start llama-server on 127.0.0.1 and run the real-model loop test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force loop_out | Out-Null
+          $log = Join-Path $env:RUNNER_TEMP "llama-server.log"
+          $srv = Start-Process -FilePath $env:LLAMA_EXE -ArgumentList @("-m", $env:MODEL_PATH, "--host", "127.0.0.1", "--port", "8080", "--jinja", "-c", "8192", "-t", "4", "--parallel", "1") -RedirectStandardOutput $log -RedirectStandardError "$log.err" -WindowStyle Hidden -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 120; $i++) {
+              Start-Sleep -Seconds 5
+              if ($srv.HasExited) { Get-Content "$log.err" -Tail 40; throw "llama-server exited" }
+              try { if ((Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8080/health" -TimeoutSec 5).StatusCode -eq 200) { $ok = $true; break } } catch {}
+            }
+            if (-not $ok) { Get-Content "$log.err" -Tail 40; throw "llama-server did not become ready" }
+            "server ready"
+            python -u -m unittest -v autorag.tests.test_loop_real_model *>&1 | Tee-Object -FilePath loop_out\test-output.txt
+            $code = $LASTEXITCODE
+            if (-not $srv.HasExited) { $srv.Refresh(); $mem = [math]::Round($srv.PeakWorkingSet64 / 1MB); "llama-server peak memory MB $mem"; "$mem" | Out-File loop_out\memory-mb.txt }
+            Get-Content loop_out\test-output.txt | Where-Object { $_ -like "*LOOPREPORT*" } | Out-File loop_out\report.jsonl -Encoding utf8
+            Get-Content "$log.err" -Tail 200 | Out-File loop_out\llama-server-tail.txt -Encoding utf8
+            if ($code -ne 0) { throw "real-model loop test failed" }
+          } finally {
+            if (-not $srv.HasExited) { Stop-Process -Id $srv.Id -Force }
+          }
+      - name: Upload report and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: loop-real-${{ matrix.name }}
+          path: loop_out
