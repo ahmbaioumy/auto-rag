@@ -18,7 +18,7 @@ from autorag.engine import discovery
 from autorag.engine import knowledge_model as km
 from autorag.engine import metric_guards as mg
 from autorag.engine.config import ConfigService
-from autorag.engine.join_evidence import JoinEdge, JoinEvidence
+from autorag.engine.join_evidence import REJECTED, JoinEdge, JoinEvidence
 
 if TYPE_CHECKING:
     from autorag.engine.binding_proof import ProofResult
@@ -188,6 +188,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     An admin "accept" lifts only the missing proof, never the shape or the key (that would multiply rows); "reject" drops the link.
     A key that was only measured as unique counts as a key; every query over it checks again that it still is."""
     edges = {e.rel_id: e for e in (evidence.edges if evidence is not None else ())}
+    edges.update({km.sha256_hex(f"hidden-edge:{e.rel_id}"): e for e in list(edges.values())})
     out: list[mg.Link] = []
     open_links: list[mg.Link] = []  # asked, not yet confirmed: never joined over
     joined: set[tuple[str, str]] = set()
@@ -196,7 +197,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         if item.kind != _RELATION or content.get("from") not in names or content.get("to") not in names:
             continue  # a link over a hidden object is never named nor used
         child, parent = names[content["from"]][0], names[content["to"]][0]
-        edge = edges.get(str(content.get("rel_id") or content.get("hidden_rel_id")))
+        edge = edges.get(str(content.get("rel_id") or content.get("hidden_edge")))
         child_cols = tuple(content.get("from_cols") or (edge.from_cols if edge is not None else ()))
         parent_cols = tuple(content.get("to_cols") or (edge.to_cols if edge is not None else ()))
         hidden_declared_proof = bool(
@@ -207,7 +208,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
                                                  for col in names[content["to"]][1].columns) for c in parent_cols)
         )
         if content.get("hidden_refs") and not hidden_declared_proof:
-            continue  # hidden objects stay out; a measured declared key may still join internally
+            continue  # hidden objects stay out (and are never asked); a measured declared key may still join internally
         joined.update({(child, c) for c in child_cols} | {(parent, c) for c in parent_cols})
         decision = chosen.get((Q_LINK, item.item_id))
         if decision is not None and decision.choice == REJECT:
@@ -225,9 +226,13 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             edge is not None and edge.accepted and edge.unique_parent_key
             and (edge.orphan_rows == 0 or "orphans_tolerated" in edge.corroboration_flags)
         ) or (decision is not None and decision.choice == ACCEPT and not item.admin_conflict):
+            unmatched = edge is not None and bool(edge.orphan_rows)
             out.append(mg.Link(
                 child, child_cols[0], parent, parent_cols[0], accepted=True,
-                orphans=edge is not None and "orphans_tolerated" in edge.corroboration_flags,
+                orphans=unmatched,
+                noted=unmatched and "orphans_tolerated" not in edge.corroboration_flags,
+                coverage=True,
+                private=hidden_declared_proof and not ((child, child_cols[0]) in usable and (parent, parent_cols[0]) in usable),
                 parent_key_origin=edge.parent_key_origin if edge is not None else "declared",
                 rel_id=(
                     edge.rel_id
@@ -238,13 +243,14 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             continue
         else:
             reason = R_NOT_PROVEN
-            if edge is not None and not edge.dropped:
-                open_links.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=False))
         queue.append(QueueEntry(Q_LINK, item.item_id, reason, _link_evidence(item, edges.get(str(content.get("rel_id"))))))
-    # An open second route between two tables that already have a live one must reach the planner: it refuses then, instead of
-    # silently taking the live column (home or away team, owner or last editor).
-    live = {(link.child_table, link.parent_table) for link in out}
-    out.extend(link for link in open_links if (link.child_table, link.parent_table) in live)
+        # every open link reaches the planner, also as a step of a longer route: never joined over, never overlooked
+        rejected = edge is not None and (edge.dropped or edge.trust_level == REJECTED)
+        if content.get("cardinality") in _ONE_PARENT and child_cols and parent_cols and not rejected:
+            open_links.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=False))
+    live = {(link.child_table, link.child_column, link.parent_table, link.parent_column) for link in out}
+    out.extend(link for link in open_links
+               if (link.child_table, link.child_column, link.parent_table, link.parent_column) not in live)
     return out, joined
 
 
@@ -256,7 +262,7 @@ def group_confirmations(group: Mapping[str, Any], items: Sequence[km.KnowledgeIt
     targets = {link["to_table"] for link in group["links"]}
     if to_table is None and len(targets) == 1:
         to_table = next(iter(targets))
-    ids = {str(i.content.get("rel_id") or i.content.get("hidden_rel_id")): i.item_id for i in items if i.kind == _RELATION}
+    ids = {str(i.content.get("rel_id")): i.item_id for i in items if i.kind == _RELATION}
     covered = {(link["from_table"], tuple(link["from_columns"])) for link in group["links"] if link["to_table"] == to_table}
     out = []
     for link in group["links"]:

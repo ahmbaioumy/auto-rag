@@ -60,6 +60,8 @@ REASON_FAN_OUT = "fan_out"
 REASON_LINK = "link_not_confirmed"
 MEASURED_KEY_DUPLICATE_PREFIX = "__measured_key_duplicate_"
 WITHOUT_PARTNER_PREFIX = "__rows_without_partner_"
+UNMATCHED_PREFIX = "__unmatched_rows_"
+CHECK_DUPLICATE, CHECK_UNMATCHED = "duplicate_key", "unmatched_rows"
 REASON_WITHOUT_PARTNER = "rows_without_partner"
 REASON_UNKNOWN = "unknown_name"
 REASON_CANNOT = "cannot_plan"
@@ -153,7 +155,10 @@ class Link:
     accepted: bool  # always given (G-3): a link is never confirmed by default
     parent_key_origin: str | None = None
     rel_id: str | None = None
-    orphans: bool = False  # a few child rows have no parent row (tolerated): kept, shown apart, never filtered over
+    orphans: bool = False  # some child rows have no parent row: kept, shown apart in a breakdown
+    noted: bool = False  # ... and the admin accepted the link knowing it: a filter is answered, with their number
+    coverage: bool = False  # count the rows without a partner again with every query over this link
+    private: bool = False  # over a hidden column: no name and no count is ever shown
 
 
 @dataclass(frozen=True)
@@ -191,6 +196,15 @@ class Request:
 
 
 @dataclass(frozen=True)
+class Check:
+    """A column of the final result that must be there and be read before a number is released."""
+    column: str
+    kind: str  # CHECK_DUPLICATE or CHECK_UNMATCHED
+    link: Link
+    refuse: bool = True  # CHECK_UNMATCHED only: rows without a partner refuse; else they are noted with their number
+
+
+@dataclass(frozen=True)
 class Decision:
     allowed: bool
     message_id: str | None = None
@@ -201,6 +215,7 @@ class Decision:
     notes: tuple[str, ...] = ()
     side_ids: tuple[str, ...] = ()
     details: tuple[tuple[str, str], ...] = ()  # message fields or admin record: names and types, never values
+    checks: tuple[Check, ...] = ()
 
     def sql(self, dialect: str) -> str:
         if self.plan is None:
@@ -208,6 +223,27 @@ class Decision:
         if str(dialect).lower() in _TSQL_NAMES:
             return _for_tsql(self.plan).sql(dialect=dialect)
         return self.plan.sql(dialect=dialect)
+
+
+def _without_partner_note(link: Link) -> str:
+    return f"{REASON_WITHOUT_PARTNER}:{link.child_table}.{link.child_column}->{link.parent_table}"
+
+
+def check_result(decision: Decision, rows: Sequence[Any]) -> tuple[Check | None, tuple[str, ...]]:
+    """(the check that forbids releasing these rows, the notes to show). A check column that is missing or empty forbids it too."""
+    notes = list(decision.notes)
+    for check in decision.checks:
+        values = [row[check.column] if check.column in row.keys() else None for row in rows]
+        if any(value is None for value in values):
+            return check, tuple(notes)
+        found = max((int(value) for value in values), default=0)
+        if not found:
+            continue
+        if check.kind == CHECK_DUPLICATE or check.refuse or check.link.private:
+            return check, tuple(notes)
+        plain = _without_partner_note(check.link)
+        notes = [note for note in notes if note != plain] + [f"{plain}:{found}"]
+    return None, tuple(notes)
 
 
 class _Refusal(Exception):
@@ -357,6 +393,7 @@ class _World:
         self.up: dict[str, list[Link]] = {}
         self.down: dict[str, list[Link]] = {}
         self.step_limit = int(get_engine_setting("answer_model", "route_step_limit"))
+        self.joined: dict[Link, None] = {}  # every link any part of the plan joins over
         for link in dict.fromkeys(model.links):  # the same link listed twice is one way, not two
             self.up.setdefault(link.child_table, []).append(link)
             self.down.setdefault(link.parent_table, []).append(link)
@@ -586,7 +623,7 @@ class _Scope:
             return exp.column(column, table=self.world.alias_of(table))
         how, path = self.world.route(self.table, table)
         if how == "up":
-            if purpose != "group" and any(link.orphans for link in path):
+            if purpose != "group" and any(link.orphans and not link.noted for link in path):
                 raise self._without_partner(name, table, path)
             for link in path:
                 self.joins.setdefault(link.parent_table, link)
@@ -645,21 +682,7 @@ class _Scope:
                 expression=exp.column(link.child_column, table=world.alias_of(link.child_table)),
             )
             select = select.join(world.source(parent), on=on, join_type="left")
-        measured = [link for link in self.joins.values() if link.parent_key_origin == "measured"]
-        for index, link in enumerate(measured):
-            parent_alias = world.alias_of(link.parent_table)
-            grouped = (
-                exp.select(exp.Literal.number(1))
-                .from_(world.source(link.parent_table))
-                .group_by(exp.column(link.parent_column, table=parent_alias))
-                .having(exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1)))
-            )
-            guard = exp.Case(
-                ifs=[exp.If(this=exp.Exists(this=grouped), true=exp.Literal.number(1))],
-                default=exp.Literal.number(0),
-            )
-            suffix = link.rel_id if link.rel_id is not None else str(index)
-            select = select.select(exp.Max(this=guard).as_(MEASURED_KEY_DUPLICATE_PREFIX + suffix))
+        world.joined.update(dict.fromkeys(self.joins.values()))
         return select
 
 
@@ -935,12 +958,67 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
     _check_row_filter_reach(world, request, blocks, plan_blocks)
     notes = completeness + tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
-    notes += tuple(f"{REASON_WITHOUT_PARTNER}:{k.child_table}.{k.child_column}->{k.parent_table}" for k in open_links)
+    notes += tuple(_without_partner_note(k) for k in open_links)
     if len(blocks) == 1:
         select = plan_blocks[0].single(lifted)
-        return Decision(True, plan=_quote_reserved(select), columns=(*request.group_by, VALUE_COLUMN), notes=notes)
-    combined = _quote_reserved(_combine(request, lifted, blocks, plan_blocks, world.names))
-    return Decision(True, plan=combined, columns=(*request.group_by, VALUE_COLUMN), notes=notes)
+    else:
+        select = _combine(request, lifted, blocks, plan_blocks, world.names)
+    select, checks = _result_checks(world, request, blocks, check.ast, select)
+    return Decision(True, plan=_quote_reserved(select), columns=(*request.group_by, VALUE_COLUMN), notes=notes, checks=checks)
+
+
+def _result_checks(world: _World, request: Request, blocks: list[_Block], ast: Any,
+                   select: exp.Select) -> tuple[exp.Select, tuple[Check, ...]]:
+    """What the data must still show NOW, as independent scalar columns of the final result, so no step of the plan can lose
+    them: a measured key is still unique, and how many child rows of a joined link have no parent row."""
+    # Rows without a partner fall out of the calculation itself when: several facts are put side by side, a first / last row
+    # is picked per entity, or the formula reads a column over the link (a share of a total).
+    whole = len(blocks) > 1 or any(block.semi is not None for block in blocks)
+    for name in _names(ast):
+        if name in world.dimensions:
+            table = world.column_home(name)[0]
+            whole = whole or any(block.table != table for block in blocks)
+    checks: list[Check] = []
+    for index, link in enumerate(world.joined):
+        suffix = link.rel_id if link.rel_id is not None else str(index)
+        if link.parent_key_origin == "measured":
+            twice = (
+                exp.select(exp.Literal.number(1)).from_(world.source(link.parent_table))
+                .group_by(exp.column(link.parent_column, table=world.alias_of(link.parent_table)))
+                .having(exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1)))
+            )
+            guard = exp.Case(ifs=[exp.If(this=exp.Exists(this=twice), true=exp.Literal.number(1))], default=exp.Literal.number(0))
+            checks.append(Check(MEASURED_KEY_DUPLICATE_PREFIX + suffix, CHECK_DUPLICATE, link))
+            select = select.select(exp.alias_(guard, checks[-1].column))
+        if link.coverage:
+            checks.append(Check(f"{UNMATCHED_PREFIX}{index}", CHECK_UNMATCHED, link, refuse=whole))
+            select = select.select(exp.alias_(exp.Subquery(this=_unmatched(world, request, link)), checks[-1].column))
+    return select, tuple(checks)
+
+
+def _unmatched(world: _World, request: Request, link: Link) -> exp.Select:
+    """How many rows of the child table hold a value that has no parent row, within the asked period and the row rule."""
+    child = world.alias_of(link.child_table)
+    value = exp.column(link.child_column, table=child)
+    parents = (
+        exp.select(exp.column(link.parent_column, table=world.alias_of(link.parent_table)))
+        .from_(world.source(link.parent_table))
+        .where(exp.Not(this=exp.Is(this=exp.column(link.parent_column, table=world.alias_of(link.parent_table)), expression=exp.Null())))
+    )
+    conditions = [exp.Not(this=exp.In(this=value.copy(), query=parents.subquery()))]
+    table = world.tables[link.child_table]
+    if request.period is not None and table.time_column is not None:
+        column = exp.column(table.time_column, table=child)
+        conditions.append(exp.GTE(this=column, expression=_day(request.period[0])))
+        conditions.append(exp.LT(this=column.copy(), expression=_day(request.period[1])))
+    for name, predicate in request.row_filters:
+        if name == link.child_table:
+            own = predicate.copy()
+            for found in own.find_all(exp.Column):
+                found.set("table", exp.to_identifier(child))
+            conditions.append(exp.Paren(this=own))
+    conditions.insert(0, exp.Not(this=exp.Is(this=value, expression=exp.Null())))
+    return exp.select(exp.Count(this=exp.Star())).from_(world.source(link.child_table)).where(*conditions)
 
 
 def _group_orphan_links(world: _World, request: Request, blocks: list[_Block]) -> list[Link]:

@@ -265,6 +265,10 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED) if builds else self._nothing_found(route.kind, question))
         latest = language.load().asks_for_latest(question)
         bypasses = self._config.get("conversation.latest_bypasses_cache")
+        # An answer that rests on what the data showed at query time is only reused for the same data state (the source watermarks);
+        # without one it is neither read from the cache nor stored.
+        if not handoff.source_watermarks and any(built.decision.checks for _, built in builds):
+            latest, bypasses = True, True
         if draft is None:
             hit = pg.cached(self._gate, self._cache, handoff, resources, latest=latest, latest_bypasses=bypasses)
             if hit is not None:
@@ -573,25 +577,13 @@ class AnswerEngine:
     def _claims(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], span: tuple[str, str] | None,
                 applied: Mapping[str, str]) -> list[av.ClaimRecord]:
         claims: list[av.ClaimRecord] = []
-        for spec, built in builds:
+        for place, (spec, built) in enumerate(builds):
             rows = self._connector.execute_query(built.decision.sql(self._connector.dialect))
-            failed_guards = [
-                key[len(mg.MEASURED_KEY_DUPLICATE_PREFIX):]
-                for row in rows for key, value in row.items()
-                if key.startswith(mg.MEASURED_KEY_DUPLICATE_PREFIX) and bool(value)
-            ]
-            if failed_guards:
-                links = [
-                    link for link in self._catalogue.model.links
-                    if link.parent_key_origin == "measured" and link.rel_id in failed_guards
-                ]
-                missing = "; ".join(
-                    f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
-                    for link in links
-                )
-                first = links[0] if links else None
-                child_table = first.child_table if first is not None else "the source"
-                parent_table = first.parent_table if first is not None else "the parent table"
+            failed, notes = mg.check_result(built.decision, rows)
+            if failed is not None:
+                link = failed.link
+                child_table, parent_table = ("the source", "the parent table") if link.private else (link.child_table, link.parent_table)
+                missing = "" if link.private else f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
                 text = get_message(
                     mg.MSG_LINK_UNCONFIRMED, metric=spec.name or spec.metric_id, other=parent_table,
                     table_a=child_table, table_b=parent_table,
@@ -604,6 +596,8 @@ class AnswerEngine:
                         "missing_link": missing,
                     },
                 ))
+            if notes != built.decision.notes:  # the numbers of rows without a partner go out with the answer
+                builds[place] = (spec, replace(built, decision=replace(built.decision, notes=notes)))
             claims += av.bind(rows, metric_id=spec.metric_id, unit=spec.unit, label=spec.name or spec.metric_id, filters=applied,
                               period=span, certificate_id=built.certificate["certificate_id"])
         return claims
