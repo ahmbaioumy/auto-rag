@@ -40,6 +40,9 @@ _QUESTION_LABELS = (INFERRED, CORROBORATION, AMBIGUOUS)
 
 _IDENT_STRIP = '[]"`'
 _NOT_NULL = " ".join(("IS", "NOT", "NULL"))
+_HIDDEN_BY_VALUES = ("digit_run", "too_few_values")  # hidden for how the values look, not for what the column is named
+_KEY_SUFFIXES = ("_id", "_key")
+_WHOLE_DECIMAL = re.compile(r"(decimal|numeric)\s*\(\s*\d+\s*(,\s*0+\s*)?\)")  # declared without decimal places
 
 
 # --------------------------------------------------------------------------------------------------
@@ -339,7 +342,9 @@ def table_name_score(child_column: str, parent_table: str) -> int | None:
         return 3
     if child == table + "_id":
         return 4
-    if any(child.endswith(suffix) and child[: -len(suffix)] in forms for suffix in ("_key", "_no")):
+    if any(child.endswith(suffix) and child[: -len(suffix)] in forms for suffix in ("_key", "_no", "_ref")):
+        return 5
+    if child.startswith("link_to_") and child.removeprefix("link_to_") in forms:
         return 5
     return None
 
@@ -478,6 +483,8 @@ class _Joiner:
         self.used += 1
 
     def family(self, type_name: str) -> str | None:
+        if _WHOLE_DECIMAL.fullmatch(str(type_name).strip().lower()):
+            return "integer"
         base = re.sub(r"\(.*", "", str(type_name)).strip().lower()
         fam = self.j("type_families")
         for kind in ("integer", "text"):
@@ -534,6 +541,11 @@ class _Joiner:
             and not col.unreadable and col.sensitive_reason != "not_checked" and not col.not_comparable
         )
         return self.usable(col) or self.hidden_identifier(col) or hidden_key
+
+    @staticmethod
+    def countable_hidden(col: ColumnInfo) -> bool:
+        """An identifier hidden because of how its values look: it may be COUNTED as (or against) a key, never shown."""
+        return col.sensitive and col.sensitive_reason in _HIDDEN_BY_VALUES and not col.unreadable and not col.not_comparable
 
     @staticmethod
     def pair_priority(pair: _Pair) -> tuple:
@@ -634,6 +646,7 @@ class _Joiner:
             pair.declared.append(fk)
         children: list[tuple[str, str, str, str]] = []
         parents: list[tuple[str, str, str, str | None]] = []
+        counted_only: set[tuple[str, str, str]] = set()  # hidden identifiers: only paired where the name points there
         for (schema, table), t in self.tables.items():
             declared_keys = self.single_keys(t)
             composite_key_cols = {
@@ -644,13 +657,16 @@ class _Joiner:
             for c in t.columns:
                 fam = self.family(c.type_name)
                 st = self.stats.get((schema, table, c.name))
-                if fam is None or st is None or not self.candidate_usable(c, t):
+                hidden = not self.candidate_usable(c, t)
+                if fam is None or st is None or (hidden and not self.countable_hidden(c)):
                     continue
                 if st.nonnull > 0:
                     children.append((schema, table, c.name, fam))
                     measured_unique = c.name not in composite_key_cols and st.rows > 0 and st.nonnull == st.rows == st.distinct
                     origin = "declared" if c.name in declared_keys else ("measured" if measured_unique else None)
-                    if origin is not None or c.name not in composite_key_cols:
+                    if hidden:
+                        counted_only.add((schema, table, c.name))
+                    if origin is not None or (not hidden and c.name not in composite_key_cols):
                         parents.append((schema, table, c.name, origin))
         families = {(s, t, c): f for s, t, c, f in children}
         for cs, ct, cc, cf in children:
@@ -661,11 +677,12 @@ class _Joiner:
                     probe = _Pair(cs, ct, (cc,), ps, pt, (pc,))
                     if self.numeric_text_child_side(probe) is None:
                         continue
-                if self_reference and (
-                    cc == pc
-                    or not _norm(cc).endswith(("_id", "_key"))
-                    or pc not in self.single_keys(self.tables[(ps, pt)])
-                ):
+                if self_reference:
+                    own_keys = self.single_keys(self.tables[(ps, pt)])
+                    own = pc in own_keys or (pk is not None and (_norm(pc) == "id" or table_name_score(pc, pt) is not None))
+                    if cc == pc or cc in own_keys or not own:
+                        continue
+                if ((cs, ct, cc) in counted_only or (ps, pt, pc) in counted_only) and name_score(cc, pt, pc) is None:
                     continue
                 if pk is None and (self_reference or table_name_score(cc, pt) not in {2, 3, 4}):
                     continue
@@ -1072,7 +1089,10 @@ class _Joiner:
                 if (edge.from_schema, edge.from_table) == (edge.to_schema, edge.to_table):
                     edge.corroboration_flags.append("self_reference")
                     edge.evidence.append(Evidence(kind="self_reference", ok=False))
-                    keep_as_question.append(edge)
+                    if _norm(edge.from_cols[0]).endswith(_KEY_SUFFIXES) or self.points_upwards(edge):
+                        keep_as_question.append(edge)
+                    else:
+                        not_asked_count += self.mark_not_asked([edge], kept)
                     continue
                 if "canonical_digit_comparison" in edge.corroboration_flags and (named or view_match):
                     keep_as_question.append(edge)
@@ -1214,6 +1234,15 @@ class _Joiner:
             self.spot("not_asked", count=not_asked_count)
         return kept, dropped
 
+    def points_upwards(self, edge: JoinEdge) -> bool:
+        """A column of any name that looks like "my parent in this table": every value found, several values, repeated, and
+        at least one row without one (the top of the tree)."""
+        stat = self.stats.get((edge.from_schema, edge.from_table, edge.from_cols[0]))
+        return (
+            stat is not None and stat.nonnull < stat.rows and edge.orphan_rows == 0 and edge.cardinality != "one_to_one"
+            and (edge.child_distinct or 0) >= self.min_child_values
+        )
+
     def mark_not_asked(self, edges: list[JoinEdge], kept: list[JoinEdge]) -> int:
         for edge in edges:
             edge.accepted = False
@@ -1310,7 +1339,7 @@ class _Joiner:
         wanted: dict[tuple[str, str], list[str]] = {}
         for (schema, table), t in self.tables.items():
             for c in t.columns:
-                if self.candidate_usable(c, t) and self.family(c.type_name) is not None:
+                if (self.candidate_usable(c, t) or self.countable_hidden(c)) and self.family(c.type_name) is not None:
                     wanted.setdefault((schema, table), []).append(c.name)
         for fk in fks:
             for schema, table, cols in ((fk.schema_name, fk.table, fk.columns), (fk.ref_schema, fk.ref_table, fk.ref_columns)):

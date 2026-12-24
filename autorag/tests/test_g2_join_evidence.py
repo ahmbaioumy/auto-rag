@@ -926,6 +926,67 @@ class QuestionGroupTests(unittest.TestCase):
             self.assertEqual(chosen["relationship:" + link["rel_id"]], wanted, link)
 
 
+class CandidateReachTests(unittest.TestCase):
+    """Links that never became a candidate: hidden identifiers that are keys, self references, whole-number decimals, names."""
+
+    def _run(self, sql: list[str]) -> je.JoinEvidence:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        return _propose(_mini_world(tmp.name, sql), _with_min_rows(_cfg(), 3))[1]
+
+    def test_a_digit_run_identifier_that_is_a_measured_key_is_counted_and_never_shown(self) -> None:
+        codes = [str(410000000000 + i * 977) for i in range(40)]
+        ev = self._run([
+            "CREATE TABLE parcel (parcel TEXT NOT NULL)",
+            "CREATE TABLE scan_line (line_no INTEGER PRIMARY KEY, parcel TEXT, parcel_ref TEXT, note TEXT)",
+            *_inserts("parcel", [(code,) for code in codes]),
+            *_inserts("scan_line", [(i + 1, codes[i % 40], codes[i % 40], codes[(i + 1) % 40]) for i in range(80)]),
+        ])
+        edges = _by_key(ev)
+        self.assertTrue(edges[("scan_line", ("parcel",), "parcel", ("parcel",))].accepted)
+        self.assertIn(("scan_line", ("parcel_ref",), "parcel", ("parcel",)), edges)
+        self.assertNotIn(("scan_line", ("note",), "parcel", ("parcel",)), edges)  # no name evidence: not even counted
+        self.assertNotIn(codes[0], ev.model_dump_json())
+
+    def test_a_tiny_lookup_key_with_too_few_values_is_still_a_question(self) -> None:
+        ev = self._run([
+            "CREATE TABLE tier (tier_no INTEGER NOT NULL)",
+            "CREATE TABLE account (account_no INTEGER PRIMARY KEY, tier_no INTEGER)",
+            *_inserts("tier", [(1,), (2,), (3,)]),
+            *_inserts("account", [(i + 1, i % 3 + 1) for i in range(30)]),
+        ])
+        edge = _by_key(ev)[("account", ("tier_no",), "tier", ("tier_no",))]
+        self.assertEqual((edge.accepted, edge.dropped), (False, False))
+
+    def test_a_column_pointing_at_its_own_key_is_a_question_whatever_its_name(self) -> None:
+        ev = self._run([
+            "CREATE TABLE staff (staff_id INTEGER PRIMARY KEY, reports_to INTEGER, grade INTEGER)",
+            *_inserts("staff", [(i, None if i <= 4 else (i % 4) + 1, i % 5 + 1) for i in range(1, 41)]),
+        ])
+        edge = _by_key(ev)[("staff", ("reports_to",), "staff", ("staff_id",))]
+        self.assertEqual((edge.accepted, edge.dropped), (False, False))
+        self.assertIn("self_reference", edge.corroboration_flags)
+        small = _by_key(ev).get(("staff", ("grade",), "staff", ("staff_id",)))
+        self.assertTrue(small is None or small.dropped)  # a number without an empty "top" row and without an id name
+
+    def test_a_decimal_key_without_decimal_places_is_a_whole_number(self) -> None:
+        ev = self._run([
+            "CREATE TABLE depot (depot_id DECIMAL(10,0) PRIMARY KEY)",
+            "CREATE TABLE run_log (run_no INTEGER PRIMARY KEY, depot_id INTEGER, weight DECIMAL(10,2))",
+            *_inserts("depot", [(i * 37,) for i in range(1, 31)]),
+            *_inserts("run_log", [(i + 1, ((i % 30) + 1) * 37, 1.5) for i in range(60)]),
+        ])
+        self.assertTrue(_by_key(ev)[("run_log", ("depot_id",), "depot", ("depot_id",))].accepted)
+        self.assertFalse(any(e.from_cols == ("weight",) for e in ev.edges))
+
+    def test_link_to_and_ref_names_count_as_name_evidence(self) -> None:
+        for child in ("link_to_member", "member_ref", "LinkToMember"):
+            with self.subTest(child=child):
+                self.assertEqual(je.name_score(child, "member", "member_id"), 5)
+        self.assertIsNone(je.name_score("link_to_event", "member", "member_id"))
+        self.assertIsNone(je.table_name_score("zone_ref", "dim_zone"))
+
+
 class HypergeometricTests(unittest.TestCase):
     KW = {"exact_max_population": 5000}
 
