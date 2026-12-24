@@ -657,8 +657,13 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     if released:
                         rendered.append(_answer_html(question, turn.answer, config_service, current,
                                                       request.cookies.get("csrf", "")))
-                    else:
-                        rendered.append(_refused_turn(question, config_service))
+                    else:  # n12 F6: a "shown once" refusal shows its fixed catalogue text, never "no longer available"
+                        fixed_getter = getattr(answers, "fixed_text", None)
+                        try:
+                            fixed = str(fixed_getter(principal_id, turn.answer) or "") if callable(fixed_getter) else ""
+                        except Exception:
+                            fixed = ""
+                        rendered.append(_refused_turn(question, config_service, fixed))
                 return "".join(rendered)
 
             # one rights state for the whole page; without the two means to prove that, no stored answer is shown
@@ -836,9 +841,9 @@ def _error_card(config: Any, message_key: str, *, script: bool = True, server_fa
                 _escape(message), _escape(_text(config, "UI-COPIED")), _escape(_text(config, "UI-COPY-DETAILS")))
 
 
-def _refused_turn(question: str, config: Any) -> str:
+def _refused_turn(question: str, config: Any, fixed: str = "") -> str:
     return '<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card"><p>{}</p></div></article>'.format(
-        _escape(question), _escape(_text(config, "UI-ANSWER-NO-LONGER-AVAILABLE")))
+        _escape(question), _escape(fixed or _text(config, "UI-ANSWER-NO-LONGER-AVAILABLE")))
 
 
 def _safety_stop_response(config: Any, request: Request) -> HTMLResponse:
