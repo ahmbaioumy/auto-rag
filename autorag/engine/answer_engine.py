@@ -316,6 +316,12 @@ def _on_day(time: exp.Expression, day: _dt.date) -> list[exp.Expression]:
             exp.LT(this=time.copy(), expression=mg._day(day + _dt.timedelta(days=1)))]
 
 
+def _asks_why(text: str) -> bool:
+    """n10 point I: a why word anywhere as a whole word ("Please tell me why ...") makes a why question, like a leading one."""
+    lang = language.load()
+    return re.search(rf"(?<!\w)(?:{lang.alternatives(lang.why_question_words)})(?!\w)", text, re.IGNORECASE) is not None
+
+
 def _as_day(value: Any) -> _dt.date | None:
     return None if value is None else _dt.date.fromisoformat(str(value)[:10])
 
@@ -1555,7 +1561,7 @@ class AnswerEngine:
         if rest.signs:  # punctuation with meaning or an unrecognized mark is refused before words are considered
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         lang = language.load()
-        if re.match(rf"\s*(?:{lang.alternatives(lang.why_question_words)})(?!\w)", question, re.IGNORECASE):
+        if _asks_why(question):
             raise _Stop(Answer(route.kind, message_id=MSG_WHY_UNSUPPORTED))
         measure_spans = language.phrase_spans(question, names)
         asks_breakdown = lang.asks_for_breakdown(language.blank(question, measure_spans), self._dimension_words())
@@ -1699,9 +1705,7 @@ class AnswerEngine:
     @staticmethod
     def _two_periods(text: str) -> str:
         """Why a question with two periods is refused: a why question is told that reasons cannot be explained yet."""
-        lang = language.load()
-        why = re.match(rf"\s*(?:{lang.alternatives(lang.why_question_words)})(?!\w)", text, re.IGNORECASE)
-        return MSG_WHY_UNSUPPORTED if why else MSG_COMPARE_PERIODS
+        return MSG_WHY_UNSUPPORTED if _asks_why(text) else MSG_COMPARE_PERIODS
 
     def _group_row_count(self, built: mb.Built) -> int:
         """Count the complete grouped answer in SQL so a capped result can be labelled as partial."""
