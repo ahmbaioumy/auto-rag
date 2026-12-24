@@ -375,20 +375,21 @@ class EndToEndTests(unittest.TestCase):
             out = world.ask(question)
             self.assertEqual((out.message_id, out.text, out.period, out.filters), (None, text, period, filters), question)
         self.assertEqual(world.ask("What is AHT for Tier1 and Tier2?").message_id, ae.MSG_BREAKDOWN)
-        self.assertEqual(world.ask("What was AHT in November and December?").message_id, "MSG-SEM-01")
+        self.assertEqual(world.ask("What was AHT in November and December?").message_id, "MSG-SEM-27")  # n8: named reason
         self.assertEqual(world.ask("What is AHT excluding Tier1?").message_id, "MSG-SEM-01")
         world.engine._today = lambda: dt.date(2027, 1, 5)  # "December" is the December that has passed most recently
         self.assertEqual(world.ask("What was AHT in December?").period, ("2026-12-01", "2027-01-01"))
 
     def test_every_unaccounted_number_is_refused_before_sql_and_cache(self) -> None:
-        refused = ("What was AHT 01/12/2026?", "What was AHT 1.12.2026?", "What was AHT last 30 days?",
-                   "What was AHT top 5?", "What was AHT 2026 and 2025?")
+        refused = {"What was AHT 01/12/2026?": "MSG-SEM-01", "What was AHT 1.12.2026?": "MSG-SEM-01",
+                   "What was AHT last 30 days?": "MSG-SEM-01", "What was AHT top 5?": "MSG-SEM-01",
+                   "What was AHT 2026 and 2025?": "MSG-SEM-27"}  # n8: two periods have their own text
         for supplied in (False, True):
-            for question in refused:
+            for question, expected in refused.items():
                 world = World(self)
                 out = world.ask(question, **({"period": _PERIOD} if supplied else {}))
                 self.assertEqual((out.text, out.message_id, world.sql, world.cache_calls),
-                                 ("", "MSG-SEM-01", [], []), (question, supplied))
+                                 ("", expected, [], []), (question, supplied))
         for question, expected, period in (("What was AHT 2026?", ("2026-01-01", "2027-01-01"), (dt.date(2026, 1, 1), dt.date(2027, 1, 1))),
                                           ("What was AHT 2026-12?", ("2026-12-01", "2027-01-01"), _PERIOD),
                                           ("What was AHT in 2026-12?", ("2026-12-01", "2027-01-01"), _PERIOD)):

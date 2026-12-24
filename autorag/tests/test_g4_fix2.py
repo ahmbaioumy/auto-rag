@@ -180,7 +180,7 @@ class FactoryPackTests(unittest.TestCase):
         engine = self.engine(pack)
         self.assertEqual(engine._catalogue.metrics, ())
         out = engine.answer("What was the ticket close rate in December 2026?", "ann")
-        self.assertEqual((out.text, out.message_id), ("", "MSG-KNW-01"))
+        self.assertEqual((out.text, out.message_id), ("", ae.MSG_NOTHING_FOUND))
         last = self.events()[-1]
         self.assertEqual(len(last["admin_notices"]), 1)
         self.assertIn("support_tickets", last["admin_notices"][0])
