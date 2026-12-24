@@ -14,6 +14,7 @@ import unittest
 from fastapi.testclient import TestClient
 
 from autorag.engine import metric_builder as mb
+from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine.config import get_message
 from autorag.tests import test_g4_engine as te
@@ -185,6 +186,29 @@ class PageTests(unittest.TestCase):
 
     def test_a_filter_that_belongs_to_one_of_two_measures_is_refused(self) -> None:
         self._refused(te.World(self), "What is answered contacts for Tier1 and QA score for Tier2?", "MSG-SEM-10")  # two groups of one column: one at a time
+
+    def _two_columns(self) -> te.World:
+        """n12 F5: a second dimension (channel) on the same rows, so two filters stand on two DIFFERENT columns."""
+        world = te.World(self, extra_sql=("ALTER TABLE obs ADD COLUMN channel TEXT", "UPDATE obs SET channel = 'Web'"))
+        catalogue = world.engine._catalogue  # noqa: SLF001
+        model = dataclasses.replace(catalogue.model, dimensions=(
+            *catalogue.model.dimensions, mg.Dimension("channel", "obs", "channel", column_type="nvarchar")))
+        world.engine._catalogue = dataclasses.replace(  # noqa: SLF001
+            catalogue, model=model, members=(*catalogue.members, ("channel", "Web"), ("channel", "Phone")),
+            dimension_values=(*catalogue.dimension_values, "Web", "Phone"))
+        return world
+
+    def test_n12_f5_or_between_two_columns_is_never_read_as_and(self) -> None:
+        # MSG-SEM-41 is raised at one place only (_refuse_unclear_combination, the "or" guard): without that guard "or" between
+        # a team and a channel would be read as both filters together (an intersection), or give another id; either turns red
+        card = self._refused(self._two_columns(), "What is answered contacts for Tier1 or Web?", "MSG-SEM-41")
+        self.assertIn(get_message("MSG-SEM-41"), card)
+
+    def test_n12_f5_a_filter_before_the_second_measure_is_refused(self) -> None:
+        # MSG-SEM-42 is raised at one place only (the whose-filter guard): without it Tier1 and Web would both be applied to both
+        # measures, or another id would come; either turns red
+        card = self._refused(self._two_columns(), "What is answered contacts for Tier1 and QA score for Web?", "MSG-SEM-42")
+        self.assertIn(get_message("MSG-SEM-42"), card)
 
     def test_an_average_of_stored_averages_is_refused(self) -> None:
         world = te.World(self, extra_metrics=(mb.MetricSpec("MEAN", "v", "AVG(talk)", None, ("mean talk",), "seconds", "Mean talk"),))
