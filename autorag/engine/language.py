@@ -92,8 +92,21 @@ class Language:
     def alternatives(self, words: Iterable[str]) -> str:
         return "|".join(re.escape(w) for w in sorted(set(words), key=lambda w: (-len(w), w))) or r"(?!)"
 
+    @property
+    def today_words(self) -> tuple[str, ...]:
+        relative = {word.casefold() for word in self.relative_words}
+        return tuple(word for word in self.latest_words if word.casefold() in relative)
+
+    @property
+    def latest_only_words(self) -> tuple[str, ...]:
+        today = {word.casefold() for word in self.today_words}
+        return tuple(word for word in self.latest_words if word.casefold() not in today)
+
     def asks_for_latest(self, question: str) -> bool:
-        return re.search(rf"(?<!\w)(?:{self.alternatives(self.latest_words)})(?!\w)", question, re.IGNORECASE) is not None
+        return re.search(rf"(?<!\w)(?:{self.alternatives(self.latest_only_words)})(?!\w)", question, re.IGNORECASE) is not None
+
+    def asks_for_today(self, question: str) -> bool:
+        return re.search(rf"(?<!\w)(?:{self.alternatives(self.today_words)})(?!\w)", question, re.IGNORECASE) is not None
 
     def has_all_scope(self, question: str) -> bool:
         return re.search(rf"(?<!\w)(?:{self.alternatives(self.all_scope_words)})(?!\w)", question, re.IGNORECASE) is not None

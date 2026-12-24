@@ -208,6 +208,8 @@ class _Call:
     left_out: int = 0
     members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
     group_by: tuple[str, ...] = ()
+    today_requested: bool = False
+    latest_day: str | None = None
     group_notes: list[AnswerNote] = field(default_factory=list)
     # the parts of the question that were recognised, by position (parameter values, names, the period, period phrases, members):
     # everything outside them must be a filler word or sign, else the question is refused (the rest rule, `_rest`)
@@ -459,13 +461,14 @@ class AnswerEngine:
             period = self._latest_period(builds, principal_id, filters)
             if period is None:
                 raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+            call.latest_day = period[0].isoformat()
             span = (period[0].isoformat(), period[1].isoformat())
             builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         found = self._passages(route, question, principal_id, passages, items)
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
         if not resources or not self._gate.check(principal_id, resources).allowed:
             raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED) if builds else self._nothing_found(route.kind, question))
-        latest = language.load().asks_for_latest(question)
+        latest = language.load().asks_for_latest(question) or language.load().asks_for_today(question)
         bypasses = self._config.get("conversation.latest_bypasses_cache")
         if draft is None and not builds:
             hit = pg.cached(self._gate, self._cache, handoff, resources, latest=latest, latest_bypasses=bypasses)
@@ -482,6 +485,20 @@ class AnswerEngine:
                      "row_limited": any(built.row_limited for _, built in builds), "data_range": data_range}
             if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
                 raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))  # the row rule lets no row through: never a number, not even 0
+        if builds and call.today_requested and period is not None:
+            today = self._today()
+            if self._latest_period(builds, principal_id, filters, exact_day=today) is None:
+                try:
+                    self._rows_visible(route, builds, principal_id, period, scope)
+                except _Stop as stopped:
+                    if stopped.answer.message_id != MSG_NO_DATA:
+                        raise
+                latest = self._latest_period(builds, principal_id, filters)
+                notes = ((AnswerNote("latest_available_day",
+                                     (("requested_day", today.isoformat()),
+                                      ("latest_day", latest[0].isoformat())), "MSG-SEM-26"),)
+                         if latest is not None else ())
+                raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=notes, **scope))
         answer_notes, empty_share = self._empty_ratio_notes(builds)
         has_empty_rows = any(note.kind == "ratio_empty_rows" and any(value for _, value in note.values
                                                                         if isinstance(value, int))
@@ -599,9 +616,21 @@ class AnswerEngine:
         spans = [(start, end) for _, start, end in first.parameter_spans]
         spans += language.phrase_spans(question, self._phrases(first, call, question), spans)
         # a year inside a listed name ("Team 2026") or a parameter value is no period: those parts are blanked before reading it
-        found, period_spans = self._period_in(language.blank(question, spans), kind)
+        lang = language.load()
+        today_spans = language.phrase_spans(question, lang.today_words)
+        if len(today_spans) > 1:
+            raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
+        call.today_requested = bool(today_spans)
+        found, period_spans = self._period_in(language.blank(question, spans + today_spans), kind)
         spans += period_spans
+        spans += today_spans
         spans += av.period_phrase_spans(language.blank(question, spans))  # "last month", "Q3": qualifiers_ok decides on them
+        if today_spans:
+            today = self._today()
+            today_period = (today, today + _dt.timedelta(days=1))
+            if (found is not None and found != today_period) or (period is not None and tuple(period) != today_period):
+                raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
+            period, default_period = today_period, False
         if found is not None:
             if period is not None and tuple(period) != found:
                 raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
@@ -800,7 +829,7 @@ class AnswerEngine:
         return {table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}") for table in tables}
 
     def _latest_period(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
-                       filters: Sequence[mg.Filter] = ()) -> tuple[_dt.date, _dt.date] | None:
+                       filters: Sequence[mg.Filter] = (), exact_day: _dt.date | None = None) -> tuple[_dt.date, _dt.date] | None:
         """Resolve the latest day under the same principal row rights and member filters as the metric query."""
         table_names = {name for _, built in builds for name in built.certificate.get("home_facts", ())}
         if len(table_names) != 1:
@@ -814,6 +843,10 @@ class AnswerEngine:
         query = exp.select(exp.Max(this=exp.column(table.time_column)).as_("latest_day")).from_(exp.table_(table_name))
         if row_filter is not None:
             query = query.where(row_filter)
+        if exact_day is not None:
+            query = query.where(exp.GTE(this=exp.column(table.time_column), expression=mg._day(exact_day)))
+            query = query.where(exp.LT(this=exp.column(table.time_column),
+                                       expression=mg._day(exact_day + _dt.timedelta(days=1))))
         for item in filters:
             dimension = next((dim for dim in self._catalogue.model.dimensions if dim.id == item.dimension), None)
             if dimension is None or dimension.table != table_name:
@@ -1033,8 +1066,12 @@ class AnswerEngine:
                                refused_words=tuple(cleaned)))
         if rest.signs:  # "%", "/", ":", "-", an invisible character ...: refused, never read past
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+        qualifier_question = language.blank(
+            question, language.phrase_spans(question, lang.latest_only_words)
+        )
         if not av.qualifiers_ok(
-            question, period=span, filters=tuple(applied.items()), known_values=values, names=names,
+            qualifier_question, period=span, filters=tuple(applied.items()), known_values=values, names=names,
+            today=self._today().isoformat(),
         ):
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         if any(str(f.value) not in values for f in filters):
@@ -1139,7 +1176,7 @@ class AnswerEngine:
             call.masked += [(label, str(row.get(mg.VALUE_COLUMN))) for row in rows if not _is_number(row.get(mg.VALUE_COLUMN))]
             claims += av.bind([row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))], metric_id=spec.metric_id, unit=spec.unit,
                               label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
-                              certificate_id=built.certificate["certificate_id"])
+                              certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
         return claims
 
     def _group_row_count(self, built: mb.Built) -> int:
@@ -1171,7 +1208,7 @@ class AnswerEngine:
             text, claims, settings=settings, sensitive=self._sensitive, clock=self._clock,
             citations=[av.Citation(p.passage_id, p.text) for p in found], sources={p.passage_id: p.text for p in found},
             restricted_values=self._catalogue.hidden_names, known_values=self._values(call),
-            scope_shown=bool(builds),  # every data answer is shown with its scope line (filters and period), see _worded
+            scope_shown=bool(builds), today=self._today().isoformat(),  # every data answer is shown with its scope line, see _worded
         )
         if not verification.ok:
             raise _Stop(Answer(route.kind, message_id=verification.message_id))

@@ -493,12 +493,23 @@ class EndToEndTests(unittest.TestCase):
 
     def test_latest_measure_uses_the_newest_day_with_data(self) -> None:
         for word, question in (("latest", "What is latest AHT?"), ("current", "What is the current AHT?"),
-                               ("now", "What is AHT now?"), ("today", "What is AHT today?")):
+                               ("now", "What is AHT now?")):
             world = World(self, rows=(("R3", "2026-12-04", "Tier1", 5, 100, 10, 20),))
             out = world.ask(question)
             self.assertEqual((out.text, out.period, out.scope),
                              ("Average handle time: 20.00 seconds", ("2026-12-04", "2026-12-05"),
                               "Filters used: none. Period used: 2026-12-04 - 2026-12-04."), word)
+
+    def test_today_is_calendar_day_and_names_latest_data_day_when_empty(self) -> None:
+        world = World(self)
+        out = world.ask("What is AHT today?")
+        self.assertEqual((out.message_id, out.period), ("MSG-SEM-15", ("2026-12-22", "2026-12-23")))
+        note = next(note for note in out.answer_notes if note.kind == "latest_available_day")
+        self.assertEqual((note.message_id, dict(note.values)),
+                         ("MSG-SEM-26", {"requested_day": "2026-12-22", "latest_day": "2026-12-03"}))
+        today = World(self, rows=(("R3", "2026-12-22", "Tier1", 5, 100, 10, 20),))
+        out = today.ask("What is AHT today?")
+        self.assertEqual((out.text, out.period), ("Average handle time: 20.00 seconds", ("2026-12-22", "2026-12-23")))
 
     def test_partial_period_names_visible_data_range_without_claiming_completeness(self) -> None:
         world = World(self)
