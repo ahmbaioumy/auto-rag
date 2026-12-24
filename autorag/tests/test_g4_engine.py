@@ -703,11 +703,10 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn(("stock_day", "MSG-SEM-53", {"day": "2026-12-22"}),
                       [(note.kind, note.message_id, dict(note.values)) for note in month.answer_notes])
 
-    def test_n11_k4_every_stock_source_has_its_own_day(self) -> None:
-        # Sol 11: balance X has account A on 12-22, balance Y has account C on 12-21. Before n11 one day (12-22) was used for both,
-        # so C counted as missing (1 of 1) and the valid total was refused. Now each source is checked on its own day, both named
-        sql = (*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-22', 100)", "CREATE TABLE bal2 (account_id TEXT, day TEXT, balance2 REAL)",
-               "INSERT INTO bal2 VALUES ('C', '2026-12-21', 50)")
+    def _two_balances(self, x_rows: str, y_rows: str) -> World:
+        """n11/n12: two stock sources: balance (table bal) and balance2 (table bal2), summed as "total balance"."""
+        sql = (*_BAL_SQL, f"INSERT INTO bal VALUES {x_rows}", "CREATE TABLE bal2 (account_id TEXT, day TEXT, balance2 REAL)",
+               f"INSERT INTO bal2 VALUES {y_rows}")
         world = World(self, extra_sql=sql, extra_tables=("bal", "bal2"))
         _with_balances(world)
         catalogue = world.engine._catalogue
@@ -716,12 +715,46 @@ class EndToEndTests(unittest.TestCase):
             *catalogue.model.measures, mg.Measure("balance2", "bal2", "balance2", column_type="real", additivity="semi_additive:last")))
         metric = mb.MetricSpec("TOTAL_BAL", "v", "SUM(balance) + SUM(balance2)", None, ("total balance",), "", "Total balance")
         world.engine._catalogue = dataclasses.replace(catalogue, model=model, metrics=(*catalogue.metrics, metric))
-        out = world.ask("What is total balance?", period=_PERIOD)
-        self.assertIsNone(out.message_id, out.answer_notes)
-        self.assertIn("150", out.text)
-        self.assertFalse(any(note.kind == "stock_entities_missing" for note in out.answer_notes), out.answer_notes)
-        self.assertEqual(sorted(dict(note.values)["day"] for note in out.answer_notes if note.kind == "stock_day"),
-                         ["2026-12-21", "2026-12-22"])
+        return world
+
+    def test_n12_f2_stock_sources_with_different_own_days_are_refused_naming_both_days(self) -> None:
+        # Sol join 2: X (A,21,100),(B,21,50),(B,22,55); Y (C,21,10). The shared 21-22 window kept X/A=100: 165 instead of 65,
+        # while the note said A was not included. n11 K4 (Sol 11: X on 12-22, Y on 12-21) gave 150 the same way: now refused
+        # with a reason naming both days (changed expectation of the n11 K4 test, ruling F2)
+        for x_rows, y_rows in (("('A', '2026-12-21', 100), ('B', '2026-12-21', 50), ('B', '2026-12-22', 55)", "('C', '2026-12-21', 10)"),
+                               ("('A', '2026-12-22', 100)", "('C', '2026-12-21', 50)")):
+            out = self._two_balances(x_rows, y_rows).ask("What is total balance?", period=_PERIOD)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), out.answer_notes)
+            note = next(note for note in out.answer_notes if note.kind == "stock_days_differ")
+            self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-45", {"first": "2026-12-21", "last": "2026-12-22"}))
+        # the same own day in both sources: the number as before (A 100 + C 50)
+        same = self._two_balances("('A', '2026-12-21', 100)", "('C', '2026-12-21', 50)").ask("What is total balance?", period=_PERIOD)
+        self.assertIsNone(same.message_id, same.answer_notes)
+        self.assertIn("150", same.text)
+
+    def test_n12_normal_stock_questions_still_answer(self) -> None:
+        # one source, one day; the latest; a stock by group (branch): every one still gives its number
+        sql = ("CREATE TABLE bal (account_id TEXT, day TEXT, branch TEXT, balance REAL)",
+               "INSERT INTO bal VALUES ('A', '2026-12-21', 'North', 100), ('B', '2026-12-21', 'South', 50), "
+               "('A', '2026-12-22', 'North', 120), ('B', '2026-12-22', 'South', 60)")
+        world = World(self, extra_sql=sql, extra_tables=("bal",))
+        _with_balances(world)
+        catalogue = world.engine._catalogue
+        model = dataclasses.replace(catalogue.model, dimensions=(
+            *catalogue.model.dimensions, mg.Dimension("branch", "bal", "branch", column_type="nvarchar")))
+        world.engine._catalogue = dataclasses.replace(catalogue, model=model, members=(
+            *catalogue.members, ("branch", "North"), ("branch", "South")),
+            dimension_values=(*catalogue.dimension_values, "North", "South"))
+        day = world.ask("What is balance?", period=(dt.date(2026, 12, 21), dt.date(2026, 12, 22)))
+        self.assertEqual(day.message_id, None, day.answer_notes)
+        self.assertIn("150", day.text)
+        latest = world.ask("What is the latest balance?")
+        self.assertEqual(latest.message_id, None, latest.answer_notes)
+        self.assertIn("180", latest.text)
+        grouped = world.ask("Show balance by branch", period=(dt.date(2026, 12, 22), dt.date(2026, 12, 23)))
+        self.assertEqual(grouped.message_id, None, grouped.answer_notes)
+        self.assertIn("120", grouped.text)
+        self.assertIn("60", grouped.text)
 
     def test_n9_3_latest_stock_notes_accounts_without_a_row_on_the_newest_day(self) -> None:
         # A=100, B=50 and C=10 on 12-21; the 12-22 load so far has only B=55. Before n9 "latest balance" was 55 for 2026-12-22
