@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -25,6 +26,8 @@ from sqlglot import expressions as exp
 from autorag.engine import answer_verifier as av
 from autorag.engine import knowledge_resolve as kr
 from autorag.engine import language
+from autorag.engine import loop_setting_values
+from autorag.engine import loop_string_values
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
@@ -41,9 +44,7 @@ KIND_VALUE, KIND_DIFFERENCE = "value", "difference"
 DAY, WEEK, MONTH, YEAR, RANGE, ALL = "day", "week", "month", "year", "range", "all"
 SAME_PERIOD_BEFORE = "same_period_before"
 _RANGE_SEP = ".."
-# named period -> (unit, how many units back from the current one)
-_NAMED = {"today": (DAY, 0), "yesterday": (DAY, 1), "previous_day": (DAY, 1), "this_week": (WEEK, 0), "last_week": (WEEK, 1),
-          "this_month": (MONTH, 0), "last_month": (MONTH, 1), "this_year": (YEAR, 0), "last_year": (YEAR, 1)}
+_PREVIOUS_COMPARE = {"previous_day": DAY, "previous_month": MONTH, "previous_year": YEAR}
 _ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ISO_MONTH = re.compile(r"(\d{4})-(\d{2})")
 _ISO_YEAR = re.compile(r"\d{4}")
@@ -74,6 +75,28 @@ MSG_NO_DATA_WORD, MSG_NOT_DEFINED_WORD, MSG_ALL_WORD, MSG_CHANGE = "MSG-LOOP-10"
 MSG_GAP, MSG_LENGTHS, MSG_COMPARED = "MSG-LOOP-17", "MSG-LOOP-18", "MSG-LOOP-19"
 
 
+def _language_unit_spellings(unit: str) -> tuple[str, ...]:
+    for canonical, spellings in language.load().time_units.items():
+        if canonical == unit or canonical.startswith(unit) or unit in spellings:
+            return tuple(spellings)
+    return ()
+
+
+def _named_periods() -> dict[str, tuple[str, int]]:
+    strings = loop_string_values.load()
+    return {
+        str(strings["LOOP-PERIOD-TODAY"]).casefold(): (DAY, 0),
+        str(strings["LOOP-PERIOD-YESTERDAY"]).casefold(): (DAY, 1),
+        str(strings["LOOP-PERIOD-PREVIOUS-DAY"]).casefold(): (DAY, 1),
+        str(strings["LOOP-PERIOD-THIS-WEEK"]).casefold(): (WEEK, 0),
+        str(strings["LOOP-PERIOD-LAST-WEEK"]).casefold(): (WEEK, 1),
+        str(strings["LOOP-PERIOD-THIS-MONTH"]).casefold(): (MONTH, 0),
+        str(strings["LOOP-PERIOD-LAST-MONTH"]).casefold(): (MONTH, 1),
+        str(strings["LOOP-PERIOD-THIS-YEAR"]).casefold(): (YEAR, 0),
+        str(strings["LOOP-PERIOD-LAST-YEAR"]).casefold(): (YEAR, 1),
+    }
+
+
 class ToolError(Exception):
     """A tool call the model may correct: `why` is a protocol token (unknown_measure, overlap ...) or a catalogue id."""
 
@@ -101,6 +124,8 @@ class Period:
     start: _dt.date | None  # None = all dates
     end: _dt.date | None  # half-open
     unit: str
+    latest: bool = False
+    latest_day: str = ""
 
     @property
     def span(self) -> tuple[str, str] | None:
@@ -150,8 +175,10 @@ def resolve_period(raw: Any, today: _dt.date, week_start: int) -> Period:
     try:
         if text == ALL:
             return Period(None, None, ALL)
-        if text in _NAMED:
-            unit, back = _NAMED[text]
+        named_periods = _named_periods()
+        normalized = text.replace("_", " ")
+        if normalized in named_periods:
+            unit, back = named_periods[normalized]
             return _unit_period(unit, today, back, week_start)
         if _RANGE_SEP in text:
             first, _, last = text.partition(_RANGE_SEP)
@@ -180,7 +207,10 @@ def resolve_compare(raw: Any, current: Period, today: _dt.date, week_start: int)
     """The period compared with `current`: never overlapping; the same length, or both whole months / years (then a note, True)."""
     if current.bounds is None:
         raise ToolError(WHY_COMPARE_NEEDS_PERIOD)
-    if isinstance(raw, str) and raw.strip().casefold() == SAME_PERIOD_BEFORE:
+    token = raw.strip().casefold() if isinstance(raw, str) else ""
+    if token in _PREVIOUS_COMPARE:
+        other = _unit_period(_PREVIOUS_COMPARE[token], current.start, 1, week_start)
+    elif token == SAME_PERIOD_BEFORE:
         if current.unit in (DAY, WEEK, MONTH, YEAR):
             other = _unit_period(current.unit, current.start, 1, week_start)
         else:
@@ -296,6 +326,7 @@ class ToolSession:
     documents: bool | None = None  # any permitted passage at all (None = not looked yet)
     notes: list[str] = field(default_factory=list)
     periods: list[Period] = field(default_factory=list)
+    unknown_measure_error: str | None = None
 
 
 def session_today(engine: "AnswerEngine") -> _dt.date:
@@ -333,10 +364,13 @@ class Toolbox:
         status, count = _OK, 0
         try:
             result = self.tools[name](args, ref)
+            self.s.unknown_measure_error = None
             count = len(result.get("cells", ()))
             return {"tool": name, "data": result}
         except ToolError as error:
             status = error.why
+            if error.why == WHY_UNKNOWN_MEASURE:
+                self.s.unknown_measure_error = error.text
             raise
         except BudgetSpent:
             status = WHY_QUERY_LIMIT
@@ -356,20 +390,31 @@ class Toolbox:
     def _spec(self, args: Mapping[str, Any]) -> mb.MetricSpec:
         wanted = args.get("measure")
         spec = next((m for m in self.cat.metrics if m.metric_id == wanted), None)
-        if spec is None:
+        if spec is None or not self._visible(spec):
             raise ToolError(WHY_UNKNOWN_MEASURE)
-        # Apply the same dependency and policy check before any tool reveals a
-        # measure's metadata or accepts it as an input. The execution path checks
-        # again immediately before reading, so rights changes between calls apply.
-        self._plan(spec, Period(self.s.today, self.s.today + _dt.timedelta(days=1), "day"), (), check_freshness=False)
         return spec
+
+    def _visible(self, spec: mb.MetricSpec) -> bool:
+        """The current column and row rights for one model-backed measure, independent of a plan."""
+        if any(self.e._clean(name) != name for name in (spec.metric_id, spec.name, *spec.aliases) if name):  # noqa: SLF001
+            return False
+        try:
+            required = mb.dependencies(spec, self.cat.model, source_id=self.cat.source_id, declared=self.cat.parameters)
+        except Exception as error:
+            logging.getLogger(__name__).warning("Loop visibility dependency check failed for %s: %s", spec.metric_id, error)
+            return False
+        if not required.resources or not self.e._gate.check(self.s.principal_id, required.resources).allowed:  # noqa: SLF001
+            return False
+        return not any(pg.lets_no_row(self._row_filter(table)) for table in required.tables)
 
     def _dimension(self, raw: Any) -> mg.Dimension:
         found = next((d for d in self.cat.model.dimensions if d.id == raw), None)
-        if found is None or not self.e._gate.check(  # noqa: SLF001
-            self.s.principal_id,
-            (f"{self.cat.source_id}/{found.table.replace('.', '/')}/{found.column}",),
+        resource = f"{self.cat.source_id}/{found.table.replace('.', '/')}/{found.column}" if found is not None else ""
+        if found is None or self.e._clean(found.id) != found.id or not self.e._gate.check(  # noqa: SLF001
+            self.s.principal_id, (resource,),
         ).allowed:
+            raise ToolError(WHY_UNKNOWN_DIMENSION)
+        if pg.lets_no_row(self._row_filter(found.table)):
             raise ToolError(WHY_UNKNOWN_DIMENSION)
         return found
 
@@ -391,10 +436,79 @@ class Toolbox:
             out[dimension] = member
         return tuple(mg.Filter(d, v) for d, v in out.items())
 
-    def _period(self, raw: Any) -> Period:
-        period = resolve_period(raw, self.s.today, self.s.week_start)
+    def _period(self, raw: Any, spec: mb.MetricSpec | None = None,
+                filters: tuple[mg.Filter, ...] = ()) -> Period:
+        token = raw.strip().casefold() if isinstance(raw, str) else ""
+        normalized = token.replace("_", " ")
+        words = language.load()
+        latest = {word.casefold() for word in words.latest_words}
+        day_phrases = {f"{word} {unit}".casefold() for word in words.latest_words
+                       for unit in _language_unit_spellings(DAY)}
+        month_phrases = {f"{word} {unit}".casefold() for word in words.latest_words
+                         for unit in _language_unit_spellings(MONTH)}
+        day_with_data = str(loop_string_values.load()["LOOP-PERIOD-LATEST"]).casefold()
+        if spec is not None and normalized in latest | day_phrases | month_phrases | {day_with_data}:
+            unit = MONTH if normalized in month_phrases else DAY
+            period = self._latest_period(spec, filters, unit)
+        else:
+            period = resolve_period(raw, self.s.today, self.s.week_start)
         self.s.periods.append(period)
         return period
+
+    def _latest_period(self, spec: mb.MetricSpec, filters: tuple[mg.Filter, ...], unit: str) -> Period:
+        """Small adapter for the num-build latest-period seam; reuse the certified metric plan's joins and predicates."""
+        if not self._visible(spec):
+            raise ToolError(WHY_UNKNOWN_MEASURE)
+        required = mb.dependencies(spec, self.cat.model, source_id=self.cat.source_id, declared=self.cat.parameters)
+        if len(required.fact_tables) > 1:
+            raise ToolError(WHY_BAD_PERIOD)
+        try:
+            built = mb.build(spec, self.cat.model, declared=self.cat.parameters, overrides={}, period=None,
+                             filters=filters, source_id=self.cat.source_id, row_filter=self._row_filter)
+        except Exception as error:
+            if not self._visible(spec):
+                raise ToolError(WHY_UNKNOWN_MEASURE) from error
+            logging.getLogger(__name__).warning("Loop latest-period plan failed for %s: %s", spec.metric_id, error)
+            raise ToolError(WHY_CANNOT_PLAN) from error
+        if not built.decision.allowed or built.decision.plan is None:
+            if not self._visible(spec):
+                raise ToolError(WHY_UNKNOWN_MEASURE)
+            logging.getLogger(__name__).warning("Loop latest-period refused for %s: %s", spec.metric_id,
+                                                built.decision.reason or built.decision.message_id)
+            raise ToolError(WHY_CANNOT_PLAN)
+        if (not self._visible(spec) or
+                not self.e._gate.check(self.s.principal_id, built.resources).allowed):  # noqa: SLF001
+            raise ToolError(WHY_UNKNOWN_MEASURE)
+        plan = built.decision.plan
+        tables = {table.name: table for table in self.cat.model.tables}
+        latest_days: list[_dt.date] = []
+        plan_tables = {table.name: table for table in plan.find_all(exp.Table)}
+        for table_name in required.fact_tables:
+            table = tables.get(table_name)
+            source = plan_tables.get(table_name)
+            if table is None or source is None or table.time_column is None:
+                continue
+            if source.find_ancestor(exp.Select) is not plan:
+                continue
+            select = plan.copy()
+            column = exp.column(table.time_column, table=source.alias_or_name)
+            select.set("expressions", [exp.alias_(exp.Max(this=column), mg.VALUE_COLUMN)])
+            select = select.where(exp.LT(this=column.copy(), expression=mg._day(self.s.today + _dt.timedelta(days=1))))  # noqa: SLF001
+            select.set("group", None)
+            select.set("having", None)
+            select.set("order", None)
+            select.set("limit", None)
+            self._spend()
+            found = self._read(mg.Decision(True, plan=mg._quote_reserved(select), columns=(mg.VALUE_COLUMN,)))  # noqa: SLF001
+            raw = found[0].get(mg.VALUE_COLUMN) if found else None
+            text = str(raw)[:len(_dt.date.min.isoformat())] if raw is not None else ""
+            if _ISO_DAY.fullmatch(text):
+                latest_days.append(_dt.date.fromisoformat(text))
+        if not latest_days:
+            raise ToolError(WHY_BAD_PERIOD)
+        latest_day = max(latest_days)
+        period = _unit_period(unit, latest_day, 0, self.s.week_start)
+        return Period(period.start, period.end, period.unit, latest=True, latest_day=latest_day.isoformat())
 
     # ---- reading ----------------------------------------------------------------------------------------------------------
 
@@ -413,14 +527,27 @@ class Toolbox:
 
     def _plan(self, spec: mb.MetricSpec, period: Period, filters: tuple[mg.Filter, ...],
               group_by: tuple[str, ...] = (), *, check_freshness: bool = True) -> mb.Built:
-        built = mb.build(spec, self.cat.model, declared=self.cat.parameters, overrides={}, period=period.bounds, group_by=group_by,
-                         filters=filters, source_id=self.cat.source_id, row_filter=self._row_filter)
-        if not self.e._gate.check(self.s.principal_id, built.resources).allowed:  # noqa: SLF001
+        if not self._visible(spec):
             raise ToolError(WHY_UNKNOWN_MEASURE)
+        try:
+            built = mb.build(spec, self.cat.model, declared=self.cat.parameters, overrides={}, period=period.bounds,
+                             group_by=group_by, filters=filters, source_id=self.cat.source_id, row_filter=self._row_filter)
+        except Exception as error:
+            if not self._visible(spec):
+                raise ToolError(WHY_UNKNOWN_MEASURE) from error
+            logging.getLogger(__name__).warning("Loop metric plan failed for %s: %s", spec.metric_id, error)
+            raise ToolError(WHY_CANNOT_PLAN) from error
         if not built.decision.allowed:
-            raise ToolError(built.decision.message_id or WHY_CANNOT_PLAN, built.decision.message)
-        if any(pg.lets_no_row(rows) for rows in self.e._row_rules([(spec, built)], self.s.principal_id).values()):  # noqa: SLF001
-            raise ToolError(pg.MSG_DENIED, _message(pg.MSG_DENIED))  # the row rule lets no row through: never a number, not even 0
+            if not self._visible(spec):
+                raise ToolError(WHY_UNKNOWN_MEASURE)
+            logging.getLogger(__name__).warning("Loop metric refused for %s: %s", spec.metric_id,
+                                                built.decision.reason or built.decision.message_id)
+            raise ToolError(WHY_CANNOT_PLAN)
+        if not self._visible(spec) or (built.resources and not self.e._gate.check(self.s.principal_id, built.resources).allowed):  # noqa: SLF001
+            raise ToolError(WHY_UNKNOWN_MEASURE)
+        plan_tables = {table.name for table in built.decision.plan.find_all(exp.Table)} if built.decision.plan else set()
+        if any(pg.lets_no_row(self._row_filter(table)) for table in plan_tables):
+            raise ToolError(WHY_UNKNOWN_MEASURE)
         if check_freshness:
             stale = self.e._stale(self.s.handoff)  # noqa: SLF001
             if stale is not None:
@@ -493,7 +620,8 @@ class Toolbox:
         index = sum(1 for key in self.s.cells if key.startswith(f"{ref}.")) + 1
         cell = Cell(ref=f"{ref}.{index}", measure_id=spec.metric_id, label=self.e._clean(spec.name or spec.metric_id),  # noqa: SLF001
                     unit=spec.unit, filters=tuple((f.dimension, f.value) for f in filters), period=period, state=state, raw=raw,
-                    group=group, newest=self._newest(built), certificate=str(built.certificate.get("certificate_id", "")), shown=shown)
+                    group=group, newest=period.latest_day or self._newest(built),
+                    certificate=str(built.certificate.get("certificate_id", "")), shown=shown)
         self.s.cells[cell.ref] = cell
         return cell
 
@@ -510,23 +638,14 @@ class Toolbox:
 
     def find(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
         words = [w.casefold() for w in re.findall(r"\w+", str(args.get("text", ""))) if w]
-        if not words:
-            raise ToolError(WHY_EMPTY_TEXT)
         limit = int(self.e._config.get(_SETTING_MAX_SHOWN))  # noqa: SLF001
+        plan_limit = loop_setting_values.get(self.e._service, "find_plan_limit")  # noqa: SLF001
 
         def hit(*names: str) -> bool:
             folded = " ".join(names).casefold()
-            return any(w in folded for w in words)
+            return not words or any(w in folded for w in words)
 
-        visible_metrics: list[mb.MetricSpec] = []
-        for metric in self.cat.metrics:
-            try:
-                self._spec({"measure": metric.metric_id})
-            except ToolError as error:
-                if error.why in (WHY_UNKNOWN_MEASURE, pg.MSG_DENIED):
-                    continue
-                raise
-            visible_metrics.append(metric)
+        visible_metrics = [metric for metric in self.cat.metrics if self._visible(metric)]
         visible_dimensions: list[mg.Dimension] = []
         for dimension in self.cat.model.dimensions:
             try:
@@ -534,22 +653,38 @@ class Toolbox:
             except ToolError:
                 continue
         visible_dimension_ids = {dimension.id for dimension in visible_dimensions}
-        measures = [{"id": m.metric_id, "name": self.e._clean(m.name), "unit": m.unit}  # noqa: SLF001
-                    for m in visible_metrics if hit(m.metric_id, m.name, *m.aliases)]
-        dimensions = [{"id": d.id, "words": [self.e._clean(w) for w in self.cat.dimension_aliases.get(d.id, ())]}  # noqa: SLF001
+        measures: list[dict[str, Any]] = []
+        matching_metrics = [metric for metric in visible_metrics if hit(metric.metric_id, metric.name, *metric.aliases)][:plan_limit]
+        for metric in matching_metrics:
+            if not self._visible(metric):
+                continue
+            try:
+                self._plan(metric, Period(self.s.today, self.s.today + _dt.timedelta(days=1), "day"), (),
+                           check_freshness=False)
+            except ToolError as error:
+                if error.why == WHY_UNKNOWN_MEASURE:
+                    continue
+                measures.append({"id": metric.metric_id, "name": self.e._clean(metric.name), "unit": metric.unit,
+                                 "can_calculate": False})  # noqa: SLF001
+            else:
+                measures.append({"id": metric.metric_id, "name": self.e._clean(metric.name), "unit": metric.unit,
+                                 "can_calculate": True})  # noqa: SLF001
+        dimensions = [{"id": d.id, "words": [self.e._clean(w) for w in self.cat.dimension_aliases.get(d.id, ())
+                                                if self.e._clean(w) == w]}  # noqa: SLF001
                       for d in visible_dimensions if hit(d.id, *self.cat.dimension_aliases.get(d.id, ()))]
         members = [{"dimension": d, "member": v} for d, v in self.s.members
-                   if d in visible_dimension_ids and hit(v)][:limit]
+                   if d in visible_dimension_ids and self.e._clean(v) == v and hit(v)][:limit]  # noqa: SLF001
         return {"measures": measures, "dimensions": dimensions, "members": members,
                 "all_measures": [m.metric_id for m in visible_metrics], "all_dimensions": sorted(visible_dimension_ids)}
 
     def query(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
-        spec, period, filters = self._spec(args), self._period(args.get("period")), self._filters(args.get("filters"))
+        spec, filters = self._spec(args), self._filters(args.get("filters"))
+        period = self._period(args.get("period"), spec, filters)
         return self._out([self._value_cell(ref, spec, period, filters)])
 
     def compare(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
         spec, filters = self._spec(args), self._filters(args.get("filters"))
-        current = self._period(args.get("period"))
+        current = self._period(args.get("period"), spec, filters)
         other, note = resolve_compare(args.get("compare_to"), current, self.s.today, self.s.week_start)
         self.s.periods.append(other)
         now = self._value_cell(ref, spec, current, filters, group=ref)
@@ -566,7 +701,7 @@ class Toolbox:
 
     def trend(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
         spec, filters = self._spec(args), self._filters(args.get("filters"))
-        period = self._period(args.get("period"))
+        period = self._period(args.get("period"), spec, filters)
         points = buckets(period, str(args.get("unit", "")), self.s.week_start)
         if len(points) > self.s.max_queries - self.s.queries:
             raise ToolError(WHY_TOO_MANY_POINTS)
@@ -577,7 +712,7 @@ class Toolbox:
         dimension = self._dimension(args.get("dimension"))
         if any(f.dimension == dimension.id for f in filters):
             raise ToolError(WHY_BREAKDOWN_DIMENSION_IS_FILTERED)
-        period = self._period(args.get("period"))
+        period = self._period(args.get("period"), spec, filters)
         total_rows, total_built = self._run(spec, period, filters)
         parts, built = self._run(spec, period, filters, group_by=(dimension.id,))
         again, _ = self._run(spec, period, filters)  # condition i: the total read again after the parts

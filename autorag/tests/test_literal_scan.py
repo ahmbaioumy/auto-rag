@@ -35,9 +35,10 @@ _ALLOWED_SMALL_FLOATS: frozenset[float] = frozenset({0.0})
 _FILE_SCOPED_FLOAT_CONSTANTS: dict[tuple[str, str], tuple[float, str]] = {
     ("binding_proof.py", "_PERCENT"): (100.0, "pack percentages are converted to fractions"),
     ("binding_proof.py", "_EXACT_EQUATION_ALLOWANCE"): (1e-12, "floating point allowance for an exact equation"),
+    ("test_loop_control.py", "_CATALOGUE_FIND_LIMIT_SEC"): (1.0, "S0 find catalogue performance ceiling"),
 }
 _FILE_SCOPED_INT_CONSTANTS: dict[tuple[str, str], tuple[int, str]] = {
-    ("answer_loop.py", "_LOOP_RETRY_LIMIT"): (1, "the loop protocol always permits one repair attempt"),
+    ("test_loop_control.py", "_CATALOGUE_PERF_COUNT"): (200, "S0 performance regression uses a two-hundred-entry catalogue"),
 }
 _ALLOWED_BYTE_BIT_CONSTANTS: frozenset[int] = frozenset(
     {
@@ -546,19 +547,11 @@ class TestLiteralScan(unittest.TestCase):
             self.assertFalse([v for v in scan_python_file(allowed) if v.kind.startswith("operational_")])
             self.assertEqual(len([v for v in scan_python_file(denied) if v.kind.startswith("operational_")]), 2)
 
-    def test_loop_retry_limit_is_allowed_only_at_its_documented_value_and_file(self) -> None:
+    def test_loop_retry_limit_literal_has_no_exception(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            allowed = root / "answer_loop.py"
-            wrong_file = root / "other.py"
-            wrong_value = root / "bad" / "answer_loop.py"
-            allowed.write_text("_LOOP_RETRY_LIMIT = 1\n", encoding="utf-8")
-            wrong_file.write_text("_LOOP_RETRY_LIMIT = 1\n", encoding="utf-8")
-            wrong_value.parent.mkdir()
-            wrong_value.write_text("_LOOP_RETRY_LIMIT = 2\n", encoding="utf-8")
-            self.assertFalse([v for v in scan_python_file(allowed) if v.kind.startswith("operational_")])
-            self.assertTrue([v for v in scan_python_file(wrong_file) if v.kind.startswith("operational_")])
-            self.assertTrue([v for v in scan_python_file(wrong_value) if v.kind.startswith("operational_")])
+            candidate = Path(tmp) / "answer_loop.py"
+            candidate.write_text("_LOOP_RETRY_LIMIT = 1\n", encoding="utf-8")
+            self.assertTrue([v for v in scan_python_file(candidate) if v.kind.startswith("operational_")])
 
     def test_negative_self_test_catches_planted_literals(self) -> None:
         planted_code = (

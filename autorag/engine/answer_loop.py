@@ -19,8 +19,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from autorag.engine import answer_engine as ae
@@ -29,18 +30,20 @@ from autorag.engine import answer_verifier as av
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import loop_tools as lt
+from autorag.engine import metric_builder as mb
+from autorag.engine import loop_setting_values, loop_string_values
 from autorag.engine import policy_gate as pg
 from autorag.engine.config import get_message
 from autorag.engine.stop_errors import ModelAdapterError, ModelStoppedError
 
 KIND = "loop"
 FINISH = "finish"
+ASK = "ask"
 _SEARCH = "search_documents"
 _STEP_ORDER = ("thought", "tool", "args")  # the order the model writes them in: think, choose, fill
 _STEP_KEYS = frozenset(_STEP_ORDER)
 _PROMPT_KEY = "loop_system_prompt"
 _SCHEMA_NAME = "loop_step"
-_LOOP_RETRY_LIMIT = 1
 MSG_NUMBER, MSG_LIMIT, MSG_STOPPED, MSG_UNKNOWN_REF = "MSG-LOOP-01", "MSG-LOOP-02", "MSG-LOOP-03", "MSG-LOOP-04"
 MSG_CLAIM, MSG_NO_DOCS, MSG_BAD_STEP, MSG_TABLE = "MSG-LOOP-05", "MSG-LOOP-06", "MSG-LOOP-07", "MSG-LOOP-08"
 MSG_PERIODS, MSG_NEWEST, MSG_ALL_ASSUMED = "MSG-LOOP-14", "MSG-LOOP-15", "MSG-LOOP-16"
@@ -50,7 +53,7 @@ WHY_ARGS_NOT_JSON, WHY_ARGS_NOT_OBJECT = "args_not_json", "args_not_object"
 WHY_ARGS_KEYS, WHY_ARGS_TYPES = "args_keys", "args_types"
 CLAIM_ALL_SCOPE, CLAIM_MEASURE, CLAIM_GROUP = "all_scope", "measure", "group"
 CLAIM_TWO_DIRECTIONS, CLAIM_DIRECTION = "two_directions", "direction"
-CLAIM_EXTREME, CLAIM_CITATION, CLAIM_CAUSE = "extreme", "citation", "cause"
+CLAIM_EXTREME, CLAIM_CITATION, CLAIM_CAUSE, CLAIM_PERIOD = "extreme", "citation", "cause", "period"
 _ROW_LIMITED = "MSG-SEM-16"
 _REF = re.compile(r"\{(r\d+\.\d+)\}")
 _BRACES = re.compile(r"[{}]")
@@ -73,6 +76,7 @@ TOOL_ARGS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "breakdown": ({"measure": _STR, "dimension": _STR, "period": _STR}, {"filters": _LIST}),
     "explain": ({"measure": _STR}, {}),
     "search_documents": ({"text": _STR}, {}),
+    ASK: ({"about": _STR}, {}),
     FINISH: ({"text": _STR}, {}),
 }
 
@@ -83,6 +87,8 @@ def _arg_schema(name: str, kind: type) -> dict[str, Any]:
                                                   ("dimension", "member"))}
     if name == "unit":
         return {"type": "string", "enum": [lt.DAY, lt.WEEK, lt.MONTH]}
+    if name == "about":
+        return {"type": "string", "enum": ["measure", "group", "period"]}
     return {"type": "string", "minLength": 1}
 
 
@@ -111,18 +117,20 @@ class AdapterLoopModel:
     """The real local model through THE model client (`LocalModelAdapter.complete_json`: loopback llama-server, grammar-constrained
     JSON, deadline, egress guard, its own audit)."""
 
-    def __init__(self, adapter: Any, *, reasoning: str | None = None, trace: list[dict[str, Any]] | None = None) -> None:
+    def __init__(self, adapter: Any, *, reasoning: str | None = None, trace: list[dict[str, Any]] | None = None,
+                 retry_limit: int | None = None) -> None:
         self._adapter = adapter
         self._trace = trace  # measuring runs on invented data only
         self._template_args = _TEMPLATE_ARGS.get(reasoning or "")
         self.thinks = reasoning != REASONING_OFF
+        self.retry_limit = retry_limit
 
     def next_step(self, system: str, transcript: str, *, deadline: float | None,
                   schema: Mapping[str, Any] | None = None, max_tokens: int | None = None) -> Mapping[str, Any]:
         result = self._adapter.complete_json(
             transcript, set(_STEP_KEYS), system_prompt=system, schema_name=_SCHEMA_NAME, deadline=deadline,
             call_timeout_sec=None if deadline is None else max(0.0, deadline - time.monotonic()),
-            retry_note=lambda why: _message(MSG_BAD_STEP, why=why), retry_limit=_LOOP_RETRY_LIMIT, schema=schema,
+            retry_note=lambda why: _message(MSG_BAD_STEP, why=why), retry_limit=self.retry_limit, schema=schema,
             max_tokens=max_tokens, template_args=self._template_args,
             trace=self._trace)
         return result["parsed"]
@@ -157,10 +165,14 @@ class LoopSettings:
     max_steps: int
     max_seconds: float
     max_queries: int
+    inline_catalogue_max: int | None = None
+    clarification_choices_max: int | None = None
 
     @classmethod
-    def from_config(cls, config: Any) -> "LoopSettings":
-        return cls(int(config.get(_LIMIT_STEPS)), float(config.get(_LIMIT_TIME)), int(config.get(_LIMIT_QUERIES)))
+    def from_config(cls, config: Any, settings: Any) -> "LoopSettings":
+        return cls(int(config.get(_LIMIT_STEPS)), float(config.get(_LIMIT_TIME)), int(config.get(_LIMIT_QUERIES)),
+                   loop_setting_values.get(settings, "inline_catalogue_limit"),
+                   loop_setting_values.get(settings, "clarification_choices_max"))
 
 
 @dataclass(frozen=True)
@@ -188,6 +200,47 @@ class LoopResult:
     thinking_level: str = ""
     steps: int = 0
     cells: tuple[lt.Cell, ...] = ()
+    clarification_about: str = ""
+    clarification_choices: tuple[str, ...] = ()
+
+
+class ClarificationStore:
+    """Process-shared, one-use clarification context keyed by the authenticated principal and conversation."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._items: dict[tuple[str, str, str], tuple[str, float]] = {}
+
+    def put(self, principal: str, conversation: str, question: str, about: str, ttl: float) -> None:
+        with self._lock:
+            now = self._clock()
+            for key, pending in tuple(self._items.items()):
+                if pending[1] <= now:
+                    self._items.pop(key, None)
+            self._items[(principal, conversation, question)] = (about, now + ttl)
+
+    def take(self, principal: str, conversation: str, question: str) -> str | None:
+        key = principal, conversation, question
+        with self._lock:
+            pending = self._items.pop(key, None)
+        if pending is None or pending[1] <= self._clock():
+            return None
+        return pending[0]
+
+
+_DEFAULT_CLARIFICATION_STORE = ClarificationStore()
+
+
+def _proposal_strings() -> Mapping[str, str]:
+    return loop_string_values.load()
+
+
+def _loop_text(key: str) -> str:
+    try:
+        return get_message(key)
+    except Exception:
+        return str(_proposal_strings()[key])
 
 
 class StepError(Exception):
@@ -248,8 +301,15 @@ class AnswerLoop:
     """Runs one question on an existing `AnswerEngine` (the same gate, connector, release, audit, entrypoint and catalogue)."""
 
     def __init__(self, engine: ae.AnswerEngine, model: LoopModel, *, system_prompt: str | None = None,
-                 clock: Callable[[], float] = time.monotonic, thinking: ThinkingPolicy | None = None) -> None:
+                 clock: Callable[[], float] = time.monotonic, thinking: ThinkingPolicy | None = None,
+                 progress: Callable[[str], None] | None = None,
+                 clarifications: ClarificationStore | None = None) -> None:
         self.e, self.model, self._clock = engine, model, clock
+        self._progress = progress or (lambda _stage: None)
+        self._clarifications = clarifications or _DEFAULT_CLARIFICATION_STORE
+        self._clarification_ttl = loop_setting_values.get(engine._service, "pending_clarification_ttl_sec")  # noqa: SLF001
+        if isinstance(model, AdapterLoopModel):
+            model.retry_limit = loop_setting_values.get(engine._service, "malformed_output_retries")  # noqa: SLF001
         self._system = system_prompt if system_prompt is not None else engine._service.load_prompt(_PROMPT_KEY)  # noqa: SLF001
         self.thinking = thinking
         self._settings = av.VerifierSettings.from_config(engine._config)  # noqa: SLF001
@@ -257,18 +317,29 @@ class AnswerLoop:
 
     # ---- entry ------------------------------------------------------------------------------------------------------------
 
-    def answer(self, question: str, principal_id: str, *, thinking: str | None = None) -> LoopResult:
+    def answer(self, question: str, principal_id: str, conversation_id: str, *, thinking: str | None = None,
+               clarification_choice: str | None = None) -> LoopResult:
+        if not conversation_id.strip():
+            raise ValueError("conversation_id")
         engine = self.e
         call = ae._Call()  # noqa: SLF001 - the engine's own per-answer record for its audit row
         result = LoopResult(ae.Answer(KIND))
+        clarification = None
+        if clarification_choice is not None:
+            about = self._clarifications.take(principal_id, conversation_id, question)
+            if about is not None:
+                clarification = about, clarification_choice
         try:
             try:
                 engine._egress.ensure_healthy()  # noqa: SLF001
                 try:
-                    result = self._on_generation(question, principal_id, thinking)
+                    result = self._on_generation(question, principal_id, thinking, clarification)
                 except ae._Stop as stop:  # noqa: SLF001
                     result = LoopResult(stop.answer)
                 result = replace(result, answer=engine._worded(result.answer))  # noqa: SLF001
+                if result.clarification_about:
+                    self._clarifications.put(principal_id, conversation_id, question, result.clarification_about,
+                                             self._clarification_ttl)
             except Exception as error:
                 engine._record_failure(principal_id, error, call)  # noqa: SLF001
                 raise
@@ -277,7 +348,8 @@ class AnswerLoop:
         finally:
             engine._tls.catalogue = None  # noqa: SLF001
 
-    def _on_generation(self, question: str, principal_id: str, thinking: str | None) -> LoopResult:
+    def _on_generation(self, question: str, principal_id: str, thinking: str | None,
+                       clarification: tuple[str, str] | None = None) -> LoopResult:
         engine = self.e
         if not ar.is_english(question):
             raise ae._Stop(ae.Answer(KIND, message_id=ar.MSG_NOT_ENGLISH))  # noqa: SLF001
@@ -300,78 +372,199 @@ class AnswerLoop:
             raise ae._Stop(ae.Answer(KIND, message_id=stale))  # noqa: SLF001
         members = tuple(cat.member_reader(principal_id)) if cat.member_reader is not None else tuple(cat.members)
         session = lt.ToolSession(engine=engine, principal_id=principal_id, handoff=handoff, today=session_today,
-                                 week_start=lt.session_week_start(engine), max_queries=LoopSettings.from_config(engine._config).max_queries,  # noqa: SLF001
+                                 week_start=lt.session_week_start(engine),
+                                 max_queries=LoopSettings.from_config(engine._config, engine._service).max_queries,  # noqa: SLF001
                                  members=members)
         box = lt.Toolbox(session)
         level = self.thinking.effective(thinking) if self.thinking is not None else ""
-        out, steps, thoughts = self._loop(question, box)
+        out, steps, thoughts, pending = self._loop(question, box, clarification)
         out = self._release(out, handoff, session)
         return LoopResult(out, thoughts=self._thoughts(thoughts), thinking_level=level, steps=steps,
-                          cells=tuple(session.cells.values()))
+                          cells=tuple(session.cells.values()),
+                          clarification_about=pending[0] if pending else "",
+                          clarification_choices=pending[1] if pending else ())
 
     # ---- the loop ---------------------------------------------------------------------------------------------------------
 
-    def _loop(self, question: str, box: lt.Toolbox) -> tuple[ae.Answer, int, list[str]]:
-        settings = LoopSettings.from_config(self.e._config)  # noqa: SLF001
+    def _loop(self, question: str, box: lt.Toolbox,
+              clarification: tuple[str, str] | None = None) -> tuple[ae.Answer, int, list[str], tuple[str, tuple[str, ...]] | None]:
+        settings = LoopSettings.from_config(self.e._config, self.e._service)  # noqa: SLF001
         started = self._clock()
         transcript: list[dict[str, Any]] = [{"question": question}]
+        inline_catalogue = self._inline_catalogue(box, settings.inline_catalogue_max)
+        if inline_catalogue is not None:
+            transcript.append({"available": inline_catalogue})
+        if clarification is not None:
+            about, choice = clarification
+            choices, _fallback = self._ask_choices(box, about, question, settings.clarification_choices_max)
+            if choice not in choices:
+                return self._table(box), 0, [], None
+            transcript.append({"clarification": {"about": about, "choice": choice}})
         seen: set[str] = set()
         thoughts: list[str] = []
         repair_available = bounce_available = reminder_available = True
+        ask_available = clarification is None
         steps = 0
         limits = StepLimits.from_config(self.e._config)  # noqa: SLF001
-        names = [t for t in box.tools if t != _SEARCH or box.has_documents()] + [FINISH]
+        names = [t for t in box.tools if t != _SEARCH or box.has_documents()] + [ASK, FINISH]
         schema = step_schema(names, limits.max_thought_chars)
         while steps < settings.max_steps:
+            if self.e._gate.epoch() != box.s.handoff.authorization.acl_version:  # noqa: SLF001
+                return ae.Answer(KIND, message_id=pg.MSG_CHANGED), steps, thoughts, None
             remaining = settings.max_seconds - (self._clock() - started)
             if remaining <= 0:
-                return self._limit(box, _LIMIT_TIME), steps, thoughts
+                return self._limit(box, _LIMIT_TIME), steps, thoughts, None
             steps += 1
+            self._progress(_loop_text("LOOP-PROGRESS-THINKING"))
             try:
                 reply = self.model.next_step(self._system, lt.dumps(transcript), deadline=self._clock() + remaining,
                                              schema=schema,
                                              max_tokens=limits.tokens(getattr(self.model, "thinks", False),
                                                                       bool(box.s.cells or box.s.passages)))
             except ModelStoppedError:
-                return self._limit(box, _LIMIT_TIME), steps, thoughts
+                return self._limit(box, _LIMIT_TIME), steps, thoughts, None
             except ModelAdapterError:  # the client already repeated once: refuse, no further call and no half answer
-                return self._refused(box), steps, thoughts
+                return self._refused(box), steps, thoughts, None
             if isinstance(reply, Mapping) and isinstance(reply.get("thought"), str):
                 thoughts.append(reply["thought"])
             try:
                 tool, args = parse_step(reply)
             except StepError as error:
                 if not repair_available:
-                    return self._stopped(box), steps, thoughts
+                    return self._stopped(box), steps, thoughts, None
                 repair_available = False
                 transcript.append({"error": _message(MSG_BAD_STEP, why=error.why)})
                 continue
             key = lt.dumps([tool, args])
             if key in seen:
-                return self._stopped(box), steps, thoughts  # the same call twice: stop on repetition
+                return self._stopped(box), steps, thoughts, None  # the same call twice: stop on repetition
             seen.add(key)
             transcript.append({"step": {"tool": tool, "args": args}})
             if tool == FINISH:
+                self._progress(_loop_text("LOOP-PROGRESS-CHECK"))
                 try:
                     if reminder_available and self._needs_documents(question, box):
                         reminder_available = False
                         raise _Remind(_message(MSG_NO_DOCS))
-                    return self._finish(args["text"], box), steps, thoughts
+                    return self._finish(args["text"], box), steps, thoughts, None
                 except _Bounce as bounce:
                     if not isinstance(bounce, _Remind):
                         if not bounce_available:
-                            return self._table(box), steps, thoughts
+                            return self._table(box), steps, thoughts, None
                         bounce_available = False
                     seen.discard(key)  # a corrected draft may repeat the same text only once more (then stopped as repetition)
                     transcript.append({"error": bounce.text})
                     continue
+            if tool == ASK:
+                self._progress(_loop_text("LOOP-PROGRESS-CHOICE"))
+                if not ask_available:
+                    return self._table(box), steps, thoughts, None
+                matched, fallback = self._ask_choices(box, args["about"], question, settings.clarification_choices_max)
+                if len(matched) < 2:
+                    return self._table(box), steps, thoughts, None
+                prompt = _loop_text(f"LOOP-ASK-{args['about'].upper()}")
+                if fallback:
+                    prompt += " " + _loop_text("LOOP-ASK-FALLBACK")
+                return ae.Answer(KIND, text=prompt + "\n" + "\n".join(f"- {choice}" for choice in matched)), \
+                    steps, thoughts, (args["about"], matched)
             try:
+                stage = {"find": "LOOP-PROGRESS-FIND", "query": "LOOP-PROGRESS-CALCULATE",
+                         "compare": "LOOP-PROGRESS-COMPARE", "trend": "LOOP-PROGRESS-TREND",
+                         "breakdown": "LOOP-PROGRESS-BREAKDOWN", "explain": "LOOP-PROGRESS-EXPLAIN",
+                         "search_documents": "LOOP-PROGRESS-SEARCH"}[tool]
+                self._progress(_loop_text(stage))
                 transcript.append({"result": box.run(tool, args)})
             except lt.ToolError as error:
-                transcript.append({"error": error.text})
+                transcript.append({"error": self._tool_error(question, box, tool, args, error)})
             except lt.BudgetSpent:
-                return self._limit(box, _LIMIT_QUERIES), steps, thoughts
-        return self._limit(box, _LIMIT_STEPS), steps, thoughts
+                return self._limit(box, _LIMIT_QUERIES), steps, thoughts, None
+        return self._limit(box, _LIMIT_STEPS), steps, thoughts, None
+
+    @staticmethod
+    def _inline_catalogue(box: lt.Toolbox, limit: int | None) -> dict[str, Any] | None:
+        if limit is None or limit <= 0:
+            return None
+        measures = [{"id": metric.metric_id, "name": box.e._clean(metric.name or metric.metric_id)}  # noqa: SLF001
+                    for metric in box.cat.metrics if box._visible(metric)]  # noqa: SLF001
+        dimensions = []
+        for dimension in box.cat.model.dimensions:
+            try:
+                box._dimension(dimension.id)  # noqa: SLF001
+            except lt.ToolError:
+                continue
+            members = [box.e._clean(member) for dim_id, member in box.s.members  # noqa: SLF001
+                       if dim_id == dimension.id and box.e._clean(member) == member]  # noqa: SLF001
+            dimensions.append({"id": dimension.id, "members": members})
+        periods = [_loop_text(key) for key in ("LOOP-PERIOD-TODAY", "LOOP-PERIOD-YESTERDAY", "LOOP-PERIOD-THIS-WEEK",
+                                                "LOOP-PERIOD-LAST-WEEK", "LOOP-PERIOD-THIS-MONTH", "LOOP-PERIOD-LAST-MONTH",
+                                                "LOOP-PERIOD-LATEST", "LOOP-PERIOD-LATEST-MONTH")]
+        total = len(measures) + len(dimensions) + sum(len(item["members"]) for item in dimensions) + len(periods)
+        if total > limit:
+            return None
+        return {"measures": measures, "groups": dimensions, "periods": periods}
+
+    @staticmethod
+    def _ask_choices(box: lt.Toolbox, about: str, question: str, limit: int | None) -> tuple[tuple[str, ...], bool]:
+        if about == "measure":
+            visible = [metric for metric in box.cat.metrics if box._visible(metric)]  # noqa: SLF001
+            matched = [metric for metric in visible if language.phrase_spans(question, [metric.name, *metric.aliases])]
+            fallback = not bool(matched)
+            choices = [box.e._clean(metric.name or metric.metric_id) for metric in (matched or visible)]  # noqa: SLF001
+        elif about == "group":
+            available: list[tuple[mg.Dimension, str]] = []
+            for dimension in box.cat.model.dimensions:
+                try:
+                    box._dimension(dimension.id)  # noqa: SLF001
+                except lt.ToolError:
+                    continue
+                available.extend((dimension, member) for dim_id, member in box.s.members if dim_id == dimension.id)
+            matched = [(dimension, member) for dimension, member in available
+                       if language.phrase_spans(question, [dimension.id, *box.cat.dimension_aliases.get(dimension.id, ())])]
+            fallback = not bool(matched)
+            choices = [box.e._clean(f"{dimension.id}: {member}") for dimension, member in (matched or available)]  # noqa: SLF001
+        else:
+            available = [_loop_text(key) for key in ("LOOP-PERIOD-TODAY", "LOOP-PERIOD-YESTERDAY",
+                                                       "LOOP-PERIOD-THIS-WEEK", "LOOP-PERIOD-LAST-WEEK",
+                                                       "LOOP-PERIOD-THIS-MONTH", "LOOP-PERIOD-LAST-MONTH",
+                                                       "LOOP-PERIOD-LATEST", "LOOP-PERIOD-LATEST-MONTH")]
+            choices = [period for period in available if language.phrase_spans(question, [period])]
+            fallback = not bool(choices)
+            if fallback:
+                choices = available
+        unique = tuple(dict.fromkeys(choices)) if limit is None else tuple(dict.fromkeys(choices))[:limit]
+        return unique, fallback
+
+    def _tool_error(self, question: str, box: lt.Toolbox, tool: str, args: Mapping[str, Any], error: lt.ToolError) -> str:
+        """Give the model a permitted correction form for ambiguous member mistakes."""
+        if error.why != lt.WHY_UNKNOWN_MEMBER:
+            return error.text
+        filters = args.get("filters")
+        members = [item.get("member") for item in filters if isinstance(item, Mapping)] if isinstance(filters, list) else []
+        visible_measure = args.get("measure")
+        all_scope_words = language.load().all_scope_words
+        if any(isinstance(member, str) and language.phrase_spans(member, all_scope_words) for member in members):
+            accepted = {"tool": "query", "args": {"measure": visible_measure, "period": args.get("period")}}
+            return f"{error.text} {_loop_text('LOOP-ASK-ALL-CORRECTION').format(form=lt.dumps(accepted))}"
+        for member in members:
+            if not isinstance(member, str):
+                continue
+            try:
+                dimension = box._dimension(member)  # noqa: SLF001 - only a currently visible dimension is suggested
+            except lt.ToolError:
+                continue
+            dimension_names = (dimension.id, *box.cat.dimension_aliases.get(dimension.id, ()))
+            grouping_phrases = [f"{word} {name}" for word in language.load().grouping_words for name in dimension_names]
+            if language.phrase_spans(question, grouping_phrases):
+                accepted = {"tool": "breakdown", "args": {"measure": visible_measure, "period": args.get("period"),
+                                                               "dimension": dimension.id}}
+                return f"{error.text} {_loop_text('LOOP-ASK-BREAKDOWN-CORRECTION').format(dimension=dimension.id, form=lt.dumps(accepted))}"
+        day_spellings = [spelling for unit, spellings in language.load().time_units.items()
+                         if unit.startswith(lt.DAY) or lt.DAY in spellings for spelling in spellings]
+        daily_phrases = [f"{grouping} {unit}" for grouping in language.load().grouping_words for unit in day_spellings]
+        if language.phrase_spans(question, daily_phrases):
+            accepted = {"tool": "trend", "args": {"measure": visible_measure, "period": args.get("period"), "unit": lt.DAY}}
+            return f"{error.text} {_loop_text('LOOP-ASK-TREND-CORRECTION').format(form=lt.dumps(accepted))}"
+        return error.text
 
     def _needs_documents(self, question: str, box: lt.Toolbox) -> bool:
         """LOOP-SPEC 6: a question that asks for a reason, documents connected, none searched yet."""
@@ -411,18 +604,25 @@ class AnswerLoop:
             raise _Bounce(_message(MSG_UNKNOWN_REF, ref=unknown))
         if _BRACES.search(_REF.sub(" ", text)):
             raise _Bounce(_message(MSG_UNKNOWN_REF, ref=_BRACES.sub("", _REF.sub(" ", text)).strip()[: language.load().max_length]))
+        cited_passage = any(f"[{passage}]" in text for passage in box.s.passages)
+        if box.s.unknown_measure_error is not None and not refs and not cited_passage:
+            return ae.Answer(KIND, text=box.s.unknown_measure_error)
+        text, fixed_sentences = self._state_safe_text(text, cells)
         names = self._names(box)
-        prose = self._blank(text, names)
+        prose = self._blank_periods(text, cells)
+        for fixed in fixed_sentences:
+            prose = prose.replace(fixed, " ")
+        prose = self._blank(prose, names)
         for passage in box.s.passages:  # a citation of a searched passage is no figure ("[D-1]")
             prose = prose.replace(f"[{passage}]", " ")
-        if re.search(r"\d", prose) or any(ch.isnumeric() for ch in prose) or av._patterns().number_words.search(prose):  # noqa: SLF001
-            raise _Bounce(_message(MSG_NUMBER))
         cited: set[str] = set()
         for sentence in av._SENTENCE.split(text):  # noqa: SLF001 - the verifier's own sentence split
             if sentence.strip():
                 cited |= self._sentence_ok(sentence, box)
+        if re.search(r"\d", prose) or any(ch.isnumeric() for ch in prose) or av._patterns().number_words.search(prose):  # noqa: SLF001
+            raise _Bounce(_message(MSG_NUMBER))
         used = [cells[r] for r in dict.fromkeys(refs)]
-        rendered = _REF.sub(lambda m: cells[m.group(1)].statement(self._settings), text)
+        rendered = _REF.sub(lambda m: self._render_reference(m.group(1), text, cells), text)
         for cell in used:  # SECOND CHECK (LOOP-SPEC 8): every written figure against its own cell
             if not self._cell_ok(cell, box):
                 return self._table(box)
@@ -433,6 +633,28 @@ class AnswerLoop:
             raise _Bounce(_message(MSG_CLAIM, sentence=self.e._clean(rest.strip())[: language.load().max_length],  # noqa: SLF001
                                    why=str(check.reason)))
         return self._data_answer(box, rendered, used, cited=sorted(cited))
+
+    def _render_reference(self, reference: str, text: str, cells: Mapping[str, lt.Cell]) -> str:
+        cell = cells[reference]
+        referenced = [cells[item] for item in dict.fromkeys(_REF.findall(text))]
+        measure_differs = len({item.measure_id for item in referenced}) > 1
+        group_differs = len({item.filters for item in referenced}) > 1
+        cell_periods = {tuple(self._cell_periods(item)) for item in referenced}
+        value = cell.value_text(self._settings)
+        labels: list[str] = []
+        if measure_differs:
+            labels.append(cell.label)
+        if group_differs:
+            labels.append(", ".join(f"{dimension}: {member}" for dimension, member in cell.filters) or
+                          _message(lt.MSG_ALL_WORD))
+        if len(cell_periods) > 1:
+            period = cell.period.text()
+            if cell.compare is not None:
+                period += " " + _message(lt.MSG_COMPARED, period=cell.compare.text())
+            labels.append(period)
+        if not labels:
+            return value
+        return f"{value} ({'; '.join(labels)})"
 
     def _names(self, box: lt.Toolbox) -> list[str]:
         """Member names and measure names the model may write (their own digits are no figure)."""
@@ -445,6 +667,39 @@ class AnswerLoop:
         blanked = _REF.sub(" ", text)
         return language.blank(blanked, language.phrase_spans(blanked, names))
 
+    def _state_safe_text(self, text: str, cells: Mapping[str, lt.Cell]) -> tuple[str, tuple[str, ...]]:
+        """Replace every model sentence that cites an unavailable cell with code-authored cell statements."""
+        safe: list[str] = []
+        fixed: list[str] = []
+        for sentence in av._SENTENCE.split(text):  # noqa: SLF001 - use the verifier's sentence boundaries
+            refs = tuple(dict.fromkeys(_REF.findall(sentence)))
+            unavailable = [cells[ref] for ref in refs if cells[ref].state in (lt.NO_DATA, lt.NOT_DEFINED, lt.MASKED)]
+            if unavailable:
+                statements = tuple(cell.statement(self._settings) for cell in unavailable)
+                safe.extend(statements)
+                fixed.extend(statements)
+            elif sentence.strip():
+                safe.append(sentence.strip())
+        return "\n".join(safe), tuple(fixed)
+
+    @staticmethod
+    def _cell_periods(cell: lt.Cell) -> tuple[tuple[str, str], ...]:
+        periods = [cell.period.span]
+        if cell.compare is not None:
+            periods.append(cell.compare.span)
+        return tuple(period for period in periods if period is not None)
+
+    @classmethod
+    def _blank_periods(cls, text: str, cells: Mapping[str, lt.Cell]) -> str:
+        blanked: list[str] = []
+        for sentence in av._SENTENCE.split(text):  # noqa: SLF001 - same boundaries as claim checks
+            refs = tuple(dict.fromkeys(_REF.findall(sentence)))
+            periods = tuple(period for ref in refs for period in cls._cell_periods(cells[ref]))
+            dates = [match.group(0) for match in av._DATE.finditer(sentence)  # noqa: SLF001
+                     if any(av._period_ok(match.group(0), period) for period in periods)]  # noqa: SLF001
+            blanked.append(language.blank(sentence, language.phrase_spans(sentence, dates)))
+        return "\n".join(blanked)
+
     def _sentence_ok(self, sentence: str, box: lt.Toolbox) -> set[str]:
         """LOOP-SPEC 3: the claim words of one sentence against the cells it refers to. Returns the passage ids it cites."""
         words = language.loop_words()
@@ -454,15 +709,46 @@ class AnswerLoop:
         def no(why: str) -> _Bounce:
             return _Bounce(_message(MSG_CLAIM, sentence=self.e._clean(bare.strip())[: language.load().max_length], why=why))  # noqa: SLF001
 
+        periods = tuple(period for cell in cells for period in self._cell_periods(cell))
+        periods_differ = len({tuple(self._cell_periods(cell)) for cell in cells}) > 1  # noqa: SLF001
+        if periods_differ and (  # noqa: SLF001
+                av._DATE.search(bare) or av._patterns().month.search(bare)):  # noqa: SLF001
+            raise no(CLAIM_PERIOD)
+        if cells and av._patterns().relative.search(bare):  # noqa: SLF001
+            raise no(CLAIM_PERIOD)
+        if any(not any(av._period_ok(match.group(0), period) for period in periods)  # noqa: SLF001
+               for match in av._DATE.finditer(bare)):  # noqa: SLF001
+            raise no(CLAIM_PERIOD)
+        if any(not any(av._period_ok(match.group(0), period) for period in periods)  # noqa: SLF001
+               for match in av._patterns().month.finditer(bare)):  # noqa: SLF001
+            raise no(CLAIM_PERIOD)
+
         if _has(language.load().all_scope_words, bare) and (not cells or any(c.filters for c in cells)):
             raise no(CLAIM_ALL_SCOPE)
-        for metric in box.cat.metrics:  # a measure named in the sentence must be the measure of a referenced figure
-            if _has([metric.name, *metric.aliases], bare) and not any(c.measure_id == metric.metric_id for c in cells):
-                    raise no(CLAIM_MEASURE)
-        named = {v for _, v in box.s.members} | {v for c in box.s.cells.values() for _, v in c.filters}
+        measure_ids = {cell.measure_id for cell in cells}
+        for metric in box.cat.metrics:  # only names visible to this principal can be checked
+            if not box._visible(metric):  # noqa: SLF001
+                continue
+            if _has([metric.name, *metric.aliases], bare) and (len(measure_ids) > 1 or
+                    any(cell.measure_id != metric.metric_id for cell in cells)):
+                raise no(CLAIM_MEASURE)
+        visible_members: set[str] = set()
+        for dimension_id, member in box.s.members:
+            try:
+                box._dimension(dimension_id)  # noqa: SLF001
+            except lt.ToolError:
+                continue
+            visible_members.add(member)
+        named = visible_members | {v for c in box.s.cells.values() for _, v in c.filters}
+        groups_differ = len({cell.filters for cell in cells}) > 1
         for member in named:
-            if _has([member], bare) and not any(member in dict(c.filters).values() for c in cells):
+            if _has([member], bare) and (groups_differ or
+                    any(member not in dict(cell.filters).values() for cell in cells)):
                 raise no(CLAIM_GROUP)
+        reference_order_words = tuple(_loop_text(key) for key in (
+            "LOOP-REFERENCE-FIRST", "LOOP-REFERENCE-LATTER", "LOOP-REFERENCE-RESPECTIVELY"))
+        if len(cells) > 1 and _has(reference_order_words, bare):
+            raise no(CLAIM_GROUP)
         up, down = bool(_has(words.increase, bare)), bool(_has(words.decrease, bare))
         if up and down:
             raise no(CLAIM_TWO_DIRECTIONS)
@@ -549,7 +835,10 @@ class AnswerLoop:
                          row_limited=self._row_limited(box, used) if used else False)
 
     def _row_limited(self, box: lt.Toolbox, used: Sequence[lt.Cell]) -> bool:
-        tables = {m.table for m in box.cat.model.measures}
+        used_ids = {cell.measure_id for cell in used}
+        tables = {table for metric in box.cat.metrics if metric.metric_id in used_ids
+                  for table in mb.dependencies(metric, box.cat.model, source_id=box.cat.source_id,
+                                               declared=box.cat.parameters).tables}
         return any(not pg.lets_every_row(box._row_filter(t)) for t in tables)  # noqa: SLF001
 
     def _release(self, out: ae.Answer, handoff: Any, session: lt.ToolSession) -> ae.Answer:

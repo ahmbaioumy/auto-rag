@@ -58,6 +58,13 @@ egress:
 model_adapter:
   startup_error_tail_chars: 400
 
+answer_loop:
+  pending_clarification_ttl_sec: 300
+  inline_catalogue_limit: 40
+  malformed_output_retries: 1
+  find_plan_limit: 8
+  clarification_choices_max: 4
+
 audit:
   sentinel_no_port: 0
 

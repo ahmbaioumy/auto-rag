@@ -115,7 +115,7 @@ def sent_schema(server: Server) -> dict[str, Any]:
 
 def run_loop(case: unittest.TestCase, server: Server, world: tuple[World, LocalModelAdapter] | None = None, **more: Any) -> al.LoopResult:
     w, adapter = world or adapter_for(case, server)
-    return al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, **more)).answer("How many answered contacts?", "ann")
+    return al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, **more)).answer("How many answered contacts?", "ann", "test-conversation")
 
 
 class OrderTests(unittest.TestCase):

@@ -10,6 +10,9 @@ Tools and their arguments (use only ids that a tool returned to you):
 - breakdown: {"measure": "<id>", "dimension": "<dimension id>", "period": "<period>", "filters": [...]} -> one figure per member plus the total.
 - explain: {"measure": "<id>"} -> what the measure means and how it is calculated.
 - search_documents: {"text": "<words>"} -> passages from connected documents, each with an id.
+- ask: {"about": "measure|group|period"} -> pause and ask the user to choose from the choices supplied by the server.
+
+Use ask once for unresolved measure, group, or period ambiguity. The server supplies its question and choices; do not write choices yourself.
 - finish: {"text": "<your answer>"} -> ends the question.
 
 Periods: today, yesterday, previous_day, this_week, last_week, this_month, last_month, this_year, last_year, all, a year (2026), a month (2026-11), a day (2026-11-30) or a range (2026-11-01..2026-11-30). The app turns them into dates; never compute dates yourself. "filters" may be left out: then all data is used.

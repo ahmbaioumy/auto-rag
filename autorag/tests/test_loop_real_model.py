@@ -74,11 +74,12 @@ class RealModelLoopTests(unittest.TestCase):
         slot = ModelSlotConfig.from_engine_config(service.load(), slot_name="loop", endpoint_url=_URL, model_id=_MODEL_ID)
         adapter = LocalModelAdapter(slot, w.egress, audit_store=w.audit, config_service=service)
         trace: list[dict] = []
-        real = al.LoopSettings.from_config(service.load())  # a CPU runner is slow: only the time limit is raised for this test run
+        real = al.LoopSettings.from_config(service.load(), service)  # a CPU runner is slow: only the time limit is raised for this test run
         slow = al.LoopSettings(real.max_steps, float(_env("MAX_SEC", str(real.max_seconds))), real.max_queries)
         started = time.monotonic()
         with mock.patch.object(al.LoopSettings, "from_config", return_value=slow):
-            result = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, reasoning=reasoning, trace=trace)).answer(question, principal)
+            result = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, reasoning=reasoning, trace=trace)).answer(
+                question, principal, "test-conversation")
         seconds = round(time.monotonic() - started, 1)
         out = result.answer
         statements = [c.statement(w.settings) for c in result.cells]
