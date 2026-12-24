@@ -654,6 +654,24 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-19", {"start": "2026-12-02", "end": "2026-12-03"}))
         self.assertEqual(sum(note.kind == "completeness_unconfirmed" for note in out.answer_notes), 1)
 
+    def test_n10_a_only_rows_up_to_today_count_for_every_period(self) -> None:
+        # today is 2026-12-22. A row dated 2026-12-30 (answered 7) was counted in "December 2026" before n10: 22 instead of 15
+        world = World(self, rows=(("R3", "2026-12-30", "Tier1", 7, 700, 1, 1), ("R4", "2027-01-05", "Tier1", 3, 300, 1, 1)))
+        out = world.ask("What is answered contacts in December 2026?")
+        self.assertEqual((out.message_id, out.text), (None, "Answered contacts: 15 contacts"), out.answer_notes)
+        note = next(note for note in out.answer_notes if note.kind == "period_not_over")
+        self.assertEqual((note.message_id, dict(note.values)),
+                         ("MSG-SEM-50", {"start": "2026-12-01", "end": "2026-12-31", "last_day": "2026-12-03"}))
+        # a period that has not started yet: refused with that reason, never the 3 dated 2027-01-05
+        future = world.ask("What is answered contacts in January 2027?")
+        self.assertEqual((future.text, future.message_id), ("", "MSG-SEM-01"))
+        self.assertEqual([note.kind for note in future.answer_notes], ["period_in_future"])
+        self.assertEqual(future.answer_notes[0].message_id, "MSG-SEM-51")
+        # all dates: the later rows are not counted either, and they are noted
+        every = world.ask("Give answered contacts")
+        self.assertEqual(every.text, "Answered contacts: 15 contacts")
+        self.assertTrue(any(note.kind == "rows_after_today" for note in every.answer_notes), every.answer_notes)
+
     def test_n9_5_partial_period_uses_the_filters_of_the_number(self) -> None:
         # Tier2 has rows from 12-01 to 12-31, Tier1 only on 12-02: the Tier1 December figure covers one day. Before n9 the range
         # was read over the whole table (12-01 to 12-31) and no partial-period note was given
