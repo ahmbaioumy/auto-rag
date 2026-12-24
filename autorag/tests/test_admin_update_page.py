@@ -19,7 +19,8 @@ class UpdatePageTests(unittest.TestCase):
         app = create_app(self.world.app.svc, self.world.app.auth, self.world.app.auth.codec, answers,
                          admin=self.world.knowledge, update_service=self.service)
         app.state.bound_port = 8000
-        self.client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+        self.client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                                 client=("127.0.0.1", 50300))  # admin pages: this computer only
 
     def sign_in(self, username: str) -> None:
         self.client.get("/login", headers=_HOST)

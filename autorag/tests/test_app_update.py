@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 import dataclasses
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from threading import Event, Thread
@@ -16,13 +17,13 @@ from autorag.engine import knowledge_refresh as kr
 from autorag.engine.config import ConfigService
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
 from autorag.engine.refresh_scheduler import RefreshScheduler
-from autorag.testsupport.clock_zones import NEW_YORK
+from autorag.testsupport.clock_zones import DUBAI, NEW_YORK
 
 
 class DailyDueTests(unittest.TestCase):
     def test_reached_daily_time_runs_and_next_due_is_tomorrow_local_time(self) -> None:
         now = datetime.fromisoformat("2026-12-24T02:00:00+04:00")
-        due = next_daily_due(now, "02:00")
+        due = next_daily_due(now, "02:00", DUBAI)  # the expected +04:00 is this zone, not the machine's
         self.assertEqual(due.isoformat(), "2026-12-25T02:00:00+04:00")
 
     def test_next_due_tracks_local_clock_across_offset_change(self) -> None:
@@ -140,7 +141,7 @@ class RunHistoryTests(unittest.TestCase):
     def test_old_scheduler_database_is_upgraded_and_run_details_are_saved(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             database = Path(folder) / "scheduler.sqlite"
-            with sqlite3.connect(database) as conn:
+            with closing(sqlite3.connect(database)) as conn, conn:  # `with connect()` alone never closes
                 conn.execute("CREATE TABLE scheduler_state(source_id TEXT PRIMARY KEY, next_due_at TEXT NOT NULL, last_run_at TEXT, status TEXT NOT NULL, missed_count INTEGER NOT NULL DEFAULT 0, last_error_id TEXT)")
             scheduler = RefreshScheduler(_Store(database.parent), _Coordinator(), state_db_path=database,
                                          history_limit=12)

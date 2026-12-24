@@ -131,8 +131,12 @@ def scan_and_import(source: KnowledgeSource, config_service: ConfigService, conf
                     audit_store: AuditStore | None = None, progress: Progress | None = None) -> tuple[Any, Any, Any]:
     """The shared Build/update scan, join proposal, and import sequence; source values stay inside the importer."""
     tell = progress or _no_progress
-    total = len(STEPS)
-    tell(STEPS[0], 0, total)
+    scanning, joining, importing, publishing, _proving = STEPS
+
+    def reach(name: str) -> None:
+        tell(name, STEPS.index(name), len(STEPS))
+
+    reach(scanning)
     catalog = source.connect(list(source.catalog_tables))
     try:
         status = catalog.test_connection()
@@ -145,13 +149,13 @@ def scan_and_import(source: KnowledgeSource, config_service: ConfigService, conf
                                   write_output=False)
     finally:
         _close(catalog)
-    tell(STEPS[1], 1, total)
+    reach(joining)
     evidence = je.propose_joins(snapshot, data_connector_factory=source.connect, config_service=config_service,
                                 config=config, audit_store=audit_store)
-    tell(STEPS[2], 2, total)
+    reach(importing)
     imported = ki.import_knowledge(config=config, config_service=config_service, snapshot=snapshot,
                                    snapshot_label=source.source_id, relationships=evidence)
-    tell(STEPS[3], 3, total)
+    reach(publishing)
     return snapshot, evidence, imported
 
 

@@ -74,7 +74,7 @@ class RefreshRun:
 def next_daily_due(now: datetime, daily_time: str, local_timezone: Any = None) -> datetime:
     """Next configured wall-clock run. Naive local conversion lets the OS apply the date's DST rule."""
     if now.tzinfo is None:
-        raise ValueError("now must include a timezone")
+        raise ValueError(_MSG_REF_04)
     clock = wall_time.fromisoformat(daily_time)
     if local_timezone is None:
         local_now = now.astimezone()
@@ -196,12 +196,6 @@ class RefreshScheduler:
                 "result TEXT NOT NULL, message_id TEXT, tables_read TEXT NOT NULL, tables_changed TEXT NOT NULL, "
                 "failure_kind TEXT NOT NULL DEFAULT '', retryable INTEGER NOT NULL DEFAULT 0, changed_items TEXT NOT NULL DEFAULT '[]')"
             )
-            columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(update_runs)").fetchall()}
-            for name, declaration in (("failure_kind", "TEXT NOT NULL DEFAULT ''"),
-                                      ("retryable", "INTEGER NOT NULL DEFAULT 0"),
-                                      ("changed_items", "TEXT NOT NULL DEFAULT '[]'")):
-                if name not in columns:
-                    conn.execute("ALTER TABLE update_runs ADD COLUMN {} {}".format(name, declaration))
             conn.execute("COMMIT")
 
     @staticmethod
@@ -278,10 +272,10 @@ class RefreshScheduler:
                 if cancelled is not None and cancelled():
                     raise InterruptedError()
                 run_id = "update-{}-{}".format(source_id, uuid.uuid4().hex)
-                outcome = self.coordinator.publish([capture], run_id, cancelled=cancelled)
-                published = bool(outcome.published)
-                message_id = outcome.message_id
-                failure_kind = str(getattr(outcome, "failure_kind", "") or "")
+                report = self.coordinator.publish([capture], run_id, cancelled=cancelled)
+                published = bool(report.published)
+                message_id = report.message_id
+                failure_kind = str(getattr(report, "failure_kind", "") or "")
                 if not published:
                     message_id = message_id or _MSG_REF_04
         except Exception as exc:

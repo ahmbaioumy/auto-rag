@@ -70,7 +70,8 @@ class ProductionUpdateIntegration(unittest.TestCase):
             run = service.scheduler.run_refresh(app.source.source_id, service.runner, trigger="daily",
                                                 daily_time="02:00")
         self.assertEqual(run.failure_kind, "disk_full")
-        self.assertIn("main.invoice", run.changed_items)
+        self.assertIn("main.invoice", run.tables_changed)
+        self.assertIn("main.invoice.note", run.changed_items)
 
     def test_source_change_requests_cancel_without_waiting_for_coordination_lock(self) -> None:
         app = _App(self)
@@ -200,7 +201,8 @@ class ProductionUpdateIntegration(unittest.TestCase):
         self.assertIn("main.sale", service.scheduler.list_runs()[0].tables_changed)
 
         review = sr.read_reviews(app.store, app.store.active_generation())[app.source.source_id]
-        self.assertEqual(sr.confirm(app.store, app.source.source_id, expected_fingerprint=review["fingerprint"]), "confirmed")
+        self.assertEqual(app_main.confirm_source_review(app.svc, store=app.store, source_id=app.source.source_id,
+                                                        expected_fingerprint=review["fingerprint"]), "confirmed")
         amount_answer = _last_answer(_ask(self, client, _AMOUNT_Q))
         bonus_answer = _last_answer(_ask(self, client, "What is total bonus?"))
         self.assertIn(new_amount, _numbers(amount_answer), amount_answer)

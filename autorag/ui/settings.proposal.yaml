@@ -19,7 +19,7 @@ update:
     recommended: 50
     range: [1, 500]
     topic: "Daily update"
-  poll_interval_seconds:
+  poll_wait_seconds:
     name: "Update schedule check interval"
     default: 30
     recommended: 30

@@ -82,7 +82,7 @@ update:
     recommended: 50
     range: [1, 500]
     topic: daily_update
-  poll_interval_seconds:
+  poll_wait_seconds:
     default: 30
     recommended: 30
     range: [1, 300]

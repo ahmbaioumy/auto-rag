@@ -67,7 +67,7 @@ class Path2cUpdatePolicyTests(unittest.TestCase):
         from autorag.engine.config import ConfigService
 
         service = ConfigService()
-        for key in ("refresh.daily_time", "update.history_limit", "update.poll_interval_seconds",
+        for key in ("refresh.daily_time", "update.history_limit", "update.poll_wait_seconds",
                     "update.stop_join_seconds", "update.retry_max_tries_per_day", "update.retry_base_wait_minutes"):
             group, name = key.split(".", 1)
             value = service.setting_default(key) if group == "refresh" else service.engine_setting(group, name)

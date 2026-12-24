@@ -453,8 +453,9 @@ class WebUiTests(unittest.TestCase):
             ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
-                       "/admin/roles/create", "/admin/rights", "/admin/data/confirm")
-        admin_gets = ("/admin", "/admin/users", "/admin/data")
+                       "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/update/run",
+                       "/admin/update/schedule")
+        admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status")
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
                          for method in route.methods - {"HEAD", "OPTIONS"}}

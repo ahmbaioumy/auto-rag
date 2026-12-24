@@ -17,14 +17,18 @@ from autorag.engine.knowledge_store import KnowledgeStore
 from autorag.engine.refresh_scheduler import RefreshRun, RefreshScheduler, next_daily_due
 
 _LOG = logging.getLogger(__name__)
+_MSG_REF_04 = "MSG-REF-04"
 
 
 def default_daily_time(config_service: ConfigService) -> str:
     return str(config_service.setting_default("refresh.daily_time"))
 
 
-def retry_wait_seconds(attempt: int, base_seconds: int) -> int | None:
-    if attempt < 1:
+def retry_wait_seconds(attempt: int, base_seconds: int, max_attempts: int | None = None) -> int | None:
+    """Wait after the `attempt`-th failed try of a day; None: no further try (`update.retry_max_tries_per_day`)."""
+    if max_attempts is None:
+        max_attempts = int(ConfigService().engine_setting("update", "retry_max_tries_per_day"))
+    if attempt < 1 or attempt >= max_attempts:
         return None
     return base_seconds * (2 ** (attempt - 1))
 
@@ -95,16 +99,16 @@ class UpdateSupervisor:
     def _execute_claimed(self, trigger: str) -> bool:
         self._running_since = self._clock()
         try:
-            outcome = self._run(trigger, lambda: self._stopping.is_set() or self._cancel_current.is_set())
-            succeeded = getattr(outcome, "result", None) == "ok" if hasattr(outcome, "result") else outcome is not False
-            self._record_outcome(outcome, succeeded)
+            report = self._run(trigger, lambda: self._stopping.is_set() or self._cancel_current.is_set())
+            succeeded = getattr(report, "result", None) == "ok" if hasattr(report, "result") else report is not False
+            self._record_result(report, succeeded)
             return bool(succeeded)
         except Exception as exc:
             _LOG.warning("update_run_failed error_type=%s", type(exc).__name__)
             if self._failure_handler is not None:
                 try:
-                    outcome = self._failure_handler(trigger, exc)
-                    self._record_outcome(outcome, False)
+                    report = self._failure_handler(trigger, exc)
+                    self._record_result(report, False)
                 except Exception as record_exc:
                     _LOG.error("update_failure_record_failed error_type=%s", type(record_exc).__name__)
             return False
@@ -130,7 +134,7 @@ class UpdateSupervisor:
         self._attempts_today = 0
         self._retry_due = None
 
-    def _record_outcome(self, outcome: Any, succeeded: bool) -> None:
+    def _record_result(self, report: Any, succeeded: bool) -> None:
         now = self._clock()
         if succeeded:
             self._attempt_day, self._attempts_today, self._retry_due = now.date(), 0, None
@@ -139,11 +143,11 @@ class UpdateSupervisor:
         if self._attempt_day != now.date():
             self._attempt_day, self._attempts_today = now.date(), 0
         self._attempts_today += 1
-        retryable = bool(getattr(outcome, "retryable", False))
-        if getattr(outcome, "failure_kind", "") == "structure_changed":
+        retryable = bool(getattr(report, "retryable", False))
+        if getattr(report, "failure_kind", "") == "structure_changed":
             self._auto_blocked = True
-        delay = retry_wait_seconds(self._attempts_today, self.retry_base_seconds)
-        if retryable and delay is not None and self._attempts_today < self.max_attempts_per_day and not self._auto_blocked:
+        delay = retry_wait_seconds(self._attempts_today, self.retry_base_seconds, self.max_attempts_per_day)
+        if retryable and delay is not None and not self._auto_blocked:
             self._retry_due = now + timedelta(seconds=delay)
         else:
             self._retry_due = None
@@ -217,7 +221,7 @@ class UpdateSupervisor:
         self._attempt_day, self._attempts_today = now.date(), len(failures)
         latest = recent[0]
         if latest.retryable and self._attempts_today < self.max_attempts_per_day and not self._auto_blocked:
-            delay = retry_wait_seconds(max(1, self._attempts_today), self.retry_base_seconds)
+            delay = retry_wait_seconds(max(1, self._attempts_today), self.retry_base_seconds, self.max_attempts_per_day)
             self._retry_due = now + timedelta(seconds=delay or self.retry_base_seconds)
         else:
             self._retry_due = None
@@ -273,9 +277,10 @@ class AppUpdateService:
         daily_time = str(config_service.load().get("refresh.daily_time"))
         config = config_service.load()
         self.supervisor = UpdateSupervisor(self._run, daily_time=daily_time,
-                                           poll_seconds=float(config_service.engine_setting("update", "poll_interval_seconds")),
+                                           poll_seconds=float(config_service.engine_setting("update", "poll_wait_seconds")),
                                            stop_join_seconds=float(config_service.engine_setting("update", "stop_join_seconds")),
-                                           retry_base_seconds=int(config_service.engine_setting("update", "retry_base_wait_minutes")) * 60,
+                                           retry_base_seconds=int(timedelta(minutes=int(config_service.engine_setting(
+                                               "update", "retry_base_wait_minutes"))).total_seconds()),
                                            max_attempts_per_day=int(config_service.engine_setting("update", "retry_max_tries_per_day")),
                                            failure_handler=self._record_unhandled_failure)
 
@@ -433,7 +438,7 @@ def build_source_runner(source: kb.KnowledgeSource, store: KnowledgeStore, confi
     def capture(source_id: str):
         cfg = config_service.load()
         if source_id != source.source_id:
-            raise ValueError("refresh source does not match the configured source")
+            raise ValueError(_MSG_REF_04)
         snapshot, _evidence, imported = kb.scan_and_import(source, config_service, cfg, audit)
         return coordinator.build_structure_capture(source.source_id, snapshot, imported.items,
                                                    str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
