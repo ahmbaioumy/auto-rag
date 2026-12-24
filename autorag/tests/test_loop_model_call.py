@@ -137,3 +137,42 @@ class TypeTests(unittest.TestCase):
         self.assertEqual(al.parse_step({"thought": "", "tool": "explain", "args": {"measure": "QA"}}), ("explain", {"measure": "QA"}))
         with self.assertRaises(al.StepError):
             al.parse_step({"thought": "", "tool": "query", "args": {"sql": "SELECT 1"}})
+
+
+class LengthTests(unittest.TestCase):
+    """A4: a small max_tokens per step (settings), more for a thinking step and for a step that can write the answer."""
+
+    def setUp(self) -> None:
+        self.limits = al.StepLimits.from_config(ConfigService().load())
+
+    def test_first_step_is_small_and_later_steps_leave_room_for_the_answer(self) -> None:
+        query = json.dumps({"thought": "t", "tool": "query", "args": {"measure": "ANSWERED", "period": "2026-12-01"}})
+        finish = json.dumps({"thought": "t", "tool": "finish", "args": {"text": "{r1.1}"}})
+        server = Server(query, finish)
+        result = run_loop(self, server, reasoning="off")
+        self.assertIsNone(result.answer.message_id)
+        self.assertEqual([p["max_tokens"] for p in server.payloads], [self.limits.tokens_step, self.limits.tokens_final])
+        self.assertEqual(server.payloads[0]["chat_template_kwargs"], {"enable_thinking": False})
+
+    def test_a_thinking_model_gets_the_thinking_limit(self) -> None:
+        server = Server()
+        run_loop(self, server)
+        self.assertEqual(server.payloads[0]["max_tokens"], self.limits.tokens_thinking)
+        self.assertNotIn("chat_template_kwargs", server.payloads[0])
+
+    def test_a_reply_cut_by_the_limit_is_malformed_and_repeated_once(self) -> None:
+        server = Server((_GOOD, "length"), (_GOOD, "length"))
+        _, adapter = adapter_for(self, server)
+        with self.assertRaises(ModelAdapterError):
+            ask(al.AdapterLoopModel(adapter))
+        self.assertEqual(len(server.payloads), 2)
+
+    def test_after_two_bad_replies_a_refusal_and_no_further_call(self) -> None:
+        server = Server(500, 500)
+        result = run_loop(self, server)
+        self.assertEqual((result.answer.message_id, len(server.payloads), result.cells), ("MSG-LOOP-03", 2, ()))
+
+    def test_one_server_error_is_repeated_and_the_answer_goes_on(self) -> None:
+        server = Server(500, json.dumps({"thought": "t", "tool": "query", "args": {"measure": "ANSWERED", "period": "2026-12-01"}}),
+                        json.dumps({"thought": "t", "tool": "finish", "args": {"text": "{r1.1}"}}))
+        self.assertIsNone(run_loop(self, server).answer.message_id)

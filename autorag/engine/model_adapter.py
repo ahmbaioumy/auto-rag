@@ -89,6 +89,9 @@ class CancelToken:
                 cond.notify_all()
 
 
+_CUT = "length"  # the server's finish reason of a reply that hit max_tokens
+
+
 def request_deadline(cfg: EngineConfig, *, now: float | None = None) -> float:
     """One monotonic deadline at request admission from conversation.max_answer_sec; every stage uses the remainder."""
     base = time.monotonic() if now is None else now
@@ -456,6 +459,8 @@ class LocalModelAdapter:
         call_timeout_sec: float | None = None,
         retry_note: Callable[[str], str] | None = None,
         schema: Mapping[str, Any] | None = None,
+        max_tokens: int | None = None,
+        template_args: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
 
@@ -488,7 +493,7 @@ class LocalModelAdapter:
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": active.temperature,
-            "max_tokens": active.max_tokens,
+            "max_tokens": active.max_tokens if max_tokens is None else int(max_tokens),
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
@@ -498,6 +503,8 @@ class LocalModelAdapter:
                 },
             },
         }
+        if template_args:
+            payload["chat_template_kwargs"] = dict(template_args)
         if not assert_no_db_credentials(payload):
             raise ModelAdapterError(self.config_service.get_message("MSG-MOD-06"))
 
@@ -535,6 +542,8 @@ class LocalModelAdapter:
                             resp.raise_for_status()
                         body = json.loads(b"".join(parts))
                         content = body["choices"][0]["message"]["content"]
+                        if retry_note is not None and body["choices"][0].get("finish_reason") == _CUT:
+                            raise ModelAdapterError(self.config_service.get_message("MSG-MOD-04", error=_CUT))
                         parsed_json = parse_json_schema_content(content, required_keys)
                         late_stop = self._stop_reason(deadline, cancel)
                         if late_stop is not None:

@@ -55,6 +55,10 @@ _BRACES = re.compile(r"[{}]")
 _LIMIT_STEPS, _LIMIT_TIME, _LIMIT_QUERIES = "answer.max_llm_calls_per_question", "conversation.max_answer_sec", \
     "answer.max_queries_per_question"
 _LIMIT_THOUGHT = "answer.max_thought_chars"
+_TOKENS_STEP, _TOKENS_THINKING, _TOKENS_FINAL = "answer.max_tokens_per_step", "answer.max_tokens_per_thinking_step", \
+    "answer.max_tokens_final_text"
+REASONING_OFF, REASONING_LOW = "off", "low"  # None = the server's default
+_TEMPLATE_ARGS = {REASONING_OFF: {"enable_thinking": False}, REASONING_LOW: {"reasoning_effort": REASONING_LOW}}
 # LOOP-SPEC 2: the draft goes back ONCE; LOOP-SPEC 6: the cause reminder comes ONCE; S3: one repair try for a bad step
 
 # argument schema of every tool: name -> (required, optional), each argument with its JSON type
@@ -98,22 +102,25 @@ def step_schema(tools: Sequence[str], max_thought_chars: int) -> dict[str, Any]:
 
 class LoopModel(Protocol):
     def next_step(self, system: str, transcript: str, *, deadline: float | None,
-                  schema: Mapping[str, Any] | None = None) -> Mapping[str, Any]: ...
+                  schema: Mapping[str, Any] | None = None, max_tokens: int | None = None) -> Mapping[str, Any]: ...
 
 
 class AdapterLoopModel:
     """The real local model through THE model client (`LocalModelAdapter.complete_json`: loopback llama-server, grammar-constrained
     JSON, deadline, egress guard, its own audit)."""
 
-    def __init__(self, adapter: Any) -> None:
+    def __init__(self, adapter: Any, *, reasoning: str | None = None) -> None:
         self._adapter = adapter
+        self._template_args = _TEMPLATE_ARGS.get(reasoning or "")
+        self.thinks = reasoning != REASONING_OFF
 
     def next_step(self, system: str, transcript: str, *, deadline: float | None,
-                  schema: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
+                  schema: Mapping[str, Any] | None = None, max_tokens: int | None = None) -> Mapping[str, Any]:
         result = self._adapter.complete_json(
             transcript, set(_STEP_KEYS), system_prompt=system, schema_name=_SCHEMA_NAME, deadline=deadline,
             call_timeout_sec=None if deadline is None else max(0.0, deadline - time.monotonic()),
-            retry_note=lambda why: _message(MSG_BAD_STEP, why=why), schema=schema)
+            retry_note=lambda why: _message(MSG_BAD_STEP, why=why), schema=schema,
+            max_tokens=max_tokens, template_args=self._template_args)
         return result["parsed"]
 
 
@@ -156,10 +163,18 @@ class LoopSettings:
 class StepLimits:
     """How much one step of the model may write."""
     max_thought_chars: int
+    tokens_step: int
+    tokens_thinking: int
+    tokens_final: int
 
     @classmethod
     def from_config(cls, config: Any) -> "StepLimits":
-        return cls(int(config.get(_LIMIT_THOUGHT)))
+        return cls(*(int(config.get(k)) for k in (_LIMIT_THOUGHT, _TOKENS_STEP, _TOKENS_THINKING, _TOKENS_FINAL)))
+
+    def tokens(self, thinks: bool, may_answer: bool) -> int:
+        """The most one reply may hold: more for a thinking model, and room for the text once there is something to write."""
+        base = self.tokens_thinking if thinks else self.tokens_step
+        return max(base, self.tokens_final) if may_answer else base
 
 
 @dataclass(frozen=True)
@@ -310,11 +325,13 @@ class AnswerLoop:
             steps += 1
             try:
                 reply = self.model.next_step(self._system, lt.dumps(transcript), deadline=self._clock() + remaining,
-                                             schema=schema)
+                                             schema=schema,
+                                             max_tokens=limits.tokens(getattr(self.model, "thinks", False),
+                                                                      bool(box.s.cells or box.s.passages)))
             except ModelStoppedError:
                 return self._limit(box, _LIMIT_TIME), steps, thoughts
-            except ModelAdapterError:
-                reply = {}
+            except ModelAdapterError:  # the client already repeated once: refuse, no further call and no half answer
+                return self._refused(box), steps, thoughts
             if isinstance(reply, Mapping) and isinstance(reply.get("thought"), str):
                 thoughts.append(reply["thought"])
             try:
@@ -369,6 +386,9 @@ class AnswerLoop:
     def _stopped(self, box: lt.Toolbox) -> ae.Answer:
         return self._data_answer(box, "\n".join(self._lines(box)), list(box.s.cells.values()), message_id=MSG_STOPPED,
                                  message=_message(MSG_STOPPED))
+
+    def _refused(self, box: lt.Toolbox) -> ae.Answer:
+        return self._data_answer(box, "", [], message_id=MSG_STOPPED, message=_message(MSG_STOPPED))
 
     def _table(self, box: lt.Toolbox) -> ae.Answer:
         lines = self._lines(box)

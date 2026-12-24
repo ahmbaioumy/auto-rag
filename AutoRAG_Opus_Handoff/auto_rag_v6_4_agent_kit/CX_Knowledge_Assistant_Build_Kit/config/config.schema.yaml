@@ -2622,6 +2622,45 @@ answer:
     recommended: 300
     group: answer
     tier: Advanced
+  max_tokens_per_step:
+    type: int
+    default: 400
+    range:
+    - 64
+    - 4000
+    screen: Settings > Answers > Advanced
+    help: Longest reply of the AI for one step when its thinking is off.
+    admin_label: Max reply length per step (tokens)
+    description: Longest reply of the AI for one step when its thinking is off.
+    recommended: 400
+    group: answer
+    tier: Advanced
+  max_tokens_per_thinking_step:
+    type: int
+    default: 1500
+    range:
+    - 128
+    - 16000
+    screen: Settings > Answers > Advanced
+    help: Longest reply of the AI for one step including its thinking.
+    admin_label: Max reply length per thinking step (tokens)
+    description: Longest reply of the AI for one step including its thinking.
+    recommended: 1500
+    group: answer
+    tier: Advanced
+  max_tokens_final_text:
+    type: int
+    default: 800
+    range:
+    - 128
+    - 8000
+    screen: Settings > Answers > Advanced
+    help: Longest reply once the AI has figures or passages and may write the answer.
+    admin_label: Max reply length for the answer text (tokens)
+    description: Longest reply once the AI has figures or passages and may write the answer.
+    recommended: 800
+    group: answer
+    tier: Advanced
   max_alternative_values:
     type: int
     default: 2
