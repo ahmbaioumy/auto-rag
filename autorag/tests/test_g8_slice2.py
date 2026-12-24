@@ -321,7 +321,8 @@ def test_csv_preview_is_atomic_and_never_returns_password_values():
 
 def test_manual_sections_are_schema_grounded_and_distinct():
     schema, _ = load_schema_defaults()
-    text = (Path(__file__).resolve().parent / "fixtures" / "G8-MANUAL-PROPOSAL.md")  # exact copy of PROJECT_HQ/WORK_ORDERS/G8-MANUAL-PROPOSAL.md; CI has no PROJECT_HQ.read_text(encoding="utf-8")
+    # the fixture is an exact copy of the G8 manual proposal work order (CI has no project HQ folder)
+    text = (Path(__file__).resolve().parent / "fixtures" / "G8-MANUAL-PROPOSAL.md").read_text(encoding="utf-8")
     sections = {}
     for group in schema:
         marker = "### " + group + "\n"
