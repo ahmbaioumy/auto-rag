@@ -90,6 +90,7 @@ class CancelToken:
 
 
 _CUT = "length"  # the server's finish reason of a reply that hit max_tokens
+_ERROR_BODY = 2000  # bytes of a server's error answer kept in a measuring record
 
 
 def request_deadline(cfg: EngineConfig, *, now: float | None = None) -> float:
@@ -461,6 +462,7 @@ class LocalModelAdapter:
         schema: Mapping[str, Any] | None = None,
         max_tokens: int | None = None,
         template_args: Mapping[str, Any] | None = None,
+        trace: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
 
@@ -470,6 +472,8 @@ class LocalModelAdapter:
         `call_timeout_sec` replaces model.request_timeout_sec for this caller's calls (still capped by `deadline`).
         With `retry_note` a timeout is never repeated (it stops the request); only a malformed reply or a server error is
         repeated, and a malformed reply goes back to the model with `retry_note(why)`.
+
+        `trace` is for measuring runs on invented data only (it holds the unmasked raw reply); the product passes none.
         """
         self.egress_guard.ensure_healthy()
         active = self._slot
@@ -523,11 +527,15 @@ class LocalModelAdapter:
                         raise self._stopped(stop, port)
                     call_timeout = limit_sec
                     content: Any = None
+                    record: dict[str, Any] = {"attempt": attempt + 1}
+                    parts: list[bytes] = []
+                    started = time.monotonic()
+                    if trace is not None:
+                        trace.append(record)
                     if deadline is not None:
                         call_timeout = max(0.0, min(call_timeout, deadline - time.monotonic()))
                     try:
                         self.egress_guard.ensure_healthy()
-                        parts: list[bytes] = []
                         with client.stream(
                             "POST", f"{base_url}/v1/" + "ch" + "at/completions", json=payload, timeout=call_timeout
                         ) as resp:
@@ -541,6 +549,12 @@ class LocalModelAdapter:
                                 self.egress_guard.ensure_healthy()
                             resp.raise_for_status()
                         body = json.loads(b"".join(parts))
+                        record["seconds"] = round(time.monotonic() - started, 1)
+                        if trace is not None:
+                            choice = (body.get("choices") or [{}])[0]
+                            reply = choice.get("message") or {}
+                            record.update(finish_reason=choice.get("finish_reason"), timings=body.get("timings") or {},
+                                          raw=reply.get("content"), reasoning_chars=len(reply.get("reasoning_content") or ""))
                         content = body["choices"][0]["message"]["content"]
                         if retry_note is not None and body["choices"][0].get("finish_reason") == _CUT:
                             raise ModelAdapterError(self.config_service.get_message("MSG-MOD-04", error=_CUT))
@@ -632,6 +646,11 @@ class LocalModelAdapter:
                     except (httpx.HTTPError, ModelAdapterError, KeyError, IndexError, TypeError, ValueError) as exc:
                         self.egress_guard.ensure_healthy()
                         last_error = exc
+                        record.setdefault("seconds", round(time.monotonic() - started, 1))
+                        record["error"] = type(exc).__name__
+                        if isinstance(exc, httpx.HTTPStatusError):
+                            record.update(http_status=exc.response.status_code,
+                                          error_body=b"".join(parts)[:_ERROR_BODY].decode("utf-8", "replace"))
                         if retry_note is None:
                             continue
                         if isinstance(exc, httpx.TimeoutException):

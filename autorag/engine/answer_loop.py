@@ -110,8 +110,9 @@ class AdapterLoopModel:
     """The real local model through THE model client (`LocalModelAdapter.complete_json`: loopback llama-server, grammar-constrained
     JSON, deadline, egress guard, its own audit)."""
 
-    def __init__(self, adapter: Any, *, reasoning: str | None = None) -> None:
+    def __init__(self, adapter: Any, *, reasoning: str | None = None, trace: list[dict[str, Any]] | None = None) -> None:
         self._adapter = adapter
+        self._trace = trace  # measuring runs on invented data only
         self._template_args = _TEMPLATE_ARGS.get(reasoning or "")
         self.thinks = reasoning != REASONING_OFF
 
@@ -121,7 +122,8 @@ class AdapterLoopModel:
             transcript, set(_STEP_KEYS), system_prompt=system, schema_name=_SCHEMA_NAME, deadline=deadline,
             call_timeout_sec=None if deadline is None else max(0.0, deadline - time.monotonic()),
             retry_note=lambda why: _message(MSG_BAD_STEP, why=why), schema=schema,
-            max_tokens=max_tokens, template_args=self._template_args)
+            max_tokens=max_tokens, template_args=self._template_args,
+            trace=self._trace)
         return result["parsed"]
 
 

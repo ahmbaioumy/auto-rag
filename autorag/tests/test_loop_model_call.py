@@ -201,3 +201,18 @@ class EmptyTextTests(unittest.TestCase):
         answer = run_loop(self, Server(query, query)).answer
         self.assertEqual(answer.message, get_message("MSG-LOOP-03"))
         self.assertIn("14", answer.text)
+
+
+class MeasureTests(unittest.TestCase):
+    """A6: one record per call of the server (tokens, seconds, finish reason, raw reply), only when the caller asks for it."""
+
+    def test_a_record_per_attempt(self) -> None:
+        trace: list[dict[str, Any]] = []
+        server = Server(("not json", "length"), 500)
+        _, adapter = adapter_for(self, server)
+        with self.assertRaises(ModelAdapterError):
+            ask(al.AdapterLoopModel(adapter, trace=trace))
+        first, second = trace
+        self.assertEqual((first["raw"], first["finish_reason"], first["timings"]["predicted_n"]), ("not json", "length", 4))
+        self.assertIn("failed to parse tool call", second["error_body"])
+        self.assertIn("seconds", second)
