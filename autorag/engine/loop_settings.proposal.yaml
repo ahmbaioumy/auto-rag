@@ -23,3 +23,8 @@ clarification_choices_max:
   recommended: 4
   range: [2, 4]
   topic: AI model
+source_quote_max_chars:
+  default: 300
+  recommended: 300
+  range: [40, 2000]
+  topic: AI model

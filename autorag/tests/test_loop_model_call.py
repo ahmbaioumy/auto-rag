@@ -96,6 +96,18 @@ class TimeTests(unittest.TestCase):
                                                                                         "malformed_output_retries")))
                 self.assertEqual(len(server.payloads), 2)
 
+    def test_answer_loop_always_sets_one_malformed_reply_repeat(self) -> None:
+        for configured in (0, 1, 3):
+            with self.subTest(configured=configured):
+                server = Server("bad one", _GOOD)
+                world, adapter = adapter_for(self, server)
+                adapter.swap_slot(replace(adapter.slot, malformed_output_retries=configured))
+                model = al.AdapterLoopModel(adapter)
+                al.AnswerLoop(world.engine, model)
+                self.assertEqual(model.retry_limit, 1)
+                ask(model)
+                self.assertEqual(len(server.payloads), 2)
+
     def test_non_loop_callers_keep_configured_retry_value(self) -> None:
         for configured in (0, 1, 3):
             with self.subTest(configured=configured):

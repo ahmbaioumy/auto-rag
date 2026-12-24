@@ -44,6 +44,7 @@ class Built:
     certificate: Mapping[str, Any]
     resources: tuple[str, ...] = ()  # every column the plan reads, as ACL paths
     row_limited: bool = False  # an ACL row predicate limits the rows this principal's number counts
+    result_capped: bool = False  # the connector may have omitted rows at its configured outer-query cap
 
 
 @dataclass(frozen=True)

@@ -64,6 +64,7 @@ answer_loop:
   malformed_output_retries: 1
   find_plan_limit: 8
   clarification_choices_max: 4
+  source_quote_max_chars: 300
 
 audit:
   sentinel_no_port: 0

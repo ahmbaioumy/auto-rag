@@ -28,6 +28,7 @@ from sqlglot import expressions as exp
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
 from autorag.engine import knowledge_resolve as kr
+from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
@@ -198,6 +199,7 @@ class _Call:
     # everything outside them must be a filler word or sign, else the question is refused (the rest rule, `_rest`)
     consumed: list[tuple[int, int]] = field(default_factory=list)
     masked: list[tuple[str, str]] = field(default_factory=list)  # (measure label, released text) of values the release masked
+    restricted_names: tuple[str, ...] = ()
 
 
 Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
@@ -717,7 +719,8 @@ class AnswerEngine:
         usable = [i for i in items if not _unusable(i) and i.content.get("text") and i.content.get("resource")]
         allowed = set(self._gate.permitted(principal_id, [str(i.content["resource"]) for i in usable], surface=pg.Surface.INDEX))
         kept = [i for i in usable if i.content["resource"] in allowed]
-        return [tr.Passage(i.item_id, str(i.content["resource"]), str(i.content["text"])) for i in kept], kept
+        return [tr.Passage(i.item_id, str(i.content["resource"]), str(i.content["text"]),
+                           str(i.content.get("title") or i.item_id)) for i in kept], kept
 
     def _search_ignore(self) -> tuple[str, ...]:
         """Words that find no passage: the configured ignore list, the router's text cue words and the language file's filler and
@@ -896,11 +899,15 @@ class AnswerEngine:
 
     def _record(self, principal_id: str, out: Answer, call: _Call) -> None:
         """An audit failure raises, so nothing is returned unrecorded. Names typed by the user were cleaned before they got here."""
-        notices = {"admin_notices": list(self._catalogue.admin_notices)} if self._catalogue.admin_notices else {}
+        notices = {"admin_notices": [km.redact_restricted(item, call.restricted_names)
+                                     for item in self._catalogue.admin_notices]} if self._catalogue.admin_notices else {}
         self._write(_REFUSED if out.message_id else _RELEASED,
                     {"principal": principal_id, "route": out.kind, "message_id": out.message_id,
-                     "admin_record": dict(out.admin_record), "evidence_count": len(out.evidence), "left_out": call.left_out,
-                     "refused_words": [self._clean(w) for w in out.refused_words[: language.load().max_shown]], **notices})
+                     "admin_record": {key: km.redact_restricted(value, call.restricted_names)
+                                      for key, value in out.admin_record.items()},
+                     "evidence_count": len(out.evidence), "left_out": call.left_out,
+                     "refused_words": [self._clean(w) for w in out.refused_words[: language.load().max_shown]
+                                       if not km.find_restricted(w, call.restricted_names)], **notices})
 
     def _record_failure(self, principal_id: str, error: Exception, call: _Call) -> None:
         """The error TYPE only: its text can carry SQL or values. Nothing was released."""

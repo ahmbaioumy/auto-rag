@@ -1,14 +1,12 @@
-"""Model-led answer loop (LOOP-SPEC 1-9, PLAN-V3 e): the model thinks, picks a read-only tool, reads the result, decides whether it
-needs more, then writes its answer with references to result cells; code writes every figure.
+"""Model-led answer loop (LOOP-SPEC 1-9): the model chooses reads and typed finish blocks; code renders every figure sentence.
 
-Bounds (settings, never in code): steps = `answer.max_llm_calls_per_question`, time = `conversation.max_answer_sec`, database reads =
-`answer.max_queries_per_question`. Every step is one JSON object checked against the tool schema; one repair message for a bad step;
-the same tool call twice stops the loop; a reached limit gives an honest message plus the figures found so far.
+Bounds are settings: `answer.max_llm_calls_per_question`, `conversation.max_answer_sec`, and
+`answer.max_queries_per_question`. Each reply is schema checked; an invalid step gets one repair, a repeated tool call stops the loop,
+and a reached limit returns an honest message with the cells already read.
 
-`finish` (LOOP-SPEC 2-4, 6): a digit or number word outside a reference, an unknown reference, or a claim word the referenced cells
-do not support sends the draft back once with the reason; the second failure gives the plain table of cells. The existing verifier
-then checks every written figure against its own cell and the prose against no cell (LOOP-SPEC 8); release goes through the same
-recheck, rights check and policy-gate release as the fixed path, never cached, audited by the engine's own record.
+`finish` contains figure, change, ranking, table, source, and remark blocks. The renderer takes every label, group, date, value, unit,
+comparison, ranking, state note, and source quote from the corresponding cell or passage. Remarks have no data claim. Release uses the
+same freshness check, rights check, policy-gate release, and audit record as the fixed path; loop responses are never cached.
 
 Thinking (LOOP-SPEC 9, OWN-26): interface only for now (`ThinkingPolicy`, `LoopResult.thoughts`). Thoughts never reach the answer
 text, an export, the cache or the audit; they are dropped when they hold a hidden name or a masked value.
@@ -16,10 +14,8 @@ text, an export, the cache or the audit; they are dropped when they hold a hidde
 
 from __future__ import annotations
 
-import datetime
 import hashlib
 import json
-import re
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -32,7 +28,6 @@ from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
 from autorag.engine import language
 from autorag.engine import loop_tools as lt
-from autorag.engine import metric_builder as mb
 from autorag.engine import loop_setting_values, loop_string_values
 from autorag.engine import policy_gate as pg
 from autorag.engine.config import get_message
@@ -53,15 +48,7 @@ MSG_LIMIT_NONE, MSG_STOPPED_NONE, MSG_TABLE_NONE = "MSG-LOOP-20", "MSG-LOOP-21",
 WHY_FIELDS, WHY_UNKNOWN_TOOL = "fields", "unknown_tool"
 WHY_ARGS_NOT_JSON, WHY_ARGS_NOT_OBJECT = "args_not_json", "args_not_object"
 WHY_ARGS_KEYS, WHY_ARGS_TYPES = "args_keys", "args_types"
-CLAIM_ALL_SCOPE, CLAIM_MEASURE, CLAIM_GROUP = "all_scope", "measure", "group"
-CLAIM_TWO_DIRECTIONS, CLAIM_DIRECTION = "two_directions", "direction"
-CLAIM_EXTREME, CLAIM_CITATION, CLAIM_CAUSE, CLAIM_PERIOD = "extreme", "citation", "cause", "period"
 _ROW_LIMITED = "MSG-SEM-16"
-_REF = re.compile(r"\{(r\d+\.\d+)\}")
-_BRACES = re.compile(r"[{}]")
-_SENTENCE_END = (".", "!", "?")
-# citation markers that open a piece and are not the subject of what follows ("... form. [D-1] The next ...")
-_TRAILING_CITATION = re.compile(r"(?:\s*\[[^\[\]]+\])+[.!?]?(?=\s*$|\s+[^a-z\s])")
 _LIMIT_STEPS, _LIMIT_TIME, _LIMIT_QUERIES = "answer.max_llm_calls_per_question", "conversation.max_answer_sec", \
     "answer.max_queries_per_question"
 _LIMIT_THOUGHT = "answer.max_thought_chars"
@@ -82,12 +69,23 @@ TOOL_ARGS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "explain": ({"measure": _STR}, {}),
     "search_documents": ({"text": _STR}, {}),
     ASK: ({"about": _STR}, {}),
-    FINISH: ({"text": _STR}, {}),
+    FINISH: ({"blocks": _LIST}, {}),
 }
 
 
 def _arg_schema(name: str, kind: type) -> dict[str, Any]:
     if kind is _LIST:
+        if name == "blocks":
+            return {"type": "array", "items": {"anyOf": [
+                _object({"type": {"type": "string", "const": block_type}, "ref": {"type": "string", "minLength": 1}},
+                        ("type", "ref")) for block_type in ("figure", "change")
+            ] + [
+                _object({"type": {"type": "string", "const": "ranking"}, "result": {"type": "string"},
+                         "which": {"type": "string", "enum": ["highest", "lowest"]}}, ("type", "result", "which")),
+                _object({"type": {"type": "string", "const": "table"}, "result": {"type": "string"}}, ("type", "result")),
+                _object({"type": {"type": "string", "const": "source"}, "passage": {"type": "string"}}, ("type", "passage")),
+                _object({"type": {"type": "string", "const": "remark"}, "text": {"type": "string"}}, ("type", "text")),
+            ]}}
         return {"type": "array", "items": _object({"dimension": {"type": "string"}, "member": {"type": "string"}},
                                                   ("dimension", "member"))}
     if name == "unit":
@@ -288,6 +286,19 @@ def parse_step(reply: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         kind = {**required, **optional}[key]
         if not isinstance(value, kind) or (kind is _STR and not value.strip()):
             raise StepError(WHY_ARGS_TYPES)
+    if tool == FINISH:
+        for block in raw["blocks"]:
+            if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+                raise StepError(WHY_ARGS_TYPES)
+            kind = block["type"]
+            required = {"figure": {"type", "ref"}, "change": {"type", "ref"},
+                        "ranking": {"type", "result", "which"}, "table": {"type", "result"},
+                        "source": {"type", "passage"}, "remark": {"type", "text"}}.get(kind)
+            if required is None or set(block) != required or any(not isinstance(block[key], str) or not block[key].strip()
+                                                                 for key in required - {"type"}):
+                raise StepError(WHY_ARGS_TYPES)
+            if kind == "ranking" and block["which"] not in ("highest", "lowest"):
+                raise StepError(WHY_ARGS_TYPES)
     return tool, raw
 
 
@@ -302,34 +313,6 @@ def _has(words: Sequence[str], text: str) -> list[tuple[int, int]]:
     return language.phrase_spans(text, words)
 
 
-def _sentences(text: str) -> list[str]:
-    """The verifier's sentence split, with a citation written after the full stop kept in the sentence before it."""
-    out: list[str] = []
-    for piece in av._SENTENCE.split(text):  # noqa: SLF001 - the verifier's own sentence split
-        piece = piece.strip()
-        found = _TRAILING_CITATION.match(piece) if out and out[-1].endswith(_SENTENCE_END) else None
-        if found:
-            out[-1] = f"{out[-1]} {found.group(0).strip()}"
-            piece = piece[found.end():].strip()
-        if piece:
-            out.append(piece)
-    return out
-
-
-def _own_dates(sentence: str, periods: Sequence[tuple[str, str]]) -> set[str]:
-    """The dates written in the sentence that state a referenced period. The verifier's period check alone also accepts the day
-    after the period and one end of a range, which beside a figure would be a wrong statement."""
-    days = set(av._days(sentence))  # noqa: SLF001
-    own: set[str] = set()
-    for period in periods:
-        start, end = (datetime.date.fromisoformat(day) for day in period)
-        ends = {start, end - datetime.timedelta(days=1)}
-        for written in ({day.isoformat() for day in ends}, {day.strftime("%Y%m%d") for day in ends}):
-            if written <= days and all(av._period_ok(day, period) for day in written):  # noqa: SLF001
-                own |= written
-    return own
-
-
 class AnswerLoop:
     """Runs one question on an existing `AnswerEngine` (the same gate, connector, release, audit, entrypoint and catalogue)."""
 
@@ -342,7 +325,7 @@ class AnswerLoop:
         self._clarifications = clarifications or _DEFAULT_CLARIFICATION_STORE
         self._clarification_ttl = loop_setting_values.get(engine._service, "pending_clarification_ttl_sec")  # noqa: SLF001
         if isinstance(model, AdapterLoopModel):
-            model.retry_limit = loop_setting_values.get(engine._service, "malformed_output_retries")  # noqa: SLF001
+            model.retry_limit = 1
         self._system = system_prompt if system_prompt is not None else engine._service.load_prompt(_PROMPT_KEY)  # noqa: SLF001
         self.thinking = thinking
         self._settings = av.VerifierSettings.from_config(engine._config)  # noqa: SLF001
@@ -366,7 +349,7 @@ class AnswerLoop:
             try:
                 engine._egress.ensure_healthy()  # noqa: SLF001
                 try:
-                    result = self._on_generation(question, principal_id, thinking, clarification)
+                    result = self._on_generation(question, principal_id, thinking, clarification, call)
                 except ae._Stop as stop:  # noqa: SLF001
                     result = LoopResult(stop.answer)
                 result = replace(result, answer=engine._worded(result.answer))  # noqa: SLF001
@@ -382,7 +365,7 @@ class AnswerLoop:
             engine._tls.catalogue = None  # noqa: SLF001
 
     def _on_generation(self, question: str, principal_id: str, thinking: str | None,
-                       clarification: tuple[str, str] | None = None) -> LoopResult:
+                       clarification: tuple[str, str] | None = None, call: ae._Call | None = None) -> LoopResult:
         engine = self.e
         if not ar.is_english(question):
             raise ae._Stop(ae.Answer(KIND, message_id=ar.MSG_NOT_ENGLISH))  # noqa: SLF001
@@ -399,7 +382,7 @@ class AnswerLoop:
         if engine._catalogue_for is not None and handoff.pin.generation != generation:  # noqa: SLF001
             raise ae._Stop(ae.Answer(KIND, message_id=pg.MSG_CHANGED))  # noqa: SLF001 - never answer from another generation
         if not handoff.authorization.allowed:
-            raise ae._Stop(ae.Answer(KIND, message_id=pg.MSG_DENIED))  # noqa: SLF001 - identity set by the server, refused before any read
+            raise ae._Stop(self._access_denied())  # noqa: SLF001 - identity set by the server, refused before any read
         stale = engine._stale(handoff)  # noqa: SLF001
         if stale is not None:
             raise ae._Stop(ae.Answer(KIND, message_id=stale))  # noqa: SLF001
@@ -407,13 +390,17 @@ class AnswerLoop:
         session = lt.ToolSession(engine=engine, principal_id=principal_id, handoff=handoff, today=session_today,
                                  week_start=lt.session_week_start(engine),
                                  max_queries=LoopSettings.from_config(engine._config, engine._service).max_queries,  # noqa: SLF001
-                                 members=members)
+                                 members=members, question=question)
         box = lt.Toolbox(session)
+        session.restricted_names = self._restricted_names(box)
+        if call is not None:
+            call.restricted_names = session.restricted_names
+        session.deadline = self._clock() + LoopSettings.from_config(engine._config, engine._service).max_seconds
         level = self.thinking.effective(thinking) if self.thinking is not None else ""
         with fa.one_context():
             out, steps, thoughts, pending = self._loop(question, box, clarification)
         out = self._release(out, handoff, session)
-        return LoopResult(out, thoughts=self._thoughts(thoughts), thinking_level=level, steps=steps,
+        return LoopResult(out, thoughts=self._thoughts(thoughts, box), thinking_level=level, steps=steps,
                           cells=tuple(session.cells.values()),
                           clarification_about=pending[0] if pending else "",
                           clarification_choices=pending[1] if pending else ())
@@ -424,7 +411,7 @@ class AnswerLoop:
               clarification: tuple[str, str] | None = None) -> tuple[ae.Answer, int, list[str], tuple[str, tuple[str, ...]] | None]:
         settings = LoopSettings.from_config(self.e._config, self.e._service)  # noqa: SLF001
         started = self._clock()
-        transcript: list[dict[str, Any]] = [{"question": question}]
+        transcript: list[dict[str, Any]] = [{"question": self._safe_text(question, box)}]
         inline_catalogue = self._inline_catalogue(box, settings.inline_catalogue_max)
         if inline_catalogue is not None:
             transcript.append({"available": inline_catalogue})
@@ -435,6 +422,8 @@ class AnswerLoop:
                 return self._table(box), 0, [], None
             transcript.append({"clarification": {"about": about, "choice": choice}})
         seen: set[str] = set()
+        successful_results: dict[str, Any] = {}
+        replayed: set[str] = set()
         thoughts: list[str] = []
         repair_available = bounce_available = reminder_available = True
         ask_available = clarification is None
@@ -445,10 +434,16 @@ class AnswerLoop:
         while steps < settings.max_steps:
             if self.e._gate.epoch() != box.s.handoff.authorization.acl_version:  # noqa: SLF001
                 return ae.Answer(KIND, message_id=pg.MSG_CHANGED), steps, thoughts, None
+            stale = self.e._stale(box.s.handoff)  # noqa: SLF001
+            if stale is not None:
+                return ae.Answer(KIND, message_id=stale), steps, thoughts, None
             remaining = settings.max_seconds - (self._clock() - started)
             if remaining <= 0:
                 return self._limit(box, _LIMIT_TIME), steps, thoughts, None
             steps += 1
+            finish_options = self._finish_options(box)
+            if finish_options:
+                transcript.append({"finish_options": finish_options})
             self._progress(_loop_text("LOOP-PROGRESS-THINKING"))
             try:
                 reply = self.model.next_step(self._system, lt.dumps(transcript), deadline=self._clock() + remaining,
@@ -459,6 +454,8 @@ class AnswerLoop:
                 return self._limit(box, _LIMIT_TIME), steps, thoughts, None
             except ModelAdapterError:  # the client already repeated once: refuse, no further call and no half answer
                 return self._refused(box), steps, thoughts, None
+            if self.e._gate.epoch() != box.s.handoff.authorization.acl_version:  # noqa: SLF001
+                return ae.Answer(KIND, message_id=pg.MSG_CHANGED), steps, thoughts, None
             if isinstance(reply, Mapping) and isinstance(reply.get("thought"), str):
                 thoughts.append(reply["thought"])
             try:
@@ -467,11 +464,16 @@ class AnswerLoop:
                 if not repair_available:
                     return self._stopped(box), steps, thoughts, None
                 repair_available = False
-                transcript.append({"error": _message(MSG_BAD_STEP, why=error.why)})
+                transcript.append({"error": self._safe_text(_message(MSG_BAD_STEP, why=error.why), box)})
                 continue
             key = lt.dumps([tool, args])
             if key in seen:
-                return self._stopped(box), steps, thoughts, None  # the same call twice: stop on repetition
+                if key not in successful_results or key in replayed:
+                    return self._stopped(box), steps, thoughts, None
+                replayed.add(key)
+                transcript.append({"result": successful_results[key]})
+                transcript.append({"notice": self._safe_text(_loop_text("LOOP-REPEAT-RESULT"), box)})
+                continue
             seen.add(key)
             transcript.append({"step": {"tool": tool, "args": args}})
             if tool == FINISH:
@@ -480,20 +482,50 @@ class AnswerLoop:
                     if reminder_available and self._needs_documents(question, box):
                         reminder_available = False
                         raise _Remind(_message(MSG_NO_DOCS))
-                    return self._finish(args["text"], box), steps, thoughts, None
+                    answer = self._finish(args["blocks"], box)
+                    mismatch = self._question_mismatch(question, args["blocks"], box)
+                    if mismatch:
+                        if bounce_available:
+                            bounce_available = False
+                            seen.discard(key)
+                            transcript.append({"error": self._safe_text(
+                                _loop_text("LOOP-ASKED-SHOWN").format(asked=mismatch[0], shown=mismatch[1]), box)})
+                            continue
+                        prefix = self._safe_text(_loop_text("LOOP-ASKED-SHOWN").format(
+                            asked=mismatch[0], shown=mismatch[1]), box)
+                        answer = replace(answer, text=f"{prefix} {answer.text}".strip())
+                    return answer, steps, thoughts, None
                 except _Bounce as bounce:
                     if not isinstance(bounce, _Remind):
                         if not bounce_available:
                             return self._table(box), steps, thoughts, None
                         bounce_available = False
                     seen.discard(key)  # a corrected draft may repeat the same text only once more (then stopped as repetition)
-                    transcript.append({"error": bounce.text})
+                    transcript.append({"error": self._safe_text(bounce.text, box)})
                     continue
             if tool == ASK:
                 self._progress(_loop_text("LOOP-PROGRESS-CHOICE"))
+                visible_names = [self.e._clean(metric.name or metric.metric_id) for metric in box.cat.metrics
+                                 if box._visible(metric)]  # noqa: SLF001
+                visible_names.extend(self.e._clean(d.label or d.id) for d in box.cat.model.dimensions
+                                     if self.e._clean(d.id) == d.id)  # noqa: SLF001
+                visible_names.extend(alias for dimension in box.cat.model.dimensions
+                                     for alias in box.cat.dimension_aliases.get(dimension.id, ())
+                                     if self.e._clean(alias) == alias)  # noqa: SLF001
+                visible_names.extend(member for _, member in box.s.members)
+                if args["about"] == "period" and box._future_expression(question.casefold(), visible_names):  # noqa: SLF001
+                    return self._future_refusal(question, box), steps, thoughts, None
                 if not ask_available:
                     return self._table(box), steps, thoughts, None
                 matched, fallback = self._ask_choices(box, args["about"], question, settings.clarification_choices_max)
+                resolved = self._ask_resolved(box, args["about"], question, matched, fallback)
+                if resolved:
+                    if not bounce_available:
+                        return self._table(box), steps, thoughts, None
+                    bounce_available = False
+                    transcript.append({"error": self._safe_text(_loop_text("LOOP-ASK-RESOLVED-CORRECTION").format(
+                        about=args["about"], value=resolved), box)})
+                    continue
                 if len(matched) < 2:
                     return self._table(box), steps, thoughts, None
                 prompt = _loop_text(f"LOOP-ASK-{args['about'].upper()}")
@@ -507,18 +539,33 @@ class AnswerLoop:
                          "breakdown": "LOOP-PROGRESS-BREAKDOWN", "explain": "LOOP-PROGRESS-EXPLAIN",
                          "search_documents": "LOOP-PROGRESS-SEARCH"}[tool]
                 self._progress(_loop_text(stage))
-                transcript.append({"result": box.run(tool, args)})
+                result = self._safe_value(box.run(tool, args), box)
+                successful_results[key] = result
+                transcript.append({"result": result})
             except lt.ToolError as error:
-                transcript.append({"error": self._tool_error(question, box, tool, args, error)})
+                if error.why == lt.WHY_FUTURE_PERIOD:
+                    try:
+                        spec = box._spec(args)  # noqa: SLF001
+                        filters = box._filters(args.get("filters"))  # noqa: SLF001
+                        latest = box._latest_period(spec, filters, lt.DAY)  # noqa: SLF001
+                        text = _loop_text("LOOP-FUTURE-PERIOD").format(period=latest.phrase())
+                    except lt.ToolError:
+                        text = _loop_text("LOOP-FUTURE-PERIOD-UNKNOWN")
+                    return ae.Answer(KIND, text=text), steps, thoughts, None
+                if error.why == pg.MSG_DENIED:
+                    return self._access_denied(), steps, thoughts, None
+                transcript.append({"error": self._safe_text(self._tool_error(question, box, tool, args, error), box)})
             except lt.BudgetSpent:
                 return self._limit(box, _LIMIT_QUERIES), steps, thoughts, None
+            except lt.DeadlineSpent:
+                return self._limit(box, _LIMIT_TIME), steps, thoughts, None
         return self._limit(box, _LIMIT_STEPS), steps, thoughts, None
 
     @staticmethod
     def _inline_catalogue(box: lt.Toolbox, limit: int | None) -> dict[str, Any] | None:
         if limit is None or limit <= 0:
             return None
-        measures = [{"id": metric.metric_id, "name": box.e._clean(metric.name or metric.metric_id)}  # noqa: SLF001
+        measures = [{"id": box.public_id("measure", metric.metric_id), "name": box.e._clean(metric.name or metric.metric_id)}  # noqa: SLF001
                     for metric in box.cat.metrics if box._visible(metric)]  # noqa: SLF001
         dimensions = []
         for dimension in box.cat.model.dimensions:
@@ -528,7 +575,7 @@ class AnswerLoop:
                 continue
             members = [box.e._clean(member) for dim_id, member in box.s.members  # noqa: SLF001
                        if dim_id == dimension.id and box.e._clean(member) == member]  # noqa: SLF001
-            dimensions.append({"id": dimension.id, "members": members})
+            dimensions.append({"id": box.public_id("dimension", dimension.id), "members": members})
         periods = [_loop_text(key) for key in ("LOOP-PERIOD-TODAY", "LOOP-PERIOD-YESTERDAY", "LOOP-PERIOD-THIS-WEEK",
                                                 "LOOP-PERIOD-LAST-WEEK", "LOOP-PERIOD-THIS-MONTH", "LOOP-PERIOD-LAST-MONTH",
                                                 "LOOP-PERIOD-LATEST", "LOOP-PERIOD-LATEST-MONTH")]
@@ -539,9 +586,14 @@ class AnswerLoop:
 
     @staticmethod
     def _ask_choices(box: lt.Toolbox, about: str, question: str, limit: int | None) -> tuple[tuple[str, ...], bool]:
+        def overlaps(candidate: str) -> bool:
+            question_words = set(language.rest_of(question, words=(), signs=()).words)
+            candidate_words = set(language.rest_of(candidate, words=(), signs=()).words)
+            return bool(question_words & candidate_words)
+
         if about == "measure":
             visible = [metric for metric in box.cat.metrics if box._visible(metric)]  # noqa: SLF001
-            matched = [metric for metric in visible if language.phrase_spans(question, [metric.name, *metric.aliases])]
+            matched = [metric for metric in visible if any(overlaps(name) for name in (metric.name, *metric.aliases))]
             fallback = not bool(matched)
             choices = [box.e._clean(metric.name or metric.metric_id) for metric in (matched or visible)]  # noqa: SLF001
         elif about == "group":
@@ -567,6 +619,38 @@ class AnswerLoop:
                 choices = available
         unique = tuple(dict.fromkeys(choices)) if limit is None else tuple(dict.fromkeys(choices))[:limit]
         return unique, fallback
+
+    @staticmethod
+    def _ask_resolved(box: lt.Toolbox, about: str, question: str, choices: Sequence[str], fallback: bool) -> str:
+        if about == "period" and (language.phrase_spans(question, choices) or av._days(question)):  # noqa: SLF001
+            return _loop_text("LOOP-ASK-RESOLVED-PERIOD")
+        if about == "measure" and not fallback and len(choices) == 1:
+            return choices[0]
+        if about == "group":
+            available = [member for _, member in box.s.members]
+            found = [member for member in available if language.phrase_spans(question, [member])]
+            if len(found) == 1:
+                return found[0]
+            words = language.load()
+            scope_words = (*words.all_scope_words, _loop_text("LOOP-WORD-ALL"), _loop_text("LOOP-WORD-EVERY"))
+            dimensions = [dimension for dimension in box.cat.model.dimensions
+                          if language.phrase_spans(question, [dimension.label or dimension.id,
+                                                              *box.cat.dimension_aliases.get(dimension.id, ())])]
+            if language.phrase_spans(question, scope_words) and dimensions:
+                return _loop_text("LOOP-ASK-RESOLVED-ALL")
+        return ""
+
+    def _future_refusal(self, question: str, box: lt.Toolbox) -> ae.Answer:
+        choices, fallback = self._ask_choices(box, "measure", question, None)
+        if not fallback and choices:
+            for metric in box.cat.metrics:
+                if box._visible(metric) and self.e._clean(metric.name or metric.metric_id) == choices[0]:  # noqa: SLF001
+                    try:
+                        period = box._latest_period(metric, (), lt.DAY)  # noqa: SLF001
+                        return ae.Answer(KIND, text=_loop_text("LOOP-FUTURE-PERIOD").format(period=period.phrase()))
+                    except lt.ToolError:
+                        break
+        return ae.Answer(KIND, text=_loop_text("LOOP-FUTURE-PERIOD-UNKNOWN"))
 
     def _tool_error(self, question: str, box: lt.Toolbox, tool: str, args: Mapping[str, Any], error: lt.ToolError) -> str:
         """Give the model a permitted correction form for ambiguous member mistakes."""
@@ -600,6 +684,10 @@ class AnswerLoop:
             return f"{error.text} {_loop_text('LOOP-ASK-TREND-CORRECTION').format(form=lt.dumps(accepted))}"
         return error.text
 
+    @staticmethod
+    def _access_denied() -> ae.Answer:
+        return ae.Answer(KIND, message_id=pg.MSG_DENIED, message=_loop_text("LOOP-ACCESS-DENIED"))
+
     def _needs_documents(self, question: str, box: lt.Toolbox) -> bool:
         """LOOP-SPEC 6: a question that asks for a reason, documents connected, none searched yet."""
         return bool(_has(language.loop_words().cause_question, question)) and not box.s.searched and box.has_documents()
@@ -607,8 +695,108 @@ class AnswerLoop:
     # ---- honest endings ---------------------------------------------------------------------------------------------------
 
     def _lines(self, box: lt.Toolbox) -> list[str]:
-        """Every cell found so far as code writes it, each checked by the existing verifier (a failing cell is left out)."""
-        return [c.statement(self._settings) for c in box.s.cells.values() if self._cell_ok(c, box)]
+        """Every released cell as a code-authored sentence, each checked by the existing verifier."""
+        lines: list[str] = []
+        shown_notes: set[str] = set()
+        changes = [cell for cell in box.s.cells.values() if cell.kind == lt.KIND_DIFFERENCE and cell.state == lt.VALUE]
+        for cell in box.s.cells.values():
+            if not self._cell_ok(cell, box):
+                continue
+            if cell.kind == lt.KIND_DIFFERENCE and cell.state == lt.VALUE:
+                _cells, rendered = self._render_change(cell.ref, box)
+                lines.append(rendered)
+                self._append_notes(lines, box, _cells, shown_notes)
+            else:
+                if cell.state == lt.VALUE and any(change.group == cell.group and change.measure_id == cell.measure_id
+                                                  and cell.period in (change.period, change.compare) for change in changes):
+                    continue
+                lines.append(self._render_cell(cell, box))
+                self._append_notes(lines, box, (cell,), shown_notes)
+        return lines
+
+    @staticmethod
+    def _append_notes(lines: list[str], box: lt.Toolbox, cells: Sequence[lt.Cell], shown: set[str]) -> None:
+        references = {cell.ref for cell in cells}
+        for result, (note_refs, note) in box.s.result_notes.items():
+            if result not in shown and references.intersection(note_refs):
+                lines.append(note)
+                shown.add(result)
+
+    def _finish_options(self, box: lt.Toolbox) -> list[dict[str, str]]:
+        options = [{"type": "figure", "ref": cell.ref} for cell in box.s.cells.values() if cell.kind == lt.KIND_VALUE]
+        options.extend({"type": "change", "ref": cell.ref} for cell in box.s.cells.values()
+                       if cell.kind == lt.KIND_DIFFERENCE and cell.state == lt.VALUE)
+        for result, kind in box.s.result_kinds.items():
+            if kind in ("breakdown", "trend"):
+                if box.s.result_complete.get(result, True):
+                    options.extend(({"type": "ranking", "result": result, "which": "highest"},
+                                    {"type": "ranking", "result": result, "which": "lowest"}))
+                options.append({"type": "table", "result": result})
+        options.extend({"type": "source", "passage": passage} for passage in box.s.passages)
+        return options
+
+    def _question_mismatch(self, question: str, blocks: Sequence[Mapping[str, str]],
+                           box: lt.Toolbox) -> tuple[str, str] | None:
+        shown: list[lt.Cell] = []
+        for block in blocks:
+            kind, reference = block.get("type"), block.get("ref", block.get("result", ""))
+            if kind == "figure":
+                cell = box.s.cells.get(reference)
+                if cell is not None:
+                    shown.append(cell)
+            elif kind == "change":
+                change = box.s.cells.get(reference)
+                if change is not None:
+                    shown.extend(cell for cell in box.s.cells.values()
+                                 if cell.group == change.group and cell.measure_id == change.measure_id
+                                 and cell.kind == lt.KIND_VALUE and cell.period in (change.period, change.compare))
+            elif kind in ("ranking", "table"):
+                refs = box.s.result_groups.get(reference, ())
+                shown.extend(box.s.cells[item] for item in refs if item in box.s.cells)
+                total_ref = f"{reference}.total"
+                if total_ref in box.s.cells:
+                    shown.append(box.s.cells[total_ref])
+        if not shown:
+            return None
+        shown_measures = {cell.measure_id for cell in shown}
+        visible_metrics = [metric for metric in box.cat.metrics if box._visible(metric)]  # noqa: SLF001
+        dimensions = [dimension.id for dimension in box.cat.model.dimensions
+                      if self.e._clean(dimension.id) == dimension.id]  # noqa: SLF001
+        route = ar.route(question, metrics=visible_metrics, parameters=box.cat.parameters, identifiers=(),
+                         settings=ar.RouterSettings.from_config(self.e._config), dimensions=dimensions)  # noqa: SLF001
+        for metric_id in route.metrics:
+            if metric_id not in shown_measures:
+                metric = next((item for item in visible_metrics if item.metric_id == metric_id), None)
+                asked = self.e._clean((metric.name or metric.metric_id) if metric else metric_id)  # noqa: SLF001
+                shown_label = self.e._clean(shown[0].label)  # noqa: SLF001
+                return asked, shown_label
+        shown_groups = {member for cell in shown for _, member in cell.filters}
+        for dimension, member in box.s.members:
+            if language.phrase_spans(question, [member]) and member not in shown_groups:
+                return self.e._clean(member), ", ".join(dict.fromkeys(self.e._clean(v) for c in shown for _, v in c.filters)) or \
+                    _loop_text("LOOP-BLOCK-ALL-DATA-GENERIC")  # noqa: SLF001
+        asked_days = av._days(question)  # noqa: SLF001
+        shown_periods = [period for cell in shown for period in (cell.period, cell.compare) if period is not None]
+        for raw_day in asked_days:
+            try:
+                asked_day = dt.date.fromisoformat(raw_day)
+            except ValueError:
+                continue
+            if not any(period.start <= asked_day < period.end for period in shown_periods
+                       if period.start is not None and period.end is not None):
+                return raw_day, ", ".join(dict.fromkeys(period.phrase() for period in shown_periods))
+        visible_metric = next((metric for metric in visible_metrics if metric.metric_id in shown_measures), None)
+        if visible_metric is not None:
+            for phrase in language.load().relative_words:
+                if not language.phrase_spans(question, [phrase]):
+                    continue
+                try:
+                    asked_period = box._period(phrase, visible_metric)  # noqa: SLF001
+                except lt.ToolError:
+                    continue
+                if not any(period.bounds == asked_period.bounds for period in shown_periods):
+                    return phrase, ", ".join(dict.fromkeys(period.phrase() for period in shown_periods))
+        return None
 
     def _limit(self, box: lt.Toolbox, which: str) -> ae.Answer:
         lines = self._lines(box)
@@ -630,219 +818,194 @@ class AnswerLoop:
 
     # ---- finish -----------------------------------------------------------------------------------------------------------
 
-    def _finish(self, text: str, box: lt.Toolbox) -> ae.Answer:
-        cells = box.s.cells
-        refs = _REF.findall(text)
-        unknown = next((r for r in refs if r not in cells), None)
-        if unknown is not None:
-            raise _Bounce(_message(MSG_UNKNOWN_REF, ref=unknown))
-        if _BRACES.search(_REF.sub(" ", text)):
-            raise _Bounce(_message(MSG_UNKNOWN_REF, ref=_BRACES.sub("", _REF.sub(" ", text)).strip()[: language.load().max_length]))
-        cited_passage = any(f"[{passage}]" in text for passage in box.s.passages)
-        if box.s.unknown_measure_error is not None and not refs and not cited_passage:
-            return ae.Answer(KIND, text=box.s.unknown_measure_error)
-        text, written = self._state_safe_text(text, cells)  # `written`: the sentences that are still the model's own
-        prose = self._blank("\n".join(self._blank_periods(sentence, cells) for sentence in written), self._names(box))
-        for passage in box.s.passages:  # a citation of a searched passage is no figure ("[D-1]")
-            prose = prose.replace(f"[{passage}]", " ")
-        if re.search(r"\d", prose) or any(ch.isnumeric() for ch in prose) or av._patterns().number_words.search(prose):  # noqa: SLF001
-            raise _Bounce(_message(MSG_NUMBER))
-        cited: set[str] = set()
-        for sentence in written:
-            cited |= self._sentence_ok(sentence, box)
-        used = [cells[r] for r in dict.fromkeys(refs)]
-        rendered = _REF.sub(lambda m: self._render_reference(m.group(1), text, cells), text)
-        for cell in used:  # SECOND CHECK (LOOP-SPEC 8): every written figure against its own cell
-            if not self._cell_ok(cell, box):
-                return self._table(box)
-        rest = prose
-        check = av.verify(rest, [], settings=self._settings, sensitive=self.e._sensitive,  # noqa: SLF001
-                          restricted_values=box.cat.hidden_names, known_values=(), clock=self.e._clock)  # noqa: SLF001
-        if not check.ok:
-            raise _Bounce(_message(MSG_CLAIM, sentence=self.e._clean(rest.strip())[: language.load().max_length],  # noqa: SLF001
-                                   why=str(check.reason)))
-        return self._data_answer(box, rendered, used, cited=sorted(cited))
-
-    def _render_reference(self, reference: str, text: str, cells: Mapping[str, lt.Cell]) -> str:
-        cell = cells[reference]
-        referenced = [cells[item] for item in dict.fromkeys(_REF.findall(text))]
-        measure_differs = len({item.measure_id for item in referenced}) > 1
-        group_differs = len({item.filters for item in referenced}) > 1
-        cell_periods = {tuple(self._cell_periods(item)) for item in referenced}
-        value = cell.value_text(self._settings)
-        labels: list[str] = []
-        if measure_differs:
-            labels.append(cell.label)
-        sentence = next(part for part in _sentences(text) if f"{{{reference}}}" in part)
-        unnamed = any(not _has([member], sentence) for _, member in cell.filters)  # a filtered figure never stands without its group
-        if group_differs or unnamed:
-            labels.append(", ".join(f"{dimension}: {member}" for dimension, member in cell.filters) or
-                          _message(lt.MSG_ALL_WORD))
-        if len(cell_periods) > 1:
-            period = cell.period.text()
-            if cell.compare is not None:
-                period += " " + _message(lt.MSG_COMPARED, period=cell.compare.text())
-            labels.append(period)
-        elif cell.compare is not None and cell.compare.text() not in sentence:  # a change is nothing without what it compares to
-            labels.append(_message(lt.MSG_COMPARED, period=cell.compare.text()))
-        if not labels:
-            return value
-        return f"{value} ({'; '.join(labels)})"
-
-    def _names(self, box: lt.Toolbox) -> list[str]:
-        """Member names and measure names the model may write (their own digits are no figure)."""
-        members = {v for _, v in box.s.members} | {v for c in box.s.cells.values() for _, v in c.filters}
-        labels = {c.label for c in box.s.cells.values()} | {m.name for m in box.cat.metrics if m.name}
-        return sorted(members | labels, key=len, reverse=True)
-
-    @staticmethod
-    def _blank(text: str, names: Sequence[str]) -> str:
-        blanked = _REF.sub(" ", text)
-        return language.blank(blanked, language.phrase_spans(blanked, names))
-
-    def _state_safe_text(self, text: str, cells: Mapping[str, lt.Cell]) -> tuple[str, list[str]]:
-        """(answer text, the model's own sentences): every sentence that cites an unavailable cell is replaced by the code's
-        statement of that cell. A text without such a cell stays as the model wrote it."""
-        shown: list[str] = []
-        written: list[str] = []
-        replaced = False
-        for sentence in _sentences(text):
-            refs = tuple(dict.fromkeys(_REF.findall(sentence)))
-            unavailable = [cells[ref] for ref in refs if cells[ref].state in (lt.NO_DATA, lt.NOT_DEFINED, lt.MASKED)]
-            if unavailable:
-                replaced = True
-                shown.extend(cell.statement(self._settings) for cell in unavailable)
+    def _finish(self, blocks: Sequence[Mapping[str, str]], box: lt.Toolbox) -> ae.Answer:
+        lines: list[str] = []
+        used: list[lt.Cell] = []
+        cited: list[str] = []
+        figure_refs: set[str] = set()
+        table_results: set[str] = set()
+        shown_notes: set[str] = set()
+        remarks = 0
+        for block in blocks:
+            kind = block["type"]
+            if kind == "figure":
+                cell = self._finish_cell(block["ref"], box)
+                if cell.kind != lt.KIND_VALUE:
+                    raise _Bounce(_loop_text("LOOP-BLOCK-WRONG-REFERENCE"))
+                lines.append(self._render_cell(cell, box))
+                used.append(cell)
+                figure_refs.add(cell.ref)
+                self._append_notes(lines, box, (cell,), shown_notes)
+            elif kind == "change":
+                changed, text = self._render_change(block["ref"], box)
+                lines.append(text)
+                used.extend(changed)
+                self._append_notes(lines, box, changed, shown_notes)
+            elif kind in ("ranking", "table"):
+                group = block["result"]
+                if group not in box.s.result_kinds:
+                    raise _Bounce(_loop_text("LOOP-BLOCK-WRONG-REFERENCE"))
+                if kind == "ranking":
+                    ranked, text = self._render_ranking(group, block["which"], box)
+                    lines.append(text)
+                    used.extend(ranked)
+                    self._append_notes(lines, box, ranked, shown_notes)
+                else:
+                    rows = [cell for cell in box.s.cells.values() if cell.group == group and cell.kind == lt.KIND_VALUE]
+                    if box.s.result_kinds[group] == "breakdown":
+                        rows.extend(cell for cell in box.s.cells.values() if not cell.group and cell.kind == lt.KIND_VALUE
+                                    and any(row.measure_id == cell.measure_id and row.period == cell.period for row in rows))
+                    if not rows:
+                        raise _Bounce(_loop_text("LOOP-BLOCK-WRONG-REFERENCE"))
+                    lines.append(_loop_text("LOOP-BLOCK-TABLE-HEADER").format(group=self._group_label(rows[0], box)))
+                    lines.extend(self._render_cell(cell, box) for cell in rows)
+                    used.extend(rows)
+                    table_results.add(group)
+                    self._append_notes(lines, box, rows, shown_notes)
+            elif kind == "source":
+                passage_id = block["passage"]
+                passage = box.s.passages.get(passage_id)
+                if passage is None:
+                    raise _Bounce(_loop_text("LOOP-BLOCK-WRONG-REFERENCE"))
+                quote = self._safe_text(passage, box).replace("\r", " ").replace("\n", " ")
+                quote_limit = loop_setting_values.get(self.e._service, "source_quote_max_chars")  # noqa: SLF001
+                if len(quote) > quote_limit:
+                    quote = quote[:quote_limit].rstrip() + _loop_text("LOOP-BLOCK-QUOTE-ELLIPSIS")
+                safe_quote = self._quoted_text(quote)
+                title = self._safe_text(box.s.passage_titles.get(passage_id, passage_id), box)
+                lines.append(_loop_text("LOOP-BLOCK-SOURCE").format(title=self._quoted_text(title), quote=safe_quote))
+                cited.append(passage_id)
+            elif kind == "remark":
+                if remarks >= 2:
+                    continue
+                remark = block["text"].strip()
+                if not self._remark_ok(remark, box):
+                    continue
+                lines.append(remark)
+                remarks += 1
+        used_refs = {cell.ref for cell in used}
+        coverage: dict[str, set[str]] = {}
+        for cell in used:
+            if cell.ref in figure_refs and cell.group in box.s.result_groups:
+                coverage.setdefault(cell.group, set()).add(cell.ref)
+        for result, shown_refs in coverage.items():
+            total = box.s.result_group_totals.get(result)
+            if total is None:
+                lines.append(_loop_text("LOOP-BLOCK-GROUPS-SHOWN-UNKNOWN"))
             else:
-                shown.append(sentence)
-                written.append(sentence)
-        return ("\n".join(shown) if replaced else text), written
+                lines.append(_loop_text("LOOP-BLOCK-GROUPS-SHOWN").format(shown=len(shown_refs), total=total))
+        for result in table_results:
+            total = box.s.result_group_totals.get(result)
+            shown = len(box.s.result_groups.get(result, ()))
+            if total is None:
+                lines.append(_loop_text("LOOP-BLOCK-GROUPS-SHOWN-UNKNOWN"))
+            elif shown < total:
+                lines.append(_loop_text("LOOP-BLOCK-GROUPS-SHOWN").format(shown=shown, total=total))
+        if not used and not cited:
+            return self._stopped(box)
+        if any(not self._cell_ok(cell, box) for cell in used):
+            return self._table(box)
+        return self._data_answer(box, "\n".join(lines), used, cited=cited)
 
-    @staticmethod
-    def _cell_periods(cell: lt.Cell) -> tuple[tuple[str, str], ...]:
-        periods = [cell.period.span]
-        if cell.compare is not None:
-            periods.append(cell.compare.span)
-        return tuple(period for period in periods if period is not None)
+    def _finish_cell(self, reference: str, box: lt.Toolbox) -> lt.Cell:
+        cell = box.s.cells.get(reference)
+        if cell is None:
+            raise _Bounce(_message(MSG_UNKNOWN_REF, ref=reference))
+        return cell
 
-    @classmethod
-    def _blank_periods(cls, sentence: str, cells: Mapping[str, lt.Cell]) -> str:
-        """The sentence without the dates that are exactly a period of a cell it refers to."""
-        refs = tuple(dict.fromkeys(_REF.findall(sentence)))
-        periods = tuple(period for ref in refs for period in cls._cell_periods(cells[ref]))
-        return language.blank(sentence, language.phrase_spans(sentence, _own_dates(sentence, periods)))
+    def _group_label(self, cell: lt.Cell, box: lt.Toolbox) -> str:
+        if cell.filters:
+            return ", ".join(f"{dimension} {member}" for dimension, member in cell.filters)
+        return _loop_text("LOOP-BLOCK-ALL-DATA-GENERIC")
 
-    def _sentence_ok(self, sentence: str, box: lt.Toolbox) -> set[str]:
-        """LOOP-SPEC 3: the claim words of one sentence against the cells it refers to. Returns the passage ids it cites."""
-        words = language.loop_words()
-        cells = [box.s.cells[r] for r in dict.fromkeys(_REF.findall(sentence))]
-        bare = _REF.sub(" ", sentence)
+    def _render_cell(self, cell: lt.Cell, box: lt.Toolbox) -> str:
+        fields = {"measure": cell.label, "group": self._group_label(cell, box), "period": cell.period.phrase(),
+                  "value": cell.value_text(self._settings)}
+        key = {lt.VALUE: "LOOP-BLOCK-VALUE", lt.NO_DATA: "LOOP-BLOCK-NO-DATA",
+               lt.NOT_DEFINED: "LOOP-BLOCK-NOT-DEFINED", lt.MASKED: "LOOP-BLOCK-MASKED"}.get(cell.state)
+        if key is None:
+            raise _Bounce(_loop_text("LOOP-BLOCK-WRONG-REFERENCE"))
+        rendered = _loop_text(key).format(**fields)
+        if self._row_limited(box, (cell,)):
+            rendered += " " + _loop_text("LOOP-BLOCK-ROW-LIMIT")
+        return rendered
 
-        def no(why: str) -> _Bounce:
-            return _Bounce(_message(MSG_CLAIM, sentence=self.e._clean(bare.strip())[: language.load().max_length], why=why))  # noqa: SLF001
+    def _render_change(self, reference: str, box: lt.Toolbox) -> tuple[list[lt.Cell], str]:
+        change = self._finish_cell(reference, box)
+        siblings = [cell for cell in box.s.cells.values() if cell.group == change.group and cell.kind == lt.KIND_VALUE
+                    and cell.measure_id == change.measure_id]
+        before = next((cell for cell in siblings if cell.period == change.compare), None)
+        after = next((cell for cell in siblings if cell.period == change.period), None)
+        if change.kind != lt.KIND_DIFFERENCE or before is None or after is None or before.state != lt.VALUE or after.state != lt.VALUE:
+            raise _Bounce(_loop_text("LOOP-BLOCK-WRONG-REFERENCE"))
+        delta = lt.as_decimal(after.raw) - lt.as_decimal(before.raw)
+        sign_key = "UP" if delta > 0 else "DOWN" if delta < 0 else "SAME"
+        shown_delta = av._shown(replace(change.claim(), raw_value=abs(delta)), self._settings)  # noqa: SLF001
+        if after.value_text(self._settings).endswith("%"):
+            point_value = lt.as_decimal(shown_delta.removesuffix("%")).normalize()
+            shown_delta = f"{point_value:f} " + _loop_text("LOOP-UNIT-PERCENTAGE-POINTS")
+        elif change.unit in language.load().count_nouns:
+            shown_delta = f"{lt.as_decimal(shown_delta).normalize():f}"
+            shown_delta += av._unit_word(change.unit)  # noqa: SLF001
+        else:
+            shown_delta += av._unit_word(change.unit)  # noqa: SLF001
+        text = _loop_text(f"LOOP-BLOCK-CHANGE-{sign_key}").format(
+            measure=after.label, group=self._group_label(after, box), before=before.value_text(self._settings),
+            after=after.value_text(self._settings), before_period=before.period.phrase(), after_period=after.period.phrase(),
+            delta=shown_delta)
+        if self._row_limited(box, (before, after, change)):
+            text += " " + _loop_text("LOOP-BLOCK-ROW-LIMIT")
+        return [before, after, change], text
 
-        periods = tuple(period for cell in cells for period in self._cell_periods(cell))
-        periods_differ = len({tuple(self._cell_periods(cell)) for cell in cells}) > 1  # noqa: SLF001
-        if periods_differ and (  # noqa: SLF001
-                av._DATE.search(bare) or av._patterns().month.search(bare)):  # noqa: SLF001
-            raise no(CLAIM_PERIOD)
-        if cells and av._patterns().relative.search(bare):  # noqa: SLF001
-            raise no(CLAIM_PERIOD)
-        if set(av._DATE.findall(bare)) - _own_dates(bare, periods):  # noqa: SLF001
-            raise no(CLAIM_PERIOD)
-        if any(not any(av._period_ok(match.group(0), period) for period in periods)  # noqa: SLF001
-               for match in av._patterns().month.finditer(bare)):  # noqa: SLF001
-            raise no(CLAIM_PERIOD)
+    def _render_ranking(self, group: str, which: str, box: lt.Toolbox) -> tuple[list[lt.Cell], str]:
+        values = [cell for cell in box.s.cells.values() if cell.group == group and cell.kind == lt.KIND_VALUE and cell.state == lt.VALUE]
+        if box.s.result_kinds[group] not in ("breakdown", "trend") or not values:
+            raise _Bounce(_loop_text("LOOP-BLOCK-WRONG-REFERENCE"))
+        target = (max if which == "highest" else min)(lt.as_decimal(cell.raw) for cell in values)
+        winners = [cell for cell in values if lt.as_decimal(cell.raw) == target]
+        if box.s.result_kinds[group] == "trend":
+            names = ", ".join(_loop_text("LOOP-BLOCK-TREND-POINT").format(
+                period=cell.period.phrase(), group=self._group_label(cell, box)) for cell in winners)
+        else:
+            names = ", ".join(self._group_label(cell, box) for cell in winners)
+        if not box.s.result_complete.get(group, True) or self._row_limited(box, values):
+            raise _Bounce(_loop_text("LOOP-BLOCK-WRONG-REFERENCE"))
+        period = winners[0].period.phrase()
+        if box.s.result_kinds[group] == "trend":
+            starts = [cell.period.start for cell in values if cell.period.start]
+            ends = [cell.period.end for cell in values if cell.period.end]
+            if starts and ends:
+                period = lt.Period(min(starts), max(ends), lt.RANGE).phrase()
+        text = _loop_text("LOOP-BLOCK-RANKING").format(which=which, measure=winners[0].label, period=period,
+                                                          members=names, value=winners[0].value_text(self._settings))
+        return values, text
 
-        measure_ids = {cell.measure_id for cell in cells}
-        owners: dict[str, set[str]] = {}
-        for metric in box.cat.metrics:  # only names visible to this principal can be checked
-            if box._visible(metric):  # noqa: SLF001
-                for name in (metric.name, *metric.aliases):
-                    if name and name.strip():
-                        owners.setdefault(name.strip().casefold(), set()).add(metric.metric_id)
-        # longest name first: "total units" is never also read as "units"
-        named_measures = [(span, owners.get(bare[span[0]:span[1]].casefold(), set()))
-                          for span in language.phrase_spans(bare, owners)]
-        # a word inside the referenced measure's own name ("total" in "total units") is no claim about all groups
-        scope_text = language.blank(bare, [span for span, ids in named_measures if ids & measure_ids])
-        if _has(language.load().all_scope_words, scope_text) and (not cells or any(c.filters for c in cells)):
-            raise no(CLAIM_ALL_SCOPE)
-        for _span, ids in named_measures:  # a measure named in the sentence must be the measure of every referenced figure
-            if len(measure_ids) > 1 or not measure_ids <= ids:
-                raise no(CLAIM_MEASURE)
-        visible_members: set[str] = set()
-        for dimension_id, member in box.s.members:
+    def _remark_ok(self, remark: str, box: lt.Toolbox) -> bool:
+        if not remark or len(remark) > language.load().max_length:
+            return False
+        known_values = ({value for _, value in box.s.members} | {metric.name for metric in box.cat.metrics if metric.name} |
+                        {alias for metric in box.cat.metrics for alias in metric.aliases} |
+                        {cell.label for cell in box.s.cells.values()})
+        for dimension in box.cat.model.dimensions:
             try:
-                box._dimension(dimension_id)  # noqa: SLF001
+                box._dimension(dimension.id)  # noqa: SLF001
             except lt.ToolError:
                 continue
-            visible_members.add(member)
-        named = visible_members | {v for c in box.s.cells.values() for _, v in c.filters}
-        groups_differ = len({cell.filters for cell in cells}) > 1
-        for start, end in language.phrase_spans(bare, named):  # longest first: "North East" is never also "North"
-            member = bare[start:end].casefold()
-            if groups_differ or any(member not in {value.casefold() for _, value in cell.filters} for cell in cells):
-                raise no(CLAIM_GROUP)
-        reference_order_words = tuple(_loop_text(key) for key in (
-            "LOOP-REFERENCE-FIRST", "LOOP-REFERENCE-LATTER", "LOOP-REFERENCE-RESPECTIVELY"))
-        if len(cells) > 1 and _has(reference_order_words, bare):
-            raise no(CLAIM_GROUP)
-        up, down = bool(_has(words.increase, bare)), bool(_has(words.decrease, bare))
-        if up and down:
-            raise no(CLAIM_TWO_DIRECTIONS)
-        if up or down:
-            sign = self._direction(cells)
-            if sign is None or sign == 0 or (sign > 0) != up:
-                raise no(CLAIM_DIRECTION)
-        high, low = bool(_has(words.highest, bare)), bool(_has(words.lowest, bare))
-        if high or low:
-            if high and low or not self._extreme(cells, box, high):
-                raise no(CLAIM_EXTREME)
-        cited = {m for m in av._MARKER.findall(bare) if m in box.s.passages}  # noqa: SLF001
-        if av._MARKER.findall(bare) and len(cited) != len(set(av._MARKER.findall(bare))):  # noqa: SLF001
-            raise no(CLAIM_CITATION)
-        if _has(words.cause_claim, bare) and not cited:
-            raise no(CLAIM_CAUSE)
-        return cited
-
-    @staticmethod
-    def _direction(cells: Sequence[lt.Cell]) -> int | None:
-        """+1 / -1 / 0 from a difference cell, or from two value cells of one measure (same filters: later minus earlier period;
-        same period: first minus second reference). None = not checkable."""
-        diffs = [c for c in cells if c.kind == lt.KIND_DIFFERENCE]
-        if diffs:
-            signs = {(lt.as_decimal(c.raw) > 0) - (lt.as_decimal(c.raw) < 0) if c.state == lt.VALUE else None for c in diffs}
-            return signs.pop() if len(signs) == 1 else None
-        values = [c for c in cells if c.kind == lt.KIND_VALUE]
-        if len(values) != 2 or any(c.state != lt.VALUE for c in values) or values[0].measure_id != values[1].measure_id:
-            return None
-        first, second = values
-        if first.filters == second.filters and first.period.bounds and second.period.bounds and first.period != second.period:
-            earlier, later = sorted(values, key=lambda c: c.period.start)
-            if earlier.period.end > later.period.start:
-                return None  # overlapping periods prove no direction
-            delta = lt.as_decimal(later.raw) - lt.as_decimal(earlier.raw)
-        elif first.period == second.period and first.filters != second.filters:
-            delta = lt.as_decimal(first.raw) - lt.as_decimal(second.raw)
-        else:
-            return None
-        return (delta > 0) - (delta < 0)
-
-    @staticmethod
-    def _extreme(cells: Sequence[lt.Cell], box: lt.Toolbox, high: bool) -> bool:
-        """Every referenced value cell is the largest (smallest) value of its own breakdown or trend group."""
-        values = [c for c in cells if c.kind == lt.KIND_VALUE]
-        if not values:
-            return False
-        for cell in values:
-            if cell.state != lt.VALUE or not cell.group:
-                return False
-            group = [lt.as_decimal(c.raw) for c in box.s.cells.values()
-                     if c.group == cell.group and c.kind == lt.KIND_VALUE and c.state == lt.VALUE]
-            target = max(group) if high else min(group)
-            if lt.as_decimal(cell.raw) != target or sum(1 for v in group if v == target) != 1:
-                return False
-        return True
+            known_values.update((dimension.id, *box.cat.dimension_aliases.get(dimension.id, ())))
+        known = tuple(known_values)
+        check = av.verify(remark, [], settings=self._settings, sensitive=self.e._sensitive,  # noqa: SLF001
+                          restricted_values=box.s.restricted_names, known_values=known, clock=self.e._clock)  # noqa: SLF001
+        words = language.loop_words()
+        relative = language.load().relative_words + tuple(_loop_text(key) for key in
+                                                            ("LOOP-REFERENCE-FIRST", "LOOP-REFERENCE-LATTER",
+                                                             "LOOP-REFERENCE-RESPECTIVELY"))
+        lang = language.load()
+        units = tuple(lang.time_units) + lang.count_nouns + lang.percent_words + tuple(lang.currencies) + \
+            tuple(metric.unit for metric in box.cat.metrics) + tuple(cell.unit for cell in box.s.cells.values())
+        forbidden_words = words.increase + words.decrease + words.highest + words.lowest + words.cause_claim + words.cause_question
+        return check.ok and not _has(words.cause_claim, remark) and not _has(words.highest + words.lowest, remark) \
+            and not _has(relative, remark) and not _has(forbidden_words, remark) \
+            and not _has(units, remark) and not _has(known, remark)
 
     def _cell_ok(self, cell: lt.Cell, box: lt.Toolbox) -> bool:
         """The existing verifier on one written figure and its own claim (masked values are shown as released, not checked)."""
@@ -858,14 +1021,14 @@ class AnswerLoop:
     def _data_answer(self, box: lt.Toolbox, text: str, used: Sequence[lt.Cell], *, cited: Sequence[str] = (),
                      message_id: str | None = None, message: str = "") -> ae.Answer:
         lines: list[str] = []
-        periods = list(dict.fromkeys([c.period.text() for c in used] + [c.compare.text() for c in used if c.compare]))
+        periods = list(dict.fromkeys([c.period.phrase() for c in used] + [c.compare.phrase() for c in used if c.compare]))
         if periods:
             lines.append(_message(MSG_PERIODS, periods="; ".join(periods), today=box.s.today.isoformat()))
         for label, day in dict.fromkeys((c.label, c.newest) for c in used if c.newest):
             lines.append(_message(MSG_NEWEST, measure=label, day=day))
         if used and not any(c.filters for c in used):
             lines.append(_message(MSG_ALL_ASSUMED))  # LOOP-SPEC 7: no group named = all, stated as an assumption
-        lines += list(dict.fromkeys(box.s.notes))
+        used_refs = {cell.ref for cell in used}
         if used and self._row_limited(box, used):
             lines.append(_message(_ROW_LIMITED))
         evidence = tuple(dict.fromkeys([*cited, *(c.certificate for c in used if c.certificate)]))
@@ -873,11 +1036,7 @@ class AnswerLoop:
                          row_limited=self._row_limited(box, used) if used else False)
 
     def _row_limited(self, box: lt.Toolbox, used: Sequence[lt.Cell]) -> bool:
-        used_ids = {cell.measure_id for cell in used}
-        tables = {table for metric in box.cat.metrics if metric.metric_id in used_ids
-                  for table in mb.dependencies(metric, box.cat.model, source_id=box.cat.source_id,
-                                               declared=box.cat.parameters).tables}
-        tables |= {table for cell in used for table in cell.tables}  # also what a filter or grouping joined in
+        tables = {table for cell in used for table in cell.tables}
         return any(not pg.lets_every_row(box._row_filter(t)) for t in tables)  # noqa: SLF001
 
     def _release(self, out: ae.Answer, handoff: Any, session: lt.ToolSession) -> ae.Answer:
@@ -890,17 +1049,24 @@ class AnswerLoop:
         resources = tuple(sorted(session.resources))
         if resources:
             if not engine._gate.check(session.principal_id, resources).allowed:  # noqa: SLF001
-                raise ae._Stop(ae.Answer(KIND, message_id=pg.MSG_DENIED))  # noqa: SLF001
+                raise ae._Stop(self._access_denied())  # noqa: SLF001
             released = pg.release(engine._gate, engine._cache, handoff, resources, out, latest=True, latest_bypasses=True,  # noqa: SLF001
                                   cache_response=False)
             if released.message_id is not None:
+                if released.message_id == pg.MSG_DENIED:
+                    raise ae._Stop(self._access_denied())  # noqa: SLF001
                 raise ae._Stop(ae.Answer(KIND, message_id=released.message_id))  # noqa: SLF001
             out = released.response
         engine._egress.ensure_healthy()  # noqa: SLF001
-        hidden = session.engine._catalogue.hidden_names  # noqa: SLF001
-        return replace(out, text=engine._gate.mask_output(out.text, hidden_names=hidden), resources=resources)  # noqa: SLF001
+        hidden = session.restricted_names
+        mask = lambda value: engine._gate.mask_output(value, hidden_names=hidden)  # noqa: SLF001
+        return replace(out, text=mask(out.text), message=mask(out.message), scope=mask(out.scope),
+                       labels=tuple(mask(label) for label in out.labels),
+                       evidence=tuple(mask(item) for item in out.evidence),
+                       refused_words=tuple(word for word in out.refused_words if not km.find_restricted(word, hidden)),
+                       resources=resources)
 
-    def _thoughts(self, thoughts: Sequence[str]) -> str:
+    def _thoughts(self, thoughts: Sequence[str], box: lt.Toolbox) -> str:
         """LOOP-SPEC 9: the model's own notes for the fold-out, or "" when hidden by the admin, absent, or holding a hidden name or
         a value the masking would change (then the fold-out is left out, the answer stays)."""
         if self.thinking is None or not self.thinking.show_thoughts:
@@ -908,7 +1074,56 @@ class AnswerLoop:
         text = "\n".join(t for t in thoughts if t.strip())
         if not text:
             return ""
-        hidden = self.e._catalogue.hidden_names  # noqa: SLF001
+        hidden = box.s.restricted_names
         if km.find_restricted(text, hidden) or self.e._gate.mask_output(text, hidden_names=hidden) != text:  # noqa: SLF001
             return ""
         return text
+
+    def _restricted_names(self, box: lt.Toolbox) -> tuple[str, ...]:
+        restricted = set(box.cat.hidden_names)
+        for metric in box.cat.metrics:
+            if not box._visible(metric):  # noqa: SLF001
+                restricted.update((metric.metric_id, metric.name, *metric.aliases))
+        for dimension in box.cat.model.dimensions:
+            try:
+                box._dimension(dimension.id)  # noqa: SLF001
+            except lt.ToolError:
+                restricted.update((dimension.id, *box.cat.dimension_aliases.get(dimension.id, ())))
+        visible_members = set(box.s.members)
+        restricted.update(member for dimension, member in box.cat.members if (dimension, member) not in visible_members)
+        return tuple(sorted(name for name in restricted if name))
+
+    @staticmethod
+    def _safe_text(text: str, box: lt.Toolbox) -> str:
+        return km.redact_restricted(text, box.s.restricted_names, _loop_text("LOOP-BLOCK-UNKNOWN-ITEM"))
+
+    @staticmethod
+    def _quoted_text(text: str) -> str:
+        """Keep document supplied text inside a plain inline quotation in Markdown output."""
+        escaped: list[str] = []
+        for char in text.replace("\r", " ").replace("\n", " "):
+            if char in '\\`*_{}[]<>#+-.!|"':
+                escaped.append("\\")
+            escaped.append(char)
+        return "".join(escaped)
+
+    def _safe_value(self, value: Any, box: lt.Toolbox) -> Any:
+        if isinstance(value, str):
+            return self._safe_text(value, box)
+        if isinstance(value, Mapping):
+            safe: dict[str, Any] = {}
+            dimension_ids = {dimension.id for dimension in box.cat.model.dimensions}
+            for key, item in value.items():
+                key_text = str(key)
+                if key_text in dimension_ids:
+                    safe_key = box.public_id("dimension", key_text)
+                else:
+                    safe_key = self._safe_text(key_text, box)
+                if key_text in ("measure", "dimension") and isinstance(item, str):
+                    safe[safe_key] = box.public_id(key_text, item)
+                else:
+                    safe[safe_key] = self._safe_value(item, box)
+            return safe
+        if isinstance(value, (list, tuple)):
+            return [self._safe_value(item, box) for item in value]
+        return value

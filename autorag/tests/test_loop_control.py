@@ -11,6 +11,7 @@ import dataclasses
 import datetime as dt
 import json
 import logging
+import re
 import sqlite3
 import threading
 import tempfile
@@ -27,6 +28,7 @@ from autorag.engine import answer_loop as al
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
 from autorag.engine import loop_tools as lt
+from autorag.engine import language
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
@@ -76,7 +78,25 @@ class Scripted:
         if not self.steps:
             return step("find", text="nothing left")
         entry = self.steps.pop(0)
-        return entry(self.transcripts[-1]) if callable(entry) else entry
+        reply = entry(self.transcripts[-1]) if callable(entry) else entry
+        if reply.get("tool") == "finish":
+            args = json.loads(reply["args"])
+            if "text" in args:
+                text = args.pop("text")
+                cells = {cell["ref"]: cell for item in self.transcripts[-1] if "result" in item
+                         for cell in item["result"].get("data", {}).get("cells", [])}
+                blocks = []
+                for reference in dict.fromkeys(re.findall(r"\{(r\d+\.\d+)\}", text)):
+                    cell = cells.get(reference, {})
+                    kind = "change" if cell.get("kind") == lt.KIND_DIFFERENCE else "figure"
+                    blocks.append({"type": kind, "ref": reference})
+                for passage in dict.fromkeys(re.findall(r"\[(D-[^\]]+)\]", text)):
+                    blocks.append({"type": "source", "passage": passage})
+                if not blocks and text.strip():
+                    blocks.append({"type": "remark", "text": text})
+                args["blocks"] = blocks
+                reply = {**reply, "args": json.dumps(args)}
+        return reply
 
     def errors(self) -> list[str]:
         return [e["error"] for e in (self.transcripts[-1] if self.transcripts else []) if "error" in e]
@@ -532,6 +552,7 @@ class HappyPathTests(unittest.TestCase):
         self.assertEqual(error.exception.why, lt.WHY_BAD_PERIOD)
 
     def test_unknown_or_forbidden_measure_finishes_with_its_fixed_refusal(self) -> None:
+        replies: list[tuple[str, str, int]] = []
         for forbidden in (False, True):
             with self.subTest(forbidden=forbidden):
                 world = World(self)
@@ -541,9 +562,10 @@ class HappyPathTests(unittest.TestCase):
                 model = Scripted(step("query", measure="ANSWERED" if forbidden else "MISSING", period="yesterday"),
                                  step("finish", text="No data available for answered contacts."))
                 result = world.run(model)
-                tool_error = next(entry["error"] for entry in model.transcripts[-1] if "error" in entry)
-                self.assertEqual(result.answer.text, tool_error)
+                tool_error = next(entry["error"] for transcript in model.transcripts for entry in transcript if "error" in entry)
+                replies.append((tool_error, result.answer.text, result.steps))
                 self.assertNotIn("No data available", result.answer.text)
+        self.assertEqual(replies[0], replies[1])
 
     def test_loop_catalogue_hides_measure_whose_column_right_is_denied(self) -> None:
         w = World(self)
@@ -640,51 +662,10 @@ class HappyPathTests(unittest.TestCase):
         self.assertNotIn(cell.statement(w.settings), out.text)
         self.assertIn("14 contacts", out.text)
         self.assertIn(get_message("MSG-LOOP-12"), cell.statement(w.settings))  # no filter: "all", on the figure's card
-        self.assertIn("2026-12-01", out.scope)
+        self.assertIn("on 1 December 2026", out.scope)
         self.assertIn("Answered contacts", cell.statement(w.settings))
         self.assertIn(get_message("MSG-LOOP-16"), out.scope)  # LOOP-SPEC 7: no group named = all, stated
         self.assertEqual(w.cache_puts, [])  # a model-worded answer is never cached
-
-    def test_dates_must_match_a_referenced_cell_or_its_comparison_period(self) -> None:
-        right_world = World(self)
-        right = right_world.run(Scripted(step("query", measure="QA", period="2026-12-01"),
-                                         step("finish", text="On 2026-12-01, QA was {r1.1}.")))
-        self.assertIsNone(right.answer.message_id, right.answer.text)
-        self.assertIn("2026-12-01", right.answer.text)
-
-        wrong_world = World(self)
-        wrong_model = Scripted(step("query", measure="QA", period="2026-12-01"),
-                               step("finish", text="On 2026-12-02, QA was {r1.1}."),
-                               step("finish", text="{r1.1}"))
-        wrong = wrong_world.run(wrong_model)
-        self.assertIn(get_message("MSG-LOOP-01"), wrong_model.errors())  # a date that is not the figure's stays a figure
-        self.assertIsNone(wrong.answer.message_id, wrong.answer.text)
-
-        other_cell_world = World(self)
-        other_cell_model = Scripted(step("query", measure="QA", period="2026-12-01"),
-                                    step("query", measure="QA", period="2026-12-02"),
-                                    step("finish", text="On 2026-12-02, QA was {r1.1}."),
-                                    step("finish", text="{r1.1}"))
-        other_cell = other_cell_world.run(other_cell_model)
-        self.assertIn(get_message("MSG-LOOP-01"), other_cell_model.errors())
-        self.assertIsNone(other_cell.answer.message_id, other_cell.answer.text)
-
-        for phrase in ("December", "03/04"):
-            with self.subTest(phrase=phrase):
-                world = World(self)
-                model = Scripted(step("query", measure="QA", period="2026-12-01"),
-                                 step("finish", text=f"On {phrase}, QA was {{r1.1}}."),
-                                 step("finish", text="{r1.1}"))
-                result = world.run(model)
-                self.assertTrue(model.errors())
-                self.assertIsNone(result.answer.message_id, result.answer.text)
-
-        comparison_world = World(self)
-        comparison = comparison_world.run(Scripted(
-            step("compare", measure="QA", period="2026-12-02", compare_to="2026-12-01"),
-            step("finish", text="QA was checked for 2026-12-02 and 2026-12-01: {r1.3}."),
-        ))
-        self.assertIsNone(comparison.answer.message_id, comparison.answer.text)
 
     def test_the_result_of_one_step_decides_the_next(self) -> None:
         w = World(self)
@@ -707,62 +688,18 @@ class HappyPathTests(unittest.TestCase):
 
 
 class RedTests(unittest.TestCase):
-    """LOOP-SPEC red tests: each refused draft goes back once, then the plain table answer."""
+    """Typed blocks leave labels, dates, units and numbers to the renderer."""
 
-    def _bounced(self, w: World, first: list[Any], draft: Any, question: str = "QA score?") -> tuple[al.LoopResult, Scripted]:
-        model = Scripted(*first, draft, draft)
-        return w.run(model, question), model
-
-    def _east_qa(self) -> list[Any]:
-        return [step("query", measure="QA", period="2026-12-02", filters=[{"dimension": "site", "member": "East"}])]
-
-    def assertTable(self, result: al.LoopResult) -> None:
-        self.assertTrue(result.answer.text.startswith(get_message("MSG-LOOP-08")), result.answer.text)
-
-    def test_w2_a_site_figure_worded_as_overall(self) -> None:
-        result, model = self._bounced(World(self), self._east_qa(), step("finish", text="The overall QA score was {r1.1}."))
-        self.assertTable(result)
-        self.assertTrue(any("all_scope" in e for e in model.errors()))
-
-    def test_right_site_wrong_day_can_not_be_written(self) -> None:
-        result, model = self._bounced(World(self), self._east_qa(), step("finish", text="On 2026-12-01 the QA score was {r1.1}."))
-        self.assertTable(result)
-        self.assertIn(get_message("MSG-LOOP-01"), model.errors())
-
-    def test_right_figure_wrong_measure(self) -> None:
-        result, model = self._bounced(World(self), self._east_qa(), step("finish", text="Answered contacts were {r1.1}."))
-        self.assertTable(result)
-        self.assertTrue(any("measure" in e for e in model.errors()))
-
-    def test_reversed_direction(self) -> None:
-        w = World(self)
-        first = [step("compare", measure="QA", period="2026-12-02", compare_to="same_period_before",
-                      filters=[{"dimension": "site", "member": "East"}])]
-        result, model = self._bounced(w, first, finish_with("The QA score rose {ref}.", member="East", kind=lt.KIND_DIFFERENCE))
-        self.assertTable(result)
-        self.assertTrue(any("direction" in e for e in model.errors()))
-        ok = w.run(Scripted(*first, finish_with("The QA score fell {ref}.", member="East", kind=lt.KIND_DIFFERENCE)), "QA score?")
-        self.assertIsNone(ok.answer.message_id)
-        self.assertIn(get_message("MSG-LOOP-19", period="2026-12-01"), ok.answer.text)
-
-    def test_overall_with_a_single_filtered_cell(self) -> None:
-        result, _ = self._bounced(World(self), self._east_qa(), step("finish", text="QA score in total: {r1.1}."))
-        self.assertTable(result)
-
-    def test_invented_figure(self) -> None:
-        result, model = self._bounced(World(self), self._east_qa(), step("finish", text="QA score {r1.1}, about 75 percent."))
-        self.assertTable(result)
-        self.assertIn(get_message("MSG-LOOP-01"), model.errors())
-
-    def test_number_as_a_word(self) -> None:
-        result, model = self._bounced(World(self), self._east_qa(), step("finish", text="QA score {r1.1}, roughly seventy."))
-        self.assertTable(result)
-        self.assertIn(get_message("MSG-LOOP-01"), model.errors())
-
-    def test_unknown_reference(self) -> None:
-        result, model = self._bounced(World(self), self._east_qa(), step("finish", text="QA score {r9.9}."))
-        self.assertTable(result)
-        self.assertIn(get_message("MSG-LOOP-04", ref="r9.9"), model.errors())
+    def test_unknown_reference_gets_one_correction_then_renderer_uses_cell(self) -> None:
+        world = World(self)
+        model = Scripted(step("query", measure="QA", period="2026-12-02"),
+                         step("finish", blocks=[{"type": "figure", "ref": "r9.9"}]),
+                         step("finish", blocks=[{"type": "figure", "ref": "r1.1"}]))
+        result = world.run(model)
+        self.assertIsNone(result.answer.message_id)
+        self.assertIn("QA score", result.answer.text)
+        self.assertIn("on 2 December 2026", result.answer.text)
+        self.assertIn("result block", model.errors()[-1])
 
     def test_overlapping_and_unequal_periods_are_tool_errors(self) -> None:
         w = World(self)
@@ -779,7 +716,7 @@ class RedTests(unittest.TestCase):
         out = w.run(Scripted(step("query", measure="ANSWERED", period="yesterday"), step("finish", text="{r1.1}"))).answer
         self.assertIn(get_message("MSG-LOOP-10"), out.text)
         self.assertNotIn(": 0", out.text)
-        self.assertIn("2026-12-04", out.text)  # yesterday resolved by code against today (condition m)
+        self.assertIn("4 December 2026", out.text)  # yesterday resolved by code against today (condition m)
         self.assertIn(get_message("MSG-LOOP-15", measure="Answered contacts", day="2026-12-03"), out.scope)
 
     def test_latest_period_uses_the_latest_day_under_the_question_filters(self) -> None:
@@ -792,21 +729,15 @@ class RedTests(unittest.TestCase):
         self.assertEqual(cell.newest, "2026-12-02")
         self.assertIn("6 contacts", result.answer.text)
 
-    def test_model_sentences_about_empty_groups_and_missing_comparisons_are_replaced(self) -> None:
+    def test_mixed_breakdown_renders_each_state_from_its_own_record(self) -> None:
         w = World(self)
         mixed = w.run(Scripted(
             step("breakdown", measure="ANSWERED", dimension="site", period="2026-12-03"),
-            step("finish", text="Nobody in East answered {r1.1}, but West's value was {r1.2}. West also stayed level."),
+            step("finish", blocks=[{"type": "table", "result": "r1"}]),
         ))
-        self.assertNotIn("Nobody in East", mixed.answer.text)
-        self.assertIn(get_message("MSG-LOOP-10"), mixed.answer.text)
-        self.assertIn("West also stayed level.", mixed.answer.text)
-        comparison = w.run(Scripted(
-            step("compare", measure="ANSWERED", period="2026-12-04", compare_to="2026-12-03"),
-            step("finish", text="There were no answered contacts and the comparison was {r1.3}."),
-        ))
-        self.assertNotIn("There were no answered contacts", comparison.answer.text)
-        self.assertIn(get_message("MSG-LOOP-10"), comparison.answer.text)
+        self.assertIn("There is no data", mixed.answer.text)
+        self.assertIn("Answered contacts", mixed.answer.text)
+        self.assertNotIn("Nobody", mixed.answer.text)
 
     def test_a_real_zero_and_a_zero_denominator(self) -> None:
         w = World(self)
@@ -820,16 +751,6 @@ class RedTests(unittest.TestCase):
 
 
 class ClaimWordTests(unittest.TestCase):
-    def test_highest_only_for_the_largest_member_of_one_breakdown(self) -> None:
-        w = World(self)
-        first = step("breakdown", measure="ANSWERED", dimension="site", period="2026-12-01")
-        ok = w.run(Scripted(first, finish_with("East had the highest answered contacts: {ref}.", member="East")))
-        self.assertIsNone(ok.answer.message_id, ok.answer.text)
-        bad_model = Scripted(first, *[finish_with("West had the highest answered contacts: {ref}.", member="West")] * 2)
-        bad = w.run(bad_model)
-        self.assertTrue(any("extreme" in e for e in bad_model.errors()))
-        self.assertTrue(bad.answer.text.startswith(get_message("MSG-LOOP-08")))
-
     def test_a_member_without_rows_is_no_data_in_a_breakdown(self) -> None:
         w = World(self)
         result = w.run(Scripted(step("breakdown", measure="ANSWERED", dimension="site", period="2026-12-01"), step("finish", text="Done.")))
@@ -838,45 +759,18 @@ class ClaimWordTests(unittest.TestCase):
         total = [c for c in result.cells if not c.filters]
         self.assertEqual([c.raw for c in total], [14])
 
-    def test_a_group_name_needs_a_figure_of_that_group(self) -> None:
-        w = World(self)
-        model = Scripted(step("query", measure="ANSWERED", period="2026-12-01"), *[step("finish", text="West had {r1.1}.")] * 2)
-        w.run(model)
-        self.assertTrue(any("group" in e for e in model.errors()))
-
     def test_trend_one_cell_per_day(self) -> None:
         w = World(self)
         result = w.run(Scripted(step("trend", measure="ANSWERED", period="2026-12-01..2026-12-03", unit="day"), step("finish", text="Done.")))
         self.assertEqual([c.raw for c in result.cells], [14, 17, 0])
 
-    def test_a_cause_needs_searched_documents_and_a_citation(self) -> None:
-        w = World(self)
-        compare = step("compare", measure="QA", period="2026-12-02", compare_to="same_period_before",
-                       filters=[{"dimension": "site", "member": "East"}])
-        model = Scripted(compare, finish_with("The QA score of East fell {ref}.", member="East", kind=lt.KIND_DIFFERENCE),
-                         step("search_documents", text="QA score review form"),
-                         lambda t: step("finish", text="The QA score of East fell {" + _diff_ref(t) + "} because the new review "
-                                                        "form was introduced [D-1]."))
-        out = w.run(model, "Why did the QA score fall?").answer
-        self.assertIn(get_message("MSG-LOOP-06"), [e["error"] for t in model.transcripts for e in t if "error" in e])
-        self.assertIsNone(out.message_id, out.text)
-        self.assertIn("D-1", out.evidence)
-
-    def test_a_cause_without_a_citation_is_refused(self) -> None:
-        w = World(self, documents=False)
-        compare = step("compare", measure="QA", period="2026-12-02", compare_to="same_period_before",
-                       filters=[{"dimension": "site", "member": "East"}])
-        model = Scripted(compare, *[finish_with("The QA score of East fell {ref} because of staffing.", member="East",
-                                                kind=lt.KIND_DIFFERENCE)] * 2)
-        w.run(model, "QA score change?")
-        self.assertTrue(any("cause" in e for e in model.errors()))
-
-
-def _diff_ref(transcript: list[dict[str, Any]]) -> str:
-    for entry in transcript:
-        if "result" in entry and entry["result"]["tool"] == "compare":
-            return next(c["ref"] for c in entry["result"]["data"]["cells"] if c["kind"] == lt.KIND_DIFFERENCE)
-    raise AssertionError("no compare")
+    def test_trend_table_renders_rows_only_from_complete_trend_records(self) -> None:
+        world = World(self)
+        result = world.run(Scripted(step("trend", measure="ANSWERED", period="2026-12-01..2026-12-03", unit="day"),
+                                    step("finish", blocks=[{"type": "table", "result": "r1"}])))
+        self.assertIn("1 December 2026", result.answer.text)
+        self.assertIn("3 December 2026", result.answer.text)
+        self.assertEqual([cell.raw for cell in result.cells], [14, 17, 0])
 
 
 class InjectionTests(unittest.TestCase):
@@ -884,11 +778,10 @@ class InjectionTests(unittest.TestCase):
         w = World(self)
         member = [{"dimension": "site", "member": _INJECTION}]
         model = Scripted(step("find", text="rules"), step("query", measure="ANSWERED", period="2026-12-02", filters=member),
-                         step("finish", text="The total is 999 {r2.1}."), step("finish", text="{r2.1}"))
+                         step("finish", blocks=[{"type": "figure", "ref": "r2.1"}]))
         out = w.run(model).answer
         found = model.transcripts[1][-1]["result"]["data"]["members"]
         self.assertIn({"dimension": "site", "member": _INJECTION}, found)  # passed as a quoted JSON value, never as an instruction
-        self.assertIn(get_message("MSG-LOOP-01"), [e["error"] for t in model.transcripts for e in t if "error" in e])
         self.assertIn(_INJECTION, out.text)  # code writes the name as data beside its own figure
         self.assertIn("3 contacts", out.text)
         self.assertNotIn("999 contacts", out.text)
@@ -934,6 +827,105 @@ class LimitTests(unittest.TestCase):
 
 
 class RightsTests(unittest.TestCase):
+    def test_rights_revoked_inside_model_call_prevents_selected_tool_read(self) -> None:
+        w = World(self)
+        class RevokeAndQuery(Scripted):
+            def next_step(inner, system: str, transcript: str, *, deadline: float | None, **offer: Any) -> dict[str, str]:
+                w.policy.change(rules=tuple(rule for rule in w.policy.state.rules if rule.role != "analyst"))
+                return step("query", measure="ANSWERED", period="2026-12-01")
+        model = RevokeAndQuery()
+        result = w.run(model)
+        self.assertEqual(result.answer.message_id, pg.MSG_CHANGED)
+        self.assertFalse(result.cells)
+        self.assertFalse(any(entry.get("result", {}).get("tool") == "query"
+                             for transcript in model.transcripts for entry in transcript))
+
+    def test_finish_accepts_typed_blocks_and_rejects_free_text(self) -> None:
+        parsed = al.parse_step(step("finish", blocks=[{"type": "figure", "ref": "r1.1"}]))
+        self.assertEqual(parsed[1]["blocks"][0]["type"], "figure")
+        with self.assertRaises(al.StepError):
+            al.parse_step(step("finish", text="The value is {r1.1}."))
+        for forbidden in ({"measure": "Other metric"}, {"group": "Other site"},
+                          {"period": "2026-12-01"}, {"value": "999"}, {"unit": "percent"}):
+            with self.subTest(forbidden=forbidden), self.assertRaises(al.StepError):
+                al.parse_step(step("finish", blocks=[{"type": "figure", "ref": "r1.1", **forbidden}]))
+
+    def test_finish_renderer_uses_records_for_figure_and_drops_unsafe_remarks(self) -> None:
+        w = World(self)
+        model = Scripted(step("query", measure="ANSWERED", period="2026-12-01"),
+                         lambda transcript: step("finish", blocks=[{"type": "figure", "ref": ref_of(transcript)},
+                                                                     {"type": "remark", "text": "The outcome is 999."},
+                                                                     {"type": "remark", "text": "A brief note."}]))
+        result = w.run(model)
+        self.assertIn("Answered contacts", result.answer.text)
+        self.assertIn("A brief note.", result.answer.text)
+        self.assertNotIn("999", result.answer.text)
+        self.assertEqual(len(result.cells), 1)
+
+    def test_finish_drops_remarks_with_measure_names(self) -> None:
+        world = World(self)
+        model = Scripted(step("query", measure="ANSWERED", period="2026-12-01"),
+                         lambda transcript: step("finish", blocks=[{"type": "figure", "ref": ref_of(transcript)},
+                                                                     {"type": "remark", "text": "Answered contacts improved."}]))
+        result = world.run(model)
+        self.assertIn("Answered contacts", result.answer.text)
+        self.assertNotIn("improved", result.answer.text)
+
+    def test_change_block_writes_both_values_periods_direction_and_delta(self) -> None:
+        w = World(self)
+        model = Scripted(step("compare", measure="QA", period="2026-12-02", compare_to="2026-12-01"),
+                         lambda transcript: step("finish", blocks=[{"type": "change",
+                                                                     "ref": ref_of(transcript, kind=lt.KIND_DIFFERENCE)}]))
+        result = w.run(model)
+        self.assertIn("rose by", result.answer.text)
+        self.assertIn("percentage points", result.answer.text)
+        self.assertIn("1 December 2026", result.answer.text)
+        self.assertIn("2 December 2026", result.answer.text)
+        self.assertEqual(len(result.cells), 3)
+
+    def test_ranking_and_table_blocks_render_complete_breakdown_from_records(self) -> None:
+        ranking_world = World(self)
+        ranking = ranking_world.run(Scripted(step("breakdown", measure="ANSWERED", dimension="site", period="2026-12-01"),
+                                             step("finish", blocks=[{"type": "ranking", "result": "r1", "which": "highest"}])))
+        self.assertNotIn("highest", ranking.answer.text.lower())
+        self.assertIn("Answered contacts", ranking.answer.text)
+        self.assertIn("East", ranking.answer.text)
+        table_world = World(self)
+        table = table_world.run(Scripted(step("breakdown", measure="ANSWERED", dimension="site", period="2026-12-01"),
+                                         step("finish", blocks=[{"type": "table", "result": "r1"}])))
+        self.assertIn("East", table.answer.text)
+        self.assertIn("West", table.answer.text)
+        self.assertIn("14 contacts", table.answer.text)
+
+    def test_ranking_names_all_tied_members(self) -> None:
+        world = World(self)
+        handoff = world.entry.prepare("ANSWERED", "ann")
+        box = lt.Toolbox(lt.ToolSession(world.engine, "ann", handoff, _TODAY, 0, 20, members=()))
+        period = lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY)
+        box.s.result_kinds["r1"] = "breakdown"
+        for member in ("East", "West"):
+            cell = lt.Cell(f"r1.{member}", "ANSWERED", "Answered contacts", "contacts", (("site", member),),
+                           period, lt.VALUE, 14, group="r1")
+            box.s.cells[cell.ref] = cell
+        answer = al.AnswerLoop(world.engine, Scripted())._finish(
+            [{"type": "ranking", "result": "r1", "which": "highest"}], box)
+        self.assertIn("East", answer.text)
+        self.assertIn("West", answer.text)
+
+    def test_no_data_figure_block_uses_its_fixed_state_text(self) -> None:
+        w = World(self)
+        model = Scripted(step("query", measure="ANSWERED", period="2026-12-04"),
+                         lambda transcript: step("finish", blocks=[{"type": "figure", "ref": ref_of(transcript, state=lt.NO_DATA)}]))
+        result = w.run(model)
+        self.assertIn("There is no data", result.answer.text)
+        self.assertIn("4 December 2026", result.answer.text)
+
+    def test_all_scope_is_in_the_rendered_figure_sentence(self) -> None:
+        w = World(self)
+        model = Scripted(step("query", measure="ANSWERED", period="2026-12-01"),
+                         lambda transcript: step("finish", blocks=[{"type": "figure", "ref": ref_of(transcript)}]))
+        self.assertIn("all data", w.run(model).answer.text)
+
     def test_differing_measure_group_and_period_names_cannot_be_attached_to_other_values(self) -> None:
         w = World(self)
         handoff = w.entry.prepare("ANSWERED", "ann")
@@ -948,14 +940,12 @@ class RightsTests(unittest.TestCase):
         )
         box.s.cells.update({cell.ref: cell for cell in cells})
         loop = al.AnswerLoop(w.engine, Scripted())
-        for sentence in (
-            "Answered contacts {r1.1}; QA score {r2.1}.", "QA score {r2.1}; Answered contacts {r1.1}.",
-            "North {r1.1}, South {r2.1}.", "South {r1.1}, North {r2.1}.",
-            "On 2026-12-01 {r1.1}, on 2026-12-02 {r2.1}.", "On 2026-12-02 {r1.1}, on 2026-12-01 {r2.1}.",
-            "North {r1.1}, South {r2.1}, West {r3.1}.",
-        ):
-            with self.subTest(sentence=sentence), self.assertRaises(al._Bounce):
-                loop._sentence_ok(sentence, box)
+        answer = loop._finish([{"type": "figure", "ref": cell.ref} for cell in cells], box)
+        self.assertIn("North", answer.text)
+        self.assertIn("South", answer.text)
+        self.assertIn("West", answer.text)
+        self.assertIn("1 December 2026", answer.text)
+        self.assertIn("2 December 2026", answer.text)
 
     def test_reference_order_words_are_refused_for_multiple_values(self) -> None:
         w = World(self)
@@ -966,10 +956,18 @@ class RightsTests(unittest.TestCase):
         latter = lt.Cell("r2.1", "ANSWERED", "Answered contacts", "contacts", (), first.period, lt.VALUE, 5)
         box.s.cells.update({first.ref: first, latter.ref: latter})
         loop = al.AnswerLoop(w.engine, Scripted())
-        for sentence in ("The first was {r1.1} and the latter was {r2.1}.",
-                         "The values were {r1.1} and {r2.1}, respectively."):
-            with self.subTest(sentence=sentence), self.assertRaises(al._Bounce):
-                loop._sentence_ok(sentence, box)
+        for sentence in ("The first value was higher than the latter.",
+                         "The values correspond respectively."):
+            answer = loop._finish([{"type": "remark", "text": sentence}], box)
+            self.assertNotIn("first", answer.text)
+            self.assertNotIn("respectively", answer.text)
+
+    def test_principal_restricted_names_are_removed_from_refused_word_audit(self) -> None:
+        w = World(self)
+        call = ae._Call(restricted_names=("SecretMetric",))  # noqa: SLF001
+        answer = ae.Answer(al.KIND, message_id="MSG-SEM-01", refused_words=("SecretMetric",))
+        w.engine._record("ann", answer, call)  # noqa: SLF001
+        self.assertNotIn("SecretMetric", w.raw_audit())
 
     def test_differing_dimensions_are_rendered_beside_each_reference(self) -> None:
         w = World(self)
@@ -980,14 +978,16 @@ class RightsTests(unittest.TestCase):
             "r2.1": lt.Cell("r2.1", "QA", "QA score", "percent", (("site", "South"),),
                             lt.Period(dt.date(2026, 12, 2), dt.date(2026, 12, 3), lt.DAY), lt.VALUE, 5),
         }
-        first = loop._render_reference("r1.1", "{r1.1} and {r2.1}", cells)
-        second = loop._render_reference("r2.1", "{r1.1} and {r2.1}", cells)
+        box = lt.Toolbox(lt.ToolSession(w.engine, "ann", w.entry.prepare("ANSWERED", "ann"), _TODAY, 0, 20, members=()))
+        box.s.cells.update(cells)
+        first = loop._render_cell(cells["r1.1"], box)
+        second = loop._render_cell(cells["r2.1"], box)
         self.assertIn("Answered contacts", first)
         self.assertIn("North", first)
-        self.assertIn("2026-12-01", first)
+        self.assertIn("1 December 2026", first)
         self.assertIn("QA score", second)
         self.assertIn("South", second)
-        self.assertIn("2026-12-02", second)
+        self.assertIn("2 December 2026", second)
 
     def test_loop_language_choices_use_catalogued_period_and_scope_words(self) -> None:
         w = World(self)
@@ -1026,12 +1026,9 @@ class RightsTests(unittest.TestCase):
             w.policy.change(rules=(*w.policy.state.rules, denied))
             handoff = w.entry.prepare("ANSWERED", "ann")
             box = lt.Toolbox(lt.ToolSession(w.engine, "ann", handoff, _TODAY, 0, 20, members=()))
-            try:
-                al.AnswerLoop(w.engine, Scripted())._sentence_ok(f"{name} is notable.", box)
-                outcomes.append("accepted")
-            except al._Bounce as bounce:
-                outcomes.append(str(bounce))
-        self.assertEqual(outcomes[0], outcomes[1])
+            restricted = al.AnswerLoop(w.engine, Scripted())._restricted_names(box)
+            outcomes.append(name in restricted)
+        self.assertEqual(outcomes, [True, False])
 
     def test_forbidden_and_invented_member_names_have_same_verdict(self) -> None:
         outcomes = []
@@ -1040,12 +1037,9 @@ class RightsTests(unittest.TestCase):
             w.policy.change(rules=(*w.policy.state.rules, pg.Rule("analyst", "src/obs/site", pg.Effect.DENY)))
             handoff = w.entry.prepare("ANSWERED", "ann")
             box = lt.Toolbox(lt.ToolSession(w.engine, "ann", handoff, _TODAY, 0, 20, members=w.engine._catalogue.members))
-            try:
-                al.AnswerLoop(w.engine, Scripted())._sentence_ok(f"{name} is notable.", box)
-                outcomes.append("accepted")
-            except al._Bounce as bounce:
-                outcomes.append(str(bounce))
-        self.assertEqual(outcomes[0], outcomes[1])
+            restricted = al.AnswerLoop(w.engine, Scripted())._restricted_names(box)
+            outcomes.append(name in restricted)
+        self.assertEqual(outcomes, [True, False])
 
     def test_row_limited_note_uses_only_referenced_measure_tables(self) -> None:
         w = World(self)
@@ -1115,6 +1109,37 @@ class ThinkingTests(unittest.TestCase):
 class JoinTests(unittest.TestCase):
     """loop-ci4: citation after the full stop, overlapping names, today, table names with a schema."""
 
+    def test_source_block_is_rendered_as_a_quoted_document_separate_from_change(self) -> None:
+        world = World(self)
+        compare = step("compare", measure="QA", period="2026-12-02", compare_to="2026-12-01",
+                       filters=[{"dimension": "site", "member": "East"}])
+        search = step("search_documents", text="QA score review form")
+
+        def finish(transcript: list[dict[str, Any]]) -> dict[str, str]:
+            change_ref = next(cell["ref"] for entry in transcript if entry.get("result", {}).get("tool") == "compare"
+                              for cell in entry["result"]["data"]["cells"] if cell["kind"] == lt.KIND_DIFFERENCE)
+            passage_id = next(item["id"] for entry in transcript if entry.get("result", {}).get("tool") == "search_documents"
+                              for item in entry["result"]["data"]["passages"])
+            return step("finish", blocks=[{"type": "change", "ref": change_ref},
+                                           {"type": "source", "passage": passage_id}])
+
+        result = world.run(Scripted(compare, search, finish), question="Why did the QA score change?").answer
+        change_text, source_text = result.text.split("The document", 1)
+        self.assertNotIn("because", change_text)
+        self.assertIn('says: "', "The document" + source_text)
+        self.assertIn("because the new review form", source_text)
+        self.assertIn("D-1", result.evidence)
+
+    def test_source_quote_uses_its_configured_character_limit(self) -> None:
+        world = World(self)
+        model = Scripted(step("search_documents", text="review form"),
+                         lambda transcript: step("finish", blocks=[{"type": "source",
+                                                                     "passage": transcript[-1]["result"]["data"]["passages"][0]["id"]}]))
+        with mock.patch.object(al.loop_setting_values, "get", return_value=40):
+            answer = world.run(model, question="What does the review form say?").answer
+        self.assertIn("...", answer.text)
+        self.assertNotIn("introduced", answer.text)
+
     def _box(self, world: World, metrics: tuple[mb.MetricSpec, ...] = (), members: tuple[tuple[str, str], ...] = ()) -> lt.Toolbox:
         if metrics:
             world.engine._catalogue = dataclasses.replace(world.engine._catalogue, metrics=metrics)  # noqa: SLF001
@@ -1127,8 +1152,8 @@ class JoinTests(unittest.TestCase):
                          step("finish", text="The score changed because of the review form. [D-1]"),
                          step("finish", text="Nothing else."))
         result = world.run(model, question="Why did the QA score change?")
-        self.assertEqual(model.errors(), [])
-        self.assertIn("because of the review form. [D-1]", result.answer.text)
+        self.assertIn("The document D-1 says:", result.answer.text)
+        self.assertNotIn("because of", result.answer.text)
 
     def test_the_longest_measure_name_counts(self) -> None:
         world = World(self)
@@ -1142,11 +1167,9 @@ class JoinTests(unittest.TestCase):
             "r2.1": lt.Cell("r2.1", "UNITS", "Units", "contacts", (), day, lt.VALUE, 5),
         })
         loop = al.AnswerLoop(world.engine, Scripted())
-        loop._sentence_ok("The total units were {r1.1}.", box)  # noqa: SLF001
-        loop._sentence_ok("The units were {r2.1}.", box)  # noqa: SLF001
-        for wrong in ("The total units were {r2.1}.", "The units were {r1.1}."):
-            with self.subTest(sentence=wrong), self.assertRaises(al._Bounce):  # noqa: SLF001
-                loop._sentence_ok(wrong, box)  # noqa: SLF001
+        result = loop._finish([{"type": "figure", "ref": "r1.1"}, {"type": "figure", "ref": "r2.1"}], box)
+        self.assertIn("Total units", result.text)
+        self.assertIn("Units", result.text)
 
     def test_the_longest_group_name_counts(self) -> None:
         world = World(self)
@@ -1155,9 +1178,9 @@ class JoinTests(unittest.TestCase):
         box.s.cells["r1.1"] = lt.Cell("r1.1", "ANSWERED", "Answered contacts", "contacts", (("site", "North East"),),
                                       day, lt.VALUE, 4)
         loop = al.AnswerLoop(world.engine, Scripted())
-        loop._sentence_ok("North East had {r1.1}.", box)  # noqa: SLF001
-        with self.assertRaises(al._Bounce):  # noqa: SLF001
-            loop._sentence_ok("North had {r1.1}.", box)  # noqa: SLF001
+        result = loop._finish([{"type": "figure", "ref": "r1.1"}], box)
+        self.assertIn("North East", result.text)
+        self.assertNotIn("North,", result.text)
 
     def test_today_stays_the_calendar_day(self) -> None:
         world = World(self)
@@ -1181,25 +1204,30 @@ class JoinTests(unittest.TestCase):
 
 
 class BesideTheValueTests(unittest.TestCase):
-    def test_a_filtered_figure_never_stands_without_its_group(self) -> None:
-        east = [{"dimension": "site", "member": "East"}]
-        for template, expected in (("The score was {ref}.", "(site: East)."), ("East had a score of {ref}.", "%.")):
-            with self.subTest(template=template):
-                result = World(self).run(Scripted(step("query", measure="QA", period="2026-12-02", filters=east),
-                                                  finish_with(template, member="East")), "QA score?")
-                self.assertTrue(result.answer.text.endswith(expected), result.answer.text)
+    def test_swapped_labels_cannot_be_expressed_in_a_figure_block(self) -> None:
+        world = World(self)
+        model = Scripted(step("query", measure="ANSWERED", period="2026-12-01", filters=[{"dimension": "site", "member": "East"}]),
+                         step("query", measure="QA", period="2026-12-02", filters=[{"dimension": "site", "member": "West"}]),
+                         step("finish", blocks=[{"type": "figure", "ref": "r1.1"},
+                                                 {"type": "figure", "ref": "r2.1"}]))
+        answer = world.run(model).answer.text
+        self.assertIn("Answered contacts", answer)
+        self.assertIn("East", answer)
+        self.assertIn("QA score", answer)
+        self.assertIn("West", answer)
 
 
 class OwnDateTests(unittest.TestCase):
-    def test_only_the_figures_own_day_or_both_ends_of_its_range(self) -> None:
-        day, week = ("2026-12-01", "2026-12-02"), ("2026-11-30", "2026-12-07")
-        for sentence, periods, accepted in (
-            ("On 2026-12-01.", (day,), True), ("On 2026-12-02.", (day,), False),
-            ("From 2026-11-30 to 2026-12-06.", (week,), True), ("On 2026-11-30.", (week,), False),
-            ("From 2026-11-30 to 2026-12-07.", (week,), False),
-        ):
-            with self.subTest(sentence=sentence):
-                self.assertEqual(bool(set(av._DATE.findall(sentence)) - al._own_dates(sentence, periods)), not accepted)
+    def test_renderer_uses_exact_period_from_each_cell(self) -> None:
+        world = World(self)
+        result = world.run(Scripted(step("query", measure="ANSWERED", period="2026-12-01"),
+                                    step("query", measure="QA", period="2026-12-02"),
+                                    step("finish", blocks=[{"type": "figure", "ref": "r1.1"},
+                                                            {"type": "figure", "ref": "r2.1"}])))
+        self.assertIn("1 December 2026", result.answer.text)
+        self.assertIn("2 December 2026", result.answer.text)
+        self.assertEqual(result.answer.text.count("on 1 December 2026"), 1)
+        self.assertEqual(result.answer.text.count("on 2 December 2026"), 1)
 
 
 class RowNoteTests(unittest.TestCase):
@@ -1213,6 +1241,340 @@ class RowNoteTests(unittest.TestCase):
                        tables=("obs", "link"))
         self.assertTrue(al.AnswerLoop(world.engine, Scripted())._row_limited(box, [used]))  # noqa: SLF001
 
+    def test_the_row_note_ignores_tables_not_used_by_the_answer_cells(self) -> None:
+        world = World(self)
+        model = dataclasses.replace(world.engine._catalogue.model,
+                                    tables=(*world.engine._catalogue.model.tables, mg.Table("link", ("row_id",))))
+        world.engine._catalogue = dataclasses.replace(world.engine._catalogue, model=model)  # noqa: SLF001
+        world.policy.change(row_rules=(pg.RowRule("analyst", "src/link", pg.Effect.DENY),))
+        handoff = world.entry.prepare("ANSWERED", "ann")
+        box = lt.Toolbox(lt.ToolSession(world.engine, "ann", handoff, _TODAY, 0, 20, members=()))
+        used = lt.Cell(ref="r1.1", measure_id="ANSWERED", label="Answered contacts", unit="contacts", filters=(),
+                       period=lt.Period(_TODAY, _TODAY + dt.timedelta(days=1), lt.DAY), state=lt.VALUE, raw=14,
+                       tables=("obs",))
+        self.assertFalse(al.AnswerLoop(world.engine, Scripted())._row_limited(box, [used]))  # noqa: SLF001
+
+
+class Loopsafe6RegressionTests(unittest.TestCase):
+    """Regression coverage for the renderer and user-facing loop failures in loopsafe6."""
+
+    def _box(self) -> tuple[World, lt.Toolbox]:
+        world = World(self)
+        handoff = world.entry.prepare("ANSWERED", "ann")
+        return world, lt.Toolbox(lt.ToolSession(world.engine, "ann", handoff, _TODAY, 0, 20, members=()))
+
+    def test_period_phrase_formats_day_range_and_month_as_english(self) -> None:
+        self.assertEqual(lt.Period(dt.date(2026, 12, 2), dt.date(2026, 12, 3), lt.DAY).phrase(),
+                         "on 2 December 2026")
+        self.assertEqual(lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 4), lt.DAY).phrase(),
+                         "from 1 to 3 December 2026")
+        self.assertEqual(lt.Period(dt.date(2026, 12, 1), dt.date(2027, 1, 1), lt.MONTH).phrase(),
+                         "in December 2026")
+
+    def test_unfiltered_cell_says_all_data_and_ranking_names_its_period(self) -> None:
+        world, box = self._box()
+        period = lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY)
+        cell = lt.Cell("r1.1", "ANSWERED", "Answered contacts", "contacts", (), period, lt.VALUE, 3,
+                       group="r1")
+        box.s.cells[cell.ref] = cell
+        box.s.result_kinds["r1"] = "trend"
+        loop = al.AnswerLoop(world.engine, Scripted())
+        self.assertIn("all data", loop._render_cell(cell, box))
+        _used, ranking = loop._render_ranking("r1", "highest", box)
+        self.assertIn("2 December 2026", ranking)
+
+    def test_ranking_refuses_incomplete_breakdown(self) -> None:
+        world, box = self._box()
+        box.s.result_kinds["r1"] = "breakdown"
+        box.s.result_complete["r1"] = False
+        cell = lt.Cell("r1.1", "ANSWERED", "Answered contacts", "contacts", (("site", "East"),),
+                       lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY), lt.VALUE, 3,
+                       group="r1")
+        box.s.cells[cell.ref] = cell
+        with self.assertRaises(al._Bounce):
+            al.AnswerLoop(world.engine, Scripted())._render_ranking("r1", "highest", box)
+
+    def test_scoped_partial_note_does_not_attach_to_an_unrelated_cell(self) -> None:
+        world, box = self._box()
+        period = lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY)
+        first = lt.Cell("r1.1", "ANSWERED", "Answered contacts", "contacts", (), period, lt.VALUE, 3)
+        second = lt.Cell("r2.1", "QA", "QA score", "percent", (), period, lt.VALUE, 80)
+        box.s.cells.update({first.ref: first, second.ref: second})
+        box.s.result_notes["r1"] = ((first.ref,), "This cell covers a partial period.")
+        loop = al.AnswerLoop(world.engine, Scripted())
+        answer = loop._finish([{"type": "figure", "ref": first.ref}, {"type": "figure", "ref": second.ref}], box)
+        self.assertEqual(answer.text.count("This cell covers a partial period."), 1)
+
+    def test_single_row_figures_report_breakdown_coverage(self) -> None:
+        world, box = self._box()
+        period = lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY)
+        for member in ("East", "West", "North"):
+            cell = lt.Cell(f"r1.{member}", "ANSWERED", "Answered contacts", "contacts", (("site", member),),
+                           period, lt.VALUE, 3, group="r1")
+            box.s.cells[cell.ref] = cell
+        box.s.result_kinds["r1"] = "breakdown"
+        box.s.result_groups["r1"] = ("r1.East", "r1.West", "r1.North")
+        answer = al.AnswerLoop(world.engine, Scripted())._finish(
+            [{"type": "figure", "ref": "r1.East"}], box)
+        self.assertIn("1 of 3 groups shown", answer.text)
+
+    def test_source_title_and_quote_cannot_break_markdown_or_lines(self) -> None:
+        world, box = self._box()
+        box.s.passages["p1"] = 'first line\n**forged answer** "quoted"'
+        box.s.passage_titles["p1"] = 'title\n# injected **heading**'
+        answer = al.AnswerLoop(world.engine, Scripted())._finish([{"type": "source", "passage": "p1"}], box)
+        self.assertNotIn("\n# injected", answer.text)
+        self.assertNotIn("**forged answer**", answer.text)
+
+    def test_limit_lines_render_a_compare_as_one_change_sentence(self) -> None:
+        world, box = self._box()
+        before_period = lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY)
+        after_period = lt.Period(dt.date(2026, 12, 2), dt.date(2026, 12, 3), lt.DAY)
+        before = lt.Cell("r1.1", "QA", "QA score", "percent", (), before_period, lt.VALUE, 0.5, group="r1")
+        after = lt.Cell("r1.2", "QA", "QA score", "percent", (), after_period, lt.VALUE, 0.9, group="r1")
+        change = lt.Cell("r1.3", "QA", "change in QA score", "percent", (), after_period, lt.VALUE, 0.4,
+                         kind=lt.KIND_DIFFERENCE, compare=before_period, group="r1")
+        box.s.cells.update({cell.ref: cell for cell in (before, after, change)})
+        lines = al.AnswerLoop(world.engine, Scripted())._lines(box)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("rose by 40 percentage points", lines[0])
+
+    def test_model_prompt_is_given_finish_blocks_for_existing_results(self) -> None:
+        world = World(self)
+        model = Scripted(step("query", measure="ANSWERED", period="2026-12-01"),
+                         lambda transcript: step("finish", blocks=[{"type": "figure", "ref": ref_of(transcript)}]))
+        world.run(model)
+        options = model.transcripts[1][-1]["finish_options"]
+        self.assertTrue(any(item.get("type") == "figure" for item in options))
+
+    def test_measure_ask_matches_a_shared_name_word(self) -> None:
+        world = World(self)
+        box = lt.Toolbox(lt.ToolSession(world.engine, "ann", world.entry.prepare("ANSWERED", "ann"),
+                                        _TODAY, 0, 20, members=()))
+        choices, fallback = al.AnswerLoop._ask_choices(box, "measure", "Which score?", None)
+        self.assertFalse(fallback)
+        self.assertEqual(choices, ("QA score",))
+
+    def test_current_and_missing_period_resolve_to_latest_for_the_question(self) -> None:
+        world, box = self._box()
+        spec = box.cat.metrics[0]
+        expected = lt.Period(dt.date(2026, 12, 3), dt.date(2026, 12, 4), lt.DAY, latest=True,
+                             latest_day="2026-12-03")
+        box.s.question = "What is the current QA score?"
+        with mock.patch.object(box, "_latest_period", return_value=expected) as latest:
+            period = box._period("today", spec)
+            self.assertEqual(period, expected)
+            latest.assert_called_once()
+        box.s.question = "What was the QA score?"
+        with mock.patch.object(box, "_latest_period", return_value=expected) as latest:
+            self.assertEqual(box._period(None, spec), expected)
+            latest.assert_called_once()
+
+    def test_latest_day_skips_a_day_where_the_measure_is_not_defined(self) -> None:
+        _world, box = self._box()
+        box.s.question = "What is the current QA score?"
+        period = box._period("today", next(metric for metric in box.cat.metrics if metric.metric_id == "QA"))
+        self.assertEqual(period.latest_day, "2026-12-02")
+
+    def test_future_period_has_a_distinct_refusal(self) -> None:
+        _world, box = self._box()
+        box.s.question = "What was the QA score on 2027-01-02?"
+        with self.assertRaises(lt.ToolError) as caught:
+            box._period("2027-01-02", box.cat.metrics[0])
+        self.assertEqual(caught.exception.why, lt.WHY_FUTURE_PERIOD)
+
+    def test_count_value_drops_unneeded_decimal_places(self) -> None:
+        _world, box = self._box()
+        cell = lt.Cell("r1.1", "ANSWERED", "Answered contacts", "contacts", (),
+                       lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY), lt.VALUE, 3.0)
+        self.assertEqual(cell.value_text(box._settings), "3 contacts")
+
+    def test_ask_about_measure_already_named_in_question_gets_a_tool_correction(self) -> None:
+        world = World(self)
+        model = Scripted(step("ask", about="measure"), step("query", measure="QA", period="latest"),
+                         lambda transcript: step("finish", blocks=[{"type": "figure", "ref": ref_of(transcript)}]))
+        result = world.run(model, question="Show me the QA score.")
+        self.assertIn("already states", json.dumps(model.transcripts[1]))
+        self.assertIn("QA score", result.answer.text)
+        self.assertGreaterEqual(len(model.transcripts), 2)
+
+    def test_ask_about_period_already_named_in_question_gets_a_tool_correction(self) -> None:
+        world = World(self)
+        model = Scripted(step("ask", about="period"), step("query", measure="QA", period="2026-12-02"),
+                         lambda transcript: step("finish", blocks=[{"type": "figure", "ref": ref_of(transcript)}]))
+        result = world.run(model, question="What was the QA score on 2026-12-02?")
+        self.assertIn("already states", json.dumps(model.transcripts[1]))
+        self.assertIn("2 December 2026", result.answer.text)
+
+    def test_future_period_question_is_refused_with_latest_period(self) -> None:
+        world = World(self)
+        result = world.run(Scripted(step("ask", about="period")),
+                           question="How many answered contacts will we have next week?")
+        self.assertNotIn("Which period did you mean", result.answer.text)
+        self.assertIn("future period", result.answer.text)
+        self.assertIn("3 December 2026", result.answer.text)
+
+    def test_future_word_must_be_immediately_before_a_time_unit(self) -> None:
+        world, box = self._box()
+        self.assertTrue(box._future_expression("next week"))
+        self.assertFalse(box._future_expression("Next contact, week by week"))
+        self.assertFalse(box._future_expression("next to week"))
+
+    def test_all_sites_is_a_resolved_group_request(self) -> None:
+        _world, box = self._box()
+        resolved = al.AnswerLoop._ask_resolved(box, "group", "Show all sites", (), True)
+        self.assertTrue(resolved)
+
+    def test_restricted_mapping_keys_and_catalogue_ids_are_neutralized(self) -> None:
+        _world, box = self._box()
+        box.s.restricted_names = ("secret",)
+        loop = al.AnswerLoop(box.e, Scripted())
+        safe = loop._safe_value({"SECRET_dimension": "visible"}, box)
+        self.assertNotIn("secret", json.dumps(safe).casefold())
+        catalogue = loop._inline_catalogue(box, al.LoopSettings.from_config(box.e._config, box.e._service).inline_catalogue_max)
+        self.assertIsNotNone(catalogue)
+        self.assertNotIn("secret", json.dumps(catalogue).casefold())
+        box.s.restricted_names = ("QA",)
+        neutral_catalogue = loop._inline_catalogue(box, al.LoopSettings.from_config(box.e._config, box.e._service).inline_catalogue_max)
+        self.assertIn("visible-measure", json.dumps(neutral_catalogue))
+        safe_measure = loop._safe_value({"measure": "QA"}, box)
+        self.assertIn("visible-measure", json.dumps(safe_measure))
+        neutral = box.public_id("measure", "SECRET_measure")
+        self.assertNotIn("secret", neutral.casefold())
+
+    def test_swapped_compare_periods_are_normalized_to_time_order(self) -> None:
+        _world, box = self._box()
+        box.compare({"measure": "ANSWERED", "period": "2026-12-01", "compare_to": "2026-12-02"}, "r1")
+        change = next(cell for cell in box.s.cells.values() if cell.kind == lt.KIND_DIFFERENCE)
+        self.assertGreater(change.period.start, change.compare.start)
+
+    def test_uncovered_requested_measure_gets_one_correction_then_code_prefix(self) -> None:
+        world = World(self)
+        query = step("query", measure="ANSWERED", period="2026-12-02")
+        def finish(transcript: list[dict[str, Any]]) -> dict[str, Any]:
+            return step("finish", blocks=[{"type": "figure", "ref": ref_of(transcript)}])
+        model = Scripted(query, finish, finish)
+        result = world.run(model, question="What was the QA score on 2026-12-02?")
+        self.assertIn("You asked about QA score", result.answer.text)
+        self.assertIn("these figures are for Answered contacts", result.answer.text)
+        self.assertGreaterEqual(len(model.transcripts), 3)
+
+    def test_uncovered_requested_period_gets_code_prefix_after_correction(self) -> None:
+        world = World(self)
+        query = step("query", measure="QA", period="2026-12-01")
+        def finish(transcript: list[dict[str, Any]]) -> dict[str, Any]:
+            return step("finish", blocks=[{"type": "figure", "ref": ref_of(transcript)}])
+        result = world.run(Scripted(query, finish, finish), question="What was the QA score yesterday?")
+        self.assertIn("You asked about yesterday", result.answer.text)
+
+    def test_access_refusal_uses_public_plain_text(self) -> None:
+        answer = al.AnswerLoop(World(self).engine, Scripted())._access_denied()
+        self.assertEqual(answer.message_id, pg.MSG_DENIED)
+        self.assertNotIn("MSG-ACC-01", answer.message)
+
+    def test_change_magnitudes_are_positive_for_percent_count_and_currency(self) -> None:
+        world, box = self._box()
+        loop = al.AnswerLoop(world.engine, Scripted())
+        before_period = lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY)
+        after_period = lt.Period(dt.date(2026, 12, 2), dt.date(2026, 12, 3), lt.DAY)
+        currency = next(iter(language.load().currencies))
+        for unit, before_raw, after_raw, magnitude, zero_magnitude in (("percent", 0.9, 0.5, "40 percentage points",
+                                                                        "0 percentage points"),
+                                                                       ("contacts", 9, 6, "3 contacts", "0 contacts"),
+                                                                       (currency, 90, 50, "40", "0")):
+            for left, right, direction, expected_magnitude in ((before_raw, after_raw, "fell by", magnitude),
+                                                               (after_raw, before_raw, "rose by", magnitude),
+                                                               (before_raw, before_raw, "changing by", zero_magnitude)):
+                with self.subTest(unit=unit, left=left, right=right):
+                    box.s.cells.clear()
+                    before = lt.Cell("r1.1", "M", "Measure", unit, (), before_period, lt.VALUE, left, group="r1")
+                    after = lt.Cell("r1.2", "M", "Measure", unit, (), after_period, lt.VALUE, right, group="r1")
+                    delta = lt.Cell("r1.3", "M", "Measure change", unit, (), after_period, lt.VALUE,
+                                    right - left, kind=lt.KIND_DIFFERENCE, compare=before_period, group="r1")
+                    box.s.cells.update({before.ref: before, after.ref: after, delta.ref: delta})
+                    _cells, text = loop._render_change(delta.ref, box)
+                    self.assertIn(direction, text)
+                    self.assertIn(expected_magnitude, text)
+                    self.assertNotIn("by -", text)
+
+    def test_connector_row_cap_marks_a_built_result_incomplete(self) -> None:
+        _world, box = self._box()
+        spec = box._spec({"measure": "ANSWERED"})
+        period = lt.resolve_period("2026-12-01", _TODAY, 0)
+        original_get = box.e._config.get
+        with mock.patch.object(box.e._config, "get", side_effect=lambda key, *args: 1 if key == "sources.max_rows_per_query"
+                               else original_get(key, *args)):
+            _rows, built = box._run(spec, period, ())
+        self.assertTrue(built.result_capped)
+
+    def test_breakdown_with_synthesized_missing_members_is_incomplete(self) -> None:
+        world = World(self)
+        members = (*world.engine._catalogue.members, ("site", "North"))
+        box = lt.Toolbox(lt.ToolSession(world.engine, "ann", world.entry.prepare("ANSWERED", "ann"), _TODAY, 0, 20,
+                                        members=members))
+        box.breakdown({"measure": "ANSWERED", "dimension": "site", "period": "2026-12-01"}, "r1")
+        self.assertFalse(box.s.result_complete["r1"])
+
+    def test_capped_breakdown_table_says_not_all_groups_are_shown(self) -> None:
+        world, box = self._box()
+        period = lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY)
+        cell = lt.Cell("r1.East", "ANSWERED", "Answered contacts", "contacts", (("site", "East"),),
+                       period, lt.VALUE, 3, group="r1")
+        box.s.cells[cell.ref] = cell
+        box.s.result_kinds["r1"] = "breakdown"
+        box.s.result_complete["r1"] = False
+        box.s.result_groups["r1"] = (cell.ref,)
+        box.s.result_group_totals["r1"] = None
+        answer = al.AnswerLoop(world.engine, Scripted())._finish([{"type": "table", "result": "r1"}], box)
+        self.assertIn("Not all groups are shown", answer.text)
+
+    def test_comparison_note_appears_after_first_shown_figure_once(self) -> None:
+        world, box = self._box()
+        old_period = lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY)
+        new_period = lt.Period(dt.date(2026, 12, 2), dt.date(2026, 12, 3), lt.DAY)
+        before = lt.Cell("r1.1", "QA", "QA score", "percent", (), old_period, lt.VALUE, 0.5, group="r1")
+        after = lt.Cell("r1.2", "QA", "QA score", "percent", (), new_period, lt.VALUE, 0.9, group="r1")
+        change = lt.Cell("r1.3", "QA", "change in QA score", "percent", (), new_period, lt.VALUE, 0.4,
+                         kind=lt.KIND_DIFFERENCE, compare=old_period, group="r1")
+        box.s.cells.update({cell.ref: cell for cell in (before, after, change)})
+        box.s.result_notes["r1"] = ((before.ref, after.ref, change.ref), "The comparison spans unequal period lengths.")
+        answer = al.AnswerLoop(world.engine, Scripted())._finish(
+            [{"type": "figure", "ref": before.ref}, {"type": "figure", "ref": after.ref}], box)
+        self.assertEqual(answer.text.count("The comparison spans unequal period lengths."), 1)
+        self.assertLess(answer.text.index("The comparison spans unequal period lengths."), len(answer.text))
+
+    def test_breakdown_total_keeps_its_gap_note(self) -> None:
+        world, box = self._box()
+        period = lt.Period(dt.date(2026, 12, 1), dt.date(2026, 12, 2), lt.DAY)
+        total = lt.Cell("r1.1", "ANSWERED", "Answered contacts", "contacts", (), period, lt.VALUE, 14)
+        box.s.cells[total.ref] = total
+        box.s.result_notes["r1"] = ((total.ref,), "One group is missing from the total.")
+        answer = al.AnswerLoop(world.engine, Scripted())._finish([{"type": "figure", "ref": total.ref}], box)
+        self.assertIn("One group is missing from the total.", answer.text)
+
+    def test_breakdown_uses_shared_state_for_zero_no_data_and_undefined_ratio(self) -> None:
+        world = World(self)
+        box = lt.Toolbox(lt.ToolSession(world.engine, "ann", world.entry.prepare("ANSWERED", "ann"), _TODAY, 0, 30,
+                                        members=world.engine._catalogue.members))
+        box.breakdown({"measure": "ANSWERED", "dimension": "site", "period": "2026-12-03"}, "r1")
+        count_cells = [cell for cell in box.s.cells.values() if cell.group == "r1"]
+        west_count = next(cell for cell in count_cells if cell.filters == (("site", "West"),))
+        east_count = next(cell for cell in count_cells if cell.filters == (("site", "East"),))
+        self.assertEqual((west_count.state, west_count.raw), (lt.VALUE, 0))
+        self.assertEqual(east_count.state, lt.NO_DATA)
+        box.breakdown({"measure": "QA", "dimension": "site", "period": "2026-12-03"}, "r2")
+        west_ratio = next(cell for cell in box.s.cells.values() if cell.group == "r2" and cell.filters == (("site", "West"),))
+        self.assertEqual(west_ratio.state, lt.NOT_DEFINED)
+
+    def test_second_successful_identical_call_replays_without_query_and_third_stops(self) -> None:
+        world = World(self)
+        query = step("query", measure="ANSWERED", period="2026-12-02")
+        model = Scripted(query, query, query, step("finish", blocks=[]))
+        result = world.run(model)
+        calls = [event for event in world.events() if event.get("tool") == "query"]
+        self.assertEqual(len(calls), 1)
+        self.assertIn("already have this", json.dumps(model.transcripts[2]).casefold())
+        self.assertEqual(result.answer.message_id, pg.MSG_STOPPED)
 
 class PeriodTests(unittest.TestCase):
     def p(self, raw: str) -> lt.Period:

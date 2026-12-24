@@ -54,6 +54,82 @@ def _make_guard_and_audit(tmp_dir: Path) -> tuple[ConfigService, EgressGuard, Au
 
 
 class TestModelAdapter(unittest.TestCase):
+    def test_deadline_closes_request_before_headers_and_releases_waiting_call(self) -> None:
+        import http.server
+
+        entered = threading.Event()
+        times: dict[str, float] = {}
+        response_body = json.dumps({"choices": [{"message": {"content": json.dumps(
+            {"intent": "metric_query", "confidence": "high"})}}]}).encode("utf-8")
+
+        class _HeaderStallHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                request = json.loads(self.rfile.read(length))
+                prompt = request["messages"][1]["content"]
+                if prompt == "first call held before headers":
+                    entered.set()
+                    try:
+                        self.connection.settimeout(10.0)
+                        self.connection.recv(1)
+                        times["client_closed"] = time.monotonic()
+                    except OSError:
+                        times["client_closed"] = time.monotonic()
+                    return
+                times["second_handler"] = time.monotonic()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response_body)))
+                self.end_headers()
+                self.wfile.write(response_body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _HeaderStallHandler)
+        port = server.server_address[1]
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                service, guard, audit = _make_guard_and_audit(Path(tmp))
+                slot = ModelSlotConfig(
+                    slot_name="slot_a", engine_type="bundled_llama_cpp", endpoint_url=f"http://127.0.0.1:{port}",
+                    model_id="qwen2.5-0.5b", ctx_size=1024, temperature=0.0, max_tokens=64,
+                    request_timeout_sec=10.0, malformed_output_retries=0, pending_limit=2, max_concurrent_requests=1,
+                )
+                adapter = LocalModelAdapter(slot, guard, audit_store=audit, config_service=service)
+                results: dict[str, Any] = {}
+                first_deadline = time.monotonic() + 3.0
+
+                def call(prompt: str, deadline: float, key: str) -> None:
+                    try:
+                        results[key] = adapter.complete_json(prompt, {"intent", "confidence"}, deadline=deadline)
+                    except Exception as exc:  # recorded for assertions in the parent thread
+                        results[key] = exc
+                    finally:
+                        times[key + "_finished"] = time.monotonic()
+
+                first = threading.Thread(target=call, args=("first call held before headers", first_deadline, "first"), daemon=True)
+                first.start()
+                self.assertTrue(entered.wait(1.0))
+                second = threading.Thread(target=call, args=("second waiting call", time.monotonic() + 10.0, "second"), daemon=True)
+                second.start()
+                first.join(5.0)
+                second.join(5.0)
+                self.assertFalse(first.is_alive())
+                self.assertFalse(second.is_alive())
+                self.assertIsInstance(results.get("first"), ModelDeadlineError)
+                second_result = results.get("second")
+                self.assertIsInstance(second_result, dict)
+                self.assertEqual(second_result["parsed"]["intent"], "metric_query")
+                self.assertLessEqual(times["first_finished"], first_deadline + 0.25)
+                self.assertLess(times["client_closed"], times["second_handler"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=2.0)
+
     def test_f4_halt_before_the_release_decision_discards_result_and_writes_no_ok_status(self) -> None:
         from autorag.engine.egress_guard import EgressBlockedError
 

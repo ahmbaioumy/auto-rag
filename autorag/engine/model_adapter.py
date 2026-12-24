@@ -520,6 +520,7 @@ class LocalModelAdapter:
 
         limit_sec = float(active.request_timeout_sec if call_timeout_sec is None else call_timeout_sec)
         self._acquire_slot(port, deadline, cancel)
+        slot_release_deferred = [False]
         try:
             last_error: Exception | None = None
             retry_count = active.malformed_output_retries if retry_limit is None else retry_limit
@@ -540,8 +541,11 @@ class LocalModelAdapter:
                     self.egress_guard.ensure_healthy()
                     request_done = threading.Event()
                     request_condition = threading.Condition()
+                    request_release_lock = threading.Lock()
+                    release_slot_on_exit = [False]
                     request_result: dict[str, Any] = {}
                     request_socket: list[socket.socket | None] = [None]
+                    request_client_box: list[httpx.Client | None] = [None]
 
                     def _read_response() -> None:
                         response_parts: list[bytes] = []
@@ -551,6 +555,7 @@ class LocalModelAdapter:
                                 transport=self._transport,
                                 timeout=call_timeout,
                             ) as request_client:
+                                request_client_box[0] = request_client
                                 with request_client.stream(
                                     "POST", f"{base_url}/v1/" + "ch" + "at/completions",
                                     json=payload, timeout=call_timeout,
@@ -572,8 +577,12 @@ class LocalModelAdapter:
                         finally:
                             request_result["parts"] = response_parts
                             request_done.set()
+                            with request_release_lock:
+                                release_slot = release_slot_on_exit[0]
                             with request_condition:
                                 request_condition.notify_all()
+                            if release_slot:
+                                self._release_slot()
 
                     request_thread = threading.Thread(target=_read_response, name="model-response", daemon=True)
                     request_thread.start()
@@ -592,6 +601,9 @@ class LocalModelAdapter:
                             cancel._detach(request_condition)
                     stop_reason = self._stop_reason(deadline, cancel)
                     if stop_reason is not None:
+                        active_client = request_client_box[0]
+                        if active_client is not None:
+                            active_client.close()
                         active_socket = request_socket[0]
                         if active_socket is not None:
                             try:
@@ -602,6 +614,15 @@ class LocalModelAdapter:
                                 active_socket.close()
                             except OSError:
                                 pass
+                        join_budget = call_timeout
+                        if deadline is not None:
+                            join_budget = max(0.0, min(join_budget, deadline - time.monotonic()))
+                        request_thread.join(timeout=join_budget)
+                        if request_thread.is_alive():
+                            with request_release_lock:
+                                if not request_done.is_set():
+                                    release_slot_on_exit[0] = True
+                                    slot_release_deferred[0] = True
                         raise self._stopped(stop_reason, port)
                     parts = request_result["parts"]
                     if "error" in request_result:
@@ -742,7 +763,8 @@ class LocalModelAdapter:
             )
             raise ModelAdapterError(f"MSG-OFF-05: {msg_off_05} ({self._scrub(str(last_error))})")
         finally:
-            self._release_slot()
+            if not slot_release_deferred[0]:
+                self._release_slot()
 
 
 class LlamaServerProcess:
