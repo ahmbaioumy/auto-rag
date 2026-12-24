@@ -23,7 +23,8 @@ _LOCK = threading.Lock()
 def _parsed_once(cache: dict[Path, tuple[tuple[str], Any]], path: Path, build: Callable[[str], Any]) -> Any:
     """Read the file every time; run `build` on its text only when the bytes differ from the last time. A failed build stores
     nothing. The result is the stored object itself: read it, never change it, hand out `own_copy` of it."""
-    data = path.read_bytes()
+    with path.open("rb") as handle:  # opened here, so a failing read of a store file (`Path.read_bytes`) cannot reach the texts
+        data = handle.read()
     stamp = (hashlib.sha256(data).hexdigest(),)
     with _LOCK:
         cached = cache.get(path)
