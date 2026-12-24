@@ -57,6 +57,9 @@ CLAIM_EXTREME, CLAIM_CITATION, CLAIM_CAUSE, CLAIM_PERIOD = "extreme", "citation"
 _ROW_LIMITED = "MSG-SEM-16"
 _REF = re.compile(r"\{(r\d+\.\d+)\}")
 _BRACES = re.compile(r"[{}]")
+_SENTENCE_END = (".", "!", "?")
+# citation markers that open a piece and are not the subject of what follows ("... form. [D-1] The next ...")
+_TRAILING_CITATION = re.compile(r"(?:\s*\[[^\[\]]+\])+[.!?]?(?=\s*$|\s+[^a-z\s])")
 _LIMIT_STEPS, _LIMIT_TIME, _LIMIT_QUERIES = "answer.max_llm_calls_per_question", "conversation.max_answer_sec", \
     "answer.max_queries_per_question"
 _LIMIT_THOUGHT = "answer.max_thought_chars"
@@ -295,6 +298,20 @@ def _message(message_id: str, **fields: str) -> str:
 
 def _has(words: Sequence[str], text: str) -> list[tuple[int, int]]:
     return language.phrase_spans(text, words)
+
+
+def _sentences(text: str) -> list[str]:
+    """The verifier's sentence split, with a citation written after the full stop kept in the sentence before it."""
+    out: list[str] = []
+    for piece in av._SENTENCE.split(text):  # noqa: SLF001 - the verifier's own sentence split
+        piece = piece.strip()
+        found = _TRAILING_CITATION.match(piece) if out and out[-1].endswith(_SENTENCE_END) else None
+        if found:
+            out[-1] = f"{out[-1]} {found.group(0).strip()}"
+            piece = piece[found.end():].strip()
+        if piece:
+            out.append(piece)
+    return out
 
 
 class AnswerLoop:
@@ -607,18 +624,13 @@ class AnswerLoop:
         cited_passage = any(f"[{passage}]" in text for passage in box.s.passages)
         if box.s.unknown_measure_error is not None and not refs and not cited_passage:
             return ae.Answer(KIND, text=box.s.unknown_measure_error)
-        text, fixed_sentences = self._state_safe_text(text, cells)
-        names = self._names(box)
-        prose = self._blank_periods(text, cells)
-        for fixed in fixed_sentences:
-            prose = prose.replace(fixed, " ")
-        prose = self._blank(prose, names)
+        text, written = self._state_safe_text(text, cells)  # `written`: the sentences that are still the model's own
+        prose = self._blank("\n".join(self._blank_periods(sentence, cells) for sentence in written), self._names(box))
         for passage in box.s.passages:  # a citation of a searched passage is no figure ("[D-1]")
             prose = prose.replace(f"[{passage}]", " ")
         cited: set[str] = set()
-        for sentence in av._SENTENCE.split(text):  # noqa: SLF001 - the verifier's own sentence split
-            if sentence.strip():
-                cited |= self._sentence_ok(sentence, box)
+        for sentence in written:
+            cited |= self._sentence_ok(sentence, box)
         if re.search(r"\d", prose) or any(ch.isnumeric() for ch in prose) or av._patterns().number_words.search(prose):  # noqa: SLF001
             raise _Bounce(_message(MSG_NUMBER))
         used = [cells[r] for r in dict.fromkeys(refs)]
@@ -667,20 +679,22 @@ class AnswerLoop:
         blanked = _REF.sub(" ", text)
         return language.blank(blanked, language.phrase_spans(blanked, names))
 
-    def _state_safe_text(self, text: str, cells: Mapping[str, lt.Cell]) -> tuple[str, tuple[str, ...]]:
-        """Replace every model sentence that cites an unavailable cell with code-authored cell statements."""
-        safe: list[str] = []
-        fixed: list[str] = []
-        for sentence in av._SENTENCE.split(text):  # noqa: SLF001 - use the verifier's sentence boundaries
+    def _state_safe_text(self, text: str, cells: Mapping[str, lt.Cell]) -> tuple[str, list[str]]:
+        """(answer text, the model's own sentences): every sentence that cites an unavailable cell is replaced by the code's
+        statement of that cell. A text without such a cell stays as the model wrote it."""
+        shown: list[str] = []
+        written: list[str] = []
+        replaced = False
+        for sentence in _sentences(text):
             refs = tuple(dict.fromkeys(_REF.findall(sentence)))
             unavailable = [cells[ref] for ref in refs if cells[ref].state in (lt.NO_DATA, lt.NOT_DEFINED, lt.MASKED)]
             if unavailable:
-                statements = tuple(cell.statement(self._settings) for cell in unavailable)
-                safe.extend(statements)
-                fixed.extend(statements)
-            elif sentence.strip():
-                safe.append(sentence.strip())
-        return "\n".join(safe), tuple(fixed)
+                replaced = True
+                shown.extend(cell.statement(self._settings) for cell in unavailable)
+            else:
+                shown.append(sentence)
+                written.append(sentence)
+        return ("\n".join(shown) if replaced else text), written
 
     @staticmethod
     def _cell_periods(cell: lt.Cell) -> tuple[tuple[str, str], ...]:
@@ -690,15 +704,13 @@ class AnswerLoop:
         return tuple(period for period in periods if period is not None)
 
     @classmethod
-    def _blank_periods(cls, text: str, cells: Mapping[str, lt.Cell]) -> str:
-        blanked: list[str] = []
-        for sentence in av._SENTENCE.split(text):  # noqa: SLF001 - same boundaries as claim checks
-            refs = tuple(dict.fromkeys(_REF.findall(sentence)))
-            periods = tuple(period for ref in refs for period in cls._cell_periods(cells[ref]))
-            dates = [match.group(0) for match in av._DATE.finditer(sentence)  # noqa: SLF001
-                     if any(av._period_ok(match.group(0), period) for period in periods)]  # noqa: SLF001
-            blanked.append(language.blank(sentence, language.phrase_spans(sentence, dates)))
-        return "\n".join(blanked)
+    def _blank_periods(cls, sentence: str, cells: Mapping[str, lt.Cell]) -> str:
+        """The sentence without the dates that are exactly a period of a cell it refers to."""
+        refs = tuple(dict.fromkeys(_REF.findall(sentence)))
+        periods = tuple(period for ref in refs for period in cls._cell_periods(cells[ref]))
+        dates = [match.group(0) for match in av._DATE.finditer(sentence)  # noqa: SLF001
+                 if any(av._period_ok(match.group(0), period) for period in periods)]  # noqa: SLF001
+        return language.blank(sentence, language.phrase_spans(sentence, dates))
 
     def _sentence_ok(self, sentence: str, box: lt.Toolbox) -> set[str]:
         """LOOP-SPEC 3: the claim words of one sentence against the cells it refers to. Returns the passage ids it cites."""
@@ -723,14 +735,22 @@ class AnswerLoop:
                for match in av._patterns().month.finditer(bare)):  # noqa: SLF001
             raise no(CLAIM_PERIOD)
 
-        if _has(language.load().all_scope_words, bare) and (not cells or any(c.filters for c in cells)):
-            raise no(CLAIM_ALL_SCOPE)
         measure_ids = {cell.measure_id for cell in cells}
+        owners: dict[str, set[str]] = {}
         for metric in box.cat.metrics:  # only names visible to this principal can be checked
-            if not box._visible(metric):  # noqa: SLF001
-                continue
-            if _has([metric.name, *metric.aliases], bare) and (len(measure_ids) > 1 or
-                    any(cell.measure_id != metric.metric_id for cell in cells)):
+            if box._visible(metric):  # noqa: SLF001
+                for name in (metric.name, *metric.aliases):
+                    if name and name.strip():
+                        owners.setdefault(name.strip().casefold(), set()).add(metric.metric_id)
+        # longest name first: "total units" is never also read as "units"
+        named_measures = [(span, owners.get(bare[span[0]:span[1]].casefold(), set()))
+                          for span in language.phrase_spans(bare, owners)]
+        # a word inside the referenced measure's own name ("total" in "total units") is no claim about all groups
+        scope_text = language.blank(bare, [span for span, ids in named_measures if ids & measure_ids])
+        if _has(language.load().all_scope_words, scope_text) and (not cells or any(c.filters for c in cells)):
+            raise no(CLAIM_ALL_SCOPE)
+        for _span, ids in named_measures:  # a measure named in the sentence must be the measure of every referenced figure
+            if len(measure_ids) > 1 or not measure_ids <= ids:
                 raise no(CLAIM_MEASURE)
         visible_members: set[str] = set()
         for dimension_id, member in box.s.members:
@@ -741,9 +761,9 @@ class AnswerLoop:
             visible_members.add(member)
         named = visible_members | {v for c in box.s.cells.values() for _, v in c.filters}
         groups_differ = len({cell.filters for cell in cells}) > 1
-        for member in named:
-            if _has([member], bare) and (groups_differ or
-                    any(member not in dict(cell.filters).values() for cell in cells)):
+        for start, end in language.phrase_spans(bare, named):  # longest first: "North East" is never also "North"
+            member = bare[start:end].casefold()
+            if groups_differ or any(member not in {value.casefold() for _, value in cell.filters} for cell in cells):
                 raise no(CLAIM_GROUP)
         reference_order_words = tuple(_loop_text(key) for key in (
             "LOOP-REFERENCE-FIRST", "LOOP-REFERENCE-LATTER", "LOOP-REFERENCE-RESPECTIVELY"))
@@ -839,6 +859,7 @@ class AnswerLoop:
         tables = {table for metric in box.cat.metrics if metric.metric_id in used_ids
                   for table in mb.dependencies(metric, box.cat.model, source_id=box.cat.source_id,
                                                declared=box.cat.parameters).tables}
+        tables |= {table for cell in used for table in cell.tables}  # also what a filter or grouping joined in
         return any(not pg.lets_every_row(box._row_filter(t)) for t in tables)  # noqa: SLF001
 
     def _release(self, out: ae.Answer, handoff: Any, session: lt.ToolSession) -> ae.Answer:

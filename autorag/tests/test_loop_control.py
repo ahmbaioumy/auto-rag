@@ -353,7 +353,7 @@ class HappyPathTests(unittest.TestCase):
         world.run(model, question="How did we do?")
         available = model.transcripts[0][1]["available"]
         self.assertEqual([item["id"] for item in available["measures"]], ["ANSWERED"])
-        self.assertEqual(available["periods"][-1], "latest")
+        self.assertIn("latest day with data", available["periods"])
 
     def test_progress_callback_reports_the_current_loop_step(self) -> None:
         world = World(self)
@@ -1103,6 +1103,86 @@ class ThinkingTests(unittest.TestCase):
                                       step("finish", text="{r1.1}", thought="done")), thinking=policy)
         self.assertEqual(dropped.thoughts, "")
         self.assertIsNone(dropped.answer.message_id)
+
+
+class JoinTests(unittest.TestCase):
+    """loop-ci4: citation after the full stop, overlapping names, today, table names with a schema."""
+
+    def _box(self, world: World, metrics: tuple[mb.MetricSpec, ...] = (), members: tuple[tuple[str, str], ...] = ()) -> lt.Toolbox:
+        if metrics:
+            world.engine._catalogue = dataclasses.replace(world.engine._catalogue, metrics=metrics)  # noqa: SLF001
+        handoff = world.entry.prepare("ANSWERED", "ann")
+        return lt.Toolbox(lt.ToolSession(world.engine, "ann", handoff, _TODAY, 0, 20, members=members))
+
+    def test_a_citation_after_the_full_stop_belongs_to_the_sentence_before(self) -> None:
+        world = World(self)
+        model = Scripted(step("search_documents", text="review form"),
+                         step("finish", text="The score changed because of the review form. [D-1]"),
+                         step("finish", text="Nothing else."))
+        result = world.run(model, question="Why did the QA score change?")
+        self.assertEqual(model.errors(), [])
+        self.assertIn("because of the review form. [D-1]", result.answer.text)
+
+    def test_the_longest_measure_name_counts(self) -> None:
+        world = World(self)
+        metrics = (mb.MetricSpec("UNITS", "v", "SUM(answered)", None, ("units",), "contacts", "Units"),
+                   mb.MetricSpec("TOTAL", "v", "SUM(points)", None, ("total units",), "contacts", "Total units"))
+        box = self._box(world, metrics)
+        day = lt.Period(dt.date(2026, 12, 2), dt.date(2026, 12, 3), lt.DAY)
+        east = (("site", "East"),)
+        box.s.cells.update({
+            "r1.1": lt.Cell("r1.1", "TOTAL", "Total units", "contacts", east, day, lt.VALUE, 4),
+            "r2.1": lt.Cell("r2.1", "UNITS", "Units", "contacts", (), day, lt.VALUE, 5),
+        })
+        loop = al.AnswerLoop(world.engine, Scripted())
+        loop._sentence_ok("The total units were {r1.1}.", box)  # noqa: SLF001
+        loop._sentence_ok("The units were {r2.1}.", box)  # noqa: SLF001
+        for wrong in ("The total units were {r2.1}.", "The units were {r1.1}."):
+            with self.subTest(sentence=wrong), self.assertRaises(al._Bounce):  # noqa: SLF001
+                loop._sentence_ok(wrong, box)  # noqa: SLF001
+
+    def test_the_longest_group_name_counts(self) -> None:
+        world = World(self)
+        box = self._box(world, members=(("site", "North"), ("site", "North East")))
+        day = lt.Period(dt.date(2026, 12, 2), dt.date(2026, 12, 3), lt.DAY)
+        box.s.cells["r1.1"] = lt.Cell("r1.1", "ANSWERED", "Answered contacts", "contacts", (("site", "North East"),),
+                                      day, lt.VALUE, 4)
+        loop = al.AnswerLoop(world.engine, Scripted())
+        loop._sentence_ok("North East had {r1.1}.", box)  # noqa: SLF001
+        with self.assertRaises(al._Bounce):  # noqa: SLF001
+            loop._sentence_ok("North had {r1.1}.", box)  # noqa: SLF001
+
+    def test_today_stays_the_calendar_day(self) -> None:
+        world = World(self)
+        box = self._box(world)
+        period = box._period("today", box.cat.metrics[0])  # noqa: SLF001
+        self.assertEqual(period.bounds, (_TODAY, _TODAY + dt.timedelta(days=1)))
+
+    def test_row_rule_is_read_with_the_schema_of_a_planned_table(self) -> None:
+        world = World(self)
+        box = self._box(world)
+        model = dataclasses.replace(box.cat.model, tables=(*box.cat.model.tables, mg.Table("dbo.link", ("row_id",))))
+        world.engine._catalogue = dataclasses.replace(world.engine._catalogue, model=model)  # noqa: SLF001
+        world.policy.change(row_rules=(pg.RowRule("analyst", "src/dbo/link", pg.Effect.DENY),))
+        box = self._box(world)
+        joined = parse_one("SELECT SUM(o.answered) AS value FROM obs AS o JOIN dbo.link AS l ON o.row_id = l.row_id")
+        built = mb.Built(mg.Decision(True, plan=joined), {}, ())
+        required = mb.Dependencies(("src/obs/answered",), ("obs",), ("obs",))
+        with mock.patch.object(mb, "dependencies", return_value=required), mock.patch.object(mb, "build", return_value=built):
+            with self.assertRaises(lt.ToolError):
+                box._plan(box.cat.metrics[0], lt.Period(_TODAY, _TODAY + dt.timedelta(days=1), "day"), ())  # noqa: SLF001
+
+
+class RowNoteTests(unittest.TestCase):
+    def test_the_row_note_sees_a_table_that_only_the_plan_joined(self) -> None:
+        world = World(self)
+        world.policy.change(row_rules=(pg.RowRule("analyst", "src/link", pg.Effect.DENY),))
+        handoff = world.entry.prepare("ANSWERED", "ann")
+        box = lt.Toolbox(lt.ToolSession(world.engine, "ann", handoff, _TODAY, 0, 20, members=()))
+        used = lt.Cell(ref="r1.1", measure_id="ANSWERED", label="Answered contacts", unit="contacts", filters=(),
+                       period=lt.Period(_TODAY, _TODAY + dt.timedelta(days=1), lt.DAY), state=lt.VALUE, raw=14,
+                       tables=("obs", "link"))
+        self.assertTrue(al.AnswerLoop(world.engine, Scripted())._row_limited(box, [used]))  # noqa: SLF001
 
 
 class PeriodTests(unittest.TestCase):

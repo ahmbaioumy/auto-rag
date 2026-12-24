@@ -97,6 +97,11 @@ def _named_periods() -> dict[str, tuple[str, int]]:
     }
 
 
+def _planned_tables(plan: exp.Expression) -> dict[str, exp.Table]:
+    """Every table of a plan under its model name (with its schema, when it has one)."""
+    return {".".join(part for part in (t.catalog, t.db, t.name) if part): t for t in plan.find_all(exp.Table)}
+
+
 class ToolError(Exception):
     """A tool call the model may correct: `why` is a protocol token (unknown_measure, overlap ...) or a catalogue id."""
 
@@ -258,6 +263,7 @@ class Cell:
     newest: str = ""  # the newest day with data of the measure's table, ISO
     certificate: str = ""
     shown: str = ""  # a masked value as released
+    tables: tuple[str, ...] = ()  # every table the reading plan of this cell touched
 
     def claim(self) -> av.ClaimRecord:
         """The cell as a claim of the existing verifier (second check, LOOP-SPEC 8)."""
@@ -446,8 +452,11 @@ class Toolbox:
                        for unit in _language_unit_spellings(DAY)}
         month_phrases = {f"{word} {unit}".casefold() for word in words.latest_words
                          for unit in _language_unit_spellings(MONTH)}
-        day_with_data = str(loop_string_values.load()["LOOP-PERIOD-LATEST"]).casefold()
-        if spec is not None and normalized in latest | day_phrases | month_phrases | {day_with_data}:
+        strings = loop_string_values.load()
+        day_phrases.add(str(strings["LOOP-PERIOD-LATEST"]).casefold())
+        month_phrases.add(str(strings["LOOP-PERIOD-LATEST-MONTH"]).casefold())
+        # a named period ("today" is also in the list of latest words) always stays the calendar period
+        if spec is not None and normalized not in _named_periods() and normalized in latest | day_phrases | month_phrases:
             unit = MONTH if normalized in month_phrases else DAY
             period = self._latest_period(spec, filters, unit)
         else:
@@ -482,7 +491,7 @@ class Toolbox:
         plan = built.decision.plan
         tables = {table.name: table for table in self.cat.model.tables}
         latest_days: list[_dt.date] = []
-        plan_tables = {table.name: table for table in plan.find_all(exp.Table)}
+        plan_tables = _planned_tables(plan)
         for table_name in required.fact_tables:
             table = tables.get(table_name)
             source = plan_tables.get(table_name)
@@ -545,7 +554,7 @@ class Toolbox:
             raise ToolError(WHY_CANNOT_PLAN)
         if not self._visible(spec) or (built.resources and not self.e._gate.check(self.s.principal_id, built.resources).allowed):  # noqa: SLF001
             raise ToolError(WHY_UNKNOWN_MEASURE)
-        plan_tables = {table.name for table in built.decision.plan.find_all(exp.Table)} if built.decision.plan else set()
+        plan_tables = _planned_tables(built.decision.plan) if built.decision.plan else {}
         if any(pg.lets_no_row(self._row_filter(table)) for table in plan_tables):
             raise ToolError(WHY_UNKNOWN_MEASURE)
         if check_freshness:
@@ -621,7 +630,8 @@ class Toolbox:
         cell = Cell(ref=f"{ref}.{index}", measure_id=spec.metric_id, label=self.e._clean(spec.name or spec.metric_id),  # noqa: SLF001
                     unit=spec.unit, filters=tuple((f.dimension, f.value) for f in filters), period=period, state=state, raw=raw,
                     group=group, newest=period.latest_day or self._newest(built),
-                    certificate=str(built.certificate.get("certificate_id", "")), shown=shown)
+                    certificate=str(built.certificate.get("certificate_id", "")), shown=shown,
+                    tables=tuple(_planned_tables(built.decision.plan)) if built.decision.plan else ())
         self.s.cells[cell.ref] = cell
         return cell
 
@@ -693,7 +703,7 @@ class Toolbox:
         diff = Cell(ref=f"{ref}.{len([k for k in self.s.cells if k.startswith(f'{ref}.')]) + 1}", measure_id=spec.metric_id,
                     label=_message(MSG_CHANGE, measure=now.label), unit=spec.unit, filters=now.filters, period=current,
                     state=VALUE if both else NO_DATA, raw=(as_decimal(now.raw) - as_decimal(before.raw)) if both else None,
-                    kind=KIND_DIFFERENCE, compare=other, group=ref, newest=now.newest, certificate=now.certificate)
+                    kind=KIND_DIFFERENCE, compare=other, group=ref, newest=now.newest, certificate=now.certificate, tables=now.tables)
         self.s.cells[diff.ref] = diff
         notes = [_message(MSG_LENGTHS)] if note else []
         self.s.notes += notes
