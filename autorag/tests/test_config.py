@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import hashlib
 import unittest
 from pathlib import Path
 
@@ -21,7 +22,16 @@ KIT_CONFIG_DIR = (
 )
 
 
+
+def _metadata(section: str, key: str) -> dict:
+    """The declaration of an engine setting (the service itself hands out the value only)."""
+    document = yaml.safe_load((REPO_ROOT / "autorag" / "config" / "g1_config.yaml").read_text(encoding="utf-8"))
+    return document[section][key]
+
 class TestConfigService(unittest.TestCase):
+    def test_max_empty_value_share_defaults_to_five_percent(self) -> None:
+        self.assertEqual(ConfigService().engine_setting("answer", "max_empty_value_share"), 0.05)
+
     def setUp(self) -> None:
         self.service = ConfigService(
             schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
@@ -39,7 +49,53 @@ class TestConfigService(unittest.TestCase):
         self.assertFalse(cfg.get("sources.python_tds_enabled"))
         self.assertEqual(cfg.get("model.source"), "local")
         self.assertFalse(cfg.get("model.company_api_enabled"))
-        self.assertEqual(len(self.service.schema_keys), 248)
+        # app join: 248 base + 7 (G4, was 255) + 5 (G5, was 253) + 6 (G6, was 254) = 266
+        self.assertEqual(len(self.service.schema_keys), 266)
+
+    def test_legacy_sql_connection_password_is_ignored_then_removed_on_next_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "settings.yaml"
+            target.write_text(
+                "sources:\n  sql_connections:\n    - id: sales\n      dialect: sql_server\n      server: localhost\n      database: sales\n      username: reader\n      password: old-secret\n",
+                encoding="utf-8")
+            service = ConfigService(schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
+                                    defaults_path=KIT_CONFIG_DIR / "default.yaml",
+                                    strings_path=KIT_CONFIG_DIR / "strings.en.yaml",
+                                    v6_defaults_path=KIT_CONFIG_DIR / "v6-defaults.json",
+                                    user_config_path=target)
+            cfg = service.load()
+            self.assertTrue(service.legacy_connection_password_seen)
+            self.assertNotIn("password", cfg.get("sources.sql_connections")[0])
+            service.save({"sources": {"sql_connections": [{"id": "sales", "dialect": "sql_server",
+                                                              "server": "localhost", "database": "sales",
+                                                              "username": "reader", "credential_id": "new-ref"}]}})
+            written = target.read_text(encoding="utf-8")  # other settings have "password" in their names
+            self.assertNotIn("old-secret", written)
+            self.assertNotIn("password", yaml.safe_load(written)["sources"]["sql_connections"][0])
+            self.assertFalse(service.legacy_connection_password_seen)
+
+    def test_kit_schema_matches_its_manifest_hash(self) -> None:
+        manifest = KIT_CONFIG_DIR.parent.parent / "MANIFEST.sha256"
+        expected = next(line.split()[0] for line in manifest.read_text(encoding="utf-8").splitlines()
+                        if line.endswith("config/config.schema.yaml"))
+        self.assertEqual(hashlib.sha256((KIT_CONFIG_DIR / "config.schema.yaml").read_bytes()).hexdigest(), expected)
+
+    def test_source_progress_poll_is_a_named_setting_with_recommendation_range_and_topic(self) -> None:
+        for name in ("progress_poll", "connection_limit"):
+            with self.subTest(name=name):
+                setting = _metadata("sources_admin", name)
+                self.assertEqual(setting["default"], setting["recommended"])
+                self.assertGreaterEqual(setting["default"], setting["range"][0])
+                self.assertLessEqual(setting["default"], setting["range"][1])
+                self.assertEqual(setting["topic"], "source_admin")
+
+    def test_shutdown_wait_is_a_named_setting_with_recommendation_range_and_topic(self) -> None:
+        setting = _metadata("app_main", "build_shutdown_wait_seconds")
+        self.assertEqual(setting["default"], setting["recommended"])
+        self.assertGreaterEqual(setting["default"], setting["range"][0])
+        self.assertLessEqual(setting["default"], setting["range"][1])
+        self.assertEqual(setting["topic"], "source_admin")
+
 
     def test_get_message_loads_msg_off_and_msg_acc(self) -> None:
         msg_off = self.service.get_message("MSG-OFF-01", destination="8.8.8.8:443")
@@ -59,6 +115,37 @@ class TestConfigService(unittest.TestCase):
                 self.service.save({"app": {"fiscal_year_start_month": 13}}, target_path=target)
             self.assertIn("fiscal_year_start_month", str(ctx.exception))
             self.assertFalse(target.exists())
+
+    def test_release_check_min_length_hard_max_is_4(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            self.assertEqual(self.service.load().get("privacy.release_check_min_length"), 4)
+            for bad in (5, 12, 0):
+                with self.assertRaises(ConfigError) as ctx:
+                    self.service.save({"privacy": {"release_check_min_length": bad}}, target_path=target)
+                self.assertIn("release_check_min_length", str(ctx.exception))
+            self.assertFalse(target.exists())
+            saved = self.service.save({"privacy": {"release_check_min_length": 4}}, target_path=target)
+            self.assertEqual(saved.get("privacy.release_check_min_length"), 4)
+
+    def test_hidden_salt_bytes_floor_is_checked_at_load(self) -> None:
+        from unittest import mock
+
+        from autorag.engine import config as cfg_mod
+
+        original = cfg_mod._G1_PATHS_CONFIG.read_text(encoding="utf-8")
+        self.assertIn("  hidden_salt_bytes: 16\n", original)
+        with tempfile.TemporaryDirectory() as tmp:
+            for value, accepted in ((15, False), (16, True)):
+                path = Path(tmp) / f"g1_{value}.yaml"
+                path.write_text(original.replace("  hidden_salt_bytes: 16\n", f"  hidden_salt_bytes: {value}\n"), encoding="utf-8")
+                with mock.patch.object(cfg_mod, "_G1_PATHS_CONFIG", path):
+                    if accepted:
+                        self.assertIsInstance(ConfigService().load(), EngineConfig)
+                    else:
+                        with self.assertRaises(ConfigError) as ctx:
+                            ConfigService().load()
+                        self.assertIn("hidden_salt_bytes", str(ctx.exception))
 
     def test_rejects_wrong_type_save(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -217,6 +304,35 @@ class TestS1ConfigValidationAndProofUnlock(unittest.TestCase):
             strings_path=KIT_CONFIG_DIR / "strings.en.yaml",
             v6_defaults_path=KIT_CONFIG_DIR / "v6-defaults.json",
         )
+
+    def test_only_local_file_sqlite_avoids_sql_server_target_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local_file = str(Path(tmp) / "source.sqlite")
+            safe_sqlite = {"dialect": "sqlite", "server": "local", "database": local_file}
+            self.service._validate_sql_connections([safe_sqlite])
+
+            denied = (
+                {"dialect": "sqlite", "server": "local", "database": r"\\fileserver\share\source.sqlite"},
+                {"dialect": "sqlite", "server": "10.0.0.5", "database": local_file},
+                {"dialect": "other", "server": "10.0.0.5", "database": "source.sqlite"},
+                {"server": "10.0.0.5", "database": "source.sqlite"},
+                {"dialect": "sql_server", "server": "10.0.0.5", "database": "metrics"},
+            )
+            for connection in denied:
+                with self.subTest(connection=connection), self.assertRaises(ConfigError):
+                    self.service._validate_sql_connections([connection])
+
+    def test_sqlite_on_mapped_network_or_unknown_drive_is_refused(self) -> None:
+        from unittest import mock
+
+        conn = {"dialect": "sqlite", "server": "local", "database": r"Z:\\share\\source.sqlite"}
+        for drive_type in (4, 0, 1):
+            with self.subTest(drive_type=drive_type), mock.patch(
+                "autorag.engine.config._windows_drive_type", return_value=drive_type
+            ), self.assertRaises(ConfigError):
+                self.service._validate_sql_connections([conn])
+        with mock.patch("autorag.engine.config._windows_drive_type", return_value=3):
+            self.service._validate_sql_connections([conn])
 
     def test_sql_connection_typed_validator_and_port_fallback(self) -> None:
         from autorag.engine.config import resolve_sql_connection_port
@@ -469,3 +585,198 @@ class TestProofConfigCacheContentHash(unittest.TestCase):
             config_loader.load_proof_config(path)
             stamp = config_loader._CACHE[path.resolve()][0]  # noqa: SLF001
             self.assertIn(hashlib.sha256(path.read_bytes()).hexdigest(), stamp)
+
+
+class TestStep2RetrievalChunkAndStrings(unittest.TestCase):
+    def test_retrieval_chunk_defaults_128_16_parent_350_words_and_save_above_model_cap_refused(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_dir = root / "model"
+            model_dir.mkdir()
+            (model_dir / "tokenizer.json").write_text(
+                json.dumps({"truncation": {"max_length": 128}}),
+                encoding="utf-8",
+            )
+            cfg_path = root / "user.yaml"
+            svc = ConfigService(user_config_path=cfg_path)
+            cfg = svc.load()
+            self.assertEqual(cfg.get("retrieval.chunk_max_tokens"), 128)
+            self.assertEqual(cfg.get("retrieval.chunk_overlap_tokens"), 16)
+            self.assertEqual(cfg.get("retrieval.parent_max_words"), 350)
+            with self.assertRaises(ConfigError) as ctx_dropped:
+                cfg.get("retrieval.embedding_max_tokens")
+            self.assertIn(
+                svc.get_message("MSG-CFG-08", dotted_key="retrieval.embedding_max_tokens"),
+                str(ctx_dropped.exception),
+            )
+
+            with self.assertRaises(ConfigError) as ctx_cap:
+                svc.save(
+                    {"retrieval": {"embedding_model_path": str(model_dir), "chunk_max_tokens": 256}},
+                    target_path=cfg_path,
+                )
+            self.assertIn("128", str(ctx_cap.exception))
+
+    def test_strings_msg_doc_13_free_and_valid(self) -> None:
+        svc = ConfigService()
+        msg = svc.get_message("MSG-DOC-13", words=140, max_words=90)
+        self.assertIn("140", msg)
+        self.assertIn("90", msg)
+
+
+class TestFix2fConfigRoundTripAndMigration(unittest.TestCase):
+    """WO-G6-SB1 fix2f: save/reload across every group, retired key migration, and locked worker limit."""
+
+    _GROUP_UPDATES: dict[str, tuple[str, object]] = {
+        "app": ("company_name", "Fix2f Co"),
+        "network": ("egress_scan_interval_ms", 300),
+        "sources": ("query_timeout_sec", 45),
+        "documents": ("max_file_mb", 60),
+        "web_reader": ("default_depth", 3),
+        "auto_build": ("sample_rows_shown", 7),
+        "knowledge": ("versions_to_keep", 12),
+        "refresh": ("retry_count", 4),
+        "model": ("request_timeout_sec", 90),
+        "conversation": ("chats_kept_per_user", 60),
+        "uploads": ("max_file_mb", 25),
+        "auth": ("min_password_length", 14),
+        "roles": ("scope_column", "team_id"),
+        "benchmark": ("alert_drop_pts", 7),
+        "evaluation": ("probabilistic_runs", 4),
+        "trust": ("inference_min_confidence", 0.9),
+        "planner": ("min_coverage_pct", 90),
+        "answer": ("self_correction_rounds", 3),
+        "retrieval": ("keyword_top_k", 60),
+        "privacy": ("log_customer_text", True),
+        "temp_files": ("sweep_on_start_hours", 2),
+        "plugins": ("max_failures_before_disable", 4),
+        "logging": ("keep_days", 45),
+        "backup": ("keep_count", 21),
+        "features": ("morning_briefing", True),
+        "diagnosis": ("min_effect_pct", 0.03),
+        "verifier": ("timeout_ms", 6000),
+        "discovery": ("output_dir", "discovery_out"),
+        "doc_worker": ("wait_poll_sec", 0.1),
+        "refresh_capture": ("default_max_pages", 120),
+    }
+
+    def setUp(self) -> None:
+        self.service = ConfigService(
+            schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
+            defaults_path=KIT_CONFIG_DIR / "default.yaml",
+            strings_path=KIT_CONFIG_DIR / "strings.en.yaml",
+            v6_defaults_path=KIT_CONFIG_DIR / "v6-defaults.json",
+        )
+
+    def test_save_any_setting_reloads_unchanged_for_every_top_level_group(self) -> None:
+        baseline = self.service.load().to_dict()
+        self.assertEqual(set(self._GROUP_UPDATES.keys()), set(baseline.keys()))
+        for group, (key, value) in self._GROUP_UPDATES.items():
+            with self.subTest(group=group, key=key):
+                with tempfile.TemporaryDirectory() as tmp:
+                    target = Path(tmp) / f"{group}.yaml"
+                    saved = self.service.save({group: {key: value}}, target_path=target)
+                    self.assertEqual(saved.get(f"{group}.{key}"), value)
+                    reloaded = ConfigService(
+                        schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
+                        defaults_path=KIT_CONFIG_DIR / "default.yaml",
+                        strings_path=KIT_CONFIG_DIR / "strings.en.yaml",
+                        user_config_path=target,
+                    ).load().to_dict()
+                    expected = {
+                        grp: dict(vals) for grp, vals in baseline.items()
+                    }
+                    expected[group][key] = value
+                    self.assertEqual(reloaded, expected)
+
+    def test_old_file_with_only_retired_key_takes_over_and_drops_old_key_on_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "legacy.yaml"
+            target.write_text(
+                yaml.safe_dump({"knowledge": {"embedding_model_path": "models/legacy_embed"}}),
+                encoding="utf-8",
+            )
+            svc = ConfigService(
+                schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
+                defaults_path=KIT_CONFIG_DIR / "default.yaml",
+                strings_path=KIT_CONFIG_DIR / "strings.en.yaml",
+                user_config_path=target,
+            )
+            loaded = svc.load()
+            self.assertEqual(loaded.get("retrieval.embedding_model_path"), "models/legacy_embed")
+            svc.save({"app": {"company_name": "Legacy Co"}}, target_path=target)
+            raw = yaml.safe_load(target.read_text(encoding="utf-8"))
+            self.assertNotIn("embedding_model_path", raw.get("knowledge", {}))
+            self.assertEqual(raw["retrieval"]["embedding_model_path"], "models/legacy_embed")
+            reloaded = svc.load()
+            self.assertEqual(reloaded.get("retrieval.embedding_model_path"), "models/legacy_embed")
+            self.assertEqual(reloaded.get("app.company_name"), "Legacy Co")
+
+    def test_old_file_with_both_keys_old_at_former_default_loads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "both_default.yaml"
+            target.write_text(
+                yaml.safe_dump(
+                    {
+                        "knowledge": {"embedding_model_path": "models/bge-m3"},
+                        "retrieval": {"embedding_model_path": "models/custom_embed"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            svc = ConfigService(
+                schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
+                defaults_path=KIT_CONFIG_DIR / "default.yaml",
+                strings_path=KIT_CONFIG_DIR / "strings.en.yaml",
+                user_config_path=target,
+            )
+            loaded = svc.load()
+            self.assertEqual(loaded.get("retrieval.embedding_model_path"), "models/custom_embed")
+            svc.save({}, target_path=target)
+            raw = yaml.safe_load(target.read_text(encoding="utf-8"))
+            self.assertNotIn("embedding_model_path", raw.get("knowledge", {}))
+            self.assertEqual(raw["retrieval"]["embedding_model_path"], "models/custom_embed")
+
+    def test_old_file_with_both_keys_conflicting_refuses_with_msg_cfg_31(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "both_conflict.yaml"
+            target.write_text(
+                yaml.safe_dump(
+                    {
+                        "knowledge": {"embedding_model_path": "models/hand_old"},
+                        "retrieval": {"embedding_model_path": "models/hand_new"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError) as ctx:
+                ConfigService(
+                    schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
+                    defaults_path=KIT_CONFIG_DIR / "default.yaml",
+                    strings_path=KIT_CONFIG_DIR / "strings.en.yaml",
+                    user_config_path=target,
+                ).load()
+            err = str(ctx.exception)
+            self.assertIn("knowledge.embedding_model_path", err)
+            self.assertIn("retrieval.embedding_model_path", err)
+            self.assertNotIn("not a safe local folder", err.lower())
+            expected_msg = self.service.get_message(
+                "MSG-CFG-31",
+                old_key="knowledge.embedding_model_path",
+                old_val="models/hand_old",
+                new_key="retrieval.embedding_model_path",
+                new_val="models/hand_new",
+            )
+            self.assertEqual(err, expected_msg)
+
+    def test_doc_worker_active_process_limit_locked_at_1(self) -> None:
+        cfg = self.service.load()
+        self.assertEqual(cfg.get("doc_worker.active_process_limit"), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "cfg.yaml"
+            with self.assertRaises(ConfigError) as ctx:
+                self.service.save({"doc_worker": {"active_process_limit": 2}}, target_path=target)
+            self.assertIn("doc_worker.active_process_limit", str(ctx.exception))
+            self.assertFalse(target.exists())
