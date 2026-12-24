@@ -1143,12 +1143,15 @@ class AnswerEngine:
     def _newest_day(self, groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]]) -> _Newest:
         """n9 points 2 and 4: the newest day up to today on which EVERY measure of the asked formulas has a row with a value, under
         the metric's own filter, the question's filters and the user's row rule. Rows dated after today are never used, only
-        noted; a day on which not every part has data is unclear (refused)."""
+        noted; a day on which not every part has data is unclear (refused). n10 point D: the common day is searched, never taken
+        as the minimum of the newest days: each step reads, per block, the newest day up to the candidate of every part; it is found
+        when all parts agree. "No common day" only when a part has no value up to the candidate; after the steps of the setting
+        answer.common_day_search_steps without an answer it is "could not be checked"."""
         if not groups or any(sources is None for _, sources in groups):
             return _Newest(_NOT_CHECKABLE)
         limit = self._today_limit()
         newest: list[_dt.date] = []
-        parts: list[tuple[mg.ProbeSource, exp.Expression | None]] = []
+        parts: list[tuple[mg.ProbeSource, list[exp.Expression | None]]] = []
         missing = later = False
         for _, sources in groups:
             for source in sources or ():
@@ -1162,7 +1165,7 @@ class AnswerEngine:
                     after = exp.and_(exp.GTE(this=source.time.copy(), expression=mg._day(limit)), *filled)
                     projections.append(("latest_day", exp.Max(this=exp.If(this=before, true=source.time.copy(), false=exp.Null()))))
                     projections.append(("later_rows", exp.Sum(this=_flag(after))))
-                    parts.append((source, ref))
+                parts.append((source, refs))
                 row, columns = self._probe(source, projections)
                 for index in range(0, len(columns), 2):
                     day = _as_day(row.get(columns[index]))
@@ -1176,13 +1179,24 @@ class AnswerEngine:
         if missing or not newest:
             return _Newest(_NO_ROWS, notes=notes)
         day = min(newest)
-        if any(found != day for found in newest):  # the parts' newest days differ: each must have data on the common day
-            for source, ref in parts:
+        steps = int(self._service.engine_setting("answer", "common_day_search_steps"))
+        while any(found != day for found in newest):  # the parts' newest days differ: search the newest day all of them share
+            if steps <= 0:
+                return _Newest(_NOT_CHECKABLE, notes=notes)
+            steps -= 1
+            newest = []
+            for source, refs in parts:
                 assert source.time is not None
-                row, columns = self._probe(source, [("day_rows", exp.Sum(this=_flag(exp.and_(*_on_day(source.time, day),
-                                                                                             *_filled(ref)))))])
-                if not _count(row.get(columns[0])):
-                    return _Newest(_UNCLEAR, notes=notes)
+                bound = exp.LT(this=source.time.copy(), expression=mg._day(day + _dt.timedelta(days=1)))
+                row, columns = self._probe(source, [("common_day", exp.Max(this=exp.If(this=exp.and_(bound, *_filled(ref)),
+                                                                                       true=source.time.copy(), false=exp.Null())))
+                                                    for ref in refs])
+                for column in columns:
+                    found = _as_day(row.get(column))
+                    if found is None:  # checked: this part has no value on or before the candidate, so no day is common
+                        return _Newest(_UNCLEAR, notes=notes)
+                    newest.append(found)
+            day = min(newest)
         return _Newest(_FOUND, day, notes)
 
     def _stock_coverage(self, route: ar.Route, groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]],

@@ -365,6 +365,10 @@ join_evidence:
 
 answer:
   max_empty_value_share: 0.05
+  # Topic: answers. Plain name: "Steps to search a day with data for every part". Default 10, recommended 10, range 1-100.
+  # A formula over several fields uses the newest day on which all of them have a value; after this many steps without such a
+  # day the answer says it could not be checked (n10 point D).
+  common_day_search_steps: 10
   # Topic: answers. Plain name: "Days to look back for missing items of a balance". Default 31, recommended 31, range 1-366.
   # A balance answer compares the items of its day with every item that had a row in this many days before (n10 point F).
   stock_lookback_days: 31
