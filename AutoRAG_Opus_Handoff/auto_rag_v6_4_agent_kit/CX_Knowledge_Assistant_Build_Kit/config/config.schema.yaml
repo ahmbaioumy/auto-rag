@@ -1015,6 +1015,68 @@ auto_build:
     recommended: 2000
     group: auto_build
     tier: Advanced
+  max_join_discovery_seconds:
+    type: int
+    default: 1800
+    range:
+    - 1
+    - 86400
+    screen: Knowledge > Build > Advanced
+    help: Maximum wall-clock time in seconds for discovering table links. Declared links are checked first, then similar names, then other candidates. When time expires, the report lists how many pairs remain unchecked.
+    admin_label: Maximum table-link discovery time (seconds)
+    description: Upper time budget for link discovery, measured in seconds. The build retains every measured result and reports the number of candidate pairs left unchecked when the budget expires.
+    unit: seconds
+    recommended: 1800
+    group: auto_build
+    tier: Advanced
+  date_text_min_values:
+    type: int
+    default: 20
+    range: [1, 1000000]
+    screen: Knowledge > Build > Advanced
+    help: Minimum non-null text values required before checking whether a text column consistently stores dates.
+    admin_label: Minimum values for text-date recognition
+    description: Text-date recognition requires at least this many non-null values and every such value must match one real calendar-date form.
+    unit: values
+    recommended: 20
+    group: auto_build
+    tier: Advanced
+  date_text_min_share:
+    type: float
+    default: 0.95
+    range: [0.5, 1.0]
+    screen: Knowledge > Build > Advanced
+    help: Minimum share of non-null text values required to match one complete date form; mixed or incomplete columns remain text.
+    admin_label: Minimum share for text-date recognition
+    description: Date recognition still requires every non-null and non-empty value to be a valid date; this share is a secondary confidence floor.
+    unit: share
+    recommended: 0.95
+    group: auto_build
+    tier: Advanced
+  date_text_min_year:
+    type: int
+    default: 1900
+    range: [1, 9999]
+    screen: Knowledge > Build > Advanced
+    help: Eight-digit text such as 20260131 is read as a date only when its year is not before this one.
+    admin_label: Earliest year for eight-digit dates
+    description: Eight-digit text such as 20260131 is read as a date only when its year is not before this one.
+    unit: year
+    recommended: 1900
+    group: auto_build
+    tier: Advanced
+  date_text_max_year:
+    type: int
+    default: 2100
+    range: [1, 9999]
+    screen: Knowledge > Build > Advanced
+    help: Eight-digit text such as 20260131 is read as a date only when its year is not after this one.
+    admin_label: Latest year for eight-digit dates
+    description: Eight-digit text such as 20260131 is read as a date only when its year is not after this one.
+    unit: year
+    recommended: 2100
+    group: auto_build
+    tier: Advanced
   max_route_search_steps:
     type: int
     default: 10000
@@ -2555,6 +2617,18 @@ planner:
     group: planner
     tier: Advanced
 answer:
+  max_unreadable_date_share:
+    type: float
+    default: 0.05
+    range: [0.0, 1.0]
+    screen: Settings > Answers > Advanced
+    help: Period answers leave out rows whose date text cannot be read and say how many. When such rows are a larger share of the filled dates than this, no number is shown. First and last value measures always need every date readable.
+    admin_label: Largest share of unreadable dates
+    description: Period answers leave out rows whose date text cannot be read and say how many. When such rows are a larger share of the filled dates than this, no number is shown. First and last value measures always need every date readable.
+    unit: share
+    recommended: 0.05
+    group: answer
+    tier: Advanced
   generated_sql_fallback:
     type: bool
     default: false
@@ -2639,6 +2713,58 @@ answer:
     recommended: true
     group: answer
     tier: Basic
+  text_cue_words:
+    type: list[string]
+    default: &answer_text_cue_words
+    - guide
+    - definition
+    - document
+    - quote
+    - policy
+    - evidence
+    screen: Settings > Answers > Advanced
+    help: Words in a question that ask for the document text instead of the number.
+    admin_label: Words that ask for document text
+    description: Words in a question that ask for the document text instead of the number.
+    recommended: *answer_text_cue_words
+    group: answer
+    tier: Advanced
+  exclusion_words:
+    type: list[string]
+    default: &answer_exclusion_words
+    - excluding
+    - except
+    - without
+    - 'not'
+    screen: Settings > Answers > Advanced
+    help: A measure named right after one of these words is left out of the answer.
+    admin_label: Words that leave a measure out
+    description: A measure named right after one of these words is left out of the answer.
+    recommended: *answer_exclusion_words
+    group: answer
+    tier: Advanced
+  search_ignore_words:
+    type: list[string]
+    default: &answer_search_ignore_words
+    - the
+    - what
+    - does
+    - say
+    - give
+    - and
+    - its
+    - from
+    - for
+    - is
+    - a
+    - of
+    screen: Settings > Answers > Advanced
+    help: Common words that are not used to find document passages.
+    admin_label: Words ignored when searching documents
+    description: Common words that are not used to find document passages.
+    recommended: *answer_search_ignore_words
+    group: answer
+    tier: Advanced
   assumption_sensitivity_tolerance:
     type: float
     default: 0.01
@@ -2662,6 +2788,16 @@ answer:
     recommended: true
     group: answer
     tier: Basic
+  metric_ids:
+    type: list[string]
+    default: []
+    screen: Settings > Answers > Advanced
+    help: The measures that may be answered with a number. Leave this empty to use the list of the active pack; fill it only to replace that list. Each one must exist in the pack with a formula.
+    admin_label: Measures answered with a number
+    description: The measures that may be answered with a number. Leave this empty to use the list of the active pack; fill it only to replace that list. Each one must exist in the pack with a formula.
+    recommended: []
+    group: answer
+    tier: Advanced
 retrieval:
   chunk_max_tokens:
     type: int
@@ -2759,6 +2895,19 @@ retrieval:
     admin_label: Final knowledge chunks sent to model
     description: Pieces of knowledge given to the model per question.
     recommended: 8
+    group: retrieval
+    tier: Advanced
+  text_match_share:
+    type: float
+    default: 1.0
+    range:
+    - 0.0
+    - 1.0
+    screen: Knowledge > Search
+    help: How many of the question's search words a passage must contain, compared with the best passage (1.0 = as many as the best one).
+    admin_label: Required share of matching search words
+    description: A passage is quoted only when it holds at least this share of the search words found in the best passage.
+    recommended: 1.0
     group: retrieval
     tier: Advanced
   context_tokens:
@@ -3080,6 +3229,32 @@ verifier:
     tier: Advanced
     recommended: 0.0005
     group: verifier
+  display_decimals:
+    type: int
+    default: 2
+    range:
+    - 0
+    - 6
+    screen: Settings > Answers > Advanced
+    help: Decimal places shown for a number that is not whole. Fewer places than the rounding tolerance allows makes answers refused.
+    admin_label: Decimal places shown
+    description: Decimal places shown for a number that is not whole (rounded half up).
+    recommended: 2
+    group: verifier
+    tier: Advanced
+  display_percent_decimals:
+    type: int
+    default: 2
+    range:
+    - 0
+    - 6
+    screen: Settings > Answers > Advanced
+    help: Decimal places shown for a percentage. Fewer places than the percent tolerance allows makes answers refused.
+    admin_label: Percentage decimal places shown
+    description: Decimal places shown for a percentage (rounded half up).
+    recommended: 2
+    group: verifier
+    tier: Advanced
 discovery:
   output_dir:
     type: path

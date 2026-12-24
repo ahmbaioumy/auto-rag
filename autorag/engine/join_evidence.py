@@ -14,6 +14,7 @@ import math
 import os
 import re
 import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -210,22 +211,39 @@ def orphan_batch_sql(
     one, zero = exp.Literal.number(1), exp.Literal.number(0)
     inner: list[exp.Expression] = []
     outer: list[exp.Expression] = []
+    joins: list[tuple[exp.Expression, exp.Expression]] = []
     for i, (child_cols, parent, parent_cols) in enumerate(items):
         present = [exp.Not(this=exp.Is(this=_col(c, "c"), expression=exp.Null())) for c in child_cols]
-        match = [exp.EQ(this=_col(pc, "p"), expression=_col(cc, "c")) for cc, pc in zip(child_cols, parent_cols)]
-        probe = exp.select(one).from_(_table_node(dialect, parent, "p")).where(exp.and_(*match))
-        missing = exp.and_(*present, exp.Not(this=exp.Exists(this=probe)))
-        # per child row: 1 when the row has a value but no parent row. SQL Server refuses an aggregate over a subquery, so
-        # the probes are computed in a derived table and summed outside it.
+        alias = f"p{i}"
+        source_alias = f"src{i}"
+        parent_query = exp.select(
+            *( _col(pc, source_alias).as_(f"k{j}") for j, pc in enumerate(parent_cols))
+        ).from_(_table_node(dialect, parent, source_alias))
+        parent_nonnull = [exp.Not(this=exp.Is(this=_col(pc, source_alias), expression=exp.Null())) for pc in parent_cols]
+        parent_query = parent_query.where(exp.and_(*parent_nonnull)).distinct()
+        parent_values = parent_query.subquery(alias)
+        match = [
+            exp.EQ(this=exp.column(f"k{j}", table=alias, quoted=True), expression=_col(cc, "c"))
+            for j, cc in enumerate(child_cols)
+        ]
+        joins.append((parent_values, exp.and_(*match)))
+        missing = exp.and_(*present, exp.Is(this=exp.column("k0", table=alias, quoted=True), expression=exp.Null()))
+        # A left join lets the database build/reuse a join index; each pair's unmatched flag is reused by the aggregates.
         inner.append(exp.If(this=missing, true=one, false=zero).as_(f"f{i}"))
         outer.append(exp.Sum(this=exp.column(f"f{i}")).as_(f"o{i}"))
         if len(child_cols) == 1:
-            inner.append(exp.If(this=missing, true=_col(child_cols[0], "c"), false=exp.Null()).as_(f"v{i}"))
-            outer.append(exp.Count(this=exp.Distinct(expressions=[exp.column(f"v{i}")])).as_(f"od{i}"))
+            inner.append(_col(child_cols[0], "c").as_(f"v{i}"))
+            orphan_value = exp.If(
+                this=exp.EQ(this=exp.column(f"f{i}"), expression=one), true=exp.column(f"v{i}"), false=exp.Null()
+            )
+            outer.append(exp.Count(this=exp.Distinct(expressions=[orphan_value])).as_(f"od{i}"))
         else:
             inner.append(exp.If(this=exp.and_(*present), true=one, false=zero).as_(f"w{i}"))
             outer.append(exp.Sum(this=exp.column(f"w{i}")).as_(f"t{i}"))
-    derived = exp.select(*inner).from_(_table_node(dialect, child, "c")).subquery("x")
+    inner_query = exp.select(*inner).from_(_table_node(dialect, child, "c"))
+    for table_node, condition in joins:
+        inner_query = inner_query.join(table_node, on=condition, join_type="LEFT")
+    derived = inner_query.subquery("x")
     return exp.select(*outer).from_(derived).sql(dialect=dialect)
 
 
@@ -294,6 +312,8 @@ class _Joiner:
         self.dialect = "sqlite" if snap.dialect == "sqlite" else "tsql"
         self._settings: dict[str, Any] = {}
         self.limit = int(cfg.get("auto_build.max_discovery_queries"))
+        self.elapsed_limit = float(cfg.get("auto_build.max_join_discovery_seconds"))
+        self.started = time.monotonic()
         self.used = int(snap.queries_used)
         self.cap = int(cfg.get("auto_build.max_candidate_pairs"))
         self.route_cap = int(cfg.get("auto_build.max_route_search_steps"))
@@ -331,6 +351,8 @@ class _Joiner:
         )
 
     def take(self) -> None:
+        if time.monotonic() - self.started >= self.elapsed_limit:
+            raise _BudgetExhausted
         if self.used >= self.limit:
             raise _BudgetExhausted
         self.used += 1
@@ -357,6 +379,16 @@ class _Joiner:
             and not col.unreadable
             and self.family(col.type_name) == "integer"
         )
+
+    @staticmethod
+    def pair_priority(pair: _Pair) -> tuple:
+        if pair.declared:
+            tier = 0
+        elif any(_norm(child) == _norm(parent) for child, parent in zip(pair.child_cols, pair.parent_cols)):
+            tier = 1
+        else:
+            tier = 2
+        return tier, pair.rank, 0 if pair.parent_declared_key else 1, pair.key
 
     def run(self, sql: str) -> list[dict[str, Any]]:
         assert self.conn is not None
@@ -756,7 +788,7 @@ class _Joiner:
                 self.profile_tables(wanted)
                 pairs = self.build_candidates(fks)
                 self.mark_views(pairs)
-                ordered = sorted(pairs.values(), key=lambda q: (q.rank, 0 if q.parent_declared_key else 1, q.key))
+                ordered = sorted(pairs.values(), key=self.pair_priority)
                 total = len(ordered)
                 chosen = ordered[: self.cap]
                 if total > len(chosen):
@@ -779,7 +811,7 @@ class _Joiner:
             except _BudgetExhausted:
                 # during profiling nothing is chosen yet: what was not checked are the declared links (and the undeclared candidates
                 # that were never built)
-                self.spot("limit_reached", count=max(len(chosen) - checked, 0) if chosen else len(fks))
+                self.spot("limit_reached", count=max(len(chosen) - checked, 0) if chosen else len(fks), label="not checked")
             competing = self.competing(self.structural_fks())
             affected = sum(1 for e in edges if "declared_fk" in e.sources and self.group_of(e) in self.route_stopped)
             if affected:

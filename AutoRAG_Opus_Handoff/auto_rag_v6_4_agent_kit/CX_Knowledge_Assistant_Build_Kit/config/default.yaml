@@ -111,6 +111,11 @@ auto_build:
   sensitive_name_patterns: []
   sensitive_value_patterns: []
   max_candidate_pairs: 2000
+  max_join_discovery_seconds: 1800
+  date_text_min_values: 20
+  date_text_min_share: 0.95
+  date_text_min_year: 1900
+  date_text_max_year: 2100
   max_route_search_steps: 10000
   max_discovery_queries: 5000
   reject_inclusion_max: 0.05
@@ -292,12 +297,39 @@ planner:
   default_version_rule: latest_approved
 answer:
   generated_sql_fallback: false
+  max_unreadable_date_share: 0.05
   self_correction_rounds: 2
   confidence_samples: 3
   max_llm_calls_per_question: 6
   max_alternative_values: 2
   number_leak_check: true
   assumption_label_check: true
+  text_cue_words:
+  - guide
+  - definition
+  - document
+  - quote
+  - policy
+  - evidence
+  exclusion_words:
+  - excluding
+  - except
+  - without
+  - 'not'
+  search_ignore_words:
+  - the
+  - what
+  - does
+  - say
+  - give
+  - and
+  - its
+  - from
+  - for
+  - is
+  - a
+  - of
+  metric_ids: []
   assumption_sensitivity_tolerance: 0.01
   ask_when_ambiguous: true
 retrieval:
@@ -309,6 +341,7 @@ retrieval:
   rerank_enabled: false
   rerank_model_path: models/reranker
   final_top_k: 8
+  text_match_share: 1.0
   context_tokens: 6000
   full_context_max_tokens: 8000
   inline_values_max: 10
@@ -344,5 +377,7 @@ verifier:
   timeout_ms: 5000
   decimal_abs_tol: 0.005
   percent_abs_tol: 0.0005
+  display_decimals: 2
+  display_percent_decimals: 2
 discovery:
   output_dir: null

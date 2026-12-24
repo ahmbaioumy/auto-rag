@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Protocol
@@ -47,6 +48,10 @@ ENCRYPT_OPTION_SQL = "SELECT CONNECTIONPROPERTY('encrypt_option') AS encrypt_opt
 
 class ConnectorSecurityError(PermissionError):
     """Raised when a connector violates read-only, least-privilege, or disabled-feature policy."""
+
+
+class SnapshotUnavailable(ConnectorSecurityError):
+    """The source has no snapshot reading (and nothing of ours asks it to lock instead)."""
 
 
 class CredentialVaultError(RuntimeError):
@@ -168,6 +173,37 @@ class SqliteSqlAlchemyExecutor:
         self._config = config
         self._egress_guard = egress_guard
         self._config_service = config_service
+        self._held = threading.local()
+
+    @contextmanager
+    def _snapshot(self) -> Iterator[None]:
+        """This thread's queries share one snapshot of the data, holding no lock against writers. A source that has no snapshot
+        reading is refused (`SnapshotUnavailable`); no setting of the database is changed."""
+        def setting(key: str) -> Any:
+            return self._config_service.engine_setting("sql_connector", key)
+
+        with self._engine.connect() as conn:
+            if self._dialect == "sqlite":
+                if str(conn.exec_driver_sql(str(setting("sqlite_journal_mode_query"))).scalar()).lower() not in setting(
+                        "sqlite_snapshot_journal_modes"):
+                    raise SnapshotUnavailable(self._dialect)
+                conn.rollback()
+                conn.exec_driver_sql(str(setting("sqlite_read_transaction")))
+            else:
+                if not conn.exec_driver_sql(str(setting("tsql_snapshot_query"))).scalar():
+                    raise SnapshotUnavailable(self._dialect)
+                conn.rollback()
+                conn = conn.execution_options(isolation_level=str(setting("tsql_read_isolation")))
+            self._held.conn = conn
+            try:
+                yield
+            finally:
+                self._held.conn = None
+                conn.rollback()
+
+    def _connection(self) -> Any:
+        held = getattr(self._held, "conn", None)
+        return nullcontext(held) if held is not None else self._engine.connect()
 
     def _verify_sqlserver_conn(self, conn: Any) -> None:
         conn.execute(text("SELECT 1")).scalar()
@@ -202,7 +238,7 @@ class SqliteSqlAlchemyExecutor:
     ) -> list[dict[str, Any]]:
         deadline = time.monotonic() + float(timeout)
         rows: list[dict[str, Any]] = []
-        with self._engine.connect() as conn:
+        with self._connection() as conn:
             if self._dialect != "sqlite":
                 self._verify_sqlserver_conn(conn)
                 self._egress_guard.ensure_healthy()
@@ -299,6 +335,40 @@ class TdsReadOnlyExecutor:
         self.last_tls_version: str | None = None
         self.last_cleartext_login7_count: int = 0
         self.last_client_bytes_after_handshake: int = 0
+        self._held = threading.local()
+
+    @contextmanager
+    def _snapshot(self) -> Iterator[None]:
+        """This thread's queries share one connection inside one SNAPSHOT transaction (no locks against writers), rolled back at the
+        end. A database that does not allow snapshot reading is refused and left as it is."""
+        def setting(key: str) -> Any:
+            return self._config_service.engine_setting("sql_connector", key)
+
+        with self._open_connection(float(self._config.get("sources.query_timeout_sec"))) as conn:
+            self._verify_connection(conn)
+            cur = conn.cursor()
+            try:
+                cur.execute(str(setting("tsql_snapshot_query")))
+                allowed = cur.fetchone()
+                if not (allowed and allowed[0]):
+                    raise SnapshotUnavailable
+                for statement in setting("tsql_read_transaction_start"):
+                    cur.execute(str(statement))
+                self._held.conn = conn
+                try:
+                    yield
+                finally:
+                    self._held.conn = None
+                    try:
+                        cur.execute(str(setting("tsql_read_transaction_end")))
+                    except Exception:
+                        pass  # the connection closes right after, which ends the transaction too
+            finally:
+                cur.close()
+
+    def _connection(self, timeout: float) -> Any:
+        held = getattr(self._held, "conn", None)
+        return nullcontext(held) if held is not None else self._open_connection(timeout)
 
     @contextmanager
     def _open_connection(self, timeout: float) -> Iterator[Any]:
@@ -391,7 +461,7 @@ class TdsReadOnlyExecutor:
         max_rows: int | None = None,
     ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
-        with self._open_connection(timeout) as conn:
+        with self._connection(timeout) as conn:
             self._verify_connection(conn)
             self._egress_guard.ensure_healthy()
             cur = conn.cursor()
@@ -779,6 +849,17 @@ class ReadOnlySqlConnector:
                 message=self._config_service.get_message("MSG-SQL-07", error_type=type(exc).__name__),
                 error_code="CONNECTION_FAILED",
             )
+
+    @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        """Every query of this thread inside the block sees the same snapshot of the data; `SnapshotUnavailable` when the source
+        cannot give one without locking."""
+        self._egress_guard.ensure_healthy()
+        opener = getattr(self._executor, "_snapshot", None)
+        if opener is None:
+            raise SnapshotUnavailable(self._dialect)
+        with opener():
+            yield
 
     def execute_query(
         self,

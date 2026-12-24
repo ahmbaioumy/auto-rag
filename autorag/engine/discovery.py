@@ -19,6 +19,9 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from sqlglot import exp
+
+from autorag.engine import date_text
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig
 from autorag.engine.egress_guard import EgressBlockedError
@@ -72,9 +75,18 @@ class ColumnInfo(_SnapModel):
     not_comparable: bool = False
     fill_rate: float | None = None
     distinct_count: int | None = None
+    max_length: int | None = Field(default=None, exclude_if=lambda value: value is None)
     min_value: Any = None
     max_value: Any = None
     comment: str | None = None
+    declared_type_name: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    type_inferred: bool = Field(default=False, exclude_if=lambda value: value is False)
+    type_inference_mixed: bool = Field(default=False, exclude_if=lambda value: value is False)
+    type_inference_shares: dict[str, float] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    date_text_form: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # filled values that form does not read (None: it reads all), and a few of them, cleaned like sample values
+    date_text_unreadable: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    date_text_examples: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @field_validator("min_value", "max_value", mode="before")
     @classmethod
@@ -147,7 +159,13 @@ class SnapshotHashMismatchError(ValueError):
 def snapshot_content_sha256(snap: Snapshot) -> str:
     """SHA-256 of the canonical snapshot JSON (sorted keys, compact separators, UTF-8) without the hash fields."""
     doc = snap.model_dump(mode="json", exclude=_HASH_FIELDS)
-    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+    canonical = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    try:
+        payload = canonical.encode("utf-8")
+    except UnicodeEncodeError:
+        # Keep the historical byte representation for ordinary snapshots; JSON escaping makes lone surrogates valid.
+        payload = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def read_snapshot(source: Snapshot | dict[str, Any] | str | bytes) -> Snapshot:
@@ -582,14 +600,22 @@ class _Scanner:
         declared = self._declared_key_columns(t, raw)
         readable = list(t.columns)
         for c in readable:
-            c.not_comparable = not self._comparable(c.type_name)
+            c.not_comparable = not self._comparable(c.type_name) or self._binary_type(c.type_name)
         aggregate: dict[str, Any] | None = None
         while readable:
+            infer = [(i, c) for i, c in enumerate(readable)
+                     if self._needs_type_inference(c.type_name) and not self._binary_type(c.type_name)]
+            date_text = [(i, c) for i, c in enumerate(readable) if self._is_declared_text(c.type_name)]
             parts = "".join(
                 f", COUNT({self._q(c.name)}) AS c{i}"
                 + ("" if by_name[c.name] or c.not_comparable else f", COUNT(DISTINCT {self._q(c.name)}) AS d{i}")
                 for i, c in enumerate(readable)
             )
+            for i, c in infer:
+                for family in ("integer", "number", "date", "text"):
+                    parts += f", SUM(CASE WHEN {self._type_predicate(c.name, family)} THEN 1 ELSE 0 END) AS type_{family}_{i}"
+            for i, c in date_text:
+                parts += self._date_text_counts(c.name, i)
             source = self._capped(ref, ", ".join(self._q(c.name) for c in readable))
             try:
                 aggregate = self._run(conn, f"SELECT COUNT(*) AS n{parts} FROM {source}")[0]
@@ -614,18 +640,40 @@ class _Scanner:
                 readable = [c for c in readable if c.name not in bad]
         if aggregate is None:
             return
+        binary_columns = [c for c in readable if self._binary_type(c.type_name)]
+        if binary_columns:
+            length = "length" if self.dialect == "sqlite" else "DATALENGTH"
+            sql = "SELECT " + ", ".join(
+                f"MAX({length}({self._q(c.name)})) AS l{i}" for i, c in enumerate(binary_columns)
+            ) + f" FROM {ref}"
+            try:
+                length_row = self._run(conn, sql)[0]
+            except (_BudgetExhausted, EgressBlockedError):
+                raise
+            except Exception:
+                length_row = {}
+                self.spot("profile_failed", schema=t.schema_name, table=t.name)
+            for i, c in enumerate(binary_columns):
+                c.max_length = int(length_row[f"l{i}"]) if length_row.get(f"l{i}") is not None else None
         total = int(aggregate["n"])
         if total >= cap and (t.row_count is None or t.row_count > cap):
             self.spot("profiling_capped", schema=t.schema_name, table=t.name)
         elif t.row_count is None:
             t.row_count = total
         min_rows = int(self.cfg.get("auto_build.min_value_check_rows"))
+        for i, c in infer:
+            self._apply_value_type(c, aggregate, i)
+        for i, c in date_text:
+            self._apply_date_text_form(c, aggregate, i)
         value_rows = int(self.cat("value_check_rows"))
         candidates: list[tuple[int, ColumnInfo]] = []
         for i, c in enumerate(readable):
             filled = int(aggregate[f"c{i}"])
             c.fill_rate = (filled / total) if total else 0.0
-            if 0 < filled < min_rows:
+            if self._binary_type(c.type_name):
+                c.sensitive, c.sensitive_reason, c.checked = True, "binary_value", True
+                self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
+            elif 0 < filled < min_rows:
                 c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                 c.key_few_values = (not by_name[c.name]) and c.name in declared
             elif by_name[c.name]:
@@ -672,6 +720,10 @@ class _Scanner:
         for pos, (i, c) in enumerate(candidates):
             sample = [r[c.name] for r in rows if r.get(c.name) is not None]
             filled = int(aggregate[f"c{i}"])
+            if any(isinstance(value, (bytes, bytearray, memoryview)) for value in sample):
+                c.sensitive, c.sensitive_reason, c.checked, c.distinct_count = True, "binary_value", True, None
+                self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=c.name)
+                continue
             if len(sample) < min(filled, value_rows):
                 try:
                     sample = self._follow_up(conn, ref, c, value_rows, tests[pos])
@@ -707,6 +759,137 @@ class _Scanner:
     def _comparable(self, type_name: str) -> bool:
         base = re.sub(r"\(.*", "", str(type_name)).strip().lower()
         return base not in {str(x).lower() for x in self.cat("non_comparable_types").get(self.dialect, [])}
+
+    def _binary_type(self, type_name: str) -> bool:
+        base = re.sub(r"\(.*", "", str(type_name)).strip().lower()
+        return base in {str(value).lower() for value in self.cat("binary_types").get(self.dialect, [])}
+
+    def _is_declared_text(self, type_name: str) -> bool:
+        base = re.sub(r"\(.*", "", str(type_name)).strip().casefold()
+        return base in {str(value).casefold() for value in self.cat("type_families").get("text", [])}
+
+    def _date_text_present(self, column: str) -> str:
+        """Not NULL, not empty, not only spaces: anything else is a missing date."""
+        value = self._q(column)
+        if self.dialect == "tsql":
+            return f"CONVERT(nvarchar(max), {value}) <> ''"
+        return f"TRIM({value}) <> ''"
+
+    def _date_text_counts(self, column: str, index: int) -> str:
+        """The aggregates for one text column: filled values, values per form, filled values either day / month order reads, and the
+        first and last month of the compact form. Counts and months only, never a value."""
+        present = self._date_text_present(column)
+        forms = self.cat("date_text_formats")
+        tests = {form: self._date_text_predicate(column, form) for form in forms}
+        filled = "filled"
+        parts = f", SUM(CASE WHEN {present} THEN 1 ELSE 0 END) AS dt_{filled}_{index}"
+        for form, test in tests.items():
+            parts += f", SUM(CASE WHEN {present} AND {test} THEN 1 ELSE 0 END) AS dt_{form}_{index}"
+        for form in tests:
+            other = f"mdy{form[3:]}"
+            if form.startswith("dmy") and other in tests:
+                either, alias = f"(({tests[form]}) OR ({tests[other]}))", f"either{form[3:]}"
+                parts += f", SUM(CASE WHEN {present} AND {either} THEN 1 ELSE 0 END) AS dt_{alias}_{index}"
+            if str(forms[form]["separator"]) == "":
+                cut = "SUBSTRING" if self.dialect == "tsql" else "substr"
+                month = f"{cut}({self._q(column)}, {forms[form]['year_start']}, {forms[form]['day_start'] - forms[form]['year_start']})"
+                # the month of the values the form reads (NULL elsewhere, so MIN and MAX skip them)
+                picked = f"IIF({present} AND {tests[form]}, {month}, NULL)"
+                parts += f", MIN({picked}) AS first_{form}_{index}, MAX({picked}) AS last_{form}_{index}"
+        return parts
+
+    def _date_text_predicate(self, column: str, form: str) -> str:
+        """The very reading queries use (`date_text.value`): a value counts here exactly when a query can read it."""
+        years = self._compact_years() if str(self.cat("date_text_formats")[form]["separator"]) == "" else None
+        read = date_text.value(exp.column(exp.to_identifier(column, quoted=True)), form, self.dialect, years)
+        return f"({read.sql(dialect=self.dialect)}) IS NOT NULL"
+
+    def _compact_years(self) -> tuple[int, int]:
+        first, last = (int(self.cfg.get(f"auto_build.date_text_{end}_year")) for end in ("min", "max"))
+        return first, last
+
+    def _apply_date_text_form(self, column: ColumnInfo, aggregate: Mapping[str, Any], index: int) -> None:
+        filled = int(aggregate.get(f"dt_filled_{index}") or 0)
+        if not filled or filled < int(self.cfg.get("auto_build.date_text_min_values")):
+            return
+        # a candidate while the values it does not read stay within the share a period answer may leave out (same setting)
+        allowed = float(self.cfg.get("answer.max_unreadable_date_share")) * filled
+        forms = self.cat("date_text_formats")
+        matched = {form: int(aggregate.get(f"dt_{form}_{index}") or 0) for form in forms}
+        complete = [form for form, count in matched.items() if count == filled]
+        near = [form for form, count in matched.items() if filled - count <= allowed]
+        for separator in ("slash", "dash", "dot"):
+            pair = (f"dmy_{separator}", f"mdy_{separator}")
+            # both orders read everything, or each value has exactly some order but no order reads all of them: one question
+            either = int(aggregate.get(f"dt_either_{separator}_{index}") or 0)
+            # no value tells the order: both read the same values (all of them, or all but the unreadable share). One order that
+            # reads everything decides alone (13/04).
+            both = all(form in complete for form in pair) or (
+                not any(form in complete for form in pair) and all(form in near and matched[form] == either for form in pair))
+            # some values read only as day/month and others only as month/day: no one order is right for the column
+            clash = all(0 < either - matched[form] for form in pair) and filled - either <= allowed
+            if clash:
+                column.date_text_form = f"mixed_{separator}"
+                return
+            if both:
+                column.date_text_form = f"ambiguous_{separator}"
+                column.date_text_unreadable = (filled - either) or None
+                return
+        found = complete or near
+        if len(found) != 1:
+            return
+        form = found[0]
+        column.date_text_unreadable = (filled - matched[form]) or None
+        # Eight digits are a date or a number. Real dates that run over a month boundary cannot be a plain running number (it would
+        # pass day 31); within one month they could be, so the admin is asked. The column name plays no part.
+        unsure = str(forms[form]["separator"]) == "" and aggregate.get(f"first_{form}_{index}") == aggregate.get(f"last_{form}_{index}")
+        column.date_text_form = "ambiguous_compact" if unsure else form
+
+    def _needs_type_inference(self, declared: str) -> bool:
+        normalized = str(declared or "").split("(", 1)[0].strip().casefold()
+        return normalized in {str(t).strip().casefold() for t in self.cat("type_inference_uninformative")}
+
+    def _type_predicate(self, column: str, family: str) -> str:
+        name = self._q(column)
+        if self.dialect == "sqlite":
+            if family == "integer":
+                return f"typeof({name}) = 'integer'"
+            if family == "number":
+                return f"typeof({name}) IN ('integer', 'real')"
+            if family == "date":
+                return (f"typeof({name}) = 'text' AND ({name} LIKE '____-__-__' OR {name} LIKE '____-__-__ %' "
+                        f"OR {name} LIKE '____-__-__T%') AND date({name}) IS NOT NULL")
+            return f"typeof({name}) = 'text'"
+        canonical = (f"TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '0[0-9]%' "
+                     f"AND TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '-0[0-9]%' "
+                     f"AND TRY_CONVERT(nvarchar(max), {name}) NOT LIKE '+0[0-9]%' ")
+        if family == "integer":
+            return f"TRY_CONVERT(bigint, {name}) IS NOT NULL AND {canonical}"
+        if family == "number":
+            return f"TRY_CONVERT(float, {name}) IS NOT NULL AND {canonical}"
+        if family == "date":
+            text = f"TRY_CONVERT(nvarchar(max), {name})"
+            return (f"TRY_CONVERT(date, {name}, 23) IS NOT NULL AND {text} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' "
+                    f"AND (LEN({text}) = 10 OR SUBSTRING({text}, 11, 1) IN (' ', 'T'))")
+        return f"TRY_CONVERT(nvarchar(max), {name}) IS NOT NULL"
+
+    def _apply_value_type(self, column: ColumnInfo, aggregate: Mapping[str, Any], index: int) -> None:
+        non_null = int(aggregate.get(f"c{index}") or 0)
+        if non_null < int(self.cat("type_inference_min_values")):
+            return
+        families = ("integer", "number", "date", "text")
+        shares = {family: int(aggregate.get(f"type_{family}_{index}") or 0) / non_null for family in families}
+        column.type_inference_shares = shares
+        threshold = float(self.cat("type_inference_min_share"))
+        inferred = next((family for family in families if shares[family] >= threshold), None)
+        inferred_count = int(aggregate.get(f"type_{inferred}_{index}") or 0) if inferred else 0
+        mixed = inferred is None or inferred_count != non_null
+        effective = "text" if mixed else {"integer": "integer", "number": "numeric", "date": "date", "text": "text"}[inferred]
+        if column.type_name:
+            column.declared_type_name = column.type_name
+        column.type_name = effective
+        column.type_inferred = True
+        column.type_inference_mixed = mixed
 
     @staticmethod
     def _declared_key_columns(t: TableInfo, raw: _RawCatalog) -> set[str]:
@@ -771,10 +954,10 @@ class _Scanner:
                     c.distinct_count = None
         return exempt_cols
 
-    def remask_known_values(self, tables: list[TableInfo], values: dict[tuple[str, str, str], list[Any]]) -> None:
-        """Mask sampled values of hidden columns inside comments and view/procedure text before storage (B1a, A7)."""
+    def _known_values(self, tables: list[TableInfo], values: dict[tuple[str, str, str], list[Any]]) -> set[str]:
+        """Sampled values of hidden columns, long enough to be searched for in free text."""
         floor = int(self.cat("mask_known_value_min_length"))
-        known = {
+        return {
             str(v).strip()
             for t in tables
             for c in t.columns
@@ -782,6 +965,10 @@ class _Scanner:
             for v in values.get((t.schema_name, t.name, c.name), [])
             if len(str(v).strip()) >= floor
         }
+
+    def remask_known_values(self, tables: list[TableInfo], values: dict[tuple[str, str, str], list[Any]]) -> None:
+        """Mask sampled values of hidden columns inside comments and view/procedure text before storage (B1a, A7)."""
+        known = self._known_values(tables, values)
         if not known:
             return
 
@@ -827,6 +1014,31 @@ class _Scanner:
             return self.policy.mask_text(value)
         return self.policy.mask_value(value, whole=True) if self.policy.value_class(value) else value
 
+    def date_examples(self, conn: ReadOnlySqlConnector, t: TableInfo, exempt: set[tuple[str, str, str]], known: set[str]) -> None:
+        """Up to a few unreadable values per candidate date column, for the admin's question. Only columns whose values may be
+        shown, cleaned like sample values."""
+        ref = self._ref(t.schema_name, t.name)
+        for c in t.columns:
+            if not c.date_text_unreadable or c.sensitive or c.unreadable:
+                continue
+            kind = str(c.date_text_form).removeprefix("ambiguous_")
+            forms = [f for f in self.cat("date_text_formats") if f == kind or f in (f"dmy_{kind}", f"mdy_{kind}", f"ymd_{kind}")]
+            if str(c.date_text_form).startswith("ambiguous_") and kind != "compact":
+                forms = [f"dmy_{kind}", f"mdy_{kind}"]
+            read = " OR ".join(f"({self._date_text_predicate(c.name, f)})" for f in forms)
+            name = self._q(c.name)
+            body = f"FROM {ref} WHERE {self._date_text_present(c.name)} AND IIF({read}, 1, 0) = 0 ORDER BY {name}"
+            try:
+                rows = self._run(conn, self._top(int(self.cat("date_text_examples")), body, name))
+            except (_BudgetExhausted, EgressBlockedError):
+                raise
+            except Exception as exc:
+                self.spot("sample_failed", schema=t.schema_name, table=t.name, error_type=type(exc).__name__)
+                continue
+            hidden = self.mask_on and (t.schema_name, t.name, c.name) in exempt
+            found = [self.policy.mask_value(r.get(c.name), whole=True) if hidden else self._mask_sample(r.get(c.name)) for r in rows]
+            c.date_text_examples = tuple(self.policy.mask_known(str(v), known) for v in found if v is not None)
+
     def samples(self, conn: ReadOnlySqlConnector, t: TableInfo, raw: _RawCatalog, exempt: set[tuple[str, str, str]]) -> None:
         shown = [c for c in t.columns if not c.sensitive and not c.unreadable]
         if not shown:
@@ -849,8 +1061,7 @@ class _Scanner:
             self.spot("sample_failed", schema=t.schema_name, table=t.name, error_type=failed)
             return
         for r in rows:
-            t.samples.append(
-                {
+            sample = {
                     c.name: (
                         self.policy.mask_value(_finite(r.get(c.name)), whole=True)
                         if self.mask_on and (t.schema_name, t.name, c.name) in exempt
@@ -858,7 +1069,15 @@ class _Scanner:
                     )
                     for c in shown
                 }
-            )
+            binary = {name for name, value in sample.items() if isinstance(value, (bytes, bytearray, memoryview))}
+            for name in binary:
+                col = next((candidate for candidate in t.columns if candidate.name == name), None)
+                if col is not None:
+                    col.sensitive, col.sensitive_reason, col.distinct_count = True, "binary_value", None
+                sample.pop(name, None)
+            t.samples.append(sample)
+        for name in sorted({c.name for c in t.columns if c.sensitive_reason == "binary_value"}):
+            self.spot("binary_value_not_usable", schema=t.schema_name, table=t.name, column=name)
 
     # ---- run ----------------------------------------------------------------------------------
     def run(self) -> Snapshot:
@@ -1009,6 +1228,7 @@ class _Scanner:
             self.min_max(conn, t)
         for t in live:
             self.samples(conn, t, raw, exempt)
+            self.date_examples(conn, t, exempt, self._known_values(tables, values))
         return exempt
 
     def _flags(self, tables: list[TableInfo], raw: _RawCatalog) -> None:

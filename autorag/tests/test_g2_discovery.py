@@ -1304,6 +1304,136 @@ class SnapshotIntegrityTests(unittest.TestCase):
         self.assertEqual(snap.content_sha256, self._third_party_hash(raw))
         self.assertEqual(snap.content_sha256, discovery.snapshot_content_sha256(snap))
 
+    def test_binary_samples_are_not_stored_and_column_is_not_usable(self) -> None:
+        sql = ["CREATE TABLE files (id INTEGER PRIMARY KEY, payload BLOB)"]
+        sql.extend(f"INSERT INTO files VALUES ({i}, X'{(bytes([i % 256, 255, 0, 1, 2]) if i == 11 else bytes([i % 256, 255, 0])).hex()}')" for i in range(1, 12))
+        snap, raw = self._written(sql)
+        col = next(c for c in snap.tables[0].columns if c.name == "payload")
+        self.assertTrue(col.sensitive or col.unreadable or col.not_comparable)
+        self.assertEqual(col.max_length, 5)
+        self.assertTrue(all("payload" not in row for row in snap.tables[0].samples))
+        self.assertNotIn(b"\xff", raw)
+        self.assertEqual(snap.content_sha256, discovery.snapshot_content_sha256(snap))
+        self.assertTrue(any("binary" in b.reason_id for b in snap.blind_spots))
+
+    def test_sqlite_timestamp_text_stays_usable(self) -> None:
+        sql = ["CREATE TABLE events (id INTEGER PRIMARY KEY, occurred_at TIMESTAMP)"]
+        sql.extend(f"INSERT INTO events VALUES ({i}, '2026-12-{i:02d} 12:00:00')" for i in range(1, 12))
+        snap, _ = self._written(sql)
+        col = next(c for c in snap.tables[0].columns if c.name == "occurred_at")
+        self.assertFalse(col.sensitive)
+        self.assertNotEqual(col.sensitive_reason, "binary_value")
+        self.assertTrue(col.checked)
+        self.assertTrue(any("occurred_at" in sample for sample in snap.tables[0].samples))
+
+    def test_text_dates_are_profiled_as_complete_calendar_dates(self) -> None:
+        cases = {
+            "ymd_dash": [f"2026-01-{day:02d}" for day in range(1, 21)],
+            "ymd_slash": [f"2026/01/{day:02d}" for day in range(1, 21)],
+            "ymd_compact": [f"2026{month:02d}{day:02d}" for month in (1, 2) for day in range(1, 11)],
+            "dmy_slash": [f"31/12/{year}" for year in range(2001, 2021)],
+            "mdy_slash": [f"12/31/{year}" for year in range(2001, 2021)],
+            "mdy_dash": [f"12-31-{year}" for year in range(2001, 2021)],
+            "mdy_dot": [f"12.31.{year}" for year in range(2001, 2021)],
+            "dmy_dot": [f"13.12.{year}" for year in range(2001, 2021)],
+            "dmy_dash": [f"13-12-{year}" for year in range(2001, 2021)],
+        }
+        for expected, dates in cases.items():
+            with self.subTest(form=expected):
+                column_name = "order_date" if expected == "ymd_compact" else "happened"
+                sql = [f"CREATE TABLE events (id INTEGER PRIMARY KEY, {column_name} TEXT)"]
+                sql.extend(f"INSERT INTO events VALUES ({i}, '{value}')" for i, value in enumerate(dates, 1))
+                snap, _ = self._written(sql)
+                column = next(c for c in snap.tables[0].columns if c.name == column_name)
+                self.assertEqual(column.date_text_form, expected, snap.blind_spots)
+
+        sql = ["CREATE TABLE events (id INTEGER PRIMARY KEY, happened TEXT)"]
+        sql.extend(f"INSERT INTO events VALUES ({i}, '01/02/{year}')" for i, year in enumerate(range(2001, 2021), 1))
+        snap, _ = self._written(sql)
+        column = next(c for c in snap.tables[0].columns if c.name == "happened")
+        self.assertEqual(column.date_text_form, "ambiguous_slash")
+
+    def test_broken_empty_and_numeric_code_text_remain_text(self) -> None:
+        cases = {
+            "empty": [f"2026-01-{day:02d}" for day in range(1, 20)] + [""],
+            "broken": [f"2026-01-{day:02d}" for day in range(1, 19)] + ["2026-02-30", "2026-02-31"],  # 2 of 20: above the share
+        }
+        for name, values in cases.items():
+            with self.subTest(name=name):
+                sql = [f"CREATE TABLE events (id INTEGER PRIMARY KEY, {name} TEXT)"]
+                sql.extend(f"INSERT INTO events VALUES ({i}, '{value}')" for i, value in enumerate(values, 1))
+                snap, _ = self._written(sql)
+                column = next(c for c in snap.tables[0].columns if c.name == name)
+                self.assertIsNone(column.date_text_form)
+                self.assertEqual(column.type_name, "TEXT")
+
+    def _form_of(self, name: str, values: list) -> str | None:
+        sql = [f"CREATE TABLE events (id INTEGER PRIMARY KEY, {name} TEXT)"]
+        sql.extend(f"INSERT INTO events VALUES ({i}, '{value}')" for i, value in enumerate(values, 1))
+        snap, _ = self._written(sql)
+        return next(c for c in snap.tables[0].columns if c.name == name).date_text_form
+
+    def _column_of(self, values: list):
+        sql = ["CREATE TABLE events (id INTEGER PRIMARY KEY, happened TEXT)"]
+        sql.extend(f"INSERT INTO events VALUES ({i}, '{value}')" for i, value in enumerate(values, 1))
+        snap, _ = self._written(sql)
+        return next(c for c in snap.tables[0].columns if c.name == "happened")
+
+    def test_a_few_unreadable_values_make_a_candidate_with_count_and_cleaned_examples(self) -> None:
+        good = [f"2026-01-{day:02d}" for day in range(1, 21)]
+        clean = self._column_of(good)
+        self.assertEqual((clean.date_text_form, clean.date_text_unreadable, list(clean.date_text_examples)), ("ymd_dash", None, []))
+        one = self._column_of([*good[:19], "2026-02-30"])  # 1 of 20: exactly the share
+        self.assertEqual((one.date_text_form, one.date_text_unreadable, list(one.date_text_examples)), ("ymd_dash", 1, ["2026-02-30"]))
+        many = self._column_of([*(good * 5), "bad a", "bad b", "bad c", "ask leak.person@example.invalid"])  # 4 of 104
+        self.assertEqual((many.date_text_form, many.date_text_unreadable, len(many.date_text_examples)), ("ymd_dash", 4, 3))
+        self.assertNotIn("@", "".join(many.date_text_examples))
+        unclear = self._column_of([*(f"01/02/{year}" for year in range(2001, 2021)), "soon"])
+        self.assertEqual((unclear.date_text_form, unclear.date_text_unreadable), ("ambiguous_slash", 1))
+        self.assertIsNone(self._column_of([*good[:18], "2026-02-30", "2026-02-31"]).date_text_form)
+
+    def test_empty_and_blank_text_do_not_stop_date_recognition(self) -> None:
+        dates = [f"2026-01-{day:02d}" for day in range(1, 21)]
+        self.assertEqual(self._form_of("happened", [*dates, "", "   "]), "ymd_dash")
+
+    def test_compact_dates_are_told_by_their_values_never_by_the_column_name(self) -> None:
+        over_months = [f"2026{month:02d}{day:02d}" for month in (1, 2) for day in range(1, 11)]
+        one_month = [f"202601{day:02d}" for day in range(1, 21)]  # could as well be a running number: a question
+        far = [f"3026{month:02d}{day:02d}" for month in (1, 2) for day in range(1, 11)]
+        for name in ("order_date", "customer_number"):
+            with self.subTest(name=name):
+                self.assertEqual(self._form_of(name, over_months), "ymd_compact")
+                self.assertEqual(self._form_of(name, one_month), "ambiguous_compact")
+                self.assertIsNone(self._form_of(name, far))
+
+    def test_one_value_decides_the_order_and_contradicting_values_ask(self) -> None:
+        unclear = [f"01/02/{year}" for year in range(2001, 2020)]
+        self.assertEqual(self._form_of("happened", [*unclear, "13/04/2026"]), "dmy_slash")
+        self.assertEqual(self._form_of("happened", [*unclear, "13/04/2026", "04/13/2026"]), "mixed_slash")
+        # also when one order reads all but the contradicting value, and with an unreadable value beside them
+        self.assertEqual(self._form_of("happened", [*(unclear * 2), "13/04/2026", "04/13/2026", "soon"]), "mixed_slash")
+
+    def test_text_dates_with_time_keep_seconds(self) -> None:
+        sql = ["CREATE TABLE events (id INTEGER PRIMARY KEY, happened TEXT)"]
+        sql.extend(f"INSERT INTO events VALUES ({day}, '2026-12-{day:02d} 23:59:59')" for day in range(1, 21))
+        snap, _ = self._written(sql)
+        column = next(c for c in snap.tables[0].columns if c.name == "happened")
+        self.assertEqual(column.date_text_form, "ymd_dash")
+
+    def test_text_dates_with_hour_and_minute_are_recognized(self) -> None:
+        sql = ["CREATE TABLE events (id INTEGER PRIMARY KEY, happened TEXT)"]
+        sql.extend(f"INSERT INTO events VALUES ({day}, '2026-12-{day:02d} 23:59')" for day in range(1, 21))
+        snap, _ = self._written(sql)
+        column = next(c for c in snap.tables[0].columns if c.name == "happened")
+        self.assertEqual(column.date_text_form, "ymd_dash")
+
+    def test_hash_handles_lone_surrogates_nul_and_very_long_text(self) -> None:
+        snap = self._snap()
+        snap.tables[0].samples = [{"v": "nul\x00" + ("x" * 200_000) + "\ud800"}]
+        first = discovery.snapshot_content_sha256(snap)
+        self.assertRegex(first, r"^[0-9a-f]{64}$")
+        self.assertEqual(first, discovery.snapshot_content_sha256(snap))
+
     def test_snapshot_with_an_unknown_field_is_refused_not_silently_dropped(self) -> None:
         doc = self._snap().model_dump(mode="json")
         doc["tables"][0]["surprise"] = 1

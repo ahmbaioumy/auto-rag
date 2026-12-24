@@ -1,0 +1,9 @@
+# Proposed user-facing texts for dates stored as text; the build kit message catalogue stays unchanged.
+# Until a key is in the kit, the answer shows the id and its fields.
+MSG-SEM-19: "{count} rows in {table} have no date and are not included."
+MSG-SEM-20: "{count} rows in {table} have no readable date and are not included."
+# not wired yet: the refusal shows the existing reason text with "(table.column: count)"; the admin choices are short codes
+MSG-GRD-WHY-unreadable: "{count} rows have text in {column} that is not a date."
+MSG-TIME-TEXT-COMPACT: "{column} holds eight-digit values. Are they dates (year, month, day) or numbers?"
+MSG-TIME-TEXT-PARTIAL: "{count} values in {column} are not dates, for example {examples}. Use it as a date and leave those rows out?"
+MSG-TIME-TEXT-CONTRADICTING: "{column} mixes day/month and month/day. It can only be left as text until the source is repaired."

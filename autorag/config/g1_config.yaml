@@ -24,6 +24,15 @@ paths:
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
 
 sql_connector:
+  # Where one statement cannot give count and number (first / last, two fact tables): snapshot reading only, which holds no
+  # lock against writers. SQLite has it in WAL mode; SQL Server when the database already allows it. Nothing is changed there.
+  sqlite_journal_mode_query: "PRAGMA journal_mode"
+  sqlite_snapshot_journal_modes: ["wal"]
+  sqlite_read_transaction: "BEGIN"
+  tsql_snapshot_query: "SELECT snapshot_isolation_state FROM sys.databases WHERE database_id = DB_ID()"
+  tsql_read_isolation: "SNAPSHOT"
+  tsql_read_transaction_start: ["SET TRANSACTION ISOLATION LEVEL SNAPSHOT", "BEGIN TRANSACTION"]
+  tsql_read_transaction_end: "ROLLBACK TRANSACTION"
   default_sqlserver_port: 1433
   sqlite_progress_handler_steps: 10000
   sqlite_probe_token_bytes: 12
@@ -57,6 +66,18 @@ audit:
 pack_validator:
   formula_error_snippet_len: 25
 
+# Technical values of the answer path (not kit settings; no admin screen).
+language_file:
+  # The English number words are read by position, so the lists must be complete: zero .. nineteen and twenty .. ninety.
+  unit_word_count: 20
+  tens_word_count: 8
+
+restricted_names:
+  # A restricted name of at least this many letters/digits is found anywhere in a text (also inside another word); a shorter one is
+  # found between word borders (space, "_" or any other separator), with an optional "s" or a number after it ("Al", "_Al_", "Als",
+  # "Al2" but not "Alpha"). Both after Unicode folding (fullwidth, invisible characters): knowledge_model.find_restricted.
+  substring_min_length: 4
+
 sql_guard:
   allowed_functions:
     - abs
@@ -72,6 +93,7 @@ sql_guard:
     - dateadd
     - datediff
     - datepart
+    - datalength
     - datetime
     - day
     - extract
@@ -104,6 +126,7 @@ sql_guard:
     - sum
     - trim
     - try_cast
+    - try_convert
     - typeof
     - upper
     - year
@@ -161,11 +184,37 @@ discovery_catalog:
     number: [int, integer, bigint, smallint, tinyint, decimal, numeric, float, real, money, smallmoney, double]
     date: [date, datetime, datetime2, smalldatetime, datetimeoffset, time, timestamp]
     text: [char, varchar, nchar, nvarchar, text, ntext, string, clob]
+  # The text date forms: where year, month and day sit. One shape check (engine/date_text.py) serves discovery and every query.
+  date_text_formats:
+    ymd_dash: {order: ymd, order_names: "year month day", separator: "-", year_start: 1, month_start: 6, day_start: 9, date_length: 10, year_length: 4, month_length: 2, day_length: 2}
+    ymd_slash: {order: ymd, order_names: "year month day", separator: "/", year_start: 1, month_start: 6, day_start: 9, date_length: 10, year_length: 4, month_length: 2, day_length: 2}
+    ymd_compact: {order: ymd, order_names: "year month day", separator: "", year_start: 1, month_start: 5, day_start: 7, date_length: 8, year_length: 4, month_length: 2, day_length: 2}
+    dmy_slash: {order: dmy, order_names: "day month year", separator: "/", year_start: 7, month_start: 4, day_start: 1, date_length: 10, year_length: 4, month_length: 2, day_length: 2}
+    dmy_dash: {order: dmy, order_names: "day month year", separator: "-", year_start: 7, month_start: 4, day_start: 1, date_length: 10, year_length: 4, month_length: 2, day_length: 2}
+    dmy_dot: {order: dmy, order_names: "day month year", separator: ".", year_start: 7, month_start: 4, day_start: 1, date_length: 10, year_length: 4, month_length: 2, day_length: 2}
+    mdy_slash: {order: mdy, order_names: "month day year", separator: "/", year_start: 7, month_start: 1, day_start: 4, date_length: 10, year_length: 4, month_length: 2, day_length: 2}
+    mdy_dash: {order: mdy, order_names: "month day year", separator: "-", year_start: 7, month_start: 1, day_start: 4, date_length: 10, year_length: 4, month_length: 2, day_length: 2}
+    mdy_dot: {order: mdy, order_names: "month day year", separator: ".", year_start: 7, month_start: 1, day_start: 4, date_length: 10, year_length: 4, month_length: 2, day_length: 2}
+  # digits of a second's fraction a text date may carry and still be read; more = unreadable (counted)
+  date_text_fraction_digits: 7
+  # SQL Server styles for yyyymmdd and yyyy-mm-ddThh:mi:ss, both independent of language and DATEFORMAT
+  date_text_compact_style: 112
+  date_text_iso_style: 126
+  # unreadable values shown to the admin with the question about a column that is not 100 % dates
+  date_text_examples: 3
+  # Infer only when the catalog type has no useful meaning; mixed samples become text and are surfaced for review.
+  type_inference_uninformative: ["", any, blob, object, sql_variant, unknown, variant]
+  type_inference_min_values: 20
+  type_inference_min_share: 0.95
   # Types a database cannot COUNT(DISTINCT), MIN, MAX or join on: such a column gets row counts only (S8-M3).
   # Per database kind: SQLite compares every type (its TEXT is an ordinary string), so its list is empty.
   non_comparable_types:
     tsql: [xml, text, ntext, image, geography, geometry, hierarchyid, sql_variant]
     sqlite: []
+  # Binary storage types only; SQL Server timestamp is rowversion, while SQLite timestamp is a date/time type.
+  binary_types:
+    tsql: [binary, varbinary, image, rowversion, timestamp]
+    sqlite: [blob, tinyblob, mediumblob, longblob, bytea]
   audit_rule_id: CORE-DISC-01
   mask_known_value_min_length: 4
   mask_config_key: privacy.mask_customer_data
@@ -238,6 +287,28 @@ join_evidence:
   type_families:
     integer: [int, integer, bigint, smallint, tinyint]
     text: [char, nchar, varchar, nvarchar, text, ntext]
+
+answer_model:
+  # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
+  # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.
+  route_step_limit: 200
+  # Time units of the model, finest first; a table's single date column is stored in the finest one.
+  time_units: [day, month]
+  # Declared column types (lower case, size removed) that count as a date column.
+  time_types: [date, datetime, datetime2, smalldatetime]
+  # Declared column types that may become a dimension (text only: a number or date member would be read as a filter value).
+  dimension_types: [char, nchar, varchar, nvarchar, text]
+  # Ranked column proposals per unbound pack field in the admin queue.
+  max_binding_proposals: 3
+  # Binding proof (M1b, rule 7c; share threshold = auto_build.rule_match_share, terms = auto_build.max_rule_terms):
+  # columns tried per pack field, ranked by name;
+  binding_candidates_per_field: 6
+  # assignments of columns to one rule's fields that may be measured; more = a question for the admin, never a partial result;
+  binding_max_assignments: 1000
+  # Candidate assignments sharing one aggregate query; keeps scans bounded by batches.
+  binding_measure_batch_size: 16
+  # rows that hold with a non-zero total needed before a rule proves anything.
+  binding_min_informative_rows: 20
 
 discovery_report:
   # Engine-internal (not admin-editable): file naming, page structure and style of the owner report (WO-G2-DISC S4).

@@ -39,7 +39,14 @@ class TestConfigService(unittest.TestCase):
         self.assertFalse(cfg.get("sources.python_tds_enabled"))
         self.assertEqual(cfg.get("model.source"), "local")
         self.assertFalse(cfg.get("model.company_api_enabled"))
-        self.assertEqual(len(self.service.schema_keys), 248)
+        self.assertEqual(len(self.service.schema_keys), 261)  # +3 text dates: unreadable share, compact-date year range
+
+    def test_join_discovery_time_budget_is_a_documented_seconds_setting(self) -> None:
+        cfg = self.service.load()
+        self.assertEqual(cfg.get("auto_build.max_join_discovery_seconds"), 1800)
+        meta = self.service._schema["auto_build"]["max_join_discovery_seconds"]
+        self.assertEqual(meta["unit"], "seconds")
+        self.assertIn("unchecked", meta["help"].lower())
 
     def test_get_message_loads_msg_off_and_msg_acc(self) -> None:
         msg_off = self.service.get_message("MSG-OFF-01", destination="8.8.8.8:443")

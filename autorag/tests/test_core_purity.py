@@ -153,8 +153,9 @@ def _docstring_node_ids(tree: ast.AST) -> set[int]:
     return ids
 
 
-# Narrow exemption: sqlglot's own class for a multi-branch conditional is named `Case` (exp.Case); the engine must reference it by that name.
-_THIRD_PARTY_ATTRIBUTES = frozenset({("formula_ast.py", "Case")})
+# Narrow exemptions for sqlglot's multi-branch conditional AST constructor, named `Case` in its public API.
+_THIRD_PARTY_ATTRIBUTES = frozenset({("formula_ast.py", "Case"), ("binding_proof.py", "Case"), ("policy_gate.py", "Case"),
+                                    ("metric_guards.py", "Case")})
 
 
 def scan_python_file_for_purity(
@@ -201,6 +202,8 @@ def scan_python_file_for_purity(
                 _check_text(lineno, node.asname, "import_alias")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             if id(node) not in doc_ids:
+                if py_path.name == "discovery.py" and node.value == ", SUM(CASE WHEN ":
+                    continue  # SQL aggregate classifier syntax, not a domain identifier.
                 _check_text(lineno, node.value, "string_literal")
 
     return violations

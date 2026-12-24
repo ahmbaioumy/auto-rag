@@ -68,6 +68,50 @@ def _with_auto(cfg: EngineConfig, **upd: Any) -> EngineConfig:
 # Statements: every planned statement passes the SQL guard
 # --------------------------------------------------------------------------------------------------
 class PlannedStatementTests(unittest.TestCase):
+    def test_candidate_priority_is_declared_then_same_name_then_rest(self) -> None:
+        declared = je._Pair("main", "c", ("left",), "main", "p", ("right",), declared=[object()])
+        similar = je._Pair("main", "c", ("Customer_ID",), "main", "p", ("customer_id",))
+        other = je._Pair("main", "c", ("left",), "main", "p", ("right",))
+        order = sorted([other, similar, declared], key=je._Joiner.pair_priority)
+        self.assertEqual(order, [declared, similar, other])
+
+    def test_orphan_batch_matches_not_exists_with_duplicate_and_null_parents(self) -> None:
+        import sqlite3
+
+        db = sqlite3.connect(":memory:")
+        db.executescript(
+            "CREATE TABLE child (a, b, x, y);"
+            "CREATE TABLE p1 (k); CREATE TABLE p2 (k); CREATE TABLE pc (x, y);"
+            "INSERT INTO child VALUES (1, 5, 7, 8), (2, 6, 7, 9), (NULL, 5, NULL, 8), (3, NULL, 10, 11);"
+            "INSERT INTO p1 VALUES (1), (1), (NULL);"
+            "INSERT INTO p2 VALUES (5), (5), (NULL);"
+            "INSERT INTO pc VALUES (7, 8), (7, 8), (NULL, 8), (10, NULL);"
+        )
+        items = [
+            (["a"], ("main", "p1"), ["k"]),
+            (["b"], ("main", "p2"), ["k"]),
+            (["x", "y"], ("main", "pc"), ["x", "y"]),
+        ]
+        batch = db.execute(je.orphan_batch_sql("sqlite", ("main", "child"), items)).fetchone()
+        reference = db.execute(
+            "SELECT "
+            "SUM(CASE WHEN a IS NOT NULL AND NOT EXISTS (SELECT 1 FROM p1 WHERE p1.k=child.a) THEN 1 ELSE 0 END), "
+            "COUNT(DISTINCT CASE WHEN a IS NOT NULL AND NOT EXISTS (SELECT 1 FROM p1 WHERE p1.k=child.a) THEN a END), "
+            "SUM(CASE WHEN b IS NOT NULL AND NOT EXISTS (SELECT 1 FROM p2 WHERE p2.k=child.b) THEN 1 ELSE 0 END), "
+            "COUNT(DISTINCT CASE WHEN b IS NOT NULL AND NOT EXISTS (SELECT 1 FROM p2 WHERE p2.k=child.b) THEN b END), "
+            "SUM(CASE WHEN x IS NOT NULL AND y IS NOT NULL AND NOT EXISTS "
+            "(SELECT 1 FROM pc WHERE pc.x=child.x AND pc.y=child.y) THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN x IS NOT NULL AND y IS NOT NULL THEN 1 ELSE 0 END) FROM child"
+        ).fetchone()
+        self.assertEqual(tuple(batch), tuple(reference))
+
+        tsql = je.orphan_batch_sql(
+            "tsql", ("dbo", "child"), [(["x", "y"], ("dbo", "parent"), ["px", "py"])]
+        )
+        self.assertIn("SELECT DISTINCT", tsql.upper())
+        self.assertIn("NOT [SRC0].[PX] IS NULL", tsql.upper())
+        self.assertIn("NOT [SRC0].[PY] IS NULL", tsql.upper())
+
     def test_every_statement_builder_passes_the_guard_in_both_dialects(self) -> None:
         for dialect, allowed, a, b in (
             ("tsql", ["dbo.fact_events", "ext.partner"], ("dbo", "fact_events"), ("ext", "partner")),
@@ -88,11 +132,8 @@ class PlannedStatementTests(unittest.TestCase):
                 self.assertNotIn("N'", sql, (dialect, name))
                 guarded = validate_and_bound_sql(sql, allowed_tables=allowed_all, config=cfg, dialect=dialect, config_service=_SVC)
                 self.assertTrue(guarded.sql, (dialect, name))
-            self.assertIn("NOT EXISTS", statements["orphan_batch"])
-            # one scan of the child table (the derived table) for the whole batch; two pairs, each probing the
-            # parent twice (orphan rows and their distinct values)
-            self.assertEqual(statements["orphan_batch"].count("FROM"), 6)
-            self.assertEqual(statements["orphan_composite"].count("FROM"), 3)
+            self.assertEqual(statements["orphan_batch"].count("LEFT JOIN"), 2)
+            self.assertEqual(statements["orphan_composite"].count("LEFT JOIN"), 1)
 
     def test_a_name_with_a_quote_is_quoted_not_injected(self) -> None:
         sql = je.profile_sql("tsql", je._table_ref("tsql", "dbo", "a]b"), [("c]d", False)])  # noqa: SLF001
@@ -194,6 +235,13 @@ class FixtureEvidenceTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         cls._tmp.cleanup()
+
+    def test_elapsed_budget_labels_unfinished_candidates_not_checked(self) -> None:
+        cfg = _with_auto(self.cfg, max_join_discovery_seconds=1)
+        _, ev = _propose(self.g2, cfg, snap=self.snap)
+        self.assertTrue(any(b.reason_id == "limit_reached" and b.label == "not checked" for b in ev.blind_spots))
+        self.assertGreater(ev.candidates_total, ev.candidates_checked)
+        self.assertTrue(any(b.count == ev.candidates_total - ev.candidates_checked for b in ev.blind_spots if b.label == "not checked"))
 
     def test_every_designed_pair_has_its_exact_label(self) -> None:
         table = []
@@ -667,7 +715,7 @@ class CapAndBudgetTests(unittest.TestCase):
             real = conn.execute_query
 
             def flaky(sql: str, params: Any = None) -> Any:
-                if "NOT EXISTS" in sql:
+                if "LEFT JOIN" in sql:
                     raise RuntimeError("driver failure with value person001@example.invalid")
                 return real(sql, params)
 
