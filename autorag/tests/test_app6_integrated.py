@@ -183,7 +183,7 @@ class _App:
         entrypoint = kref.AnswerOrchestrator(self.store, AuthAcl(self.auth, gate), config_service=self.svc)
         engine = af.build_engine(config_service=self.svc, pack=self.pack, source_id=SRC, store=self.store, connector=connector,
                                  egress=egress, audit=self.audit, gate=gate, entrypoint=entrypoint, hidden_names=hidden)  # type: ignore[arg-type]
-        return gate, entrypoint, app_main.Answers(engine, None, gate)
+        return gate, entrypoint, app_main.Answers(engine, None, gate, entrypoint=entrypoint)
 
     def web(self, answers: app_main.Answers) -> TestClient:
         app = create_app(self.svc, self.auth, self.auth.codec, answers)
@@ -267,7 +267,8 @@ class IntegratedApp(unittest.TestCase):
         _sign_in(self, self.client, "ann")
         answer = _last_answer(_ask(self, self.client, _TEXT_Q))
         self.assertTrue(any(mid in answer for mid in ("MSG-KNW-01", "MSG-SEM-")), answer)
-        self.assertNotIn(str(self.app.total("sale", "amount")), answer)
+        shown = re.sub(r'<input type="hidden"[^>]*>', "", answer)  # the random form tokens can hold any digits
+        self.assertNotIn(str(self.app.total("sale", "amount")), shown)
 
     def test_after_saving_a_confirmation_files_survive_and_the_number_is_right(self) -> None:
         before = self.app.store.active_generation()
