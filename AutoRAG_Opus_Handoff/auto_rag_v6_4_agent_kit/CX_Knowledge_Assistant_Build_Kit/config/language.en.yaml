@@ -84,6 +84,7 @@ qualifier_words: ["for", "in", "at"]
 # Words that claim the WHOLE population (audit 52). A number with a filter (one site, one team) never stands beside them.
 all_scope_words: ["overall", "total", "in total", "all sites", "across all sites", "company-wide", "companywide", "whole company",
   "altogether"]
+why_question_words: ["why"]
 article_words: ["the", "a", "an"]
 percent_words: ["percent"]
 joiner_words: ["and"]

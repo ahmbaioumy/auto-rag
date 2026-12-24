@@ -1,3 +1,10 @@
 web:
   max_request_body_bytes: 1024
   max_question_chars: 200
+
+answer:
+  suggested_measure_limit:
+    default: 5
+    recommended: 5
+    range: [0, 5]
+    topic: "answering"

@@ -230,7 +230,8 @@ class EndToEndTests(unittest.TestCase):
         world = World(self)
         for question in ("What is AHT?", "Quote the quality definition"):
             out = world.engine.answer(question, "eve")
-            self.assertEqual((out.text, out.message_id), ("", "MSG-ACC-01" if question == "What is AHT?" else "MSG-KNW-01"), question)
+            self.assertEqual((out.text, out.message_id), ("", ae.MSG_NOTHING_FOUND), question)
+            self.assertNotIn("AHT", out.message)
         self.assertEqual(world.sql, [])
 
     def test_permission_change_during_the_query_releases_nothing(self) -> None:
@@ -770,7 +771,7 @@ class EndToEndTests(unittest.TestCase):
             _doc("U-1", "quality", "Quality score secret note.", "docs/quality/U-1", unusable_reason="MSG-PRV-01"),
         ])
         out = world.ask("Quote the quality definition")
-        self.assertEqual((out.text, out.message_id, out.evidence), ("", "MSG-KNW-01", ()))
+        self.assertEqual((out.text, out.message_id, out.evidence), ("", ae.MSG_NOTHING_FOUND, ()))
         self.assertEqual(world.events()[-1].get("left_out"), 1)
 
     def test_generated_no_unusable_item_is_ever_used(self) -> None:
@@ -795,7 +796,7 @@ class EndToEndTests(unittest.TestCase):
             if usable:
                 self.assertEqual((out.message_id, sorted(out.evidence)), (None, sorted(usable)), seed)
             else:
-                self.assertEqual((out.message_id, out.evidence), ("MSG-KNW-01", ()), seed)
+                self.assertEqual((out.message_id, out.evidence), (ae.MSG_NOTHING_FOUND, ()), seed)
             self.assertEqual(world.events()[-1].get("left_out"), 6 - len(usable), seed)
             for item in items:
                 if item.item_id not in usable:

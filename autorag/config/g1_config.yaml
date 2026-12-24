@@ -365,6 +365,7 @@ join_evidence:
 
 answer:
   max_empty_value_share: 0.05
+  suggested_measure_limit: 5
 
 answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).

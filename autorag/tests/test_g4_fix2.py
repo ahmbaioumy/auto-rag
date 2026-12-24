@@ -233,11 +233,12 @@ class PeriodWordTests(unittest.TestCase):
 
 
 class DeepReadTests(unittest.TestCase):
-    def test_23_nothing_found_has_a_text_naming_the_question(self) -> None:
+    def test_23_nothing_found_uses_generic_text_and_visible_measure_names(self) -> None:
         world = te.World(self)
         out = world.ask("What is the zorp policy?")
-        self.assertEqual(out.message_id, "MSG-KNW-01")
-        self.assertIn("zorp", out.message)
+        self.assertEqual(out.message_id, ae.MSG_NOTHING_FOUND)
+        self.assertIn("I don't know a figure for this.", out.message)
+        self.assertNotIn("zorp", out.message)
         self.assertNotIn("{", out.message)
 
     def test_23_an_id_that_needs_no_field_gets_its_text(self) -> None:

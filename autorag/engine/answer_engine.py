@@ -12,6 +12,7 @@ the query, BEFORE the rows reach claims, the model draft, the answer text, the a
 from __future__ import annotations
 
 import datetime as _dt
+import difflib
 import hashlib
 import inspect
 import json
@@ -42,10 +43,14 @@ from autorag.engine.knowledge_store import KnowledgeStore
 from autorag.engine.sensitive import SensitivePolicy, build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
-MSG_NOTHING_FOUND = "MSG-KNW-01"
+MSG_NOTHING_FOUND = "MSG-SEM-31"
+MSG_MEASURE_SUGGESTIONS = "MSG-SEM-30"
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
 MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_NO_DATA = "MSG-SEM-15"
+MSG_COMPARE_PERIODS = "MSG-SEM-27"
+MSG_WHY_UNSUPPORTED = "MSG-SEM-28"
+MSG_TODAY_EMPTY = "MSG-SEM-29"
 MSG_UNCONFIRMED = "MSG-KNW-04"  # {subject}: "... nobody has confirmed it. Ask your admin to confirm it." (nearest kit text)
 _SCOPE, _NO_FILTERS, _ALL_DATES, _DEFAULT_PERIOD = "MSG-SEM-11", "MSG-SEM-12", "MSG-SEM-13", "MSG-SEM-14"
 _ROW_LIMITED = "MSG-SEM-16"
@@ -66,7 +71,7 @@ _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
 _ADMIN_KEY = "message_id"
 # refusal ids whose catalogue text takes no field
 _PLAIN = frozenset({"MSG-ACC-01", "MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08", MSG_BREAKDOWN,
-                    MSG_NO_DATA})
+                    MSG_NO_DATA, MSG_COMPARE_PERIODS, MSG_WHY_UNSUPPORTED})
 _RELEASED, _REFUSED, _FAILED = "answer_released", "answer_refused", "answer_failed"
 _AUDIT_RULE = "CORE-MIX-01"
 _AUDIT_PROTOCOL = "SQLITE"
@@ -371,14 +376,61 @@ class AnswerEngine:
                 return Answer(kind, message_id=MSG_UNCONFIRMED, message=get_message(MSG_UNCONFIRMED, subject=shown))
         return None
 
-    def _nothing_found(self, kind: str, question: str) -> Answer:
-        """MSG-KNW-01 names its subject: the question as the user wrote it, cleaned like any user text (contact values masked, hidden
-        names replaced) and cut to the refusal text limits of the language file."""
-        shown = language.load().show_words([self._clean(question.strip())], lambda text: text)
-        return Answer(kind, message_id=MSG_NOTHING_FOUND, message=get_message(MSG_NOTHING_FOUND, subject=shown))
+    def _nothing_found(self, kind: str, question: str, principal_id: str) -> Answer:
+        """The refusal never repeats the question, so a forbidden measure cannot be distinguished from an unknown one."""
+        visible = self._visible_measure_names(principal_id, question)
+        limit = self._service.engine_setting("answer", "suggested_measure_limit")
+        shown = ", ".join(visible[:limit])
+        suggestions = get_message(MSG_MEASURE_SUGGESTIONS, measures=shown) if shown else ""
+        return Answer(kind, message_id=MSG_NOTHING_FOUND, message=get_message(MSG_NOTHING_FOUND, suggestions=suggestions))
+
+    def _visible_measure_names(self, principal_id: str, question: str) -> tuple[str, ...]:
+        """Names only measures whose planned columns and at least one visible table row pass this principal's current rights."""
+        cat = self._catalogue
+        visible: list[tuple[int, float, int, str]] = []
+        checked_tables: dict[str, bool] = {}
+        question_words = {word.casefold() for word in re.findall(r"[^\W_]+", question)}
+        for position, spec in enumerate(cat.metrics):
+            built = mb.build(spec, cat.model, declared=cat.parameters, overrides=cat.parameters, source_id=cat.source_id,
+                             row_filter=lambda table: self._gate.row_filter(principal_id, f"{cat.source_id}/{table.replace('.', '/')}"))
+            if not built.decision.allowed or not built.resources or not self._gate.check(principal_id, built.resources).allowed:
+                continue
+            tables = tuple(built.certificate.get("home_facts", ()))
+            if not tables:
+                continue
+            for table in tables:
+                if table not in checked_tables:
+                    row_filter = self._gate.row_filter(principal_id, f"{cat.source_id}/{table.replace('.', '/')}")
+                    checked_tables[table] = False
+                    if pg.lets_every_row(row_filter):
+                        checked_tables[table] = True
+                    elif not pg.lets_no_row(row_filter):
+                        decision = mb.visible_rows(cat.model, table, row_filter=row_filter)
+                        rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
+                        checked_tables[table] = bool(rows and rows[0].get(mg.VALUE_COLUMN))
+            if not all(checked_tables.get(table, False) for table in tables):
+                continue
+            raw_label = spec.name or spec.metric_id
+            label = self._clean(raw_label)
+            if label != raw_label:
+                continue
+            aliases = (spec.name or spec.metric_id, *spec.aliases)
+            overlap = max((len({word.casefold() for word in re.findall(r"[^\W_]+", alias)} & question_words)
+                           for alias in aliases), default=0)
+            similarity = max((difflib.SequenceMatcher(None, question_word, alias_word.casefold()).ratio()
+                              for question_word in question_words
+                              for alias in aliases
+                              for alias_word in re.findall(r"[^\W_]+", alias)), default=0.0)
+            visible.append((-overlap, -similarity, position, label))
+        return tuple(item[3] for item in sorted(visible))
 
     @staticmethod
     def _worded(out: Answer) -> Answer:
+        if out.message_id == MSG_NO_DATA:
+            latest = next((dict(note.values).get("latest_day") for note in out.answer_notes
+                           if note.kind == "latest_available_day"), None)
+            if latest:
+                out = replace(out, message=get_message(MSG_TODAY_EMPTY, latest_day=latest))
         if not out.message and out.message_id in _PLAIN:
             out = replace(out, message=get_message(out.message_id))
         elif not out.message and out.message_id:  # any other catalogue id (e.g. a G5 freshness id): its text when it needs no field
@@ -444,9 +496,9 @@ class AnswerEngine:
                             self._catalogue.model_fingerprint], ensure_ascii=False, sort_keys=True)
         sources = self._plan_sources(first)
         if self._scoped_prepare and not sources:
-            # seam 2: no data source matches the question. Honest "no saved fact / no matching data" (MSG-KNW-01), never the
+            # seam 2: no data source matches the question. The generic unknown-figure message never reveals authorization state.
             # access refusal the coordinator gives an empty source list.
-            raise _Stop(self._nothing_found(first.kind, question))
+            raise _Stop(self._nothing_found(first.kind, question, principal_id))
         handoff = self._prepare(keyed, principal_id, sources)
         if self._catalogue_for is not None and handoff.pin.generation != generation:
             raise _Moved(handoff.pin.generation)
@@ -467,7 +519,7 @@ class AnswerEngine:
         found = self._passages(route, question, principal_id, passages, items)
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
         if not resources or not self._gate.check(principal_id, resources).allowed:
-            raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED) if builds else self._nothing_found(route.kind, question))
+            raise _Stop(self._nothing_found(route.kind, question, principal_id))
         latest = language.load().asks_for_latest(question) or language.load().asks_for_today(question)
         bypasses = self._config.get("conversation.latest_bypasses_cache")
         if draft is None and not builds:
@@ -789,7 +841,7 @@ class AnswerEngine:
         spans += [match.span() for match in years]
         if sum(bool(x) for x in (days or named_days, year_months, quarters, months, years)) > 1 or len(days) + len(named_days) > 2 \
                 or len(year_months) > 1 or len(quarters) > 1 or len(months) > 1 or len(years) > 1:
-            raise refuse
+            raise _Stop(Answer(kind, message_id=MSG_COMPARE_PERIODS))
         if named_days:
             spans = sorted(spans)
             ordered_days = list(zip((match.span() for match in _ISO_DAY.finditer(text)), days))
@@ -801,7 +853,7 @@ class AnswerEngine:
         # missing: refused, never read as the single period.
         if len(days) == 2:
             if not self._range_form(text, spans[0], spans[1]):
-                raise refuse
+                raise _Stop(Answer(kind, message_id=MSG_COMPARE_PERIODS))
         elif any(self._half_range(text, start) for start, _ in spans):
             raise refuse
         try:  # a year outside the calendar ("in 0000", "December 9999", "2026-13") is refused, never a crash
@@ -1063,7 +1115,7 @@ class AnswerEngine:
                               limit=self._config.get("retrieval.final_top_k"), hidden_names=hidden,
                               share=float(self._config.get("retrieval.text_match_share")))
         if not found:
-            raise _Stop(self._nothing_found(route.kind, question))
+            raise _Stop(self._nothing_found(route.kind, question, principal_id))
         return found
 
     def _plans(self, route: ar.Route, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
@@ -1092,6 +1144,8 @@ class AnswerEngine:
         if rest.signs:  # punctuation with meaning or an unrecognized mark is refused before words are considered
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         lang = language.load()
+        if re.match(rf"\s*(?:{lang.alternatives(lang.why_question_words)})(?!\w)", question, re.IGNORECASE):
+            raise _Stop(Answer(route.kind, message_id=MSG_WHY_UNSUPPORTED))
         measure_spans = language.phrase_spans(question, names)
         asks_breakdown = lang.asks_for_breakdown(language.blank(question, measure_spans), self._dimension_words())
         if asks_breakdown and (not call.group_by or rest.words):
