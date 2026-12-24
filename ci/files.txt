@@ -1,0 +1,2 @@
+# Snapshot file list for ci/rights-base-1 (from base-a4 a4faef39c06b35fdfc38d1e1dc61c77bec1cc39c)
+ALL
