@@ -43,7 +43,11 @@ input, select, textarea { font: inherit; color: var(--text); background: var(--s
   border-radius: .5rem; min-height: 2.75rem; padding: .5rem .75rem; }
 input, select { display: block; width: 100%; max-width: 32rem; }
 input[type="checkbox"] { width: 1.5rem; min-height: 1.5rem; height: 1.5rem; }
+label.check { display: flex; align-items: center; gap: .5rem; }
+label.check input[type="checkbox"] { flex: none; margin: 0; }
 input[type="hidden"] { display: none; }
+.kind-choice { display: flex; flex-wrap: wrap; gap: .5rem; }
+.kind-choice .button-link:not([aria-current]) { background: var(--surface); color: var(--accent); }
 input:disabled, select:disabled { color: var(--muted); }
 input[aria-describedby$="-error"] { border-color: var(--danger); }
 p[id$="-error"] { color: var(--danger); margin: .25rem 0 0; }

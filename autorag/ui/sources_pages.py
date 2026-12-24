@@ -24,11 +24,11 @@ from autorag.engine import app_sources, answer_model, discovery, knowledge_build
 from autorag.engine.sql_connector import ReadOnlySqlConnector, SqliteCatalogReader
 from autorag.ui import sources_view
 from autorag.ui.admin_pages import AdminContext, done, guard, refused
-from autorag.ui.server import _text
+from autorag.ui.server import _local_time, _text
 
 
 _SERVICE_SEPARATOR = ":"
-_WINDOWS_STUB_DATA_ERROR = 1783  # what CredWrite answers when the password is longer than Windows stores
+_WINDOWS_STUB_DATA_ERROR = 1783  # what CredWrite answers when the password is longer than Windows stores; a fixed Windows error code, not a setting
 _LOG = logging.getLogger("autorag.ui.sources")
 
 
@@ -453,12 +453,17 @@ class SourcesController:
         with self._lock:
             result = dict(self._state)
         if result.get("state") == "running" and result.get("started_at"):
-            try:
-                started = datetime.fromisoformat(str(result["started_at"]))
-                result["elapsed_seconds"] = max(0, int((datetime.now(timezone.utc) - started).total_seconds()))
-            except (ValueError, TypeError):
-                result["elapsed_seconds"] = 0
+            result["elapsed_seconds"] = self._elapsed(result)
         return result
+
+    @staticmethod
+    def _elapsed(state: Mapping[str, Any]) -> int:
+        """Whole seconds since the build started, a started second counted; 0 when the start time can not be read."""
+        try:
+            started = datetime.fromisoformat(str(state.get("started_at")))
+            return max(0, math.ceil((datetime.now(timezone.utc) - started).total_seconds()))
+        except (ValueError, TypeError):
+            return 0
 
     def tables(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -579,7 +584,7 @@ class SourcesController:
                 last_source = source
                 completed_connections += 1
                 table_count += len(result.snapshot.tables)
-                figure_count += len(result.proof.readable) if result.proof is not None else 0
+                figure_count += len({record.subject for record in result.proof.bound}) if result.proof is not None else 0
                 with self._lock:
                     self._state.update({"tables_done": table_count, "tables_total": table_total or table_count,
                                         "figures": figure_count})
@@ -598,6 +603,7 @@ class SourcesController:
                                     "step_text": ("UI-SOURCE-BUILD-FAILED" if not entries else
                                                   "UI-SOURCE-BUILD-READY" if terminal == "ready" else "UI-SOURCE-BUILD-STOPPED"),
                                     "connections": completed_connections, "tables": table_count, "figures": figure_count,
+                                    "elapsed_seconds": self._elapsed(self._state),
                                     "reason": "UI-SOURCE-BUILD-NO-CONNECTIONS" if not entries else ""})
                 self._write_state()
             if not entries:
@@ -612,6 +618,7 @@ class SourcesController:
                                     "reason": ("UI-SOURCE-BUILD-STOPPED-KEPT" if stopped else
                                                "UI-SOURCE-BUILD-NO-BASE" if previous_generation is None else
                                                "UI-SOURCE-BUILD-STOPPED-KEPT" if restore_ok else "UI-SOURCE-BUILD-RESTORE-FAILED"),
+                                    "elapsed_seconds": self._elapsed(self._state),
                                     "error_type": type(exc).__name__})
                 reason = str(self._state["reason"])
                 self._write_state()
@@ -678,12 +685,17 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
                         ctx.auth.audit_admin_action(admin_id, "source_tables_failed", record["reason"])
         state["table_error"] = table_error
         poll_seconds = int(ctx.config.engine_setting("sources_admin", "progress_poll"))
+        connections = controller._connections()
+        for row in connections:  # this computer's local date and time, as everywhere in the pages
+            for key in ("last_reading", "last_tested"):
+                row[key] = _local_time(ctx.config, row[key])
         html = sources_view.build_page(
-            controller._connections(), preview["tables"], preview["selected"], state,
+            connections, preview["tables"], preview["selected"], state,
             lambda key, **values: _text(ctx.config, key, **values), request.cookies.get("csrf", ""),
             active_id=active_id, chosen_count=preview["chosen_count"], total_count=preview["total"],
             form_values=form_values, form_error=form_error, page=preview["page"], page_count=preview["page_count"],
-            search=search, edit_id=str(query.get("edit") or ""), view_id=ident, progress_poll_sec=poll_seconds)
+            search=search, edit_id=str(query.get("edit") or ""), view_id=ident, progress_poll_sec=poll_seconds,
+            kind=str(query.get("kind") or ""), add=bool(query.get("add")))
         result = ctx.page(html, 200)
         ctx.keep_session(result, token)
         return result

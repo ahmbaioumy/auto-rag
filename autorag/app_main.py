@@ -115,6 +115,11 @@ class Answers:
     moment applies from the next display on. That remaining moment is accepted."""
 
     @property
+    def connected(self) -> bool:
+        """A database is connected (an engine answers questions)."""
+        return self._engine is not None
+
+    @property
     def max_records(self) -> int:
         """B7: the one limit for release records AND history turns (app_main.release_records_max)."""
         return max(self._max, 1)

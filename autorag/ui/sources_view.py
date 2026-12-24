@@ -8,6 +8,8 @@ from urllib.parse import quote_plus
 
 from autorag.engine.app_sources import NO_TABLES_SELECTED
 
+_KINDS = ("sql_server", "sqlite")
+
 
 def connection_result(result: Mapping[str, Any]) -> str:
     if result.get("ok"):
@@ -28,7 +30,7 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
                state: Mapping[str, Any], messages: Callable[..., str], csrf_token: str = "", *, active_id: str = "",
                chosen_count: int | None = None, total_count: int | None = None, form_values: Mapping[str, Any] | None = None,
                form_error: str = "", page: int = 0, page_count: int = 1, search: str = "", edit_id: str = "",
-               view_id: str = "", progress_poll_sec: int | None = None) -> str:
+               view_id: str = "", progress_poll_sec: int | None = None, kind: str = "", add: bool = False) -> str:
     t = lambda key, **values: escape(messages(key, **values))
     values = form_values or {}
     selected_set = set(str(name) for name in selected)
@@ -53,6 +55,11 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         values = {key: edit.get(key, "") for key in ("id", "name", "server", "port", "database", "username", "tls_cafile", "expected_hostname")}
     hidden_id_sql = '<input type="hidden" name="id" value="{}">'.format(escape(str(values.get("id") or "")))
     hidden_id_sqlite = '<input type="hidden" name="id" value="{}">'.format(escape(str(values.get("id") or "")))
+    # one type at a time: the posted values, the connection being changed or the link chosen say which
+    kind = str(values.get("dialect") or edit.get("dialect") or kind)
+    kind = kind if kind in _KINDS else ""
+    locked = str(state.get("sql_policy_text") or "") == "UI-SOURCE-SQL-LOCKED"
+    shown_form = kind == "sqlite" or (kind == "sql_server" and not locked)
     form_reason = "<p role=\"alert\">{}</p>".format(t(form_error)) if form_error else ""
     sql_form = ('<form id="sql-source-form" method="post" action="/admin/sources/connect">{}{}'
                 '<input type="hidden" name="dialect" value="sql_server">{}{}{}{}{}'
@@ -73,10 +80,10 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
                    '<p>{}</p><button type="submit">{}</button></form>').format(
         csrf, hidden_id_sqlite,
         input_field("sqlite", "name", "UI-SOURCE-NAME", help_id="UI-SOURCE-NAME-HELP"),
-        input_field("sqlite", "database", "UI-SOURCE-DATABASE", help_id="UI-SOURCE-DATABASE-HELP"),
+        input_field("sqlite", "database", "UI-SOURCE-FILE", help_id="UI-SOURCE-FILE-HELP"),
         form_reason, t("UI-SOURCE-CHANGE-IDENTITY-HELP"), t("UI-SOURCE-TEST-AND-SAVE"))
 
-    cards = []
+    cards, removals = [], []
     for item in connections:
         ident = str(item.get("id") or "")
         name = str(item.get("name") or ident)
@@ -89,19 +96,38 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             card.append('<p>{}</p>'.format(t("UI-SOURCE-LAST-TESTED", last_tested=str(item["last_tested"]))))
         if item.get("needs_password_again"):
             card.append('<p role="status">{}</p>'.format(t("UI-SOURCE-REENTER-PW")))
-        card.append('<a href="/admin/sources?edit={}#connect">{}</a>'.format(escape(ident), t("UI-SOURCE-CHANGE")))
+        card.append('<p><a href="/admin/sources?edit={}#connect">{}</a></p>'.format(escape(ident), t("UI-SOURCE-CHANGE")))
         card.append('<form method="post" action="/admin/sources/test-saved">{}<input type="hidden" name="id" value="{}"><button>{}</button></form>'.format(
             csrf, escape(ident), t("UI-SOURCE-TEST-AGAIN")))
-        card.append('<form method="post" action="/admin/sources/remove">{}<input type="hidden" name="id" value="{}">'
-                    '<label><input type="checkbox" name="confirmed" value="yes" required>{}</label><button>{}</button></form>'.format(
-                        csrf, escape(ident), t("UI-SOURCE-REMOVE-CONFIRM", name=name), t("UI-SOURCE-REMOVE")))
         card.append('</article>')
         cards.append("".join(card))
+        removals.append('<form method="post" action="/admin/sources/remove">{}<input type="hidden" name="id" value="{}">'
+                        '<label class="check"><input type="checkbox" name="confirmed" value="yes" required><span>{}</span></label>'
+                        '<button>{}</button></form>'.format(csrf, escape(ident), t("UI-SOURCE-REMOVE-CONFIRM", name=name),
+                                                            t("UI-SOURCE-REMOVE")))
+    removal = "<section><h2>{}</h2>{}</section>".format(t("UI-SOURCE-REMOVE-HEADING"), "".join(removals)) if removals else ""
+
+    # the connect area: folded away behind "Add" or "Change" once a connection exists
+    if connections and not (add or kind or edit_id):
+        connect = '<p><a href="/admin/sources?add=1#connect">{}</a></p>'.format(t("UI-SOURCE-ADD"))
+    else:
+        choices = " ".join('<a class="button-link" href="/admin/sources?kind={}{}#connect"{}>{}</a>'.format(
+            name, "&edit=" + escape(quote_plus(edit_id)) if edit_id else "", ' aria-current="true"' if name == kind else "", t(label))
+            for name, label in zip(_KINDS, ("UI-SOURCE-KIND-SQL", "UI-SOURCE-KIND-SQLITE")))
+        connect = '<h3>{}</h3><p class="choices kind-choice">{}</p>'.format(t("UI-SOURCE-KIND"), choices)
+        if kind == "sql_server":
+            connect += "<p>{}</p>".format(t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")))
+        if shown_form:
+            connect += sql_form if kind == "sql_server" else sqlite_form
+    step_messages = (
+        ("<p role=\"status\">{}</p>".format(t(str(state["test_result"]))) if state.get("test_result") else "")
+        + ("<p role=\"status\">{}</p>".format(t("UI-SOURCE-SAVED")) if state.get("saved") else "")
+        + ("" if shown_form else form_reason))  # a refusal is told once: in its form, else here
 
     connection_options = "".join('<option value="{}"{}>{}</option>'.format(
         escape(str(item.get("id") or "")), " selected" if str(item.get("id") or "") == selected_connection else "",
         escape(str(item.get("name") or item.get("id") or ""))) for item in connections)
-    table_rows = "".join('<label><input type="hidden" name="visible:{}" value="1"><input type="checkbox" name="chosen:{}" value="1"{}> {} ({})</label>'.format(
+    table_rows = "".join('<label class="check"><input type="hidden" name="visible:{}" value="1"><input type="checkbox" name="chosen:{}" value="1"{}><span>{} ({})</span></label>'.format(
         escape(str(row.get("name") or "")), escape(str(row.get("name") or "")),
         " checked" if str(row.get("name") or "") in selected_set else "", escape(str(row.get("name") or "")),
         escape(str(row.get("columns") or ""))) for row in tables)
@@ -116,40 +142,36 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         escape(quote_plus(selected_connection)), escape(quote_plus(search)), page, t("UI-SOURCE-SELECT-NONE"))
     choice_count = t("UI-SOURCE-CHOSEN-COUNT", chosen=chosen_count, total=total_count)
     cannot_choose = t("UI-SOURCE-TABLES-NEED-CONNECTION") if not connections else ""
-    cannot_build = t("UI-SOURCE-BUILD-NEEDS-CONNECTION") if not connections else ""
-    build_reason = '<p role="alert">{}</p>'.format(t(str(state["reason"]))) if state.get("reason") else ""
+    reason = str(state.get("reason") or "")
+    build_reason = '<p role="alert">{}</p>'.format(t(reason)) if reason and reason != state.get("step_text") else ""
     running = state.get("state") == "running"
     build_actions = ('<form method="post" action="/admin/sources/stop">{}<button>{}</button></form>'.format(
         csrf, t("UI-SOURCE-BUILD-STOP")) if running else
         '<form method="post" action="/admin/sources/build">{}<button>{}</button></form>'.format(
-            csrf, t("UI-SOURCE-BUILD-START")) if connections else t("UI-SOURCE-BUILD-NEEDS-CONNECTION"))
+            csrf, t("UI-SOURCE-BUILD-START")) if connections else "<p>{}</p>".format(t("UI-SOURCE-BUILD-NEEDS-CONNECTION")))
     progress = progress_html(state, messages, csrf_token, poll_seconds=progress_poll_sec)
     return (
-        '<h1>{}</h1><p>{}</p><p>{}</p>'
-        '<section><h2>{} {}</h2><p>{}</p><div>{}</div><div id="connect">'
-        '<h3>{}</h3>{}<h3>{}</h3>{}</div></section>'
+        '<h1>{}</h1><p>{}</p>'
+        '<section><h2>{} {}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div></section>'
         '<section><h2>{} {}</h2><p>{}</p><p>{}</p><form method="get" action="/admin/sources">'
         '<label for="table-connection">{}</label><select id="table-connection" name="connection">{}</select>'
         '<label for="table-search">{}</label><input id="table-search" name="search" type="search" value="{}">'
         '<button>{}</button></form><p>{}</p><form method="post" action="/admin/sources/choice">{}'
         '<input type="hidden" name="id" value="{}">{}<button>{}</button></form>{} {} {} {}{}'
-        '</section><section><h2>{} {}</h2><p>{}</p><p>{}</p>{}<div>{}</div>{}</section>'
-        '<section><h2>{} {}</h2><p><a href="/admin/data">{}</a> - {}</p><p>{}</p><p>{}</p><p>{}</p></section>'
+        '</section><section><h2>{} {}</h2><p>{}</p>{}<div>{}</div>{}</section>'
+        '<section><h2>{} {}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}'
     ).format(
-        t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"), t("UI-SOURCE-SQL-LOCAL-ONLY"),
-        t("UI-SOURCE-STEP-1"), t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"),
-        ("<p role=\"status\">{}</p>".format(t(str(state["test_result"]))) if state.get("test_result") else "")
-        + ("<p role=\"status\">{}</p>".format(t("UI-SOURCE-SAVED")) if state.get("saved") else "") + "".join(cards),
-        t("UI-SOURCE-KIND-SQL"), sql_form, t("UI-SOURCE-KIND-SQLITE"), sqlite_form,
+        t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
+        t("UI-SOURCE-STEP-1"), t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"), step_messages, "".join(cards), connect,
         t("UI-SOURCE-STEP-2"), t("UI-SOURCE-STEP-CHOOSE"), t("UI-SOURCE-STATUS-CHOOSE"), cannot_choose,
         t("UI-SOURCE-CONNECTION-TO-USE"), connection_options, t("UI-SOURCE-SEARCH"), escape(search), t("UI-SOURCE-SEARCH-BUTTON"),
         choice_count, csrf, escape(selected_connection), table_rows, t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link,
         select_all, select_none,
         '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else "",
-        t("UI-SOURCE-STEP-3"), t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), cannot_build, build_reason,
+        t("UI-SOURCE-STEP-3"), t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
         progress + ('<script src="/static/htmx.min.js" defer></script>' if running else ""), build_actions,
-        t("UI-SOURCE-STEP-4"), t("UI-SOURCE-STEP-CONFIRM"), t("UI-ADMIN-DATA"), t("UI-SOURCE-TABLE-CONNECTIONS"),
-        t("UI-SOURCE-CONFIRM-HELP"), t("UI-SOURCE-EXCEL-LATER"), t("UI-SOURCE-PDF-LATER"))
+        t("UI-SOURCE-STEP-4"), t("UI-SOURCE-STEP-CONFIRM"), t("UI-ADMIN-DATA"),
+        t("UI-SOURCE-CONFIRM-HELP"), t("UI-SOURCE-EXCEL-LATER"), t("UI-SOURCE-PDF-LATER"), removal)
 
 
 def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_token: str = "", *, poll_seconds: int | None = None) -> str:
@@ -157,12 +179,17 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     status = t(str(state.get("step_text") or "UI-SOURCE-BUILD-IDLE"))
     if not state.get("state"):  # nothing has run yet: no counts, no starter, no time
         return '<div id="source-build-progress"><p>{}</p></div>'.format(status)
-    counts = t("UI-SOURCE-PROGRESS-COUNTS", done=state.get("done", 0), total=state.get("total", 0),
-               tables_done=state.get("tables_done", 0), tables_total=state.get("tables_total", 0),
-               figures=state.get("figures", 0))
-    started = t("UI-SOURCE-PROGRESS-STARTED-BY", admin=state.get("started_by") or messages("UI-UNKNOWN"))
-    elapsed = t("UI-SOURCE-PROGRESS-ELAPSED", seconds=state.get("elapsed_seconds", 0))
+    lines = [status]
+    if state.get("state") == "running":
+        lines.append(t("UI-SOURCE-PROGRESS-STEP", done=state.get("done", 0), total=state.get("total", 0)))
+    if state.get("tables_total"):
+        lines.append(t("UI-SOURCE-PROGRESS-TABLES", tables_done=state.get("tables_done", 0),
+                       tables_total=state.get("tables_total", 0)))
+    if state.get("figures"):  # no figure was checked: no line, never "0"
+        lines.append(t("UI-SOURCE-PROGRESS-FIGURES", figures=state["figures"]))
+    lines.append(t("UI-SOURCE-PROGRESS-STARTED-BY", admin=state.get("started_by") or messages("UI-UNKNOWN")))
+    if state.get("elapsed_seconds"):
+        lines.append(t("UI-SOURCE-PROGRESS-ELAPSED", seconds=state["elapsed_seconds"]))
     trigger = (' hx-get="/admin/sources/state" hx-trigger="every {}s" hx-swap="outerHTML"'.format(poll_seconds)
                if state.get("state") == "running" and poll_seconds is not None else "")
-    return '<div id="source-build-progress"{}><p>{}</p><p>{}</p><p>{}</p><p>{}</p></div>'.format(
-        trigger, status, counts, started, elapsed)
+    return '<div id="source-build-progress"{}>{}</div>'.format(trigger, "".join("<p>{}</p>".format(line) for line in lines))

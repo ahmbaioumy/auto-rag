@@ -40,7 +40,7 @@ PROOF_FILE = kref._BINDING_PROOF_NAME  # noqa: SLF001 - the refresh re-measures 
 STRUCTURE_FILE = kref._STRUCTURE_SNAPSHOTS_NAME  # noqa: SLF001 - per-source structure snapshot (no values) the answer model reads
 BUILD_STATE_FILE = "source_build_state.json"  # durable UI build state, including fail-closed startup recovery
 STEPS = ("scan", "joins", "import", "publish", "bindings")
-_RUNNING_STATE = "running"
+_RUNNING_STATE = "running"  # technical state word of the stored build file, not a setting
 _NO_BASE_REASON = "UI-SOURCE-BUILD-NO-BASE"
 _RESTORE_FAILED_REASON = "UI-SOURCE-BUILD-RESTORE-FAILED"
 _STOPPED_KEPT_REASON = "UI-SOURCE-BUILD-STOPPED-KEPT"
@@ -82,7 +82,7 @@ def recover_interrupted_build(store: KnowledgeStore) -> bool:
                 except Exception:
                     state.update({"state": "failed", "step": "failed", "step_text": "UI-SOURCE-BUILD-FAILED",
                                   "reason": _RESTORE_FAILED_REASON})
-            temp_path = path.with_name(path.name + ".recovering")
+            temp_path = path.with_name(path.name + ".recovering")  # technical suffix of the temporary file, not a setting
             try:
                 temp_path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
                 temp_path.replace(path)

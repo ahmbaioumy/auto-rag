@@ -23,7 +23,7 @@ from autorag.engine.path_allow import PathRejectedError, validate_path
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
 _SQLITE = "sqlite"
-_PARENT_PATH_PART = ".."
+_PARENT_PATH_PART = ".."  # technical constant of every file system, not a setting
 
 
 # message ids of the catalogue (the texts themselves live in the strings file)

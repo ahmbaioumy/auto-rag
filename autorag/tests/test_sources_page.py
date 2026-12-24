@@ -21,7 +21,7 @@ LONG_WORD = "long-invented-" * 200  # invented test value
 
 class SourcesViewTests(unittest.TestCase):
     def test_admin_page_has_four_steps_one_password_field_and_unique_ids(self) -> None:
-        html = build_page([], [], (), {}, lambda key, **values: key)
+        html = build_page([], [], (), {}, lambda key, **values: key, kind="sql_server")
         self.assertIn("UI-SOURCE-STEP-CONNECT", html)
         self.assertIn("UI-SOURCE-STEP-CHOOSE", html)
         self.assertIn("UI-SOURCE-STEP-BUILD", html)
@@ -69,13 +69,75 @@ class SourcesViewTests(unittest.TestCase):
         html = build_page(
             connections=[{"id": "sales", "name": "Sales", "dialect": "sqlite", "database": "C:/sales.db"}],
             tables=[{"name": "orders", "columns": 4}], selected=("orders",), state={"step": "ready"},
-            messages=lambda key, **values: key,
+            messages=lambda key, **values: key, kind="sql_server",
         )
         self.assertNotIn("saved-secret", html)
         self.assertIn('name="password"', html)
         self.assertIn("UI-SOURCE-PW-HELP", html)
         self.assertIn("UI-SOURCE-EXCEL-LATER", html)
         self.assertIn("UI-SOURCE-PDF-LATER", html)
+
+    def test_the_type_is_chosen_first_and_only_its_form_is_shown(self) -> None:
+        t = lambda key, **values: key
+        none = build_page([], [], (), {}, t)
+        self.assertNotIn("sql-source-form", none)
+        self.assertNotIn("sqlite-source-form", none)
+        file_form = build_page([], [], (), {}, t, kind="sqlite")
+        self.assertIn("sqlite-source-form", file_form)
+        self.assertNotIn("sql-source-form", file_form)
+        self.assertNotIn("UI-SOURCE-SERVER-HELP", file_form)
+        refused = build_page([], [], (), {}, t, form_values={"dialect": "sqlite", "database": "C:/refused.db"},
+                             form_error="UI-SOURCE-PROTECTED-PATH")
+        self.assertEqual(refused.count("UI-SOURCE-PROTECTED-PATH"), 1)
+        self.assertEqual(refused.count("C:/refused.db"), 1)
+
+    def test_a_locked_sql_server_says_so_before_the_form(self) -> None:
+        html = build_page([], [], (), {"sql_policy_text": "UI-SOURCE-SQL-LOCKED"}, lambda key, **values: key, kind="sql_server")
+        self.assertEqual(html.count("UI-SOURCE-SQL-LOCKED"), 1)
+        self.assertNotIn("UI-SOURCE-SQL-LOCAL-ONLY", html)
+        self.assertNotIn("sql-source-form", html)
+
+    def test_an_open_sql_server_states_what_can_be_connected(self) -> None:
+        html = build_page([], [], (), {"sql_policy_text": "UI-SOURCE-SQL-LOCAL-ONLY"}, lambda key, **values: key,
+                          kind="sql_server")
+        self.assertEqual(html.count("UI-SOURCE-SQL-LOCAL-ONLY"), 1)
+        self.assertNotIn("UI-SOURCE-SQL-LOCKED", html)
+        self.assertIn("sql-source-form", html)
+
+    def test_a_saved_connection_is_a_card_with_folded_forms_and_remove_at_the_end(self) -> None:
+        html = build_page([{"id": "sales", "name": "Sales", "dialect": "sqlite"}], [], (), {}, lambda key, **values: key,
+                          active_id="sales")
+        self.assertNotIn("source-form", html)
+        self.assertIn("UI-SOURCE-ADD", html)
+        self.assertGreater(html.index('action="/admin/sources/remove"'), html.index("UI-SOURCE-STEP-CONFIRM"))
+
+    def test_no_figure_and_no_time_leave_their_lines_out(self) -> None:
+        from autorag.ui.sources_view import progress_html
+
+        messages = lambda key, **values: key
+        done = progress_html({"state": "ready", "step_text": "UI-SOURCE-BUILD-READY", "tables_total": 3, "figures": 0,
+                              "elapsed_seconds": 0}, messages)
+        self.assertNotIn("UI-SOURCE-PROGRESS-FIGURES", done)
+        self.assertNotIn("UI-SOURCE-PROGRESS-ELAPSED", done)
+        real = progress_html({"state": "ready", "step_text": "UI-SOURCE-BUILD-READY", "figures": 2, "elapsed_seconds": 7},
+                             messages)
+        self.assertIn("UI-SOURCE-PROGRESS-FIGURES", real)
+        self.assertIn("UI-SOURCE-PROGRESS-ELAPSED", real)
+
+    def test_without_a_database_the_chat_says_so_without_command_line_words(self) -> None:
+        from autorag.engine.config import ConfigService
+        from autorag.ui.server import _answer_html
+
+        for message_id in ("MSG-REP-CLI-need-source", "UI-SOURCE-NOT-CONNECTED"):
+            answer = {"message_id": message_id, "text": ConfigService().get_message("MSG-REP-CLI-need-source")}
+            admin = _answer_html("q", answer, ConfigService(), is_admin=True)
+            user = _answer_html("q", answer, ConfigService())
+            for html in (admin, user):
+                self.assertIn("No data connected yet.", html)
+                self.assertNotIn("--", html.split("turn-answer")[1].split("<details")[0])
+            self.assertIn('href="/admin/sources"', admin)
+            self.assertNotIn('href="/admin/sources"', user)
+            self.assertIn("ask your administrator.", user)
 
     def test_connection_results_are_plain_and_never_include_raw_message(self) -> None:
         for code, key in (("AUTH", "UI-SOURCE-TEST-CREDENTIALS"), ("CONNECT", "UI-SOURCE-TEST-UNREACHABLE"),

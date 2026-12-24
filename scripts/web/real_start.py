@@ -511,6 +511,7 @@ def sign_in_on(page, url: str, user: str, password: str) -> None:
 
 def fill_connection(page, url: str, name: str, database: Path) -> None:
     page.goto(url + "/admin/sources")
+    press(page, "a[href*='kind=sqlite']")  # the type first, then only its form
     page.fill("#sqlite-name", name)
     page.fill("#sqlite-database", str(database))
     press(page, "#sqlite-source-form button[type=submit]")
@@ -520,6 +521,11 @@ def connect_and_choose(run: Run, page, url: str, database: Path, tag: str) -> No
     page.goto(url + "/admin/sources")
     pictures(run, page, tag + "-1-no-connection")
     run.step(tag + " the page starts without a connection", text("UI-SOURCE-TABLES-NEED-CONNECTION") in page.inner_text("body"))
+    run.step(tag + " no form before a type is chosen", page.locator("#sql-source-form, #sqlite-source-form").count() == 0)
+    press(page, "a[href*='kind=sql_server']")
+    pictures(run, page, tag + "-1b-sql-server-chosen")
+    run.step(tag + " SQL Server is locked and says so before any form",
+             text("UI-SOURCE-SQL-LOCKED") in page.inner_text("body") and page.locator("#sql-source-form").count() == 0)
     fill_connection(page, url, SOURCE_ID, database)
     pictures(run, page, tag + "-2-test-and-save")
     run.step(tag + " Test and save", text("UI-SOURCE-TEST-OK") in page.inner_text("body"), page.url)
@@ -580,7 +586,7 @@ def remove_connection(run: Run, app: App, url: str, passwords: dict[str, str]) -
         article.wait_for(timeout=60000)
         pictures(run, user, "71-question-after-removal")
         run.step("after removal a question says that no source is connected",
-                 text("UI-SOURCE-NOT-CONNECTED") in article.inner_text(), article.inner_text()[:200])
+                 text("UI-NO-DATA") in article.inner_text(), article.inner_text()[:200])
         browser.close()
 
 
@@ -628,7 +634,7 @@ def kill_first_build(run: Run, app: App, url: str, database: Path, work: Path, s
             article.wait_for(timeout=60000)
             pictures(run, page, "81-question-after-killed-first-build")
             run.step("after a killed first build a question says that no source is connected",
-                     text("UI-SOURCE-NOT-CONNECTED") in article.inner_text(), article.inner_text()[:200])
+                     text("UI-NO-DATA") in article.inner_text(), article.inner_text()[:200])
             page.goto(url + "/admin/sources")
             pictures(run, page, "82-page-after-killed-first-build")
             app.stop()
@@ -744,6 +750,10 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
 
         step = "connect, choose tables, build"
         try:
+            page.goto(url + "/chat")
+            pictures(run, page, "15-chat-without-database")
+            run.step("without a database the chat says so and links the admin to the sources page",
+                     text("UI-NO-DATA") in page.inner_text("body") and page.locator("a[href='/admin/sources']").count() == 1)
             got = ask(page, QUESTIONS[0][2])
             run.step("without a source no number is shown", not shows(got["all"], sql(QUESTIONS[0][3])[0][0]), got["answer"][:200])
             connect_and_choose(run, page, url, database, "20")
@@ -796,13 +806,16 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             shot(user, "error-before-review")
             run.crashed(step, exc)
 
-        step = "review confirmation command"
+        step = "review confirmed by a click on Confirm data"
         try:
-            done = subprocess.run([sys.executable, "-m", "autorag.app_main", "--confirm-review"], cwd=REPO, capture_output=True,
-                                  text=True, timeout=180, env=dict(os.environ, PYTHONPATH=str(REPO)))
-            said = (done.stdout + done.stderr).strip()
-            run.step(step, done.returncode == 0 and "result=confirmed" in said, said[-300:])
+            page.goto(url + "/admin/sources")
+            submit(page, "a[href='/admin/data']")
+            pictures(run, page, "04b-confirm-data")
+            submit(page, "form[action='/admin/data/confirm'] button")
+            pictures(run, page, "04c-data-confirmed")
+            run.step(step, text("UI-ADMIN-DATA-NOTHING") in page.inner_text("body"), page.inner_text("body")[:300])
         except Exception as exc:  # noqa: BLE001
+            shot(page, "error-confirm-data")
             run.crashed(step, exc)
 
         for name, kind, question, statement in QUESTIONS:
