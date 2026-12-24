@@ -160,6 +160,36 @@ class Rule4KeylessTableTests(unittest.TestCase):
         self.assertEqual((refused.allowed, refused.message_id), (False, mg.MSG_CANNOT_PLAN))
 
 
+    def test_n9_7_stock_entity_comes_from_the_smallest_key_that_holds_the_time_column(self) -> None:
+        # account A moves from branch N (100) to branch S (120): the primary key (account_id, day, branch_id) holds a column that
+        # changes over time. Before n9 the entity was (account_id, branch_id): both last rows counted, 220 instead of 120.
+        columns = [_col("account_id"), _col("day", _DATE), _col("branch_id"), _col("balance", _NUM)]
+        measure = mg.Measure("balance", "balances", "balance", additivity="semi_additive:last")
+        request = mg.Request(metric="Balance", formula="SUM(balance)", period=(dt.date(2026, 12, 1), dt.date(2026, 12, 3)))
+        rows = [("A", "2026-12-01", "N", 100.0), ("A", "2026-12-02", "S", 120.0)]
+
+        def total(model: mg.Model) -> mg.Decision:
+            return mg.plan_metric(dataclasses.replace(model, measures=(measure,)), request, dialect="sqlite")
+
+        wide = _table("balances", columns, pk=("account_id", "day", "branch_id"))
+        unproven = _build([wide]).model
+        self.assertEqual(unproven.tables[0].entity_columns, ())  # two entity columns, no other table's key, no admin choice
+        refused = total(unproven)
+        self.assertEqual((refused.allowed, refused.message_id), (False, mg.MSG_CANNOT_PLAN))
+        narrow = discovery.TableInfo(schema_name="main", name="balances", columns=list(columns),
+                                     primary_key=("account_id", "day", "branch_id"), unique_keys=[("account_id", "day")])
+        proven = _build([narrow]).model
+        self.assertEqual(proven.tables[0].entity_columns, ("account_id",))
+        decision = total(proven)
+        self.assertTrue(decision.allowed, decision.message)
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("CREATE TABLE balances (account_id TEXT, day TEXT, branch_id TEXT, balance REAL)")
+            connection.executemany("INSERT INTO balances VALUES (?, ?, ?, ?)", rows)
+            self.assertEqual(connection.execute(decision.sql("sqlite")).fetchall(), [(120.0,)])
+        confirmed = _build([wide], confirmations=[am.Confirmation(am.Q_ENTITY, "balances", choice="account_id,branch_id")]).model
+        self.assertEqual(confirmed.tables[0].entity_columns, ("account_id", "branch_id"))  # the admin's choice is used as given
+
+
 class Rule5TypesTests(unittest.TestCase):
     def test_column_types_come_from_the_snapshot_and_an_unknown_type_is_refused(self) -> None:
         child = _table("c", [_col("c_id", _INT), _col("p_id", _INT), _col("amount", "MONEYISH")], pk=["c_id"])
