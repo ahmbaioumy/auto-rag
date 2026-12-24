@@ -552,7 +552,7 @@ class AnswerEngine:
                     notes.insert(0, AnswerNote("latest_available_day", (("requested_day", self._today().isoformat()),
                                                                        ("latest_day", newest.day.isoformat())), MSG_LATEST_AVAILABLE))
                 raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(notes), **scope))
-        answer_notes, empty_share = self._empty_ratio_notes(builds)
+        answer_notes, empty_share = self._empty_ratio_notes(builds, self._probe_groups(route, builds, principal_id, period, filters))
         answer_notes = (*answer_notes, *call.probe_notes)
         has_empty_rows = any(note.kind == "ratio_empty_rows" and any(value for _, value in note.values
                                                                         if isinstance(value, int))
@@ -1026,71 +1026,57 @@ class AnswerEngine:
             return None
         return first.isoformat(), last.isoformat()
 
-    def _empty_ratio_notes(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[tuple[AnswerNote, ...], float | None]:
-        """Count NULL-bearing rows on each ratio side only when one fact table makes the count measurable."""
+    def _empty_ratio_notes(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]],
+                           groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]] | None = None
+                           ) -> tuple[tuple[AnswerNote, ...], float | None]:
+        """n9 point 1: EVERY division of the formula, wherever it stands (under a minus, a multiplication, ABS, a CASE ...), gets
+        the count of rows with an empty value on its numerator and on its denominator side, over the rows the number reads (one
+        function for all; the same note and limit as before). A side over two fact tables adds the counts of both. No probe of
+        the certified plan: the counts are "not measured", never 0."""
         notes: list[AnswerNote] = []
         largest_share = 0.0
         measures = {item.id: item for item in self._catalogue.model.measures}
         dimensions = tuple(item.id for item in self._catalogue.model.dimensions)
-        for spec, built in builds:
+        by_spec = {id(spec): sources for spec, sources in groups} if groups is not None else {}
+        for spec, _ in builds:
             checked = fa.check_formula(spec.formula, measures=measures, dimensions=dimensions, where=spec.where,
                                        parameters=self._catalogue.parameters, parameter_values=self._catalogue.parameters)
-            tree = checked.ast
-            if tree is None or tree.get("t") != "div":
+            divisions = [node for node in mg._walk_nodes(checked.ast) if node.get("t") == "div"] if checked.ast is not None else []
+            if not divisions:
                 continue
-            if len(built.certificate.get("home_facts", ())) != 1:
+            sources = by_spec.get(id(spec))
+            if sources is None:
                 notes.append(AnswerNote("ratio_empty_rows_not_measured", (("metric", spec.metric_id),), "MSG-SEM-21"))
                 return tuple(notes), None
-            side_counts: list[int | None] = []
-            for side in tree.get("a", ()):
-                names: set[str] = set()
-
-                def collect(node: object) -> None:
-                    if isinstance(node, dict):
-                        if node.get("t") == "col" and node.get("n") in measures:
-                            names.add(str(node["n"]))
-                        for child in node.values():
-                            if isinstance(child, (dict, list, tuple)):
-                                collect(child)
-                    elif isinstance(node, (list, tuple)):
-                        for child in node:
-                            collect(child)
-
-                collect(side)
-                columns = [measures[name].column for name in sorted(names)]
-                if not columns or built.decision.plan is None:
-                    side_counts.append(None)
+            seen: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+            for node in divisions:
+                sides = tuple(tuple(sorted({n for n in mg._names(side) if n in measures})) for side in node.get("a", ())[:2])
+                if len(sides) != 2 or sides in seen:
                     continue
-                query = built.decision.plan.copy()
-                source_columns = [next((item.copy() for item in query.find_all(exp.Column)
-                                        if item.name.casefold() == column.casefold()), None) for column in columns]
-                nulls: list[exp.Expression] = []
-                for found in source_columns:
-                    if found is None:
-                        continue
-                    nulls.append(exp.Is(this=found, expression=exp.Null()))
-                if not nulls:
-                    side_counts.append(None)
-                    continue
-                condition = nulls[0]
-                for empty in nulls[1:]:
-                    condition = exp.Or(this=condition, expression=empty)
-                empty_flag = exp.If(this=condition, true=exp.Literal.number(1), false=exp.Literal.number(0))
-                query.set("expressions", [exp.Count(this=exp.Star()).as_("total_rows"),
-                                           exp.Sum(this=empty_flag).as_("empty_rows")])
-                query.set("group", None)
-                query.set("having", None)
-                decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("total_rows", "empty_rows"))
-                rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
-                total_rows = int(rows[0]["total_rows"]) if rows and rows[0].get("total_rows") is not None else 0
-                count = int(rows[0]["empty_rows"]) if rows and rows[0].get("empty_rows") is not None else 0
-                side_counts.append(count)
-                if total_rows:
-                    largest_share = max(largest_share, count / total_rows)
-            if len(side_counts) == 2 and any(count for count in side_counts if count is not None):
-                notes.append(AnswerNote("ratio_empty_rows", (("numerator", side_counts[0]), ("denominator", side_counts[1])),
-                                        "MSG-SEM-20"))
+                seen.add(sides)  # type: ignore[arg-type]
+                counts = []
+                for names in sides:
+                    empty, total = self._empty_rows(sources, names)
+                    counts.append(empty)
+                    if total:
+                        largest_share = max(largest_share, empty / total)
+                if any(counts):
+                    notes.append(AnswerNote("ratio_empty_rows", (("numerator", counts[0]), ("denominator", counts[1])),
+                                            "MSG-SEM-20"))
         return tuple(notes), largest_share
+
+    def _empty_rows(self, sources: Sequence[mg.ProbeSource], names: Sequence[str]) -> tuple[int, int]:
+        """(rows with an empty value in any of these measures, rows read) over the sources that hold them."""
+        empty = total = 0
+        for source in sources:
+            refs = [ref for measure, ref in source.measures if measure in names]
+            if not refs:
+                continue
+            condition = exp.or_(*[exp.Is(this=ref.copy(), expression=exp.Null()) for ref in refs])
+            row, columns = self._probe(source, [("total_rows", exp.Count(this=exp.Star())), ("empty_rows", exp.Sum(this=_flag(condition)))])
+            total += _count(row.get(columns[0]))
+            empty += _count(row.get(columns[1]))
+        return empty, total
 
     def _rows_visible(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                       period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:
