@@ -772,6 +772,32 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(every.text, "Answered contacts: 15 contacts")
         self.assertTrue(any(note.kind == "rows_after_today" for note in every.answer_notes), every.answer_notes)
 
+    def test_n11_k2_an_undated_part_never_lets_rows_after_today_into_the_number(self) -> None:
+        # Sol 10: answered 90 dated 2026-12-23 (after today) next to an undated target. Before n11 the undated part made the
+        # all-dates answer skip today's boundary, so 15 + 90 = 105 answered contacts were counted against the target
+        def undated(world: World) -> None:
+            catalogue = world.engine._catalogue
+            model = dataclasses.replace(
+                catalogue.model, tables=(*catalogue.model.tables, mg.Table("goals", ("goal_id",), label="goal")),
+                measures=(*catalogue.model.measures, mg.Measure("target", "goals", "target", column_type="int", additivity="additive")))
+            metric = mb.MetricSpec("ATTAIN", "v", "SUM(answered) / SUM(target)", None, ("attainment",), "percent", "Attainment")
+            world.engine._catalogue = dataclasses.replace(catalogue, model=model, metrics=(*catalogue.metrics, metric))
+
+        goals = ("CREATE TABLE goals (goal_id TEXT, target INTEGER)", "INSERT INTO goals VALUES ('G1', 30)")
+        later = World(self, rows=(("R3", "2026-12-23", "Tier1", 90, 100, 1, 1),), extra_sql=goals, extra_tables=("goals",))
+        undated(later)
+        out = later.ask("What is attainment?")
+        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), out.answer_notes)
+        self.assertEqual({note.kind for note in out.answer_notes}, {"rows_after_today", "undated_part"})
+        # no rows after today: the number, and the undated part is named as counted in full
+        clean = World(self, extra_sql=goals, extra_tables=("goals",))
+        undated(clean)
+        out = clean.ask("What is attainment?")
+        self.assertIsNone(out.message_id, out.answer_notes)
+        note = next(note for note in out.answer_notes if note.kind == "undated_part")
+        self.assertEqual(note.message_id, "MSG-SEM-57")
+        self.assertIn("target", dict(note.values)["part"].casefold())
+
     def test_n10_c_range_notes_describe_each_part_and_each_shown_group(self) -> None:
         # obs has rows on 12-02 and 12-03, goals on 12-20 and 12-21. Before n10 the note intersected both: "12-20 to 12-03"
         world = World(self, extra_sql=(*_GOALS_SQL, "INSERT INTO goals VALUES ('G1', '2026-12-20', 40), ('G2', '2026-12-21', 10)"),
