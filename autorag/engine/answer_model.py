@@ -225,7 +225,11 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             out.append(mg.Link(
                 child, child_cols[0], parent, parent_cols[0], accepted=True,
                 parent_key_origin=edge.parent_key_origin if edge is not None else "declared",
-                rel_id=edge.rel_id if edge is not None else str(content.get("rel_id") or ""),
+                rel_id=(
+                    edge.rel_id
+                    if edge is not None and (edge.parent_key_origin == "measured" or hidden_declared_proof)
+                    else None
+                ),
             ))
             continue
         else:

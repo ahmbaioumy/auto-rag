@@ -857,6 +857,11 @@ class _Joiner:
             ))
             for s_, t_, c_ in ((p.child_schema, p.child_table, p.child_cols[0]), (p.parent_schema, p.parent_table, p.parent_cols[0]))
         )
+        if counted_only and p.declared and any(
+            self.col_info(s_, t_, c_) is not None and self.col_info(s_, t_, c_).sensitive_reason == "name"  # type: ignore[union-attr]
+            for s_, t_, c_ in ((p.child_schema, p.child_table, p.child_cols[0]), (p.parent_schema, p.parent_table, p.parent_cols[0]))
+        ):
+            chance_p = 1.0
         if not multi and not counted_only and c_fam is not None and c_fam == k_fam and inclusion > self.reject_max and domain:
             if c_stat.distinct > domain:
                 chance_p = float(1)
@@ -1050,7 +1055,7 @@ class _Joiner:
                 )
                 role_sibling = next((
                     sibling for sibling in all_edges
-                    if not generic_own_key
+                    if not generic_own_key and edge.orphan_rows == 0
                     if sibling is not edge
                     and sibling.to_schema == edge.to_schema and sibling.to_table == edge.to_table and sibling.to_cols == edge.to_cols
                     and sibling.from_schema == edge.from_schema and sibling.from_table == edge.from_table

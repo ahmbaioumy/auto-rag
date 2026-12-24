@@ -1227,7 +1227,7 @@ class VectorTests(unittest.TestCase):
         self.assertEqual(rejected.trust_level, je.REJECTED)
         self.assertEqual(rejected.inclusion, 0.0)
         self.assertIn("not_asked_no_name_evidence", rejected.corroboration_flags)
-        self.assertNotIn(je.REJECTED, {b.label for b in ev.blind_spots})
+        self.assertNotIn(je.REJECTED, {b.label for b in ev.blind_spots}, (ev.blind_spots, [e for e in ev.edges if e.trust_level == je.REJECTED]))
 
 
 # --------------------------------------------------------------------------------------------------
