@@ -233,6 +233,26 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual((out.text, out.message_id), ("", "MSG-ACC-01" if question == "What is AHT?" else "MSG-KNW-01"), question)
         self.assertEqual(world.sql, [])
 
+    def test_n9_8_rights_come_before_every_extra_query_and_an_empty_forbidden_table_answers_the_same(self) -> None:
+        # a user without rights on the measure's table: no member read, no latest-day query, and the same answer whether the
+        # table holds rows or none (before n9: the latest-day query ran first; an empty table gave MSG-SEM-01, a filled one ACC-01)
+        answers = []
+        for empty in (False, True):
+            world = World(self)
+            if empty:
+                conn = sqlite3.connect(world.db)
+                conn.execute("DELETE FROM obs")
+                conn.commit()
+                conn.close()
+            readers: list[str] = []
+            members = world.engine._catalogue.members
+            world.engine._catalogue = dataclasses.replace(
+                world.engine._catalogue, member_reader=lambda principal: (readers.append(principal), members)[1])
+            out = world.engine.answer("What is the latest AHT?", "eve")
+            answers.append((out.text, out.message_id))
+            self.assertEqual((world.sql, readers), ([], []), empty)
+        self.assertEqual(answers, [("", "MSG-ACC-01"), ("", "MSG-ACC-01")])
+
     def test_permission_change_during_the_query_releases_nothing(self) -> None:
         world = World(self)
         real = world.connector.execute_query
