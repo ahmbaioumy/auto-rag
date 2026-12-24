@@ -779,6 +779,28 @@ class EndToEndTests(unittest.TestCase):
         empty = world.ask("What was answer rows in November 2026?")
         self.assertEqual((empty.text, empty.message_id), ("", "MSG-SEM-15"))
 
+    def test_n11_k5_empty_entries_count_avg_and_all_empty(self) -> None:
+        # Sol 14: talk is empty on 1 of 3 rows. Before n11 COUNT(talk) and AVG(talk) were refused (1 of 3 above the 5% limit);
+        # COUNT has no empty-entry rule at all (2 is right), AVG gives the number with the count, only all empty is no data
+        extra = (mb.MetricSpec("TALK_AVG", "v", "AVG(talk)", None, ("average talk",), "seconds", "Average talk"),
+                 mb.MetricSpec("TALK_COUNT", "v", "COUNT(talk)", None, ("talk count",), "contacts", "Talk count"))
+        world = World(self, rows=(("R3", "2026-12-04", "Tier1", 5, None, 1, 1),), extra_metrics=extra)
+        counted = world.ask("What is talk count?")
+        self.assertIsNone(counted.message_id, counted.answer_notes)
+        self.assertIn("2", counted.text)
+        self.assertFalse(any(note.kind == "input_empty_rows" for note in counted.answer_notes), counted.answer_notes)
+        average = world.ask("What is average talk?")
+        self.assertIsNone(average.message_id, average.answer_notes)
+        self.assertIn("615", average.text)
+        note = next(note for note in average.answer_notes if note.kind == "input_empty_rows")
+        self.assertEqual(dict(note.values), {"empty": 1, "total": 3})
+        empty = World(self, extra_metrics=extra)
+        conn = sqlite3.connect(empty.db)
+        conn.execute("UPDATE obs SET talk = NULL")
+        conn.commit()
+        conn.close()
+        self.assertEqual(empty.ask("What is average talk?").message_id, "MSG-SEM-15")
+
     def test_n10_a_only_rows_up_to_today_count_for_every_period(self) -> None:
         # today is 2026-12-22. A row dated 2026-12-30 (answered 7) was counted in "December 2026" before n10: 22 instead of 15
         world = World(self, rows=(("R3", "2026-12-30", "Tier1", 7, 700, 1, 1), ("R4", "2027-01-05", "Tier1", 3, 300, 1, 1)))
