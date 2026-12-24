@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import json
 import random
 import re
 import sqlite3
@@ -25,6 +26,7 @@ from unittest import mock
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_factory as af
 from autorag.engine import answer_model as am
+from autorag.engine import discovery_report as dr
 from autorag.engine import join_evidence as je
 from autorag.engine import knowledge_import as ki
 from autorag.engine import metric_builder as mb
@@ -406,6 +408,233 @@ class RowsWithoutPartnerTests(unittest.TestCase):
         _, build = self._build(0.01)
         refused = self._plan(build, filters=(mg.Filter("label", "North"),))
         self.assertEqual((refused.allowed, refused.reason), (False, mg.REASON_WITHOUT_PARTNER))
+
+
+def _run_answer(decision: mg.Decision, path: Path) -> tuple[bool, list[dict[str, Any]], tuple[str, ...]]:
+    """(released, rows, notes): run the plan on SQLite and apply the plan's own result checks, as the answer engine does."""
+    if not decision.allowed:
+        return False, [], ()
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = [dict(row) for row in conn.execute(decision.sql("sqlite")).fetchall()]
+    finally:
+        conn.close()
+    checker = getattr(mg, "check_result", None)
+    if checker is None:  # the engine before b9: only the duplicate columns that came back
+        hit = any(v for row in rows for k, v in row.items() if k.startswith(mg.MEASURED_KEY_DUPLICATE_PREFIX))
+        return not hit, rows, decision.notes
+    failed, notes = checker(decision, rows)
+    return failed is None, rows, notes
+
+
+class _ReviewWorld:
+    """An invented database taken down the production path: scan, link search, import, model, planner, SQLite."""
+
+    def __init__(self, test: unittest.TestCase, ddl: list[str], rows: dict[str, list[tuple[Any, ...]]]) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        test.addCleanup(tmp.cleanup)
+        self.g2 = _mini_world(tmp.name, ddl)
+        for table, data in rows.items():
+            self.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(data[0]))})", data)
+        self.cfg = _SVC.load()
+        self.snapshot = _sqlite_scan(self.g2, self.cfg)
+
+    def execute(self, sql: str, data: list[tuple[Any, ...]]) -> None:
+        conn = sqlite3.connect(self.g2.main_path)
+        conn.executemany(sql, data)
+        conn.commit()
+        conn.close()
+
+    def link(self) -> je.JoinEvidence:
+        self.evidence = je.propose_joins(self.snapshot, config_service=_SVC, config=self.cfg,
+                                         data_connector_factory=lambda allowed: _attached_connector(self.g2, list(allowed), self.cfg))
+        self.imported = ki.import_knowledge(config=self.cfg, config_service=_SVC, snapshot=self.snapshot, relationships=self.evidence)
+        return self.evidence
+
+    def edge(self, child: str, parent: str) -> je.JoinEdge | None:
+        found = [e for e in self.evidence.edges if (e.from_table, e.to_table) == (child, parent)]
+        return max(found, key=lambda e: (not e.dropped, e.accepted, e.trust_level != je.REJECTED), default=None)
+
+    def model(self, measures: dict[str, tuple[str, str]], accept: tuple[tuple[str, str], ...] = ()) -> mg.Model:
+        pack = {"standard_fields": {f: {"type": "amount", "unit": "currency", "additivity": "additive"} for f in measures}}
+        chosen = [am.Confirmation(am.Q_BINDING, f, table=t, column=c, additivity="additive") for f, (t, c) in measures.items()]
+        for child, parent in accept:
+            chosen.append(am.Confirmation(am.Q_LINK, next(
+                i.item_id for i in self.imported.items
+                if i.kind == "relationship" and (i.content.get("from"), i.content.get("to")) == (f"main.{child}", f"main.{parent}")
+            ), am.ACCEPT))
+        return am.build_answer_model(list(self.imported.items), self.snapshot, am.classes_from_column_info(self.snapshot), pack,
+                                     tuple(chosen), config_service=_SVC, hidden_names=self.imported.hidden_names,
+                                     evidence=self.evidence).model
+
+    def ask(self, model: mg.Model, formula: str, **more: Any) -> tuple[mg.Decision, bool, list[dict[str, Any]], tuple[str, ...]]:
+        decision = mg.plan_metric(model, mg.Request(metric="M", formula=formula, require_column_types=True, **more), dialect="sqlite")
+        return (decision, *_run_answer(decision, self.g2.main_path))
+
+
+_IDS = [1000 + 37 * i for i in range(30)]
+_LABELS = [(k, ("North", "South", "West")[i % 3]) for i, k in enumerate(_IDS)]
+_NORTH = mg.Filter("label", "North")
+
+
+class ReviewFindingTests(unittest.TestCase):
+    """The findings of the b8 review, each through the production path on an invented database."""
+
+    def test_an_open_longer_route_blocks_only_the_questions_that_need_it(self) -> None:
+        rng = random.Random(5)
+        agents = [500000 + 53 * i for i in range(25)]
+        world = _ReviewWorld(self, [
+            "CREATE TABLE customer (customer_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE agent (agent_id INTEGER PRIMARY KEY, customer_id INTEGER)",
+            "CREATE TABLE sale (sale_id INTEGER PRIMARY KEY, customer_id INTEGER, agent_id INTEGER, amount INTEGER)",
+        ], {
+            "customer": _LABELS,
+            "agent": [(a, 7 if i == 0 else rng.choice(_IDS)) for i, a in enumerate(agents)],  # one row without a customer
+            "sale": [(i + 1, rng.choice(_IDS), rng.choice(agents), rng.randint(1, 90)) for i in range(150)],
+        })
+        world.link()
+        self.assertTrue(world.edge("sale", "customer").accepted)
+        self.assertTrue(world.edge("sale", "agent").accepted)
+        self.assertFalse(world.edge("agent", "customer").accepted)
+        model = world.model({"amount": ("sale", "amount")})
+        self.assertTrue(world.ask(model, "SUM(amount)")[1])
+        decision, released, _, _ = world.ask(model, "SUM(amount)", filters=(_NORTH,))
+        self.assertEqual((released, decision.reason), (False, mg.REASON_LINK))
+
+    def test_a_measured_key_that_got_a_duplicate_refuses_a_two_fact_answer(self) -> None:
+        rng = random.Random(6)
+        world = _ReviewWorld(self, [
+            "CREATE TABLE customer (customer_id INTEGER NOT NULL, label TEXT)",
+            "CREATE TABLE sale (sale_id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER)",
+            "CREATE TABLE cost (cost_id INTEGER PRIMARY KEY, customer_id INTEGER, cost_value INTEGER)",
+        ], {
+            "customer": _LABELS,
+            # sparse row numbers and large amounts: no column happens to look like another table's key
+            "sale": [(70001 + 11 * i, rng.choice(_IDS), 900001 + 7 * i) for i in range(150)],
+            "cost": [(40001 + 13 * i, rng.choice(_IDS), 500003 + 3 * i) for i in range(150)],
+        })
+        world.link()
+        model = world.model({"amount": ("sale", "amount"), "cost_value": ("cost", "cost_value")},
+                            accept=(("sale", "customer"), ("cost", "customer")))
+        formulas = ("SUM(amount) + SUM(cost_value)", "SUM(amount) / SUM(cost_value)", "SUM(amount)")
+        for formula in formulas:
+            self.assertTrue(world.ask(model, formula, filters=(_NORTH,))[1], formula)
+        world.execute("INSERT INTO customer VALUES (?, ?)", [_LABELS[0]])
+        for formula in formulas:
+            self.assertFalse(world.ask(model, formula, filters=(_NORTH,))[1], formula)
+        self.assertTrue(world.ask(model, "SUM(amount)")[1])
+
+    def test_every_answer_path_keeps_the_duplicate_guard(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "w.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            "CREATE TABLE customer (customer_id INTEGER, label TEXT);"
+            "INSERT INTO customer VALUES (1, 'North'), (1, 'North'), (2, 'South');"
+            "CREATE TABLE balance (entity INTEGER, day TEXT, customer_id INTEGER, amount INTEGER);"
+            "INSERT INTO balance VALUES (1, '2026-01-01', 1, 10), (1, '2026-01-02', 1, 30), (2, '2026-01-01', 2, 7);"
+        )
+        conn.commit()
+        conn.close()
+        tables = (mg.Table("customer", ("customer_id",)), mg.Table("balance", ("entity", "day"), time_column="day", time_unit="day"))
+        link = mg.Link("balance", "customer_id", "customer", "customer_id", True, parent_key_origin="measured", rel_id="rel_1")
+        for additivity in ("additive", "semi_additive_over_time:last", "semi_additive_over_time:first", "semi_additive_over_time:avg"):
+            model = mg.Model(tables, (mg.Measure("amount", "balance", "amount", additivity, column_type="INTEGER"),),
+                             (mg.Dimension("label", "customer", "label", "TEXT"),), (link,), ("day",))
+            for more in ({"filters": (_NORTH,)}, {"group_by": ("label",)}):
+                with self.subTest(additivity=additivity, **more):
+                    decision = mg.plan_metric(model, mg.Request(metric="M", formula="SUM(amount)", **more), dialect="sqlite")
+                    self.assertTrue(decision.allowed, decision.reason)
+                    self.assertFalse(_run_answer(decision, path)[0])
+
+    def test_rows_without_partner_are_named_with_their_number(self) -> None:
+        rng = random.Random(7)
+        jobs = [(i + 1, rng.choice(_IDS), 1) for i in range(200)]
+        world = _ReviewWorld(self, [
+            "CREATE TABLE area (area_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE job (job_id INTEGER PRIMARY KEY, area_id INTEGER, amount INTEGER)",
+        ], {"area": _LABELS, "job": jobs})
+        world.link()
+        model = world.model({"amount": ("job", "amount")})
+        self.assertEqual(world.ask(model, "SUM(amount)", filters=(_NORTH,))[3], ())
+        world.execute("INSERT INTO job VALUES (?, ?, ?)", [(901, 7, 90), (902, 8, 90)])  # new since the check
+        _, released, _, notes = world.ask(model, "SUM(amount)", filters=(_NORTH,))
+        self.assertEqual((released, notes), (True, ("rows_without_partner:job.area_id->area:2",)))
+        world.link()  # the next check sees them; the admin accepts the link anyway
+        model = world.model({"amount": ("job", "amount")}, accept=(("job", "area"),))
+        _, released, _, notes = world.ask(model, "SUM(amount)", filters=(_NORTH,))
+        self.assertEqual((released, notes), (True, ("rows_without_partner:job.area_id->area:2",)))
+
+    def _skaters(self, declared: str) -> _ReviewWorld:
+        world = _ReviewWorld(self, [
+            "CREATE TABLE skater (skater_id INTEGER PRIMARY KEY, label TEXT)",
+            f"CREATE TABLE skater_card (skater_id INTEGER PRIMARY KEY{declared}, fee INTEGER)",
+        ], {"skater": _LABELS, "skater_card": [(k, 1) for k in _IDS]})
+        world.link()
+        return world
+
+    def test_two_tables_with_the_same_keys_need_an_answer(self) -> None:
+        world = self._skaters("")
+        both = [world.edge("skater", "skater_card"), world.edge("skater_card", "skater")]
+        self.assertEqual([e.accepted for e in both if e is not None and e.accepted], [])
+        asked = [g for g in world.evidence.question_groups if any("skater" in link["from_table"] for link in g["links"])]
+        self.assertEqual(len(asked), 1)
+
+    def test_a_declared_key_makes_only_its_own_direction_live(self) -> None:
+        world = self._skaters(" REFERENCES skater(skater_id)")
+        self.assertTrue(world.edge("skater_card", "skater").accepted)
+        back = world.edge("skater", "skater_card")
+        self.assertTrue(back is None or (back.dropped and not back.accepted))
+
+    def test_a_pair_stopped_by_time_is_an_open_alternative(self) -> None:
+        rng = random.Random(8)
+        world = _ReviewWorld(self, [
+            "CREATE TABLE customer (customer_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE legacy_customer (customer_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE sale (sale_id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER)",
+        ], {"customer": _LABELS, "legacy_customer": [*_LABELS, (9, "North")],
+            "sale": [(i + 1, rng.choice(_IDS), 1) for i in range(150)]})
+        real = je._Joiner.measure
+
+        def slow(joiner: Any, child: Any, pairs: list[Any]) -> Any:
+            if any((p.child_table, p.parent_table) == ("sale", "legacy_customer") for p in pairs):
+                raise je._PairOverTime
+            return real(joiner, child, pairs)
+
+        with mock.patch.object(je._Joiner, "measure", slow):
+            world.link()
+        self.assertFalse(world.edge("sale", "customer").accepted)
+        model = world.model({"amount": ("sale", "amount")})
+        self.assertTrue(world.ask(model, "SUM(amount)")[1])
+        self.assertFalse(world.ask(model, "SUM(amount)", filters=(_NORTH,))[1])
+
+    def test_nothing_of_a_hidden_column_leaves_the_link_search(self) -> None:
+        rng = random.Random(9)
+        codes = [str(410000000000 + 977 * i) for i in range(37)]
+        world = _ReviewWorld(self, [
+            "CREATE TABLE parcel (zzmark_code TEXT PRIMARY KEY, label TEXT)",
+            "CREATE TABLE scanrow (scanrow_id INTEGER PRIMARY KEY, zzmark_code TEXT REFERENCES parcel(zzmark_code), zzmark_ref TEXT)",
+        ], {"parcel": [(c, "A") for c in codes],
+            "scanrow": [(i + 1, codes[i % 37] if i < 71 else None, rng.choice(codes) if i < 71 else None) for i in range(83)]})
+        evidence = world.link()
+        self.assertTrue(all(c.sensitive for t in world.snapshot.tables for c in t.columns if c.name.startswith("zzmark")))
+        outputs = {
+            "json": json.dumps(json.loads(dr.build_document(world.snapshot, evidence, version=1))["relationships"]),
+            "dump": repr(evidence.model_dump()),
+            "questions": repr(evidence.question_groups),
+            "items": repr([i.model_dump_json() for i in world.imported.items if i.kind == "relationship"]),
+        }
+        for name, text in outputs.items():
+            with self.subTest(output=name):
+                self.assertNotIn("zzmark", text)
+                for number in ("37", "71"):
+                    self.assertIsNone(re.search(rf"(?<![0-9a-f_]){number}(?![0-9a-f_])", text), number)
+        page = dr.render_html(world.snapshot, evidence, version=1, config_service=_SVC, config=world.cfg)
+        bare = dr.render_html(world.snapshot, je.JoinEvidence(blind_spots=evidence.blind_spots), version=1,
+                              config_service=_SVC, config=world.cfg)
+        self.assertEqual(page.count("zzmark"), bare.count("zzmark"))  # the structure list names them; no link does
 
 
 if __name__ == "__main__":
