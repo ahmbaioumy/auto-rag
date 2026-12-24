@@ -554,6 +554,35 @@ class EndToEndTests(unittest.TestCase):
                              ("Average handle time: 20.00 seconds", ("2026-12-04", "2026-12-05"),
                               "Filters used: none. Period used: 2026-12-04 - 2026-12-04."), word)
 
+    def test_n9_2_latest_day_is_the_newest_day_with_a_row_for_this_measure(self) -> None:
+        # the metric's own filter (answered > 6) holds only on 12-02 (talk 900); 12-03 has a row of another kind. Before n9 the
+        # newest day of the whole table (12-03) was used and the answer was "no data" for the measure
+        big = mb.MetricSpec("BIG_TALK", "v", "SUM(talk)", "answered > 6", ("big talk",), "seconds", "Big talk")
+        out = World(self, extra_metrics=(big,)).ask("What is the latest big talk?")
+        self.assertEqual((out.message_id, out.period), (None, ("2026-12-02", "2026-12-03")), out.answer_notes)
+        self.assertIn("900", out.text)
+        # talk is empty on the newest row (12-04): the newest day on which both parts of AHT have a value is 12-03 (330 / 5)
+        empty = World(self, rows=(("R3", "2026-12-04", "Tier1", 5, None, 10, 20),)).ask("What is the latest AHT?")
+        self.assertEqual((empty.message_id, empty.period, empty.text),
+                         (None, ("2026-12-03", "2026-12-04"), "Average handle time: 66.00 seconds"))
+
+    def test_n9_4_latest_day_is_never_after_today_and_later_rows_are_noted(self) -> None:
+        # a row dated 2027-01-05 (after today, 2026-12-22): before n9 it was "the latest" (100 / 5 = 20.00)
+        world = World(self, rows=(("R3", "2027-01-05", "Tier1", 5, 100, 10, 20),))
+        out = world.ask("What is the latest AHT?")
+        self.assertEqual((out.message_id, out.period, out.text),
+                         (None, ("2026-12-03", "2026-12-04"), "Average handle time: 66.00 seconds"))
+        self.assertTrue(any(note.kind == "rows_after_today" and note.message_id == "MSG-SEM-27" for note in out.answer_notes),
+                        out.answer_notes)
+        only_later = World(self)
+        conn = sqlite3.connect(only_later.db)
+        conn.execute("UPDATE obs SET day = '2027-01-05'")
+        conn.commit()
+        conn.close()
+        none = only_later.ask("What is the latest AHT?")  # only rows after today: no data up to today, and the later rows noted
+        self.assertEqual((none.text, none.message_id), ("", "MSG-SEM-15"))
+        self.assertTrue(any(note.kind == "rows_after_today" for note in none.answer_notes), none.answer_notes)
+
     def test_today_is_calendar_day_and_names_latest_data_day_when_empty(self) -> None:
         world = World(self)
         out = world.ask("What is AHT today?")
