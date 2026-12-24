@@ -239,6 +239,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             host, port = str(cfg.get("network.engine_host")), int(cfg.get("network.engine_port"))
             if host != str(svc.safety_floor("network.engine_host")):  # OWN-15: 127.0.0.1 only, no LAN hosting
                 raise PermissionError("network.engine_host")
+            egress.allow_inbound_port(port)  # the browser's connections to our own page; allows no outbound connect
             step_done(step)
             step = STEPS[2]
             audit = AuditStore(logs / str(svc.engine_setting(_APP, "audit_file")))  # the file the egress guard writes too

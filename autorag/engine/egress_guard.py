@@ -9,7 +9,7 @@ import select
 import socket
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
@@ -87,6 +87,61 @@ MSG_NAME_LOOKUP = "MSG-SEC-10"
 _SYSTEM_RESOLVER = socket.getaddrinfo
 
 
+class OwnConnections:
+    """Loopback connection ends the app itself made (socketpair) or accepted (its web port). Read by the watchdog only:
+    nothing in here ever allows a connect. Entries leave as soon as a scan no longer sees the connection."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()  # held while a pair is made and while a scan reads it: no half-made pair is seen
+        self.pair_ends: set[tuple[int, tuple[str, int], tuple[str, int]]] = set()
+        self.accepted: set[tuple[int, tuple[str, int], tuple[str, int]]] = set()
+
+
+# An end in one of these states may have lost its mirrored end already (closed first: TIME_WAIT without PID, or gone).
+_CLOSING_STATES = frozenset(
+    getattr(psutil, name)
+    for name in ("CONN_CLOSE_WAIT", "CONN_FIN_WAIT1", "CONN_FIN_WAIT2", "CONN_CLOSING", "CONN_LAST_ACK",
+                 "CONN_TIME_WAIT", "CONN_DELETE_TCB")
+    if hasattr(psutil, name)
+)
+
+
+def _own_loopback_ends(
+    pid: int, conns: list[Any], loopback: str, inbound_ports: set[int], own: OwnConnections
+) -> set[tuple[tuple[str, int], tuple[str, int]]]:
+    """The (local, remote) TCP ends of this process that are its own traffic in this one scan:
+    a) a socketpair end the guard made, while the crossed mirrored end is in the same process in the same scan, or while it
+       is closing (the other end closed first; a closing end that was never a pair end of this process stays a violation);
+    b) a loopback client of a registered web port, accepted while this same process listens on that exact address."""
+    current: dict[tuple[tuple[str, int], tuple[str, int]], Any] = {}
+    listening: set[tuple[str, int]] = set()
+    for conn in conns:
+        if conn.type == socket.SOCK_DGRAM or not conn.laddr:
+            continue
+        local = (str(conn.laddr.ip), int(conn.laddr.port))
+        status = getattr(conn, "status", None)
+        if conn.raddr:
+            current[(local, (str(conn.raddr.ip), int(conn.raddr.port)))] = status
+        elif status == psutil.CONN_LISTEN:
+            listening.add(local)
+    ok: set[tuple[tuple[str, int], tuple[str, int]]] = set()
+    for entry in [e for e in own.pair_ends if e[0] == pid]:
+        ends = (entry[1], entry[2])
+        if ends not in current:
+            own.pair_ends.discard(entry)
+        elif (entry[2], entry[1]) in current or current[ends] in _CLOSING_STATES:
+            ok.add(ends)
+    for local, remote in current:
+        if local[0] != loopback or remote[0] != loopback or local[1] not in inbound_ports:
+            continue
+        if local in listening or (pid, local, remote) in own.accepted:
+            own.accepted.add((pid, local, remote))
+            ok.add((local, remote))
+    for entry in [e for e in own.accepted if e[0] == pid and (e[1], e[2]) not in current]:
+        own.accepted.discard(entry)
+    return ok
+
+
 class SocketGuard:
     """Application-level outbound socket allow-list guard with real socket interception."""
 
@@ -102,6 +157,7 @@ class SocketGuard:
         self.audit_db_path = audit_db_path
         self.last_block_path = last_block_path
         self.log_sensitive_text = bool(log_sensitive_text)
+        self.own = OwnConnections()
 
     def _audit_refusal(self, remote_ip: str, remote_port: int, reason: str) -> None:
         if self.audit_db_path is None and self.last_block_path is None:
@@ -151,6 +207,35 @@ class SocketGuard:
         self._audit_refusal(text, 0, "dns_lookup_blocked")
         raise EgressBlockedError(get_message(MSG_NAME_LOOKUP, host=text))
 
+    def _make_socketpair(self, connect: Callable[[socket.socket, Any], Any]) -> tuple[socket.socket, socket.socket]:
+        """socket.socketpair() where Python emulates it over loopback (Windows: asyncio's self-pipe). The one address
+        connected is the one bound here, with the unguarded connect held in this frame: no permission is ever stored,
+        so no other call, thread or port gains anything, also after an exception."""
+        loopback = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
+        with self.own.lock:
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            client = server = None
+            try:
+                listener.bind((loopback, 0))
+                listener.listen()
+                address = listener.getsockname()
+                client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                connect(client, address)  # completes in the listen queue, so accept() below does not wait
+                server, _peer = listener.accept()
+                if server.getsockname() != client.getpeername() or client.getsockname() != server.getpeername():
+                    raise ConnectionError(errno.ECONNABORTED, os.strerror(errno.ECONNABORTED))  # a stranger got in first
+            except BaseException:
+                for sock in (client, server):
+                    if sock is not None:
+                        _close_quietly(sock)
+                raise
+            finally:
+                _close_quietly(listener)
+            near, far = client.getsockname(), server.getsockname()
+            pid = os.getpid()
+            self.own.pair_ends.update({(pid, near, far), (pid, far, near)})
+            return server, client
+
     @contextmanager
     def intercept_sockets(self) -> Iterator[None]:
         """Monkey-patch socket connect / connect_ex / sendto / sendmsg and the resolver calls (getaddrinfo, gethostbyname*, gethostbyaddr, getnameinfo)."""
@@ -196,9 +281,22 @@ class SocketGuard:
             socket.socket.sendmsg = _guarded_sendmsg  # type: ignore[method-assign]
         for name in resolver_names:
             setattr(socket, name, _wrap_resolver(name))
+        orig_socketpair = socket.socketpair
+        # Only Python's loopback emulation connects through socket.connect; a native socketpair() is left alone.
+        if orig_socketpair is getattr(socket, "_fallback_socketpair", None):
+
+            def _guarded_socketpair(
+                family: int = socket.AF_INET, type: int = socket.SOCK_STREAM, proto: int = 0  # noqa: A002
+            ) -> tuple[socket.socket, socket.socket]:
+                if (family, type, proto) != (socket.AF_INET, socket.SOCK_STREAM, 0):
+                    return orig_socketpair(family, type, proto)  # IPv6 etc.: the guarded connect refuses it
+                return guard._make_socketpair(orig_connect)
+
+            socket.socketpair = _guarded_socketpair
         try:
             yield
         finally:
+            socket.socketpair = orig_socketpair
             for name, real in originals.items():
                 setattr(socket, name, real)
             socket.socket.connect = orig_connect  # type: ignore[method-assign]
@@ -505,6 +603,8 @@ def scan_pid_tree_once(
     process_factory: Callable[[int], psutil.Process] | None = None,
     loopback_host: str | None = None,
     seen_violations: set[tuple[int, str, int]] | None = None,
+    own: OwnConnections | None = None,
+    inbound_ports: set[int] | None = None,
 ) -> dict[str, Any] | None:
     """Scan root_pid and all descendant PIDs for non-allowlisted TCP/UDP sockets; fail closed on AccessDenied."""
     allowed_sys = allowed_system_pids or set()
@@ -515,7 +615,13 @@ def scan_pid_tree_once(
         if target_pid is not None and proc.pid != target_pid:
             continue
         try:
-            conns = proc.net_connections(kind="inet")
+            with own.lock if own is not None else nullcontext():
+                conns = proc.net_connections(kind="inet")
+                own_ends = (
+                    _own_loopback_ends(int(proc.pid), conns, expected_loopback, inbound_ports or set(), own)
+                    if own is not None
+                    else set()
+                )
         except psutil.NoSuchProcess:
             continue
         except psutil.AccessDenied as exc:
@@ -575,6 +681,7 @@ def scan_pid_tree_once(
                     and int(laddr.port) in allowlisted_ports
                 )
                 or (rip, rport) in allowed_eps
+                or (laddr and ((str(laddr.ip), int(laddr.port)), (str(rip), rport)) in own_ends)
             ):
                 continue
             payload = {
@@ -715,6 +822,7 @@ class EgressGuard:
             log_sensitive_text=self.log_sensitive_text,
         )
         self.allowlisted_ports: set[int] = set()
+        self.inbound_ports: set[int] = set()
         self.pinned_hosts: dict[tuple[str, int], str] = {}
         self._parsed_cidrs: list[ipaddress.IPv4Network] = []
         self.state: str = "RUNNING"
@@ -809,6 +917,11 @@ class EgressGuard:
     def allow_loopback_port(self, port: int) -> None:
         self.allowlisted_ports.add(int(port))
         self.socket_guard.allowlist.add((self.engine_host, int(port)))
+
+    def allow_inbound_port(self, port: int) -> None:
+        """The app's own web port: the watchdog accepts loopback clients of this process's listener on it. No connect to
+        it is allowed by this."""
+        self.inbound_ports.add(int(port))
 
     def _ip_in_allowed_cidrs(self, ip_obj: ipaddress.IPv4Address) -> bool:
         return any(ip_obj in net for net in self._parsed_cidrs)
@@ -1033,6 +1146,8 @@ class EgressGuard:
             target_pid=target,
             allowlisted_endpoints=self.socket_guard.allowlist,
             log_sensitive_text=self.log_sensitive_text,
+            own=self.socket_guard.own,
+            inbound_ports=self.inbound_ports,
         )
         if hit is not None:
             self.halt(block_info=hit)
@@ -1055,6 +1170,8 @@ class EgressGuard:
             allowlisted_endpoints=self.socket_guard.allowlist,
             log_sensitive_text=self.log_sensitive_text,
             seen_violations=self._audited_violations,
+            own=self.socket_guard.own,
+            inbound_ports=self.inbound_ports,
         )
         if hit is not None:
             self._set_halted()
