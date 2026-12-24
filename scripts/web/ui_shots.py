@@ -60,12 +60,23 @@ def leftovers(page, name: str) -> None:
         check(f"{name}: no visible {kind}", not found, str(found[:5]))
 
 
+STEP = ["start"]
+BLOCKED: list[str] = []
+SPY = """document.addEventListener('securitypolicyviolation', e => window.__csp(JSON.stringify({directive: e.effectiveDirective,
+  source: e.sourceFile, line: e.lineNumber, column: e.columnNumber, sample: e.sample, blocked: e.blockedURI})))"""
+
+
 def shot(page, out: Path, name: str) -> None:
+    STEP[0] = "picture " + name
     leftovers(page, name)
     for width, height in SIZES:
         page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(100)
+        # a window as tall as the page: a full-page photo would draw the box that sticks to the bottom across the cards
+        tall = page.evaluate("document.documentElement.scrollHeight")
+        page.set_viewport_size({"width": width, "height": max(height, tall)})
         page.wait_for_timeout(150)
-        page.screenshot(path=str(out / f"{name}-{width}.png"), full_page=True)
+        page.screenshot(path=str(out / f"{name}-{width}.png"))
         wide = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
         check(f"{name} {width}px: no sideways scrolling", wide <= 1, str(wide))
     small, low = page.evaluate(SMALL), page.evaluate(LOW)
@@ -84,6 +95,7 @@ def sign_in(page, url: str, user: str, password: str) -> None:
 
 def ask(page, question: str) -> float:
     """Type, press Enter, wait until the app says it is done."""
+    STEP[0] = "asking " + question
     before = page.locator("#answer article").count()
     page.fill("#question", question)
     began = time.monotonic()
@@ -127,6 +139,8 @@ def main(out_dir: str) -> int:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
             context = browser.new_context(viewport={"width": 1100, "height": 800})
+            context.expose_function("__csp", lambda text: BLOCKED.append(f"{STEP[0]}: {text}"))
+            context.add_init_script(SPY)
             page = context.new_page()
             console: list[str] = []
             page.on("console", lambda m: console.append(m.text) if m.type == "error" else None)
@@ -263,7 +277,7 @@ def main(out_dir: str) -> int:
             check("app not running: visible message, question kept", page.input_value("#question") == TOTAL)
             check("app not running: button free again", page.locator(".ask-form button").is_enabled())
             shot(page, out, "15-error-not-sent")
-            blocked = [line for line in console if "Content Security Policy" in line or "Refused to" in line]
+            blocked = BLOCKED + [line for line in console if "Content Security Policy" in line and not BLOCKED]
             check("nothing blocked by the content security policy", not blocked, str(blocked))
             (out / "console.txt").write_text(rs.redact("\n".join(console)), encoding="utf-8")
             browser.close()
@@ -276,6 +290,7 @@ def main(out_dir: str) -> int:
         (out / "server.log").write_text(rs.redact(text), encoding="utf-8")
         (out / "checks.json").write_text(json.dumps({"checks": CHECKS, "seconds": times}, indent=1), encoding="utf-8")
         print("SECONDS", json.dumps(times))
+        print("BLOCKED", json.dumps(BLOCKED))
     failed = [c["check"] for c in CHECKS if not c["ok"]]
     print("FAILED:", failed or "none")
     return 1 if failed or not CHECKS else 0

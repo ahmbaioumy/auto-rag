@@ -380,6 +380,12 @@ class WebUiTests(unittest.TestCase):
             self.assertNotIn(_STRINGS["UI-ERROR-WHY-GENERIC"], result.text)
             self.assertEqual(not htmx, 'aria-label="Main navigation"><a href="/chat" aria-current="page">' in result.text)
 
+    def test_a_failed_question_leaves_no_empty_conversation_in_the_list(self) -> None:
+        self.login()
+        self.answers.fail = True
+        self._ask_htmx("broken")
+        self.assertIn('<ul id="history-list"></ul>', self.client.get("/chat").text)
+
     def test_a_fault_outside_the_answer_call_is_a_card_too(self) -> None:
         self.login()
         with mock.patch.object(self.app.state.history, "for_principal", side_effect=RuntimeError("inner secret")):

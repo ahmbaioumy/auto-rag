@@ -540,7 +540,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     def chat_body(request: Request, principal_id: str, current: str = "", oob: bool = False) -> str:
         chats = []
         for ident, conv in history.for_principal(principal_id):
-            label = conv.turns[-1].question if conv.turns else _text(config_service, "UI-NEW-CONVERSATION")
+            if not conv.turns:  # a question that failed leaves no empty entry in the list
+                continue
+            label = conv.turns[-1].question
             marked = ' aria-current="page"' if ident == current else ""
             chats.append('<li><a href="/chat?conversation_id={}"{}>{}</a></li>'.format(ident, marked, _escape(label)))
         transcript = []
