@@ -120,6 +120,8 @@ class Answers:
         self._released: collections.OrderedDict[tuple[str, str], _Release] = collections.OrderedDict()
         self._lock = threading.Lock()
         self._dropped: list[Callable[[str, str], None]] = []  # B7: told when a record goes (the history drops its turn)
+        # n12 F6: the fixed catalogue text of a "shown once" refusal, shown instead of it on every later display
+        self._fixed: collections.OrderedDict[tuple[str, str], str] = collections.OrderedDict()
 
     @property
     def max_records(self) -> int:
@@ -134,6 +136,7 @@ class Answers:
         """B7: the history dropped this turn: its record goes too (never one without the other)."""
         with self._lock:
             self._released.pop((principal_id, release_id), None)
+            self._fixed.pop((principal_id, release_id), None)
 
     def ask(self, principal_id: str, conversation_id: str, question: str) -> ae.Answer:
         state = self._state()  # read BEFORE the answer: a change saved while it is made never matches
@@ -162,8 +165,15 @@ class Answers:
         with self._lock:
             self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
                                                                   once, notes)
+            fixed = _fixed_form(out) if once else ""
+            if fixed:
+                self._fixed[(principal_id, release_id)] = fixed
             while len(self._released) > self.max_records:  # B7: the oldest goes first
                 dropped.append(self._released.popitem(last=False)[0])
+            while len(self._fixed) > self.max_records:
+                self._fixed.popitem(last=False)
+            for key in dropped:
+                self._fixed.pop(key, None)
         for key in dropped:  # outside the lock: the history takes its own lock
             for listener in self._dropped:
                 with contextlib.suppress(Exception):
@@ -188,6 +198,14 @@ class Answers:
             return self._still_valid(principal_id, record)
         except Exception:  # anything that can not be read now: not shown
             return False
+
+    def fixed_text(self, principal_id: str, answer: Any) -> str:
+        """n12 F6: for a "shown once" refusal (it named something but has no dependencies) the fixed catalogue text of its id, with
+        no name, word, list or note: what every later display shows instead of it, whatever the rights are now (it tells nothing).
+        "" for every other answer, which stays as it is ("no longer available" when it may not be shown)."""
+        release_id = str((answer.get("release_id", "") if isinstance(answer, Mapping) else getattr(answer, "release_id", "")) or "")
+        with self._lock:
+            return self._fixed.get((principal_id, release_id), "")
 
     def shown_question(self, principal_id: str, question: str) -> str:
         """A question as the history list and the transcript show it: the hidden label when it holds a name (or a word of a name)
@@ -261,6 +279,18 @@ def _names_something(out: ae.Answer) -> bool:
         return bool(out.text)
     shown = out.text or out.message
     return bool(shown) and shown != ae._fieldless_text(out.message_id)  # noqa: SLF001 - the one fixed-text reader
+
+
+def _fixed_form(out: ae.Answer) -> str:
+    """n12 F6: the fixed catalogue text of a refusal's id (ae._fieldless_text, the reader of _names_something); the unknown-figure
+    reply in the form the engine gives when it has no measure to list. "" when there is none (everything stays as before)."""
+    if not out.message_id:
+        return ""
+    text = ae._fieldless_text(out.message_id)  # noqa: SLF001 - the one fixed-text reader
+    if not text and out.message_id == ae.MSG_NOTHING_FOUND:
+        with contextlib.suppress(Exception):
+            text = get_message(out.message_id, suggestions="")
+    return text
 
 
 def _shown_texts(out: ae.Answer) -> tuple[str, ...]:
