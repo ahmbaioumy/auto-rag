@@ -67,6 +67,7 @@ MSG_STOCK_DAY = "MSG-SEM-53"  # {day}: the day the balances of a period answer b
 MSG_MEASURE_GROUP = "MSG-SEM-54"  # {measure} {group}: the label of one number when several measures share a breakdown
 MSG_RANGE_PART = "MSG-SEM-55"  # {part} {start} {end}: the range of ONE part of the formula when the parts differ
 MSG_PARTIAL_GROUPS = "MSG-SEM-56"  # {groups}: shown groups whose data does not cover the whole period
+MSG_UNDATED_PART = "MSG-SEM-57"  # {part}: a part without a date column, read in full
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -77,6 +78,7 @@ _NOTE_IDS = {
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
+    "undated_part": MSG_UNDATED_PART,
 }
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
@@ -1256,7 +1258,9 @@ class AnswerEngine:
                      ) -> tuple[_dt.date, _dt.date] | None:
         """n10 point A: the period the number reads, ending at the latest with today. A period that has not started: refused with
         that reason. A period that is not over: the number so far, with the last day that has data. All dates with rows dated after
-        today: from the first day with data up to today, and the later rows are noted (only later rows: no data)."""
+        today: from the first day with data up to today, and the later rows are noted (only later rows: no data). n11 K2: a part
+        without a date is read in full and named; the plan can not bound the dated parts alone, so dated rows after today next to
+        an undated part are refused (never in the number), and a part that can not be probed is refused too."""
         limit = self._today_limit()
         if period is not None:
             if period[0] >= limit:
@@ -1282,12 +1286,14 @@ class AnswerEngine:
             return clipped
         first: _dt.date | None = None
         later = False
-        for _, sources in self._probe_groups(route, builds, principal_id, None, filters):
+        undated: list[AnswerNote] = []
+        for spec, sources in self._probe_groups(route, builds, principal_id, None, filters):
             if sources is None:
-                return None
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(self._unchecked_note(_NOT_CHECKABLE),)))
             for source in sources:
                 if source.time is None:
-                    return None
+                    undated.append(AnswerNote("undated_part", (("part", self._part_name(spec, source, sources)),), MSG_UNDATED_PART))
+                    continue
                 row, columns = self._probe(source, [
                     ("first_day", exp.Min(this=exp.If(this=exp.LT(this=source.time.copy(), expression=mg._day(limit)),
                                                       true=source.time.copy(), false=exp.Null()))),
@@ -1295,6 +1301,10 @@ class AnswerEngine:
                 day = _as_day(row.get(columns[0]))
                 first = day if first is None or (day is not None and day < first) else first
                 later = later or _count(row.get(columns[1])) > 0
+        if later and undated:
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(
+                AnswerNote("rows_after_today", (("today", self._today().isoformat()),), MSG_ROWS_AFTER_TODAY), *undated)))
+        call.probe_notes.extend(undated)
         if not later:
             return None
         if not any(note.kind == "rows_after_today" for note in call.probe_notes):
@@ -1363,11 +1373,7 @@ class AnswerEngine:
                 first, last = _as_day(row.get(columns[0])), _as_day(row.get(columns[1]))
                 if first is None or last is None:
                     continue
-                name = self._clean(spec.name or spec.metric_id)
-                if len(sources) > 1:  # one measure over two tables: the part is named by the measure and its own fields
-                    fields = language.load().show_words([self._clean(m) for m, _ in source.measures], lambda text: text)
-                    name = get_message(MSG_MEASURE_GROUP, measure=name, group=fields)
-                parts.append((name, first, last))
+                parts.append((self._part_name(spec, source, sources), first, last))
         partial = [part for part in parts if not (part[1] <= period[0] and part[2] + _dt.timedelta(days=1) >= period[1])]
         if not partial:
             return None, True, ()
@@ -1376,6 +1382,14 @@ class AnswerEngine:
         notes = tuple(AnswerNote("partial_data_range_part", (("part", name), ("start", first.isoformat()), ("end", last.isoformat())),
                                  MSG_RANGE_PART) for name, first, last in dict.fromkeys(partial))
         return None, True, notes
+
+    def _part_name(self, spec: mb.MetricSpec, source: mg.ProbeSource, sources: Sequence[mg.ProbeSource]) -> str:
+        """The name of one part of a measure: the measure, and with several blocks also the block's own fields."""
+        name = self._clean(spec.name or spec.metric_id)
+        if len(sources) > 1:
+            fields = language.load().show_words([self._clean(m) for m, _ in source.measures], lambda text: text)
+            name = get_message(MSG_MEASURE_GROUP, measure=name, group=fields)
+        return name
 
     def _partial_groups(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                         period: tuple[_dt.date, _dt.date], filters: Sequence[mg.Filter], call: _Call) -> tuple[AnswerNote, ...]:
