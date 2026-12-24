@@ -1,0 +1,2 @@
+# Snapshot file list for ci/start-join (from app-join f6aa4a3f24c2701a3618ae0daa8faac39d221d75)
+ALL
