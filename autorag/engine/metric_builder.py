@@ -269,9 +269,7 @@ def _expectations(spec: MetricSpec, model: mg.Model, request: mg.Request) -> dic
     for item in request.filters:
         dimension = dimensions.get(item.dimension)
         if dimension is not None:
-            actual = exp.Lower(this=exp.Trim(this=exp.column(dimension.column)))
-            expected = exp.Lower(this=exp.Trim(this=exp.Literal.string(item.value.strip())))
-            predicates.append(_plain(exp.EQ(this=actual, expression=expected)))
+            predicates.append(_plain(mg.member_filter_predicate(exp.column(dimension.column), item)))
     return {
         "expected_aggregations": aggregations,
         "measure_columns": sorted({m.column for m in measures.values()}),
@@ -348,7 +346,8 @@ def _refused(spec: MetricSpec, reason: str) -> Built:
 
 def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] | None = None,
           overrides: Mapping[str, object] | None = None, period: tuple[_dt.date, _dt.date] | None = None,
-          group_by: tuple[str, ...] = (), filters: tuple[mg.Filter, ...] = (), source_id: str = "",
+          group_by: tuple[str, ...] = (), filters: tuple[mg.Filter, ...] = (),
+          group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = (), source_id: str = "",
           row_filter: Callable[[str], exp.Expression | None] | None = None) -> Built:
     """`declared` are the pack's parameters; `overrides` may change only those, with a number of the declared type."""
     declared = declared or {}
@@ -357,6 +356,7 @@ def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] |
     rows = tuple((t.name, found) for t in model.tables for found in [row_filter(t.name) if row_filter else None] if found is not None)
     request = mg.Request(
         metric=spec.metric_id, formula=spec.formula, where=spec.where, period=period, group_by=group_by, filters=filters,
+        group_members=group_members,
         parameters=tuple(sorted({**declared, **(overrides or {})}.items())), row_filters=rows, require_column_types=True,
     )
     decision = mg.plan_metric(model, request)

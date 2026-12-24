@@ -95,6 +95,9 @@ class Language:
     def asks_for_latest(self, question: str) -> bool:
         return re.search(rf"(?<!\w)(?:{self.alternatives(self.latest_words)})(?!\w)", question, re.IGNORECASE) is not None
 
+    def has_all_scope(self, question: str) -> bool:
+        return re.search(rf"(?<!\w)(?:{self.alternatives(self.all_scope_words)})(?!\w)", question, re.IGNORECASE) is not None
+
     def asks_for_breakdown(self, question: str, dimension_words: Iterable[str] = ()) -> bool:
         """A grouping word followed by a word that is not one of its exceptions ("per cent" is a percentage, not a breakdown).
         The counted-thing exception ("per answered contact") never applies when the word after the grouping word is a dimension (its

@@ -77,6 +77,10 @@ class _Setting:
     def load(self) -> dict:
         return {"answer.metric_ids": self.override}
 
+    @staticmethod
+    def engine_setting(section: str, key: str) -> object:
+        return ConfigService().engine_setting(section, key)
+
 
 class ResolveTests(unittest.TestCase):
     def test_the_core_default_is_an_empty_list(self) -> None:
@@ -209,10 +213,11 @@ class PeriodWordTests(unittest.TestCase):
     def test_relative_periods_are_refused_not_named_as_unknown(self) -> None:
         world = te.World(self)
         for question in ("What was AHT last month?", "What was AHT yesterday?", "What was AHT this week?", "What was AHT last year?",
-                         "What was AHT next quarter?", "What was AHT in Q3?", "What was AHT on Monday?", "What was AHT today?"):
+                         "What was AHT next quarter?", "What was AHT in Q3?", "What was AHT on Monday?"):
             out = world.ask(question)
             self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
-        self.assertEqual(world.sql, [])
+        latest = world.ask("What was AHT today?")
+        self.assertEqual((latest.text, latest.period), ("Average handle time: 66.00 seconds", ("2026-12-03", "2026-12-04")))
 
     def test_a_word_nothing_accounts_for_is_still_named(self) -> None:
         world = te.World(self)
@@ -354,7 +359,7 @@ class CompletenessEvidenceTests(unittest.TestCase):
         )
         decision = mg.plan_metric(model, mg.Request(metric="TOTAL", formula="SUM(amount)"), dialect="sqlite")
         self.assertTrue(decision.allowed, decision.message)
-        self.assertIn("completeness not confirmed", decision.notes)
+        self.assertIn("unknown_completeness", decision.notes)
 
 
 if __name__ == "__main__":

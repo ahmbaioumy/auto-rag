@@ -101,6 +101,13 @@ class Catalogue:
 
 
 @dataclass(frozen=True)
+class AnswerNote:
+    kind: str
+    values: tuple[tuple[str, object], ...]
+    message_id: str
+
+
+@dataclass(frozen=True)
 class Answer:
     kind: str
     text: str = ""
@@ -120,6 +127,7 @@ class Answer:
     source_lines: tuple[SourceLine, ...] = ()  # point G: where each number came from (released data answers only)
     source_text: str = ""  # the catalogue text of those lines (MSG-SEM-18), "" while the kit has no text for it
     resources: tuple[str, ...] = ()  # ACL paths the answer was released on; an old answer is shown again only if they still pass
+    answer_notes: tuple[AnswerNote, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -199,6 +207,8 @@ class _Call:
 
     left_out: int = 0
     members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
+    group_by: tuple[str, ...] = ()
+    group_notes: list[AnswerNote] = field(default_factory=list)
     # the parts of the question that were recognised, by position (parameter values, names, the period, period phrases, members):
     # everything outside them must be a filler word or sign, else the question is refused (the rest rule, `_rest`)
     consumed: list[tuple[int, int]] = field(default_factory=list)
@@ -373,8 +383,6 @@ class AnswerEngine:
             out = replace(out, message=_fieldless_text(out.message_id))
         if out.filters is not None:
             scope = _scope(out)
-            if out.data_range is not None:
-                scope += f" Data from {out.data_range[0]} to {out.data_range[1]}; completeness not confirmed."
             out = replace(out, scope=scope)
         if out.source_lines:
             filters, period = _filters_text(out), _period_text(out)
@@ -418,7 +426,10 @@ class AnswerEngine:
         call.members = tuple(self._catalogue.members)
         if first.metrics:
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
-                call.members = tuple(reader(principal_id))
+                try:
+                    call.members = tuple(reader(principal_id))
+                except mg.MemberListLimitExceeded:
+                    raise _Stop(Answer(first.kind, message_id=av.MSG_REFUSED)) from None
             period, filters, default_period = self._stated(question, first, period, filters, default_period, call)
         span = (period[0].isoformat(), period[1].isoformat()) if period else None
         applied = {f.dimension: f.value for f in filters}
@@ -445,7 +456,7 @@ class AnswerEngine:
             route = self._definition_text_route(question, [p.passage_id for p in passages])
         builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         if builds and period is None and language.load().asks_for_latest(question):
-            period = self._latest_period(builds, principal_id)
+            period = self._latest_period(builds, principal_id, filters)
             if period is None:
                 raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
             span = (period[0].isoformat(), period[1].isoformat())
@@ -471,10 +482,25 @@ class AnswerEngine:
                      "row_limited": any(built.row_limited for _, built in builds), "data_range": data_range}
             if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
                 raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))  # the row rule lets no row through: never a number, not even 0
-        empty_labels = self._empty_ratio_labels(builds)
-        if empty_labels:
-            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, labels=empty_labels, **scope))
+        answer_notes, empty_share = self._empty_ratio_notes(builds)
+        has_empty_rows = any(note.kind == "ratio_empty_rows" and any(value for _, value in note.values
+                                                                        if isinstance(value, int))
+                             for note in answer_notes)
+        if has_empty_rows and (language.load().has_all_scope(question) or empty_share is None or
+                               empty_share > float(self._service.engine_setting("answer", "max_empty_value_share"))):
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=answer_notes, **scope))
+        answer_notes = list(answer_notes)
+        if scope.get("data_range") is not None:
+            answer_notes.append(AnswerNote("partial_data_range", (("start", scope["data_range"][0]),
+                                                                  ("end", scope["data_range"][1])), "MSG-SEM-19"))
+        if scope.get("data_range") is not None or any("unknown_completeness" in built.decision.notes for _, built in builds):
+            answer_notes.append(AnswerNote("completeness_unconfirmed", (("source", self._catalogue.source_id),), "MSG-SEM-22"))
+        if answer_notes:
+            scope["answer_notes"] = tuple(answer_notes)
         claims = self._claims(builds, span, applied, call)
+        answer_notes.extend(call.group_notes)
+        if answer_notes:
+            scope["answer_notes"] = tuple(answer_notes)
         if builds and (not (claims or call.masked) or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
             self._rows_visible(route, builds, principal_id, period, scope)
         if builds and (not (claims or call.masked) or any(c.raw_value is None for c in claims)):
@@ -581,13 +607,38 @@ class AnswerEngine:
                 raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
             period, default_period = found, False
         named, member_spans = self._members_in(question, kind, call, first)
-        call.consumed = spans + member_spans
-        given = {f.dimension: str(f.value) for f in filters}
+        call.group_by, group_spans = self._group_by_in(question)
+        call.consumed = spans + member_spans + group_spans
+        given = {f.dimension: f for f in filters}
         for dimension, value in named.items():
-            if dimension in given and given[dimension] != value:
+            if dimension in given and given[dimension].value.strip().casefold() != value.strip().casefold():
                 raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
-        merged = {**given, **named}
-        return period, tuple(mg.Filter(d, v) for d, v in merged.items()), default_period
+        merged = dict(given)
+        for dimension, value in named.items():
+            raw_values = tuple(dict.fromkeys(raw for dim, raw in call.members
+                                             if dim == dimension and raw.strip().casefold() == value.strip().casefold()))
+            merged[dimension] = mg.Filter(dimension, value, raw_values)
+        return period, tuple(merged.values()), default_period
+
+    def _group_by_in(self, question: str) -> tuple[tuple[str, ...], list[tuple[int, int]]]:
+        """Recognise one listed dimension after a configured grouping word and return its consumed span."""
+        lang = language.load()
+        grouping_words = lang.alternatives(lang.grouping_words)
+        groups: list[str] = []
+        spans: list[tuple[int, int]] = []
+        for dimension in self._catalogue.model.dimensions:
+            aliases = self._catalogue.dimension_aliases.get(dimension.id, ())
+            terms = sorted(set((dimension.id, dimension.id.replace("_", " "), *aliases)), key=lambda term: (-len(term), term))
+            for term in terms:
+                match = re.search(rf"(?<![\w-])(?:{grouping_words})\s+{re.escape(term)}(?![\w-])", question, re.IGNORECASE)
+                if match:
+                    if dimension.id not in groups:
+                        groups.append(dimension.id)
+                        spans.append(match.span())
+                    break
+        if len(groups) > 1:
+            return (), []
+        return tuple(groups), spans
 
     def _members_in(self, question: str, kind: str, call: _Call, route: ar.Route) -> tuple[dict[str, str], list[tuple[int, int]]]:
         """(dimension -> the member the question names, where each named member stands). A member written as an assignment of its
@@ -748,8 +799,9 @@ class AnswerEngine:
         tables = dict.fromkeys(table for _, built in builds for table in built.certificate.get("home_facts", ()))
         return {table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}") for table in tables}
 
-    def _latest_period(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str) -> tuple[_dt.date, _dt.date] | None:
-        """Resolve a latest-data request to one row-right-filtered day on a single daily fact table."""
+    def _latest_period(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                       filters: Sequence[mg.Filter] = ()) -> tuple[_dt.date, _dt.date] | None:
+        """Resolve the latest day under the same principal row rights and member filters as the metric query."""
         table_names = {name for _, built in builds for name in built.certificate.get("home_facts", ())}
         if len(table_names) != 1:
             return None
@@ -762,6 +814,11 @@ class AnswerEngine:
         query = exp.select(exp.Max(this=exp.column(table.time_column)).as_("latest_day")).from_(exp.table_(table_name))
         if row_filter is not None:
             query = query.where(row_filter)
+        for item in filters:
+            dimension = next((dim for dim in self._catalogue.model.dimensions if dim.id == item.dimension), None)
+            if dimension is None or dimension.table != table_name:
+                return None
+            query = query.where(mg.member_filter_predicate(exp.column(dimension.column), item))
         decision = mg.Decision(True, plan=query, columns=("latest_day",))
         rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
         if not rows or rows[0].get("latest_day") is None:
@@ -803,9 +860,10 @@ class AnswerEngine:
             return None
         return first.isoformat(), last.isoformat()
 
-    def _empty_ratio_labels(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[str, ...]:
-        """Count NULL-bearing rows on each ratio side using the certified query's joins, filters, period, and row rights."""
-        labels: list[str] = []
+    def _empty_ratio_notes(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[tuple[AnswerNote, ...], float | None]:
+        """Count NULL-bearing rows on each ratio side only when one fact table makes the count measurable."""
+        notes: list[AnswerNote] = []
+        largest_share = 0.0
         measures = {item.id: item for item in self._catalogue.model.measures}
         dimensions = tuple(item.id for item in self._catalogue.model.dimensions)
         for spec, built in builds:
@@ -814,7 +872,10 @@ class AnswerEngine:
             tree = checked.ast
             if tree is None or tree.get("t") != "div":
                 continue
-            side_counts: list[int] = []
+            if len(built.certificate.get("home_facts", ())) != 1:
+                notes.append(AnswerNote("ratio_empty_rows_not_measured", (("metric", spec.metric_id),), "MSG-SEM-21"))
+                return tuple(notes), None
+            side_counts: list[int | None] = []
             for side in tree.get("a", ()):
                 names: set[str] = set()
 
@@ -832,7 +893,7 @@ class AnswerEngine:
                 collect(side)
                 columns = [measures[name].column for name in sorted(names)]
                 if not columns or built.decision.plan is None:
-                    side_counts.append(0)
+                    side_counts.append(None)
                     continue
                 query = built.decision.plan.copy()
                 source_columns = [next((item.copy() for item in query.find_all(exp.Column)
@@ -846,18 +907,29 @@ class AnswerEngine:
                         continue
                     nulls.append(exp.Is(this=found, expression=exp.Null()))
                 if not nulls:
-                    side_counts.append(0)
+                    side_counts.append(None)
                     continue
+                total_query = built.decision.plan.copy()
+                total_query.set("expressions", [exp.Count(this=exp.Star()).as_("total_rows")])
+                total_query.set("group", None)
+                total_query.set("having", None)
+                total_decision = mg.Decision(True, plan=mg._quote_reserved(total_query), columns=("total_rows",))
+                total_rows_result = self._release(self._connector.execute_query(total_decision.sql(self._connector.dialect)), total_decision)
+                total_rows = int(total_rows_result[0]["total_rows"]) if total_rows_result else 0
                 condition = nulls[0]
                 for empty in nulls[1:]:
                     condition = exp.Or(this=condition, expression=empty)
                 query = query.where(condition)
                 decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("empty_rows",))
                 rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
-                side_counts.append(int(rows[0]["empty_rows"]) if rows and rows[0].get("empty_rows") is not None else 0)
-            if len(side_counts) == 2 and any(side_counts):
-                labels.extend((f"numerator empty rows: {side_counts[0]}", f"denominator empty rows: {side_counts[1]}"))
-        return tuple(labels)
+                count = int(rows[0]["empty_rows"]) if rows and rows[0].get("empty_rows") is not None else 0
+                side_counts.append(count)
+                if total_rows:
+                    largest_share = max(largest_share, count / total_rows)
+            if len(side_counts) == 2 and any(count for count in side_counts if count is not None):
+                notes.append(AnswerNote("ratio_empty_rows", (("numerator", side_counts[0]), ("denominator", side_counts[1])),
+                                        "MSG-SEM-20"))
+        return tuple(notes), largest_share
 
     def _rows_visible(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                       period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:
@@ -952,8 +1024,8 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         if rest.signs:  # punctuation with meaning or an unrecognized mark is refused before words are considered
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
-        if language.load().asks_for_breakdown(question, self._dimension_words()):
-            raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))  # grouped answers are not built in G4
+        if language.load().asks_for_breakdown(question, self._dimension_words()) and not call.group_by:
+            raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))
         if rest.words and any(word.casefold() in {name.casefold() for name in self._dimension_words()} for word in rest.words):
             raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))
         if rest.words:  # a word nothing accounts for may be a filter or change the meaning: never answer as if it were not there
@@ -973,9 +1045,21 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         source = cat.source_id
         builds = []
+        group_members: list[tuple[str, str, tuple[str, ...]]] = []
+        for dimension in call.group_by:
+            group_members.append((dimension, "", ()))  # enable source-member normalization even when no member is listed
+            grouped: dict[str, list[str]] = {}
+            labels: dict[str, str] = {}
+            for member_dimension, raw in call.members:
+                if member_dimension == dimension and raw.strip():
+                    canonical = raw.strip().casefold()
+                    grouped.setdefault(canonical, []).append(raw)
+                    labels.setdefault(canonical, raw.strip())
+            group_members.extend((dimension, labels[key], tuple(dict.fromkeys(raws))) for key, raws in grouped.items())
         for spec in sorted(specs, key=lambda m: route.metrics.index(m.metric_id)):
             built = mb.build(
                 spec, cat.model, declared=cat.parameters, overrides=route.parameters, period=period, filters=filters,
+                group_by=call.group_by, group_members=tuple(group_members),
                 source_id=source, row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"),
             )
             if not built.decision.allowed:
@@ -1003,7 +1087,8 @@ class AnswerEngine:
         spans = list(call.consumed)
         spans += language.phrase_spans(question, route.identifiers, spans)
         lang = language.load()
-        return language.rest_of(language.blank(question, spans), words=(*lang.filler_words, *lang.document_words, *lang.latest_words),
+        return language.rest_of(language.blank(question, spans),
+                                words=(*lang.filler_words, *lang.document_words, *lang.latest_words, *lang.all_scope_words),
                                 signs=lang.filler_signs)
 
     def _dimension_words(self) -> list[str]:
@@ -1045,10 +1130,35 @@ class AnswerEngine:
         for spec, built in builds:
             rows = self._release(self._connector.execute_query(built.decision.sql(self._connector.dialect)), built.decision)
             label = spec.name or spec.metric_id
+            if call.group_by and any(row.get(built.decision.columns[0]) == "MSG-SEM-24" for row in rows):
+                call.group_notes.append(AnswerNote("group_member_unknown", (), "MSG-SEM-24"))
+            if call.group_by:
+                row_limit = int(self._service.load().get("sources.max_rows_per_query"))
+                group_count = self._group_row_count(built)
+                limit_note = self._group_row_limit_note(group_count, row_limit)
+                if limit_note is not None and not any(note.kind == "group_rows_limited" for note in call.group_notes):
+                    call.group_notes.append(limit_note)
             call.masked += [(label, str(row.get(mg.VALUE_COLUMN))) for row in rows if not _is_number(row.get(mg.VALUE_COLUMN))]
             claims += av.bind([row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))], metric_id=spec.metric_id, unit=spec.unit,
-                              label=label, filters=applied, period=span, certificate_id=built.certificate["certificate_id"])
+                              label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
+                              certificate_id=built.certificate["certificate_id"])
         return claims
+
+    def _group_row_count(self, built: mb.Built) -> int:
+        """Count the complete grouped answer in SQL so a capped result can be labelled as partial."""
+        if built.decision.plan is None:
+            return 0
+        grouped = built.decision.plan.copy().subquery("_GROUPED_ANSWER")
+        query = exp.select(exp.Count(this=exp.Star()).as_("group_count")).from_(grouped)
+        decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("group_count",))
+        rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
+        return int(rows[0]["group_count"]) if rows and rows[0].get("group_count") is not None else 0
+
+    @staticmethod
+    def _group_row_limit_note(group_count: int, row_limit: int) -> AnswerNote | None:
+        if group_count <= row_limit:
+            return None
+        return AnswerNote("group_rows_limited", (("limit", row_limit), ("group_count", group_count)), "MSG-SEM-25")
 
     def _verified(self, route: ar.Route, claims: list[av.ClaimRecord], builds: Sequence[tuple[mb.MetricSpec, mb.Built]],
                   found: Sequence[tr.Passage], draft: Draft | None, call: _Call) -> Answer:

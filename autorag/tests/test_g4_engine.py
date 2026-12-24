@@ -182,6 +182,13 @@ class World:
 
 
 class EndToEndTests(unittest.TestCase):
+    def test_breakdown_collapses_raw_spellings_and_uses_weighted_ratio_parts(self) -> None:
+        world = World(self, values=("Tier1", "TIER1", "Tier1 ", "Tier2"),
+                      rows=(("R3", "2026-12-04", "TIER1", 10, 100, 0, 0),
+                            ("R4", "2026-12-05", "Tier1 ", 20, 10, 0, 0)))
+        out = world.ask("Show AHT by team")
+        self.assertEqual((out.message_id, out.text), (None, "Tier1: 25.25 seconds\nTier2: 66.00 seconds"))
+
     def test_metric_text_identifier_and_mixed_paths(self) -> None:
         world = World(self)
         self.assertEqual(world.ask("What is AHT?").text, "Average handle time: 82.00 seconds")  # (900+330) / 15
@@ -482,13 +489,16 @@ class EndToEndTests(unittest.TestCase):
         world = World(self)
         out = world.ask("What is AHT in December 2026?")
         self.assertEqual(out.period, ("2026-12-01", "2027-01-01"))
-        self.assertIn("data from 2026-12-02 to 2026-12-03; completeness not confirmed", out.scope.casefold())
+        note = next(note for note in out.answer_notes if note.kind == "partial_data_range")
+        self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-19", {"start": "2026-12-02", "end": "2026-12-03"}))
+        self.assertEqual(sum(note.kind == "completeness_unconfirmed" for note in out.answer_notes), 1)
 
-    def test_ratio_with_empty_numerator_rows_refuses_and_reports_both_sides(self) -> None:
+    def test_ratio_over_threshold_refuses_with_structured_empty_row_counts(self) -> None:
         world = World(self, rows=(("R3", "2026-12-04", "Tier1", 10, None, 10, 20),))
         out = world.ask("What is AHT?")
-        self.assertEqual((out.text, out.message_id, out.labels),
-                         ("", "MSG-SEM-01", ("numerator empty rows: 1", "denominator empty rows: 0")), world.sql)
+        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), world.sql)
+        self.assertEqual((out.answer_notes[0].message_id, dict(out.answer_notes[0].values)),
+                         ("MSG-SEM-20", {"numerator": 1, "denominator": 0}))
 
     def test_repeat_number_question_runs_live_after_authorization(self) -> None:
         world = World(self)
@@ -845,6 +855,94 @@ class EndToEndTests(unittest.TestCase):
             out = world.ask(question)
             self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-15"), question)
         self.assertEqual(world.ask("What was answered contacts in November 2026?").text, "Answered contacts: 0 contacts")  # SUM = 0
+
+    def test_ratio_with_a_small_measurable_empty_share_is_answered_with_structured_counts(self) -> None:
+        rows = tuple((f"R{i}", "2026-12-04", "Tier1", 4, 100, None if i == 0 else 25, 50) for i in range(30))
+        world = World(self, rows=rows)
+        out = world.ask("What is QA score?")
+        self.assertIsNone(out.message_id)
+        self.assertTrue(out.answer_notes, world.sql)
+        self.assertEqual(out.answer_notes[0].kind, "ratio_empty_rows")
+        self.assertEqual(dict(out.answer_notes[0].values), {"numerator": 1, "denominator": 0})
+
+    def test_overall_ratio_with_a_small_empty_share_is_refused(self) -> None:
+        rows = tuple((f"R{i}", "2026-12-04", "Tier1", 4, 100, None if i == 0 else 25, 50) for i in range(30))
+        out = World(self, rows=rows).ask("What is overall QA score?")
+        self.assertEqual(out.message_id, "MSG-SEM-01")
+        self.assertEqual(dict(out.answer_notes[0].values), {"numerator": 1, "denominator": 0})
+
+    def test_ratio_over_two_tables_reports_counts_as_not_measured(self) -> None:
+        world = World(self)
+        spec = next(metric for metric in world.engine._catalogue.metrics if metric.metric_id == "QA")
+        built = mb.Built(mg.Decision(True), {"home_facts": ("obs", "quality_lookup")})
+        notes, share = world.engine._empty_ratio_notes(((spec, built),))
+        self.assertIsNone(share)
+        self.assertEqual((notes[0].kind, notes[0].message_id, dict(notes[0].values)),
+                         ("ratio_empty_rows_not_measured", "MSG-SEM-21", {"metric": "QA"}))
+
+    def test_ratio_with_no_empty_rows_has_no_empty_row_note(self) -> None:
+        out = World(self).ask("What is QA score?")
+        self.assertIsNone(out.message_id)
+        self.assertFalse(any(note.kind.startswith("ratio_empty_rows") for note in out.answer_notes), out.answer_notes)
+
+    def test_latest_filtered_breakdown_uses_filtered_latest_day(self) -> None:
+        world = World(self)
+        out = world.ask("What is the latest AHT by team?", filters=(mg.Filter("team", "Tier1"),))
+        self.assertEqual(out.period, ("2026-12-02", "2026-12-03"))
+        self.assertIn("2026-12-02", out.scope)
+
+    def test_grouping_combines_empty_labels_and_unknown_members(self) -> None:
+        world = World(self, rows=(("R3", "2026-12-04", None, 1, 10, 1, 1),
+                                  ("R4", "2026-12-05", "", 1, 20, 1, 1),
+                                  ("R5", "2026-12-06", "   ", 1, 30, 1, 1),
+                                  ("R6", "2026-12-07", "NewSinceBuild", 1, 40, 1, 1)))
+        column = mg.exp.column("team")
+        grouped = mg.group_member_expression(column, "team", (("team", "Tier1", ("Tier1",)),
+                                                                ("team", "Tier2", ("Tier2",))))
+        query = mg.exp.select(mg.exp.alias_(grouped.copy(), "team"), mg.exp.Count(this=mg.exp.Star()).as_("n"))
+        query = query.from_(mg._table_node("obs")).group_by(grouped.copy())
+        rows = world.connector.execute_query(query.sql(dialect="sqlite"))
+        self.assertEqual(sum(int(row["n"]) for row in rows), 6)
+        self.assertEqual(next(int(row["n"]) for row in rows if row["team"] == "MSG-SEM-23"), 3)
+        self.assertEqual(next(int(row["n"]) for row in rows if row["team"] == "MSG-SEM-24"), 1)
+
+    def test_group_row_cap_has_a_structured_answer_note(self) -> None:
+        note = ae.AnswerEngine._group_row_limit_note(11, 10)
+        self.assertEqual((note.kind, note.message_id, dict(note.values)),
+                         ("group_rows_limited", "MSG-SEM-25", {"limit": 10, "group_count": 11}))
+        self.assertIsNone(ae.AnswerEngine._group_row_limit_note(10, 10))
+
+    def test_unknown_group_member_is_reported_in_the_answer(self) -> None:
+        world = World(self, rows=(("R3", "2026-12-04", "NewSinceBuild", 1, 10, 1, 1),))
+        out = world.ask("What is AHT by team?")
+        self.assertTrue(any(note.kind == "group_member_unknown" and note.message_id == "MSG-SEM-24"
+                            for note in out.answer_notes), out.answer_notes)
+
+    def test_grouping_requires_read_access_to_the_dimension_label(self) -> None:
+        world = World(self)
+        world.policy.change(rules=(*world.policy.state.rules,
+                                   pg.Rule("analyst", "src/obs/team", pg.Effect.DENY)))
+        out = world.ask("What is AHT by team?")
+        self.assertEqual((out.text, out.message_id, world.sql), ("", pg.MSG_DENIED, []))
+
+    def test_grouping_never_releases_a_hidden_member_label(self) -> None:
+        world = World(self, hidden=("Tier1",), mask=False)
+        out = world.ask("What is AHT by team?")
+        self.assertNotIn("Tier1", out.text)
+        self.assertNotIn("Tier1", out.message)
+
+    def test_two_groupings_are_refused_with_grouping_message(self) -> None:
+        world = World(self, values=("US",))
+        model = world.engine._catalogue.model
+        dimensions = (mg.Dimension("country", "obs", "team", column_type="nvarchar"),
+                      mg.Dimension("team", "obs", "team", column_type="nvarchar"))
+        aliases = {"country": ("country",), "team": ("team",)}
+        world.engine._catalogue = dataclasses.replace(world.engine._catalogue,
+                                                      model=dataclasses.replace(model, dimensions=dimensions),
+                                                      dimension_aliases=aliases)
+        out = world.ask("What is AHT by country and team?")
+        self.assertEqual((out.text, out.message_id), ("", ae.MSG_BREAKDOWN))
+        self.assertEqual(world.sql, [])
 
     # ---- top PM ruling, major 2: hidden names go always, whatever the mask setting --------------------------------------------
 

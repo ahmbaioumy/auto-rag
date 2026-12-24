@@ -234,13 +234,13 @@ class FactoryTests(unittest.TestCase):
                 cache_calls.clear()
                 readers.clear()
                 out = self.engine.answer(question, "ann", **({"period": period[0]} if period else {}))
-                measure = [sql for sql in queries if af._MEMBER_ALIAS not in sql]
+                measure = [sql for sql in queries if af._MEMBER_ALIAS not in sql and af._MEMBER_COUNT_ALIAS not in sql]
                 self.assertEqual((out.text, out.message_id, measure, cache_calls), ("", expected, [], []), (question, period))
                 self.assertEqual(readers, ["ann"], question)  # the live list was read once, for this user
                 self.assertTrue(queries, question)  # ... and it really ran its member query
         out = self.engine.answer("What was AHT for North in December 2026?", "ann")  # a real number answer still runs its query
         self.assertEqual(out.text, "Average handle time: 90.00 seconds")
-        self.assertTrue([sql for sql in queries if af._MEMBER_ALIAS not in sql])
+        self.assertTrue([sql for sql in queries if af._MEMBER_ALIAS not in sql and af._MEMBER_COUNT_ALIAS not in sql])
         self.assertEqual(cache_calls, [])
 
 
@@ -262,12 +262,18 @@ class MemberTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
         db = root / "members.sqlite"
+        self.db_path = db
         conn = sqlite3.connect(db)
         conn.execute('CREATE TABLE obs (row_id TEXT, day TEXT, queue TEXT, "group" TEXT, customer TEXT, talk_time INTEGER)')
         conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?)", [
             ("R1", "2026-12-02", "North", "Gold", "Ivo Brandt", 1), ("R2", "2026-12-03", "South", "Silver", "Ivo Brandt", 2),
             ("R3", "2026-12-04", "North", "Cora Nilsen", "Ivo Brandt", 3),
-            ("R4", "2026-12-05", "NORTH ", "Gold", "Ivo Brandt", 4)])
+            ("R4", "2026-12-05", "NORTH ", "Gold", "Ivo Brandt", 4),
+            ("R5", "2026-12-06", "École", "Gold", "Ivo Brandt", 5), ("R6", "2026-12-07", "ÉCOLE", "Gold", "Ivo Brandt", 6),
+            ("R7", "2026-12-08", "école ", "Gold", "Ivo Brandt", 7), ("R8", "2026-12-09", "مدينة", "Gold", "Ivo Brandt", 8),
+            ("R9", "2026-12-10", "مدينة ", "Gold", "Ivo Brandt", 9), ("R10", "2026-12-11", "Straße", "Gold", "Ivo Brandt", 10),
+            ("R11", "2026-12-12", "STRASSE", "Gold", "Ivo Brandt", 11), ("R12", "2026-12-13", "Üst", "Gold", "Ivo Brandt", 12),
+            ("R13", "2026-12-14", "üst", "Gold", "Ivo Brandt", 13)])
         conn.commit()
         conn.close()
         service = ConfigService()
@@ -280,11 +286,14 @@ class MemberTests(unittest.TestCase):
         self.addCleanup(self.connector.close)
         self.connector.test_connection()
         self.sql: list[str] = []
+        self.query_row_counts: list[tuple[str, int]] = []
         real = self.connector.execute_query
 
         def spy(sql: str, *args: object) -> list:
             self.sql.append(sql)
-            return real(sql, *args)
+            rows = real(sql, *args)
+            self.query_row_counts.append((sql, len(rows)))
+            return rows
 
         self.connector.execute_query = spy  # type: ignore[method-assign]
         self.model = mg.Model(
@@ -306,7 +315,11 @@ class MemberTests(unittest.TestCase):
         return af.list_members(self.connector, self.model, gate=self.gate, principal_id=principal_id, source_id="src", hidden_names=hidden)
 
     def test_a_hidden_column_is_never_read_and_a_hidden_name_never_listed(self) -> None:
-        self.assertEqual(self.members("ann"), (("queue", "North"), ("queue", "South"), ("tier", "Gold"), ("tier", "Silver")))
+        self.assertEqual(set(self.members("ann")), {
+            ("queue", "North"), ("queue", "NORTH "), ("queue", "South"), ("queue", "École"), ("queue", "ÉCOLE"),
+            ("queue", "école "), ("queue", "مدينة"), ("queue", "مدينة "), ("queue", "Straße"), ("queue", "STRASSE"),
+            ("queue", "Üst"), ("queue", "üst"), ("tier", "Gold"), ("tier", "Silver"),
+        })
         self.assertTrue(self.sql)
         self.assertTrue(all("customer" not in sql.casefold() for sql in self.sql), self.sql)  # the tagged column: no query at all
         self.assertIn(("tier", "Cora Nilsen"), self.members("ann", hidden=()))  # the same value is listed when it is no hidden name
@@ -322,6 +335,50 @@ class MemberTests(unittest.TestCase):
     def test_identifiers_are_quoted_by_the_g3_functions(self) -> None:
         self.members("ann")
         self.assertTrue(any('"group"' in sql for sql in self.sql), self.sql)  # a reserved word as a column name still runs
+
+    def test_member_spellings_survive_and_filters_use_exact_values_in_both_dialects(self) -> None:
+        self.members("ann")
+        self.assertTrue(all("DISTINCT" in sql.upper() for sql in self.sql), self.sql)
+        sqlserver_members = af._member_query("obs", "queue", "tsql").sql(dialect="tsql")
+        self.assertIn("COLLATE", sqlserver_members.upper())
+        self.assertIn("Latin1_General_100_BIN2", sqlserver_members)
+        raw = {"North", "NORTH ", "École", "ÉCOLE", "école ", "مدينة", "مدينة ", "Straße", "STRASSE", "Üst", "üst"}
+        self.assertTrue(raw.issubset({value for dimension, value in self.members("ann") if dimension == "queue"}))
+        spec = mb.MetricSpec("M", "v", "SUM(talk_time)", None, ("amount",))
+        groups = (("École", ("École", "ÉCOLE", "école ")), ("مدينة", ("مدينة", "مدينة ")),
+                  ("Straße", ("Straße", "STRASSE")), ("Üst", ("Üst", "üst")), ("North", ("North", "NORTH ")))
+        expected = {"École": 18, "مدينة": 17, "Straße": 21, "Üst": 25, "North": 8}
+        for canonical, spellings in groups:
+            built = mb.build(spec, self.model, filters=(mg.Filter("queue", canonical, raw_values=spellings),))
+            self.assertTrue(built.decision.allowed, built.decision.message)
+            for dialect in ("sqlite", "tsql"):
+                sql = built.decision.sql(dialect)
+                self.assertIn(" IN ", sql.upper(), (canonical, dialect, sql))
+                for spelling in spellings:
+                    self.assertIn(spelling, sql, (canonical, dialect, sql))
+                if dialect == "sqlite":
+                    result = self.connector.execute_query(sql)
+                    self.assertEqual(result[0]["value"], expected[canonical], (canonical, sql))
+
+    def test_member_read_deduplicates_two_hundred_thousand_rows_in_the_database(self) -> None:
+        spellings = ("North", "NORTH", "North ", "north", "NORTH ")
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("DELETE FROM obs")
+            conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?)",
+                             ((f"B{i}", "2026-12-15", spellings[i % len(spellings)], "Gold", "Ivo Brandt", i)
+                              for i in range(200_000)))
+        self.query_row_counts.clear()
+        members = self.members("ann")
+        queue_reads = [(sql, count) for sql, count in self.query_row_counts
+                       if "queue" in sql.casefold() and "SELECT DISTINCT" in sql.upper()]
+        self.assertEqual(len(queue_reads), 1)
+        self.assertIn("DISTINCT", queue_reads[0][0].upper())
+        self.assertEqual(queue_reads[0][1], 5)
+        self.assertTrue({("queue", value) for value in spellings}.issubset(set(members)))
+
+    def test_member_read_refuses_instead_of_silently_cutting_above_its_row_limit(self) -> None:
+        with self.assertRaises(mg.MemberListLimitExceeded):
+            af.list_members(self.connector, self.model, gate=self.gate, principal_id="ann", source_id="src", max_members=3)
 
 
 if __name__ == "__main__":

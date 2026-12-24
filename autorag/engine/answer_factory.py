@@ -44,8 +44,32 @@ _METRICS_KEY = "answer.metric_ids"
 _KPI_KIND = "kpi"
 _DIMENSION_KIND = "dimension"
 _MEMBER_ALIAS = "member_value"
+_MEMBER_COUNT_ALIAS = "member_count"
 _SEPARATOR = "/"  # resource paths: source/schema/table/column
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_MEMBER_BINARY_COLLATION = "Latin1_General_100_BIN2"
+
+
+def _member_query(table: str, column: str, dialect: str, row_filter: exp.Expression | None = None) -> exp.Select:
+    """Select distinct raw member spellings; SQL Server compares them under a binary collation."""
+    member = exp.column(exp.to_identifier(column))
+    if dialect in {"tsql", "mssql"}:
+        member = exp.Collate(this=member, expression=exp.Var(this=_MEMBER_BINARY_COLLATION))
+    query = exp.select(exp.alias_(member, _MEMBER_ALIAS)).distinct().from_(mg._table_node(table))
+    if row_filter is not None:
+        query = query.where(row_filter.copy())
+    return query
+
+
+def _member_count_query(table: str, column: str, dialect: str, row_filter: exp.Expression | None = None) -> exp.Select:
+    member = exp.column(exp.to_identifier(column))
+    if dialect in {"tsql", "mssql"}:
+        member = exp.Collate(this=member, expression=exp.Var(this=_MEMBER_BINARY_COLLATION))
+    distinct = exp.Distinct(expressions=[member])
+    query = exp.select(exp.alias_(exp.Count(this=distinct), _MEMBER_COUNT_ALIAS)).from_(mg._table_node(table))
+    if row_filter is not None:
+        query = query.where(row_filter.copy())
+    return query
 
 
 def make_gate(config_service: ConfigService, policy_source: pg.PolicySource) -> pg.PolicyGate:
@@ -101,7 +125,8 @@ def dimension_aliases(pack: Mapping[str, Any]) -> Mapping[str, tuple[str, ...]]:
 
 def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.PolicyGate, principal_id: str, source_id: str,
                  hidden_names: Collection[str] = (),
-                 release: Callable[[Sequence[Mapping[str, Any]]], list[dict[str, Any]]] | None = None) -> tuple[tuple[str, str], ...]:
+                 release: Callable[[Sequence[Mapping[str, Any]]], list[dict[str, Any]]] | None = None,
+                 max_members: int | None = None) -> tuple[tuple[str, str], ...]:
     """(dimension id, member value) that ONE principal may see (top PM ruling, major 3):
     - a dimension column the principal may not read (no grant, DENY, a secret or customer-data tag on it or above it) is never read;
     - the principal's row rule is applied, so a value only on rows the principal may not see is not listed;
@@ -112,6 +137,8 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
       decide); a value the release masks is never listed (it could only be matched as a masked token).
     Called per principal (Catalogue.member_reader), so a member list is never shared between users with different rights."""
     found: list[tuple[str, str]] = []
+    visible_total = 0
+    limit = int(max_members if max_members is not None else ConfigService().load().get("sources.max_rows_per_query"))
     for dim in model.dimensions:
         table_path = _SEPARATOR.join((*((source_id,) if source_id else ()), *dim.table.split(".")))
         if not gate.check(principal_id, (table_path + _SEPARATOR + dim.column,)).allowed:
@@ -119,21 +146,22 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         rows = gate.row_filter(principal_id, table_path)
         if pg.lets_no_row(rows):
             continue
-        query = exp.select(exp.alias_(exp.column(exp.to_identifier(dim.column)), _MEMBER_ALIAS)).distinct().from_(mg._table_node(dim.table))
-        if rows is not None:
-            query = query.where(rows.copy())
+        count_query = _member_count_query(dim.table, dim.column, connector.dialect, rows)
+        count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
+        count_rows = connector.execute_query(count_plan.sql(connector.dialect))
+        member_count = int(count_rows[0][_MEMBER_COUNT_ALIAS]) if count_rows else 0
+        visible_total += member_count
+        if visible_total > limit:
+            raise mg.MemberListLimitExceeded
+        query = _member_query(dim.table, dim.column, connector.dialect, rows)
         plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
         raw = connector.execute_query(plan.sql(connector.dialect))
         result = release(raw) if release is not None else ae.release_result(raw, {}, policy=build_policy(ConfigService().load()), audit=None)
         released = {str(after.get(_MEMBER_ALIAS)) for before, after in zip(raw, result)
                     if before.get(_MEMBER_ALIAS) is not None and after.get(_MEMBER_ALIAS) == before.get(_MEMBER_ALIAS)}
-        values: dict[str, str] = {}
-        for value in sorted(released, key=lambda raw: (raw.strip().casefold(), raw.strip().isupper() or raw.strip().islower(), raw.strip())):
-            cleaned = value.strip()
-            if cleaned:
-                values.setdefault(cleaned.casefold(), cleaned)
-        visible = sorted((v for v in values.values() if not hidden_names or pg.PolicyGate.redact_names(v, hidden_names) == v),
-                         key=lambda value: (value.casefold(), value))
+        visible = sorted((value for value in released if value.strip() and
+                          (not hidden_names or pg.PolicyGate.redact_names(value, hidden_names) == value)),
+                         key=lambda value: (value.strip().casefold(), value.strip().isupper() or value.strip().islower(), value))
         found += [(dim.id, value) for value in visible]
     return tuple(found)
 
@@ -184,7 +212,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
 
     def reader(principal_id: str) -> tuple[tuple[str, str], ...]:
         return list_members(connector, model, gate=gate, principal_id=principal_id, source_id=source_id, hidden_names=hidden,
-                            release=release)
+                            release=release, max_members=int(config_service.load().get("sources.max_rows_per_query")))
 
     head = pack.get("pack", {}) or {}
     return ae.Catalogue(

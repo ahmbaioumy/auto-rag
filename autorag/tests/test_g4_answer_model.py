@@ -152,6 +152,18 @@ class Rule5TypesTests(unittest.TestCase):
         picked = _build([_table("e", two_cols, ["e_id"])], confirmations=[am.Confirmation(am.Q_TIME, "e", column="closed")])
         self.assertEqual(picked.model.tables[0].time_column, "closed")
 
+    def test_unknown_completeness_is_one_source_question_with_table_exceptions(self) -> None:
+        first = _table("first", [_col("id", _INT), _col("amount", _NUM)], ["id"])
+        second = _table("second", [_col("id", _INT), _col("amount", _NUM)], ["id"])
+        build = _build([first, second])
+        questions = [item for item in build.admin_records if item.kind == am.Q_COMPLETENESS]
+        self.assertEqual(len(questions), 1)
+        self.assertEqual((questions[0].subject, questions[0].choices, questions[0].evidence),
+                         ("source", ("complete_all", "first", "second"), (("table", "first"), ("table", "second"))))
+        confirmed = _build([first, second], confirmations=[am.Confirmation(am.Q_COMPLETENESS, "source", "complete_all",
+                                                                            exceptions=("second",))])
+        self.assertEqual(tuple(table.completeness for table in confirmed.model.tables), ("complete", "sample"))
+
 
 class Rule6AdditivityTests(unittest.TestCase):
     def test_no_default_is_left_and_unknown_additivity_is_never_summed(self) -> None:

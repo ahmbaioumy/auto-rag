@@ -363,6 +363,9 @@ join_evidence:
     integer: [int, integer, bigint, smallint, tinyint]
     text: [char, nchar, varchar, nvarchar, text, ntext]
 
+answer:
+  max_empty_value_share: 0.05
+
 answer_model:
   # Knowledge -> answer model (WO-G4 M1). Engine setting until the kit settings page has these keys (proposal in the M1 report).
   # Steps the planner may take to prove that exactly one accepted way links two tables; a search cut short refuses.

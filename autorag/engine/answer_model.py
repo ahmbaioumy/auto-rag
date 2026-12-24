@@ -57,6 +57,7 @@ class Confirmation:
     column: str = ""
     additivity: str | None = None
     aggregate: str | None = None
+    exceptions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -180,8 +181,14 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     keyed = joined | {(t, c) for t, sets in keys.items() for k in sets for c in k} | {(m.table, m.column) for m in measures}
     dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items)
     declared_completeness = pack.get("table_completeness") if isinstance(pack.get("table_completeness"), Mapping) else {}
-    tables = tuple(_table(name, info, keys, usable, chosen, settings, admin_items, declared_completeness)
+    source_confirmation = chosen.get((Q_COMPLETENESS, "source"))
+    tables = tuple(_table(name, info, keys, usable, chosen, settings, admin_items, declared_completeness, source_confirmation)
                    for name, info in names.values())
+    unknown_tables = tuple(table.name for table in tables if table.completeness == "unknown")
+    if unknown_tables and source_confirmation is None:
+        admin_items.append(AdminRecord(Q_COMPLETENESS, "source", "not_confirmed",
+                                       tuple(("table", table) for table in unknown_tables),
+                                       ("complete_all", *unknown_tables)))
     model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units)
     fingerprint = km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
     bound = tuple(p for p in (proof.bound if proof is not None else ()) if any(m.id == p.subject for m in measures))
@@ -319,7 +326,8 @@ def _dimensions(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Ma
 
 def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[str, ...]]],
            usable: Mapping[tuple[str, str], discovery.ColumnInfo], chosen: Mapping[tuple[str, str], Confirmation],
-           settings: _Settings, admin_items: list[AdminRecord], declared_completeness: Mapping[str, Any]) -> mg.Table:
+           settings: _Settings, admin_items: list[AdminRecord], declared_completeness: Mapping[str, Any],
+           source_confirmation: Confirmation | None = None) -> mg.Table:
     """Rules 4 and 5: grain = the first proven key, () without one (such a table is never a parent: rule 2 needs the key). Exactly one
     usable date column is the time column; several wait for the admin's choice, so a period question is refused until then."""
     dated = [c.name for c in info.columns if (name, c.name) in usable and mg._base_type(c.type_name) in settings.time_types]  # noqa: SLF001
@@ -329,9 +337,13 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
         admin_items.append(AdminRecord(Q_TIME, name, R_SEVERAL_DATES, choices=tuple(dated)))
     grain = keys.get(name, [()])[0]
     confirmation = chosen.get((Q_COMPLETENESS, name))
-    completeness = confirmation.choice if confirmation and confirmation.choice in ("complete", "sample") else declared_completeness.get(name)
+    if confirmation and confirmation.choice in ("complete", "sample"):
+        completeness = confirmation.choice
+    elif source_confirmation and source_confirmation.choice == "complete_all":
+        completeness = "sample" if name in source_confirmation.exceptions else "complete"
+    else:
+        completeness = declared_completeness.get(name)
     if completeness not in ("complete", "sample"):
         completeness = "unknown"
-        admin_items.append(AdminRecord(Q_COMPLETENESS, name, "not_confirmed", choices=("complete", "sample")))
     return mg.Table(name, grain, time_column=time, time_unit=settings.time_units[0] if time else None,
                     label=info.name, completeness=completeness)

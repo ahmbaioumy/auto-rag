@@ -164,6 +164,31 @@ class Model:
 class Filter:
     dimension: str
     value: str
+    raw_values: tuple[str, ...] = ()  # exact source spellings for this canonical member, read under the user's current rights
+
+
+class MemberListLimitExceeded(RuntimeError):
+    """The principal-visible distinct member set exceeds its configured query row limit."""
+
+
+def member_filter_predicate(column: exp.Expression, item: Filter) -> exp.Expression:
+    """Match one canonical member through the exact raw spellings found in the source; keep the predicate indexable."""
+    values = tuple(dict.fromkeys(item.raw_values or (item.value,)))
+    return exp.In(this=column.copy(), expressions=[exp.Literal.string(value) for value in values])
+
+
+def group_member_expression(column: exp.Expression, dimension: str,
+                            group_members: Sequence[tuple[str, str, tuple[str, ...]]]) -> exp.Expression:
+    """Merge empty values and known spellings before aggregation; collapse unknown spellings to a message-key label."""
+    if not any(dim == dimension for dim, _, _ in group_members):
+        return column.copy()
+    empty = exp.Or(this=exp.Is(this=column.copy(), expression=exp.Null()),
+                   expression=exp.EQ(this=exp.Trim(this=column.copy()), expression=exp.Literal.string("")))
+    cases = [exp.When(this=empty, true=exp.Literal.string("MSG-SEM-23"))]
+    cases.extend(exp.When(this=member_filter_predicate(column, Filter(dimension, label, spellings)),
+                      true=exp.Literal.string(label))
+                 for dim, label, spellings in group_members if dim == dimension and spellings)
+    return exp.Case(ifs=cases, default=exp.Literal.string("MSG-SEM-24"))
 
 
 @dataclass(frozen=True)
@@ -179,6 +204,7 @@ class Request:
     sum_across: tuple[str, ...] = ()  # the caller wants to add already-grouped values up across these dimensions
     sum_across_time: bool = False  # ... or across time
     filters: tuple[Filter, ...] = ()
+    group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # dimension, canonical label, exact source spellings
     join_tables: tuple[str, ...] = ()  # tables a view or the planner joined without needing a column from them
     require_column_types: bool = False  # the answer path: an undeclared type is as unknown as an unrecognised one
     parameters: tuple[tuple[str, int | float], ...] = ()  # declared pack parameters with validated numbers
@@ -750,7 +776,7 @@ def _check_completeness(world: _World, request: Request, blocks: list[_Block], a
     if kinds == {_SAMPLE} and _is_rate(ast):
         return (_SAMPLE,)
     if kinds <= {_COMPLETE, _UNKNOWN} and _UNKNOWN in kinds:
-        return ("completeness not confirmed",)
+        return ("unknown_completeness",)
     names = [n for n in _names(ast) if n in world.measures]
     fields = (("metric_a", request.metric), ("metric_b", names[-1] if names else request.metric),
               ("table_a", tables[0]), ("table_b", tables[-1]))
@@ -920,9 +946,7 @@ class _Built:
             conditions.append(exp.LT(this=column.copy(), expression=_day(end)))
         if include_filters:
             for item in self.request.filters:
-                actual = exp.Lower(this=exp.Trim(this=scope.ref(item.dimension)))
-                expected = exp.Lower(this=exp.Trim(this=exp.Literal.string(item.value.strip())))
-                conditions.append(exp.EQ(this=actual, expression=expected))
+                conditions.append(member_filter_predicate(scope.ref(item.dimension), item))
         if self.where_ast is not None:
             conditions.append(_Compiler(scope.ref).sql(self.where_ast))
         for name, predicate in self.request.row_filters:
@@ -941,7 +965,8 @@ class _Built:
         block, request, world = self.block, self.request, self.world
         scope = _Scope(world, block.table, request.metric)
         conditions = self._conditions(scope, include_filters=block.semi is None)
-        group_refs = [scope.ref(name, purpose="group") for name in request.group_by]
+        group_refs = [group_member_expression(scope.ref(name, purpose="group"), name, request.group_members)
+                      for name in request.group_by]
         needed = sorted({n for term in block.terms for n in _names(term.node) if n in world.dimensions})
         if block.semi is None:
             dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
@@ -1014,13 +1039,12 @@ class _Built:
             inner = exp.select(*[exp.column(c, table=alias) for c in kept], *[exp.column(a, table=alias) for a in foreign.values()])
             inner = inner.from_(rows.subquery(alias)).join(edge.subquery(edge_alias), on=on)
         outer_scope = _Scope(world, block.table, request.metric, aliased=aliased)
-        group_refs = [outer_scope.ref(name, purpose="group") for name in request.group_by]
+        group_refs = [group_member_expression(outer_scope.ref(name, purpose="group"), name, request.group_members)
+                      for name in request.group_by]
         dims = [exp.alias_(ref.copy(), name) for ref, name in zip(group_refs, group_names)]
         outer = exp.select(*dims, *projections(outer_scope.ref)).from_(inner.subquery(alias))
         for item in request.filters:
-            actual = exp.Lower(this=exp.Trim(this=outer_scope.ref(item.dimension)))
-            expected = exp.Lower(this=exp.Trim(this=exp.Literal.string(item.value.strip())))
-            outer = outer.where(exp.EQ(this=actual, expression=expected))
+            outer = outer.where(member_filter_predicate(outer_scope.ref(item.dimension), item))
         return outer.group_by(*[ref.copy() for ref in group_refs]) if group_refs else outer
 
     def single(self, lifted: Any) -> exp.Select:

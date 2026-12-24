@@ -22,6 +22,9 @@ KIT_CONFIG_DIR = (
 
 
 class TestConfigService(unittest.TestCase):
+    def test_max_empty_value_share_defaults_to_five_percent(self) -> None:
+        self.assertEqual(ConfigService().engine_setting("answer", "max_empty_value_share"), 0.05)
+
     def setUp(self) -> None:
         self.service = ConfigService(
             schema_path=KIT_CONFIG_DIR / "config.schema.yaml",
