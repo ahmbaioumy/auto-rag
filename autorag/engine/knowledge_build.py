@@ -188,7 +188,8 @@ def _build_knowledge_locked(
             coordinator = production_coordinator(store, config_service, source=source, pack=pack)
             capture = coordinator.build_structure_capture(source.source_id, snapshot, imported.items,
                                                           str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
-            published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000.0)}")
+            published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000.0)}",
+                                            hidden_names=imported.hidden_names)
             if not published.published or published.generation is None:
                 raise BuildFailed(step, published.message_id or "refused")
             generation = published.generation
