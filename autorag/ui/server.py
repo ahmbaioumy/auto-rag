@@ -1,6 +1,8 @@
 """Loopback-only login and chat web adapter for the existing AutoRAG services."""
 from __future__ import annotations
 
+import collections
+import contextlib
 import hmac
 import hashlib
 import logging
@@ -10,7 +12,7 @@ import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 from urllib.parse import parse_qs, urlsplit
 
 import yaml
@@ -62,11 +64,42 @@ class HistoryStore(Protocol):
 
 
 class MemoryHistory:
-    """Per-process answer history; only answers returned by ask are initially stored."""
+    """Per-process answer history; only answers returned by ask are initially stored.
 
-    def __init__(self) -> None:
+    B7: `max_turns` (the answer service's `max_records`, one common limit) bounds the turns of all users together; the oldest
+    turn goes first and `on_drop(principal_id, release_id)` lets the answer service drop its release record too; the service
+    calls `drop_release` when it drops a record first. Never one without the other. Callbacks run outside the lock."""
+
+    def __init__(self, max_turns: int | None = None, on_drop: Callable[[str, str], None] | None = None) -> None:
         self.items: dict[str, Conversation] = {}
         self._lock = threading.RLock()
+        self._max = max_turns
+        self._on_drop = on_drop
+        self._order: collections.deque[tuple[str, Turn]] = collections.deque()  # every stored turn, oldest first
+
+    @staticmethod
+    def _release_id(turn: Turn) -> str:
+        answer = turn.answer
+        return str((answer.get("release_id", "") if isinstance(answer, dict) else getattr(answer, "release_id", "")) or "")
+
+    def _remove(self, ident: str, turn: Turn) -> None:
+        item = self.items.get(ident)
+        if item is None:
+            return
+        item.turns = [t for t in item.turns if t is not turn]
+        if not item.turns:
+            self.items.pop(ident, None)
+
+    def drop_release(self, principal_id: str, release_id: str) -> None:
+        """B7: the answer service dropped this release record: its turn goes too."""
+        if not release_id:
+            return
+        with self._lock:
+            for ident, turn in [(i, t) for i, t in self._order if self._release_id(t) == release_id]:
+                item = self.items.get(ident)
+                if item is not None and hmac.compare_digest(item.owner.encode("utf-8"), principal_id.encode("utf-8")):
+                    self._remove(ident, turn)
+                    self._order = collections.deque((i, t) for i, t in self._order if t is not turn)
 
     def create(self, principal_id: str) -> str:
         with self._lock:
@@ -91,7 +124,18 @@ class MemoryHistory:
             if item is None or not hmac.compare_digest(item.owner.encode("utf-8"), principal_id.encode("utf-8")):
                 return False
             item.turns.append(turn)
-            return True
+            self._order.append((ident, turn))
+            dropped: list[tuple[str, str]] = []
+            while self._max is not None and len(self._order) > max(int(self._max), 1):  # B7: the oldest turn goes first
+                old_ident, old_turn = self._order.popleft()
+                owner = self.items[old_ident].owner if old_ident in self.items else ""
+                self._remove(old_ident, old_turn)
+                dropped.append((owner, self._release_id(old_turn)))
+        for owner, release_id in dropped:  # outside the lock: the answer service takes its own lock
+            if self._on_drop is not None and owner and release_id:
+                with contextlib.suppress(Exception):
+                    self._on_drop(owner, release_id)
+        return True
 
 
 def _text(config: Any, key: str, **values: Any) -> str:
@@ -232,13 +276,17 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
     if not reading_time:
         reading_time = next((item["read_at"] for item in source_lines if isinstance(item, dict) and item["read_at"]),
                             _text(config, "UI-READING-TIME-UNKNOWN"))
+    steps = str(_answer_value(answer, "steps", _answer_value(answer, "why", _answer_value(answer, "scope", ""))))
+    checked_at = str(_answer_value(answer, "checked_at", "") or "")
+    if checked_at:  # B5: when the binding proof was last measured (renewed at every refresh)
+        steps = " ".join(part for part in (steps, _text(config, "UI-PROOF-CHECKED", at=checked_at)) if part)
     return {
         "text": str(text),
         "sources": source_lines,
         "period": period,
         "reading_time": str(reading_time),
-        "steps": str(_answer_value(answer, "steps", _answer_value(answer, "why",
-                                                                     _answer_value(answer, "scope", "")))),
+        "steps": steps,
+        "checked_at": checked_at,
         "choices": [str(item) for item in raw_choices],
         "message_id": message_id,  # a refusal shows its id next to the text (the admin can look it up)
         "release_id": str(_answer_value(answer, "release_id", "") or ""),  # the key of its release record; never rendered
@@ -257,7 +305,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     started = int(time.time()) if not_before is None else int(not_before)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config_service = config_service
-    history: HistoryStore = MemoryHistory()
+    limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
+    history: HistoryStore = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
+    listen = getattr(answers, "on_drop", None)
+    if callable(listen) and isinstance(history, MemoryHistory):
+        listen(history.drop_release)
     app.state.history = history
     app.state.bound_port = None
     revoked_families: dict[tuple[str, int, int, str], int] = {}

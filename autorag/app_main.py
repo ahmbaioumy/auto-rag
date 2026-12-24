@@ -83,6 +83,7 @@ class _Release:
     handoff: Any  # the engine's handoff of a released answer; None for a refusal
     state: tuple[Any, Any]  # (mask setting, hide-list key) read before the answer was made
     columns: str | None  # the classification key of the columns used, in the answer's generation
+    once: bool = False  # B1: a reply that names something but carries no dependencies: shown once, then no longer available
 
 
 class _Unknown:
@@ -115,6 +116,21 @@ class Answers:
         self._max = int(max_records if max_records is not None else ConfigService().engine_setting(_APP, "release_records_max"))
         self._released: collections.OrderedDict[tuple[str, str], _Release] = collections.OrderedDict()
         self._lock = threading.Lock()
+        self._dropped: list[Callable[[str, str], None]] = []  # B7: told when a record goes (the history drops its turn)
+
+    @property
+    def max_records(self) -> int:
+        """B7: the one limit for release records AND history turns (app_main.release_records_max)."""
+        return max(self._max, 1)
+
+    def on_drop(self, listener: Callable[[str, str], None]) -> None:
+        """B7: `listener(principal_id, release_id)` is called (outside the lock) for every record dropped by the limit."""
+        self._dropped.append(listener)
+
+    def forget(self, principal_id: str, release_id: str) -> None:
+        """B7: the history dropped this turn: its record goes too (never one without the other)."""
+        with self._lock:
+            self._released.pop((principal_id, release_id), None)
 
     def ask(self, principal_id: str, conversation_id: str, question: str) -> ae.Answer:
         state = self._state()  # read BEFORE the answer: a change saved while it is made never matches
@@ -129,19 +145,32 @@ class Answers:
                 columns = self._columns(handoff.pin.generation, out.resources)
             except Exception:
                 columns = None
+        # B1, the ONE place for every reply: an answer is kept with its handoff; a refusal with its dependencies (resources) is
+        # kept and checked at every display like an answer; a refusal that names something (its text is more than the fixed
+        # catalogue text of its id) but has no known dependencies is shown once only, later "no longer available".
+        once = handoff is None and not out.resources and _names_something(out)
         release_id = secrets.token_urlsafe(18)
+        dropped: list[tuple[str, str]] = []
         with self._lock:
-            self._released[(principal_id, release_id)] = _Release(_shown_texts(out), tuple(out.resources), handoff, state, columns)
-            while len(self._released) > max(self._max, 1):
-                self._released.popitem(last=False)
+            self._released[(principal_id, release_id)] = _Release(_shown_texts(out), tuple(out.resources), handoff, state, columns,
+                                                                  once)
+            while len(self._released) > self.max_records:  # B7: the oldest goes first
+                dropped.append(self._released.popitem(last=False)[0])
+        for key in dropped:  # outside the lock: the history takes its own lock
+            for listener in self._dropped:
+                with contextlib.suppress(Exception):
+                    listener(*key)
         return dataclasses.replace(out, release_id=release_id)
 
     def can_release(self, principal_id: str, answer: Any) -> bool:
         def value(name: str) -> str:
             return str((answer.get(name, "") if isinstance(answer, Mapping) else getattr(answer, name, "")) or "")
 
+        key = (principal_id, value("release_id"))
         with self._lock:
-            record = self._released.get((principal_id, value("release_id")))
+            record = self._released.get(key)
+            if record is not None and record.once and value("text") in record.texts:
+                self._released.pop(key, None)  # B1: shown this once, never again
         if record is None or value("text") not in record.texts:
             return False
         try:
@@ -207,6 +236,14 @@ class Answers:
         if (fresh.knowledge_generation, fresh.source_watermarks) == (before.knowledge_generation, before.source_watermarks):
             return True
         return self._columns(fresh.knowledge_generation, record.resources) == record.columns  # a refresh: same tags = shown
+
+
+def _names_something(out: ae.Answer) -> bool:
+    """A refusal whose shown text is more than the fixed catalogue text of its id (it was filled with a name or a word)."""
+    if not out.message_id:
+        return bool(out.text)
+    shown = out.text or out.message
+    return bool(shown) and shown != ae._fieldless_text(out.message_id)  # noqa: SLF001 - the one fixed-text reader
 
 
 def _shown_texts(out: ae.Answer) -> tuple[str, ...]:
