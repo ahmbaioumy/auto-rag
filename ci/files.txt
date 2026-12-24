@@ -1,0 +1,12 @@
+# Snapshot file list for ci/egress-3 (from egress3-ci 808c3ed638eafeb98456d6b0aab4831fef1fb370)
+autorag/tests/test_g9_egress3.py
+autorag/tests/test_g9_socketpair.py
+autorag/tests/test_egress_and_audit.py
+autorag/tests/test_g9_egress.py
+autorag/tests/test_zero_egress.py
+autorag/tests/test_g9_forwarder_session.py
+autorag/tests/test_app3_main.py
+autorag/tests/test_g9_llama_child.py
+autorag/tests/test_g9_windows_lifecycle.py
+autorag/tests/test_model_adapter.py
+autorag/tests/test_config.py
