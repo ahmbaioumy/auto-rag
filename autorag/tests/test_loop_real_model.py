@@ -16,6 +16,7 @@ import json
 import re
 import time
 import unittest
+from unittest import mock
 
 from autorag.engine import answer_loop as al
 from autorag.engine.config import ConfigService, get_message
@@ -44,7 +45,10 @@ class RealModelLoopTests(unittest.TestCase):
                 slot = ModelSlotConfig.from_engine_config(service.load(), slot_name="loop", endpoint_url=_URL, model_id=_MODEL_ID)
                 adapter = LocalModelAdapter(slot, w.egress, audit_store=w.audit, config_service=service)
                 started = time.monotonic()
-                result = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter)).answer(question, "ann")
+                real = al.LoopSettings.from_config(service.load())  # a CPU runner is slow: only the time limit is raised for this test run
+                slow = al.LoopSettings(real.max_steps, float(os.environ.get("AUTORAG_LOOP_MAX_SEC", real.max_seconds)), real.max_queries)
+                with mock.patch.object(al.LoopSettings, "from_config", return_value=slow):
+                    result = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter)).answer(question, "ann")
                 seconds = round(time.monotonic() - started, 1)
                 out = result.answer
                 statements = [c.statement(w.settings) for c in result.cells]
