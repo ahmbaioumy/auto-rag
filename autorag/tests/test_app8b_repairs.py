@@ -251,7 +251,7 @@ class PermutedDataRefreshRuleBroken(unittest.TestCase):
 class CaptureCarriesItsOwnData(unittest.TestCase):
     """C1: capture B of the same source (published never, failed, or dropped) changes nothing about the publication of A."""
 
-    SECRET_A, SECRET_B = "Zebrasecret77", "Otterword55"
+    WITHHELD_A, WITHHELD_B = "Zebrasecret77", "Otterword55"
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -261,7 +261,7 @@ class CaptureCarriesItsOwnData(unittest.TestCase):
         self.db = self.root / "facts.sqlite"
         with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, label TEXT, secret TEXT)")
-            conn.execute("INSERT INTO facts VALUES (1, ?, ?)", (f"note about {self.SECRET_A}", self.SECRET_A))
+            conn.execute("INSERT INTO facts VALUES (1, ?, ?)", (f"note about {self.WITHHELD_A}", self.WITHHELD_A))
         settings = dataclasses.replace(StoreSettings.from_config(self.svc), store_folder=str(self.root / "store"))
         self.store = KnowledgeStore(settings)
         self.hidden: list[str] = []
@@ -279,7 +279,7 @@ class CaptureCarriesItsOwnData(unittest.TestCase):
 
     def _second(self, fails: bool, columns: tuple[str, ...] = ("id", "label", "secret")) -> None:
         with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
-            conn.execute("UPDATE facts SET label = 'plain', secret = ?", (self.SECRET_B,))
+            conn.execute("UPDATE facts SET label = 'plain', secret = ?", (self.WITHHELD_B,))
         second = self._capture(("id", "label", "no_such_column") if fails else columns)
         self.assertEqual(second.completeness.name, "INCOMPLETE" if fails else "COMPLETE")
 
@@ -294,7 +294,7 @@ class CaptureCarriesItsOwnData(unittest.TestCase):
         self._second(fails)
         published = self.coordinator.publish([first], "c1-values")
         self.assertTrue(published.published, published)
-        self.assertNotIn(self.SECRET_A, self._stored(published.generation))
+        self.assertNotIn(self.WITHHELD_A, self._stored(published.generation))
 
     def test_hidden_values_stay_with_their_capture(self) -> None:
         self._hidden_values(fails=False)
