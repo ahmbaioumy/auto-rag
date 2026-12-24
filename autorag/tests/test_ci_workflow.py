@@ -60,6 +60,7 @@ _REQUIRED_SYNTHETIC_TESTS = (
     "test_app8_admin_users",
     "test_app8_admin_data",
     "test_app8_hidden_live",
+    "test_app8b_repairs",
 )
 
 
