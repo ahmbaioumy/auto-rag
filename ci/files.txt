@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-early (from app-join ff7e96716ea56de8111aa5b6c61ce85bb86b17d8)
+ALL
