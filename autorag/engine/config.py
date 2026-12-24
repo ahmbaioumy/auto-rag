@@ -359,7 +359,10 @@ def is_loopback_server(server: str) -> bool:
 
 # Windows GetDriveTypeW: 2 removable, 3 fixed, 5 CD-ROM, 6 RAM disk are local.
 # 0 unknown, 1 no root, 4 remote (mapped network drive) are refused.
-_LOCAL_DRIVE_TYPES = frozenset({2, 3, 5, 6})
+# a security limit, not a setting: every type from removable (2) to the last one (6) except the network drive
+_DRIVE_REMOTE = 4
+_DRIVE_LAST = 6
+_LOCAL_DRIVE_TYPES = frozenset(range(2, _DRIVE_LAST + 1)) - {_DRIVE_REMOTE}
 
 
 def _windows_drive_type(root: str) -> int:

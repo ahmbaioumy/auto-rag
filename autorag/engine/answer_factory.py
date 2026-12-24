@@ -45,6 +45,7 @@ _KPI_KIND = "kpi"
 _DIMENSION_KIND = "dimension"
 _MEMBER_ALIAS = "member_value"
 _SEPARATOR = "/"  # resource paths: source/schema/table/column
+_HIDDEN_UNREADABLE = "hidden_names_unreadable"  # internal reason code, never shown as text
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -338,7 +339,7 @@ def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], sour
                 return tuple(hidden_names)
             names = models.hidden_now(generation)
             if names is None:
-                raise RuntimeError("hidden_names_unreadable")
+                raise RuntimeError(_HIDDEN_UNREADABLE)
             return names
         live = _live
     return ae.AnswerEngine(gate=gate, cache=pg.AnswerCache(), entrypoint=entrypoint, store=store, connector=connector, egress=egress,

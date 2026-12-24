@@ -17,6 +17,7 @@ from autorag.engine import refresh_contract as rc
 from autorag.engine.auth_store import AuthStore
 from autorag.engine.config import SETTINGS_LOCK
 
+_NO_STORE_REASON = "no_rights_store"  # internal reason code
 _NO_STORE_EPOCH = -1  # the epoch of "no rights store": never equal to a real store's epoch (those start at 0)
 _DISABLED = "disabled"
 _VERSION_PREFIX = "e"  # current_version text: "e<epoch>" (G5 compares versions as opaque strings)
@@ -87,5 +88,5 @@ class AuthAcl:
 
     def _require(self) -> AuthStore:
         if self._auth is None:
-            raise PermissionError("no rights store")
+            raise PermissionError(_NO_STORE_REASON)
         return self._auth

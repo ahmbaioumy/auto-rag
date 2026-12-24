@@ -780,7 +780,7 @@ class RefreshCoordinator:
             try:
                 proof = self._binding_prover(source_id, snapshot)
             except Exception as exc:  # never a number on an old proof: the entries are withdrawn at publish instead
-                _LOG.error("binding_proof_not_measured source=%s err=%s", source_id, type(exc).__name__)
+                _LOG.error("binding_proof_not_measured source=%s,err=%s", source_id, type(exc).__name__)
                 proof = None
         return dataclasses.replace(cap, structure=discovery.without_values(snapshot), proof=proof)
 
