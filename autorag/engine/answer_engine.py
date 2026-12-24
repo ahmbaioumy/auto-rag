@@ -1044,12 +1044,23 @@ class AnswerEngine:
         cat = self._catalogue
         source = cat.source_id
         resources: list[str] = []
+        homes = {**{d.id: (d.table, d.column) for d in cat.model.dimensions}, **{m.id: (m.table, m.column) for m in cat.model.measures}}
+        times = {t.name: t.time_column for t in cat.model.tables if t.time_column}
         for spec in cat.metrics:
             if spec.metric_id not in route.metrics:
                 continue
-            built = mb.build(spec, cat.model, declared=cat.parameters, overrides=route.parameters, source_id=source,
-                             row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"))
-            resources += built.resources
+            # n10 point G: every table and column the measure DEPENDS on, read from its checked formula (no plan needed), so a
+            # refused plan can not answer before the rights do; without dependencies the planned resources as before
+            found = mb.dependencies(spec, cat.model, parameters=cat.parameters)
+            if found is None:
+                built = mb.build(spec, cat.model, declared=cat.parameters, overrides=route.parameters, source_id=source,
+                                 row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"))
+                resources += built.resources
+                continue
+            resources += mb.table_paths(found.tables, source)
+            columns = [homes[name] for name in sorted(found.names) if name in homes]
+            columns += [(table, times[table]) for table in found.tables if table in times]
+            resources += [f"{path}/{column}" for table, column in columns for path in mb.table_paths((table,), source)]
         if resources and not self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed:
             raise _Stop(self._nothing_found(route.kind, question, principal_id))
 

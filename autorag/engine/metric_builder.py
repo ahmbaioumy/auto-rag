@@ -18,7 +18,7 @@ from sqlglot import exp
 
 from autorag.engine import formula_ast as fa
 from autorag.engine import metric_guards as mg
-from autorag.engine.config import get_message
+from autorag.engine.config import get_engine_setting, get_message
 
 _SEPARATOR = "/"
 _AGGREGATES = frozenset({"SUM", "AVG", "COUNT", "MIN", "MAX"})
@@ -366,6 +366,67 @@ def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] |
     if not certificate_matches(certificate, decision.plan):
         return _refused(spec, mg.REASON_CANNOT)
     return Built(decision, certificate, _resources(decision.plan, model, source_id), row_limited=bool(rows))
+
+
+@dataclass(frozen=True)
+class Dependencies:
+    """Everything one metric depends on (B2): the measure and dimension ids its checked formula and saved filter refer to, plus
+    the question's filter and group-by dimensions (`names`), and every model table it may read (`tables`): the homes of those
+    names (a table's time column belongs to it) and every table on any connection path between them (links in both directions,
+    an ambiguous or unconfirmed way included)."""
+    names: frozenset[str]
+    tables: tuple[str, ...]
+
+
+def dependencies(spec: MetricSpec, model: mg.Model, *, parameters: Mapping[str, object] | None = None,
+                 filters: Sequence[mg.Filter] = (), group_by: Sequence[str] = (),
+                 places: Mapping[str, str] | None = None, step_limit: int | None = None) -> Dependencies | None:
+    """THE one function for "all dependencies of a metric" (B2), read from the CHECKED formula and filter tree (`formula_ast`), never
+    from the text, so a string literal is never a reference. `places`: fields that are not in the model yet (a proposed binding that
+    waits for the admin) with their proposed place "table.column"; they count as measures of that table. None when the formula or
+    the filter does not pass the check, a name has no known home, or the path search reaches its limit (the planner's own
+    `answer_model.route_step_limit`): the caller then refuses (fail closed)."""
+    extra = {str(f): str(place).rpartition(".")[0] for f, place in (places or {}).items()}
+    homes = {**{f: t for f, t in extra.items()}, **{m.id: m.table for m in model.measures}}
+    dimension_homes = {d.id: d.table for d in model.dimensions}
+    values = {name: value for name, value in (parameters or {}).items() if isinstance(value, (int, float)) and not isinstance(value, bool)}
+    check = fa.check_formula(spec.formula, measures=homes, dimensions=dimension_homes, where=spec.where,
+                             parameters=tuple(parameters or ()), parameter_values=values)
+    if not check.ok:
+        return None
+    names = {*check.referenced, *(str(f.dimension) for f in filters), *(str(g) for g in group_by)}
+    every = {**dimension_homes, **homes}
+    if any(not every.get(name) for name in names):
+        return None
+    tables = {every[name] for name in names}
+    if len(tables) < 2:
+        return Dependencies(frozenset(names), tuple(sorted(tables)))
+    neighbours: dict[str, set[str]] = {}
+    for link in model.links:
+        neighbours.setdefault(link.child_table, set()).add(link.parent_table)
+        neighbours.setdefault(link.parent_table, set()).add(link.child_table)
+    budget = int(step_limit if step_limit is not None else get_engine_setting("answer_model", "route_step_limit"))
+    on_paths: set[str] = set()
+    for start in sorted(tables):
+        stack: list[tuple[str, tuple[str, ...]]] = [(start, (start,))]
+        while stack:  # every simple path from `start` to another table it depends on, within the planner's step limit
+            here, path = stack.pop()
+            if here != start and here in tables:
+                on_paths.update(path)
+                continue
+            for nxt in sorted(neighbours.get(here, ())):
+                if nxt in path:
+                    continue
+                budget -= 1
+                if budget < 0:
+                    return None  # limit reached: the dependencies are not known, so nothing may rely on them
+                stack.append((nxt, (*path, nxt)))
+    return Dependencies(frozenset(names), tuple(sorted(tables | on_paths)))
+
+
+def table_paths(tables: Iterable[str], source_id: str) -> tuple[str, ...]:
+    """ACL paths (source/schema/table) of model tables."""
+    return tuple(sorted(_SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."))) for table in tables if table))
 
 
 def probes(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] | None = None,
