@@ -276,7 +276,8 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((tier1.text, tier2.text, december.text, every.text),
                          ("Average handle time: 126.67 seconds", "Average handle time: 66.00 seconds",
                           "Average handle time: 82.00 seconds", "Average handle time: 111.50 seconds"))
-        self.assertEqual((len(world.sql), len(world.cache)), (4, 0))  # four data questions: four live queries, no entries
+        measure_queries = [sql for sql in world.sql if " AS VALUE" in sql.upper()]
+        self.assertEqual((len(measure_queries), len(world.cache)), (4, 0))  # four metric queries; ratio-row diagnostics also run live
 
     def test_a_qualifier_the_query_does_not_apply_is_refused(self) -> None:
         world = World(self)
@@ -379,14 +380,27 @@ class EndToEndTests(unittest.TestCase):
                                      ("What was AHT with concurrency 1 and concurrency=1?", "MSG-SEM-01")),
     }
 
-    def test_rest_rule_refuses_every_class_before_any_query_or_cache_use(self) -> None:
-        for name, cases in self._REST_CASES.items():
+    def _assert_rest_rule_cases(self, names: tuple[str, ...]) -> None:
+        for name in names:
+            cases = self._REST_CASES[name]
             for question, expected in cases:
                 for supplied in (False, True):
                     world = World(self)
                     out = world.ask(question, **({"period": _PERIOD} if supplied else {}))
                     self.assertEqual((out.text, out.message_id, world.sql, world.cache_calls), ("", expected, [], []),
                                      (name, question, supplied))
+
+    def test_rest_rule_refuses_number_percent_and_range_inputs(self) -> None:
+        self._assert_rest_rule_cases(("number words", "percentages", "ranges"))
+
+    def test_rest_rule_refuses_time_plural_and_unicode_inputs(self) -> None:
+        self._assert_rest_rule_cases(("times", "plural forms", "unicode variants"))
+
+    def test_rest_rule_refuses_meaning_and_unaccounted_number_inputs(self) -> None:
+        self._assert_rest_rule_cases(("meaning words", "numbers after the measure (M3, through the router)"))
+
+    def test_rest_rule_refuses_repeated_parameter_inputs(self) -> None:
+        self._assert_rest_rule_cases(("a parameter stated twice",))
 
     def test_rest_rule_keeps_every_recognised_question_answerable(self) -> None:
         """The other side: names, periods, members, parameters and filler signs are consumed by position, so these still answer."""
@@ -468,13 +482,14 @@ class EndToEndTests(unittest.TestCase):
         world.entry.decision = rc.FreshnessDecision.LIVE
         world.ask("What is the latest AHT?")
         world.ask("What is the latest AHT?")
-        self.assertEqual((len(world.sql), len(world.cache)), (2, 0))
+        measure_queries = [sql for sql in world.sql if " AS VALUE" in sql.upper()]
+        self.assertEqual((len(measure_queries), len(world.cache)), (2, 0))
 
     def test_current_data_words_bypass_the_cache_without_a_live_flag(self) -> None:
         world = World(self)
         world.ask("What is the current AHT?")
         world.ask("What is the current AHT?")
-        self.assertEqual(len(world.sql), 2)
+        self.assertEqual(sum(" AS VALUE" in sql.upper() for sql in world.sql), 2)
 
     def test_latest_measure_uses_the_newest_day_with_data(self) -> None:
         for word, question in (("latest", "What is latest AHT?"), ("current", "What is the current AHT?"),
@@ -503,7 +518,7 @@ class EndToEndTests(unittest.TestCase):
     def test_repeat_number_question_runs_live_after_authorization(self) -> None:
         world = World(self)
         first, second = world.ask("What is AHT?"), world.ask("What is AHT?")
-        self.assertEqual((first.text, len(world.sql)), (second.text, 2))
+        self.assertEqual((first.text, sum(" AS VALUE" in sql.upper() for sql in world.sql)), (second.text, 2))
         self.assertEqual((len(world.cache), world.cache_calls), (0, []))
 
     def test_stale_source_releases_nothing(self) -> None:
@@ -562,11 +577,17 @@ class EndToEndTests(unittest.TestCase):
 
     def test_a_breakdown_question_is_refused_not_answered_as_a_total(self) -> None:
         world = World(self)
-        for question in ("What is AHT by team?", "AHT per agent", "Give AHT for each team"):
-            out = world.ask(question)
-            self.assertEqual((out.text, out.message_id), ("", ae.MSG_BREAKDOWN), question)
-            self.assertEqual(out.message, get_message(ae.MSG_BREAKDOWN))
-        self.assertEqual(world.sql, [])
+        grouped = world.ask("What is AHT by team?")
+        self.assertEqual((grouped.message_id, grouped.text),
+                         (None, "Tier1: 90.00 seconds\nTier2: 66.00 seconds"))
+        each_group = world.ask("Give AHT for each team")
+        self.assertEqual((each_group.message_id, each_group.text),
+                         (None, "Tier1: 90.00 seconds\nTier2: 66.00 seconds"))
+        before = len(world.sql)
+        out = world.ask("AHT per agent")
+        self.assertEqual((out.text, out.message_id), ("", ae.MSG_BREAKDOWN))
+        self.assertEqual(out.message, get_message(ae.MSG_BREAKDOWN))
+        self.assertEqual(len(world.sql), before)
         # "one group at a time" really works: the same question for one listed value (a filter) is answered
         one = world.ask("What is AHT for Tier1?", filters=(mg.Filter("team", "Tier1"),))
         self.assertEqual((one.message_id, one.text), (None, "Average handle time: 90.00 seconds"))
@@ -650,7 +671,8 @@ class EndToEndTests(unittest.TestCase):
         plain = world.ask("What is AHT?")
         self.assertEqual(plain.scope, get_message("MSG-SEM-11", filters=get_message("MSG-SEM-12"), period=get_message("MSG-SEM-13")))
         repeated = world.ask("What is AHT?")  # number answers run live on every ask
-        self.assertEqual((repeated.scope, len(world.sql), world.cache_calls), (plain.scope, 3, []))
+        self.assertEqual((repeated.scope, sum(" AS VALUE" in sql.upper() for sql in world.sql), world.cache_calls),
+                         (plain.scope, 3, []))
         self.assertEqual(world.ask("What does the AHT guide say?").scope, "")  # a text answer has no filters or period
 
     def test_metric_answer_reads_updated_data_without_cache_access(self) -> None:
@@ -662,7 +684,7 @@ class EndToEndTests(unittest.TestCase):
             writer.execute("UPDATE obs SET talk = 1800 WHERE row_id = 'R1'")
         world.cache_calls.clear()
         second = world.ask("What is AHT?")
-        self.assertEqual((second.text, len(world.sql), world.cache_calls),
+        self.assertEqual((second.text, sum(" AS VALUE" in sql.upper() for sql in world.sql), world.cache_calls),
                          ("Average handle time: 142.00 seconds", 2, []))
 
     def test_a_connector_error_is_audited_and_still_raised(self) -> None:
@@ -762,7 +784,7 @@ class EndToEndTests(unittest.TestCase):
         state["mask"] = False
         second = world.ask("What is AHT?")
         self.assertEqual((first.text, second.text), ("Average handle time: 82.00 seconds",) * 2)
-        self.assertEqual((len(world.sql), len(world.cache)), (2, 0))  # number answers do not use cache entries under either setting
+        self.assertEqual((sum(" AS VALUE" in sql.upper() for sql in world.sql), len(world.cache)), (2, 0))
         self.assertFalse(world.gate.masking())
         state["mask"] = True
         self.assertTrue(world.gate.masking())

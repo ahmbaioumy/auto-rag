@@ -898,9 +898,6 @@ class AnswerEngine:
                 query = built.decision.plan.copy()
                 source_columns = [next((item.copy() for item in query.find_all(exp.Column)
                                         if item.name.casefold() == column.casefold()), None) for column in columns]
-                query.set("expressions", [exp.Count(this=exp.Star()).as_("empty_rows")])
-                query.set("group", None)
-                query.set("having", None)
                 nulls: list[exp.Expression] = []
                 for found in source_columns:
                     if found is None:
@@ -909,19 +906,18 @@ class AnswerEngine:
                 if not nulls:
                     side_counts.append(None)
                     continue
-                total_query = built.decision.plan.copy()
-                total_query.set("expressions", [exp.Count(this=exp.Star()).as_("total_rows")])
-                total_query.set("group", None)
-                total_query.set("having", None)
-                total_decision = mg.Decision(True, plan=mg._quote_reserved(total_query), columns=("total_rows",))
-                total_rows_result = self._release(self._connector.execute_query(total_decision.sql(self._connector.dialect)), total_decision)
-                total_rows = int(total_rows_result[0]["total_rows"]) if total_rows_result else 0
                 condition = nulls[0]
                 for empty in nulls[1:]:
                     condition = exp.Or(this=condition, expression=empty)
-                query = query.where(condition)
-                decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("empty_rows",))
+                empty_case = exp.Case(ifs=[exp.When(this=condition, true=exp.Literal.number(1))],
+                                      default=exp.Literal.number(0))
+                query.set("expressions", [exp.Count(this=exp.Star()).as_("total_rows"),
+                                           exp.Sum(this=empty_case).as_("empty_rows")])
+                query.set("group", None)
+                query.set("having", None)
+                decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("total_rows", "empty_rows"))
                 rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
+                total_rows = int(rows[0]["total_rows"]) if rows and rows[0].get("total_rows") is not None else 0
                 count = int(rows[0]["empty_rows"]) if rows and rows[0].get("empty_rows") is not None else 0
                 side_counts.append(count)
                 if total_rows:
@@ -1024,7 +1020,9 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         if rest.signs:  # punctuation with meaning or an unrecognized mark is refused before words are considered
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
-        if language.load().asks_for_breakdown(question, self._dimension_words()) and not call.group_by:
+        lang = language.load()
+        asks_breakdown = lang.asks_for_breakdown(question, self._dimension_words())
+        if asks_breakdown and (not call.group_by or rest.words):
             raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))
         if rest.words and any(word.casefold() in {name.casefold() for name in self._dimension_words()} for word in rest.words):
             raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))
