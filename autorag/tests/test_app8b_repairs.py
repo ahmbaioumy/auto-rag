@@ -14,8 +14,9 @@ Which repair makes each test green (RED before it):
   * NameHiddenAfterTheStart ........................ B3 with A5 (hidden names read per answer, one pass for every refusal)
   * PermutedDataRefreshRuleBroken .................. B4 (no digest: not measured = withdrawn and waiting for the admin)
   * ProductionRefreshKeepsValidBinding ............. B4 (the build/refresh measures again before it publishes)
-  * ScheduledRefreshKeepsProof ..................... B4 (the start/wake refresh measures again before it publishes)
-  * OneProductionCoordinator ....................... one function builds the production coordinator
+  * ScheduledRefreshKeepsProof ..................... B4/C2 (the start/wake refresh measures again before it publishes)
+  * OneProductionCoordinator ....................... C2 (one function builds the production coordinator)
+  * CaptureCarriesItsOwnData ....................... C1 (hidden values, columns and watermark fields travel in the capture)
   * LastCheckTime .................................. B5 (the answer carries measured_on "at"; "How I got this" shows it)
   * TwoOverlappingCaptures ......................... B6 (structure and proof travel inside the capture)
   * CommonLimit .................................... B7 (one limit, oldest first, record and turn go together)
@@ -24,7 +25,11 @@ Which repair makes each test green (RED before it):
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
+import hashlib
 import sqlite3
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,9 +45,13 @@ from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import refresh_scheduler as rs
 from autorag.engine import source_review as sr
+from autorag.engine.config import ConfigService
+from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.tests import test_app6_integrated as six
 from autorag.tests.test_app6_integrated import (SRC, _AMOUNT_Q, _App, _CROSS_Q, _GROSS_Q, _REFUND_Q, _ask, _conversation, _numbers,
                                                 _last_answer, _reopen, _sign_in)
+from autorag.testsupport.g5_proof_sources import proof_item
 from autorag.ui.server import MemoryHistory, Turn
 from autorag.ui.server import _text as ui_text
 
@@ -139,7 +148,7 @@ class PendingMeasureWithDimensionOfAnotherTable(unittest.TestCase):
         self.assertNotEqual(out.message_id, _WAITING, out)
         self.assertEqual(out.message_id, unknown.message_id)
         # The reply repeats the asked words; apart from them it is exactly the reply to a word nobody knows.
-        self.assertEqual(out.message.lower().replace("cross sales", "quorble sales"), unknown.message.lower())
+        self.assertEqual(out.message, unknown.message.replace("quorble", "cross"))
         self.assertEqual(out.text, unknown.text)
 
 
@@ -243,19 +252,121 @@ class PermutedDataRefreshRuleBroken(unittest.TestCase):
         self.assertNotIn("gross", _bound(self.app))
 
 
-class ProductionRefreshKeepsValidBinding(unittest.TestCase):
+class CaptureCarriesItsOwnData(unittest.TestCase):
+    """C1: capture B of the same source (published never, failed, or dropped) changes nothing about the publication of A."""
+
+    WITHHELD_A, WITHHELD_B = "Zebrasecret77", "Otterword55"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.svc = ConfigService()
+        self.db = self.root / "facts.sqlite"
+        with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, label TEXT, secret TEXT)")
+            conn.execute("INSERT INTO facts VALUES (1, ?, ?)", (f"note about {self.WITHHELD_A}", self.WITHHELD_A))
+        settings = dataclasses.replace(StoreSettings.from_config(self.svc), store_folder=str(self.root / "store"))
+        self.store = KnowledgeStore(settings)
+        self.hidden: list[str] = []
+        self.coordinator = kref.RefreshCoordinator(self.store, config_service=self.svc,
+                                                   hidden_names_loader=lambda cfg, reader: tuple(self.hidden))
+
+    def _capture(self, columns: tuple[str, ...] = ("id", "label", "secret")) -> Any:
+        conn = ReadOnlySqlConnector.for_sqlite(self.db, allowed_tables=("facts",), config_service=self.svc)
+        self.addCleanup(conn.close)
+        self.assertTrue(conn.test_connection().ok)
+        return self.coordinator.capture_sql_keyset(
+            "src_h", conn, table="facts", columns=columns, key_column="id",
+            row_to_item=lambda r: proof_item(item_id=f"sql-{r['id']}", source_id="src_h", text=str(r["label"]), row=r),
+            watermark_fn=lambda rows: "wm-1")
+
+    def _second(self, fails: bool, columns: tuple[str, ...] = ("id", "label", "secret")) -> None:
+        with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE facts SET label = 'plain', secret = ?", (self.WITHHELD_B,))
+        second = self._capture(("id", "label", "no_such_column") if fails else columns)
+        self.assertEqual(second.completeness.name, "INCOMPLETE" if fails else "COMPLETE")
+
+    def _stored(self, generation: int) -> str:
+        with self.store.reader_for(generation) as reader:
+            items = reader.read_items()
+        return "".join(i.model_dump_json() for i in items) + six.json.dumps(self.store.watermarks(generation))
+
+    def _hidden_values(self, fails: bool) -> None:
+        self.hidden.append("secret")
+        first = self._capture()
+        self._second(fails)
+        published = self.coordinator.publish([first], "c1-values")
+        self.assertTrue(published.published, published)
+        self.assertNotIn(self.WITHHELD_A, self._stored(published.generation))
+
+    def test_hidden_values_stay_with_their_capture(self) -> None:
+        self._hidden_values(fails=False)
+
+    def test_hidden_values_stay_when_the_second_capture_fails(self) -> None:
+        self._hidden_values(fails=True)
+
+    def _columns(self, fails: bool) -> None:
+        first = self._capture()  # "secret" not hidden yet: its values are inside the items
+        self._second(fails, columns=("id", "label"))
+        self.hidden.append("secret")
+        published = self.coordinator.publish([first], "c1-columns")
+        self.assertFalse(published.published, published)
+        self.assertEqual(published.message_id, "MSG-PRV-01")
+
+    def test_captured_columns_stay_with_their_capture(self) -> None:
+        self._columns(fails=False)
+
+    def test_captured_columns_stay_when_the_second_capture_fails(self) -> None:
+        self._columns(fails=True)
+
+    def test_watermark_fields_stay_with_their_capture(self) -> None:
+        item = proof_item(item_id="ev-1", source_id="src_w", text="a fact", row={"fact": "a fact"})
+        first = self.coordinator.build_capture("src_w", [item], "RAWMARK-7731", None, watermark_fields=("secret",))
+        self.coordinator.build_capture("src_w", [item], "RAWMARK-other", None, watermark_fields=("updated_at",))  # dropped
+        self.hidden.append("secret")
+        published = self.coordinator.publish([first], "c1-mark")
+        self.assertTrue(published.published, published)
+        self.assertNotIn("7731", six.json.dumps(self.store.watermarks(published.generation)))
+
+
+class ScheduledRefreshKeepsProof(unittest.TestCase):
+    """C2: the REAL start/wake entry (run_startup_or_wake -> scheduler -> coordinator) measures the proof again."""
+
     def setUp(self) -> None:
         self.app = _App(self)
         self.app.build()
         self.app.confirm_review()
 
-    def test_valid_rows_survive_a_rebuild(self) -> None:
-        with sqlite3.connect(self.app.db) as conn:
-            conn.executemany("INSERT INTO invoice VALUES (?, ?, ?, ?)", [(i, i + 20, i % 4 + 2, i + 20 + i % 4 + 2) for i in range(31, 36)])
-        self.app.build()  # the production path: build_knowledge with its prover
+    def _wake(self) -> None:
+        coordinator = kref.RefreshCoordinator(self.app.store, config_service=self.app.svc)
+        scheduler = rs.RefreshScheduler(self.app.store, coordinator, config_service=self.app.svc)
+        scheduler.register_schedule(SRC, next_due_at=datetime.now(timezone.utc) - timedelta(hours=1))
+        result = rs.run_startup_or_wake(
+            self.app.store.root, config_service=self.app.svc, source=self.app.source, pack=self.app.pack,
+            runner_factory=lambda coord, _svc: (lambda _sid: _scan_capture(self.app, coord)))
+        self.assertTrue(result.publications[SRC].published, result)
+
+    def test_valid_binding_stays(self) -> None:
+        before = self.app.store.active_generation()
+        self._wake()
+        self.assertGreater(self.app.store.active_generation(), before)
         self.assertIn("gross", _bound(self.app))
         _gate, _entry, answers = self.app.parts()
         self.assertIn(self.app.total("invoice", "gross"), _numbers(answers.ask("ann", "c", _GROSS_Q).text))
+
+    def test_broken_rule_is_withdrawn(self) -> None:
+        _break_rule(self.app)
+        self._wake()
+        self.assertNotIn("gross", _bound(self.app))
+
+
+class OneProductionCoordinator(unittest.TestCase):
+    def test_only_one_place_builds_it(self) -> None:
+        root = Path(app_main.__file__).parent
+        found = [path.name for path in (root / "app_main.py", *sorted((root / "engine").glob("*.py")))
+                 for _ in range(path.read_text(encoding="utf-8").count("RefreshCoordinator("))]
+        self.assertEqual(found, ["knowledge_build.py"])
 
 
 class ScheduledRefreshKeepsProof(unittest.TestCase):
@@ -330,6 +441,39 @@ class TwoOverlappingCaptures(unittest.TestCase):
         self.assertIn("gross", _bound(app))  # A's proof, not B's
         self.assertTrue(coordinator.publish([second], "overlap-b").published)
         self.assertNotIn("gross", _bound(app))  # B's proof
+
+
+class OlderStoredSnapshot(unittest.TestCase):
+    """WO-APP10 G1: a snapshot stored before the model gained fields is still read; a changed one is still refused."""
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "g3" / "fixture_snapshot.json"
+    ADDED = ("declared_type_name", "type_inferred", "type_inference_mixed", "type_inference_shares")
+    OLDER_HASH = "eecd09c31665d33a8a49b80c1f5b68e6c7bf378f3fbc8adc0aef89bc0844613d"  # the file as stored before those fields
+
+    def _older(self) -> dict:
+        """Today's fixture in the form it was stored in before the type-inference fields (the old hash proves it is that file)."""
+        stored = six.json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        for table in stored["tables"]:
+            for column in table["columns"]:
+                for name in self.ADDED:
+                    del column[name]
+        stored["content_sha256"] = self.OLDER_HASH
+        body = {k: v for k, v in stored.items() if k not in ("content_sha256", "hash_source")}
+        raw = six.json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), self.OLDER_HASH)  # control: really the older file
+        return stored
+
+    def test_the_file_as_stored_is_what_the_hash_covers(self) -> None:
+        read = discovery.read_snapshot(six.json.dumps(self._older()).encode("utf-8"))
+        self.assertEqual(read.content_sha256, discovery.snapshot_content_sha256(read))
+        self.assertEqual(discovery.read_snapshot(read).content_sha256, read.content_sha256)  # reading it again works
+
+    def test_a_changed_file_is_still_refused(self) -> None:
+        for change in ({"sensitive": True}, {"name": "other"}, {"type_inferred": True}):
+            stored = self._older()
+            stored["tables"][0]["columns"][0].update(change)
+            with self.assertRaises(discovery.SnapshotHashMismatchError, msg=change):
+                discovery.read_snapshot(stored)
 
 
 class CommonLimit(unittest.TestCase):

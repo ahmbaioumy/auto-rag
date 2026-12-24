@@ -156,7 +156,10 @@ def snapshot_content_sha256(snap: Snapshot) -> str:
 
 
 def read_snapshot(source: Snapshot | dict[str, Any] | str | bytes) -> Snapshot:
-    """Read a stored snapshot. No `schema_version` = version 1 (hash computed here); a stored hash that does not match is refused."""
+    """Read a stored snapshot. No `schema_version` = version 1 (hash computed here); a stored hash that does not match is refused.
+
+    The stored hash covers the file as stored (`_SnapModel` allows no unknown field), so a snapshot written before the model
+    gained a field with a default is still read; the returned object carries the hash of its present form."""
     if isinstance(source, Snapshot):
         doc: dict[str, Any] = source.model_dump(mode="json")
     elif isinstance(source, dict):
@@ -170,9 +173,14 @@ def read_snapshot(source: Snapshot | dict[str, Any] | str | bytes) -> Snapshot:
     snap = Snapshot.model_validate(doc)
     computed = snapshot_content_sha256(snap)
     if stored and stored != computed:
-        raise SnapshotHashMismatchError(stored, computed)
+        body = {k: v for k, v in doc.items() if k not in _HASH_FIELDS}
+        as_stored = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if stored != hashlib.sha256(as_stored).hexdigest():
+            raise SnapshotHashMismatchError(stored, computed)
+    if stored != computed:
+        snap.content_sha256 = computed
     if not stored:
-        snap.content_sha256, snap.hash_source = computed, "computed"
+        snap.hash_source = "computed"
     return snap
 
 

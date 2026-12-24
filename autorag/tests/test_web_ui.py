@@ -334,8 +334,9 @@ class WebUiTests(unittest.TestCase):
 
     def test_proposal_text_fallback_and_missing_key_failure(self) -> None:
         self.assertEqual(_text(MissingCatalogue(), "UI-APP-TITLE"), _STRINGS["UI-APP-TITLE"])
-        with self.assertRaises(KeyError):
-            _text(MissingCatalogue(), "UI-NOT-IN-EITHER-CATALOGUE")
+        with self.assertLogs("autorag.ui.server", level="ERROR") as logs:  # never a page error: the id is shown and logged
+            self.assertEqual(_text(MissingCatalogue(), "UI-NOT-IN-EITHER-CATALOGUE"), "UI-NOT-IN-EITHER-CATALOGUE")
+        self.assertEqual(logs.output, ["ERROR:autorag.ui.server:ui_text_missing key=UI-NOT-IN-EITHER-CATALOGUE"])
 
     def test_every_page_and_error_response_sends_same_origin_referrer_policy(self) -> None:
         """"no-referrer" made real Chromium send "Origin: null" on form posts, so every sign-in was refused (run 51457864458)."""

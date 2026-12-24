@@ -40,6 +40,7 @@ from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
+from autorag.engine.path_allow import PathRejectedError, check_lexical_path, validate_path
 from autorag.engine.rights import AuthAcl, AuthPolicySource
 
 _LOG = logging.getLogger("autorag.app")
@@ -387,8 +388,18 @@ def proposal_text(svc: ConfigService, key: str, **values: Any) -> str:
 
 
 def settings_path(override: Path | str | None, svc: ConfigService) -> Path:
-    """The admin's settings file: the start option, else <app folder>\\<app_main.settings_file>."""
-    return Path(override) if override else app_root(svc) / str(svc.engine_setting(_APP, "settings_file"))
+    """The admin's settings file: the start option, else <app folder>\\<app_main.settings_file>; resolved ONCE to an absolute path
+    (a relative one counts from the start folder) and checked as local BEFORE any access. Only this path is handed on; a network
+    share, mapped network drive or device path stops the start."""
+    raw = str(Path(override) if override else app_root(svc) / str(svc.engine_setting(_APP, "settings_file")))
+    try:
+        check_lexical_path(raw, allow_lan=False, svc=svc)  # no file access
+        path = Path(os.path.abspath(raw))  # no file access either
+        # base: only the app's own folder (the path is absolute); the drive type is checked before the path is touched
+        validate_path(str(path), base=Path(__file__).parent, allow_lan=False, svc=svc)
+    except PathRejectedError:
+        raise SettingsFileError("UI-SETTINGS-FILE-NOT-LOCAL", proposal_text(svc, "UI-SETTINGS-FILE-NOT-LOCAL", path=raw)) from None
+    return path
 
 
 def _one_line(text: Any) -> str:

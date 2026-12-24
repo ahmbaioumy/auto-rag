@@ -72,9 +72,9 @@ def make_facts_source_runner(
     text_column: str,
     watermark_column: str,
     keyring_service: Callable[[Mapping[str, Any]], str] | None = None,
-    vault_user: str | None = None,  # for a SQLite file source, which the settings allow no user name
 ) -> Callable[[str], rc.SourceCapture]:
-    """Runner for one proof table per connection. Credentials from the OS keyring; names given by the caller."""
+    """Runner for one proof table per connection; names given by the caller. A local SQLite file takes no credential (the settings
+    refuse a user name on it); a SQL Server source reads its password from the OS keyring."""
     import keyring
 
     columns = (key_column, text_column, watermark_column)
@@ -88,18 +88,21 @@ def make_facts_source_runner(
         )
         if match is None:
             raise CredentialVaultError(_MSG_ACC_04)
-        username = vault_user or str(match.get("username") or "").strip()
-        if not username:
-            raise CredentialVaultError(_MSG_ACC_04)
-        service_name = (
-            keyring_service(match) if keyring_service is not None else f"AutoRAG:{match.get('server')}:{match.get('database')}"
-        )
-        try:
-            password = keyring.get_password(service_name, username)
-        except Exception as exc:
-            raise CredentialVaultError(_MSG_ACC_04) from exc
-        if not password:
-            raise CredentialVaultError(_MSG_ACC_04)
+        dialect = str(match.get("dialect") or "sql_server")
+        username = str(match.get("username") or "").strip()
+        password = ""
+        if dialect != "sqlite":
+            if not username:
+                raise CredentialVaultError(_MSG_ACC_04)
+            service_name = (
+                keyring_service(match) if keyring_service is not None else f"AutoRAG:{match.get('server')}:{match.get('database')}"
+            )
+            try:
+                password = keyring.get_password(service_name, username) or ""
+            except Exception as exc:
+                raise CredentialVaultError(_MSG_ACC_04) from exc
+            if not password:
+                raise CredentialVaultError(_MSG_ACC_04)
 
         def _row_to_item(_table: str) -> Callable[[Mapping[str, Any]], km.KnowledgeItem]:
             return lambda r: proof_item(
@@ -112,7 +115,6 @@ def make_facts_source_runner(
         def _wm(rows: Sequence[Mapping[str, Any]]) -> str:
             return "|".join(str(r[watermark_column]) for r in rows) if rows else "wm-empty"
 
-        dialect = str(match.get("dialect") or "sql_server")
         guard = eg.EgressGuard.from_config(cfg, config_service=svc)
         if dialect == "sqlite":
             conn = ReadOnlySqlConnector.for_sqlite(
