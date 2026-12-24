@@ -184,12 +184,11 @@ def group_member_expression(column: exp.Expression, dimension: str,
         return column.copy()
     empty = exp.Or(this=exp.Is(this=column.copy(), expression=exp.Null()),
                    expression=exp.EQ(this=exp.Trim(this=column.copy()), expression=exp.Literal.string("")))
-    grouped = exp.Literal.string("MSG-SEM-24")
-    for dim, label, spellings in reversed(group_members):
-        if dim == dimension and spellings:
-            grouped = exp.If(this=member_filter_predicate(column, Filter(dimension, label, spellings)),
-                             true=exp.Literal.string(label), false=grouped)
-    return exp.If(this=empty, true=exp.Literal.string("MSG-SEM-23"), false=grouped)
+    branches = [exp.If(this=empty, true=exp.Literal.string("MSG-SEM-23"))]
+    branches.extend(exp.If(this=member_filter_predicate(column, Filter(dimension, label, spellings)),
+                           true=exp.Literal.string(label))
+                    for dim, label, spellings in group_members if dim == dimension and spellings)
+    return fa.BRANCH_NODE(ifs=branches, default=exp.Literal.string("MSG-SEM-24"))
 
 
 @dataclass(frozen=True)
@@ -319,7 +318,7 @@ def _refuse(reason: str, message_id: str, **fields: Any) -> _Refusal:
 class _Names:
     """The one alias allocator of a plan. Every name a generated query projects (and every generated table alias) comes from here:
     it never repeats (case-insensitively, SQL Server is case-insensitive by default) and never equals a physical column or table
-    name of the model, so a generated name can not shadow a real column or collide with another generated one."""
+    name or dimension id of the model, so a generated name can not shadow a real column, output label, or another generated one."""
 
     def __init__(self, model: Model) -> None:
         taken: set[str] = set()
@@ -329,6 +328,7 @@ class _Names:
             if table.time_column:
                 taken.add(table.time_column)
         taken.update(m.column for m in model.measures)
+        taken.update(d.id for d in model.dimensions)
         taken.update(d.column for d in model.dimensions)
         for link in model.links:
             taken.update((link.child_column, link.parent_column))
@@ -871,11 +871,13 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
     _check_row_filter_reach(world, request, blocks, plan_blocks)
     notes = completeness + tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
+    group_output_names = tuple(world.names.indexed(_GROUP_PREFIX, 1)
+                               if name.casefold() == VALUE_COLUMN.casefold() else name for name in request.group_by)
     if len(blocks) == 1:
-        select = plan_blocks[0].single(lifted)
-        return Decision(True, plan=_quote_reserved(select), columns=(*request.group_by, VALUE_COLUMN), notes=notes)
-    combined = _quote_reserved(_combine(request, lifted, blocks, plan_blocks, world.names))
-    return Decision(True, plan=combined, columns=(*request.group_by, VALUE_COLUMN), notes=notes)
+        select = plan_blocks[0].single(lifted, group_output_names)
+        return Decision(True, plan=_quote_reserved(select), columns=(*group_output_names, VALUE_COLUMN), notes=notes)
+    combined = _quote_reserved(_combine(request, lifted, blocks, plan_blocks, world.names, group_output_names))
+    return Decision(True, plan=combined, columns=(*group_output_names, VALUE_COLUMN), notes=notes)
 
 
 def _blocks(world: _World, request: Request, lifted: Any) -> tuple[list[_Block], dict[int, _Term]]:
@@ -1048,9 +1050,9 @@ class _Built:
             outer = outer.where(member_filter_predicate(outer_scope.ref(item.dimension), item))
         return outer.group_by(*[ref.copy() for ref in group_refs]) if group_refs else outer
 
-    def single(self, lifted: Any) -> exp.Select:
+    def single(self, lifted: Any, group_names: Sequence[str]) -> exp.Select:
         widen = self.world.widen
-        return self.query(lambda ref: [exp.alias_(_Compiler(ref, widen=widen).sql(lifted), VALUE_COLUMN)], self.request.group_by)
+        return self.query(lambda ref: [exp.alias_(_Compiler(ref, widen=widen).sql(lifted), VALUE_COLUMN)], group_names)
 
     def blockwise(self, group_names: Sequence[str]) -> exp.Select:
         widen = self.world.widen
@@ -1067,7 +1069,8 @@ def _same_group(left: exp.Expression, right: exp.Expression) -> exp.Expression:
     return exp.Paren(this=exp.or_(exp.EQ(this=left, expression=right), exp.Paren(this=both_null)))
 
 
-def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built], names: _Names) -> exp.Select:
+def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_Built], names: _Names,
+             output_group_names: Sequence[str]) -> exp.Select:
     """Several facts of different grain: each is aggregated on its own, then the blocks are put side by side per group."""
     aliases = [names.indexed(_BLOCK_PREFIX) for _ in blocks]
     keys_alias = names.take(_KEYS_ALIAS)
@@ -1092,7 +1095,7 @@ def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_B
         part = exp.select(*[exp.column(g, table=keys_alias) for g in group_names]).from_(query.subquery(keys_alias))
         keys = part if keys is None else exp.union(keys, part, distinct=True)
     assert keys is not None
-    select = exp.select(*[exp.alias_(exp.column(g, table=keys_alias), d) for g, d in zip(group_names, dims)], value).from_(keys.subquery(keys_alias))
+    select = exp.select(*[exp.alias_(exp.column(g, table=keys_alias), d) for g, d in zip(group_names, output_group_names)], value).from_(keys.subquery(keys_alias))
     for alias, query in queries:
         on = exp.and_(*[_same_group(exp.column(g, table=keys_alias), exp.column(g, table=alias)) for g in group_names])
         select = select.join(query.subquery(alias), on=on, join_type="left")
