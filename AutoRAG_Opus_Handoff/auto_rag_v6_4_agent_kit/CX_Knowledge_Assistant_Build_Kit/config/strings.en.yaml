@@ -421,7 +421,7 @@ messages:
   MSG-SEM-14: "{period} (default)"
   MSG-SEM-15: "There is no data for this question with the filters and period used, so no number was shown."
   MSG-SEM-16: "The number only counts the rows you are allowed to see."
-  MSG-LOOP-01: "Your text has a number or a number word outside a reference. Write every figure only as a reference like {r1.1}."
+  MSG-LOOP-01: "Your text has a number or a number word outside a reference. A date counts too: leave all dates out of your text. Write every figure only as a reference like {r1.1}."
   MSG-LOOP-02: "I stopped before a full answer because the limit for this question was reached ({limit}). These are the figures I found so far:"
   MSG-LOOP-03: "I stopped before a full answer because the AI repeated a step or did not follow the rules. These are the figures I found so far:"
   MSG-LOOP-04: "Your text refers to {ref}, which no tool returned. Use only references from the tool results."
