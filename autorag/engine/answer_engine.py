@@ -62,6 +62,7 @@ MSG_RANGE_NOT_CHECKED = "MSG-SEM-37"
 MSG_NOTE_UNKNOWN = "MSG-SEM-38"
 MSG_PERIOD_OPEN = "MSG-SEM-50"  # {start} {end} {last_day}: the period is not over, counted up to the last day with data
 MSG_PERIOD_FUTURE = "MSG-SEM-51"  # {start}: the period has not started, no number
+MSG_INPUT_EMPTY = "MSG-SEM-52"  # {empty} {total}: entries of an input column that are empty and not counted
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -70,7 +71,7 @@ _NOTE_IDS = {
     "check_not_possible": MSG_NOT_CHECKABLE, "latest_day_unclear": MSG_LATEST_UNCLEAR,
     "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
-    "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE,
+    "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
 }
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
@@ -658,8 +659,11 @@ class AnswerEngine:
                 raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(notes), **scope))
         answer_notes, empty_share = self._empty_ratio_notes(builds, self._probe_groups(route, builds, principal_id, period, filters))
         answer_notes = (*answer_notes, *call.probe_notes)
-        has_empty_rows = any(note.kind == "ratio_empty_rows" and any(value for _, value in note.values
-                                                                        if isinstance(value, int))
+        if any(note.kind == "input_empty_rows" and dict(note.values).get("empty") == dict(note.values).get("total")
+               for note in answer_notes):  # n10 point B: every input empty is no data, never 0
+            raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=answer_notes, **scope))
+        has_empty_rows = any(note.kind in ("ratio_empty_rows", "input_empty_rows") and any(value for _, value in note.values
+                                                                                         if isinstance(value, int))
                              for note in answer_notes)
         if has_empty_rows and (language.load().has_all_scope(question) or empty_share is None or
                                empty_share > float(self._service.engine_setting("answer", "max_empty_value_share"))):
@@ -1295,18 +1299,21 @@ class AnswerEngine:
             checked = fa.check_formula(spec.formula, measures=measures, dimensions=dimensions, where=spec.where,
                                        parameters=self._catalogue.parameters, parameter_values=self._catalogue.parameters)
             divisions = [node for node in mg._walk_nodes(checked.ast) if node.get("t") == "div"] if checked.ast is not None else []
-            if not divisions:
+            inputs = sorted({n for n in mg._names(checked.ast) if n in measures}) if checked.ast is not None else []
+            if not inputs:
                 continue
             sources = by_spec.get(id(spec))
             if sources is None:
                 notes.append(AnswerNote("ratio_empty_rows_not_measured", (("metric", spec.metric_id),), "MSG-SEM-21"))
                 return tuple(notes), None
             seen: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+            covered: set[str] = set()
             for node in divisions:
                 sides = tuple(tuple(sorted({n for n in mg._names(side) if n in measures})) for side in node.get("a", ())[:2])
                 if len(sides) != 2 or sides in seen:
                     continue
                 seen.add(sides)  # type: ignore[arg-type]
+                covered.update(name for names in sides for name in names)
                 counts = []
                 for names in sides:
                     empty, total = self._empty_rows(sources, names)
@@ -1316,6 +1323,12 @@ class AnswerEngine:
                 if any(counts):
                     notes.append(AnswerNote("ratio_empty_rows", (("numerator", counts[0]), ("denominator", counts[1])),
                                             "MSG-SEM-20"))
+            rest = [name for name in inputs if name not in covered]  # n10 point B: every other input column of the formula
+            if rest:
+                empty, total = self._empty_rows(sources, rest)
+                if empty and total:
+                    notes.append(AnswerNote("input_empty_rows", (("empty", empty), ("total", total)), MSG_INPUT_EMPTY))
+                    largest_share = max(largest_share, empty / total)
         return tuple(notes), largest_share
 
     def _empty_rows(self, sources: Sequence[mg.ProbeSource], names: Sequence[str]) -> tuple[int, int]:

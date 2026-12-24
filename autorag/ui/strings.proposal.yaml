@@ -57,7 +57,7 @@ MSG-SEM-37: "I could not check whether the data covers the whole period."
 MSG-SEM-38: "Please check: this answer has a remark that could not be put into words."
 MSG-SEM-50: "The period {start} to {end} is not over yet: counted up to {last_day}."
 MSG-SEM-51: "The period you asked for starts on {start}, after today, so there is no number for it yet."
-
+MSG-SEM-52: "{empty} of {total} entries are empty and were not counted."
 UI-PERIOD: "Period"
 UI-PERIOD-RANGE: "From {start} through {end}"
 UI-READING-TIME: "Reading time"
