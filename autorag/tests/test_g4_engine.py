@@ -654,6 +654,24 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-19", {"start": "2026-12-02", "end": "2026-12-03"}))
         self.assertEqual(sum(note.kind == "completeness_unconfirmed" for note in out.answer_notes), 1)
 
+    def test_n10_b_empty_inputs_of_any_formula_are_counted(self) -> None:
+        # answered is empty in 1 of 3 rows (33%, above the 5% setting): before n10 "15 contacts" was shown without a word
+        out = World(self, rows=(("R3", "2026-12-04", "Tier1", None, 100, 10, 20),)).ask("Give answered contacts")
+        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"))
+        note = next(note for note in out.answer_notes if note.kind == "input_empty_rows")
+        self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-52", {"empty": 1, "total": 3}))
+        # 1 of 33 rows empty (3%, under the setting): the number with the note
+        rows = (*((f"R{n}", "2026-12-04", "Tier1", 1, 100, 10, 20) for n in range(3, 33)), ("R99", "2026-12-04", "Tier1", None, 1, 1, 1))
+        shown = World(self, rows=rows).ask("Give answered contacts")
+        self.assertEqual((shown.message_id, shown.text), (None, "Answered contacts: 45 contacts"))
+        self.assertEqual(dict(next(n for n in shown.answer_notes if n.kind == "input_empty_rows").values), {"empty": 1, "total": 33})
+        # every input empty: no data, never 0 (COUNT over empty values gave 0 before n10)
+        counted = mb.MetricSpec("ANSWER_ROWS", "v", "COUNT(answered)", None, ("answer rows",), "rows", "Answer rows")
+        world = World(self, rows=(("R3", "2026-11-10", "Tier1", None, 1, 1, 1), ("R4", "2026-11-11", "Tier1", None, 1, 1, 1)),
+                      extra_metrics=(counted,))
+        empty = world.ask("What was answer rows in November 2026?")
+        self.assertEqual((empty.text, empty.message_id), ("", "MSG-SEM-15"))
+
     def test_n10_a_only_rows_up_to_today_count_for_every_period(self) -> None:
         # today is 2026-12-22. A row dated 2026-12-30 (answered 7) was counted in "December 2026" before n10: 22 instead of 15
         world = World(self, rows=(("R3", "2026-12-30", "Tier1", 7, 700, 1, 1), ("R4", "2027-01-05", "Tier1", 3, 300, 1, 1)))
