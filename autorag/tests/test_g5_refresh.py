@@ -1312,7 +1312,7 @@ def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> Non
     sched.register_schedule("src_wake_sqlite", next_due_at=t0 - timedelta(hours=2))
     sched.record_missed_run("src_wake_sqlite", missed_at=t0 - timedelta(hours=1))
 
-    svc_name = "AutoRAG:127.0.0.1:" + str(db_path)
+    svc_name = "AutoRAG:local:" + str(db_path)
     user = "wake_dummy_user"
     try:
         keyring.delete_password(svc_name, user)
@@ -1326,14 +1326,14 @@ def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> Non
         "from autorag.testsupport import g5_proof_sources as gps",
         "base_svc = cfg_mod.ConfigService()",
         "base_cfg = base_svc.load().to_dict()",
-        f"base_cfg['sources']['sql_connections'] = [{{'id': 'src_wake_sqlite', 'dialect': 'sqlite', 'server': '127.0.0.1', 'database': r'{db_path}', 'username': '{user}'}}]",
+        f"base_cfg['sources']['sql_connections'] = [{{'id': 'src_wake_sqlite', 'dialect': 'sqlite', 'server': 'local', 'database': r'{db_path}'}}]",
         "built = base_svc._validate_and_build(base_cfg)",
         "class Svc(cfg_mod.ConfigService):",
         "    def load(self, overrides=None): return built",
         "svc = Svc()",
         "g = eg.EgressGuard.from_config(svc.load(), config_service=svc)",
         "with g.socket_guard.intercept_sockets():",
-        f"    res = rs.run_startup_or_wake(r'{store_root}', source=None, pack=None, runner_factory=gps.facts_runner_factory(sqlite_table='facts', sql_server_table='dbo.facts', key_column='id', text_column='label', watermark_column='watermark'), config_service=svc)",
+        f"    res = rs.run_startup_or_wake(r'{store_root}', source=None, pack=None, runner_factory=gps.facts_runner_factory(sqlite_table='facts', sql_server_table='dbo.facts', vault_user='{user}', key_column='id', text_column='label', watermark_column='watermark'), config_service=svc)",
         f"    gen = rs.ks.KnowledgeStore(rs.ks.StoreSettings(r'{store_root}', 2, 2, 10, 5, 3, 1)).active_generation()",
         "    print(json.dumps({'status': res.states['src_wake_sqlite'].status, 'err': res.states['src_wake_sqlite'].last_error_id, 'gen': gen}))",
     ])

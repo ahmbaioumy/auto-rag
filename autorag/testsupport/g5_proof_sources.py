@@ -72,6 +72,7 @@ def make_facts_source_runner(
     text_column: str,
     watermark_column: str,
     keyring_service: Callable[[Mapping[str, Any]], str] | None = None,
+    vault_user: str | None = None,  # for a SQLite file source, which the settings allow no user name
 ) -> Callable[[str], rc.SourceCapture]:
     """Runner for one proof table per connection. Credentials from the OS keyring; names given by the caller."""
     import keyring
@@ -87,7 +88,7 @@ def make_facts_source_runner(
         )
         if match is None:
             raise CredentialVaultError(_MSG_ACC_04)
-        username = str(match.get("username") or "").strip()
+        username = vault_user or str(match.get("username") or "").strip()
         if not username:
             raise CredentialVaultError(_MSG_ACC_04)
         service_name = (

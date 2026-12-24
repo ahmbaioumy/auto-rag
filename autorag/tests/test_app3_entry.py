@@ -44,8 +44,10 @@ class PrepareSourcesTests(unittest.TestCase):
     def test_a_text_question_names_no_data_source(self) -> None:
         world = te.World(self)
         entry = _Recording(world.gate, world.store)
-        _engine(world, entry).answer("Quote the quality definition", "ann")
-        self.assertEqual(entry.asked, [()])
+        out = _engine(world, entry).answer("Quote the quality definition", "ann")
+        # no document source is connected (the app can not connect one yet): "nothing found", and no source is asked at all -
+        # the coordinator would answer an empty source list with an access refusal
+        self.assertEqual((entry.asked, out.message_id), ([], ae.MSG_NOTHING_FOUND))
 
     def test_an_entrypoint_without_source_ids_is_still_called_as_before(self) -> None:
         world = te.World(self)

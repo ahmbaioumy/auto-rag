@@ -16,7 +16,7 @@ _SITES = ("Cairo-East", "Cairo-West")
 
 
 def _claim() -> av.ClaimRecord:
-    return av.ClaimRecord("c", "sla", Decimal("58.5"), "percent", label="SLA", period=("2026-12-02", "2026-12-03"),
+    return av.ClaimRecord("c", "sla", Decimal("0.585"), "percent", label="SLA", period=("2026-12-02", "2026-12-03"),
                           filters=(("site", "Cairo-East"),))
 
 
@@ -48,7 +48,7 @@ class LabelGapTests(unittest.TestCase):
     def test_a_claim_without_filter_may_say_overall(self) -> None:
         service = ConfigService()
         config = service.load()
-        claim = av.ClaimRecord("c", "sla", Decimal("58.5"), "percent", label="SLA")
+        claim = av.ClaimRecord("c", "sla", Decimal("0.585"), "percent", label="SLA")
         self.assertTrue(av.verify("The overall SLA was 58.5%.", [claim], settings=av.VerifierSettings.from_config(config),
                                   sensitive=build_policy(config, service)).ok)
 

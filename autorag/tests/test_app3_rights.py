@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from autorag.engine import policy_gate as pg
 from autorag.engine.audit import AuditStore
-from autorag.engine.auth_session import AuthError
+from autorag.engine.auth_session import AuthError, SessionTokenCodec
 from autorag.engine.auth_store import AuthStore
 from autorag.engine.config import ConfigService
 from autorag.engine.rights import AuthAcl, AuthPolicySource
@@ -32,8 +32,9 @@ def _auth(case: unittest.TestCase) -> AuthStore:
     case.addCleanup(folder.cleanup)
     root = Path(folder.name)
     svc = ConfigService()
+    # a codec as the app passes one (app_main): the revocation ledger is authenticated with a key derived from it
     store = AuthStore(root / "auth_acl.sqlite", svc.load(), config_service=svc, audit_store=AuditStore(root / "audit.sqlite"),
-                      ledger_path=root / "revocation_ledger.jsonl")
+                      codec=SessionTokenCodec(ta._KEY, svc.load(), config_service=svc), ledger_path=root / "revocation_ledger.jsonl")
     for role in ("analyst", "viewer"):
         store.ensure_role(role)
     store.create_user("ann", ta._PW, roles=("analyst",), must_change=False)

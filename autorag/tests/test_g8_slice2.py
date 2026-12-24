@@ -17,6 +17,7 @@ from autorag.ui.render import render_settings_page
 ROOT = Path(__file__).resolve().parents[2]
 KIT = ROOT / "AutoRAG_Opus_Handoff" / "auto_rag_v6_4_agent_kit" / "CX_Knowledge_Assistant_Build_Kit" / "config"
 CATALOG = {
+    "UI-CURRENT-PASSWORD": "Current password",
     "UI-USERNAME": "Username", "UI-PASSWORD": "Password", "UI-SIGN-IN": "Sign in",
     "UI-NEW-PASSWORD": "New password", "UI-CONFIRM-PASSWORD": "Confirm password",
     "UI-CHANGE-PASSWORD": "Change password", "UI-QUESTION": "Question", "UI-ASK": "Ask",
