@@ -15,8 +15,10 @@ from typing import Any
 
 from autorag.engine import answer_model as am
 from autorag.engine import config as cfg_mod
+from autorag.engine import item_gate
 from autorag.engine import knowledge_build as kb
 from autorag.engine import app_sources
+from autorag.engine import knowledge_refresh as kref
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.testsupport import g3_netguard
@@ -113,7 +115,32 @@ class BuildKnowledge(unittest.TestCase):
         self.assertEqual(result.proof.readable, ("V1",))
         self.assertEqual(kb.read_proof(self.store, result.generation), result.proof)
         without = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)
-        self.assertIsNone(kb.read_proof(self.store, without.generation))  # no pack: no proof, no automatic binding
+        carried = kb.read_proof(self.store, without.generation)  # no pack: nothing measured, so no automatic binding;
+        self.assertEqual(carried.bound, ())  # the earlier bindings are withdrawn and wait for the admin (B4)
+        self.assertEqual({(d.subject, d.reason) for d in carried.doubts}, {(f, "proof_outdated") for f in ("gross", "net", "tax")})
+
+    def test_a_rebuild_keeps_the_column_lists_of_relationships(self) -> None:
+        kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)
+        rebuilt = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)
+        with self.store.reader_for(rebuilt.generation) as reader:
+            links = [i for i in reader.read_items() if i.kind == "relationship" and i.content.get("from") == "main.sale"]
+        # zone.zone_id is hidden (too few values); sale.zone_id only shares its name and stays a field name
+        self.assertIn(["zone_id"], [i.content.get("from_cols") for i in links])
+
+    def test_a_really_hidden_column_in_a_relationship_is_refused(self) -> None:
+        result = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)
+        with self.store.reader_for(result.generation) as reader:
+            link = next(i for i in reader.read_items() if i.kind == "relationship" and i.content.get("from") == "main.sale")
+
+        def judged(table: str, column: str, hidden: set[str]) -> object:
+            item = link.model_copy(update={"content": {**link.content, "from": table, "from_cols": [column]}})
+            return kref._relation_column_lists([item], result.snapshot, hidden)
+
+        self.assertTrue(judged("main.sale", "zone_id", {"zone_id"}))  # the name of another table's hidden column
+        for table, column, hidden in (("main.zone", "zone_id", {"zone_id"}),  # hidden in its own table
+                                      ("main.sale", "amount", {"amount"})):  # hidden by name, not by any column
+            with self.assertRaises(item_gate.GateRefused, msg=f"{table}.{column}"):
+                judged(table, column, hidden)
 
     def test_existing_generation_build_carries_its_proof_before_structure_publication(self) -> None:
         from unittest.mock import patch

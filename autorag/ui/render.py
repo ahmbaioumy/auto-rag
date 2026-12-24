@@ -26,7 +26,8 @@ def _template(name: str) -> str:
 
 
 def render_app_shell(metadata: dict[str, Any], content: str) -> str:
-    links = "".join('<a href="{}">{}</a>'.format(_text(item["href"]), _text(item["label"]))
+    links = "".join('<a href="{}"{}>{}</a>'.format(_text(item["href"]), ' aria-current="page"' if item.get("current") else "",
+                                                   _text(item["label"]))
                     for item in metadata["navigation"])
     return (_template("shell.html").replace("{{app_title}}", _text(metadata["app_title"]))
             .replace("{{navigation}}", links).replace("{{content}}", content))

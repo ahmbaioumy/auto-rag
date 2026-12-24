@@ -33,8 +33,12 @@ POST_ROUTES = {
 
 
 class AdminWorld:
-    def __init__(self, case: unittest.TestCase, *, confirmed: bool = True) -> None:
+    def __init__(self, case: unittest.TestCase, *, confirmed: bool = True, extra_sql: tuple[str, ...] = (), pack: dict | None = None) -> None:
         self.app = _App(case)
+        self.app.pack = pack or self.app.pack
+        with sqlite3.connect(self.app.db) as conn:  # before the build: more data in the source
+            for statement in extra_sql:
+                conn.execute(statement)
         self.app.build()
         if confirmed:
             self.app.confirm_review()

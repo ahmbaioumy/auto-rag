@@ -5,7 +5,10 @@
 version: 1
 
 # Words that ask for the newest data (the answer cache is bypassed).
-latest_words: ["latest", "current", "currently", "now", "newest", "live", "today"]
+latest_words: ["latest", "current", "currently", "now", "newest", "live", "today", "most recent", "up to date",
+  "at the moment", "so far", "latest day", "newest day", "most recent day"]
+# Words that ask for everything until now. Without a period in the question they get no number (not the newest day alone).
+running_total_words: ["so far", "up to date"]
 # A grouping word followed by a word asks for a breakdown, which G4 does not build.
 grouping_words: ["by", "per", "each"]
 # Words after a grouping word that make it NOT a breakdown ("per cent" is a percentage).
@@ -16,7 +19,7 @@ grouping_exceptions: ["cent"]
 # scope could be given.
 filler_words: ["a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "from", "with", "is", "are",
   "was", "were", "be", "been", "do", "does", "did", "what", "which", "who", "how", "when", "where",
-  "why", "many", "much", "show", "give", "list", "tell", "report", "return", "me", "my", "our", "we",
+  "why", "many", "much", "show", "give", "list", "tell", "report", "return", "me", "us", "my", "our", "we",
   "you", "it", "its", "this", "that", "these", "those", "there", "has", "have", "had", "can", "could",
   "will", "would", "please", "all", "any", "across", "during", "between", "period"]
 # Punctuation that carries no meaning in a measure question: sentence marks, straight and curly quotes, round brackets. An
@@ -47,6 +50,12 @@ months: ["january", "february", "march", "april", "may", "june", "july", "august
 months_capitalised_only: ["may"]
 # Short month names that make a stated period the engine cannot check.
 month_abbreviations: ["jan", "feb", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"]
+day_ordinal_suffixes: ["st", "nd", "rd", "th"]
+quarter_words:
+  "1": ["q1", "first quarter", "1st quarter"]
+  "2": ["q2", "second quarter", "2nd quarter"]
+  "3": ["q3", "third quarter", "3rd quarter"]
+  "4": ["q4", "fourth quarter", "4th quarter"]
 weekdays: ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 # Relative periods: stating one is refused (the engine can only check dates). Also covers the notation q1 to q4 in
 # code.
@@ -76,8 +85,11 @@ count_nouns: ["ticket", "call", "contact", "agent", "case", "response", "row"]
 # joins the parts of a spelled number.
 qualifier_words: ["for", "in", "at"]
 # Words that claim the WHOLE population (audit 52). A number with a filter (one site, one team) never stands beside them.
+# Between two names these ask for either one; no such join is built, so the question is refused (never read as "and").
+alternative_words: ["or"]
 all_scope_words: ["overall", "total", "in total", "all sites", "across all sites", "company-wide", "companywide", "whole company",
   "altogether"]
+why_question_words: ["why"]
 article_words: ["the", "a", "an"]
 percent_words: ["percent"]
 joiner_words: ["and"]

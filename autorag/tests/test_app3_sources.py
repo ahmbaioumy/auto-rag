@@ -51,6 +51,7 @@ class SourceFromSettings(unittest.TestCase):
         self.assertEqual(source.source_id, "cc_poc")
         connector = source.connect(["calls"])
         self.addCleanup(connector.close)
+        connector.test_connection()  # no query before the read-only check (MSG-SQL-07 otherwise), as every caller does
         self.assertEqual(connector.execute_query("SELECT COUNT(*) AS c FROM calls")[0]["c"], 0)
 
     def test_missing_file_is_refused(self) -> None:

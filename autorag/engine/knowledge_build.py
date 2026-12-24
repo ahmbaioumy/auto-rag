@@ -45,6 +45,8 @@ _NO_BASE_REASON = "UI-SOURCE-BUILD-NO-BASE"
 _RESTORE_FAILED_REASON = "UI-SOURCE-BUILD-RESTORE-FAILED"
 _STOPPED_KEPT_REASON = "UI-SOURCE-BUILD-STOPPED-KEPT"
 _ADMIN_KIND = "admin_confirmation"
+_CONFIRM_STEP = "confirm"  # step and error type of a refused republish: internal codes, never shown as text
+_NO_GENERATION = "NoGeneration"
 _CONFIRMATION_FIELDS = tuple(f.name for f in dataclasses.fields(am.Confirmation))
 
 Progress = Callable[[str, int, int], None]
@@ -172,26 +174,26 @@ def _build_knowledge_locked(
             finally:
                 _close(catalog)
             step = STEPS[1]
-            tell(step, 1, total)
+            tell(step, STEPS.index(step), total)
             evidence = je.propose_joins(snapshot, data_connector_factory=source.connect, config_service=config_service, config=cfg,
                                         audit_store=audit_store)
             step = STEPS[2]
-            tell(step, 2, total)
+            tell(step, STEPS.index(step), total)
             imported = ki.import_knowledge(config=cfg, config_service=config_service, snapshot=snapshot,
                                            snapshot_label=source.source_id, relationships=evidence)
             step = STEPS[3]
-            tell(step, 3, total)
+            tell(step, STEPS.index(step), total)
             # B4: the production refresh measures every validation rule again on its own scan before it publishes, so a valid
             # binding survives an ordinary refresh; measuring not possible = the bindings are withdrawn and wait for the admin
             coordinator = production_coordinator(store, config_service, source=source, pack=pack)
             capture = coordinator.build_structure_capture(source.source_id, snapshot, imported.items,
                                                           str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
-            published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000)}")
+            published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000.0)}")
             if not published.published or published.generation is None:
                 raise BuildFailed(step, published.message_id or "refused")
             generation = published.generation
             step = STEPS[4]
-            tell(step, 4, total)
+            tell(step, STEPS.index(step), total)
             rows = sr.column_rows(store, generation, source.source_id)
             proposed = sr.proposed_columns(rows, snapshot, config_service)
             classes = sr.classes(store, generation, source.source_id, snapshot, proposed)  # proof and proposals see proposed tags
@@ -232,7 +234,7 @@ def republish(store: KnowledgeStore, generation: int | None, *, add_items: Seque
     `add_items` (same id = replaced). The files and watermarks are carried by the store UNDER its commit lock, after it checked
     that `generation` is still the active one; otherwise MSG-SEC-13 and nothing changes (seam 7)."""
     if generation is None:
-        raise BuildFailed("confirm", "NoGeneration")
+        raise BuildFailed(_CONFIRM_STEP, _NO_GENERATION)
     with store.reader_for(generation) as reader:
         items = reader.read_items()
     new = {i.item_id: i for i in add_items}
@@ -318,8 +320,15 @@ def confirmation_item(confirmation: am.Confirmation) -> km.KnowledgeItem:
 
 
 def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Confirmation, ...]:
-    return tuple(am.Confirmation(**{k: i.content.get(k) for k in _CONFIRMATION_FIELDS if k in i.content})
-                 for i in items if i.kind == _ADMIN_KIND and i.owner == "admin")
+    restored: list[am.Confirmation] = []
+    for item in items:
+        if item.kind != _ADMIN_KIND or item.owner != "admin":
+            continue
+        values = {key: item.content.get(key) for key in _CONFIRMATION_FIELDS if key in item.content}
+        if "exceptions" in values:
+            values["exceptions"] = tuple(values["exceptions"] or ())
+        restored.append(am.Confirmation(**values))
+    return tuple(restored)
 
 
 def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:

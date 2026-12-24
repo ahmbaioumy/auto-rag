@@ -52,7 +52,8 @@ Purpose: Largest document the app will read.
 Settings an administrator may change:
 - Max document file size (MB): Largest document the app will read.
 - Enable scanned PDF text recognition (OCR): Read scanned PDFs with the local text-recognition model. Slower.
-- Extract policy rules from documents: Turn policy text (targets, thresholds, exclusions) into candidate business rules that are checked against the data.
+- Stale document alert age (days): Warn when a document has not changed for this many days.
+- Inherit access scope from folder: Documents inherit the access scope of the folder or site they came from.
 ### web_reader
 
 Purpose: Control whether the Web Reader is used.
@@ -167,15 +168,17 @@ Settings an administrator may change:
 Purpose: Largest document piece. Documents are split at headings and paragraphs first.
 
 Settings an administrator may change:
-- Max document chunk size (tokens): Largest document piece. Documents are split at headings and paragraphs first.
-- Document chunk overlap (tokens): Text repeated between neighbouring pieces so meaning is not cut.
 - Keyword search top-K candidates: Candidates taken from keyword search.
+- Max document chunk size (tokens): Largest document piece in model tokens (capped by the installed embedding model limit).
+- Document chunk overlap (tokens): Text repeated between neighbouring pieces so meaning is not cut. Must be smaller than the piece size.
+- Max parent passage size (words): Largest parent passage kept for context, counted in words. Never crosses a section or sheet border.
 ### privacy
 
 Purpose: Hides customer names, phone numbers, emails, and IDs in answers, exports, and evidence panels. Keep on by default; turning it off shows a privacy warning.
 
 Settings an administrator may change:
 - Log customer note text (troubleshooting): Never log notes text unless switched on for troubleshooting.
+- Shortest hidden value checked before release: Values shorter than this are not checked. Hidden values shorter than this many letters or digits are not searched for in answer text (short or numeric codes would block ordinary answers). Their fields are still removed, and each skip is recorded as "not release-checked".
 ### temp_files
 
 Purpose: Where the engine keeps temporary files (uploads in chat, downloads, parsing).
@@ -230,6 +233,26 @@ Settings an administrator may change:
 Purpose: Folder where each structure scan saves its result file. Earlier results are kept so you can go back to them.
 
 Settings an administrator may change: Not decided yet.
+### refresh_capture
+
+Purpose: Limits how much the app reads from a data source in one refresh, so that a very large table cannot be read without end. A refresh that reaches a limit is reported as incomplete and nothing is published from it. Keep the recommended values unless a refresh reports that it is incomplete.
+
+Settings an administrator may change:
+- Max pages per source capture: Maximum number of paginated source pages fetched during a single refresh capture before failing closed as incomplete.
+- Max records per source capture: Maximum number of records fetched during a single refresh capture before failing closed as incomplete.
+- Default SQL capture page size: Default number of rows requested per keyset SQL page during refresh capture (clamped below sources.max_rows_per_query minus lookahead_rows so completion is never decided on a capped query).
+- SQL capture lookahead rows: Number of extra lookahead rows requested beyond the page size to detect whether more rows exist without relying on a capped query result.
+
+### doc_worker
+
+Purpose: Settings of the separate helper program that reads documents.
+
+Settings an administrator may change:
+- Worker wait poll interval (seconds): Lower values respond faster; higher values reduce idle CPU polling.
+- Worker teardown wait (seconds): Used after TerminateProcess before revoking temporary ACL grants and deleting the profile.
+- Worker pipe buffer size (bytes): Larger buffers help when workers return large JSON payloads.
+- Worker ACL command timeout (seconds): Raise only if the runtime or model directory contains very many files on slow storage.
+
 ## Glossary
 
 - **Allowed values:** Choices accepted for a setting.

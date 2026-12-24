@@ -26,6 +26,7 @@ from typing import Any, Protocol
 import yaml
 
 from autorag.engine import answer_engine as ae
+from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine import answer_factory as af
 from autorag.engine import app_sources as src
 from autorag.engine import discovery
@@ -38,7 +39,7 @@ from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
 from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
 from autorag.engine.config import ConfigService, EngineConfig, get_message
-from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.path_allow import PathRejectedError, check_lexical_path, validate_path
 from autorag.engine.rights import AuthAcl, AuthPolicySource
@@ -89,6 +90,7 @@ class _Release:
     state: tuple[Any, Any]  # (mask setting, hide-list key) read before the answer was made
     columns: str | None  # the classification key of the columns used, in the answer's generation
     once: bool = False  # B1: a reply that names something but carries no dependencies: shown once, then no longer available
+    notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
 
 
 class _Unknown:
@@ -217,12 +219,17 @@ class Answers:
         # B1, the ONE place for every reply: an answer is kept with its handoff; a refusal with its dependencies (resources) is
         # kept and checked at every display like an answer; a refusal that names something (its text is more than the fixed
         # catalogue text of its id) but has no known dependencies is shown once only, later "no longer available".
-        once = handoff is None and not out.resources and _names_something(out)
+        once = handoff is None and not out.resources and bool(_names_something(out) or getattr(out, "note_texts", ()))
+        # A refusal that is only the fixed catalogue text of its id reveals nothing, so it needs no rights to be shown. Without
+        # this every denial would check the very right the user lacks and read "no longer available" instead of the denial.
+        # notes are part of the released answer: they may name a group or a day, so an answer with notes needs the same rights
+        notes = tuple(getattr(out, "note_texts", ()) or ())
+        needed = tuple(out.resources) if handoff is not None or notes or _names_something(out) else ()
         release_id = secrets.token_urlsafe(18)
         dropped: list[tuple[str, str]] = []
         with self._lock:
-            self._released[(principal_id, release_id)] = _Release(_shown_texts(out), tuple(out.resources), handoff, state, columns,
-                                                                  once)
+            self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
+                                                                  once, notes)
             while len(self._released) > self.max_records:  # B7: the oldest goes first
                 dropped.append(self._released.popitem(last=False)[0])
         for key in dropped:  # outside the lock: the history takes its own lock
@@ -241,6 +248,9 @@ class Answers:
             if record is not None and record.once and value("text") in record.texts:
                 self._released.pop(key, None)  # B1: shown this once, never again
         if record is None or value("text") not in record.texts:
+            return False
+        shown = answer.get("note_texts") if isinstance(answer, Mapping) else getattr(answer, "note_texts", ())
+        if not set(map(str, shown or ())) <= set(map(str, record.notes)):  # a record vouches only for its own notes
             return False
         try:
             return self._still_valid(principal_id, record)
@@ -285,6 +295,12 @@ class Answers:
         sources = {str(r).split("/", 1)[0] for r in resources}
         accepted = {sid: dict(src_review.accepted(items, sid).get("columns") or {}) for sid in sources}
         return kref.used_column_key(store, generation, resources, accepted)
+
+    def rights_epoch(self) -> str | None:
+        return self._gate.epoch() if self._gate is not None else None
+
+    def coordination_lock(self) -> Any:
+        return SETTINGS_LOCK
 
     def _still_valid(self, principal_id: str, record: _Release) -> bool:
         with self._lock:
@@ -331,10 +347,10 @@ class AdminKnowledge:
     """What the admin pages read from the active knowledge layer: the data source and its tables (rights boxes). Names only,
     never a value; hidden tables are left out."""
 
-    def __init__(self, store: KnowledgeStore, source_id: str, config_service: ConfigService, *, gate: Any = None,
+    def __init__(self, store: KnowledgeStore, source_id: str, config_service: ConfigService, gate: Any = None, *,
                  model_provider: Callable[[int | None], Any] | None = None) -> None:
-        self.store, self.source_id, self._svc = store, source_id, config_service
-        self._gate, self._model_provider = gate, model_provider
+        self.store, self.source_id, self._svc, self._gate = store, source_id, config_service, gate
+        self._model_provider = model_provider
 
     def resources(self) -> list[tuple[str, str]]:
         """(ACL path, label): the source itself, then every table of its structure in the active generation."""
@@ -347,28 +363,35 @@ class AdminKnowledge:
         tables = kb.allowed_tables(snapshot, kb.read_hidden_names(self.store, generation))
         return [(self.source_id, self.source_id)] + [(f"{self.source_id}/{t.replace('.', '/')}", t) for t in tables]
 
-    def review(self) -> dict[str, Any]:
+    def review(self, principal_id: str = "") -> dict[str, Any]:
         """The source review of the active generation for the "Confirm data" page: {"open", "fingerprint", "columns": [(column,
-        current tag, proposed tag)], "bindings": [(pack field, table.column)]}. Names and tags only; an entry that names a hidden
-        table, column or field is left out."""
+        current tag, proposed tag)], "bindings": [(pack field, table.column)], "undecided": [column name, or "" when this admin has
+        no right to it]}. Names and tags only; an entry that names a hidden table, column or field is left out of "columns" and
+        "bindings" (the button does not confirm it); such a column is listed under "undecided" and stays hidden."""
         generation = self.store.active_generation()
         if generation is None:
-            return {"open": False, "fingerprint": "", "columns": [], "bindings": []}
+            return {"open": False, "fingerprint": "", "columns": [], "bindings": [], "undecided": []}
         review = src_review.read_reviews(self.store, generation).get(self.source_id) or {}
         with self.store.reader_for(generation) as reader:
             accepted = src_review.accepted(reader.read_items(), self.source_id)
-        hidden = {km.normalize_hidden_name(str(n)) for n in kb.read_hidden_names(self.store, generation)}
-
-        def shown(*names: str) -> bool:
-            return not any(km.normalize_hidden_name(part) in hidden for name in names for part in re.split(r"[./]", str(name)) if part)
-
+        visible, places = src_review.on_page(review, kb.read_hidden_names(self.store, generation))
         tags = kref.read_column_tags(self.store, generation, self.source_id)
-        columns = [(path, tags.get(path, kref.TAG_UNCHECKED), str(tag)) for path, tag in sorted((review.get("columns") or {}).items())
-                   if shown(path)]
-        bindings = [(field, str(place)) for field, place in sorted((review.get("bindings") or {}).items()) if shown(field, place)]
+        columns = [(path, tags.get(path, kref.TAG_UNCHECKED), tag) for path, tag in visible.items()]
+        undecided = [path if self._may_see(principal_id, path) else ""
+                     for path in sorted(review.get("columns") or {}) if path not in visible]
         fingerprint = str(review.get("fingerprint", ""))
         return {"open": bool(review) and accepted.get("fingerprint") != fingerprint, "fingerprint": fingerprint,
-                "columns": columns, "bindings": bindings}
+                "columns": columns, "bindings": list(places.items()), "undecided": undecided}
+
+    def _may_see(self, principal_id: str, path: str) -> bool:
+        """The rights rules decide, as for any reading: path "schema.table/column" of this source. No gate = nobody may."""
+        table, _, column = path.rpartition(kref.COLUMN_PATH_SEPARATOR)
+        resource = "/".join((self.source_id, *table.split(".", 1), column))
+        return self._gate is not None and self._gate.check(principal_id, (resource,)).allowed
+
+    def confirm(self, fingerprint: str) -> str:
+        """THE same call as --confirm-review (`confirm_source_review`), on the app's own store: "confirmed" or a message id."""
+        return confirm_source_review(self._svc, store=self.store, source_id=self.source_id, expected_fingerprint=fingerprint)
 
 
 def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore, config: EngineConfig,
@@ -387,10 +410,6 @@ def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore
                                                                         *entrypoint.current_hidden_names()))
     admin = AdminKnowledge(store, source.source_id, config_service, gate=gate, model_provider=engine._catalogue_for)
     return engine, entrypoint, admin
-
-    def confirm(self, fingerprint: str) -> str:
-        """THE same call as --confirm-review (`confirm_source_review`), on the app's own store: "confirmed" or a message id."""
-        return confirm_source_review(self._svc, store=self.store, source_id=self.source_id, expected_fingerprint=fingerprint)
 
 
 class AppStatus:
@@ -461,11 +480,14 @@ class WebServer:
         self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status,
                                   bootstrap=parts.bootstrap if parts.first_run else None, admin=parts.admin,
                                   sources=source_controller)
+        # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
+        self._listener = parts.egress.open_web_listener(parts.port)
 
     def serve(self) -> None:
-        self._web.serve(self.app, self._parts.port, self._parts.host)
+        self._web.serve(self.app, self._parts.port, self._parts.host, listener=self._listener)
 
     def shutdown(self) -> None:
+        self._listener.close()  # uvicorn stops on Ctrl+C and returns from serve()
         wait_seconds = float(self._parts.config_service.engine_setting("app_main", "build_shutdown_wait_seconds")["default"])
         self._source_controller.stop_and_wait(wait_seconds)
         self._parts.answers.close_engines()
@@ -742,6 +764,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             step_done(step)
         except Exception as exc:
             _LOG.error("start_failed step=%s error_type=%s", step, type(exc).__name__)
+            if isinstance(exc, WatchdogFailureError):
+                _LOG.error("%s", exc)  # the network lock's own halt message (no data in it)
             return 1
         try:
             server.serve()

@@ -26,6 +26,13 @@ _SQLITE = "sqlite"
 _PARENT_DIRECTORY_SEGMENT = ".."
 
 
+# message ids of the catalogue (the texts themselves live in the strings file)
+MSG_NEED_SOURCE = "MSG-REP-CLI-need-source"
+MSG_FILE_MISSING = "MSG-REP-CLI-file-missing"
+MSG_SERVER_LOCKED = "MSG-REP-CLI-locked"
+MSG_SERVER_NOT_LOCAL = "MSG-REP-CLI-not-local"
+
+
 class SourceRefused(RuntimeError):
     """No usable source in the settings; carries a message id of the existing catalogue."""
 
@@ -72,7 +79,7 @@ def _sqlite_path(raw: str, svc: ConfigService, data_root: Path | None,
                  protected_roots: Sequence[Path] = ()) -> Path:
     candidate = validate_sqlite_source_path(raw, svc, data_root=data_root, protected_roots=protected_roots)
     if not candidate.is_file():
-        raise SourceRefused("MSG-REP-CLI-file-missing")
+        raise SourceRefused(MSG_FILE_MISSING)
     return candidate
 
 
@@ -82,7 +89,7 @@ def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore
     """The configured source as a `KnowledgeSource`; refused (never a fallback) when the settings do not allow it."""
     entry = entry or configured_entry(cfg, svc)
     if entry is None:
-        raise SourceRefused("MSG-REP-CLI-need-source")
+        raise SourceRefused(MSG_NEED_SOURCE)
     sid = source_id_of(entry)
     if str(entry.get("dialect") or "") == _SQLITE:
         path = _sqlite_path(str(entry["database"]), svc, data_root, protected_roots)
@@ -93,9 +100,9 @@ def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore
 
         return kb.KnowledgeSource(sid, connect_file)
     if not (cfg.get("sources.sql_server_enabled") and cfg.get("sources.python_tds_enabled")):
-        raise SourceRefused("MSG-REP-CLI-locked")
+        raise SourceRefused(MSG_SERVER_LOCKED)
     if not is_loopback_server(str(entry.get("server"))):
-        raise SourceRefused("MSG-REP-CLI-not-local")
+        raise SourceRefused(MSG_SERVER_NOT_LOCAL)
     username = str(entry.get("username") or "")
     credential_id = str(entry.get("credential_id") or sid)
     service_name = str(svc.engine_setting("discovery_report", "keyring_service")) + ":" + credential_id

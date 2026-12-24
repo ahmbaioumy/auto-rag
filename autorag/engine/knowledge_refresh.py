@@ -523,6 +523,38 @@ class DefaultFreshnessPolicy:
 
 _SCOPE_NAME_KEYS = ("field", "column", "measure", "dimension")
 _SCOPE_JOIN_KEY = "source_id"
+_LINK_SOURCES = frozenset({"declared_fk", "inference", "view_sql"})  # join_evidence's own labels
+
+
+def _relation_column_lists(
+    items: Sequence[km.KnowledgeItem], structure: discovery.Snapshot | None, hidden_names: Collection[str]
+) -> dict[str, dict[str, list[str]]]:
+    """The column lists of each relationship item whose names are all columns of their own table in `structure`. A name on the
+    hide list is accepted there only when its hiding comes from a sensitive column of ANOTHER table; a column that is
+    sensitive in its own table, or hidden by name alone, is refused (MSG-PRV-01)."""
+    if structure is None:
+        return {}
+    tables = {f"{t.schema_name}.{t.name}": {c.name: c.sensitive for c in t.columns} for t in structure.tables}
+    hidden = {km.normalize_hidden_name(n) for n in hidden_names}
+    sensitive_names = {km.normalize_hidden_name(c.name) for t in structure.tables for c in t.columns if c.sensitive}
+    out: dict[str, dict[str, list[str]]] = {}
+    for item in items:
+        if item.kind != km.SOURCE_KIND_RELATION:
+            continue
+        for side, key in (("from", "from_cols"), ("to", "to_cols")):
+            columns = tables.get(str(item.content.get(side)), {})
+            names = item.content.get(key)
+            if not isinstance(names, (list, tuple)) or not all(isinstance(n, str) and n in columns for n in names):
+                continue  # not proven column names: the usual rules judge the item
+            for name in names:
+                low = km.normalize_hidden_name(name)
+                if columns[name] or (low in hidden and low not in sensitive_names):
+                    raise item_gate.GateRefused(item_gate.MSG_REFUSED)
+            out.setdefault(item.item_id, {})[key] = list(names)
+        sources = item.content.get("sources")  # how the link was found: the app's own words, a flat list beside the column lists
+        if item.item_id in out and isinstance(sources, list) and all(s in _LINK_SOURCES for s in sources):
+            out[item.item_id]["sources"] = list(sources)
+    return out
 
 
 @contextmanager
@@ -533,7 +565,7 @@ def source_operation_lock(store: ks.KnowledgeStore):
 
 
 def _split_ready_items(
-    items: Sequence[km.KnowledgeItem], hidden_names: Collection[str]
+    items: Sequence[km.KnowledgeItem], hidden_names: Collection[str], column_lists: Mapping[str, Mapping[str, Sequence[str]]] | None = None
 ) -> tuple[list[km.KnowledgeItem], frozenset[str], list[tuple[str, Any]]]:
     """Take the values of hidden fields out of ready-made items, wherever they sit (content, nested, scope).
 
@@ -550,7 +582,8 @@ def _split_ready_items(
     withheld: list[tuple[str, Any]] = []
     out: list[km.KnowledgeItem] = []
     for item in items:
-        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names, known | frozenset(item.grain.keys)):
+        proven = frozenset(km.normalize_hidden_name(n) for names in (column_lists or {}).get(item.item_id, {}).values() for n in names)
+        if sensitive.has_hidden_table_form(item.content, item.scope, hidden_names, known | frozenset(item.grain.keys) | proven):
             raise item_gate.GateRefused(item_gate.MSG_REFUSED)
         about = sensitive.about_hidden_field(item.content, item.scope, hidden_names)
         keep_text = sensitive.is_definition_source(item.source)
@@ -745,7 +778,7 @@ class RefreshCoordinator:
             try:
                 proof = self._binding_prover(source_id, snapshot)
             except Exception as exc:  # never a number on an old proof: the entries are withdrawn at publish instead
-                _LOG.error("binding_proof_not_measured source=%s err=%s", source_id, type(exc).__name__)
+                _LOG.error("binding_proof_not_measured source=%s,err=%s", source_id, type(exc).__name__)
                 proof = None
         return dataclasses.replace(cap, structure=discovery.without_values(snapshot), proof=proof)
 
@@ -1352,6 +1385,7 @@ class RefreshCoordinator:
                         raise ks.StoreRefusedError(_MSG_PRIVACY)
             # SQL captures were split row by row already; ready-made items are split here, before storage.
             captured: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
+            column_lists: dict[str, dict[str, dict[str, list[str]]]] = {}  # per source: proven relationship columns
             records: dict[str, dict[str, Any]] = {}  # per source: salted digests of the withheld values (memory only)
             safe_items: list[km.KnowledgeItem] = []
             judged_items: list[km.KnowledgeItem] = []  # same items before the hidden names are removed
@@ -1369,7 +1403,9 @@ class RefreshCoordinator:
                     hidden_field_names[source_id] = [
                         name for name in raw_fields if km.normalize_hidden_name(name) in hide_now
                     ]
-                    own, ready_selected, ready_withheld = _split_ready_items(own, hide_now)
+                    scanned = next((cap.structure for cap in mine), None)
+                    column_lists[source_id] = _relation_column_lists(own, scanned, hide_now)
+                    own, ready_selected, ready_withheld = _split_ready_items(own, hide_now, column_lists[source_id])
                     used, selected, withheld = used & hide_now, selected | ready_selected, withheld + list(ready_withheld)
                 captured[source_id] = (used, selected, withheld)
                 # GATE IN: the one checkpoint before storage. Neither the value nor the NAME of a hidden field stays in an
@@ -1379,7 +1415,8 @@ class RefreshCoordinator:
                 )
                 records[source_id] = record
                 judged_items.extend(own)
-                safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=hide_now, record=record))
+                safe_items.extend(item_gate.gate_in(own, source_id=source_id, hidden_names=hide_now, record=record,
+                                                    column_lists=column_lists.get(source_id)))
             other_new = [i for i in new_items if item_owner(i, sql_now) not in updated_ids]
             safe_items.extend(item_gate.gate_in(other_new, source_id="", hidden_names=hide_now, record=None))
             judged_items.extend(other_new)

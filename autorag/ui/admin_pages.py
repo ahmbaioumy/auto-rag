@@ -1,4 +1,4 @@
-"""Admin pages (WO-APP8 A3, A4): users and rights; "Confirm data" (the open source review, confirmed with one button). Only administrators, only from this computer (127.0.0.1).
+"""Admin pages (WO-APP8 A3, A4): users and rights; "Confirm data" (the open source review, confirmed with one button). Only administrators, only from this computer (loopback address).
 
 Every route, GET and POST, runs the same guard in this order: this computer -> signed in (else the sign-in page) -> for a POST
 the body size, same origin and CSRF token -> administrator role. Every change writes one audit row (`AuthStore.audit_admin_action`:
@@ -131,23 +131,27 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
         _t(ctx, "UI-ADMIN-RIGHTS"), no_data, "".join(rights))
 
 
-def _data_body(ctx: AdminContext, request: Request) -> str:
+def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     """The open source review in simple words: each column with what it is now and what is proposed, each proposed binding, and
     one button. Names and tags only, never a value (hidden entries are left out by AdminKnowledge.review)."""
     if ctx.knowledge is None:
         return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-NO-DATA"))
-    review = ctx.knowledge.review()
+    review = ctx.knowledge.review(principal)
+    undecided = "".join("<li>{}</li>".format(_escape(path) if path else _t(ctx, "UI-ADMIN-PROTECTED-COLUMN", number=number))
+                        for number, path in enumerate(review["undecided"], 1))
+    if undecided:  # not part of the button: these stay hidden from users and from the AI
+        undecided = "<h2>{}</h2><p>{}</p><ul>{}</ul>".format(_t(ctx, "UI-ADMIN-DECIDE"), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
     if not review["open"]:
-        return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-DATA-NOTHING"))
+        return "<h1>{}</h1><p>{}</p>{}".format(_t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-DATA-NOTHING"), undecided)
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])
     columns = "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody></table>".format(
         _t(ctx, "UI-ADMIN-COLUMN"), _t(ctx, "UI-ADMIN-NOW"), _t(ctx, "UI-ADMIN-PROPOSED"), rows)
     bindings = "".join("<li>{}</li>".format(_t(ctx, "UI-ADMIN-BINDING", field=field, place=place)) for field, place in review["bindings"])
     button = form(ctx, request, "/admin/data/confirm", _hidden("fingerprint", review["fingerprint"]), "UI-ADMIN-CONFIRM")
-    return "<h1>{}</h1><p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}".format(
+    return "<h1>{}</h1><p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}".format(
         _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-DATA-WHY"), _t(ctx, "UI-ADMIN-COLUMNS"), columns, _t(ctx, "UI-ADMIN-BINDINGS"),
-        bindings, button)
+        bindings, button, undecided)
 
 
 def _csv_users(ctx: AdminContext, text: str) -> tuple[list[tuple[str, str, str]], list[str]]:
@@ -180,7 +184,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return checked
         _principal, token, _ = checked
         body = '<h1>{}</h1><ul><li><a href="/admin/users">{}</a></li><li><a href="/admin/data">{}</a></li><li><a href="/admin/sources">{}</a></li></ul>'.format(
-            _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-SOURCES"))
+            _t(ctx, "UI-ADMIN"), _t(ctx, "UI-ADMIN-USERS"), _t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-SOURCES-PAGE"))
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result
@@ -303,8 +307,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
-        _principal, token, _ = checked
-        result = ctx.page(await run_in_threadpool(_data_body, ctx, request), 200)
+        principal, token, _ = checked
+        result = ctx.page(await run_in_threadpool(_data_body, ctx, request, principal), 200)
         ctx.keep_session(result, token)
         return result
 

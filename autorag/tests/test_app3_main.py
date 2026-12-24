@@ -14,7 +14,7 @@ from typing import Any
 
 from autorag import app_main
 from autorag.engine.auth_store import InMemoryVault
-from autorag.engine.config import ConfigService
+from autorag.engine.config import SETTINGS_LOCK, ConfigService
 from autorag.testsupport import g3_netguard
 
 
@@ -78,6 +78,9 @@ class AppMainTests(unittest.TestCase):
         self.assertTrue(server.parts.first_run)
         self.assertEqual(server.parts.host, "127.0.0.1")
         self.assertEqual(self.log, ["serve", "shutdown"])
+        # the chat page refuses a stored answer without these two (one rights state per page): the real start has both
+        self.assertIsNotNone(server.parts.answers.rights_epoch())
+        self.assertIs(server.parts.answers.coordination_lock(), SETTINGS_LOCK)
         token_file = self.root / str(self.svc.engine_setting("app_main", "first_admin_token_file"))
         self.assertTrue(token_file.exists())
         secret = token_file.read_text(encoding="utf-8")
