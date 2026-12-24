@@ -368,6 +368,7 @@ def _edge_item(
     if refs:
         content.pop("rel_id")
         content["hidden_refs"] = refs
+        content["hidden_rel_id"] = edge.rel_id
     else:
         content["from_cols"] = list(edge.from_cols)
         content["to_cols"] = list(edge.to_cols)

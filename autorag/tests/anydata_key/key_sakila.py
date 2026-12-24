@@ -1,0 +1,42 @@
+"""KEY, NOT FOR BUILDERS. Sakila (film rental)."""
+from autorag.tests.anydata_key import q
+
+EXTRA_TRUE_LINKS: list[tuple[str, str, str, str]] = []
+ADDITIVITY = {("payment", "amount"): "additive", ("film", "rental_rate"): "non-additive", ("film", "replacement_cost"): "non-additive",
+              ("film", "length"): "non-additive", ("film", "rental_duration"): "non-additive"}
+QUESTIONS = [
+    q("q01", "Total payments", "payment", "SUM(<payment.amount>)", "SELECT SUM(amount) FROM payment", meas=(("payment", "amount"),)),
+    q("q02", "Payments per customer country", "payment", "<country.country>, SUM(<payment.amount>)",
+      "SELECT co.country, SUM(p.amount) FROM payment p JOIN customer cu ON cu.customer_id=p.customer_id JOIN address a ON a.address_id=cu.address_id JOIN city ci ON ci.city_id=a.city_id JOIN country co ON co.country_id=ci.country_id GROUP BY co.country",
+      tables=("customer", "address", "city", "country"), group="<country.country>", meas=(("payment", "amount"),),
+      links=(("payment", "customer_id", "customer", "customer_id"), ("customer", "address_id", "address", "address_id"),
+             ("address", "city_id", "city", "city_id"), ("city", "country_id", "country", "country_id"))),
+    q("q03", "Films per category", "film_category", "<category.name>, COUNT(<film_category.film_id>)",
+      "SELECT c.name, COUNT(fc.film_id) FROM film_category fc JOIN category c ON c.category_id=fc.category_id GROUP BY c.name",
+      tables=("category",), group="<category.name>", links=(("film_category", "category_id", "category", "category_id"),)),
+    q("q04", "Rentals per store", "rental", "<store.store_id>, COUNT(<rental.rental_id>)",
+      "SELECT s.store_id, COUNT(r.rental_id) FROM rental r JOIN inventory i ON i.inventory_id=r.inventory_id JOIN store s ON s.store_id=i.store_id GROUP BY s.store_id",
+      tables=("inventory", "store"), group="<store.store_id>",
+      links=(("rental", "inventory_id", "inventory", "inventory_id"), ("inventory", "store_id", "store", "store_id"))),
+    q("q05", "Revenue per film category", "payment", "<category.name>, SUM(<payment.amount>)",
+      "SELECT c.name, SUM(p.amount) FROM payment p JOIN rental r ON r.rental_id=p.rental_id JOIN inventory i ON i.inventory_id=r.inventory_id JOIN film_category fc ON fc.film_id=i.film_id JOIN category c ON c.category_id=fc.category_id GROUP BY c.name",
+      tables=("rental", "inventory", "film", "film_category", "category"), group="<category.name>", meas=(("payment", "amount"),),
+      links=(("payment", "rental_id", "rental", "rental_id"), ("rental", "inventory_id", "inventory", "inventory_id"),
+             ("inventory", "film_id", "film", "film_id"), ("film_category", "film_id", "film", "film_id"),
+             ("film_category", "category_id", "category", "category_id"))),
+    q("q06", "Actors per film", "film_actor", "<film.title>, COUNT(<film_actor.actor_id>)",
+      "SELECT f.title, COUNT(fa.actor_id) FROM film_actor fa JOIN film f ON f.film_id=fa.film_id GROUP BY f.title",
+      tables=("film",), group="<film.title>", links=(("film_actor", "film_id", "film", "film_id"),)),
+    q("q07", "Average rental rate per rating", "film", "<film.rating>, AVG(<film.rental_rate>)",
+      "SELECT rating, AVG(rental_rate) FROM film GROUP BY rating", group="<film.rating>", meas=(("film", "rental_rate"),)),
+    q("q08", "Payments per staff member", "payment", "<staff.staff_id>, SUM(<payment.amount>)",
+      "SELECT s.staff_id, SUM(p.amount) FROM payment p JOIN staff s ON s.staff_id=p.staff_id GROUP BY s.staff_id",
+      tables=("staff",), group="<staff.staff_id>", meas=(("payment", "amount"),), links=(("payment", "staff_id", "staff", "staff_id"),)),
+    q("q09", "Rentals per customer city", "rental", "<city.city>, COUNT(<rental.rental_id>)",
+      "SELECT ci.city, COUNT(r.rental_id) FROM rental r JOIN customer cu ON cu.customer_id=r.customer_id JOIN address a ON a.address_id=cu.address_id JOIN city ci ON ci.city_id=a.city_id GROUP BY ci.city",
+      tables=("customer", "address", "city"), group="<city.city>",
+      links=(("rental", "customer_id", "customer", "customer_id"), ("customer", "address_id", "address", "address_id"), ("address", "city_id", "city", "city_id"))),
+    q("q10", "Films per language", "film", "<language.name>, COUNT(<film.film_id>)",
+      "SELECT l.name, COUNT(f.film_id) FROM film f JOIN language l ON l.language_id=f.language_id GROUP BY l.name",
+      tables=("language",), group="<language.name>", links=(("film", "language_id", "language", "language_id"),)),
+]
