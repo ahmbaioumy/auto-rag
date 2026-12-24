@@ -21,8 +21,10 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from numbers import Number
+from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
+import sqlglot
 from sqlglot import expressions as exp
 
 from autorag.engine import answer_router as ar
@@ -48,6 +50,9 @@ MSG_NOTHING_FOUND = "MSG-KNW-01"
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
 MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_NO_DATA = "MSG-SEM-15"
+# texts in ui/strings.proposal.yaml (32-35)
+MSG_OR, MSG_WHOSE_FILTER, MSG_AVERAGE_OF_AVERAGES, MSG_FILLED_IN = "MSG-SEM-32", "MSG-SEM-33", "MSG-SEM-34", "MSG-SEM-35"
+_PROPOSED = Path(__file__).resolve().parent.parent / "ui" / "strings.proposal.yaml"
 MSG_NO_LATEST = "MSG-SEM-19"  # a latest/now question and no period applied: no number
 MSG_UNCONFIRMED = "MSG-KNW-04"  # {subject}: "... nobody has confirmed it. Ask your admin to confirm it." (nearest kit text)
 _SCOPE, _NO_FILTERS, _ALL_DATES, _DEFAULT_PERIOD = "MSG-SEM-11", "MSG-SEM-12", "MSG-SEM-13", "MSG-SEM-14"
@@ -180,8 +185,11 @@ def _fieldless_text(message_id: str) -> str:
     """The catalogue text of an id when it needs no field; "" for an id that is not in the catalogue or needs fields."""
     try:
         text = get_message(message_id)
-    except Exception:  # an id outside the catalogue: no text, the id itself is still returned and audited
-        return ""
+    except Exception:  # not in the kit's catalogue: the proposal file, else no text (the id itself is still returned and audited)
+        try:
+            text = str(ConfigService._read_yaml_dict(_PROPOSED, "strings").get(message_id) or "")  # noqa: SLF001
+        except Exception:
+            return ""
     return "" if "{" in text else text
 
 
@@ -896,6 +904,7 @@ class AnswerEngine:
                                refused_words=tuple(cleaned)))
         if rest.signs:  # "%", "/", ":", "-", an invisible character ...: refused, never read past
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+        self._refuse_unclear_combination(route, question, specs, filters, call)
         if not av.qualifiers_ok(
             question, period=span, filters=tuple(applied.items()), known_values=values, names=names,
         ):
@@ -914,6 +923,8 @@ class AnswerEngine:
             if tables and not self._gate.check(principal_id, self._table_paths(tables)).allowed:
                 raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
             referenced |= tables
+        for spec in specs:  # after the rights check: only a user who may read the measure learns why it is not answered
+            self._refuse_unsafe_formula(route.kind, spec)
         call.resources = tuple(dict.fromkeys([*call.resources, *self._table_paths(referenced)]))
         builds = []
         for spec in sorted(specs, key=lambda m: route.metrics.index(m.metric_id)):
@@ -965,6 +976,32 @@ class AnswerEngine:
         spans += language.phrase_spans(question, [w for w in lang.latest_words if " " in w], spans)  # "most recent", "so far"
         return language.rest_of(language.blank(question, spans), words=(*lang.filler_words, *lang.document_words, *lang.latest_words),
                                 signs=lang.filler_signs)
+
+    def _refuse_unclear_combination(self, route: ar.Route, question: str, specs: Sequence[mb.MetricSpec],
+                                    filters: tuple[mg.Filter, ...], call: _Call) -> None:
+        """Names joined by "or" are never read as "and"; with several measures a member name is applied to all of them only when it
+        stands after the last measure ("a and b for X")."""
+        lang = language.load()
+        left = language.blank(question, [*call.consumed, *language.phrase_spans(question, route.identifiers, call.consumed)])
+        if re.search(rf"(?<!\w)(?:{lang.alternatives(lang.alternative_words)})(?!\w)", left, re.IGNORECASE):
+            raise _Stop(Answer(route.kind, message_id=MSG_OR))
+        if len(specs) < 2:
+            return
+        measures = language.phrase_spans(question, [alias for spec in specs for alias in spec.aliases])
+        members = language.phrase_spans(question, [str(f.value) for f in filters], measures)
+        if measures and members and min(start for start, _ in members) < max(end for _, end in measures):
+            raise _Stop(Answer(route.kind, message_id=MSG_WHOSE_FILTER))
+
+    def _refuse_unsafe_formula(self, kind: str, spec: mb.MetricSpec) -> None:
+        """AVG over a value that is not declared addable may be an average of averages (unknown counts as not addable); COALESCE
+        around a total or a division shows a number where there is no data."""
+        tree = sqlglot.parse_one(spec.formula)
+        unaddable = {name.casefold() for m in self._catalogue.model.measures if m.additivity.startswith("non_additive")
+                     for name in (m.id, m.column)}
+        if any(column.name.casefold() in unaddable for avg in tree.find_all(exp.Avg) for column in avg.find_all(exp.Column)):
+            raise _Stop(Answer(kind, message_id=MSG_AVERAGE_OF_AVERAGES))
+        if any(filled.find(exp.AggFunc, exp.Div) is not None for filled in tree.find_all(exp.Coalesce)):
+            raise _Stop(Answer(kind, message_id=MSG_FILLED_IN))
 
     def _dimension_words(self) -> list[str]:
         """The words that name a dimension: its id (also spoken with spaces) and the pack's dimension terms and synonyms."""

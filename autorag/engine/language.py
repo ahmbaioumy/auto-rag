@@ -22,7 +22,7 @@ _VERSION_KEY = "version"
 _LISTS = ("latest_words", "grouping_words", "grouping_exceptions", "filler_words", "filler_signs", "document_words", "magnitude_words", "months",
           "months_capitalised_only", "month_abbreviations", "weekdays", "relative_words", "relative_prefixes", "relative_units",
           "count_nouns", "qualifier_words", "article_words", "percent_words", "joiner_words", "assignment_words", "describing_words", "english_words", "foreign_words", "foreign_marks",
-          "measure_reference_words", "definition_words", "all_scope_words")
+          "measure_reference_words", "definition_words", "all_scope_words", "alternative_words")
 _MAPS = ("time_units", "currencies", "range_words", "meaning_question_words")
 _NUMBER_LISTS = ("units", "tens", "scales", "ambiguous")
 _REFUSAL = "refusal_words"
@@ -69,6 +69,7 @@ class Language:
     measure_reference_words: tuple[str, ...]
     definition_words: tuple[str, ...]
     all_scope_words: tuple[str, ...]  # "overall", "company-wide": refused beside a number that carries a filter (audit 52)
+    alternative_words: tuple[str, ...]  # "or": refused in a number question, no either-of join is built
     units: tuple[str, ...]  # zero .. nineteen, in order: the position is the value
     tens: tuple[str, ...]  # twenty .. ninety, in order: (position + 2) * 10
     scales: tuple[str, ...]  # hundred, thousand

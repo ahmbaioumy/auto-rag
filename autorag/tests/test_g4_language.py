@@ -34,6 +34,7 @@ _RAW = {
     "measure_reference_words": ["for"],
     "definition_words": ["definition", "define", "meaning", "means"],
     "all_scope_words": ["overall"],
+    "alternative_words": ["or"],
     "count_nouns": ["ticket", "contact"],  # fix4: "contact" was missing, so the "per answered contact" case could never hold
     "qualifier_words": ["for"],
     "article_words": ["the"],

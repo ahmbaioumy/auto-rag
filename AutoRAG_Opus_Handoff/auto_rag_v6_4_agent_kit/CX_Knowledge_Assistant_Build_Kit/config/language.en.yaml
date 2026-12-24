@@ -77,6 +77,8 @@ count_nouns: ["ticket", "call", "contact", "agent", "case", "response", "row"]
 # joins the parts of a spelled number.
 qualifier_words: ["for", "in", "at"]
 # Words that claim the WHOLE population (audit 52). A number with a filter (one site, one team) never stands beside them.
+# Between two names these ask for either one; no such join is built, so the question is refused (never read as "and").
+alternative_words: ["or"]
 all_scope_words: ["overall", "total", "in total", "all sites", "across all sites", "company-wide", "companywide", "whole company",
   "altogether"]
 article_words: ["the", "a", "an"]
