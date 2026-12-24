@@ -365,6 +365,9 @@ join_evidence:
 
 answer:
   max_empty_value_share: 0.05
+  # Topic: answers. Plain name: "Days to look back for missing items of a balance". Default 31, recommended 31, range 1-366.
+  # A balance answer compares the items of its day with every item that had a row in this many days before (n10 point F).
+  stock_lookback_days: 31
   suggested_measure_limit: 5
 
 answer_model:
