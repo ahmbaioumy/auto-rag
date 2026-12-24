@@ -149,6 +149,7 @@ messages:
   MSG-SQL-30: "SQL identifier '{ident}' contains leading/trailing whitespace or control characters and is forbidden."
   MSG-SQL-31: "SQLite query aborted or timed out; read-only enforcement failed."
   MSG-SQL-32: "Non-loopback SQL Server target '{server}' refused: OWNER-SQL-02 company-network proof is required and not verified."
+  MSG-SQL-33: "SQLite source refused (server '{server}'): set server to 'local', leave port, user name and password empty, and give the full path of a database file on a drive of this computer."
   MSG-EGR-11: "Outbound operation refused: EgressGuard is halted ({state})."
   MSG-EGR-12: "EgressGuard watchdog is already running."
   MSG-EGR-13: "not in allowed_system_pids"

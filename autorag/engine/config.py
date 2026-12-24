@@ -619,7 +619,7 @@ class ConfigService:
                     )
                 )
             if item.dialect == "sqlite" and not _is_local_sqlite_file(item):
-                raise ConfigError(self.get_message("MSG-SQL-32", server=item.server))
+                raise ConfigError(self.get_message("MSG-SQL-33", server=item.server))
             if item.dialect != "sqlite" and not is_loopback_server(item.server) and not is_owner_sql_02_verified(self):
                 raise ConfigError(self.get_message("MSG-SQL-32", server=item.server))
 
