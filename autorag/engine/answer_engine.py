@@ -93,6 +93,7 @@ _ADDITIVE_FNS = frozenset({_COUNT_FN, "SUM", "AVG"})
 _STRICT_FN = "SUM"  # COUNT mixed with SUM/AVG: stated as SUM, so EVERY column read must be plain (the stricter rule)
 _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
 _GROUP_ORIGIN = "GROUP"  # origin of a group label column: no aggregate, the class of its company column decides
+_STAND_IN = "-"  # the resource of the one rights read when the catalogue has no waiting measure and no source (never allowed)
 _ADMIN_KEY = "message_id"
 # refusal ids whose catalogue text takes no field
 _PLAIN = frozenset({"MSG-ACC-01", "MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08", MSG_BREAKDOWN,
@@ -127,7 +128,7 @@ class Catalogue:
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
     model_fingerprint: str = ""  # M1: sha256 of the answer model; part of the answer cache key
     # (word, measure name) of measures that wait for the admin's source review (WO-APP5 2): asked = MSG-KNW-04, never a number
-    pending_terms: tuple[tuple[str, str], ...] = ()
+    pending_terms: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # (word, measure name, ACL paths of every table it depends on)
 
 
 @dataclass(frozen=True)
@@ -270,6 +271,7 @@ class _Call:
     """What one answer call learned along the way and must still audit, whatever the outcome."""
 
     left_out: int = 0
+    resources: tuple[str, ...] = ()  # n10 point H (from app-join): the tables a waiting measure depends on
     members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
     group_by: tuple[str, ...] = ()
     today_requested: bool = False
@@ -453,13 +455,24 @@ class AnswerEngine:
                 call.left_out, call.members, call.consumed, call.masked = 0, (), [], []
         raise _Stop(Answer(ar.REFUSAL, message_id=pg.MSG_CHANGED))
 
-    def _waiting(self, kind: str, question: str) -> Answer | None:
-        """A measure the question names that waits for the admin's confirmation of the source review: MSG-KNW-04 with its name."""
-        for term, name in self._catalogue.pending_terms:
-            if re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", question, re.IGNORECASE):
-                shown = language.load().show_words([self._clean(name)], lambda text: text)
-                return Answer(kind, message_id=MSG_UNCONFIRMED, message=get_message(MSG_UNCONFIRMED, subject=shown))
-        return None
+    def _waiting(self, kind: str, question: str, principal_id: str, call: _Call) -> Answer | None:
+        """A measure the question names that waits for the admin's confirmation of the source review: MSG-KNW-04 with its name,
+        ONLY for a user with rights on every table it depends on (mb.dependencies of the proposed binding). For anybody else None:
+        the question goes on exactly like one with an unknown word (the measure is not in the answerable list), so id, text and
+        audit record are the same. Exactly ONE rights read for every question, whether a waiting word is in it or not (the same
+        work for both replies). The reply carries those tables as its resources (B1). (n10 point H: taken over from app-join.)"""
+        cat = self._catalogue
+        found = [(term, name, tables) for term, name, tables in cat.pending_terms
+                 if re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", question, re.IGNORECASE)]
+        found.sort(key=lambda entry: -len(entry[0]))  # the longest (most exact) waiting word decides
+        tables = found[0][2] if found else ()
+        stand_in = next((t for _, _, t in cat.pending_terms if t), ()) or (cat.source_id or _STAND_IN,)
+        allowed = self._gate.check(principal_id, tables or stand_in).allowed  # always read, even without a waiting word
+        if not found or not tables or not allowed:
+            return None
+        call.resources = tuple(tables)
+        shown = language.load().show_words([self._clean(found[0][1])], lambda text: text)
+        return Answer(kind, message_id=MSG_UNCONFIRMED, message=get_message(MSG_UNCONFIRMED, subject=shown), resources=tuple(tables))
 
     def _nothing_found(self, kind: str, question: str, principal_id: str) -> Answer:
         """The refusal never repeats the question, so a forbidden measure cannot be distinguished from an unknown one."""
@@ -552,7 +565,7 @@ class AnswerEngine:
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call,
                 generation: int | None = None) -> Answer:
         self._tls.probe_rows = {}  # n9: probe rows of THIS answer attempt only
-        waiting = self._waiting(ar.REFUSAL, question)  # a measure that waits for the admin's source review (WO-APP5 2): never
+        waiting = self._waiting(ar.REFUSAL, question, principal_id, call)  # a measure that waits for the admin's source review (WO-APP5 2): never
         if waiting is not None:  # routed (it is not in the measure list), never "unknown word"; the same text for every user
             raise _Stop(waiting)
         first = self._route(question, ())  # language and parameter refusals need no read at all
