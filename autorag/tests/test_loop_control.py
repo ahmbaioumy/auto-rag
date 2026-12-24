@@ -1427,20 +1427,20 @@ class Loopsafe6RegressionTests(unittest.TestCase):
 
     def test_restricted_mapping_keys_and_catalogue_ids_are_neutralized(self) -> None:
         _world, box = self._box()
-        box.s.restricted_names = ("secret",)
+        box.s.restricted_names = ("lockedname",)
         loop = al.AnswerLoop(box.e, Scripted())
-        safe = loop._safe_value({"SECRET_dimension": "visible"}, box)
-        self.assertNotIn("secret", json.dumps(safe).casefold())
+        safe = loop._safe_value({"LOCKEDNAME_dimension": "visible"}, box)
+        self.assertNotIn("lockedname", json.dumps(safe).casefold())
         catalogue = loop._inline_catalogue(box, al.LoopSettings.from_config(box.e._config, box.e._service).inline_catalogue_max)
         self.assertIsNotNone(catalogue)
-        self.assertNotIn("secret", json.dumps(catalogue).casefold())
+        self.assertNotIn("lockedname", json.dumps(catalogue).casefold())
         box.s.restricted_names = ("QA",)
         neutral_catalogue = loop._inline_catalogue(box, al.LoopSettings.from_config(box.e._config, box.e._service).inline_catalogue_max)
         self.assertIn("visible-measure", json.dumps(neutral_catalogue))
         safe_measure = loop._safe_value({"measure": "QA"}, box)
         self.assertIn("visible-measure", json.dumps(safe_measure))
-        neutral = box.public_id("measure", "SECRET_measure")
-        self.assertNotIn("secret", neutral.casefold())
+        neutral = box.public_id("measure", "LOCKEDNAME_measure")
+        self.assertNotIn("lockedname", neutral.casefold())
 
     def test_swapped_compare_periods_are_normalized_to_time_order(self) -> None:
         _world, box = self._box()
