@@ -810,6 +810,19 @@ auto_build:
     recommended: 3
     group: auto_build
     tier: Advanced
+  min_numeric_text_key_conversion_share:
+    type: float
+    default: 0.99
+    range:
+    - 0.99
+    - 1.0
+    screen: Knowledge > Build > Advanced
+    help: Minimum share of non-empty text key values that must be canonical digits before text-to-integer links are compared; they remain questions.
+    admin_label: Minimum numeric text key conversion share
+    description: Minimum share of non-empty text key values that must be canonical digits before text-to-integer links are compared; they remain questions.
+    recommended: 0.99
+    group: auto_build
+    tier: Advanced
   sample_coverage_max_share:
     type: float
     default: 0.2

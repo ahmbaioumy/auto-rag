@@ -575,6 +575,35 @@ class AnswerEngine:
         claims: list[av.ClaimRecord] = []
         for spec, built in builds:
             rows = self._connector.execute_query(built.decision.sql(self._connector.dialect))
+            failed_guards = [
+                key[len(mg.MEASURED_KEY_DUPLICATE_PREFIX):]
+                for row in rows for key, value in row.items()
+                if key.startswith(mg.MEASURED_KEY_DUPLICATE_PREFIX) and bool(value)
+            ]
+            if failed_guards:
+                links = [
+                    link for link in self._catalogue.model.links
+                    if link.parent_key_origin == "measured" and link.rel_id in failed_guards
+                ]
+                missing = "; ".join(
+                    f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
+                    for link in links
+                )
+                first = links[0] if links else None
+                child_table = first.child_table if first is not None else "the source"
+                parent_table = first.parent_table if first is not None else "the parent table"
+                text = get_message(
+                    mg.MSG_LINK_UNCONFIRMED, metric=spec.name or spec.metric_id, other=parent_table,
+                    table_a=child_table, table_b=parent_table,
+                )
+                raise _Stop(Answer(
+                    ar.REFUSAL, message_id=mg.MSG_LINK_UNCONFIRMED, message=text,
+                    admin_record={
+                        _ADMIN_KEY: mg.MSG_LINK_UNCONFIRMED, "metric": spec.name or spec.metric_id,
+                        "other": parent_table, "table_a": child_table, "table_b": parent_table,
+                        "missing_link": missing,
+                    },
+                ))
             claims += av.bind(rows, metric_id=spec.metric_id, unit=spec.unit, label=spec.name or spec.metric_id, filters=applied,
                               period=span, certificate_id=built.certificate["certificate_id"])
         return claims

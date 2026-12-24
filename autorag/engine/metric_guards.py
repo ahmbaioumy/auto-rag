@@ -58,6 +58,7 @@ REASON_ROW_RATIO = "row_ratio_average"
 REASON_ROW_RATIO_TOTAL = "row_ratio_aggregate"
 REASON_FAN_OUT = "fan_out"
 REASON_LINK = "link_not_confirmed"
+MEASURED_KEY_DUPLICATE_PREFIX = "__measured_key_duplicate_"
 REASON_UNKNOWN = "unknown_name"
 REASON_CANNOT = "cannot_plan"
 REASON_PERIOD = "bad_period"
@@ -148,6 +149,8 @@ class Link:
     parent_table: str
     parent_column: str
     accepted: bool  # always given (G-3): a link is never confirmed by default
+    parent_key_origin: str | None = None
+    rel_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -410,6 +413,29 @@ class _World:
         walk(start, [], frozenset({start}))
         return found, budget[0] > 0 or len(found) > 1
 
+    def _unconfirmed_up_paths(self, start: str, goal: str) -> tuple[list[list[Link]], bool]:
+        """Find bounded upward alternatives containing at least one link the admin has not confirmed."""
+        found: list[list[Link]] = []
+        budget = [self.step_limit]
+
+        def walk(here: str, path: list[Link], seen: frozenset[str], unconfirmed: bool) -> None:
+            for link in self.up.get(here, ()):
+                if len(found) > 1 or budget[0] <= 0:
+                    return
+                if link.parent_table in seen:
+                    continue
+                budget[0] -= 1
+                candidate = [*path, link]
+                has_unconfirmed = unconfirmed or not link.accepted
+                if link.parent_table == goal:
+                    if has_unconfirmed:
+                        found.append(candidate)
+                else:
+                    walk(link.parent_table, candidate, seen | {link.parent_table}, has_unconfirmed)
+
+        walk(start, [], frozenset({start}), False)
+        return found, budget[0] > 0 or len(found) > 1
+
     def route(self, start: str, goal: str) -> tuple[str, list[Link]]:
         """How a column of `goal` is reached from rows of `start`: same, up (safe, exactly one accepted way), ambiguous (two accepted
         ways, or a search cut short: the admin must choose; M1 rule 8, never "the shortest"), down (multiplies rows), unconfirmed or
@@ -417,10 +443,22 @@ class _World:
         if start == goal:
             return "same", []
         paths, complete = self._up_paths(start, goal)
+        unconfirmed, unconfirmed_complete = self._unconfirmed_up_paths(start, goal)
+        if len(paths) > 1:
+            return "ambiguous", list(dict.fromkeys([*(path[0] for path in paths), *(path[0] for path in unconfirmed)]))
+        if paths and unconfirmed:
+            first_links = [paths[0][0], *(path[0] for path in unconfirmed)]
+            return "unconfirmed", list(dict.fromkeys(first_links))
+        if paths and not unconfirmed_complete:
+            return "unconfirmed", [paths[0][0]]
         if len(paths) == 1 and complete:
             return "up", paths[0]
         if paths:
             return "ambiguous", [path[0] for path in paths]
+        if unconfirmed:
+            return "unconfirmed", list(dict.fromkeys(path[0] for path in unconfirmed))
+        if not unconfirmed_complete:
+            return "unconfirmed", []
         if self._walk(start, goal, self.up, accepted_only=False, forward=True) is not None:
             return "unconfirmed", []
         if self._walk(start, goal, self.down, accepted_only=False, forward=False) is not None:
@@ -553,6 +591,17 @@ class _Scope:
             text = get_message(MSG_PATH_AMBIGUOUS, metric=self.metric, other=name, table_a=self.table, table_b=table)
             raise _Refusal(Decision(False, MSG_PATH_AMBIGUOUS, text, REASON_AMBIGUOUS,
                                     details=(("table_a", self.table), ("table_b", table), ("first_links", ways))))
+        if how == "unconfirmed":
+            candidates = "; ".join(
+                f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
+                for link in path
+            )
+            text = get_message(MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
+            raise _Refusal(Decision(
+                False, MSG_LINK_UNCONFIRMED, text, REASON_LINK,
+                details=(("table_a", self.table), ("table_b", table),
+                         ("candidate_links", candidates), ("missing_link", candidates)),
+            ))
         label = self.world.tables[self.table].label or ", ".join(self.world.tables[self.table].grain)
         if how == "down":
             if purpose == "group":
@@ -568,6 +617,21 @@ class _Scope:
                 expression=exp.column(link.child_column, table=world.alias_of(link.child_table)),
             )
             select = select.join(world.source(parent), on=on, join_type="left")
+        measured = [link for link in self.joins.values() if link.parent_key_origin == "measured"]
+        for index, link in enumerate(measured):
+            parent_alias = world.alias_of(link.parent_table)
+            grouped = (
+                exp.select(exp.Literal.number(1))
+                .from_(world.source(link.parent_table))
+                .group_by(exp.column(link.parent_column, table=parent_alias))
+                .having(exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1)))
+            )
+            guard = exp.Case(
+                ifs=[exp.If(this=exp.Exists(this=grouped), true=exp.Literal.number(1))],
+                default=exp.Literal.number(0),
+            )
+            suffix = link.rel_id if link.rel_id is not None else str(index)
+            select = select.select(exp.Max(this=guard).as_(MEASURED_KEY_DUPLICATE_PREFIX + suffix))
         return select
 
 
@@ -778,6 +842,7 @@ def _finish(decision: Decision, hidden_names: Collection[str], *, message_done: 
     return dataclasses.replace(
         decision, message=decision.message if message_done else hide(decision.message),
         notes=tuple(hide(n) for n in decision.notes), side_ids=tuple(hide(i) for i in decision.side_ids),
+        details=tuple((key, hide(value)) for key, value in decision.details),
     )
 
 

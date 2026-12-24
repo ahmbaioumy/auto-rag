@@ -93,6 +93,7 @@ auto_build:
   chance_overlap_alpha: 0.001
   min_key_domain_size: 20
   min_child_values_for_auto_link: 3
+  min_numeric_text_key_conversion_share: 0.99
   sample_coverage_max_share: 0.2
   query_history_enabled: true
   run_window_start: 01:00

@@ -38,7 +38,7 @@ _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 Q_LINK, Q_BINDING, Q_TIME, Q_NAME = "link", "binding", "time_column", "name"
 R_NOT_PROVEN, R_SHAPE, R_PARENT_KEY, R_COLUMN = "not_proven", "not_single_many_to_one", "parent_not_unique", "column_not_checked"
 R_NO_PROOF, R_ADMIN_UNUSABLE, R_SEVERAL_DATES, R_NAME_CLASH = "binding_not_proven", "admin_choice_not_usable", "several_date_columns", "name_clash"
-_EDGE_EVIDENCE = ("trust_level", "inclusion", "orphan_rows", "checked_rows", "chance_p")
+_EDGE_EVIDENCE = ("trust_level", "inclusion", "orphan_rows", "checked_rows", "chance_p", "parent_key_origin")
 EXACT_NAME = 100  # name_score of a column spelled exactly like the field (above any count of shared words)
 _FIELD_JOIN = ","  # one doubt over several interchangeable fields names them in one subject
 
@@ -191,23 +191,42 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     joined: set[tuple[str, str]] = set()
     for item in items:
         content = item.content
-        if item.kind != _RELATION or content.get("hidden_refs") or content.get("from") not in names or content.get("to") not in names:
+        if item.kind != _RELATION or content.get("from") not in names or content.get("to") not in names:
             continue  # a link over a hidden object is never named nor used
         child, parent = names[content["from"]][0], names[content["to"]][0]
-        child_cols, parent_cols = tuple(content.get("from_cols") or ()), tuple(content.get("to_cols") or ())
+        edge = edges.get(str(content.get("rel_id") or content.get("hidden_rel_id")))
+        child_cols = tuple(content.get("from_cols") or (edge.from_cols if edge is not None else ()))
+        parent_cols = tuple(content.get("to_cols") or (edge.to_cols if edge is not None else ()))
+        hidden_declared_proof = bool(
+            edge is not None and edge.accepted and "declared_fk" in edge.sources and edge.orphan_rows == 0
+            and all((child, c) in usable or any(col.name == c and col.sensitive and not col.unreadable and not col.not_comparable
+                                                for col in names[content["from"]][1].columns) for c in child_cols)
+            and all((parent, c) in usable or any(col.name == c and col.sensitive and not col.unreadable and not col.not_comparable
+                                                 for col in names[content["to"]][1].columns) for c in parent_cols)
+        )
+        if content.get("hidden_refs") and not hidden_declared_proof:
+            continue  # hidden objects stay out; a measured declared key may still join internally
         joined.update({(child, c) for c in child_cols} | {(parent, c) for c in parent_cols})
         decision = chosen.get((Q_LINK, item.item_id))
         if decision is not None and decision.choice == REJECT:
             continue
         if content.get("cardinality") not in _ONE_PARENT or len(child_cols) != 1 or len(parent_cols) != 1:
             reason = R_SHAPE
-        elif parent_cols not in keys.get(parent, ()):
+        elif parent_cols not in keys.get(parent, ()) and not (
+            edge is not None and edge.accepted and edge.unique_parent_key
+            and edge.parent_key_origin in {"declared", "measured"}
+        ):
             reason = R_PARENT_KEY
-        elif (child, child_cols[0]) not in usable or (parent, parent_cols[0]) not in usable:
+        elif ((child, child_cols[0]) not in usable or (parent, parent_cols[0]) not in usable) and not hidden_declared_proof:
             reason = R_COLUMN
-        elif (item.eligible and content.get("accepted") is True) or (decision is not None and decision.choice == ACCEPT
-                                                                     and not item.admin_conflict):
-            out.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=True))
+        elif (item.eligible and content.get("accepted") is True) or (
+            edge is not None and edge.accepted and edge.unique_parent_key and edge.orphan_rows == 0
+        ) or (decision is not None and decision.choice == ACCEPT and not item.admin_conflict):
+            out.append(mg.Link(
+                child, child_cols[0], parent, parent_cols[0], accepted=True,
+                parent_key_origin=edge.parent_key_origin if edge is not None else "declared",
+                rel_id=edge.rel_id if edge is not None else str(content.get("rel_id") or ""),
+            ))
             continue
         else:
             reason = R_NOT_PROVEN

@@ -68,6 +68,7 @@ class JoinEdge(BaseModel):
     accepted: bool = False
     dropped: bool = False
     unique_parent_key: bool = False
+    parent_key_origin: str | None = None
     status_text: str
     sources: list[str] = Field(default_factory=list)
     role_playing: bool = False
@@ -185,14 +186,19 @@ def _allowed_name(dialect: str, schema: str, name: str) -> str:
     return name if dialect == "sqlite" and schema == "main" else f"{schema}.{name}"
 
 
-def profile_sql(dialect: str, ref: str, columns: Sequence[tuple[str, bool]]) -> str:
+def profile_sql(dialect: str, ref: str, columns: Sequence[tuple[str, bool] | tuple[str, bool, bool]]) -> str:
     """One aggregate per table: row count, then non-NULL count and distinct count per column (+ min/max for number keys)."""
     parts = []
-    for i, (name, with_range) in enumerate(columns):
+    for i, item in enumerate(columns):
+        name, with_range = item[:2]
+        with_digits = len(item) > 2 and item[2]
         q = _quote(dialect, name)
         parts.append(f", COUNT({q}) AS c{i}, COUNT(DISTINCT {q}) AS d{i}")
         if with_range:
             parts.append(f", MIN({q}) AS lo{i}, MAX({q}) AS hi{i}")
+        if with_digits:
+            valid = f"{q} <> '' AND TRIM({q}, '0123456789') = ''" if dialect == "sqlite" else f"{q} <> '' AND {q} NOT LIKE '%[^0-9]%' AND TRY_CONVERT(BIGINT, {q}) IS NOT NULL"
+            parts.append(f", SUM(CASE WHEN {valid} THEN 1 ELSE 0 END) AS n{i}")
     return f"SELECT COUNT(*) AS n{''.join(parts)} FROM {ref}"
 
 
@@ -206,7 +212,8 @@ def _table_node(dialect: str, table: tuple[str, str], alias: str) -> exp.Express
 
 
 def orphan_batch_sql(
-    dialect: str, child: tuple[str, str], items: Sequence[tuple[Sequence[str], tuple[str, str], Sequence[str]]]
+    dialect: str, child: tuple[str, str], items: Sequence[tuple[Sequence[str], tuple[str, str], Sequence[str]]],
+    numeric_text_sides: dict[int, bool] | None = None,
 ) -> str:
     """One scan of a child table that answers several pairs at once (anti-join per pair, flagged per row in a derived table).
 
@@ -217,6 +224,7 @@ def orphan_batch_sql(
     inner: list[exp.Expression] = []
     outer: list[exp.Expression] = []
     joins: list[tuple[exp.Expression, exp.Expression]] = []
+    numeric_text_sides = numeric_text_sides or {}
     for i, (child_cols, parent, parent_cols) in enumerate(items):
         present = [exp.Not(this=exp.Is(this=_col(c, "c"), expression=exp.Null())) for c in child_cols]
         alias = f"p{i}"
@@ -227,10 +235,26 @@ def orphan_batch_sql(
         parent_nonnull = [exp.Not(this=exp.Is(this=_col(pc, source_alias), expression=exp.Null())) for pc in parent_cols]
         parent_query = parent_query.where(exp.and_(*parent_nonnull)).distinct()
         parent_values = parent_query.subquery(alias)
-        match = [
-            exp.EQ(this=exp.column(f"k{j}", table=alias, quoted=True), expression=_col(cc, "c"))
-            for j, cc in enumerate(child_cols)
-        ]
+        match = []
+        for j, cc in enumerate(child_cols):
+            parent_value = exp.column(f"k{j}", table=alias, quoted=True)
+            child_value = _col(cc, "c")
+            if i in numeric_text_sides:
+                text_value = child_value if numeric_text_sides[i] else parent_value
+                text_sql = text_value.sql(dialect=dialect)
+                valid = (
+                    f"{text_sql} <> '' AND TRIM({text_sql}, '0123456789') = ''"
+                    if dialect == "sqlite"
+                    else f"{text_sql} <> '' AND {text_sql} NOT LIKE '%[^0-9]%' AND TRY_CONVERT(BIGINT, {text_sql}) IS NOT NULL"
+                )
+                match.append(exp.condition(valid, dialect=dialect))
+                converted = (
+                    exp.Cast(this=text_value.copy(), to=exp.DataType.build("BIGINT"))
+                    if dialect == "sqlite"
+                    else exp.TryCast(this=text_value.copy(), to=exp.DataType.build("BIGINT"))
+                )
+                parent_value, child_value = (parent_value, converted) if numeric_text_sides[i] else (converted, child_value)
+            match.append(exp.EQ(this=parent_value, expression=child_value))
         joins.append((parent_values, exp.and_(*match)))
         missing = exp.and_(*present, exp.Is(this=exp.column("k0", table=alias, quoted=True), expression=exp.Null()))
         # A left join lets the database build/reuse a join index; each pair's unmatched flag is reused by the aggregates.
@@ -299,10 +323,14 @@ def table_name_score(child_column: str, parent_table: str) -> int | None:
     forms = _table_forms(table)
     if child == table:
         return 2
+    if child in forms:
+        return 2
     if child.endswith("_id") and child[:-3] in forms:
         return 3
     if child == table + "_id":
         return 4
+    if any(child.endswith(suffix) and child[: -len(suffix)] in forms for suffix in ("_key", "_no")):
+        return 5
     return None
 
 
@@ -318,6 +346,8 @@ def name_score(child_column: str, parent_table: str, parent_key: str) -> int | N
     table_forms = _table_forms(table)
     if child == key and child in {"id", "code"} and child != table:
         return None
+    if key in {"id", "code"} and child in table_forms:
+        return 5
     table_score = table_name_score(child_column, table)
     if table_score is not None:
         return table_score
@@ -346,10 +376,12 @@ class _Col:
 
 @dataclass
 class _Stat:
+    rows: int = 0
     nonnull: int = 0
     distinct: int = 0
     low: Any = None
     high: Any = None
+    canonical_digits: int | None = None
 
 
 @dataclass
@@ -362,7 +394,7 @@ class _Pair:
     parent_cols: tuple[str, ...]
     declared: list[ForeignKeyInfo] = field(default_factory=list)
     view_names: set[str] = field(default_factory=set)
-    parent_declared_key: bool = False
+    parent_key_origin: str | None = None
 
     @property
     def key(self) -> tuple:
@@ -396,6 +428,8 @@ class _Joiner:
         self.min_domain = int(cfg.get("auto_build.min_key_domain_size"))
         self.min_child_values = int(cfg.get("auto_build.min_child_values_for_auto_link"))
         self.alpha = float(cfg.get("auto_build.chance_overlap_alpha"))
+        self.numeric_text_share = float(cfg.get("auto_build.min_numeric_text_key_conversion_share"))
+        self.min_parent_rows = int(self.j("min_parent_rows_for_measured_key"))
         self.reject_max = float(cfg.get("auto_build.reject_inclusion_max"))
         self.row_cap = int(cfg.get("sources.max_rows_per_query"))
         self.spots: list[JoinBlindSpot] = []
@@ -440,6 +474,25 @@ class _Joiner:
                 return kind
         return None
 
+    def numeric_text_child_side(self, pair: _Pair) -> bool | None:
+        if len(pair.child_cols) != 1 or len(pair.parent_cols) != 1:
+            return None
+        child = self.col_info(pair.child_schema, pair.child_table, pair.child_cols[0])
+        parent = self.col_info(pair.parent_schema, pair.parent_table, pair.parent_cols[0])
+        if child is None or parent is None:
+            return None
+        child_family, parent_family = self.family(child.type_name), self.family(parent.type_name)
+        if {child_family, parent_family} != {"integer", "text"}:
+            return None
+        text_schema, text_table, text_column = (
+            (pair.child_schema, pair.child_table, pair.child_cols[0]) if child_family == "text"
+            else (pair.parent_schema, pair.parent_table, pair.parent_cols[0])
+        )
+        stat = self.stats.get((text_schema, text_table, text_column))
+        if stat is None or stat.nonnull == 0 or stat.canonical_digits is None:
+            return None
+        return child_family == "text" if stat.canonical_digits / stat.nonnull >= self.numeric_text_share else None
+
     def usable(self, col: ColumnInfo) -> bool:
         return col.checked and not col.sensitive and not col.unreadable and not col.not_comparable
 
@@ -455,6 +508,22 @@ class _Joiner:
             and self.family(col.type_name) == "integer"
         )
 
+    def hidden_identifier(self, col: ColumnInfo) -> bool:
+        return (
+            col.sensitive
+            and not col.unreadable
+            and col.sensitive_reason != "not_checked"
+            and not col.not_comparable
+            and _norm(col.name).endswith(("_id", "_key", "_code"))
+        )
+
+    def candidate_usable(self, col: ColumnInfo, table: TableInfo | None = None) -> bool:
+        hidden_key = bool(
+            table and col.sensitive and col.name in self.single_keys(table)
+            and not col.unreadable and col.sensitive_reason != "not_checked" and not col.not_comparable
+        )
+        return self.usable(col) or self.hidden_identifier(col) or hidden_key
+
     @staticmethod
     def pair_priority(pair: _Pair) -> tuple:
         if pair.declared:
@@ -463,7 +532,7 @@ class _Joiner:
             tier = 1
         else:
             tier = 2
-        return tier, pair.rank, 0 if pair.parent_declared_key else 1, pair.key
+        return tier, pair.rank, 0 if pair.parent_key_origin == "declared" else 1, pair.key
 
     def run(self, sql: str) -> list[dict[str, Any]]:
         assert self.conn is not None
@@ -485,12 +554,9 @@ class _Joiner:
         for fk in self.snap.foreign_keys:
             cols = [self.col_info(fk.schema_name, fk.table, c) for c in fk.columns]
             refs = [self.col_info(fk.ref_schema, fk.ref_table, c) for c in fk.ref_columns]
-            if any(c is None for c in cols + refs):
-                continue
-            if all(self.usable(c) or self.counted_key(c) for c in cols + refs if c is not None):
-                usable.append(fk)
-            else:
+            if any(c is None or c.sensitive or c.unreadable or c.not_comparable for c in cols + refs):
                 hidden += 1
+            usable.append(fk)
         return usable, hidden
 
     # ---- statistics ------------------------------------------------------------------------------
@@ -500,18 +566,23 @@ class _Joiner:
             spec = []
             for name in ordered:
                 info = self.col_info(schema, table, name)
-                spec.append((name, info is not None and self.family(info.type_name) == "integer" and not info.sensitive))
+                family = self.family(info.type_name) if info is not None else None
+                spec.append((name, family == "integer" and not info.sensitive, family == "text"))
             try:
                 row = self.run(profile_sql(self.dialect, self.ref(schema, table), spec))[0]
+                if time.monotonic() - self.started >= self.elapsed_limit:
+                    raise _BudgetExhausted
             except (_BudgetExhausted, EgressBlockedError):
                 raise
             except Exception as exc:
                 self.spot("join_check_failed", table=table, schema=schema, error_type=type(exc).__name__)
                 continue
-            for i, (name, with_range) in enumerate(spec):
-                st = _Stat(int(row[f"c{i}"]), int(row[f"d{i}"]))
+            for i, (name, with_range, with_digits) in enumerate(spec):
+                st = _Stat(int(row["n"]), int(row[f"c{i}"]), int(row[f"d{i}"]))
                 if with_range:
                     st.low, st.high = row.get(f"lo{i}"), row.get(f"hi{i}")
+                if with_digits:
+                    st.canonical_digits = int(row[f"n{i}"] or 0)
                 self.stats[(schema, table, name)] = st
 
     # ---- candidates ------------------------------------------------------------------------------
@@ -532,7 +603,7 @@ class _Joiner:
             pair = pairs.setdefault(key, _Pair(*key))
             pair.declared.append(fk)
         children: list[tuple[str, str, str, str]] = []
-        parents: list[tuple[str, str, str, bool]] = []
+        parents: list[tuple[str, str, str, str | None]] = []
         for (schema, table), t in self.tables.items():
             declared_keys = self.single_keys(t)
             composite_key_cols = {
@@ -543,28 +614,45 @@ class _Joiner:
             for c in t.columns:
                 fam = self.family(c.type_name)
                 st = self.stats.get((schema, table, c.name))
-                if fam is None or st is None or not self.usable(c):
+                if fam is None or st is None or not self.candidate_usable(c, t):
                     continue
                 if st.nonnull > 0:
                     children.append((schema, table, c.name, fam))
-                    if c.name in declared_keys or (c.name not in composite_key_cols and st.nonnull == st.distinct):
-                        parents.append((schema, table, c.name, c.name in declared_keys))
+                    measured_unique = c.name not in composite_key_cols and st.rows > 0 and st.nonnull == st.rows == st.distinct
+                    origin = "declared" if c.name in declared_keys else ("measured" if measured_unique else None)
+                    if origin is not None or c.name not in composite_key_cols:
+                        parents.append((schema, table, c.name, origin))
         families = {(s, t, c): f for s, t, c, f in children}
         for cs, ct, cc, cf in children:
             for ps, pt, pc, pk in parents:
-                if (cs, ct) == (ps, pt) or families.get((ps, pt, pc)) != cf:
+                self_reference = (cs, ct) == (ps, pt)
+                pf = families.get((ps, pt, pc))
+                if pf != cf:
+                    probe = _Pair(cs, ct, (cc,), ps, pt, (pc,))
+                    if self.numeric_text_child_side(probe) is None:
+                        continue
+                if self_reference and (
+                    cc == pc
+                    or not _norm(cc).endswith(("_id", "_key"))
+                    or pc not in self.single_keys(self.tables[(ps, pt)])
+                ):
+                    continue
+                if pk is None and (self_reference or table_name_score(cc, pt) not in {2, 3, 4}):
                     continue
                 if (cs, ct, cc, ps, pt, pc) in composite_pairs:
                     continue
                 key = (cs, ct, (cc,), ps, pt, (pc,))
                 pair = pairs.setdefault(key, _Pair(*key))
-                pair.parent_declared_key = pk
+                pair.parent_key_origin = pk
         for pair in pairs.values():
             parent = self.tables.get((pair.parent_schema, pair.parent_table))
             if parent is not None and len(pair.parent_cols) == 1 and pair.parent_cols[0] in self.single_keys(parent):
-                pair.parent_declared_key = True
+                pair.parent_key_origin = "declared"
             elif pair.declared and parent is not None:
-                pair.parent_declared_key = pair.parent_cols in ([tuple(parent.primary_key)] + [tuple(k) for k in parent.unique_keys])
+                pair.parent_key_origin = (
+                    "declared" if pair.parent_cols in ([tuple(parent.primary_key)] + [tuple(k) for k in parent.unique_keys])
+                    else pair.parent_key_origin
+                )
         return pairs
 
     # ---- view text -------------------------------------------------------------------------------
@@ -636,7 +724,15 @@ class _Joiner:
             for left, right in joins:
                 hit = False
                 for a, b in ((left, right), (right, left)):
-                    pair = pairs.get((a[0], a[1], a[2], b[0], b[1], b[2]))
+                    key = (a[0], a[1], a[2], b[0], b[1], b[2])
+                    pair = pairs.get(key)
+                    left_stat = self.stats.get((a[0], a[1], a[2][0]))
+                    right_stat = self.stats.get((b[0], b[1], b[2][0]))
+                    if pair is None and left_stat is not None and right_stat is not None:
+                        left_col, right_col = self.col_info(a[0], a[1], a[2][0]), self.col_info(b[0], b[1], b[2][0])
+                        if left_col is not None and right_col is not None and self.family(left_col.type_name) == self.family(right_col.type_name):
+                            pair = _Pair(*key)
+                            pairs[key] = pair
                     if pair is not None:
                         pair.view_names.add(v.name)
                         hit = True
@@ -721,7 +817,11 @@ class _Joiner:
     def measure(self, child: tuple[str, str], pairs: list[_Pair]) -> dict[int, tuple[int, int | None, int | None]]:
         """Anti-join counts for pairs of one child table in one statement: {pair index: (orphan rows, orphan distinct, filled rows)}."""
         items = [(q.child_cols, (q.parent_schema, q.parent_table), q.parent_cols) for q in pairs]
-        row = self.run(orphan_batch_sql(self.dialect, child, items))[0]
+        numeric_text_sides = {
+            i: side for i, pair in enumerate(pairs)
+            if (side := self.numeric_text_child_side(pair)) is not None
+        }
+        row = self.run(orphan_batch_sql(self.dialect, child, items, numeric_text_sides))[0]
         out: dict[int, tuple[int, int | None, int | None]] = {}
         for i, q in enumerate(pairs):
             single = len(q.child_cols) == 1
@@ -741,7 +841,8 @@ class _Joiner:
         orphans, orphan_distinct, filled = measured
         total = int(filled or 0) if multi else c_stat.nonnull
         if total == 0:
-            return None
+            return self.build_edge(p, 0, 0, 0.0, None if multi else k_stat.distinct,
+                                   None if multi else c_stat.distinct, None, None, False, c_stat)
         inclusion = (total - orphans) / total
         domain = None if multi else k_stat.distinct
         child_distinct = None if multi else c_stat.distinct
@@ -751,7 +852,9 @@ class _Joiner:
         chance_p: float | None = None
         partial = False
         counted_only = any(
-            self.counted_key(self.col_info(s_, t_, c_))  # type: ignore[arg-type]
+            bool(self.col_info(s_, t_, c_) and (
+                self.col_info(s_, t_, c_).sensitive or self.counted_key(self.col_info(s_, t_, c_))  # type: ignore[arg-type]
+            ))
             for s_, t_, c_ in ((p.child_schema, p.child_table, p.child_cols[0]), (p.parent_schema, p.parent_table, p.parent_cols[0]))
         )
         if not multi and not counted_only and c_fam is not None and c_fam == k_fam and inclusion > self.reject_max and domain:
@@ -787,7 +890,11 @@ class _Joiner:
         parent_type = self.col_info(p.parent_schema, p.parent_table, p.parent_cols[0])
         child_family = self.family(child_type.type_name) if child_type is not None else None
         parent_family = self.family(parent_type.type_name) if parent_type is not None else None
-        type_match = len(p.child_cols) > 1 or (child_family is not None and child_family == parent_family)
+        numeric_text = self.numeric_text_child_side(p) is not None
+        type_match = len(p.child_cols) > 1 or (child_family is not None and child_family == parent_family) or numeric_text
+        if numeric_text:
+            flags.append("canonical_digit_comparison")
+            evidence.append(Evidence(kind="canonical_digit_comparison", ok=True))
         if p.declared:
             sources.append("declared_fk")
             disabled = any(f.disabled for f in p.declared)
@@ -799,7 +906,10 @@ class _Joiner:
                 flags.append("disabled")
             if untrusted:
                 flags.append("not_trusted")
-            label = INFERRED if (orphans or disabled or untrusted or not type_match) else VERIFIED
+            label = INFERRED if (not total or orphans or disabled or untrusted or not type_match) else VERIFIED
+            if not total:
+                flags.append("empty_table")
+                evidence.append(Evidence(kind="empty_table", ok=False))
             if not type_match:
                 flags.append("type_mismatch")
                 evidence.append(Evidence(kind="type_match", ok=False))
@@ -836,6 +946,9 @@ class _Joiner:
         if domain is not None and child_distinct is not None and child_distinct > domain:
             flags.append("child_larger_than_parent")
         unique_child = len(p.child_cols) == 1 and c_stat.nonnull > 0 and c_stat.nonnull == c_stat.distinct
+        key_origin = p.parent_key_origin
+        if key_origin is not None:
+            evidence.append(Evidence(kind="parent_key", ok=True, detail=key_origin))
         rel = "rel_" + hashlib.sha256(repr(p.key).encode()).hexdigest()[: int(self.j("id_length"))]
         return JoinEdge(
             rel_id=rel,
@@ -848,7 +961,8 @@ class _Joiner:
             cardinality="one_to_one" if unique_child else "many_to_one",
             trust_level=label,
             accepted=label == VERIFIED,
-            unique_parent_key=p.parent_declared_key,
+            unique_parent_key=key_origin is not None,
+            parent_key_origin=key_origin,
             status_text=self.msg(f"MSG-JOIN-STATUS-{label}"),
             sources=sources,
             corroboration_flags=flags,
@@ -888,6 +1002,7 @@ class _Joiner:
                     child is not None and parent is not None and self.family(child.type_name) is not None
                     and self.family(child.type_name) == self.family(parent.type_name)
                 )
+                same_type = same_type or "canonical_digit_comparison" in edge.corroboration_flags
                 if edge.orphan_rows == 0 and same_type:
                     kept.append(edge)
                     dropped += self.mark_dropped([candidate for candidate in candidates if candidate is not edge], kept)
@@ -911,6 +1026,14 @@ class _Joiner:
                 self.record_name_evidence(edge, score, view_match)
                 if not any(ev.kind == "type_match" for ev in edge.evidence):
                     edge.evidence.append(Evidence(kind="type_match", ok=type_ok))
+                if (edge.from_schema, edge.from_table) == (edge.to_schema, edge.to_table):
+                    edge.corroboration_flags.append("self_reference")
+                    edge.evidence.append(Evidence(kind="self_reference", ok=False))
+                    keep_as_question.append(edge)
+                    continue
+                if "canonical_digit_comparison" in edge.corroboration_flags and (named or view_match):
+                    keep_as_question.append(edge)
+                    continue
                 passes = (edge.inclusion or 0) >= self.min_share
                 enough_child_values = edge.child_distinct is not None and edge.child_distinct >= self.min_child_values
                 domain_ok = edge.key_domain is not None and edge.key_domain >= self.min_domain
@@ -925,6 +1048,21 @@ class _Joiner:
                         or child_stat is not None and child_stat.nonnull > 0 and child_stat.nonnull == child_stat.distinct
                     )
                 )
+                role_sibling = next((
+                    sibling for sibling in all_edges
+                    if not generic_own_key
+                    if sibling is not edge
+                    and sibling.to_schema == edge.to_schema and sibling.to_table == edge.to_table and sibling.to_cols == edge.to_cols
+                    and sibling.from_schema == edge.from_schema and sibling.from_table == edge.from_table
+                    and sibling.inclusion is not None and sibling.inclusion >= self.min_share
+                    and sibling.orphan_rows == 0
+                    and self.family(self.col_info(sibling.from_schema, sibling.from_table, sibling.from_cols[0]).type_name) == child_family
+                ), None)
+                if role_sibling is not None:
+                    edge.corroboration_flags.append("second_role_column")
+                    edge.evidence.append(Evidence(kind="role_candidate", ok=False, detail=role_sibling.from_cols[0]))
+                    keep_as_question.append(edge)
+                    continue
                 if not named and (generic_own_key or not domain_ok or not chance_ok or not passes):
                     not_asked_count += self.mark_not_asked([edge], kept)
                     continue
@@ -998,12 +1136,21 @@ class _Joiner:
                 strong_name = score in {2, 3, 4}
                 domain_ok = edge.key_domain is not None and edge.key_domain >= self.min_domain
                 chance_ok = edge.chance_p is not None and edge.chance_p <= self.alpha
+                parent_stat = self.stats.get((edge.to_schema, edge.to_table, edge.to_cols[0]))
+                measured_parent = edge.parent_key_origin == "measured"
+                enough_parent_rows = parent_stat is not None and parent_stat.rows >= self.min_parent_rows
+                direction_clear = edge.cardinality != "one_to_one"
                 base_proof = (
                     edge.unique_parent_key and edge.inclusion is not None and edge.inclusion >= self.min_share
                     and edge.orphan_rows == 0 and edge.checked_rows > 0
                     and edge.child_distinct is not None and edge.child_distinct >= self.min_child_values
                 )
-                full_proof = base_proof and (strong_name or (domain_ok and chance_ok))
+                name_and_chance = strong_name if measured_parent else (strong_name or (domain_ok and chance_ok))
+                measured_direction = not measured_parent or (enough_parent_rows and direction_clear)
+                full_proof = (
+                    base_proof and "canonical_digit_comparison" not in edge.corroboration_flags
+                    and name_and_chance and measured_direction
+                )
                 if declared_edges:
                     self.make_ambiguous(edge, len(plausible) + 1)
                 elif edge.trust_level == VERIFIED and not full_proof:
@@ -1030,6 +1177,51 @@ class _Joiner:
             edge.evidence.append(Evidence(kind="not_asked", ok=False, detail="no name/view evidence and generic key or failed domain/chance/inclusion"))
             kept.append(edge)
         return len(edges)
+
+    def unmeasured_declared_edge(self, pair: _Pair) -> JoinEdge:
+        columns = [
+            self.col_info(schema, table, name)
+            for schema, table, names in (
+                (pair.child_schema, pair.child_table, pair.child_cols),
+                (pair.parent_schema, pair.parent_table, pair.parent_cols),
+            )
+            for name in names
+        ]
+        if any(column is None or column.sensitive for column in columns):
+            reason = "hidden_column"
+        elif any(column is not None and column.unreadable for column in columns):
+            reason = "unreadable_column"
+        elif any(column is not None and column.not_comparable for column in columns):
+            reason = "incompatible_type"
+        elif any(
+            self.stats.get((schema, table, name)) is not None
+            and self.stats[(schema, table, name)].nonnull == 0
+            for schema, table, names in (
+                (pair.child_schema, pair.child_table, pair.child_cols),
+                (pair.parent_schema, pair.parent_table, pair.parent_cols),
+            )
+            for name in names
+        ):
+            reason = "empty_table"
+        else:
+            reason = "not_checked"
+        parent = self.tables.get((pair.parent_schema, pair.parent_table))
+        parent_key = bool(parent and (
+            pair.parent_cols in ([tuple(parent.primary_key)] if parent.primary_key else [])
+            or pair.parent_cols in [tuple(key) for key in parent.unique_keys]
+        ))
+        rel_id = "rel_" + hashlib.sha256(repr(pair.key).encode()).hexdigest()[: int(self.j("id_length"))]
+        return JoinEdge(
+            rel_id=rel_id, from_schema=pair.child_schema, from_table=pair.child_table, from_cols=pair.child_cols,
+            to_schema=pair.parent_schema, to_table=pair.parent_table, to_cols=pair.parent_cols,
+            cardinality="many_to_one", trust_level=INFERRED, accepted=False, unique_parent_key=parent_key,
+            parent_key_origin="declared" if parent_key else None,
+            status_text=self.msg(f"MSG-JOIN-STATUS-{INFERRED}"), sources=["declared_fk"],
+            corroboration_flags=[reason], evidence=[
+                Evidence(kind="declared_fk", ok=False), Evidence(kind=reason, ok=False),
+                *([Evidence(kind="parent_key", ok=True, detail="declared")] if parent_key else []),
+            ],
+        )
 
     def measured_key_containment(self, other: JoinEdge, home: JoinEdge, edges: list[JoinEdge]) -> bool | None:
         measured = next((
@@ -1067,13 +1259,11 @@ class _Joiner:
 
     # ---- run ---------------------------------------------------------------------------------------
     def run_all(self) -> JoinEvidence:
-        fks, hidden = self.declared_fks()
-        if hidden:
-            self.spot("join_column_hidden", count=hidden)
+        fks, _hidden = self.declared_fks()
         wanted: dict[tuple[str, str], list[str]] = {}
         for (schema, table), t in self.tables.items():
             for c in t.columns:
-                if self.usable(c) and self.family(c.type_name) is not None:
+                if self.candidate_usable(c, t) and self.family(c.type_name) is not None:
                     wanted.setdefault((schema, table), []).append(c.name)
         for fk in fks:
             for schema, table, cols in ((fk.schema_name, fk.table, fk.columns), (fk.ref_schema, fk.ref_table, fk.ref_columns)):
@@ -1114,6 +1304,17 @@ class _Joiner:
                 # during profiling nothing is chosen yet: what was not checked are the declared links (and the undeclared candidates
                 # that were never built)
                 self.spot("limit_reached", count=max(len(chosen) - checked, 0) if chosen else len(fks), label="not checked")
+            measured_keys = {
+                (edge.from_schema, edge.from_table, edge.from_cols, edge.to_schema, edge.to_table, edge.to_cols)
+                for edge in edges
+            }
+            for fk in fks:
+                key = (fk.schema_name, fk.table, tuple(fk.columns), fk.ref_schema, fk.ref_table, tuple(fk.ref_columns))
+                if key not in measured_keys:
+                    edges.append(self.unmeasured_declared_edge(_Pair(*key, declared=[fk])))
+            hidden_unmeasured = sum("hidden_column" in edge.corroboration_flags for edge in edges if "declared_fk" in edge.sources)
+            if hidden_unmeasured:
+                self.spot("join_column_hidden", count=hidden_unmeasured)
             edges, dropped = self.resolve_columns(edges)
             competing = self.competing(self.structural_fks())
             affected = sum(1 for e in edges if "declared_fk" in e.sources and self.group_of(e) in self.route_stopped)
@@ -1232,18 +1433,42 @@ class _Joiner:
                 next((ev.count if isinstance(ev.count, int) else 9 for ev in reversed(e.evidence) if ev.kind == "name_match"), 9),
                 -(e.inclusion or 0), e.to_schema, e.to_table, e.to_cols,
             ))
+            child_columns = [{
+                "schema": schema,
+                "table": table,
+                "columns": list(child_cols),
+                "label": members[0].trust_level,
+                "name_evidence": any(
+                    ev.kind == "name_match" and ev.ok for edge in members for ev in edge.evidence
+                ),
+            }]
+            if any("second_role_column" in edge.corroboration_flags for edge in members):
+                for sibling in edges:
+                    if (sibling.from_schema, sibling.from_table) != (schema, table):
+                        continue
+                    if not (
+                        sibling.accepted or "declared_fk" in sibling.sources
+                        or any(ev.kind == "name_match" and ev.ok for ev in sibling.evidence)
+                    ):
+                        continue
+                    if not any(
+                        sibling.to_schema == member.to_schema and sibling.to_table == member.to_table
+                        for member in members
+                    ):
+                        continue
+                    if not any(
+                        item["table"] == sibling.from_table and item["columns"] == list(sibling.from_cols)
+                        for item in child_columns
+                    ):
+                        child_columns.append({
+                            "schema": sibling.from_schema, "table": sibling.from_table,
+                            "columns": list(sibling.from_cols), "label": sibling.trust_level,
+                            "name_evidence": any(ev.kind == "name_match" and ev.ok for ev in sibling.evidence),
+                        })
             items.append({
                 "kind": "multiple_parents",
                 "child": {"schema": schema, "table": table, "columns": list(child_cols)},
-                "child_columns": [{
-                    "schema": schema,
-                    "table": table,
-                    "columns": list(child_cols),
-                    "label": members[0].trust_level,
-                    "name_evidence": any(
-                        ev.kind == "name_match" and ev.ok for edge in members for ev in edge.evidence
-                    ),
-                }],
+                "child_columns": child_columns,
                 "candidates": [
                     {"schema": e.to_schema, "table": e.to_table, "columns": list(e.to_cols), "inclusion": e.inclusion, "label": e.trust_level}
                     for e in members
@@ -1253,22 +1478,38 @@ class _Joiner:
             })
         for (schema, table, cols), members in grouped.items():
             fact_first = any(self.table_has_measures(e.from_schema, e.from_table) for e in members)
+            child_columns = [
+                {
+                    "schema": e.from_schema,
+                    "table": e.from_table,
+                    "columns": list(e.from_cols),
+                    "label": e.trust_level,
+                    "name_evidence": any(ev.kind == "name_match" and ev.ok for ev in e.evidence),
+                }
+                for e in members
+            ]
+            for sibling in edges:
+                if not sibling.accepted or (sibling.to_schema, sibling.to_table, sibling.to_cols) != (schema, table, cols):
+                    continue
+                if any(
+                    "second_role_column" in member.corroboration_flags
+                    and (member.from_schema, member.from_table) == (sibling.from_schema, sibling.from_table)
+                    for member in members
+                ) and not any(
+                    (child["schema"], child["table"], tuple(child["columns"])) == (sibling.from_schema, sibling.from_table, sibling.from_cols)
+                    for child in child_columns
+                ):
+                    child_columns.append({
+                        "schema": sibling.from_schema, "table": sibling.from_table, "columns": list(sibling.from_cols),
+                        "label": sibling.trust_level, "name_evidence": any(ev.kind == "name_match" and ev.ok for ev in sibling.evidence),
+                    })
             items.append({
                 "kind": "parent_key",
                 "parent_schema": schema,
                 "parent_table": table,
                 "parent_columns": list(cols),
                 "labels": sorted({e.trust_level for e in members}),
-                "child_columns": [
-                    {
-                        "schema": e.from_schema,
-                        "table": e.from_table,
-                        "columns": list(e.from_cols),
-                        "label": e.trust_level,
-                        "name_evidence": any(ev.kind == "name_match" and ev.ok for ev in e.evidence),
-                    }
-                    for e in members
-                ],
+                "child_columns": child_columns,
                 "benefit_order": 0 if fact_first else 1,
             })
         items.sort(key=lambda x: (

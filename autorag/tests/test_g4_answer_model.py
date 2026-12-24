@@ -33,7 +33,7 @@ def _edge(rel: str, child: str, child_cols: Sequence[str], parent: str, parent_c
           accepted: bool = True, cardinality: str = "many_to_one", **more: Any) -> JoinEdge:
     return JoinEdge(rel_id=rel, from_schema="main", from_table=child, from_cols=tuple(child_cols), to_schema="main", to_table=parent,
                     to_cols=tuple(parent_cols), cardinality=cardinality, trust_level=trust, accepted=accepted, status_text="s",
-                    sources=["declared_fk"], **more)
+                    sources=more.pop("sources", ["declared_fk"]), **more)
 
 
 def _build(tables: Sequence[discovery.TableInfo], edges: Sequence[JoinEdge] = (), *, pack: dict | None = None,
@@ -76,6 +76,28 @@ class Rule1ColumnsTests(unittest.TestCase):
 
 
 class Rule2AutomaticLinkTests(unittest.TestCase):
+    def test_measured_unique_parent_edge_enters_the_answer_model_with_runtime_origin(self) -> None:
+        parent = _table("customers", [_col("customer_id", _INT), _col("region")])
+        child = _table("orders", [_col("order_id", _INT), _col("customer_id", _INT), _col("amount", _NUM)], pk=["order_id"])
+        edge = _edge("rel_measured", "orders", ["customer_id"], "customers", ["customer_id"], sources=["inference"],
+                     unique_parent_key=True, parent_key_origin="measured", orphan_rows=0, checked_rows=60)
+        build = _build([parent, child], [edge], pack=_PACK, shares={"R01": 1.0})
+        self.assertEqual(build.model.links, (mg.Link(
+            "orders", "customer_id", "customers", "customer_id", accepted=True,
+            parent_key_origin="measured", rel_id="rel_measured",
+        ),))
+
+    def test_hidden_declared_key_link_is_used_without_exposing_the_columns(self) -> None:
+        parent = _table("parent", [_col("id", _INT, sensitive=True, sensitive_reason="name")], pk=["id"])
+        child = _table("child", [_col("parent_id", _INT, sensitive=True, sensitive_reason="name"), _col("amount", _NUM)])
+        edge = _edge("rel_private", "child", ["parent_id"], "parent", ["id"],
+                     unique_parent_key=True, parent_key_origin="declared", orphan_rows=0, checked_rows=5)
+        build = _build([parent, child], [edge], pack=_PACK, shares={"R01": 1.0})
+        self.assertEqual(len(build.model.links), 1, build.admin_queue)
+        self.assertTrue(build.model.links[0].accepted)
+        self.assertNotIn("parent_id", build.fingerprint)
+        self.assertNotIn("parent.id", {d.id for d in build.model.dimensions})
+
     def test_a_verified_single_column_link_to_a_proven_key_is_used(self) -> None:
         build = _build([_PARENT, _CHILD], [_LINK])
         self.assertEqual(build.model.links, (mg.Link("c", "p_id", "p", "p_id", accepted=True),))

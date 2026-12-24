@@ -248,7 +248,11 @@ join_evidence:
   max_question_groups:
     label: Question groups shown first
     help: Every group remains in question_groups; this sets the visible review queue size.
-    default: 100
+    default: 10
+  min_parent_rows_for_measured_key:
+    label: Minimum parent rows for measured keys
+    help: A measured unique parent key needs this many whole-table rows before it can support an automatic link.
+    default: 20
   # Exact integer arithmetic for the chance-overlap p-value up to this population size; log-space series above it.
   exact_p_max_population: 5000
   # SEMANTIC_CONTRACT.md:176 fixed mathematical bounds of the estimator (not operational settings):
