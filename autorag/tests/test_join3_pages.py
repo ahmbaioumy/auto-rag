@@ -219,6 +219,63 @@ class PageTests(unittest.TestCase):
         missing, _ = self._page(world(False), "What is AHT?")
         self.assertEqual(forbidden, missing)
 
+    def test_n12_f6_a_list_refusal_shown_again_reads_its_fixed_text(self) -> None:
+        # demo finding: the "I don't know a figure" refusal with its list of measures (no dependencies, shown once) read "This
+        # answer is no longer available under your current access." on the next question and after a reload. Now its fixed
+        # catalogue text, never the list, the same before and after a right was taken away; answers with dependencies as before
+        from autorag import app_main
+
+        world = te.World(self, rows=(("R3", "2026-12-04", "Tier1", 5, None, 1, 1),))  # talk empty once: AHT refused with notes
+
+        class Real(app_main.Answers):  # the app's real release records, for the world's test user
+            def ask(self, principal_id: str, conversation_id: str, question: str) -> object:
+                return super().ask("ann", conversation_id, question)
+
+            def can_release(self, principal_id: str, answer: object) -> bool:
+                return super().can_release("ann", answer)
+
+            def fixed_text(self, principal_id: str, answer: object) -> object:
+                return super().fixed_text("ann", answer)
+
+        answers = Real(world.engine, None, world.gate)
+        app = create_app(wt.Config(), wt.Auth(), wt.Sessions(), answers)
+        app.state.bound_port = 8000
+        client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+        origin = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"}
+        signed_in = wt.WebUiTests()
+        signed_in.client = client
+        signed_in.login()
+        conversation = ""
+
+        def ask(question: str) -> str:
+            nonlocal conversation
+            page = client.post("/ask", data={"question": question, "csrf_token": client.cookies["csrf"], "conversation_id": conversation},
+                               headers={**origin, "Content-Type": "application/x-www-form-urlencoded", "HX-Request": "true"}).text
+            conversation = re.search(r'id="conversation-id"[^>]*value="([^"]*)"', page).group(1)
+            return page
+
+        def cards(page: str) -> list[str]:
+            return [html.unescape(part.split("</article>", 1)[0].split("turn-answer", 1)[1]) for part in page.split("<article>")[1:]]
+
+        first = cards(ask("What is zorble?"))[0]
+        self.assertIn("QA score", first)  # the list, shown this once
+        ask("What is answered contacts?")
+        ask("What is AHT?")
+        fixed = get_message("MSG-SEM-31", suggestions="")
+        for page in (ask("What is QA score?"), client.get(f"/chat?conversation_id={conversation}").text):
+            shown = cards(page)
+            self.assertIn(fixed, shown[0])
+            self.assertNotIn("QA score", shown[0])
+            self.assertNotIn("no longer available", shown[0])
+            self.assertIn("20", shown[1])  # the number, as before
+            self.assertNotIn("no longer available", shown[2])  # the refusal with notes, as before
+        before = cards(client.get(f"/chat?conversation_id={conversation}").text)
+        world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/obs/answered", pg.Effect.DENY)))
+        after = cards(client.get(f"/chat?conversation_id={conversation}").text)
+        self.assertEqual(after[0], before[0])  # the same fixed text: nothing tells that a right changed
+        self.assertIn("no longer available", after[1])  # an answer with a number: as today
+        self.assertIn("no longer available", after[2])  # a refusal with notes: as F1
+
     def test_a_waiting_measure_is_not_named_to_a_user_without_rights(self) -> None:
         def world(waiting: bool) -> te.World:
             built = te.World(self)
