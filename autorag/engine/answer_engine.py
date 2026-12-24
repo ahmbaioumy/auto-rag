@@ -60,6 +60,8 @@ MSG_STOCK_MISSING = "MSG-SEM-35"  # {missing} {entities} {day}
 MSG_ASK_PREVIOUS_DAY = "MSG-SEM-36"  # {day}
 MSG_RANGE_NOT_CHECKED = "MSG-SEM-37"
 MSG_NOTE_UNKNOWN = "MSG-SEM-38"
+MSG_PERIOD_OPEN = "MSG-SEM-50"  # {start} {end} {last_day}: the period is not over, counted up to the last day with data
+MSG_PERIOD_FUTURE = "MSG-SEM-51"  # {start}: the period has not started, no number
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -68,6 +70,7 @@ _NOTE_IDS = {
     "check_not_possible": MSG_NOT_CHECKABLE, "latest_day_unclear": MSG_LATEST_UNCLEAR,
     "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
+    "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE,
 }
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
@@ -613,6 +616,11 @@ class AnswerEngine:
             call.latest_day = period[0].isoformat()
             span = (period[0].isoformat(), period[1].isoformat())
             builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
+        if builds and call.latest_day is None:  # n10 point A: every period counts only rows up to today
+            bounded = self._up_to_today(route, builds, principal_id, period, filters, call)
+            if bounded != period:
+                period = bounded
+                builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         found = self._passages(route, question, principal_id, passages, items)
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]))
         if not resources or not self._gate.check(principal_id, resources).allowed:
@@ -1096,7 +1104,7 @@ class AnswerEngine:
         noted; a day on which not every part has data is unclear (refused)."""
         if not groups or any(sources is None for _, sources in groups):
             return _Newest(_NOT_CHECKABLE)
-        limit = self._today() + _dt.timedelta(days=1)
+        limit = self._today_limit()
         newest: list[_dt.date] = []
         parts: list[tuple[mg.ProbeSource, exp.Expression | None]] = []
         missing = later = False
@@ -1172,6 +1180,63 @@ class AnswerEngine:
                 if missing / entities > limit:
                     offer = AnswerNote("ask_previous_day", (("day", previous.isoformat()),), MSG_ASK_PREVIOUS_DAY)
                     raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(*call.probe_notes, offer)))
+
+    def _today_limit(self) -> _dt.date:
+        """THE one boundary of every answer (n10 point A): rows dated after today never count, for "latest" and for every named,
+        default or open period; the first day after today, as the end of a half-open period."""
+        return self._today() + _dt.timedelta(days=1)
+
+    def _up_to_today(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                     period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call
+                     ) -> tuple[_dt.date, _dt.date] | None:
+        """n10 point A: the period the number reads, ending at the latest with today. A period that has not started: refused with
+        that reason. A period that is not over: the number so far, with the last day that has data. All dates with rows dated after
+        today: from the first day with data up to today, and the later rows are noted (only later rows: no data)."""
+        limit = self._today_limit()
+        if period is not None:
+            if period[0] >= limit:
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(
+                    AnswerNote("period_in_future", (("start", period[0].isoformat()),), MSG_PERIOD_FUTURE),)))
+            if period[1] <= limit:
+                return period
+            clipped = (period[0], limit)
+            last: _dt.date | None = None
+            for _, sources in self._probe_groups(route, builds, principal_id, clipped, filters):
+                for source in sources or ():
+                    if source.time is None:
+                        continue
+                    # the same probe as the range check below (read once per answer)
+                    row, columns = self._probe(source, [("first_day", exp.Min(this=source.time.copy())),
+                                                        ("last_day", exp.Max(this=source.time.copy()))])
+                    day = _as_day(row.get(columns[1]))
+                    last = day if last is None or (day is not None and day > last) else last
+            shown = last or (limit - _dt.timedelta(days=1))
+            call.probe_notes.append(AnswerNote("period_not_over", (("start", period[0].isoformat()),
+                                                                  ("end", (period[1] - _dt.timedelta(days=1)).isoformat()),
+                                                                  ("last_day", shown.isoformat())), MSG_PERIOD_OPEN))
+            return clipped
+        first: _dt.date | None = None
+        later = False
+        for _, sources in self._probe_groups(route, builds, principal_id, None, filters):
+            if sources is None:
+                return None
+            for source in sources:
+                if source.time is None:
+                    return None
+                row, columns = self._probe(source, [
+                    ("first_day", exp.Min(this=exp.If(this=exp.LT(this=source.time.copy(), expression=mg._day(limit)),
+                                                      true=source.time.copy(), false=exp.Null()))),
+                    ("later_rows", exp.Sum(this=_flag(exp.GTE(this=source.time.copy(), expression=mg._day(limit)))))])
+                day = _as_day(row.get(columns[0]))
+                first = day if first is None or (day is not None and day < first) else first
+                later = later or _count(row.get(columns[1])) > 0
+        if not later:
+            return None
+        if not any(note.kind == "rows_after_today" for note in call.probe_notes):
+            call.probe_notes.append(AnswerNote("rows_after_today", (("today", self._today().isoformat()),), MSG_ROWS_AFTER_TODAY))
+        if first is None:
+            raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(call.probe_notes)))
+        return first, limit
 
     def _no_rows(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                  period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:
