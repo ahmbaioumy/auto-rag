@@ -41,6 +41,7 @@ from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore
 from autorag.engine.sensitive import SensitivePolicy, build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.engine.value_kind import is_amount
 
 MSG_NOTHING_FOUND = "MSG-KNW-01"
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
@@ -119,6 +120,7 @@ class Answer:
     source_lines: tuple[SourceLine, ...] = ()  # point G: where each number came from (released data answers only)
     source_text: str = ""  # the catalogue text of those lines (MSG-SEM-18), "" while the kit has no text for it
     resources: tuple[str, ...] = ()  # ACL paths the answer was released on; an old answer is shown again only if they still pass
+    amount_labels: tuple[str, ...] = ()  # names of the values that are amounts (value_kind); any other value is shown as written
 
 
 @dataclass(frozen=True)
@@ -475,7 +477,9 @@ class AnswerEngine:
         out = replace(self._verified(route, claims, builds, found, draft, call), **scope)
         out = replace(out, resources=resources)
         if builds:
-            out = replace(out, source_lines=self._source_lines(builds))
+            columns = [d.column for d in self._catalogue.model.dimensions]
+            out = replace(out, source_lines=self._source_lines(builds), amount_labels=tuple(
+                spec.name or spec.metric_id for spec, _ in builds if is_amount(spec.formula, columns)))
         self._recheck(route, handoff)
         if draft is not None:  # a model-worded answer is never stored
             latest, bypasses = True, True

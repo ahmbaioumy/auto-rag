@@ -202,7 +202,25 @@ def _period_words(config: Any, start: str, end: str) -> str:
         first, last = included_days(start, end)
     except ValueError:  # not ISO dates: say nothing rather than a wrong day
         return ""
-    return first if first == last else _text(config, "UI-PERIOD-RANGE", start=first, end=last)
+    shown = first if first == last else _text(config, "UI-PERIOD-RANGE", start=first, end=last)
+    return _readable_days(config, shown)
+
+
+_ISO_DAY = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?![\dT:])")
+
+
+def _readable_days(config: Any, value: str) -> str:
+    """"2025-03-01 - 2025-03-31" -> "1 Mar 2025 - 31 Mar 2025"; one day twice is named once. Which days are meant is not
+    decided here (engine/periods.py); only their writing changes."""
+    months = _text(config, "UI-MONTHS").split()
+
+    def day(found: Any) -> str:
+        month = int(found[2])
+        if len(months) != 12 or not 1 <= month <= 12:
+            return found[0]
+        return "{} {} {}".format(int(found[3]), months[month - 1], found[1])
+
+    return re.sub(r"(\d{1,2} \S+ \d{4}) - \1(?!\d)", r"\1", _ISO_DAY.sub(day, value))
 
 
 def _local_time(value: str) -> str:
@@ -270,6 +288,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
                                                                      _answer_value(answer, "scope", "")))),
         "choices": [str(item) for item in raw_choices],
         "row_limited": bool(_answer_value(answer, "row_limited", False)),
+        "amounts": [str(item) for item in _answer_value(answer, "amount_labels", _answer_value(answer, "amounts", ())) or ()],
         "message_id": message_id,  # a refusal shows its id next to the text (the admin can look it up)
     }
 
@@ -710,15 +729,19 @@ def _shell(config: Any, nav: bool = True, current: str = "") -> dict[str, Any]:
 _VALUE_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
 
 
-def _text_html(text: str) -> str:
+def _text_html(text: str, amounts: Any = ()) -> str:
     """One value: large number. Several values: a table with aligned numbers. Anything else: the text as it is."""
     found = [_VALUE_LINE.fullmatch(line) for line in text.split("\n")]
+
+    def shown(match: Any) -> str:  # only a value the engine calls an amount gets thousands separators
+        return _grouped(match[2]) if match[1] in amounts else match[2]
+
     if not all(found):
         return '<p class="answer-text">{}</p>'.format(_escape(text))
     if len(found) == 1:
         return ('<p class="answer-text answer-number"><span class="number-label">{}<span class="sr-only">: </span></span>'
-                '<span class="number-value">{}</span></p>').format(_escape(found[0][1]), _escape(_grouped(found[0][2])))
-    rows = "".join('<tr><th scope="row">{}</th><td>{}</td></tr>'.format(_escape(m[1]), _escape(_grouped(m[2]))) for m in found)
+                '<span class="number-value">{}</span></p>').format(_escape(found[0][1]), _escape(shown(found[0])))
+    rows = "".join('<tr><th scope="row">{}</th><td>{}</td></tr>'.format(_escape(m[1]), _escape(shown(m))) for m in found)
     return '<div class="table-scroll" tabindex="0"><table class="answer-table"><tbody>{}</tbody></table></div>'.format(rows)
 
 
@@ -736,7 +759,8 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
     text = str(_answer_value(answer, "text", _answer_value(answer, "answer", "")))
     choices = _answer_value(answer, "choices", []) or []
     message_id = str(_answer_value(answer, "message_id", "") or "")
-    id_html = '<p class="message-id"><code>{}</code></p>'.format(_escape(message_id)) if message_id else ""
+    id_html = ('<details class="for-it"><summary>{}</summary><p class="message-id"><code>{}</code></p></details>'.format(
+        t("UI-DETAILS-IT"), _escape(message_id)) if message_id else "")
     if choices:
         buttons = "".join(('<form method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">'
                            '<input type="hidden" name="csrf_token" value="{}">'
@@ -750,7 +774,7 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
         body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p>{}'.format(t("UI-NOT-ANSWERED"), _escape(text), id_html)
         kind = "refusal"
     else:
-        body = '<h2 class="sr-only">{}</h2>{}{}{}'.format(t("UI-ANSWER"), _text_html(text), id_html,
+        body = '<h2 class="sr-only">{}</h2>{}{}{}'.format(t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()), id_html,
                                                         _evidence_html(answer, source, config))
         kind = "result"
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(
@@ -767,17 +791,17 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
     # the engine's own source period first: it names the last day that is inside the period
     period = _unique(item.get("period", "") for item in lines) or str(_answer_value(answer, "period", "") or "")
     read = str(_answer_value(answer, "reading_time", "") or "")
-    facts = (("UI-PERIOD", period),
+    facts = (("UI-PERIOD", _readable_days(config, period)),
              ("UI-SOURCES", _unique(item.get("source", "") for item in lines) or _unique(other)),
              ("UI-READING-TIME", _local_time(read)))
     pairs = "".join('<div><dt>{}</dt><dd>{}</dd></div>'.format(t(key), _escape(value)) for key, value in facts if value)
     card = '<dl class="source-card">{}</dl>'.format(pairs) if pairs else ""
-    steps = str(_answer_value(answer, "steps", _answer_value(answer, "why", "")) or "")
+    steps = _readable_days(config, str(_answer_value(answer, "steps", _answer_value(answer, "why", "")) or ""))
     if steps and _answer_value(answer, "row_limited", False):
         card += '<p class="notice">{}</p>'.format(_escape(steps))  # the limit on the user's rows is never folded away
     details = "".join("<li>{}</li>".format(_escape(_text(config, "UI-SOURCE-LINE",
         measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
-        period=item.get("period", ""), filters=item.get("filters", ""), read_at=_local_time(str(item.get("read_at", "")))))) for item in lines)
+        period=_readable_days(config, str(item.get("period", ""))), filters=item.get("filters", ""), read_at=_local_time(str(item.get("read_at", "")))))) for item in lines)
     inner = ("<ul>{}</ul>".format(details) if details else "") + ("<p>{}</p>".format(_escape(steps)) if steps else "")
     if inner:
         card += '<details><summary>{}</summary>{}</details>'.format(t("UI-WHY"), inner)

@@ -224,6 +224,8 @@ class IntegratedApp(unittest.TestCase):
         _sign_in(self, self.client, "ann")
         answer = _last_answer(_ask(self, self.client, _AMOUNT_Q))
         self.assertIn(self.app.total("sale", "amount"), _numbers(answer), answer)
+        direct = self.answers.ask("ann", "kind", _AMOUNT_Q)  # the real engine says which values may be grouped
+        self.assertEqual(direct.amount_labels, ("total amount",))
         refund = _last_answer(_ask(self, self.client, _REFUND_Q))
         self.assertIn(self.app.total("refund", "refund_amount"), _numbers(refund), refund)
 

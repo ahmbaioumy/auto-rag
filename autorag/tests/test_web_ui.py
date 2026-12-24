@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from autorag.engine.auth_session import AuthError, SessionTokenCodec
 from autorag.engine.config import ConfigService
 from autorag.engine.periods import included_days
+from autorag.engine.value_kind import is_amount
 from autorag.ui.server import _text, create_app, serve
 
 
@@ -331,26 +332,41 @@ class WebUiTests(unittest.TestCase):
 
     def test_the_period_names_the_last_included_day_for_a_month_a_year_and_one_day(self) -> None:
         self.login()
-        for period, shown in ((("2025-03-01", "2025-04-01"), "From 2025-03-01 through 2025-03-31"),
-                              (("2025-01-01", "2026-01-01"), "From 2025-01-01 through 2025-12-31"),
-                              (("2024-02-28", "2024-03-01"), "From 2024-02-28 through 2024-02-29"),
-                              (("2025-03-05", "2025-03-06"), "2025-03-05")):
+        for period, shown, last in ((("2025-03-01", "2025-04-01"), "1 Mar 2025 - 31 Mar 2025", "2025-03-31"),
+                                    (("2025-01-01", "2026-01-01"), "1 Jan 2025 - 31 Dec 2025", "2025-12-31"),
+                                    (("2024-02-28", "2024-03-01"), "28 Feb 2024 - 29 Feb 2024", "2024-02-29"),
+                                    (("2025-03-05", "2025-03-06"), "5 Mar 2025", "2025-03-05")):
             with self.subTest(period=period):
                 self.answers.answer = {"text": "things: 7", "period": period}
                 page = self._ask_htmx("how many").text
                 self.assertIn("<dd>{}</dd>".format(shown), page.split("<article>")[-1])
-                self.assertEqual(included_days(*period)[1], shown[-10:])
+                self.assertEqual(included_days(*period)[1], last)
 
     def test_numbers_get_thousands_separators_and_times_are_readable(self) -> None:
         self.login()
-        self.answers.answer = {"text": "things: 52786", "reading_time": "2026-12-24T01:50:51+00:00"}
+        self.answers.answer = {"text": "things: 52786", "amounts": ["things"], "reading_time": "2026-12-24T01:50:51+00:00"}
         page = self._ask_htmx("how many").text
         self.assertIn('<span class="number-value">52,786</span>', page)
         self.assertRegex(page, r"<dd>2026-12-2\d \d\d:\d\d</dd>")
         self.assertNotIn("T01:50:51", page)
         for raw_text, shown in (("things: -1234567.5", "-1,234,567.5"), ("share: 15.3879", "15.3879"), ("n: 999", "999")):
-            self.answers.answer = {"text": raw_text}
+            self.answers.answer = {"text": raw_text, "amounts": [raw_text.split(":")[0]]}
             self.assertIn('<span class="number-value">{}</span>'.format(shown), self._ask_htmx("how many").text)
+
+    def test_a_value_that_is_not_an_amount_is_never_grouped(self) -> None:
+        self.login()
+        for answer in ({"text": "newest year: 2025"}, {"text": "newest year: 2025", "amounts": ["things"]},
+                       {"text": "newest year: 2025\nthings: 52786", "amounts": ["things"]}):
+            self.answers.answer = answer
+            page = self._ask_htmx("which").text
+            self.assertIn(">2025<", page)
+            self.assertNotIn("2,025", page)
+        self.assertIn(">52,786<", page)
+        for formula, amount in (("SUM(units)", True), ("COUNT(*)", True), ("COUNT(DISTINCT depot_id)", True),
+                                ("SUM(charge) / SUM(units)", True), ("units", True), ("MAX(ship_year)", False),
+                                ("MIN(item_id)", False), ("SUM(depot_id)", False), ("depot_id", False), ("SUM((", False)):
+            with self.subTest(formula=formula):
+                self.assertIs(is_amount(formula, ["depot_id"]), amount)
 
     def test_a_server_fault_shows_a_card_that_does_not_blame_sign_in(self) -> None:
         self.login()
@@ -454,8 +470,9 @@ class WebUiTests(unittest.TestCase):
                                "reading_time": "", "steps": ""}
         page = self._ask_htmx("show it").text
         self.assertIn(_STRINGS["UI-NOT-ANSWERED"], page)
-        self.assertIn('class="message-id', page)
-        for absent in (">Answer<", "Period", "Reading time", "Sources", "<details", "<dt>"):
+        self.assertRegex(page, r'<details class="for-it"><summary>[^<]+</summary><p class="message-id"><code>MSG-X-01<')  # folded
+        self.assertEqual(page.split("<article>")[1].split("</article>")[0].count("MSG-X-01"), 1)
+        for absent in (">Answer<", "Period", "Reading time", "Sources", "<dt>"):
             self.assertNotIn(absent, page)
 
     def test_an_answer_shows_only_the_fields_it_has(self) -> None:
@@ -473,8 +490,8 @@ class WebUiTests(unittest.TestCase):
         page = self._ask_htmx("how many").text
         self.assertIn('<th scope="row">other &lt;b&gt;</th><td>8</td>', page)
         card = page[page.index('class="source-card"'):page.index("</dl>")]
-        self.assertIn("2025-03-01 - 2025-03-31", card)
-        self.assertNotIn("2025-04-01", card)  # the engine's end date is the first day outside the period
+        self.assertIn("1 Mar 2025 - 31 Mar 2025", card)
+        self.assertNotIn("Apr 2025", card)  # the engine's end date is the first day outside the period
         local = datetime.fromisoformat("2026-12-23T10:05:09+00:00").astimezone()  # this computer's time
         self.assertIn(local.strftime("%Y-%m-%d %H:%M"), card)
 

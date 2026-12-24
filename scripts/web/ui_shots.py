@@ -42,7 +42,26 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     print(("OK    " if ok else "FAIL  ") + name + ("" if ok else " - " + rs.redact(detail)[:400]), flush=True)
 
 
+# what a person must never read: a message id, a time stamp with its zone, a random code. The error card's reference number is
+# meant to be read out to IT, so that card is left out of the random-code search only.
+LEFTOVERS = (("message id", re.compile(r"\b(?:MSG|UI)-[A-Z0-9-]+")),
+             ("ISO time", re.compile(r"\+00:00|\d{4}-\d\d-\d\dT\d\d")),
+             ("random code", re.compile(r"(?<![\w\\/.-])(?=[A-Za-z0-9_-]{16,})(?=[A-Za-z_-]*\d)(?=[\d_-]*[A-Za-z])[A-Za-z0-9_-]+")))
+VISIBLE = """() => [document.body.innerText, ...[...document.querySelectorAll('input, textarea')]
+  .filter(e => e.offsetParent && e.type !== 'password' && e.type !== 'hidden').map(e => e.value)].join('\\n')"""
+CARD = "() => [...document.querySelectorAll('.error-card')].filter(e => e.offsetParent).map(e => e.innerText).join('\\n')"
+
+
+def leftovers(page, name: str) -> None:
+    text, card = page.evaluate(VISIBLE), page.evaluate(CARD)
+    for kind, pattern in LEFTOVERS:
+        where = text.replace(card, "") if kind == "random code" and card else text
+        found = pattern.findall(where)
+        check(f"{name}: no visible {kind}", not found, str(found[:5]))
+
+
 def shot(page, out: Path, name: str) -> None:
+    leftovers(page, name)
     for width, height in SIZES:
         page.set_viewport_size({"width": width, "height": height})
         page.wait_for_timeout(150)
@@ -169,7 +188,9 @@ def main(out_dir: str) -> int:
             check("the box is empty after success", page.input_value("#question") == "", page.input_value("#question"))
             card = page.locator("#answer article").last.inner_text()
             check("number with thousands separators", bool(re.search(r"\b\d{2},\d{3}\b", card)), card)
-            check("period ends on the last included day", "2025-03-31" in card and "2025-04-01" not in card, card)
+            own = sqlite3.connect(database).execute(rs.QUESTIONS[0][3]).fetchone()[0]
+            check("the number equals the own SQL", f"{own:,}" in card, f"own={own} shown={card[:200]}")
+            check("period in words, ends on the last included day", "1 Mar 2025 - 31 Mar 2025" in card and "Apr" not in card, card)
             check("no raw time stamp", not re.search(r"\d\d-\d\dT\d\d:", card), card)
             ident = page.input_value("#conversation-id")
             boxes = page.locator("input[name=conversation_id]:visible").count()
@@ -181,6 +202,9 @@ def main(out_dir: str) -> int:
             page.emulate_media(color_scheme="light")
 
             times["second_answer"] = ask(page, TWO)
+            for statement in (rs.QUESTIONS[0][3], rs.QUESTIONS[6][3]):
+                own = sqlite3.connect(database).execute(statement).fetchone()[0]
+                check("table value equals the own SQL", f"{own:,}" in page.locator("#answer article").last.inner_text(), str(own))
             check("two values are a table", page.locator("#answer article").last.locator("table.answer-table tr").count() == 2,
                   page.locator("#answer article").last.inner_text())
             shot(page, out, "10-table-answer")
@@ -189,8 +213,8 @@ def main(out_dir: str) -> int:
             times["refusal"] = ask(page, REFUSED)
             last = page.locator("#answer article").last
             text = last.inner_text()
-            check("a refusal is not an answer and has no empty fields", last.locator("dl, details").count() == 0
-                  and "Period" not in text and "MSG-ACL-01" in text, text)
+            check("a refusal is not an answer and has no empty fields", last.locator("dl").count() == 0 and "Period" not in text
+                  and last.locator(".message-id").text_content().strip() == "MSG-ACL-01", text)
             shot(page, out, "11-refusal")
 
             # a real server fault: the audit file is held by another writer, so the app cannot finish the request
