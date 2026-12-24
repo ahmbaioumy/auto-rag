@@ -45,8 +45,8 @@ def _model() -> mg.Model:
             mg.Table("surveys", ("survey_id",), time_column="survey_date", time_unit="day", label="survey"),
         ),
         measures=(
-            mg.Measure("offered", "queue_intervals", "offered", column_type="integer"),
-            mg.Measure("answered_in_sl", "queue_intervals", "answered_in_sl", column_type="integer"),
+            mg.Measure("offered", "queue_intervals", "offered", additivity="additive", column_type="integer"),
+            mg.Measure("answered_in_sl", "queue_intervals", "answered_in_sl", additivity="additive", column_type="integer"),
             mg.Measure("score", "surveys", "score", additivity="non_additive", column_type="integer"),
         ),
         dimensions=(
@@ -55,7 +55,7 @@ def _model() -> mg.Model:
             mg.Dimension("survey_site", "surveys", "site_label", column_type="text"),
             mg.Dimension("survey_queue", "surveys", "queue", column_type="text"),
         ),
-        links=(mg.Link("queue_intervals", "site_id", "sites", "site_id"),),
+        links=(mg.Link("queue_intervals", "site_id", "sites", "site_id", accepted=True),),
         time_units=("day",),
     )
 

@@ -210,14 +210,14 @@ class TestTsqlRendering(unittest.TestCase):
         self.assertIn("N'x'' OR ''1''=''1 " + self._UNICODE + "'", decision.sql(_TSQL))
         self.assertIn("'x'' OR ''1''=''1 " + self._UNICODE + "'", decision.sql(_SQLITE))
         plain = self._plan("SUM(amount)", filters=(mg.Filter("region", "North"),))
-        self.assertIn("= 'North'", plain.sql(_TSQL))  # every SQL Server code page agrees on ASCII; the column keeps its own type
+        self.assertIn("IN ('North')", plain.sql(_TSQL))  # exact raw member spellings use the same safe predicate for ASCII
         self.assertNotIn("N'", plain.sql(_TSQL))
 
     def test_r1_several_facts_and_semi_additive_plans_convert_their_literals_too(self) -> None:
         model = mg.Model(
             tables=(
                 mg.Table("facts", ("id",), time_column="day", time_unit="day"), mg.Table("other", ("id",), time_column="day", time_unit="day"),
-                mg.Table("regions", ("id",)), mg.Table("snaps", ("account_id", "day"), time_column="day", time_unit="day"),
+                mg.Table("regions", ("id",)), mg.Table("snaps", ("account_id", "day"), time_column="day", time_unit="day", entity_columns=("account_id",)),
             ),
             measures=(
                 mg.Measure("amount", "facts", "amount", additivity="additive"), mg.Measure("units", "other", "units", additivity="additive"),

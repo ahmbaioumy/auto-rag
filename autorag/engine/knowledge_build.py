@@ -221,8 +221,15 @@ def confirmation_item(confirmation: am.Confirmation) -> km.KnowledgeItem:
 
 
 def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Confirmation, ...]:
-    return tuple(am.Confirmation(**{k: i.content.get(k) for k in _CONFIRMATION_FIELDS if k in i.content})
-                 for i in items if i.kind == _ADMIN_KIND and i.owner == "admin")
+    restored: list[am.Confirmation] = []
+    for item in items:
+        if item.kind != _ADMIN_KIND or item.owner != "admin":
+            continue
+        values = {key: item.content.get(key) for key in _CONFIRMATION_FIELDS if key in item.content}
+        if "exceptions" in values:
+            values["exceptions"] = tuple(values["exceptions"] or ())
+        restored.append(am.Confirmation(**values))
+    return tuple(restored)
 
 
 def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:

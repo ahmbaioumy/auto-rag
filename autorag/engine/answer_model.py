@@ -346,4 +346,5 @@ def _table(name: str, info: discovery.TableInfo, keys: Mapping[str, list[tuple[s
     if completeness not in ("complete", "sample"):
         completeness = "unknown"
     return mg.Table(name, grain, time_column=time, time_unit=settings.time_units[0] if time else None,
-                    label=info.name, completeness=completeness)
+                    label=info.name, completeness=completeness,
+                    entity_columns=tuple(column for column in grain if column != time) if time else ())

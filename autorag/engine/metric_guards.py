@@ -184,11 +184,12 @@ def group_member_expression(column: exp.Expression, dimension: str,
         return column.copy()
     empty = exp.Or(this=exp.Is(this=column.copy(), expression=exp.Null()),
                    expression=exp.EQ(this=exp.Trim(this=column.copy()), expression=exp.Literal.string("")))
-    cases = [exp.When(this=empty, true=exp.Literal.string("MSG-SEM-23"))]
-    cases.extend(exp.When(this=member_filter_predicate(column, Filter(dimension, label, spellings)),
-                      true=exp.Literal.string(label))
-                 for dim, label, spellings in group_members if dim == dimension and spellings)
-    return exp.Case(ifs=cases, default=exp.Literal.string("MSG-SEM-24"))
+    grouped = exp.Literal.string("MSG-SEM-24")
+    for dim, label, spellings in reversed(group_members):
+        if dim == dimension and spellings:
+            grouped = exp.If(this=member_filter_predicate(column, Filter(dimension, label, spellings)),
+                             true=exp.Literal.string(label), false=grouped)
+    return exp.If(this=empty, true=exp.Literal.string("MSG-SEM-23"), false=grouped)
 
 
 @dataclass(frozen=True)

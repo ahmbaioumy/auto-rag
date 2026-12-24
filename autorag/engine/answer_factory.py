@@ -193,13 +193,13 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
     candidates = mb.load_metrics(pack, answerable.ids)
     metric_ids = bound_metric_ids(pack, answerable.ids, candidates, model)
     waiting = set(pending_fields)
-    answered = {str(t).casefold() for spec in candidates if spec.metric_id in metric_ids
-                for t in (spec.name, spec.metric_id, *spec.aliases) if t}  # a word of a measure that answers is never held back
+    ready_terms = {str(t).casefold() for spec in candidates if spec.metric_id in metric_ids
+                   for t in (spec.name, spec.metric_id, *spec.aliases) if t}  # a word of a measure that answers is never held back
     pending_terms = tuple(
         (term, spec.name or spec.metric_id)
         for spec in candidates if spec.metric_id not in metric_ids
         and waiting & set(re.findall(r"[A-Za-z_]\w*", f"{spec.formula} {spec.where or ''}"))
-        for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in answered
+        for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in ready_terms
     )
     metrics = mb.load_metrics(pack, metric_ids)
     known = tuple(members) if members is not None else ()

@@ -4,6 +4,7 @@ CARD 1). Built in memory: discovery.Snapshot + JoinEvidence -> the production im
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import sqlite3
 import tempfile
 import unittest
@@ -131,6 +132,32 @@ class Rule4KeylessTableTests(unittest.TestCase):
         self.assertTrue(mg.plan_metric(build.model, _SUM).allowed)
         upward = _build([_table("p", [_col("p_id", _INT), _col("region")]), _CHILD], [_LINK])
         self.assertEqual(upward.model.links, ())
+
+    def test_stock_entities_come_from_the_proven_key_and_each_entity_contributes_once(self) -> None:
+        columns = [_col("account_id"), _col("day", _DATE), _col("balance", _NUM)]
+        build = _build([_table("balances", columns, pk=("account_id", "day"))])
+        table = build.model.tables[0]
+        self.assertEqual((table.grain, table.entity_columns), (("account_id", "day"), ("account_id",)))
+        measure = mg.Measure("balance", "balances", "balance", additivity="semi_additive:last")
+        model = dataclasses.replace(build.model, measures=(measure,))
+        request = mg.Request(metric="Balance", formula="SUM(balance)",
+                             period=(dt.date(2026, 2, 1), dt.date(2026, 2, 3)))
+        decision = mg.plan_metric(model, request, dialect="sqlite")
+        self.assertTrue(decision.allowed, decision.message)
+        with sqlite3.connect(":memory:") as connection:
+            connection.execute("CREATE TABLE balances (account_id TEXT, day TEXT, balance REAL, PRIMARY KEY (account_id, day))")
+            connection.executemany("INSERT INTO balances VALUES (?, ?, ?)",
+                                   [("A", "2026-02-01", 10.0), ("A", "2026-02-02", 12.0),
+                                    ("B", "2026-02-02", 20.0)])
+            self.assertEqual(connection.execute(decision.sql("sqlite")).fetchall(), [(32.0,)])
+        tsql = decision.sql("tsql")
+        self.assertIn("account_id", tsql)
+        self.assertIn("MAX(", tsql)
+
+        keyless = _build([_table("balances", columns)])
+        unsafe = dataclasses.replace(keyless.model, measures=(measure,))
+        refused = mg.plan_metric(unsafe, request, dialect="sqlite")
+        self.assertEqual((refused.allowed, refused.message_id), (False, mg.MSG_CANNOT_PLAN))
 
 
 class Rule5TypesTests(unittest.TestCase):

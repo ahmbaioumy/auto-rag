@@ -942,10 +942,9 @@ class AnswerEngine:
                 condition = nulls[0]
                 for empty in nulls[1:]:
                     condition = exp.Or(this=condition, expression=empty)
-                empty_case = exp.Case(ifs=[exp.When(this=condition, true=exp.Literal.number(1))],
-                                      default=exp.Literal.number(0))
+                empty_flag = exp.If(this=condition, true=exp.Literal.number(1), false=exp.Literal.number(0))
                 query.set("expressions", [exp.Count(this=exp.Star()).as_("total_rows"),
-                                           exp.Sum(this=empty_case).as_("empty_rows")])
+                                           exp.Sum(this=empty_flag).as_("empty_rows")])
                 query.set("group", None)
                 query.set("having", None)
                 decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("total_rows", "empty_rows"))
