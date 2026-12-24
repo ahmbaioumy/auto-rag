@@ -331,6 +331,18 @@ def _key_literal(value: Any) -> exp.Expression | None:
     return exp.Literal.string(value) if isinstance(value, str) else None
 
 
+def _names_outside_count(node: Any) -> list[str]:
+    """n11 K5: the measure names a formula reads outside COUNT (a COUNT skips empty entries, 0 is a right answer there)."""
+    if isinstance(node, dict):
+        if node.get("t") == "fn" and node.get("n") == "COUNT":
+            return []
+        own = [node["n"]] if node.get("t") == "col" else []
+        return own + [name for value in node.values() for name in _names_outside_count(value)]
+    if isinstance(node, list):
+        return [name for value in node for name in _names_outside_count(value)]
+    return []
+
+
 def _asks_why(text: str) -> bool:
     """n10 point I: a why word anywhere as a whole word ("Please tell me why ...") makes a why question, like a leading one."""
     lang = language.load()
@@ -707,11 +719,12 @@ class AnswerEngine:
                 raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(notes), **scope))
         answer_notes, empty_share = self._empty_ratio_notes(builds, self._probe_groups(route, builds, principal_id, period, filters))
         answer_notes = (*answer_notes, *call.probe_notes)
-        if any(note.kind == "input_empty_rows" and dict(note.values).get("empty") == dict(note.values).get("total")
-               for note in answer_notes):  # n10 point B: every input empty is no data, never 0
+        all_empty = any(note.kind == "inputs_all_empty" for note in answer_notes)
+        answer_notes = tuple(note for note in answer_notes if note.kind != "inputs_all_empty")
+        if all_empty:  # n10 point B / n11 K5: every entry of every input empty is no data, never 0
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=answer_notes, **scope))
-        has_empty_rows = any(note.kind in ("ratio_empty_rows", "input_empty_rows") and any(value for _, value in note.values
-                                                                                         if isinstance(value, int))
+        # n11 K5: only a division keeps the empty-row refusal (ruling as before); other inputs give the number with their count
+        has_empty_rows = any(note.kind == "ratio_empty_rows" and any(value for _, value in note.values if isinstance(value, int))
                              for note in answer_notes)
         if has_empty_rows and (language.load().has_all_scope(question) or empty_share is None or
                                empty_share > float(self._service.engine_setting("answer", "max_empty_value_share"))):
@@ -1492,33 +1505,42 @@ class AnswerEngine:
                 covered.update(name for names in sides for name in names)
                 counts = []
                 for names in sides:
-                    empty, total = self._empty_rows(sources, names)
+                    empty, total, _ = self._empty_rows(sources, names)
                     counts.append(empty)
                     if total:
                         largest_share = max(largest_share, empty / total)
                 if any(counts):
                     notes.append(AnswerNote("ratio_empty_rows", (("numerator", counts[0]), ("denominator", counts[1])),
                                             "MSG-SEM-20"))
-            rest = [name for name in inputs if name not in covered]  # n10 point B: every other input column of the formula
+            # n10 point B: every other input column of the formula. n11 K5: an input read only by COUNT has no empty-entry rule
+            # (COUNT skips empty entries by definition); the others give the number with the count, never a refusal for it,
+            # and "no data" only when every entry of every input is empty (the marker inputs_all_empty, never shown)
+            outside = set(_names_outside_count(checked.ast)) if checked.ast is not None else set()
+            rest = [name for name in inputs if name not in covered and name in outside]
             if rest:
-                empty, total = self._empty_rows(sources, rest)
+                empty, total, all_empty = self._empty_rows(sources, rest)
                 if empty and total:
                     notes.append(AnswerNote("input_empty_rows", (("empty", empty), ("total", total)), MSG_INPUT_EMPTY))
-                    largest_share = max(largest_share, empty / total)
+                if total and all_empty == total:
+                    notes.append(AnswerNote("inputs_all_empty", (), MSG_INPUT_EMPTY))
         return tuple(notes), largest_share
 
-    def _empty_rows(self, sources: Sequence[mg.ProbeSource], names: Sequence[str]) -> tuple[int, int]:
-        """(rows with an empty value in any of these measures, rows read) over the sources that hold them."""
-        empty = total = 0
+    def _empty_rows(self, sources: Sequence[mg.ProbeSource], names: Sequence[str]) -> tuple[int, int, int]:
+        """(rows with an empty value in any of these measures, rows read, rows with all of them empty) over the sources that hold
+        them (one probe per source)."""
+        empty = total = every = 0
         for source in sources:
             refs = [ref for measure, ref in source.measures if measure in names]
             if not refs:
                 continue
             condition = exp.or_(*[exp.Is(this=ref.copy(), expression=exp.Null()) for ref in refs])
-            row, columns = self._probe(source, [("total_rows", exp.Count(this=exp.Star())), ("empty_rows", exp.Sum(this=_flag(condition)))])
+            all_of = exp.and_(*[exp.Is(this=ref.copy(), expression=exp.Null()) for ref in refs])
+            row, columns = self._probe(source, [("total_rows", exp.Count(this=exp.Star())), ("empty_rows", exp.Sum(this=_flag(condition))),
+                                                ("all_empty_rows", exp.Sum(this=_flag(all_of)))])
             total += _count(row.get(columns[0]))
             empty += _count(row.get(columns[1]))
-        return empty, total
+            every += _count(row.get(columns[2]))
+        return empty, total, every
 
     def _rows_visible(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                       period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:

@@ -763,8 +763,9 @@ class EndToEndTests(unittest.TestCase):
 
     def test_n10_b_empty_inputs_of_any_formula_are_counted(self) -> None:
         # answered is empty in 1 of 3 rows (33%, above the 5% setting): before n10 "15 contacts" was shown without a word
+        # n11 K5 (changed expectation): a SUM gives the number with the count of empty entries (before n11: refused above 5%)
         out = World(self, rows=(("R3", "2026-12-04", "Tier1", None, 100, 10, 20),)).ask("Give answered contacts")
-        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"))
+        self.assertEqual((out.text, out.message_id), ("Answered contacts: 15 contacts", None))
         note = next(note for note in out.answer_notes if note.kind == "input_empty_rows")
         self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-52", {"empty": 1, "total": 3}))
         # 1 of 33 rows empty (3%, under the setting): the number with the note
@@ -772,12 +773,13 @@ class EndToEndTests(unittest.TestCase):
         shown = World(self, rows=rows).ask("Give answered contacts")
         self.assertEqual((shown.message_id, shown.text), (None, "Answered contacts: 45 contacts"))
         self.assertEqual(dict(next(n for n in shown.answer_notes if n.kind == "input_empty_rows").values), {"empty": 1, "total": 33})
-        # every input empty: no data, never 0 (COUNT over empty values gave 0 before n10)
+        # n11 K5 (changed expectation): COUNT has no empty-entry rule, so COUNT over empty entries is 0 (n10 said no data)
         counted = mb.MetricSpec("ANSWER_ROWS", "v", "COUNT(answered)", None, ("answer rows",), "rows", "Answer rows")
         world = World(self, rows=(("R3", "2026-11-10", "Tier1", None, 1, 1, 1), ("R4", "2026-11-11", "Tier1", None, 1, 1, 1)),
                       extra_metrics=(counted,))
         empty = world.ask("What was answer rows in November 2026?")
-        self.assertEqual((empty.text, empty.message_id), ("", "MSG-SEM-15"))
+        self.assertIsNone(empty.message_id, empty.answer_notes)
+        self.assertIn("0", empty.text)
 
     def test_n11_k5_empty_entries_count_avg_and_all_empty(self) -> None:
         # Sol 14: talk is empty on 1 of 3 rows. Before n11 COUNT(talk) and AVG(talk) were refused (1 of 3 above the 5% limit);
