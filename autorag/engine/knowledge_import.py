@@ -40,8 +40,8 @@ _SNAPSHOT_AUTHORITY = "data_evidence"
 _GRAIN_TRUST = "inferred"
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _KIND_PACK = "pack"
-_KIND_SNAPSHOT = "snapshot"
-_KIND_RELATION = "relationship"
+_KIND_SNAPSHOT = km.SOURCE_KIND_SNAPSHOT
+_KIND_RELATION = km.SOURCE_KIND_RELATION
 _KIND_GRAIN = "grain_candidate"
 _KIND_METRIC = "metric"
 _KIND_MEASURE = "measure"
@@ -376,7 +376,7 @@ def _edge_item(
     if snapshot is not None:
         inputs.append((label, str(snapshot.content_sha256), snapshot.hash_source))
     inputs.append((ident, km.sha256_hex(km.canonical_json(content if refs else doc)), _COMPUTED))
-    src = km.ItemSource(kind=_KIND_RELATION, locator=ident.split(':', 1)[1], hidden_refs=refs)
+    src = km.ItemSource(kind=_KIND_RELATION, locator=ident.split(':', 1)[1], file=label, hidden_refs=refs)
     try:
         result.items.append(
             km.build_item(
