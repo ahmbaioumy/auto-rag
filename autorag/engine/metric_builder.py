@@ -368,6 +368,28 @@ def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] |
     return Built(decision, certificate, _resources(decision.plan, model, source_id), row_limited=bool(rows))
 
 
+def probes(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] | None = None,
+           overrides: Mapping[str, object] | None = None, period: tuple[_dt.date, _dt.date] | None = None,
+           filters: tuple[mg.Filter, ...] = (),
+           row_filter: Callable[[str], exp.Expression | None] | None = None) -> tuple[mg.ProbeSource, ...] | None:
+    """n9 point 6: the rows the CERTIFIED plan of the same request reads, one source per fact block (two fact tables and filters on
+    a dimension table included). None = no certified plan for it: the caller can not check and must say so, never "no data"."""
+    declared = declared or {}
+    if any(name not in declared or not _valid(value, declared[name]) for name, value in (overrides or {}).items()):
+        return None
+    rows = tuple((t.name, found) for t in model.tables for found in [row_filter(t.name) if row_filter else None] if found is not None)
+    request = mg.Request(
+        metric=spec.metric_id, formula=spec.formula, where=spec.where, period=period, filters=filters,
+        parameters=tuple(sorted({**declared, **(overrides or {})}.items())), row_filters=rows, require_column_types=True,
+    )
+    decision, sources = mg.plan_probes(model, request)
+    if not decision.allowed or decision.plan is None or not sources:
+        return None
+    if not certificate_matches(_certificate(spec, model, request, decision.plan), decision.plan):
+        return None
+    return sources
+
+
 def visible_rows(model: mg.Model, table: str, *, period: tuple[_dt.date, _dt.date] | None = None,
                  row_filter: exp.Expression | None = None) -> mg.Decision:
     """`SELECT COUNT(*) AS value FROM <table>` for the asked period under the principal's row rule, WITHOUT the question's own

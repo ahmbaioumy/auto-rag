@@ -1109,6 +1109,73 @@ def _combine(request: Request, lifted: Any, blocks: list[_Block], built: list[_B
     return select
 
 
+# ------------------------------------------------------------------------------------------------ probes of a certified plan
+
+@dataclass(frozen=True)
+class ProbeSource:
+    """The rows ONE block of the plan reads (n9 point 6): the same FROM, joins and WHERE as the plan (period, the question's
+    filters, the metric's own filter and the row rule), without its aggregates. Every check about the number (newest day, rows
+    today, data range, empty rows, entities of a stock) is one probe query over exactly these rows, so it can not see other rows
+    than the number does. `measures` are the block's measure ids with their column inside the frame; `entities` the entity
+    columns of a stock block (else ()). Every generated name comes from the plan's allocator (never a company column's name)."""
+    table: str
+    time: exp.Expression | None
+    measures: tuple[tuple[str, exp.Expression], ...]
+    entities: tuple[exp.Expression, ...]
+    frame: exp.Select
+    names: _Names
+
+    def take(self, base: str) -> str:
+        return self.names.take(base)
+
+    def query(self, projections: Sequence[tuple[str, exp.Expression]], *, where: Sequence[exp.Expression] = (),
+              group: Sequence[exp.Expression] = ()) -> tuple[exp.Select, tuple[str, ...]]:
+        """The frame with these projections (base name -> expression), extra conditions and grouping; the output names."""
+        columns = tuple(self.names.take(base) for base, _ in projections)
+        select = self.frame.copy().select(*[exp.alias_(expression.copy(), name) for (_, expression), name in zip(projections, columns)])
+        if where:
+            select = select.where(*[condition.copy() for condition in where])
+        if group:
+            select = select.group_by(*[item.copy() for item in group])
+        return select, columns
+
+
+def probe_decision(select: exp.Select, columns: Sequence[str]) -> Decision:
+    """A probe query as a decision of its own (quoted like every plan, read through the same connector and release)."""
+    return Decision(True, plan=_quote_reserved(select), columns=tuple(columns))
+
+
+def plan_probes(model: Model, request: Request, *, dialect: str | None = None) -> tuple[Decision, tuple[ProbeSource, ...]]:
+    """The plan of `request` and the rows each of its blocks reads. A refused request gives its refusal and no source."""
+    world = _World(model)
+    try:
+        decision = _plan(world, request, dialect)
+        values = dict(request.parameters)
+        check = fa.check_formula(request.formula, measures=world.measures, dimensions=world.dimensions, dialect=dialect,
+                                 where=request.where, parameters=values, parameter_values=values)
+        lifted = _lift(check.ast, world, request.metric, request.group_by)
+        blocks, _ = _blocks(world, request, lifted)
+        sources = tuple(_probe_source(world, request, block, check.where_ast) for block in blocks)
+    except _Refusal as refusal:
+        return refusal.decision, ()
+    return decision, sources
+
+
+def _probe_source(world: _World, request: Request, block: _Block, where_ast: dict[str, Any] | None) -> ProbeSource:
+    table = world.tables[block.table]
+    alias = world.alias_of(table.name)
+    scope = _Scope(world, block.table, request.metric)
+    conditions = _Built(world, request, block, where_ast)._conditions(scope)  # filters included: the rows of the asked members
+    measure_ids = sorted({n for term in block.terms for n in _names(term.node) if n in world.measures})
+    measures = tuple((n, exp.column(world.column_home(n)[1], table=alias)) for n in measure_ids)
+    time = exp.column(table.time_column, table=alias) if table.time_column else None
+    entities = tuple(exp.column(c, table=alias) for c in _stock_entity(world, request, table)) if block.semi is not None else ()
+    frame = scope.attach(exp.Select().from_(world.source(table.name)))
+    if conditions:
+        frame = frame.where(*conditions)
+    return ProbeSource(table.name, time, measures, entities, frame, world.names)
+
+
 # ------------------------------------------------------------------------------------------------ resolver glue
 
 def plan_resolved(
