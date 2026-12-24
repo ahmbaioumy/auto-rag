@@ -59,6 +59,7 @@ MSG-SEM-50: "The period {start} to {end} is not over yet: counted up to {last_da
 MSG-SEM-51: "The period you asked for starts on {start}, after today, so there is no number for it yet."
 MSG-SEM-52: "{empty} of {total} entries are empty and were not counted."
 MSG-SEM-53: "Balances are the last value of each item up to {day}."
+MSG-SEM-54: "{measure} - {group}"
 UI-PERIOD: "Period"
 UI-PERIOD-RANGE: "From {start} through {end}"
 UI-READING-TIME: "Reading time"

@@ -64,6 +64,7 @@ MSG_PERIOD_OPEN = "MSG-SEM-50"  # {start} {end} {last_day}: the period is not ov
 MSG_PERIOD_FUTURE = "MSG-SEM-51"  # {start}: the period has not started, no number
 MSG_INPUT_EMPTY = "MSG-SEM-52"  # {empty} {total}: entries of an input column that are empty and not counted
 MSG_STOCK_DAY = "MSG-SEM-53"  # {day}: the day the balances of a period answer belong to
+MSG_MEASURE_GROUP = "MSG-SEM-54"  # {measure} {group}: the label of one number when several measures share a breakdown
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -1625,9 +1626,12 @@ class AnswerEngine:
                 if limit_note is not None and not any(note.kind == "group_rows_limited" for note in call.group_notes):
                     call.group_notes.append(limit_note)
             call.masked += [(label, str(row.get(mg.VALUE_COLUMN))) for row in rows if not _is_number(row.get(mg.VALUE_COLUMN))]
-            claims += av.bind([row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))], metric_id=spec.metric_id, unit=spec.unit,
-                              label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
-                              certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
+            bound = av.bind([row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))], metric_id=spec.metric_id, unit=spec.unit,
+                            label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
+                            certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
+            if call.group_by and len(builds) > 1:  # n10 point E: several measures in one breakdown: measure AND group on every number
+                bound = [replace(claim, label=get_message(MSG_MEASURE_GROUP, measure=label, group=claim.label)) for claim in bound]
+            claims += bound
         return claims
 
     @staticmethod
