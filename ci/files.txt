@@ -1,0 +1,4 @@
+# Snapshot file list for ci/start-4 (from app-start 71bfcb0484a50dd662c794fda59a95da11f53445)
+autorag/tests/test_g9_socketpair.py
+autorag/tests/test_g9_egress.py
+autorag/tests/test_egress_and_audit.py
