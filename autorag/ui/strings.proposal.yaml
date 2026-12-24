@@ -60,6 +60,8 @@ MSG-SEM-51: "The period you asked for starts on {start}, after today, so there i
 MSG-SEM-52: "{empty} of {total} entries are empty and were not counted."
 MSG-SEM-53: "Balances are the last value of each item up to {day}."
 MSG-SEM-54: "{measure} - {group}"
+MSG-SEM-55: "{part}: the data only covers {start} to {end}."
+MSG-SEM-56: "For some groups the data does not cover the whole period: {groups}."
 UI-PERIOD: "Period"
 UI-PERIOD-RANGE: "From {start} through {end}"
 UI-READING-TIME: "Reading time"

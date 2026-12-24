@@ -431,7 +431,8 @@ def table_paths(tables: Iterable[str], source_id: str) -> tuple[str, ...]:
 
 def probes(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] | None = None,
            overrides: Mapping[str, object] | None = None, period: tuple[_dt.date, _dt.date] | None = None,
-           filters: tuple[mg.Filter, ...] = (),
+           filters: tuple[mg.Filter, ...] = (), group_by: tuple[str, ...] = (),
+           group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = (),
            row_filter: Callable[[str], exp.Expression | None] | None = None) -> tuple[mg.ProbeSource, ...] | None:
     """n9 point 6: the rows the CERTIFIED plan of the same request reads, one source per fact block (two fact tables and filters on
     a dimension table included). None = no certified plan for it: the caller can not check and must say so, never "no data"."""
@@ -440,7 +441,8 @@ def probes(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] 
         return None
     rows = tuple((t.name, found) for t in model.tables for found in [row_filter(t.name) if row_filter else None] if found is not None)
     request = mg.Request(
-        metric=spec.metric_id, formula=spec.formula, where=spec.where, period=period, filters=filters,
+        metric=spec.metric_id, formula=spec.formula, where=spec.where, period=period, filters=filters, group_by=group_by,
+        group_members=group_members,
         parameters=tuple(sorted({**declared, **(overrides or {})}.items())), row_filters=rows, require_column_types=True,
     )
     decision, sources = mg.plan_probes(model, request)

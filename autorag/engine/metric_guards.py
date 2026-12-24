@@ -1124,6 +1124,7 @@ class ProbeSource:
     entities: tuple[exp.Expression, ...]
     frame: exp.Select
     names: _Names
+    groups: tuple[exp.Expression, ...] = ()  # n10 point C: the group expressions of a breakdown, as the plan groups them
 
     def take(self, base: str) -> str:
         return self.names.take(base)
@@ -1170,10 +1171,11 @@ def _probe_source(world: _World, request: Request, block: _Block, where_ast: dic
     measures = tuple((n, exp.column(world.column_home(n)[1], table=alias)) for n in measure_ids)
     time = exp.column(table.time_column, table=alias) if table.time_column else None
     entities = tuple(exp.column(c, table=alias) for c in _stock_entity(world, request, table)) if block.semi is not None else ()
+    groups = tuple(group_member_expression(scope.ref(name, purpose="group"), name, request.group_members) for name in request.group_by)
     frame = scope.attach(exp.Select().from_(world.source(table.name)))
     if conditions:
         frame = frame.where(*conditions)
-    return ProbeSource(table.name, time, measures, entities, frame, world.names)
+    return ProbeSource(table.name, time, measures, entities, frame, world.names, groups)
 
 
 # ------------------------------------------------------------------------------------------------ resolver glue

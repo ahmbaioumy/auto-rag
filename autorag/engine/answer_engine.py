@@ -65,6 +65,8 @@ MSG_PERIOD_FUTURE = "MSG-SEM-51"  # {start}: the period has not started, no numb
 MSG_INPUT_EMPTY = "MSG-SEM-52"  # {empty} {total}: entries of an input column that are empty and not counted
 MSG_STOCK_DAY = "MSG-SEM-53"  # {day}: the day the balances of a period answer belong to
 MSG_MEASURE_GROUP = "MSG-SEM-54"  # {measure} {group}: the label of one number when several measures share a breakdown
+MSG_RANGE_PART = "MSG-SEM-55"  # {part} {start} {end}: the range of ONE part of the formula when the parts differ
+MSG_PARTIAL_GROUPS = "MSG-SEM-56"  # {groups}: shown groups whose data does not cover the whole period
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -74,7 +76,7 @@ _NOTE_IDS = {
     "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY,
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
-    "stock_day": MSG_STOCK_DAY,
+    "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
 }
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
@@ -275,6 +277,8 @@ class _Call:
 
     left_out: int = 0
     resources: tuple[str, ...] = ()  # n10 point H (from app-join): the tables a waiting measure depends on
+    group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # n10 point C: the grouping the plans use
+    shown_groups: set[str] = field(default_factory=set)  # n10 point C: the group labels this answer shows (released)
     members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
     group_by: tuple[str, ...] = ()
     today_requested: bool = False
@@ -655,9 +659,10 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=stale))
         scope: dict[str, Any] = {}
         range_checked = True
+        part_notes: tuple[AnswerNote, ...] = ()
         if builds:  # a data answer always states the filters, the period and any row limit the query used
-            data_range, range_checked = (self._partial_data_range(route, builds, principal_id, period, filters)
-                                         if period is not None else (None, True))
+            data_range, range_checked, part_notes = (self._partial_data_range(route, builds, principal_id, period, filters)
+                                                     if period is not None else (None, True, ()))
             scope = {"filters": tuple(sorted((k, str(v)) for k, v in applied.items())), "period": span, "period_default": default_period,
                      "row_limited": any(built.row_limited for _, built in builds), "data_range": data_range}
             if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
@@ -691,11 +696,15 @@ class AnswerEngine:
         if scope.get("data_range") is not None:
             answer_notes.append(AnswerNote("partial_data_range", (("start", scope["data_range"][0]),
                                                                   ("end", scope["data_range"][1])), "MSG-SEM-19"))
-        if scope.get("data_range") is not None or any("unknown_completeness" in built.decision.notes for _, built in builds):
+        answer_notes.extend(part_notes)
+        if scope.get("data_range") is not None or part_notes or any("unknown_completeness" in built.decision.notes
+                                                                    for _, built in builds):
             answer_notes.append(AnswerNote("completeness_unconfirmed", (("source", self._catalogue.source_id),), "MSG-SEM-22"))
         if answer_notes:
             scope["answer_notes"] = tuple(answer_notes)
         claims = self._claims(builds, span, applied, call)
+        if builds and call.group_by and period is not None:
+            answer_notes.extend(self._partial_groups(route, builds, principal_id, period, filters, call))
         answer_notes.extend(call.group_notes)
         if answer_notes:
             scope["answer_notes"] = tuple(answer_notes)
@@ -1090,14 +1099,15 @@ class AnswerEngine:
     # ---- probes over the rows of the certified plan (n9) -------------------------------------------------------------------
 
     def _probe_groups(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
-                      period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter]
+                      period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call | None = None
                       ) -> list[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]]:
         """Per asked measure: the rows its certified plan reads for this period, these filters and this user's row rule (None: no
         certified plan, so nothing about its rows can be said)."""
         cat = self._catalogue
         source = cat.source_id
+        grouping = {"group_by": tuple(call.group_by), "group_members": call.group_members} if call is not None else {}
         return [(spec, mb.probes(spec, cat.model, declared=cat.parameters, overrides=route.parameters, period=period,
-                                 filters=tuple(filters),
+                                 filters=tuple(filters), **grouping,
                                  row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}")))
                 for spec, _ in builds]
 
@@ -1318,29 +1328,63 @@ class AnswerEngine:
 
     def _partial_data_range(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                             period: tuple[_dt.date, _dt.date], filters: Sequence[mg.Filter]
-                            ) -> tuple[tuple[str, str] | None, bool]:
+                            ) -> tuple[tuple[str, str] | None, bool, tuple[AnswerNote, ...]]:
         """Report visible outer dates only when a requested daily period is partial; this does not check interior gaps. n9 point 5:
-        read over exactly the rows the number reads (the question's filters, the metric's own filter, the user's row rule)."""
-        ranges: list[tuple[_dt.date, _dt.date]] = []
-        for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
+        read over exactly the rows the number reads (the question's filters, the metric's own filter, the user's row rule). n10
+        point C: every part of the formula keeps its own range, never an intersection: when all parts cover the same days one
+        range (as before), else one note per part that does not cover the whole period."""
+        parts: list[tuple[str, _dt.date, _dt.date]] = []
+        for spec, sources in self._probe_groups(route, builds, principal_id, period, filters):
             if sources is None:
-                return None, False
+                return None, False, ()
             for source in sources:
                 if source.time is None:
-                    return None, False
+                    return None, False, ()
                 row, columns = self._probe(source, [("first_day", exp.Min(this=source.time.copy())),
                                                     ("last_day", exp.Max(this=source.time.copy()))])
                 first, last = _as_day(row.get(columns[0])), _as_day(row.get(columns[1]))
                 if first is None or last is None:
                     continue
-                ranges.append((first, last))
-        if not ranges:
-            return None, True
-        first = max(item[0] for item in ranges)
-        last = min(item[1] for item in ranges)
-        if first <= period[0] and last + _dt.timedelta(days=1) >= period[1]:
-            return None, True
-        return (first.isoformat(), last.isoformat()), True
+                name = self._clean(spec.name or spec.metric_id)
+                if len(sources) > 1:  # one measure over two tables: the part is named by the measure and its own fields
+                    fields = language.load().show_words([self._clean(m) for m, _ in source.measures], lambda text: text)
+                    name = get_message(MSG_MEASURE_GROUP, measure=name, group=fields)
+                parts.append((name, first, last))
+        partial = [part for part in parts if not (part[1] <= period[0] and part[2] + _dt.timedelta(days=1) >= period[1])]
+        if not partial:
+            return None, True, ()
+        if len({(first, last) for _, first, last in parts}) == 1:
+            return (partial[0][1].isoformat(), partial[0][2].isoformat()), True, ()
+        notes = tuple(AnswerNote("partial_data_range_part", (("part", name), ("start", first.isoformat()), ("end", last.isoformat())),
+                                 MSG_RANGE_PART) for name, first, last in dict.fromkeys(partial))
+        return None, True, notes
+
+    def _partial_groups(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                        period: tuple[_dt.date, _dt.date], filters: Sequence[mg.Filter], call: _Call) -> tuple[AnswerNote, ...]:
+        """n10 point C: in a breakdown the range is checked per group; the shown groups whose data does not cover the whole period
+        are named (only groups this answer shows to this user, released like the answer's own group labels)."""
+        columns = {dim.id: dim.column for dim in self._catalogue.model.dimensions}
+        partial: list[str] = []
+        for _, sources in self._probe_groups(route, builds, principal_id, period, filters, call):
+            for source in sources or ():
+                if source.time is None or not source.groups:
+                    continue
+                select, names = source.query([("group_key", source.groups[0]), ("first_day", exp.Min(this=source.time.copy())),
+                                              ("last_day", exp.Max(this=source.time.copy()))], group=source.groups)
+                decision = mg.probe_decision(select, names)
+                rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision,
+                                     {names[0]: columns[call.group_by[0]]})
+                for row in rows:
+                    label = str(row.get(names[0]))
+                    first, last = _as_day(row.get(names[1])), _as_day(row.get(names[2]))
+                    if label not in call.shown_groups or first is None or last is None:
+                        continue
+                    if not (first <= period[0] and last + _dt.timedelta(days=1) >= period[1]) and label not in partial:
+                        partial.append(label)
+        if not partial:
+            return ()
+        shown = language.load().show_words(sorted(partial), lambda text: text)
+        return (AnswerNote("partial_groups", (("groups", shown),), MSG_PARTIAL_GROUPS),)
 
     def _empty_ratio_notes(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]],
                            groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]] | None = None
@@ -1537,6 +1581,7 @@ class AnswerEngine:
                     grouped.setdefault(canonical, []).append(raw)
                     labels.setdefault(canonical, raw.strip())
             group_members.extend((dimension, labels[key], tuple(dict.fromkeys(raws))) for key, raws in grouped.items())
+        call.group_members = tuple(group_members)
         for spec in sorted(specs, key=lambda m: route.metrics.index(m.metric_id)):
             built = mb.build(
                 spec, cat.model, declared=cat.parameters, overrides=route.parameters, period=period, filters=filters,
@@ -1617,6 +1662,9 @@ class AnswerEngine:
             grouped = {shown: columns[dimension] for shown, dimension in zip(built.decision.columns, call.group_by)}
             rows = self._release(self._connector.execute_query(built.decision.sql(self._connector.dialect)), built.decision, grouped)
             label = spec.name or spec.metric_id
+            if call.group_by:
+                call.shown_groups.update(str(row.get(built.decision.columns[0])) for row in rows
+                                         if _is_number(row.get(mg.VALUE_COLUMN)))
             if call.group_by and any(row.get(built.decision.columns[0]) == "MSG-SEM-24" for row in rows):
                 call.group_notes.append(AnswerNote("group_member_unknown", (), "MSG-SEM-24"))
             if call.group_by:
