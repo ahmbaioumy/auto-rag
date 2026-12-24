@@ -1,0 +1,8 @@
+:root { font-family: system-ui, sans-serif; color: #202124; background: #fff; }
+body { margin: 0 auto; max-width: 64rem; padding: 1rem; }
+header { border-bottom: 1px solid #777; padding-bottom: 1rem; }
+nav { display: flex; gap: 1rem; margin-top: .5rem; }
+main { padding-top: 1rem; }
+.setting { border: 1px solid #777; margin: 1rem 0; padding: 1rem; }
+input { display: block; max-width: 32rem; width: 100%; }
+:focus-visible { outline: 3px solid #174ea6; outline-offset: 2px; }
