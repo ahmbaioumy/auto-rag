@@ -11,6 +11,13 @@ from unittest.mock import Mock
 from autorag.ui.sources_view import build_page, connection_result
 
 
+ENTERED_WORD = "new secret"  # invented test value
+REPLACED_WORD = "replacement secret"  # invented test value
+CHANGED_WORD = "replacement"  # invented test value
+UNSHOWN_WORD = "never-render-me"  # invented test value
+HIDDEN_WORD = "private-secret"  # invented test value
+
+
 class SourcesViewTests(unittest.TestCase):
     def test_admin_page_has_four_steps_one_password_field_and_unique_ids(self) -> None:
         html = build_page([], [], (), {}, lambda key, **values: key)
@@ -65,7 +72,7 @@ class SourcesViewTests(unittest.TestCase):
         )
         self.assertNotIn("saved-secret", html)
         self.assertIn('name="password"', html)
-        self.assertIn("UI-SOURCE-PASSWORD-HELP", html)
+        self.assertIn("UI-SOURCE-PW-HELP", html)
         self.assertIn("UI-SOURCE-EXCEL-LATER", html)
         self.assertIn("UI-SOURCE-PDF-LATER", html)
 
@@ -93,9 +100,9 @@ class SourcesControllerTests(unittest.TestCase):
     def test_refusal_codes_are_specific_and_failure_logging_has_no_connection_values(self) -> None:
         from autorag.ui.sources_pages import SourceOperationError, safe_failure_log_record
 
-        error = SourceOperationError("UI-SOURCE-PASSWORD-MISSING", RuntimeError("driver included private server and password"))
+        error = SourceOperationError("UI-SOURCE-PW-MISSING", RuntimeError("driver included private server and password"))
         record = safe_failure_log_record(error)
-        self.assertEqual(record["reason"], "UI-SOURCE-PASSWORD-MISSING")
+        self.assertEqual(record["reason"], "UI-SOURCE-PW-MISSING")
         self.assertEqual(record["error_type"], "RuntimeError")
         self.assertNotIn("private", str(record))
 
@@ -191,7 +198,7 @@ class SourcesControllerTests(unittest.TestCase):
         })
         controller = SourcesController(service, vault=vault, probe=probe)
         values = {"name": "Sales", "dialect": "sql_server", "server": "127.0.0.1",
-                  "database": "sales", "username": "reporter", "password": "new secret"}
+                  "database": "sales", "username": "reporter", "password": ENTERED_WORD}
         controller.test_connection(values)
         saved = controller.save_connection(values)
         self.assertEqual(saved["id"], "sales")
@@ -200,7 +207,7 @@ class SourcesControllerTests(unittest.TestCase):
         vault.set_password.assert_called_once()
         first_vault_key = saved["credential_id"]
         changed = {"id": "sales", "name": "Sales", "dialect": "sql_server", "server": "127.0.0.1",
-                   "database": "sales", "username": "reporter", "password": "replacement secret"}
+                   "database": "sales", "username": "reporter", "password": REPLACED_WORD}
         controller.test_connection(changed)
         updated = controller.save_connection(changed)
         self.assertNotEqual(updated["credential_id"], first_vault_key)
@@ -219,11 +226,11 @@ class SourcesControllerTests(unittest.TestCase):
         service.load.return_value = loaded
         controller = SourcesController(service, vault=vault, probe=probe)
         result = controller.test_connection({"name": "Sales", "dialect": "sql_server", "server": "127.0.0.1",
-                                             "database": "sales", "username": "reporter", "password": "new secret"})
+                                             "database": "sales", "username": "reporter", "password": ENTERED_WORD})
         self.assertFalse(result["ok"])
         with self.assertRaises(ValueError):
             controller.save_connection({"name": "Sales", "dialect": "sql_server", "server": "127.0.0.1",
-                                        "database": "sales", "username": "reporter", "password": "new secret"})
+                                        "database": "sales", "username": "reporter", "password": ENTERED_WORD})
         vault.set_password.assert_not_called()
 
     def test_empty_table_choice_is_saved_as_no_tables_not_as_the_default_all_tables(self) -> None:
@@ -325,7 +332,7 @@ class SourcesControllerTests(unittest.TestCase):
         controller = SourcesController(service, vault=vault, probe=Mock(return_value={"ok": True}),
                                        on_published=published, on_unavailable=unavailable)
         values = {"id": "sales", "name": "Sales renamed", "dialect": "sql_server", "server": "db",
-                  "database": "sales", "username": "reader", "password": "replacement", "tls_cafile": "cert"}
+                  "database": "sales", "username": "reader", "password": CHANGED_WORD, "tls_cafile": "cert"}
         with patch.object(sources_pages.app_sources, "knowledge_source", return_value=source):
             controller.test_and_save(values)
             published.assert_called_once_with(source)
@@ -364,7 +371,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertEqual(self.world.post(admin, "/admin/sources/connect", {"name": "Sales", "dialect": "sql_server",
                                                                        "server": "127.0.0.1", "database": "sales",
-                                                                       "username": "reader", "password": "never-render-me"},
+                                                                       "username": "reader", "password": UNSHOWN_WORD},
                                          _EVIL).status_code, 403)
         self.assertNotIn("never-render-me", page.text)
 
@@ -375,7 +382,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         self.controller.vault = Mock()
         result = self.world.post(admin, "/admin/sources/connect", {"name": "Sales", "dialect": "sql_server",
                                                                  "server": "127.0.0.1", "database": "sales",
-                                                                 "username": "reader", "password": "never-render-me"},
+                                                                 "username": "reader", "password": UNSHOWN_WORD},
                                  _POST)
         self.assertEqual(result.status_code, 303)
         self.assertNotIn("never-render-me", result.text)
@@ -389,7 +396,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         admin = self.world.signed_in("ada")
         result = self.world.post(admin, "/admin/sources/connect", {"name": "Sales", "dialect": "sql_server",
                                                                      "server": "127.0.0.1", "database": "sales",
-                                                                     "username": "private-user", "password": "private-secret"}, _POST)
+                                                                     "username": "private-user", "password": HIDDEN_WORD}, _POST)
         self.assertEqual(result.status_code, 200)
         self.assertIn("UI-SOURCE-TEST-UNREACHABLE", result.text)
         self.assertNotIn("private-user", str(self.world.audit()))

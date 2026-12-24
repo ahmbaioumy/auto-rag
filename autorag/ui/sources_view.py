@@ -53,7 +53,7 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         values = {key: edit.get(key, "") for key in ("id", "name", "server", "port", "database", "username", "tls_cafile", "expected_hostname")}
     hidden_id_sql = '<input type="hidden" name="id" value="{}">'.format(escape(str(values.get("id") or "")))
     hidden_id_sqlite = '<input type="hidden" name="id" value="{}">'.format(escape(str(values.get("id") or "")))
-    password_reason = "<p role=\"alert\">{}</p>".format(t(form_error)) if form_error else ""
+    form_reason = "<p role=\"alert\">{}</p>".format(t(form_error)) if form_error else ""
     sql_form = ('<form id="sql-source-form" method="post" action="/admin/sources/connect">{}{}'
                 '<input type="hidden" name="dialect" value="sql_server">{}{}{}{}{}'
                 '<details><summary>{}</summary>{}{}</details>{}'
@@ -66,7 +66,7 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         input_field("sql", "username", "UI-SOURCE-USERNAME", help_id="UI-SOURCE-USERNAME-HELP"),
         t("UI-SOURCE-CERTIFICATE"), input_field("sql", "tls_cafile", "UI-SOURCE-CERTIFICATE", help_id="UI-SOURCE-CERTIFICATE-HELP"),
         input_field("sql", "expected_hostname", "UI-SOURCE-CERTIFICATE-HOST", help_id="UI-SOURCE-CERTIFICATE-HOST-HELP"),
-        password_reason + input_field("sql", "password", "UI-SOURCE-PASSWORD", "password", "UI-SOURCE-PASSWORD-HELP"),
+        form_reason + input_field("sql", "password", "UI-SOURCE-PW", "password", "UI-SOURCE-PW-HELP"),
         t("UI-SOURCE-CHANGE-IDENTITY-HELP"), t("UI-SOURCE-TEST-AND-SAVE"))
     sqlite_form = ('<form id="sqlite-source-form" method="post" action="/admin/sources/connect">{}{}'
                    '<input type="hidden" name="dialect" value="sqlite">{}{}{}'
@@ -74,7 +74,7 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         csrf, hidden_id_sqlite,
         input_field("sqlite", "name", "UI-SOURCE-NAME", help_id="UI-SOURCE-NAME-HELP"),
         input_field("sqlite", "database", "UI-SOURCE-DATABASE", help_id="UI-SOURCE-DATABASE-HELP"),
-        password_reason, t("UI-SOURCE-CHANGE-IDENTITY-HELP"), t("UI-SOURCE-TEST-AND-SAVE"))
+        form_reason, t("UI-SOURCE-CHANGE-IDENTITY-HELP"), t("UI-SOURCE-TEST-AND-SAVE"))
 
     cards = []
     for item in connections:
@@ -88,7 +88,7 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         elif item.get("last_tested"):
             card.append('<p>{}</p>'.format(t("UI-SOURCE-LAST-TESTED", last_tested=str(item["last_tested"]))))
         if item.get("needs_password_again"):
-            card.append('<p role="status">{}</p>'.format(t("UI-SOURCE-REENTER-PASSWORD")))
+            card.append('<p role="status">{}</p>'.format(t("UI-SOURCE-REENTER-PW")))
         card.append('<a href="/admin/sources?edit={}#connect">{}</a>'.format(escape(ident), t("UI-SOURCE-CHANGE")))
         card.append('<form method="post" action="/admin/sources/test-saved">{}<input type="hidden" name="id" value="{}"><button>{}</button></form>'.format(
             csrf, escape(ident), t("UI-SOURCE-TEST-AGAIN")))

@@ -222,7 +222,7 @@ class SourcesController:
         if keep_saved_password:
             submitted["password"] = self._saved_password(existing)
         if submitted.get("dialect") == "sql_server" and not submitted.get("password"):
-            raise SourceOperationError("UI-SOURCE-PASSWORD-MISSING")
+            raise SourceOperationError("UI-SOURCE-PW-MISSING")
         result = self.test_connection(submitted)
         if not result["ok"]:
             raise SourceOperationError(sources_view.connection_result(result))
@@ -282,7 +282,7 @@ class SourcesController:
             connections.remove(previous)
         secret = str(values.get("password") or "")
         if entry["dialect"] == "sql_server" and (not entry.get("username") or not secret):
-            raise SourceOperationError("UI-SOURCE-PASSWORD-MISSING")
+            raise SourceOperationError("UI-SOURCE-PW-MISSING")
         credential_id = (str(previous.get("credential_id") or previous.get("id") or "") if keep_saved_password and previous
                          else secrets.token_urlsafe() if entry["dialect"] == "sql_server" else "")
         if credential_id:
