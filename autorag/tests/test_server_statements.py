@@ -118,6 +118,39 @@ class _AsServer:
                 mock.patch.object(je, "propose_joins", keeping_sqlite(je.propose_joins))]
 
 
+_MARCH = "What is total sales in March 2025?"
+
+
+def _figures(seen: list[tuple[str, str]]) -> list[str]:
+    """The statements that read the number(s) of a question."""
+    return [sql for caller, sql in seen if caller == "answer_engine._claims"]
+
+
+def _members(part: str) -> Any:
+    return lambda seen: any(caller == "answer_factory.list_members" and part in sql for caller, sql in seen)
+
+
+# path -> (a demo question that takes it, what its OWN statements must contain). Each is checked alone, in both rights modes:
+# a question refused before it builds its SQL can not hide behind another question's statements.
+_PATHS: dict[str, tuple[str, Any]] = {
+    "latest day": ("What is total sales on the latest day?",
+                   lambda seen: any(c == "answer_engine._probe_rows" for c, _ in seen) and any("2026-06-30" in q for q in _figures(seen))),
+    "period": (_MARCH, lambda seen: any("2025-03-01" in q for q in _figures(seen))),
+    "filter": ("What is total sales for Riverside in March 2025?", lambda seen: any("'Riverside'" in q for q in _figures(seen))),
+    "breakdown": ("What is total sales by shop in March 2025?", lambda seen: any("GROUP BY" in q for q in _figures(seen))),
+    "ratio": ("What is the share of units returned in March 2025?", lambda seen: any("NULLIF" in q for q in _figures(seen))),
+    "two measures": ("What is total sales and total units sold in March 2025?", lambda seen: len(_figures(seen)) >= 2),
+    "stock": ("What was the stock on hand on 31 March 2025?",
+              lambda seen: any("stock_units" in q for q in _figures(seen)) and any("stock_day" in q for _, q in seen)),
+    "member read": (_MARCH, _members("SELECT DISTINCT")),
+    "member count": (_MARCH, _members("AS member_count")),
+}
+# NOT REACHED, by name: under a row rule on `shops` the app refuses (MSG-GRD-07) these two questions that the demo answers with all
+# rows, so no figure statement of them is built. A product finding for the PM, not repaired here; the refusal is asserted, so a
+# repair turns this test red until the pair is taken off the list.
+_NOT_REACHED = {("row rule", "filter"): "MSG-GRD-07", ("row rule", "breakdown"): "MSG-GRD-07"}
+
+
 class DemoCompany:
     """The demo company in a temp folder, wired as app_main wires the app. `build` reads the catalogue and confirms the review."""
 
@@ -187,13 +220,28 @@ class ServerStatements(unittest.TestCase):
         data = company.data
         shops = f"{data.SOURCE_ID}/shops"
         rules = (pg.RowRule(data.ROLE, shops, pg.Effect.ALLOW, (pg.Condition("shop_name", ("Riverside", "Hillside")),)),)
-        answered = {}
-        for with_rules, texts in (((), asked), (rules, _EXTRA_QUESTIONS)):  # without and with a row rule
-            answers = company.answers(connector, hidden, row_rules=with_rules)
-            for question in texts:
+        answered, of_question = {}, {}
+        for mode, row_rules, texts in (("all rows", (), asked), ("row rule", rules, list(_EXTRA_QUESTIONS))):
+            answers = company.answers(connector, hidden, row_rules=row_rules)
+            for question in dict.fromkeys([*(text for text, _check in _PATHS.values()), *texts]):
+                before = len(server.seen)
                 out = answers.ask("ann", "c", question)
+                of_question[(mode, question)] = (out, server.seen[before:])
                 if out.text:
-                    answered[(bool(with_rules), question)] = out.text
+                    answered[(mode, question)] = out.text
+
+        not_reached = set()
+        for mode in ("all rows", "row rule"):
+            for path, (question, reaches) in _PATHS.items():
+                out, seen = of_question[(mode, question)]
+                with self.subTest(rights=mode, path=path):
+                    if (mode, path) in _NOT_REACHED:
+                        self.assertEqual((out.message_id, _figures(seen)), (_NOT_REACHED[(mode, path)], []), question)
+                        not_reached.add((mode, path))
+                    else:
+                        self.assertTrue(out.text, f"{question!r} got no number: {out.message_id}")
+                        self.assertTrue(reaches(seen), f"{path} not reached by {question!r}: {seen}")
+        print(f"not reached: {sorted(not_reached) or 'none'}")
 
         reached = sorted({caller for caller, _sql in server.seen})
         print(f"statements={len(server.seen)} answered={len(answered)} reached={reached}")
