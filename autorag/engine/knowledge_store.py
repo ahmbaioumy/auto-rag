@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
 import functools
@@ -15,7 +16,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterator
+from typing import Any, Callable, Collection, Iterator, Mapping
 
 import psutil
 
@@ -25,7 +26,7 @@ else:
     import fcntl
 
 from autorag.engine import knowledge_model as km
-from autorag.engine.audit import AuditStore
+from autorag.engine.audit import AuditStore, EngineDigest
 from autorag.engine.config import ConfigService, _resolve_repo_path, get_engine_setting, get_message
 
 SCHEMA_VERSION = 1
@@ -39,10 +40,15 @@ _GEN_DIR_RE = re.compile(r"^v(\d+)$")
 _GEN_DIR_FORMAT = "v{:03d}"
 _TMP_DIR_NAME = ".tmp"
 _LOCK_BYTE_OFFSET = 1 << 24
+_OPERATION_LOCK_SUFFIX = ".source-operation.lock"
+_OPERATION_LOCKS: dict[str, threading.RLock] = {}
+_OPERATION_LOCKS_GUARD = threading.Lock()
+_OPERATION_DEPTH = threading.local()
 
 _MSG_NONE_USABLE = "MSG-KNW-46"
 _MSG_LOCK_LOST = "MSG-KNW-47"
 _MSG_BAD_NAME = "MSG-KNW-48"
+_MSG_CHANGED_MEANWHILE = "MSG-SEC-13"  # nearest kit text: "could not confirm that your change was saved ... try again"
 _MSG_BACK_REFUSED = "MSG-KNW-06"
 _MSG_STORE_VERSION = "MSG-KNW-07"
 _MSG_LOCK_BUSY = "MSG-KNW-39"
@@ -57,6 +63,7 @@ _MSG_NOT_LISTED = "MSG-KNW-45"
 _MSG_UNREADABLE_ITEM = "MSG-KNW-51"
 _MSG_UNEXPECTED = "MSG-KNW-52"
 _MSG_POST_COMMIT = "MSG-KNW-55"
+_MSG_PRIVACY = "MSG-PRV-01"
 _STEP_LOCK = 1
 _STEP_STAGED = 2
 _STEP_MANIFEST = _STEP_STAGED + 1
@@ -72,6 +79,9 @@ _DEAD = "dead"
 _UNKNOWN = "unknown"
 _ORPHAN_TABLE_SQL = (
     "CREATE TABLE IF NOT EXISTS orphan_intents(gen_id INTEGER PRIMARY KEY, file_count INTEGER NOT NULL, recorded_at TEXT NOT NULL)"
+)
+_SOURCE_CURSORS_TABLE_SQL = (
+    "CREATE TABLE IF NOT EXISTS source_cursors(source_id TEXT PRIMARY KEY, cursor TEXT, watermark TEXT, updated_at TEXT NOT NULL, run_id TEXT NOT NULL)"
 )
 
 
@@ -260,6 +270,7 @@ class KnowledgeStore:
         self.gc_hook: Callable[[int], None] | None = None
         self.meta_path = self.root / META_FILE_NAME
         self.lock_path = self.root / LOCK_FILE_NAME
+        self.operation_lock_path = self.lock_path.with_name(self.lock_path.name + _OPERATION_LOCK_SUFFIX)
         self.staging_root = self.root / STAGING_DIR_NAME
         self._takeovers = 0
         self.root.mkdir(parents=True, exist_ok=True)
@@ -367,6 +378,7 @@ class KnowledgeStore:
                 if found != str(SCHEMA_VERSION):
                     raise StoreRefusedError(_MSG_STORE_VERSION, store_version=found)
                 conn.execute(_ORPHAN_TABLE_SQL)
+                conn.execute(_SOURCE_CURSORS_TABLE_SQL)
                 return
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("CREATE TABLE IF NOT EXISTS store_info(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -389,10 +401,14 @@ class KnowledgeStore:
                 "CREATE TABLE IF NOT EXISTS refresh_runs(run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, state TEXT NOT NULL)"
             )
             conn.execute(
+                "CREATE TABLE IF NOT EXISTS refresh_run_generations(run_id TEXT PRIMARY KEY, gen_id INTEGER NOT NULL)"
+            )
+            conn.execute(
                 "CREATE TABLE IF NOT EXISTS refresh_checkpoints(run_id TEXT NOT NULL, step TEXT NOT NULL, "
                 "saved_at TEXT NOT NULL, PRIMARY KEY(run_id, step))"
             )
             conn.execute(_ORPHAN_TABLE_SQL)
+            conn.execute(_SOURCE_CURSORS_TABLE_SQL)
             conn.execute("INSERT INTO store_info(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.execute("COMMIT")
@@ -419,6 +435,26 @@ class KnowledgeStore:
         with closing(self._conn()) as conn:
             rows = conn.execute("SELECT source_key, watermark FROM generation_watermarks WHERE gen_id = ?", (gen_id,)).fetchall()
         return {str(k): str(v) for k, v in rows}
+
+    @_store_boundary
+    @_busy_refused
+    def source_cursors(self) -> dict[str, tuple[str | None, str | None, str]]:
+        """Return {source_id: (cursor, watermark, run_id)} from the durable source_cursors table."""
+        with closing(self._conn()) as conn:
+            rows = conn.execute("SELECT source_id, cursor, watermark, run_id FROM source_cursors").fetchall()
+        return {str(sid): (cur, wm, str(rid)) for sid, cur, wm, rid in rows}
+
+    @_store_boundary
+    @_busy_refused
+    def record_refresh_run(self, run_id: str, state: str) -> None:
+        """Persist a refresh run status without modifying generation or source_cursors."""
+        with closing(self._conn()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT OR REPLACE INTO refresh_runs(run_id, started_at, state) VALUES (?, ?, ?)",
+                (run_id, _now_iso(), state),
+            )
+            conn.execute("COMMIT")
 
     @_store_boundary
     def staging_dirs(self) -> list[Path]:
@@ -629,6 +665,46 @@ class KnowledgeStore:
                     raise StoreRefusedError(_MSG_POST_COMMIT) from exc
                 raise
 
+    @contextmanager
+    def coordination_lock(self) -> Iterator[None]:
+        """Cross-process lock shared by source builds, refresh publication, and connection changes."""
+        key = str(self.operation_lock_path.resolve())
+        with _OPERATION_LOCKS_GUARD:
+            local_lock = _OPERATION_LOCKS.setdefault(key, threading.RLock())
+        with local_lock:
+            depths = getattr(_OPERATION_DEPTH, "paths", None)
+            if depths is None:
+                depths = {}
+                _OPERATION_DEPTH.paths = depths
+            if depths.get(key, 0):
+                depths[key] += 1
+                try:
+                    yield
+                finally:
+                    depths[key] -= 1
+                return
+            try:
+                fd = os.open(self.operation_lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
+            except OSError as exc:
+                raise StoreRefusedError(_MSG_LOCK_BUSY) from exc
+            deadline = time.monotonic() + self.settings.commit_lock_wait_sec
+            while True:
+                try:
+                    self._os_lock(fd)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        os.close(fd)
+                        raise StoreRefusedError(_MSG_LOCK_BUSY)
+                    time.sleep(self._poll_seconds())
+            depths[key] = 1
+            try:
+                yield
+            finally:
+                depths.pop(key, None)
+                self._os_unlock(fd)
+                os.close(fd)
+
     # ---- file helpers ------------------------------------------------------------
 
     def _replace_with_retry(self, src: Path, dst: Path) -> None:
@@ -721,11 +797,22 @@ class KnowledgeStore:
         watermarks: dict[str, str] | None = None,
         build_started_at: float | None = None,
         hidden_names: Collection[str] | None = None,
+        files: Mapping[str, bytes] | None = None,
+        expected_generation: int | None = None,
+        keep_active_files: bool = False,
     ) -> PublishResult:
-        """`hidden_names` redacts the item id in a refusal message; left out (None), the id is hidden altogether (fail closed)."""
+        """`keep_active_files`: every file of the active generation that `files` does not replace is carried into the new one, read
+        under the commit lock (with `expected_generation`, checked under the same lock first); the watermarks are the active ones,
+        updated by `watermarks`.
+        `hidden_names` redacts the item id in a refusal message; left out (None), the id is hidden altogether (fail closed).
+        `files`: extra named files of the same generation (e.g. the discovery snapshot); names are checked like every payload name.
+        `expected_generation`: the generation the caller read; another one active at commit time (checked under the commit lock)
+        refuses with MSG-SEC-13 and changes nothing, so a concurrent build or confirmation is never overwritten."""
         from autorag.engine import knowledge_import as ki  # late import: keeps the store free of the import module's load cost
 
         def carry(previous: list[km.KnowledgeItem]) -> list[km.KnowledgeItem]:
+            if expected_generation is not None and self.active_generation() != expected_generation:
+                raise StoreRefusedError(_MSG_CHANGED_MEANWHILE)
             try:
                 carried = ki.carry_admin_items(previous, items)
             except ki.AdminIdClash as clash:
@@ -737,7 +824,35 @@ class KnowledgeStore:
                 seen.add(item.item_id)
             return ki.mark_admin_conflicts(carried)
 
-        return self.publish({ITEMS_FILE_NAME: items}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry)
+        extra = dict(files or {})
+        if any(name.lower() == ITEMS_FILE_NAME.lower() or not isinstance(data, bytes) for name, data in extra.items()):
+            raise StoreRefusedError(_MSG_BAD_NAME)
+        merge = None
+        if keep_active_files:
+            def merge(
+                _existing: list[km.KnowledgeItem], existing_marks: dict[str, str], read_active_file: Callable[[str], bytes | None],
+            ) -> tuple[dict[str, list[km.KnowledgeItem] | bytes], dict[str, str]]:
+                if expected_generation is not None and self.active_generation() != expected_generation:
+                    raise StoreRefusedError(_MSG_CHANGED_MEANWHILE)
+                kept: dict[str, list[km.KnowledgeItem] | bytes] = {}
+                for name in self.active_file_names():
+                    if name in extra:
+                        continue
+                    data = read_active_file(name)
+                    if data is not None:
+                        kept[name] = data
+                return {**kept, **extra, ITEMS_FILE_NAME: items}, {**existing_marks, **(watermarks or {})}
+        return self.publish({ITEMS_FILE_NAME: items, **extra}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry,
+                            _merge=merge)
+
+    def active_file_names(self) -> tuple[str, ...]:
+        """The files the active generation lists, without the manifest and the items file (empty when nothing is published).
+        Read under the commit lock by every publisher that carries files, so a newer generation can not slip in between."""
+        active = self.active_generation()
+        if active is None:
+            return ()
+        listed = json.loads((self.gen_dir(active) / MANIFEST_NAME).read_text(encoding="utf-8")).get("files", {})
+        return tuple(sorted(str(n) for n in listed if str(n) not in (MANIFEST_NAME, ITEMS_FILE_NAME)))
 
     def _active_items(self) -> list[km.KnowledgeItem]:
         if self.active_generation() is None:
@@ -753,12 +868,64 @@ class KnowledgeStore:
         watermarks: dict[str, str] | None = None,
         build_started_at: float | None = None,
         _carry: Callable[[list[km.KnowledgeItem]], list[km.KnowledgeItem]] | None = None,
+        _merge: Callable[
+            [list[km.KnowledgeItem], dict[str, str], Callable[[str], bytes | None]],
+            tuple[dict[str, list[km.KnowledgeItem] | bytes], dict[str, str]],
+        ] | None = None,
+        _before_commit: Callable[[], bool] | None = None,
+        source_cursors: list[Any] | tuple[Any, ...] | None = None,
+        run_id: str | None = None,
     ) -> PublishResult:
         result: PublishResult
-        self._check_payload_names(list(payload))
+        if _merge is None:
+            self._check_payload_names(list(payload))
         with self.commit_lock() as lock:
             self._kill_point(_STEP_LOCK)
             self._check_build_time(build_started_at)
+            if run_id is not None:
+                with closing(self._conn()) as conn:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS refresh_run_generations(run_id TEXT PRIMARY KEY, gen_id INTEGER NOT NULL)"
+                    )
+                    row = conn.execute(
+                        "SELECT r.state, g.gen_id FROM refresh_runs r "
+                        "LEFT JOIN refresh_run_generations g ON g.run_id = r.run_id "
+                        "WHERE r.run_id = ?",
+                        (run_id,),
+                    ).fetchone()
+                    if row is not None and str(row[0]) == "succeeded":
+                        existing_gen = int(row[1]) if row[1] is not None else self.active_generation()
+                        if existing_gen is not None:
+                            folder = self.gen_dir(existing_gen)
+                            manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
+                            self._audit("knowledge_publish_idempotent_replay", "KNW-PUBLISH-REPLAY-01", gen_id=existing_gen, run_id=run_id)
+                            return PublishResult(
+                                existing_gen,
+                                hashlib.sha256((folder / MANIFEST_NAME).read_bytes()).hexdigest(),
+                                sorted(manifest["files"]),
+                            )
+            if _merge is not None:
+                active_for_merge = self.active_generation()
+                existing_items = self._active_items()
+                existing_marks = self.watermarks(active_for_merge) if active_for_merge is not None else {}
+
+                def _read_active_file(name: str) -> bytes | None:
+                    if active_for_merge is None:
+                        return None
+                    gen_folder = self.gen_dir(active_for_merge)
+                    manifest_path = gen_folder / MANIFEST_NAME
+                    listed: dict[str, Any] = {}
+                    if manifest_path.is_file():
+                        listed = json.loads(manifest_path.read_text(encoding="utf-8")).get("files", {})
+                    path = gen_folder / name
+                    if name in listed:
+                        if not path.is_file():
+                            raise StoreRefusedError(_MSG_PRIVACY)
+                        return path.read_bytes()
+                    return path.read_bytes() if path.is_file() else None
+
+                payload, watermarks = _merge(existing_items, existing_marks, _read_active_file)
+                self._check_payload_names(list(payload))
             if _carry is not None:
                 payload = {**payload, ITEMS_FILE_NAME: _carry(self._active_items())}
             active = self.active_generation()
@@ -770,7 +937,7 @@ class KnowledgeStore:
                 )
                 current_marks = self.watermarks(active)
                 same_marks = all(current_marks.get(k) == v for k, v in (watermarks or {}).items())
-                if same_items and same_marks and set(payload) == {ITEMS_FILE_NAME}:
+                if same_items and same_marks and set(payload) == {ITEMS_FILE_NAME} and source_cursors is None and run_id is None:
                     folder = self.gen_dir(active)
                     manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
                     self._audit("knowledge_publish_no_change", "KNW-PUBLISH-NO-CHANGE-01", gen_id=active)
@@ -805,9 +972,11 @@ class KnowledgeStore:
                 renamed = True
                 fsync_root = self._fsync_dir(self.root)
                 self._kill_point(_STEP_RENAMED)
-                manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+                manifest_sha = EngineDigest(hashlib.sha256(manifest_bytes).hexdigest())
                 if not self._verify_folder(final, manifest_sha).ok:
                     raise StoreRefusedError(_MSG_INTEGRITY, generation=gen_id)
+                if _before_commit is not None and not _before_commit():
+                    raise StoreRefusedError("MSG-REF-04")
                 self._commit_meta(
                     gen_id,
                     manifest_sha,
@@ -819,6 +988,8 @@ class KnowledgeStore:
                         "file_count": len(files),
                         "dir_fsync": _SQL_OK if fsync_staging == _SQL_OK and fsync_root == _SQL_OK else _SQL_UNSUPPORTED,
                     },
+                    source_cursors=source_cursors,
+                    run_id=run_id,
                 )
                 lock.committed = True
                 recorded = True
@@ -872,12 +1043,16 @@ class KnowledgeStore:
         watermarks: dict[str, str],
         lock: _HeldLock,
         audit_details: dict[str, Any] | None = None,
+        *,
+        source_cursors: list[Any] | tuple[Any, ...] | None = None,
+        run_id: str | None = None,
     ) -> None:
+        now_iso = _now_iso()
         with self._txn(lock) as conn:
             parent = conn.execute("SELECT gen_id FROM active_generation WHERE id = 1").fetchone()
             conn.execute(
                 "INSERT INTO generations(gen_id, manifest_sha256, committed_at, state) VALUES (?, ?, ?, ?)",
-                (gen_id, manifest_sha, _now_iso(), _COMMITTED),
+                (gen_id, manifest_sha, now_iso, _COMMITTED),
             )
             if parent is not None:
                 conn.execute(
@@ -889,6 +1064,25 @@ class KnowledgeStore:
                 conn.execute(
                     "INSERT OR REPLACE INTO generation_watermarks(gen_id, source_key, watermark) VALUES (?, ?, ?)",
                     (gen_id, source_key, mark),
+                )
+            if source_cursors is not None and run_id is not None:
+                for cur in source_cursors:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO source_cursors(source_id, cursor, watermark, updated_at, run_id) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (cur.source_id, cur.cursor, cur.watermark, now_iso, run_id),
+                    )
+            if run_id is not None:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS refresh_run_generations(run_id TEXT PRIMARY KEY, gen_id INTEGER NOT NULL)"
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO refresh_runs(run_id, started_at, state) VALUES (?, ?, ?)",
+                    (run_id, now_iso, "succeeded"),
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO refresh_run_generations(run_id, gen_id) VALUES (?, ?)",
+                    (run_id, gen_id),
                 )
             conn.execute("INSERT OR REPLACE INTO active_generation(id, gen_id) VALUES (1, ?)", (gen_id,))
             self._audit_in(conn, "knowledge_publish", "KNW-PUBLISH-01", **(audit_details or {"gen_id": gen_id}))
