@@ -1333,7 +1333,7 @@ def test_production_startup_wake_entrypoint_fresh_process(tmp_path: Path) -> Non
         "svc = Svc()",
         "g = eg.EgressGuard.from_config(svc.load(), config_service=svc)",
         "with g.socket_guard.intercept_sockets():",
-        f"    res = rs.run_startup_or_wake(r'{store_root}', runner_factory=gps.facts_runner_factory(sqlite_table='facts', sql_server_table='dbo.facts', key_column='id', text_column='label', watermark_column='watermark'), config_service=svc)",
+        f"    res = rs.run_startup_or_wake(r'{store_root}', source=None, pack=None, runner_factory=gps.facts_runner_factory(sqlite_table='facts', sql_server_table='dbo.facts', key_column='id', text_column='label', watermark_column='watermark'), config_service=svc)",
         f"    gen = rs.ks.KnowledgeStore(rs.ks.StoreSettings(r'{store_root}', 2, 2, 10, 5, 3, 1)).active_generation()",
         "    print(json.dumps({'status': res.states['src_wake_sqlite'].status, 'err': res.states['src_wake_sqlite'].last_error_id, 'gen': gen}))",
     ])
@@ -1363,7 +1363,7 @@ def test_run_startup_or_wake_rejects_runner_and_factory_together(tmp_path: Path)
     from autorag.engine import refresh_scheduler as rs
 
     with pytest.raises(ValueError):
-        rs.run_startup_or_wake(tmp_path / "s", source_runner=lambda s: None, runner_factory=lambda c, v: (lambda s: None))
+        rs.run_startup_or_wake(tmp_path / "s", source=None, pack=None, source_runner=lambda s: None, runner_factory=lambda c, v: (lambda s: None))
 
 
 def test_run_startup_or_wake_without_runner_fails_closed(tmp_path: Path) -> None:
@@ -1376,7 +1376,7 @@ def test_run_startup_or_wake_without_runner_fails_closed(tmp_path: Path) -> None
     sched = rs.RefreshScheduler(store, coord)
     t0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
     sched.register_schedule("src_x", next_due_at=t0 - timedelta(hours=2))
-    res = rs.run_startup_or_wake(store_root, now=t0)
+    res = rs.run_startup_or_wake(store_root, source=None, pack=None, now=t0)
     st = res.states["src_x"]
     assert st.status == "stale" and st.last_error_id == "MSG-REF-04" and st.missed_count >= 1
     assert not res.publications["src_x"].published
