@@ -1,0 +1,2 @@
+# Snapshot file list for ci/links-8 (from links-b8-ci 67cde9fbddb4798ccb41b067f54785316d5aea9e)
+ALL
