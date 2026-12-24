@@ -77,6 +77,7 @@ _COUNT_FN = "COUNT"
 _ADDITIVE_FNS = frozenset({_COUNT_FN, "SUM", "AVG"})
 _STRICT_FN = "SUM"  # COUNT mixed with SUM/AVG: stated as SUM, so EVERY column read must be plain (the stricter rule)
 _HIDDEN_LABEL = "MSG-KRP-HIDDEN-FIELD"
+_GROUP_ORIGIN = "GROUP"  # origin of a group label column: no aggregate, the class of its company column decides
 _ADMIN_KEY = "message_id"
 # refusal ids whose catalogue text takes no field
 _PLAIN = frozenset({"MSG-ACC-01", "MSG-ACC-02", "MSG-SEM-01", "MSG-SEM-02", "MSG-SEM-05", "MSG-SEM-07", "MSG-SEM-08", MSG_BREAKDOWN,
@@ -1403,9 +1404,13 @@ class AnswerEngine:
                 phrases.append(term)
         return phrases + [value for _, value in call.members]
 
-    def _release(self, rows: Sequence[Mapping[str, Any]], decision: mg.Decision | None) -> list[dict[str, Any]]:
-        """THE release for this engine's queries (one function: `release_result`), origins from the built query."""
+    def _release(self, rows: Sequence[Mapping[str, Any]], decision: mg.Decision | None,
+                 group_columns: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+        """THE release for this engine's queries (one function: `release_result`), origins from the built query. `group_columns`
+        (result name -> company column): a group label is judged by the column it was READ from, whatever the query calls it."""
         origins = plan_origins(decision, self._sensitive) if decision is not None else {}
+        for shown, column in (group_columns or {}).items():
+            origins[shown] = {"function": _GROUP_ORIGIN, "source_classes": {column: self._sensitive.release_class(column, ())}}
         return release_result(rows, origins, policy=self._sensitive, audit=self._audit, config_service=self._service)
 
     def _claims(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], span: tuple[str, str] | None,
@@ -1414,7 +1419,9 @@ class AnswerEngine:
         release masked is no number: it is shown as released, next to its measure name, and never checked or computed with."""
         claims: list[av.ClaimRecord] = []
         for spec, built in builds:
-            rows = self._release(self._connector.execute_query(built.decision.sql(self._connector.dialect)), built.decision)
+            columns = {dim.id: dim.column for dim in self._catalogue.model.dimensions}
+            grouped = {shown: columns[dimension] for shown, dimension in zip(built.decision.columns, call.group_by)}
+            rows = self._release(self._connector.execute_query(built.decision.sql(self._connector.dialect)), built.decision, grouped)
             label = spec.name or spec.metric_id
             if call.group_by and any(row.get(built.decision.columns[0]) == "MSG-SEM-24" for row in rows):
                 call.group_notes.append(AnswerNote("group_member_unknown", (), "MSG-SEM-24"))

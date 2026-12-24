@@ -156,9 +156,10 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         query = _member_query(dim.table, dim.column, connector.dialect, rows)
         plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
         raw = connector.execute_query(plan.sql(connector.dialect))
-        result = release(raw) if release is not None else ae.release_result(raw, {}, policy=build_policy(ConfigService().load()), audit=None)
-        released = {str(after.get(_MEMBER_ALIAS)) for before, after in zip(raw, result)
-                    if before.get(_MEMBER_ALIAS) is not None and after.get(_MEMBER_ALIAS) == before.get(_MEMBER_ALIAS)}
+        own = [{dim.column: row.get(_MEMBER_ALIAS)} for row in raw]  # judged under the column's own name, not the query's alias
+        result = release(own) if release is not None else ae.release_result(own, {}, policy=build_policy(ConfigService().load()), audit=None)
+        released = {str(value) for before, after in zip(own, result) for value in after.values()
+                    if before[dim.column] is not None and value == before[dim.column]}
         visible = sorted((value for value in released if value.strip() and
                           (not hidden_names or pg.PolicyGate.redact_names(value, hidden_names) == value)),
                          key=lambda value: (value.strip().casefold(), value.strip().isupper() or value.strip().islower(), value))
