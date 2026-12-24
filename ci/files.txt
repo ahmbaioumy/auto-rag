@@ -1,0 +1,6 @@
+# Snapshot file list for ci/demo-joined-3-2 (from demo-target 9e13e899e255cb9a660872b5938641a6158e88b7)
+scripts/demo/test_judge.py
+autorag/tests/test_join3_pages.py
+autorag/tests/test_slice_data.py
+autorag/tests/test_g4_fix2.py
+autorag/tests/test_g8_slice2.py
