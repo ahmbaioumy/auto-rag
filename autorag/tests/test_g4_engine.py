@@ -98,7 +98,8 @@ class World:
     def __init__(self, case: unittest.TestCase, *, completeness: str = "complete", kind: str = "int", items: list | None = None,
                  values: tuple[str, ...] = ("Tier1", "Tier2"), glossary: tuple[str, ...] = (), rows: tuple[tuple, ...] = (),
                  mask: object = None, hidden: tuple[str, ...] = (), extra_metrics: tuple = (), customer: bool = False,
-                 dimension_aliases: dict[str, tuple[str, ...]] | None = None) -> None:
+                 dimension_aliases: dict[str, tuple[str, ...]] | None = None, extra_sql: tuple[str, ...] = (),
+                 extra_tables: tuple[str, ...] = ()) -> None:
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         case.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -113,15 +114,19 @@ class World:
         if customer:  # BL-G5-14 gate test: a customer column next to the normal ones, tagged customer data below
             conn.execute("ALTER TABLE obs ADD COLUMN customer_name TEXT")
             conn.execute("UPDATE obs SET customer_name = 'Cora Nilsen'")
+        for statement in extra_sql:  # n9: a second fact table of a test (its name also goes in extra_tables)
+            conn.execute(statement)
         conn.commit()
         conn.close()
         self.policy = Policy()
+        self.policy.change(rules=(*self.policy.state.rules,
+                                  *(pg.Rule("analyst", f"src/{table}", pg.Effect.ALLOW) for table in extra_tables)))
         if customer:
             self.policy.change(sensitivity={"src/obs/customer_name": "contact_data"})
         self.audit = AuditStore(root / "audit.sqlite")
         self.egress = EgressGuard.from_config(config, config_service=service, audit_db_path=root / "egress.sqlite",
                                               last_block_path=root / "block.json")
-        self.connector = ReadOnlySqlConnector.for_sqlite(db, allowed_tables=("obs",), config_service=service, audit_store=self.audit,
+        self.connector = ReadOnlySqlConnector.for_sqlite(db, allowed_tables=("obs", *extra_tables), config_service=service, audit_store=self.audit,
                                                          egress_guard=self.egress)
         case.addCleanup(self.connector.close)
         self.connector.test_connection()
@@ -179,6 +184,20 @@ class World:
             return [{"kind": k, **json.loads(d)} for k, d in conn.execute("SELECT event_type, details_json FROM audit_events ORDER BY id")]
         finally:
             conn.close()
+
+
+_GOALS_SQL = ("CREATE TABLE goals (goal_id TEXT, day TEXT, target INTEGER)",)
+
+
+def _with_goals(world: World) -> None:
+    """n9: a second fact table (goals) and a ratio over both tables: answered contacts per target."""
+    catalogue = world.engine._catalogue
+    model = dataclasses.replace(
+        catalogue.model,
+        tables=(*catalogue.model.tables, mg.Table("goals", ("goal_id",), time_column="day", time_unit="day", label="goal")),
+        measures=(*catalogue.model.measures, mg.Measure("target", "goals", "target", column_type="int", additivity="additive")))
+    metric = mb.MetricSpec("ATTAIN", "v", "SUM(answered) / SUM(target)", None, ("attainment",), "percent", "Attainment")
+    world.engine._catalogue = dataclasses.replace(catalogue, model=model, metrics=(*catalogue.metrics, metric))
 
 
 class EndToEndTests(unittest.TestCase):
@@ -545,6 +564,22 @@ class EndToEndTests(unittest.TestCase):
         today = World(self, rows=(("R3", "2026-12-22", "Tier1", 5, 100, 10, 20),))
         out = today.ask("What is AHT today?")
         self.assertEqual((out.text, out.period), ("Average handle time: 20.00 seconds", ("2026-12-22", "2026-12-23")))
+
+    def test_n9_6_today_over_two_fact_tables_with_rows_today_is_answered_not_no_data(self) -> None:
+        # before n9 the today check could not read two fact tables and said "no data" (MSG-SEM-15) although both have rows today
+        world = World(self, rows=(("R3", "2026-12-22", "Tier1", 5, 100, 10, 20),),
+                      extra_sql=(*_GOALS_SQL, "INSERT INTO goals VALUES ('G1', '2026-12-03', 40), ('G2', '2026-12-22', 10)"),
+                      extra_tables=("goals",))
+        _with_goals(world)
+        out = world.ask("What is attainment today?")
+        self.assertEqual((out.message_id, out.period, out.text), (None, ("2026-12-22", "2026-12-23"), "Attainment: 50.00%"),
+                         world.sql)
+        empty = World(self, extra_sql=(*_GOALS_SQL, "INSERT INTO goals VALUES ('G1', '2026-12-03', 40)"), extra_tables=("goals",))
+        _with_goals(empty)
+        none = empty.ask("What is attainment today?")  # no row today in either table: no data, and the latest day is named
+        self.assertEqual((none.message_id, none.period), ("MSG-SEM-15", ("2026-12-22", "2026-12-23")))
+        note = next(note for note in none.answer_notes if note.kind == "latest_available_day")
+        self.assertEqual(dict(note.values), {"requested_day": "2026-12-22", "latest_day": "2026-12-03"})
 
     def test_partial_period_names_visible_data_range_without_claiming_completeness(self) -> None:
         world = World(self)
