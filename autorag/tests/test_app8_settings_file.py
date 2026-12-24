@@ -62,7 +62,8 @@ class SettingsFile(unittest.TestCase):
         code, _ = self._run()
         self.assertEqual(code, 0)
         text = self.file.read_text(encoding="utf-8")
-        self.assertGreater(text.count("\n#"), 50)  # every setting carries its explanation
+        comments = [line for line in text.splitlines() if line.lstrip().startswith("#")]  # indented under their group
+        self.assertGreater(len(comments), 50)  # every setting carries its explanation
         base = ConfigService()
         for dotted in base._secret_keys:  # noqa: SLF001 - the schema's secret keys
             self.assertNotIn(dotted.split(".", 1)[1] + ":", text)

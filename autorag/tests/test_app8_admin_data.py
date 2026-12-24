@@ -18,7 +18,9 @@ from autorag.ui.server import _text
 
 class ConfirmData(unittest.TestCase):
     def setUp(self) -> None:
-        self.world = AdminWorld(self, confirmed=False)
+        # A number column with two values: the scan can not decide it, so the review proposes it.
+        self.world = AdminWorld(self, confirmed=False, extra_sql=("ALTER TABLE sale ADD COLUMN rare INTEGER",
+                                                                  "UPDATE sale SET rare = id WHERE id <= 2"))
         self.store = self.world.app.store
 
     def _review(self) -> dict:
@@ -55,6 +57,9 @@ class ConfirmData(unittest.TestCase):
         review = self._review()
         for field, place in review["bindings"].items():
             self.assertIn(_text(self.world.app.svc, "UI-ADMIN-BINDING", field=field, place=place), page.text)
+        self.assertIn("main.sale/rare", review["columns"])
+        for path in review["columns"]:
+            self.assertIn(path, page.text)
         self.assertIn(_text(self.world.app.svc, "UI-TAG-public"), page.text)
         self.assertIn(f'value="{review["fingerprint"]}"', page.text)
         for value in ("West", "East", "North"):  # data values of the source never appear
