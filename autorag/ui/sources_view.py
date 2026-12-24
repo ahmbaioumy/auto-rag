@@ -146,7 +146,7 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         select_all, select_none,
         '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else "",
         t("UI-SOURCE-STEP-3"), t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), cannot_build, build_reason,
-        progress, build_actions,
+        progress + ('<script src="/static/htmx.min.js" defer></script>' if running else ""), build_actions,
         t("UI-SOURCE-STEP-4"), t("UI-SOURCE-STEP-CONFIRM"), t("UI-ADMIN-DATA"), t("UI-SOURCE-TABLE-CONNECTIONS"),
         t("UI-SOURCE-CONFIRM-HELP"), t("UI-SOURCE-EXCEL-LATER"), t("UI-SOURCE-PDF-LATER"))
 

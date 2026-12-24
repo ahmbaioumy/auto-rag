@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from fastapi import FastAPI, Request
-from fastapi.responses import Response
+from fastapi.responses import HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from autorag.engine import app_sources, answer_model, discovery, knowledge_build as kb
@@ -699,7 +699,9 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         poll_seconds = int(ctx.config.engine_setting("sources_admin", "progress_poll")["default"])
         html = sources_view.progress_html(state, lambda key, **values: _text(ctx.config, key, **values),
                                           poll_seconds=poll_seconds)
-        result = ctx.page(html, 200)
+        # only the progress fragment: the whole page is loaded again once, when the build has ended (buttons and reason)
+        result = HTMLResponse(html, headers={"Cache-Control": "no-store",
+                                             **({} if state.get("state") == "running" else {"HX-Refresh": "true"})})
         ctx.keep_session(result, token)
         return result
 
