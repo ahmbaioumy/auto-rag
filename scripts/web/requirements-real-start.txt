@@ -1,0 +1,3 @@
+# first-real-start job only: the pin missing in autorag/requirements-ci.txt (taken by hand from web-chat)
+opentelemetry-api==1.46.2 \
+    --hash=sha256:fabde235081afc2c5a5203d5df75e15297720295c423a6258ac729b60d6ac15e

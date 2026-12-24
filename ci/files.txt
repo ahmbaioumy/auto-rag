@@ -1,0 +1,2 @@
+# Snapshot file list for ci/start-1 (from app-start 67b9ae01e239854c39809c08f512120b6ee88c02)
+autorag/tests/test_app6_first_run.py
