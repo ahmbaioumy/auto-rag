@@ -847,7 +847,7 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
                 "full": full}
 
     def sql(statement: str) -> list[tuple]:
-        with sqlite3.connect(database) as conn:
+        with contextlib.closing(sqlite3.connect(database)) as conn:  # `with connect()` alone never closes
             return conn.execute(statement).fetchall()
 
     def record(name: str, kind: str, question: str, statement: str, got: dict, equal: bool, note: str = "") -> None:

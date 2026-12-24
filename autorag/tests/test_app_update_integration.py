@@ -1,13 +1,17 @@
-﻿"""D1/D2: the production update service publishes a real SQLite refresh for the app answer path."""
+"""D1/D2: the production update service publishes a real SQLite refresh for the app answer path."""
 
 from __future__ import annotations
 
 import copy
+import gc
+import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import psutil
 
 from autorag import app_main
 from autorag.engine.app_update import create_update_service
@@ -262,13 +266,57 @@ class ProductionUpdateIntegration(unittest.TestCase):
                     return None
 
             with mock.patch.object(UpdateSupervisor, "start"):
-                result = app_main.run(lambda parts: _StartedApp(parts), config_service=settings, data_dir=root,
+                result = app_main.run(lambda parts: _StartedApp(parts), config_service=settings, data_dir=root / "app-data",
                                       vault=InMemoryVault(), pack_loader=lambda _cfg: (pack, None), watchdog=False)
             self.assertEqual(result, 0)
             self.assertTrue(totals["update"])
             self.assertEqual(totals["review"], "confirmed")
             self.assertIn(_as_decimal(totals["amount"]), _numbers(str(totals["answer_amount"])))
             self.assertIn(_as_decimal(totals["bonus"]), _numbers(str(totals["answer_bonus"])))
+
+    def test_the_app_holds_no_handle_on_the_source_file_between_reads(self) -> None:
+        """Started app: first build, a question, an update, a question - then the file can be renamed at once."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            database = _db(root / "source.sqlite")
+            settings = ConfigService(user_config_path=root / "settings.yaml")
+            settings.save({"sources": {"sql_connections": [{"id": "update_sqlite", "dialect": "sqlite",
+                                                              "server": "local", "database": str(database)}]}})
+            seen: dict[str, object] = {}
+
+            class _StartedApp:
+                def __init__(self, parts) -> None:
+                    self.parts = parts
+
+                def serve(self) -> None:
+                    parts = self.parts
+                    parts.auth.create_user("owner", _PASSWORD, roles=("admin",), must_change=False)
+                    parts.auth.grant_resource("admin", [parts.source.source_id])
+                    app_main.confirm_source_review(settings, store=parts.store, source_id=parts.source.source_id)
+                    gc.collect()
+                    gc.disable()  # an unclosed connection stays open, as between two collections in the running app
+                    try:
+                        parts.answers.ask("owner", "handle-check", _AMOUNT_Q)
+                        seen["update"] = parts.update_service.supervisor.run_now("by_hand")
+                        parts.answers.ask("owner", "handle-check", _AMOUNT_Q)
+                        seen["open"] = [f.path for f in psutil.Process().open_files() if f.path.endswith("source.sqlite")]
+                        os.replace(database, root / "source.away")
+                        os.replace(root / "source.away", database)
+                        seen["renamed"] = True
+                    finally:
+                        gc.enable()
+
+                def shutdown(self) -> None:
+                    return None
+
+            with mock.patch.object(UpdateSupervisor, "start"):
+                result = app_main.run(lambda parts: _StartedApp(parts), config_service=settings, data_dir=root / "app-data",
+                                      vault=InMemoryVault(), pack_loader=lambda _cfg: (copy.deepcopy(_PACK), None),
+                                      watchdog=False)
+            self.assertEqual(result, 0)
+            self.assertTrue(seen["update"])
+            self.assertEqual(seen.get("open"), [])
+            self.assertTrue(seen.get("renamed"))
 
 
 def _sum(database: Path, column: str):
