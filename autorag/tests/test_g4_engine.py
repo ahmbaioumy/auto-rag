@@ -815,6 +815,19 @@ class EndToEndTests(unittest.TestCase):
         note = next(note for note in by_team.answer_notes if note.kind == "partial_groups")
         self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-56", {"groups": "Tier1"}))
 
+    def test_n11_k3_the_group_range_probe_reads_only_the_shown_groups(self) -> None:
+        # Sol 3/17: before n11 the range of every group of the table was read (a full grouped scan; under the row cap another
+        # group than the shown one could come back). Now the shown groups' own keys filter the probe
+        world = World(self, rows=(("R3", "2026-12-01", "Tier2", 5, 100, 10, 20), ("R4", "2026-12-21", "Tier2", 5, 100, 10, 20)))
+        out = world.ask("Show AHT by team", period=(dt.date(2026, 12, 1), dt.date(2026, 12, 22)))
+        self.assertIsNone(out.message_id, out.answer_notes)
+        probe = [sql for sql in world.sql if "MIN(" in sql.upper() and "GROUP BY" in sql.upper()]
+        self.assertEqual(len(probe), 1, world.sql)
+        self.assertIn(" IN (", probe[0].upper())
+        self.assertTrue("'Tier1'" in probe[0] and "'Tier2'" in probe[0], probe[0])
+        note = next(note for note in out.answer_notes if note.kind == "partial_groups")
+        self.assertEqual(dict(note.values), {"groups": "Tier1"})
+
     def test_n9_5_partial_period_uses_the_filters_of_the_number(self) -> None:
         # Tier2 has rows from 12-01 to 12-31, Tier1 only on 12-02: the Tier1 December figure covers one day. Before n9 the range
         # was read over the whole table (12-01 to 12-31) and no partial-period note was given
