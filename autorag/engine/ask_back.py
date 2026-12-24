@@ -37,6 +37,10 @@ _YES, _NO, _NONE, _CHANGE = "MSG-SEM-90", "MSG-SEM-91", "MSG-SEM-92", "MSG-SEM-9
 _SAY_IT = "answer_and_say"
 _TOKEN = re.compile(r"[^\W_]+")
 _ISO = re.compile(r"(?<![\d-])\d{4}-\d{2}-\d{2}(?![\d-])")
+# Technical constant, not an operating value (PM, askback2): a pure FORMAT rule that reads four digits starting 19 or 20 as a year.
+_YEAR = r"(?:19|20)\d\d"
+# Technical constant (PM, askback2): likeness scores are compared rounded to this many places, so that equal readings tie.
+_SCORE_PLACES = 2
 
 
 @dataclass(frozen=True)
@@ -347,7 +351,7 @@ class AskBack:
     def _period_phrases(self, question: str) -> list[tuple[int, int]]:
         lang = language.load()
         months = rf"(?i:{lang.alternatives(lang.months)})"
-        pattern = re.compile(rf"(?<![\w-])(?:{months}(?:\s+\d{{4}}(?![\d-]))?|(?:19|20)\d\d(?![\d-]))")
+        pattern = re.compile(rf"(?<![\w-])(?:{months}(?:\s+\d{{4}}(?![\d-]))?|{_YEAR}(?![\d-]))")
         spans = [m.span() for m in _ISO.finditer(question)]
         spans += [m.span() for m in pattern.finditer(language.blank(question, spans))]
         return sorted(spans)
@@ -471,6 +475,7 @@ class AskBack:
         """For every unknown word of the question the names it may stand for (a known word is never corrected)."""
         tokens = [(m.group(0), m.start(), m.end()) for m in _TOKEN.finditer(question)]
         threshold = float(self._set("ask_back_similarity"))
+        shortest = int(self._set("ask_back_typo_min_letters_to_correct"))  # shorter words are never corrected
         found: dict[tuple[int, str], _Fix] = {}
         for entry in vocabulary.entries:
             size = len(entry.words)
@@ -481,7 +486,7 @@ class AskBack:
                     continue
                 typed, start, end = window[differ[0]]
                 folded, target = typed.casefold(), entry.words[differ[0]].casefold()
-                if folded in vocabulary.known or len(folded) <= 2 or any(ch.isdigit() for ch in folded + target):
+                if folded in vocabulary.known or len(folded) < shortest or any(ch.isdigit() for ch in folded + target):
                     continue
                 edit = _one_edit(folded, target)
                 score = difflib.SequenceMatcher(None, folded, target).ratio()
@@ -500,8 +505,8 @@ class AskBack:
         for start in sorted(by_word):
             group = by_word[start]
             edits = [f for f in group if f.one_edit]
-            best = max(round(f.score, 2) for f in group)
-            out.extend(sorted(edits or [f for f in group if round(f.score, 2) == best], key=lambda f: f.word))
+            best = max(round(f.score, _SCORE_PLACES) for f in group)
+            out.extend(sorted(edits or [f for f in group if round(f.score, _SCORE_PLACES) == best], key=lambda f: f.word))
         return out
 
     def _obvious(self, fixes: Sequence[_Fix], vocabulary: _Vocabulary) -> bool:
@@ -677,7 +682,7 @@ class AskBack:
             return out
         lang = language.load()
         match = re.search(rf"(?<![\w-])(?:{lang.alternatives(lang.months)})(?![\w-])", question, re.IGNORECASE)
-        if not match or re.search(r"(?<!\d)(?:19|20)\d\d(?!\d)", question):
+        if not match or re.search(rf"(?<!\d){_YEAR}(?!\d)", question):
             return out
         start = _dt.date.fromisoformat(out.period[0])
         return self._noted(out, "year_taken", (("month", f"{lang.months[start.month - 1].capitalize()} {start.year}"),),

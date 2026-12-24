@@ -397,6 +397,9 @@ answer:
   ask_back_max_in_row: 2
   # Plain name: "How close a mistyped word must be to a name". Default 0.75, recommended 0.75, range 0.6-1.
   ask_back_similarity: 0.75
+  # Plain name: "Shortest word that is read as a typing mistake". Default 3, recommended 3, range 2-6. Advanced (folded).
+  # A shorter word is never corrected.
+  ask_back_typo_min_letters_to_correct: 3
   # Plain name: "Obvious typing mistakes". Values: answer_and_say (default, recommended) | always_ask.
   ask_back_obvious_typo: answer_and_say
   # Plain name: "Letters a mistyped word needs to be answered at once". Default 4, recommended 4, range 3-10.

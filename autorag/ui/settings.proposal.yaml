@@ -35,6 +35,13 @@ answer:
     recommended: 0.75
     range: [0.6, 1.0]
     topic: "Answers"
+  ask_back_typo_min_letters_to_correct:
+    name: "Shortest word that is read as a typing mistake"
+    default: 3
+    recommended: 3
+    range: [2, 6]
+    topic: "Answers"
+    advanced: true
   ask_back_obvious_typo:
     name: "Obvious typing mistakes"
     default: "answer_and_say"
