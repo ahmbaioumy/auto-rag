@@ -487,10 +487,10 @@ class ConfigService:
             **section_fields,
         )
 
-    @staticmethod
-    def _read_yaml_dict(path: Path, label: str) -> dict[str, Any]:
+    @classmethod
+    def _read_yaml_dict(cls, path: Path, label: str) -> dict[str, Any]:
         """The file's mapping as it is now; the caller's own copy."""
-        return own_copy(ConfigService._shared_yaml_dict(path, label))
+        return own_copy(cls._shared_yaml_dict(path, label))
 
     @staticmethod
     def _shared_yaml_dict(path: Path, label: str) -> dict[str, Any]:

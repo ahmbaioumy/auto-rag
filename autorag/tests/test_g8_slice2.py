@@ -284,7 +284,7 @@ def test_answer_page_has_four_states_and_state_scoped_actions():
 def test_other_pages_escape_hostile_text_and_have_accessible_fields():
     hostile = '<script>alert("x")</script>'
     login = page(render_login, {**FORM, "title": hostile, "autocomplete": {"username": "username", "password": "current-password"}})
-    change = page(render_password_change, {**FORM, "title": hostile, "autocomplete": {"password": "new-password", "confirm": "new-password"}})
+    change = page(render_password_change, {**FORM, "title": hostile, "autocomplete": {"current_password": "current-password", "password": "new-password", "confirm": "new-password"}})
     others = [
         page(render_first_run, {"title": hostile, "steps": [hostile]}),
         page(render_status, {"title": hostile, "sources": [{"source": hostile, "refresh_health": hostile}], "engine_state": hostile, "model_state": hostile}),
