@@ -427,6 +427,7 @@ class AnswerEngine:
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
         if first.metrics:
+            self._measure_rights(first, principal_id)  # n9 point 8: before the member read and before any other query
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 try:
                     call.members = tuple(reader(principal_id))
@@ -457,6 +458,10 @@ class AnswerEngine:
         if self._definition_request(question, route):
             route = self._definition_text_route(question, [p.passage_id for p in passages])
         builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
+        if builds:  # n9 point 8: every table and column the plans read (group labels too) before any extra query
+            planned = tuple(dict.fromkeys(r for _, built in builds for r in built.resources))
+            if not planned or not self._gate.check(principal_id, planned).allowed:
+                raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
         if builds and period is None and language.load().asks_for_latest(question):
             period = self._latest_period(builds, principal_id, filters)
             if period is None:
@@ -821,6 +826,22 @@ class AnswerEngine:
         return start, (_dt.date(year + 1, 1, 1) if month == months_in_year else _dt.date(year, month + 1, 1))
 
     # ---- release checks ----------------------------------------------------------------------------------------------------
+
+    def _measure_rights(self, route: ar.Route, principal_id: str) -> None:
+        """n9 point 8: the rights on every table and column the asked measures read, checked BEFORE any query of this answer (the
+        member list, the latest day, today, the data range, the empty rows). The plans are built without reading data; a user
+        without the right gets the same refusal whether the table is empty or filled."""
+        cat = self._catalogue
+        source = cat.source_id
+        resources: list[str] = []
+        for spec in cat.metrics:
+            if spec.metric_id not in route.metrics:
+                continue
+            built = mb.build(spec, cat.model, declared=cat.parameters, overrides=route.parameters, source_id=source,
+                             row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"))
+            resources += built.resources
+        if resources and not self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed:
+            raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
 
     def _row_rules(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str) -> dict[str, Any]:
         """The principal's row rule for every table the measures read (None: the table has no row rule)."""
