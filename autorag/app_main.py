@@ -143,12 +143,14 @@ class WebServer:
         status = AppStatus(parts.store, parts.source, lambda key: web._text(parts.config_service, key))  # noqa: SLF001
         self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status,
                                   bootstrap=parts.bootstrap if parts.first_run else None)
+        # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
+        self._listener = parts.egress.open_web_listener(parts.port)
 
     def serve(self) -> None:
-        self._web.serve(self.app, self._parts.port, self._parts.host)
+        self._web.serve(self.app, self._parts.port, self._parts.host, listener=self._listener)
 
     def shutdown(self) -> None:
-        return None  # uvicorn stops on Ctrl+C and returns from serve(); nothing else is held here
+        self._listener.close()  # uvicorn stops on Ctrl+C and returns from serve()
 
 
 def web_server_factory(parts: AppParts) -> Server:

@@ -675,9 +675,13 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
                 _escape(_text(config, "UI-WHY")), _escape(steps), choice_html)
 
 
-def serve(app: FastAPI, port: int, host: str | None = None) -> None:
+def serve(app: FastAPI, port: int, host: str | None = None, *, listener: Any = None) -> None:
+    """`listener` = the socket the network guard already bound for this port (`EgressGuard.open_web_listener`)."""
     bind_host = str(app.state.config_service.safety_floor("network.engine_host"))
     if host is not None and host != bind_host:
         raise ValueError(_text(app.state.config_service, "UI-BIND-LOCAL-ONLY"))
     app.state.bound_port = port
-    uvicorn.run(app, host=bind_host, port=port, access_log=False)
+    if listener is None:
+        uvicorn.run(app, host=bind_host, port=port, access_log=False)
+    else:
+        uvicorn.Server(uvicorn.Config(app, host=bind_host, port=port, access_log=False)).run(sockets=[listener])

@@ -51,6 +51,14 @@ egress:
   max_poll_gap_alert_ms: 500
   min_cidr_prefixlen: 24
   self_test_detect_exit_code: 99
+  # Connect and accept of the guard's own socketpair (Windows self-pipe); an expired one halts the guard.
+  pair_timeout_sec: 2.0
+  # Longest the watchdog (or a socketpair) waits for the lock of the own-connection records.
+  scan_lock_timeout_sec: 10.0
+  # No finished watchdog scan for this long: the guard is not healthy.
+  scan_max_age_sec: 10.0
+  # A loopback client of the web listener may wait this long for the server's accept (a busy event loop).
+  pending_accept_max_sec: 60.0
 
 model_adapter:
   startup_error_tail_chars: 400
