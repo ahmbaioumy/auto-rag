@@ -58,6 +58,17 @@ MSG_NOT_CHECKABLE = "MSG-SEM-33"
 MSG_LATEST_UNCLEAR = "MSG-SEM-34"
 MSG_STOCK_MISSING = "MSG-SEM-35"  # {missing} {entities} {day}
 MSG_ASK_PREVIOUS_DAY = "MSG-SEM-36"  # {day}
+MSG_RANGE_NOT_CHECKED = "MSG-SEM-37"
+MSG_NOTE_UNKNOWN = "MSG-SEM-38"
+# note kind -> its text
+_NOTE_IDS = {
+    "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
+    "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
+    "group_member_unknown": "MSG-SEM-24", "group_rows_limited": "MSG-SEM-25", "rows_after_today": MSG_ROWS_AFTER_TODAY,
+    "check_not_possible": MSG_NOT_CHECKABLE, "latest_day_unclear": MSG_LATEST_UNCLEAR,
+    "stock_entities_missing": MSG_STOCK_MISSING, "ask_previous_day": MSG_ASK_PREVIOUS_DAY,
+    "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
+}
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
 MSG_UNCONFIRMED = "MSG-KNW-04"  # {subject}: "... nobody has confirmed it. Ask your admin to confirm it." (nearest kit text)
@@ -151,6 +162,7 @@ class Answer:
     source_text: str = ""  # the catalogue text of those lines (MSG-SEM-18), "" while the kit has no text for it
     resources: tuple[str, ...] = ()  # ACL paths the answer was released on; an old answer is shown again only if they still pass
     answer_notes: tuple[AnswerNote, ...] = ()
+    note_texts: tuple[str, ...] = ()  # the notes as finished sentences (`note_sentences`), for numbers and refusals
 
 
 @dataclass(frozen=True)
@@ -177,6 +189,31 @@ def _period_text(out: Answer) -> str:
             period = get_message(_DEFAULT_PERIOD, period=period)
         return period
     return get_message(_ALL_DATES)
+
+
+def _shown_value(value: object) -> object:
+    """A note value as a user reads it: an ISO day with the month's name, everything else unchanged."""
+    if isinstance(value, str) and _ISO_DAY.fullmatch(value):
+        day = _dt.date.fromisoformat(value)
+        return f"{day.day} {language.load().months[day.month - 1].capitalize()} {day.year}"
+    return value
+
+
+def note_sentences(notes: Sequence[AnswerNote]) -> tuple[str, ...]:
+    """The one place that words the notes of an answer. A text uses only the values it names (never an id); a note of an unknown
+    kind, or one whose text cannot be filled, still gives the general "please check" sentence, never silence."""
+    out: list[str] = []
+    for note in notes:
+        sentence = ""
+        if _NOTE_IDS.get(note.kind) == note.message_id:
+            try:
+                sentence = get_message(note.message_id, **{key: _shown_value(value) for key, value in note.values})
+            except Exception:  # no text, or a value missing: the general sentence below
+                sentence = ""
+        sentence = sentence or get_message(MSG_NOTE_UNKNOWN)
+        if sentence not in out:
+            out.append(sentence)
+    return tuple(out)
 
 
 def _source_text(lines: Sequence[SourceLine]) -> str:
@@ -477,6 +514,8 @@ class AnswerEngine:
             out = replace(out, message=get_message(out.message_id))
         elif not out.message and out.message_id:  # any other catalogue id (e.g. a G5 freshness id): its text when it needs no field
             out = replace(out, message=_fieldless_text(out.message_id))
+        if out.answer_notes:
+            out = replace(out, note_texts=note_sentences(out.answer_notes))
         if out.filters is not None:
             scope = _scope(out)
             out = replace(out, scope=scope)
@@ -522,7 +561,7 @@ class AnswerEngine:
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
         if first.metrics:
-            self._measure_rights(first, principal_id)  # n9 point 8: before the member read and before any other query
+            self._measure_rights(first, question, principal_id)  # n9 point 8: before the member read and before any other query
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 try:
                     call.members = tuple(reader(principal_id))
@@ -540,8 +579,8 @@ class AnswerEngine:
                             self._catalogue.model_fingerprint], ensure_ascii=False, sort_keys=True)
         sources = self._plan_sources(first)
         if self._scoped_prepare and not sources:
-            # seam 2: no data source matches the question. The generic unknown-figure message never reveals authorization state.
-            # access refusal the coordinator gives an empty source list.
+            # seam 2: no data source matches the question. The generic unknown-figure message never reveals authorization state
+            # (the coordinator itself would give an empty source list an access refusal).
             raise _Stop(self._nothing_found(first.kind, question, principal_id))
         handoff = self._prepare(keyed, principal_id, sources)
         if self._catalogue_for is not None and handoff.pin.generation != generation:
@@ -556,7 +595,7 @@ class AnswerEngine:
         if builds:  # n9 point 8: every table and column the plans read (group labels too) before any extra query
             planned = tuple(dict.fromkeys(r for _, built in builds for r in built.resources))
             if not planned or not self._gate.check(principal_id, planned).allowed:
-                raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
+                raise _Stop(self._nothing_found(route.kind, question, principal_id))
         if builds and period is None and language.load().asks_for_latest(question):
             groups = self._probe_groups(route, builds, principal_id, None, filters)
             newest = self._newest_day(groups)
@@ -587,9 +626,10 @@ class AnswerEngine:
         if stale is not None:
             raise _Stop(Answer(route.kind, message_id=stale))
         scope: dict[str, Any] = {}
+        range_checked = True
         if builds:  # a data answer always states the filters, the period and any row limit the query used
-            data_range = (self._partial_data_range(route, builds, principal_id, period, filters)
-                          if period is not None else None)
+            data_range, range_checked = (self._partial_data_range(route, builds, principal_id, period, filters)
+                                         if period is not None else (None, True))
             scope = {"filters": tuple(sorted((k, str(v)) for k, v in applied.items())), "period": span, "period_default": default_period,
                      "row_limited": any(built.row_limited for _, built in builds), "data_range": data_range}
             if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
@@ -615,6 +655,8 @@ class AnswerEngine:
                                empty_share > float(self._service.engine_setting("answer", "max_empty_value_share"))):
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=answer_notes, **scope))
         answer_notes = list(answer_notes)
+        if not range_checked:
+            answer_notes.append(AnswerNote("partial_range_not_checked", (), MSG_RANGE_NOT_CHECKED))
         if scope.get("data_range") is not None:
             answer_notes.append(AnswerNote("partial_data_range", (("start", scope["data_range"][0]),
                                                                   ("end", scope["data_range"][1])), "MSG-SEM-19"))
@@ -969,10 +1011,11 @@ class AnswerEngine:
 
     # ---- release checks ----------------------------------------------------------------------------------------------------
 
-    def _measure_rights(self, route: ar.Route, principal_id: str) -> None:
+    def _measure_rights(self, route: ar.Route, question: str, principal_id: str) -> None:
         """n9 point 8: the rights on every table and column the asked measures read, checked BEFORE any query of this answer (the
         member list, the latest day, today, the data range, the empty rows). The plans are built without reading data; a user
-        without the right gets the same refusal whether the table is empty or filled."""
+        without the right gets the same refusal whether the table is empty or filled, and the same one as for a measure that does
+        not exist."""
         cat = self._catalogue
         source = cat.source_id
         resources: list[str] = []
@@ -983,7 +1026,7 @@ class AnswerEngine:
                              row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"))
             resources += built.resources
         if resources and not self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed:
-            raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
+            raise _Stop(self._nothing_found(route.kind, question, principal_id))
 
     def _row_rules(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str) -> dict[str, Any]:
         """The principal's row rule for every table the measures read (None: the table has no row rule)."""
@@ -1133,16 +1176,17 @@ class AnswerEngine:
         return AnswerNote("check_not_possible", (), MSG_NOT_CHECKABLE)
 
     def _partial_data_range(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
-                            period: tuple[_dt.date, _dt.date], filters: Sequence[mg.Filter]) -> tuple[str, str] | None:
+                            period: tuple[_dt.date, _dt.date], filters: Sequence[mg.Filter]
+                            ) -> tuple[tuple[str, str] | None, bool]:
         """Report visible outer dates only when a requested daily period is partial; this does not check interior gaps. n9 point 5:
         read over exactly the rows the number reads (the question's filters, the metric's own filter, the user's row rule)."""
         ranges: list[tuple[_dt.date, _dt.date]] = []
         for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
             if sources is None:
-                return None
+                return None, False
             for source in sources:
                 if source.time is None:
-                    return None
+                    return None, False
                 row, columns = self._probe(source, [("first_day", exp.Min(this=source.time.copy())),
                                                     ("last_day", exp.Max(this=source.time.copy()))])
                 first, last = _as_day(row.get(columns[0])), _as_day(row.get(columns[1]))
@@ -1150,12 +1194,12 @@ class AnswerEngine:
                     continue
                 ranges.append((first, last))
         if not ranges:
-            return None
+            return None, True
         first = max(item[0] for item in ranges)
         last = min(item[1] for item in ranges)
         if first <= period[0] and last + _dt.timedelta(days=1) >= period[1]:
-            return None
-        return first.isoformat(), last.isoformat()
+            return None, True
+        return (first.isoformat(), last.isoformat()), True
 
     def _empty_ratio_notes(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]],
                            groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]] | None = None

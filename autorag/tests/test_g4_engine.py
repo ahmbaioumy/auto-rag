@@ -285,7 +285,7 @@ class EndToEndTests(unittest.TestCase):
             out = world.engine.answer("What is the latest AHT?", "eve")
             answers.append((out.text, out.message_id))
             self.assertEqual((world.sql, readers), ([], []), empty)
-        self.assertEqual(answers, [("", "MSG-ACC-01"), ("", "MSG-ACC-01")])
+        self.assertEqual(answers, [("", ae.MSG_NOTHING_FOUND), ("", ae.MSG_NOTHING_FOUND)])
 
     def test_permission_change_during_the_query_releases_nothing(self) -> None:
         world = World(self)
@@ -1115,7 +1115,7 @@ class EndToEndTests(unittest.TestCase):
         world.policy.change(rules=(*world.policy.state.rules,
                                    pg.Rule("analyst", "src/obs/team", pg.Effect.DENY)))
         out = world.ask("What is AHT by team?")
-        self.assertEqual((out.text, out.message_id, world.sql), ("", pg.MSG_DENIED, []))
+        self.assertEqual((out.text, out.message_id, world.sql), ("", ae.MSG_NOTHING_FOUND, []))
 
     def test_grouping_never_releases_a_hidden_member_label(self) -> None:
         world = World(self, hidden=("Tier1",), mask=False)

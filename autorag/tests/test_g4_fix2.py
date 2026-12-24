@@ -213,9 +213,12 @@ class PeriodWordTests(unittest.TestCase):
     def test_relative_periods_are_refused_not_named_as_unknown(self) -> None:
         world = te.World(self)
         for question in ("What was AHT last month?", "What was AHT yesterday?", "What was AHT this week?", "What was AHT last year?",
-                         "What was AHT next quarter?", "What was AHT in Q3?", "What was AHT on Monday?"):
+                         "What was AHT next quarter?", "What was AHT on Monday?"):
             out = world.ask(question)
             self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
+        # a quarter without a year is read like a month name without a year (the last such quarter), no longer refused
+        quarter = world.ask("What was AHT in Q3?")
+        self.assertEqual((quarter.message_id, quarter.period), (ae.MSG_NO_DATA, ("2026-07-01", "2026-10-01")))
         today = te._TODAY  # "today" is the calendar day (n4): no rows that day, so no figure, only the newest day with data is named
         out = world.ask("What was AHT today?")
         self.assertEqual((out.text, out.message_id, out.period),
