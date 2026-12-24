@@ -264,8 +264,8 @@ class AdminKnowledge:
     """What the admin pages read from the active knowledge layer: the data source and its tables (rights boxes). Names only,
     never a value; hidden tables are left out."""
 
-    def __init__(self, store: KnowledgeStore, source_id: str, config_service: ConfigService) -> None:
-        self.store, self.source_id, self._svc = store, source_id, config_service
+    def __init__(self, store: KnowledgeStore, source_id: str, config_service: ConfigService, gate: Any = None) -> None:
+        self.store, self.source_id, self._svc, self._gate = store, source_id, config_service, gate
 
     def resources(self) -> list[tuple[str, str]]:
         """(ACL path, label): the source itself, then every table of its structure in the active generation."""
@@ -278,28 +278,31 @@ class AdminKnowledge:
         tables = kb.allowed_tables(snapshot, kb.read_hidden_names(self.store, generation))
         return [(self.source_id, self.source_id)] + [(f"{self.source_id}/{t.replace('.', '/')}", t) for t in tables]
 
-    def review(self) -> dict[str, Any]:
+    def review(self, principal_id: str = "") -> dict[str, Any]:
         """The source review of the active generation for the "Confirm data" page: {"open", "fingerprint", "columns": [(column,
-        current tag, proposed tag)], "bindings": [(pack field, table.column)]}. Names and tags only; an entry that names a hidden
-        table, column or field is left out."""
+        current tag, proposed tag)], "bindings": [(pack field, table.column)], "undecided": [column name, or "" when this admin has
+        no right to it]}. Names and tags only; an entry that names a hidden table, column or field is left out of "columns" and
+        "bindings" (the button does not confirm it); such a column is listed under "undecided" and stays hidden."""
         generation = self.store.active_generation()
         if generation is None:
-            return {"open": False, "fingerprint": "", "columns": [], "bindings": []}
+            return {"open": False, "fingerprint": "", "columns": [], "bindings": [], "undecided": []}
         review = src_review.read_reviews(self.store, generation).get(self.source_id) or {}
         with self.store.reader_for(generation) as reader:
             accepted = src_review.accepted(reader.read_items(), self.source_id)
-        hidden = {km.normalize_hidden_name(str(n)) for n in kb.read_hidden_names(self.store, generation)}
-
-        def shown(*names: str) -> bool:
-            return not any(km.normalize_hidden_name(part) in hidden for name in names for part in re.split(r"[./]", str(name)) if part)
-
+        visible, places = src_review.on_page(review, kb.read_hidden_names(self.store, generation))
         tags = kref.read_column_tags(self.store, generation, self.source_id)
-        columns = [(path, tags.get(path, kref.TAG_UNCHECKED), str(tag)) for path, tag in sorted((review.get("columns") or {}).items())
-                   if shown(path)]
-        bindings = [(field, str(place)) for field, place in sorted((review.get("bindings") or {}).items()) if shown(field, place)]
+        columns = [(path, tags.get(path, kref.TAG_UNCHECKED), tag) for path, tag in visible.items()]
+        undecided = [path if self._may_see(principal_id, path) else ""
+                     for path in sorted(review.get("columns") or {}) if path not in visible]
         fingerprint = str(review.get("fingerprint", ""))
         return {"open": bool(review) and accepted.get("fingerprint") != fingerprint, "fingerprint": fingerprint,
-                "columns": columns, "bindings": bindings}
+                "columns": columns, "bindings": list(places.items()), "undecided": undecided}
+
+    def _may_see(self, principal_id: str, path: str) -> bool:
+        """The rights rules decide, as for any reading: path "schema.table/column" of this source. No gate = nobody may."""
+        table, _, column = path.rpartition(kref.COLUMN_PATH_SEPARATOR)
+        resource = "/".join((self.source_id, *table.split(".", 1), column))
+        return self._gate is not None and self._gate.check(principal_id, (resource,)).allowed
 
     def confirm(self, fingerprint: str) -> str:
         """THE same call as --confirm-review (`confirm_source_review`), on the app's own store: "confirmed" or a message id."""
@@ -608,7 +611,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                 _LOG.warning("first_run message_id=MSG-ACC-05")
             answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None,
                               max_records=int(svc.engine_setting(_APP, "release_records_max")))
-            admin = AdminKnowledge(store, source.source_id, svc) if source is not None else None
+            admin = AdminKnowledge(store, source.source_id, svc, gate) if source is not None else None
             parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin)
             server = server_factory(parts)
             stack.callback(server.shutdown)

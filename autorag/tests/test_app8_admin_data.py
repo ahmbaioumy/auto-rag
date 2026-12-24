@@ -11,7 +11,7 @@ import unittest
 
 from autorag.engine import knowledge_build as kb
 from autorag.engine import source_review as sr
-from autorag.tests.test_app6_integrated import SRC, _AMOUNT_Q, _numbers
+from autorag.tests.test_app6_integrated import SRC, _AMOUNT_Q, _PACK, _numbers
 from autorag.tests.test_app8_admin_users import _EVIL, _HOST, _POST, AdminWorld
 from autorag.ui.server import _text
 
@@ -19,7 +19,10 @@ from autorag.ui.server import _text
 class ConfirmData(unittest.TestCase):
     def setUp(self) -> None:
         # A number column with two values: the scan can not decide it, so the review proposes it.
-        self.world = AdminWorld(self, confirmed=False, extra_sql=("ALTER TABLE sale ADD COLUMN rare INTEGER",
+        pack = {**_PACK, "standard_fields": {**_PACK["standard_fields"], "rare": _PACK["standard_fields"]["amount"]},
+                "kpis": [*_PACK["kpis"], {"id": "TOTAL_RARE", "name": "total rare", "unit": "count", "formula": "SUM(rare)"}],
+                "answerable_metrics": [*_PACK["answerable_metrics"], "TOTAL_RARE"]}
+        self.world = AdminWorld(self, pack=pack, confirmed=False, extra_sql=("ALTER TABLE sale ADD COLUMN rare INTEGER",
                                                                   "UPDATE sale SET rare = id WHERE id <= 2"))
         self.store = self.world.app.store
 
@@ -57,13 +60,31 @@ class ConfirmData(unittest.TestCase):
         review = self._review()
         for field, place in review["bindings"].items():
             self.assertIn(_text(self.world.app.svc, "UI-ADMIN-BINDING", field=field, place=place), page.text)
-        self.assertIn("main.sale/rare", review["columns"])
-        for path in review["columns"]:
-            self.assertIn(path, page.text)
-        self.assertIn(_text(self.world.app.svc, "UI-TAG-public"), page.text)
+        self.assertIn("main.sale/rare", review["columns"])  # proposed, but nobody has decided on it: it counts as hidden
+        self.assertNotIn("main.sale/rare", page.text)
+        self.assertIn(_text(self.world.app.svc, "UI-ADMIN-DECIDE"), page.text)
+        self.assertIn(_text(self.world.app.svc, "UI-ADMIN-PROTECTED-COLUMN", number=1), page.text)
         self.assertIn(f'value="{review["fingerprint"]}"', page.text)
         for value in ("West", "East", "North"):  # data values of the source never appear
             self.assertNotIn(value, page.text)
+
+    def test_an_admin_with_the_right_sees_the_name_of_an_undecided_column(self) -> None:
+        self.world.app.auth.grant_resource("admin", [SRC])
+        self.world.knowledge._gate = self.world.app.parts()[0]  # noqa: SLF001 - as app_main wires it
+        page = self.world.signed_in("ada").get("/admin/data", headers=_HOST)
+        self.assertIn("main.sale/rare", page.text)
+
+    def test_the_button_does_not_confirm_what_is_not_on_the_page(self) -> None:
+        admin = self.world.signed_in("ada")
+        self.assertEqual(self._confirm(admin, self._review()["fingerprint"]).status_code, 303)
+        self.assertEqual(self._accepted()["columns"], {})
+        self.assertNotIn("rare", self._accepted()["bindings"])
+        _gate, _entry, answers = self.world.app.parts()
+        out = answers.ask("ann", "c", "What is the total rare?")
+        self.assertIsNotNone(out.message_id, out)
+        self.assertNotIn("3", _numbers(out.text), out)  # 1 + 2 is what the column holds
+        page = admin.get("/admin/data", headers=_HOST)  # still listed after the confirmation
+        self.assertIn(_text(self.world.app.svc, "UI-ADMIN-PROTECTED-COLUMN", number=1), page.text)
 
     def test_a_hidden_column_is_not_shown(self) -> None:
         generation = self.store.active_generation()
