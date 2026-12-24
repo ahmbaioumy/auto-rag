@@ -1,0 +1,299 @@
+"""WO-APP6 point 5: ONE integrated test of the joined app WITHOUT doubles. Untested when written (builder runs no tests).
+
+Real parts only: a small SQLite file with invented data, the real build (scan -> joins -> import -> G5 structure publish ->
+review), the real admin calls (source review confirmation, saved confirmation), the real G5 RefreshCoordinator for a refresh,
+the real AuthStore (users, roles, grants, sign-in, sessions), the real gate and AnswerOrchestrator, the real factory
+(`answer_factory.build_engine`), `app_main.Answers` and the real web routes (`ui.server.create_app`). Nothing is monkeypatched;
+the gate and the entrypoint are the ones the app builds. The only test-made object is the settings service: it returns the
+settings an admin would have saved (the same pattern as the other app tests), and for the mask case it is switched like a save.
+Every expected number comes from handwritten SQL on the same file.
+
+RED FIRST (what failed before these steps):
+  * full rights: every valid data answer was refused at release (the release check rebuilt the identity with six fields and
+    compared it with the ten-field identity of prepare);
+  * table-only rights: prepare raised for a user with a grant on one table, and the web page showed HTTP 500;
+  * after saving a confirmation / after a refresh: the privacy classification resp. the binding proof and the source review were
+    not carried into the new generation, so the next question was refused or lost its measures;
+  * a changed mask setting between prepare and release was not compared at release.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+import sqlite3
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from autorag import app_main
+from autorag.engine import answer_factory as af
+from autorag.engine import answer_model as am
+from autorag.engine import config as cfg_mod
+from autorag.engine import discovery
+from autorag.engine import join_evidence as je
+from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_import as ki
+from autorag.engine import knowledge_refresh as kref
+from autorag.engine import policy_gate as pg
+from autorag.engine import source_review as sr
+from autorag.engine.audit import AuditStore
+from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
+from autorag.engine.auth_store import AuthStore
+from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.rights import AuthAcl, AuthPolicySource
+from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.ui.server import create_app
+
+SRC = "app6_src"
+_PASSWORD = "Integrated test password 1"
+_AMOUNT_Q = "What is total amount?"
+_REFUND_Q = "What is total refund?"
+_TEXT_Q = "What is the colour of the moon?"
+_PACK: dict[str, Any] = {  # no validation rule: both bindings become the review's proposal, confirmed by the admin call
+    "pack": {"id": "app6_integrated", "version": "1"},
+    "standard_fields": {
+        "amount": {"type": "amount", "unit": "count", "additivity": "additive"},
+        "refund_amount": {"type": "amount", "unit": "count", "additivity": "additive"},
+    },
+    "kpis": [
+        {"id": "TOTAL_AMOUNT", "name": "total amount", "unit": "count", "formula": "SUM(amount)"},
+        {"id": "TOTAL_REFUND", "name": "total refund", "unit": "count", "formula": "SUM(refund_amount)"},
+    ],
+    "answerable_metrics": ["TOTAL_AMOUNT", "TOTAL_REFUND"],
+}
+_NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?(?![\w.])")
+
+
+def _db(path: Path) -> Path:
+    """Invented data: two tables, so table-only rights can be told apart."""
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE sale (id INTEGER PRIMARY KEY, zone TEXT, amount INTEGER)")
+        conn.executemany("INSERT INTO sale VALUES (?, ?, ?)",
+                         [(i, ("West", "East", "North")[i % 3], (i * 7) % 50 + 1) for i in range(1, 31)])
+        conn.execute("CREATE TABLE refund (id INTEGER PRIMARY KEY, zone TEXT, refund_amount INTEGER)")
+        conn.executemany("INSERT INTO refund VALUES (?, ?, ?)",
+                         [(i, ("West", "East", "North")[i % 3], (i * 11) % 40 + 3) for i in range(1, 31)])
+    return path
+
+
+class _Settings(cfg_mod.ConfigService):
+    """The saved settings (validated like a save from the settings page). `mask(False)` is an admin saving the mask switch off."""
+
+    def __init__(self, db: Path) -> None:
+        super().__init__()
+        base = cfg_mod.ConfigService()
+        data = base.load().to_dict()
+        data["sources"]["sql_connections"] = [{"id": SRC, "dialect": "sqlite", "server": "local", "database": str(db)}]
+        data["privacy"]["mask_customer_data"] = True
+        self._on = base._validate_and_build(data)  # noqa: SLF001
+        data["privacy"]["mask_customer_data"] = False
+        self._off = base._validate_and_build(data)  # noqa: SLF001
+        self._current = self._on
+
+    def mask(self, enabled: bool) -> None:
+        with cfg_mod.SETTINGS_LOCK:  # the lock a real save takes
+            self._current = self._on if enabled else self._off
+
+    def load(self, overrides: Any = None):  # type: ignore[override]
+        return self._current
+
+
+class _App:
+    """The app as app_main.run wires it, on temporary folders (no web server process: the routes run in-process)."""
+
+    def __init__(self, case: unittest.TestCase) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        case.addCleanup(tmp.cleanup)
+        self.case = case
+        self.root = Path(tmp.name)
+        self.db = _db(self.root / "shop.sqlite")
+        self.svc = _Settings(self.db)
+        self.cfg = self.svc.load()
+        self.audit = AuditStore(self.root / "audit.sqlite")
+        settings = dataclasses.replace(StoreSettings.from_config(self.svc), store_folder=str(self.root / "store"))
+        self.store = KnowledgeStore(settings)
+        self.source = kb.KnowledgeSource(SRC, self.connect)
+        codec = SessionTokenCodec(generate_signing_key(self.svc), self.cfg, config_service=self.svc)
+        self.auth = AuthStore(self.root / "auth_acl.sqlite", self.cfg, config_service=self.svc, codec=codec, audit_store=self.audit,
+                              ledger_path=self.root / "revocation_ledger.jsonl")
+        for role in ("analyst", "clerk"):
+            self.auth.ensure_role(role)
+        self.auth.create_user("ann", _PASSWORD, roles=("analyst",), must_change=False)  # rights on the whole source
+        self.auth.create_user("cid", _PASSWORD, roles=("clerk",), must_change=False)  # rights on ONE table only
+        self.auth.grant_resource("analyst", [SRC])
+        self.auth.grant_resource("clerk", [f"{SRC}/sale"])
+
+    def connect(self, allowed: Any) -> ReadOnlySqlConnector:
+        return ReadOnlySqlConnector.for_sqlite(self.db, allowed_tables=list(allowed), config_service=self.svc)
+
+    def build(self) -> None:
+        kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg, audit_store=self.audit, pack=_PACK)
+
+    def confirm_review(self) -> None:
+        review = sr.read_reviews(self.store, self.store.active_generation())[SRC]
+        sr.confirm(self.store, SRC, expected_fingerprint=review["fingerprint"])
+
+    def refresh(self) -> None:
+        """A refresh of the source through the real G5 RefreshCoordinator: read the source again, publish one capture."""
+        catalog = self.connect([])
+        try:
+            snapshot = discovery.scan(catalog, data_connector_factory=self.connect, config_service=self.svc, config=self.cfg,
+                                      audit_store=self.audit, write_output=False)
+        finally:
+            catalog.close()
+        evidence = je.propose_joins(snapshot, data_connector_factory=self.connect, config_service=self.svc, config=self.cfg,
+                                    audit_store=self.audit)
+        imported = ki.import_knowledge(config=self.cfg, config_service=self.svc, snapshot=snapshot, snapshot_label=SRC,
+                                       relationships=evidence)
+        coordinator = kref.RefreshCoordinator(self.store, config_service=self.svc)
+        capture = coordinator.build_structure_capture(SRC, snapshot, imported.items,
+                                                      str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
+        published = coordinator.publish([capture], f"refresh-{SRC}-{self.store.active_generation()}")
+        self.case.assertTrue(published.published, published)
+
+    def parts(self) -> tuple[pg.PolicyGate, kref.AnswerOrchestrator, app_main.Answers]:
+        """gate -> entrypoint -> engine exactly as app_main.run makes them."""
+        generation = self.store.active_generation()
+        hidden = kb.read_hidden_names(self.store, generation)
+        snapshot = kb.read_structure(self.store, generation, SRC)
+        egress = EgressGuard.from_config(self.cfg, config_service=self.svc, audit_db_path=self.root / "audit.sqlite",
+                                         last_block_path=self.root / "egress_block.json")
+        connector = ReadOnlySqlConnector.for_sqlite(self.db, allowed_tables=list(kb.allowed_tables(snapshot, hidden)),
+                                                    config_service=self.svc, audit_store=self.audit, egress_guard=egress)
+        self.case.addCleanup(connector.close)
+        gate = af.make_gate(self.svc, AuthPolicySource(self.auth))
+        entrypoint = kref.AnswerOrchestrator(self.store, AuthAcl(self.auth, gate), config_service=self.svc)
+        engine = af.build_engine(config_service=self.svc, pack=_PACK, source_id=SRC, store=self.store, connector=connector,
+                                 egress=egress, audit=self.audit, gate=gate, entrypoint=entrypoint, hidden_names=hidden)  # type: ignore[arg-type]
+        return gate, entrypoint, app_main.Answers(engine, None, gate)
+
+    def web(self, answers: app_main.Answers) -> TestClient:
+        app = create_app(self.svc, self.auth, self.auth.codec, answers)
+        app.state.bound_port = 8000
+        return TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+
+    def total(self, table: str, column: str) -> Decimal:
+        with sqlite3.connect(self.db) as conn:
+            return Decimal(str(conn.execute(f"SELECT SUM({column}) FROM {table}").fetchone()[0]))  # noqa: S608 - fixed names
+
+
+_HEADERS = {"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000", "Content-Type": "application/x-www-form-urlencoded"}
+
+
+def _sign_in(case: unittest.TestCase, client: TestClient, user: str) -> None:
+    client.cookies.clear()
+    client.get("/login", headers={"Host": "127.0.0.1:8000"})
+    sent = client.post("/login", data={"username": user, "password": _PASSWORD, "csrf_token": client.cookies["csrf"]}, headers=_HEADERS)
+    case.assertEqual(sent.status_code, 303, sent.text[:300])
+    case.assertEqual(sent.headers.get("location"), "/chat")
+
+
+def _ask(case: unittest.TestCase, client: TestClient, question: str) -> str:
+    page = client.post("/ask", data={"question": question, "csrf_token": client.cookies["csrf"]}, headers=_HEADERS)
+    case.assertEqual(page.status_code, 200, page.text[:500])  # answers and refusals alike: never 500
+    case.assertNotIn("error-card", page.text)
+    return page.text
+
+
+def _numbers(html: str) -> set[Decimal]:
+    return {Decimal(found.replace(",", "")) for found in _NUMBER.findall(html)}
+
+
+def _last_answer(html: str) -> str:
+    return html[html.rfind("<article>"):]
+
+
+class IntegratedApp(unittest.TestCase):
+    """VALIDATED proof list: full rights, table-only rights, a text question, after saving a confirmation, after a refresh, a mask
+    change between prepare and release, and a request that is not signed in."""
+
+    def setUp(self) -> None:
+        self.app = _App(self)
+        self.app.build()
+        self.app.confirm_review()
+        self.gate, self.entry, self.answers = self.app.parts()
+        self.client = self.app.web(self.answers)
+
+    def test_full_rights_get_the_right_number(self) -> None:
+        _sign_in(self, self.client, "ann")
+        answer = _last_answer(_ask(self, self.client, _AMOUNT_Q))
+        self.assertIn(self.app.total("sale", "amount"), _numbers(answer), answer)
+        refund = _last_answer(_ask(self, self.client, _REFUND_Q))
+        self.assertIn(self.app.total("refund", "refund_amount"), _numbers(refund), refund)
+
+    def test_table_only_rights_answer_that_table_and_refuse_the_other(self) -> None:
+        _sign_in(self, self.client, "cid")
+        allowed = _last_answer(_ask(self, self.client, _AMOUNT_Q))
+        self.assertIn(self.app.total("sale", "amount"), _numbers(allowed), allowed)
+        other = _last_answer(_ask(self, self.client, _REFUND_Q))
+        self.assertNotIn(self.app.total("refund", "refund_amount"), _numbers(other), other)
+        self.assertTrue(any(mid in other for mid in ("MSG-ACL-01", "MSG-ACC-01")), other)  # the refusal shows its id
+        self.assertIn('class="message-id"', other)
+
+    def test_text_question_gets_a_clear_message_not_an_error(self) -> None:
+        _sign_in(self, self.client, "ann")
+        answer = _last_answer(_ask(self, self.client, _TEXT_Q))
+        self.assertTrue(any(mid in answer for mid in ("MSG-KNW-01", "MSG-SEM-")), answer)
+        self.assertNotIn(str(self.app.total("sale", "amount")), answer)
+
+    def test_after_saving_a_confirmation_files_survive_and_the_number_is_right(self) -> None:
+        before = self.app.store.active_generation()
+        names_before = set(self.app.store.active_file_names())
+        choice = am.Confirmation(am.Q_BINDING, "amount", table="sale", column="amount", additivity="additive")
+        kb.save_confirmations(self.app.store, [choice])
+        self.assertGreater(self.app.store.active_generation(), before)
+        self.assertLessEqual(names_before, set(self.app.store.active_file_names()))  # classification, hidden names, proof, review
+        with self.app.store.reader_for(self.app.store.active_generation()) as reader:
+            items = reader.read_items()
+        self.assertIn(choice, kb.confirmations_from_items(items))
+        self.assertTrue(sr.accepted(items, SRC))  # the review confirmation is still there
+        _sign_in(self, self.client, "ann")
+        answer = _last_answer(_ask(self, self.client, _AMOUNT_Q))
+        self.assertIn(self.app.total("sale", "amount"), _numbers(answer), answer)
+
+    def test_after_a_refresh_files_survive_and_the_new_number_is_right(self) -> None:
+        with sqlite3.connect(self.app.db) as conn:  # the data changes, then the source is refreshed
+            conn.executemany("INSERT INTO sale VALUES (?, ?, ?)", [(i, "West", i % 9 + 2) for i in range(31, 41)])
+        names_before = set(self.app.store.active_file_names())
+        self.app.refresh()
+        self.assertLessEqual(names_before, set(self.app.store.active_file_names()))
+        self.assertIn(kb.PROOF_FILE, self.app.store.active_file_names())  # the binding proof survives a refresh
+        self.assertIn(sr.REVIEW_FILE, self.app.store.active_file_names())
+        with self.app.store.reader_for(self.app.store.active_generation()) as reader:
+            self.assertTrue(sr.accepted(reader.read_items(), SRC))  # the admin decision survives a refresh
+        _sign_in(self, self.client, "ann")
+        answer = _last_answer(_ask(self, self.client, _AMOUNT_Q))
+        self.assertIn(self.app.total("sale", "amount"), _numbers(answer), answer)
+
+    def test_mask_setting_changed_between_prepare_and_release_is_refused(self) -> None:
+        resources = (f"{SRC}/sale/amount",)
+        ready = self.entry.prepare("mask check", "ann", source_ids=(SRC,), resource_ids=(f"{SRC}/sale",))
+        kept = pg.release(self.gate, pg.AnswerCache(), ready, resources, "released", current=self.entry.release_identity)
+        self.assertEqual((kept.response, kept.message_id), ("released", None))  # unchanged settings: released
+        handoff = self.entry.prepare("mask check", "ann", source_ids=(SRC,), resource_ids=(f"{SRC}/sale",))
+        self.addCleanup(self.app.svc.mask, True)
+        self.app.svc.mask(False)  # an admin saves the mask switch off while the answer is on its way
+        cache = pg.AnswerCache()
+        refused = pg.release(self.gate, cache, handoff, resources, "released", current=self.entry.release_identity)
+        self.assertEqual((refused.response, refused.message_id), (None, pg.MSG_PRIVACY_CHANGED))
+        self.assertEqual(len(cache), 0)  # nothing cached
+
+    def test_not_signed_in_gets_the_sign_in_page_and_no_answer(self) -> None:
+        self.client.cookies.clear()
+        self.client.get("/login", headers={"Host": "127.0.0.1:8000"})
+        page = self.client.post("/ask", data={"question": _AMOUNT_Q, "csrf_token": self.client.cookies.get("csrf", "")}, headers=_HEADERS)
+        self.assertEqual(page.status_code, 303)
+        self.assertEqual(page.headers.get("location"), "/login")
+        self.assertNotIn(str(self.app.total("sale", "amount")), page.text)
+        chat = self.client.get("/chat", headers={"Host": "127.0.0.1:8000"})
+        self.assertEqual((chat.status_code, chat.headers.get("location")), (303, "/login"))
+
+
+if __name__ == "__main__":
+    unittest.main()
