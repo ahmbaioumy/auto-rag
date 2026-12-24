@@ -311,6 +311,7 @@ class _Call:
 
     left_out: int = 0
     resources: tuple[str, ...] = ()  # n10 point H (from app-join): the tables a waiting measure depends on
+    checked: tuple[str, ...] = ()  # n12 F1: every table AND column path the rights check passed (mb.dependency_paths)
     group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # n10 point C: the grouping the plans use
     shown_groups: set[str] = field(default_factory=set)  # n10 point C: the group labels this answer shows (released)
     shown_keys: list[Any] = field(default_factory=list)  # n11 K3: their keys as the plan returned them (only a probe filter)
@@ -530,7 +531,11 @@ class AnswerEngine:
                 except _Stop as stop:
                     out = stop.answer
                     # T7: the unknown-figure reply carries nothing about what was asked, so a forbidden measure stays unknown
-                    if not out.resources and call.resources and out.message_id != MSG_NOTHING_FOUND:  # B1: otherwise a refusal carries them
+                    if out.answer_notes and (call.checked or call.resources):
+                        # n12 F1: a refusal with notes from the data keeps EVERY checked path (tables and columns), so a right
+                        # taken away later hides it on every display (history and reload included)
+                        out = replace(out, resources=tuple(dict.fromkeys([*out.resources, *call.resources, *call.checked])))
+                    elif not out.resources and call.resources and out.message_id != MSG_NOTHING_FOUND:  # B1: otherwise a refusal carries them
                         out = replace(out, resources=call.resources)
                 out = self._hidden_now_pass(self._worded(self._latest_guard(question, out)))
             except Exception as error:
@@ -564,7 +569,7 @@ class AnswerEngine:
                 return self._answer(question, principal_id, period, filters, draft, default_period, call, generation)
             except _Moved as moved:
                 generation = moved.generation
-                call.left_out, call.members, call.consumed, call.masked, call.resources = 0, (), [], [], ()
+                call.left_out, call.members, call.consumed, call.masked, call.resources, call.checked = 0, (), [], [], (), ()
         raise _Stop(Answer(ar.REFUSAL, message_id=pg.MSG_CHANGED))
 
     def _waiting(self, kind: str, question: str, principal_id: str, call: _Call) -> Answer | None:
@@ -689,7 +694,7 @@ class AnswerEngine:
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
         if first.metrics:
-            self._measure_rights(first, question, principal_id, filters)  # n9 point 8: before the member read and any other query
+            self._measure_rights(first, question, principal_id, filters, call=call)  # n9 point 8: before the member read and any query
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 try:
                     call.members = tuple(reader(principal_id))
@@ -697,7 +702,7 @@ class AnswerEngine:
                     raise _Stop(Answer(first.kind, message_id=av.MSG_REFUSED)) from None
             period, filters, default_period = self._stated(question, first, period, filters, default_period, call)
             if filters or call.group_by:  # n11 K1: the filter and group columns the question names, before any plan
-                self._measure_rights(first, question, principal_id, filters, call.group_by)
+                self._measure_rights(first, question, principal_id, filters, call.group_by, call)
         span = (period[0].isoformat(), period[1].isoformat()) if period else None
         applied = {f.dimension: f.value for f in filters}
         # G5 SEAM: authorize first; the handoff carries the principal, the pinned generation and the cache identity. The key also
@@ -1199,7 +1204,7 @@ class AnswerEngine:
     # ---- release checks ----------------------------------------------------------------------------------------------------
 
     def _measure_rights(self, route: ar.Route, question: str, principal_id: str, filters: Sequence[mg.Filter] = (),
-                        group_by: Sequence[str] = ()) -> None:
+                        group_by: Sequence[str] = (), call: _Call | None = None) -> None:
         """n9 point 8: the rights on every table and column the asked measures read, checked BEFORE any query of this answer (the
         member list, the latest day, today, the data range, the empty rows). The plans are built without reading data; a user
         without the right gets the same refusal whether the table is empty or filled, and the same one as for a measure that does
@@ -1221,6 +1226,8 @@ class AnswerEngine:
         allowed = not resources or self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed
         if unplannable or not allowed:
             raise _Stop(self._nothing_found(route.kind, question, principal_id))
+        if call is not None:
+            call.checked = tuple(dict.fromkeys([*call.checked, *resources]))
 
     def _row_rules(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str) -> dict[str, Any]:
         """The principal's row rule for every table the measures read (None: the table has no row rule)."""
