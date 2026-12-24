@@ -8,6 +8,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -62,7 +63,7 @@ class ProductionUpdateIntegration(unittest.TestCase):
         service = create_update_service(store=app.store, source=app.source, pack=app.pack,
                                         config_service=app.svc, audit=app.audit)
         self.addCleanup(service.stop)
-        with sqlite3.connect(app.db) as conn:
+        with closing(sqlite3.connect(app.db)) as conn, conn:
             conn.execute("ALTER TABLE invoice ADD COLUMN note TEXT")
         refusal = SimpleNamespace(published=False, generation=app.store.active_generation(), cursors=(),
                                   run_id="test-run", message_id="MSG-REF-04", failure_kind="disk_full")
@@ -139,7 +140,7 @@ class ProductionUpdateIntegration(unittest.TestCase):
         service = create_update_service(store=app.store, source=app.source, pack=app.pack,
                                         config_service=app.svc, audit=app.audit)
         self.assertIsNotNone(service)
-        with sqlite3.connect(app.db) as conn:
+        with closing(sqlite3.connect(app.db)) as conn, conn:
             conn.execute("ALTER TABLE invoice RENAME COLUMN gross TO total_value")
         self.assertTrue(service.supervisor.run_now("by_hand"))
         proof = app_main.kb.read_proof(app.store, app.store.active_generation())
@@ -153,7 +154,7 @@ class ProductionUpdateIntegration(unittest.TestCase):
         service = create_update_service(store=app.store, source=app.source, pack=app.pack,
                                         config_service=app.svc, audit=app.audit)
         self.assertIsNotNone(service)
-        with sqlite3.connect(app.db) as conn:
+        with closing(sqlite3.connect(app.db)) as conn, conn:
             conn.execute("CREATE TABLE invoice_copy(id INTEGER, net INTEGER, tax INTEGER, gross INTEGER)")
             conn.execute("INSERT INTO invoice_copy SELECT id % 2, net, tax, net FROM invoice")
             conn.execute("DROP TABLE invoice")
@@ -186,11 +187,11 @@ class ProductionUpdateIntegration(unittest.TestCase):
         _sign_in(self, client, "ann")
         old_amount = app.total("sale", "amount")
 
-        with sqlite3.connect(app.db) as conn:
+        with closing(sqlite3.connect(app.db)) as conn, conn:
             conn.execute("ALTER TABLE sale ADD COLUMN bonus INTEGER")
             conn.execute("UPDATE sale SET amount = amount + 5, bonus = id")
         new_amount = app.total("sale", "amount")
-        with sqlite3.connect(app.db) as conn:
+        with closing(sqlite3.connect(app.db)) as conn, conn:
             expected_bonus = conn.execute("SELECT SUM(bonus) FROM sale").fetchone()[0]
 
         service = create_update_service(store=app.store, source=app.source, pack=app.pack,
@@ -222,7 +223,7 @@ class ProductionUpdateIntegration(unittest.TestCase):
             raise RuntimeError("raw connector detail")
 
         service.runner = fail
-        self.assertTrue(service.supervisor.run_now("daily"))
+        self.assertFalse(service.supervisor.run_now("daily"))  # run_now says whether the run succeeded (as in path2c)
         self.assertEqual(app.store.active_generation(), generation)
         self.assertEqual(service.scheduler.list_runs()[0].result, "failed")
         self.assertEqual(service.scheduler.list_runs()[0].message_id, "MSG-REF-04")
@@ -253,7 +254,7 @@ class ProductionUpdateIntegration(unittest.TestCase):
                     parts = self.parts
                     parts.auth.create_user("owner", _PASSWORD, roles=("admin",), must_change=False)
                     parts.auth.grant_resource("admin", [parts.source.source_id])
-                    with sqlite3.connect(database) as conn:
+                    with closing(sqlite3.connect(database)) as conn, conn:
                         conn.execute("ALTER TABLE sale ADD COLUMN bonus INTEGER")
                         conn.execute("UPDATE sale SET amount = amount + 5, bonus = id")
                         totals["bonus"] = conn.execute("SELECT SUM(bonus) FROM sale").fetchone()[0]
@@ -322,7 +323,7 @@ class ProductionUpdateIntegration(unittest.TestCase):
 
 
 def _sum(database: Path, column: str):
-    with sqlite3.connect(database) as conn:
+    with closing(sqlite3.connect(database)) as conn, conn:
         return conn.execute("SELECT SUM({}) FROM sale".format(column)).fetchone()[0]
 
 

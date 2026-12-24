@@ -85,12 +85,14 @@ class UpdatePageTests(unittest.TestCase):
 class _UpdateService:
     def __init__(self) -> None:
         self.calls = 0
+        self.source = "sales"
         self.daily_time = "02:00"
 
     def snapshot(self):
         run = SimpleNamespace(started_at="2026-12-24T02:00:00+04:00", ended_at="2026-12-24T02:00:02+04:00",
                               trigger="daily", source_id="sales", result="failed", message_id="MSG-REF-04",
-                              tables_read=("sales",), tables_changed=("sales",))
+                              tables_read=("sales",), tables_changed=("sales",),
+                              failure_kind="database_unreachable", retryable=True, changed_items=())  # the RefreshRun fields
         return {"daily_time": "02:00", "next_run": "next run", "runs": (run,), "failed": run,
                 "active_data": {"generation": 1, "read_at": "2026-12-24T02:00:00+04:00", "tables": ("sales",)},
                 "daily_time_default": "02:00", "running_since": "2026-12-24T02:00:00+04:00"}
