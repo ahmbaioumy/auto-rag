@@ -238,6 +238,20 @@ class Rule8SeveralPathsTests(unittest.TestCase):
         after = _build(tables, edges, pack=_PACK, shares={"R01": 1.0}, confirmations=[default])
         self.assertTrue(mg.plan_metric(after.model, _SUM).allowed)
 
+    def test_an_unconfirmed_second_role_blocks_the_live_one_until_the_admin_decides(self) -> None:
+        tables = [_table("g", [_col("g_id", _INT), _col("home_id", _INT), _col("away_id", _INT), _col("amount", _NUM)], ["g_id"]),
+                  _table("t", [_col("t_id", _INT), _col("region")], ["t_id"])]
+        edges = [_edge("rel_home", "g", ["home_id"], "t", ["t_id"]),
+                 _edge("rel_away", "g", ["away_id"], "t", ["t_id"], trust="inferred", accepted=False, sources=["inference"],
+                       unique_parent_key=True, orphan_rows=0)]
+        open_question = mg.plan_metric(_build(tables, edges, pack=_PACK, shares={"R01": 1.0}).model, _SUM)
+        self.assertEqual((open_question.allowed, open_question.reason), (False, mg.REASON_LINK))  # old: silently the home column
+        no = am.Confirmation(am.Q_LINK, "relationship:rel_away", am.REJECT)
+        self.assertTrue(mg.plan_metric(_build(tables, edges, pack=_PACK, shares={"R01": 1.0}, confirmations=[no]).model, _SUM).allowed)
+        yes = am.Confirmation(am.Q_LINK, "relationship:rel_away", am.ACCEPT)
+        both = mg.plan_metric(_build(tables, edges, pack=_PACK, shares={"R01": 1.0}, confirmations=[yes]).model, _SUM)
+        self.assertEqual(both.reason, mg.REASON_AMBIGUOUS)
+
     def test_one_way_answers_and_a_listed_twice_link_is_one_way(self) -> None:
         self.assertTrue(mg.plan_metric(self._model(self._VIA), self._REQUEST).allowed)
         self.assertTrue(mg.plan_metric(self._model((self._DIRECT, self._DIRECT)), self._REQUEST).allowed)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import random
 import re
 import sqlite3
 import tempfile
@@ -241,6 +242,87 @@ class AcceptanceTests(unittest.TestCase):
         unknown = engine.answer("What is F_QTY email?", "ann")
         self.assertEqual(unknown.message_id, ae.MSG_UNKNOWN_WORD)
         self.assertIsNotNone(engine.answer("What is F_QTY by email?", "ann").message_id)  # G4: any breakdown is refused (MSG-SEM-10)
+
+
+class ConfirmationWorldsTests(unittest.TestCase):
+    """The app never calculates through a link nobody confirmed, and confirming only the TRUE links gives the right totals.
+    Invented worlds (seeded): jobs belong to an area through columns whose names the app may or may not recognise; a decoy column
+    holds numbers that happen to be area numbers. Production path: scan, link search, import, model, planner; SQL on SQLite."""
+
+    _PACK = {"standard_fields": {"amount": {"type": "amount", "unit": "currency", "additivity": "additive"}}}
+    _BINDING = am.Confirmation(am.Q_BINDING, "amount", table="job", column="amount", additivity="additive")
+    _REQUEST = mg.Request(metric="AMOUNT", formula="SUM(amount)", group_by=("label",), require_column_types=True)
+    # true link columns of the job table per world shape
+    _SHAPES = (("area_id",), ("area_ref",), ("pickup_area_id", "dropoff_area_id"), ("origin", "target"))
+
+    def _world(self, shape: tuple[str, ...], seed: int) -> Any:
+        rng = random.Random(seed)
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        areas = [1000 + 37 * i for i in range(rng.randint(24, 32))]
+        jobs = [(i + 1, *(rng.choice(areas) for _ in shape), rng.choice(areas[:6]), rng.randint(1, 500)) for i in range(120)]
+        columns = ", ".join(f"{name} INTEGER" for name in shape)
+        g2 = _mini_world(tmp.name, [
+            "CREATE TABLE area (area_id INTEGER PRIMARY KEY, label TEXT)",
+            f"CREATE TABLE job (job_id INTEGER PRIMARY KEY, {columns}, batch_no INTEGER, amount INTEGER)",
+        ])
+        conn = sqlite3.connect(g2.main_path)
+        conn.executemany("INSERT INTO area VALUES (?, ?)", [(a, ("North", "South", "West")[i % 3]) for i, a in enumerate(areas)])
+        conn.executemany(f"INSERT INTO job VALUES ({', '.join('?' * len(jobs[0]))})", jobs)
+        conn.commit()
+        conn.close()
+        return g2
+
+    def _totals(self, g2: Any, sql: str) -> dict[str, int]:
+        conn = sqlite3.connect(g2.main_path)
+        try:
+            return {str(row[0]): row[1] for row in conn.execute(sql).fetchall()}
+        finally:
+            conn.close()
+
+    def test_only_confirmed_links_are_calculated_and_the_true_ones_give_right_totals(self) -> None:
+        cfg = _SVC.load()
+        answered = refused = 0
+        for world in range(8):
+            shape = self._SHAPES[world % len(self._SHAPES)]
+            with self.subTest(world=world, shape=shape):
+                g2 = self._world(shape, 20261224 + world)
+                snapshot = _sqlite_scan(g2, cfg)
+                evidence = je.propose_joins(snapshot, config_service=_SVC, config=cfg,
+                                            data_connector_factory=lambda allowed: _attached_connector(g2, list(allowed), cfg))
+                imported = ki.import_knowledge(config=cfg, config_service=_SVC, snapshot=snapshot, relationships=evidence)
+                items = list(imported.items)
+                ids = {item.content["from_cols"][0]: item.item_id for item in items
+                       if item.kind == "relationship" and item.content.get("to") == "main.area"}
+                live = {edge.from_cols[0] for edge in evidence.edges if edge.accepted}
+                self.assertLessEqual(live, set(shape), "a wrong link went live")
+
+                def plan(*confirmed: am.Confirmation) -> mg.Decision:
+                    build = am.build_answer_model(items, snapshot, am.classes_from_column_info(snapshot), self._PACK,
+                                                  (self._BINDING, *confirmed), config_service=_SVC,
+                                                  hidden_names=imported.hidden_names, evidence=evidence)
+                    return mg.plan_metric(build.model, self._REQUEST, dialect="sqlite")
+
+                truth = {column: self._totals(g2, f"SELECT a.label, SUM(j.amount) FROM job j JOIN area a ON j.{column} = a.area_id "
+                                                  "GROUP BY a.label") for column in shape}
+                untouched = plan()
+                if untouched.allowed:  # only through a live link, and only when no second route is open
+                    self.assertEqual(len(shape), 1)
+                    self.assertIn(shape[0], live)
+                    self.assertEqual(self._totals(g2, untouched.sql("sqlite")), truth[shape[0]])
+                for column in shape:  # the admin keeps this one role and rejects every other suggestion
+                    self.assertIn(column, ids, "a true link never became a candidate")
+                    choices = [am.Confirmation(am.Q_LINK, item, am.ACCEPT if name == column else am.REJECT) for name, item in ids.items()]
+                    one = plan(*choices)
+                    self.assertTrue(one.allowed, one.reason)
+                    self.assertEqual(self._totals(g2, one.sql("sqlite")), truth[column])
+                    answered += 1
+                if len(shape) > 1:  # both roles confirmed: never chosen silently
+                    choices = [am.Confirmation(am.Q_LINK, item, am.ACCEPT if name in shape else am.REJECT) for name, item in ids.items()]
+                    both = plan(*choices)
+                    self.assertEqual((both.allowed, both.reason), (False, mg.REASON_AMBIGUOUS))
+                    refused += 1
+        self.assertEqual((answered, refused), (12, 4))
 
 
 if __name__ == "__main__":

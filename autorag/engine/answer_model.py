@@ -188,6 +188,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     An admin "accept" lifts only the missing proof, never the shape or the key (that would multiply rows); "reject" drops the link."""
     edges = {e.rel_id: e for e in (evidence.edges if evidence is not None else ())}
     out: list[mg.Link] = []
+    open_links: list[mg.Link] = []  # asked, not yet confirmed: never joined over
     joined: set[tuple[str, str]] = set()
     for item in items:
         content = item.content
@@ -234,7 +235,13 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             continue
         else:
             reason = R_NOT_PROVEN
+            if edge is not None and not edge.dropped:
+                open_links.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=False))
         queue.append(QueueEntry(Q_LINK, item.item_id, reason, _link_evidence(item, edges.get(str(content.get("rel_id"))))))
+    # An open second route between two tables that already have a live one must reach the planner: it refuses then, instead of
+    # silently taking the live column (home or away team, owner or last editor).
+    live = {(link.child_table, link.parent_table) for link in out}
+    out.extend(link for link in open_links if (link.child_table, link.parent_table) in live)
     return out, joined
 
 
