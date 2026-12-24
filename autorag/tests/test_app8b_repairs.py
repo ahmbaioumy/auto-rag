@@ -14,6 +14,8 @@ Which repair makes each test green (RED before it):
   * NameHiddenAfterTheStart ........................ B3 with A5 (hidden names read per answer, one pass for every refusal)
   * PermutedDataRefreshRuleBroken .................. B4 (no digest: not measured = withdrawn and waiting for the admin)
   * ProductionRefreshKeepsValidBinding ............. B4 (the build/refresh measures again before it publishes)
+  * ScheduledRefreshKeepsProof ..................... B4 (the start/wake refresh measures again before it publishes)
+  * OneProductionCoordinator ....................... one function builds the production coordinator
   * LastCheckTime .................................. B5 (the answer carries measured_on "at"; "How I got this" shows it)
   * TwoOverlappingCaptures ......................... B6 (structure and proof travel inside the capture)
   * CommonLimit .................................... B7 (one limit, oldest first, record and turn go together)
@@ -24,6 +26,8 @@ from __future__ import annotations
 
 import sqlite3
 import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from autorag import app_main
@@ -34,6 +38,7 @@ from autorag.engine import knowledge_import as ki
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
+from autorag.engine import refresh_scheduler as rs
 from autorag.engine import source_review as sr
 from autorag.tests import test_app6_integrated as six
 from autorag.tests.test_app6_integrated import (SRC, _AMOUNT_Q, _App, _CROSS_Q, _GROSS_Q, _REFUND_Q, _ask, _conversation, _numbers,
@@ -251,6 +256,45 @@ class ProductionRefreshKeepsValidBinding(unittest.TestCase):
         self.assertIn("gross", _bound(self.app))
         _gate, _entry, answers = self.app.parts()
         self.assertIn(self.app.total("invoice", "gross"), _numbers(answers.ask("ann", "c", _GROSS_Q).text))
+
+
+class ScheduledRefreshKeepsProof(unittest.TestCase):
+    """C2: the REAL start/wake entry (run_startup_or_wake -> scheduler -> coordinator) measures the proof again."""
+
+    def setUp(self) -> None:
+        self.app = _App(self)
+        self.app.build()
+        self.app.confirm_review()
+
+    def _wake(self) -> None:
+        coordinator = kref.RefreshCoordinator(self.app.store, config_service=self.app.svc)
+        scheduler = rs.RefreshScheduler(self.app.store, coordinator, config_service=self.app.svc)
+        scheduler.register_schedule(SRC, next_due_at=datetime.now(timezone.utc) - timedelta(hours=1))
+        result = rs.run_startup_or_wake(
+            self.app.store.root, config_service=self.app.svc, source=self.app.source, pack=self.app.pack,
+            runner_factory=lambda coord, _svc: (lambda _sid: _scan_capture(self.app, coord)))
+        self.assertTrue(result.publications[SRC].published, result)
+
+    def test_valid_binding_stays(self) -> None:
+        before = self.app.store.active_generation()
+        self._wake()
+        self.assertGreater(self.app.store.active_generation(), before)
+        self.assertIn("gross", _bound(self.app))
+        _gate, _entry, answers = self.app.parts()
+        self.assertIn(self.app.total("invoice", "gross"), _numbers(answers.ask("ann", "c", _GROSS_Q).text))
+
+    def test_broken_rule_is_withdrawn(self) -> None:
+        _break_rule(self.app)
+        self._wake()
+        self.assertNotIn("gross", _bound(self.app))
+
+
+class OneProductionCoordinator(unittest.TestCase):
+    def test_only_one_place_builds_it(self) -> None:
+        root = Path(app_main.__file__).parent
+        found = [path.name for path in (root / "app_main.py", *sorted((root / "engine").glob("*.py")))
+                 for _ in range(path.read_text(encoding="utf-8").count("RefreshCoordinator("))]
+        self.assertEqual(found, ["knowledge_build.py"])
 
 
 class LastCheckTime(unittest.TestCase):

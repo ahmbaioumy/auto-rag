@@ -120,8 +120,7 @@ def build_knowledge(
             tell(step, 3, total)
             # B4: the production refresh measures every validation rule again on its own scan before it publishes, so a valid
             # binding survives an ordinary refresh; measuring not possible = the bindings are withdrawn and wait for the admin
-            prover = refresh_prover(source, pack, store, config_service) if pack is not None else None
-            coordinator = kref.RefreshCoordinator(store, config_service=config_service, binding_prover=prover)
+            coordinator = production_coordinator(store, config_service, source=source, pack=pack)
             capture = coordinator.build_structure_capture(source.source_id, snapshot, imported.items,
                                                           str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
             published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000)}")
@@ -179,9 +178,18 @@ def republish(store: KnowledgeStore, generation: int | None, *, add_items: Seque
                                expected_generation=generation, keep_active_files=True, build_started_at=build_started_at)
 
 
+def production_coordinator(store: KnowledgeStore, config_service: ConfigService, *, source: KnowledgeSource | None,
+                           pack: Mapping[str, Any] | None) -> kref.RefreshCoordinator:
+    """THE one place that builds the app's refresh coordinator (build and start/wake): the app's settings and, with a source and a
+    pack, the prover that measures the binding proof again. Both arguments have no default, so no caller can forget them; None
+    means "there is none", and a refresh then withdraws the bindings."""
+    prover = refresh_prover(source, pack, store, config_service) if source is not None and pack is not None else None
+    return kref.RefreshCoordinator(store, config_service=config_service, binding_prover=prover)
+
+
 def refresh_prover(source: KnowledgeSource, pack: Mapping[str, Any], store: KnowledgeStore,
                    config_service: ConfigService) -> Callable[[str, discovery.Snapshot], bytes | None]:
-    """R4: the binding proof measured again inside a refresh, BEFORE it publishes (`RefreshCoordinator(binding_prover=...)`): the
+    """R4: the binding proof measured again inside a refresh, BEFORE it publishes (the coordinator's `binding_prover`): the
     same measuring as a build, on the refresh's own scan, with the classification of the active generation and the proposed tags
     (as the build). None for another source. A failure raises: the refresh then withdraws the affected bindings."""
     def prove(source_id: str, snapshot: discovery.Snapshot) -> bytes | None:

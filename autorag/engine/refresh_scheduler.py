@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, Mapping
 
+from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_refresh as kr
 from autorag.engine import knowledge_store as ks
 from autorag.engine import refresh_contract as rc
@@ -280,17 +281,20 @@ def _no_runner_configured(source_id: str) -> rc.SourceCapture:
 def run_startup_or_wake(
     store_root: Path | str,
     *,
+    source: kb.KnowledgeSource | None,
+    pack: Mapping[str, Any] | None,
     source_runner: Callable[[str], rc.SourceCapture] | None = None,
     runner_factory: Callable[[kr.RefreshCoordinator, ConfigService], Callable[[str], rc.SourceCapture]] | None = None,
     config_service: ConfigService | None = None,
     now: datetime | None = None,
     poll_wait_hours: float | None = None,
 ) -> StartupCatchUpResult:
-    """F12: Production engine startup/wake entrypoint invoking RefreshScheduler."""
+    """F12: Production engine startup/wake entrypoint invoking RefreshScheduler. `source` and `pack`: the app's data source and
+    domain pack, as `build_knowledge` gets them (`knowledge_build.production_coordinator`)."""
     svc = config_service or ConfigService()
     settings = replace(ks.StoreSettings.from_config(svc), store_folder=str(store_root))
     store = ks.KnowledgeStore(settings)
-    coord = kr.RefreshCoordinator(store)
+    coord = kb.production_coordinator(store, svc, source=source, pack=pack)
     sched = RefreshScheduler(store, coord, config_service=svc)
     if source_runner is not None and runner_factory is not None:
         raise ValueError()
@@ -299,4 +303,5 @@ def run_startup_or_wake(
         runner = runner_factory(coord, svc)
     else:
         runner = source_runner if source_runner is not None else _no_runner_configured
-    return sched.on_startup_or_wake(runner, now=now, poll_wait_hours=poll_wait_hours)
+    with source.network() if source is not None else nullcontext():  # the prover reads the source, as in build_knowledge
+        return sched.on_startup_or_wake(runner, now=now, poll_wait_hours=poll_wait_hours)
