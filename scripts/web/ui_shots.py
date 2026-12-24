@@ -1,0 +1,261 @@
+"""Look and behaviour of the pages on the really started app (GitHub Windows runner, never shipped).
+
+Reuses real_start.py: invented database, the app as its own process on 127.0.0.1, the product's own AuthStore for the one
+normal user. A real Chromium takes each picture at 1100 and 360 px and checks what a person would notice.
+
+Usage: python scripts/web/ui_shots.py <out_dir>     (exit 0 = every check holds)
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import real_start as rs  # noqa: E402
+
+CHECKS: list[dict] = []
+SIZES = ((1100, 800), (360, 760))
+TOTAL = "What is total units in March 2025?"
+TWO = "What is total units and total returned units in March 2025?"
+REFUSED = "What is total staff cost in March 2025?"
+# every visible text is 16 px or more; every button, link in a menu and field is 44 px high or more
+SMALL = """() => [...document.querySelectorAll('body *')].filter(e => e.offsetParent && !e.closest('.sr-only') &&
+  [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) && parseFloat(getComputedStyle(e).fontSize) < 16)
+  .map(e => e.tagName + ':' + e.textContent.trim().slice(0, 30))"""
+LOW = """() => [...document.querySelectorAll('button, summary, nav a, a.button-link, #history-list a, textarea, input')]
+  .filter(e => e.offsetParent && !['hidden', 'checkbox'].includes(e.type) && e.getBoundingClientRect().height < 43.5)
+  .map(e => e.tagName + ':' + (e.id || e.textContent.trim().slice(0, 20)) + ':' + e.getBoundingClientRect().height)"""
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    CHECKS.append({"check": name, "ok": bool(ok), "detail": rs.redact(detail)[:400]})
+    print(("OK    " if ok else "FAIL  ") + name + ("" if ok else " - " + rs.redact(detail)[:400]), flush=True)
+
+
+def shot(page, out: Path, name: str) -> None:
+    for width, height in SIZES:
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(150)
+        page.screenshot(path=str(out / f"{name}-{width}.png"), full_page=True)
+        wide = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        check(f"{name} {width}px: no sideways scrolling", wide <= 1, str(wide))
+    small, low = page.evaluate(SMALL), page.evaluate(LOW)
+    check(f"{name}: text 16 px or more", not small, str(small))
+    check(f"{name}: controls 44 px high or more", not low, str(low))
+    page.set_viewport_size({"width": SIZES[0][0], "height": SIZES[0][1]})
+
+
+def sign_in(page, url: str, user: str, password: str) -> None:
+    page.goto(url + "/login")
+    page.fill("#username", user)
+    page.fill("#password", password)
+    with page.expect_navigation():
+        page.click("button[type=submit]")
+
+
+def ask(page, question: str) -> float:
+    """Type, press Enter, wait until the app says it is done."""
+    before = page.locator("#answer article").count()
+    page.fill("#question", question)
+    began = time.monotonic()
+    page.press("#question", "Enter")
+    page.wait_for_function("n => document.querySelectorAll('#answer article').length > n", arg=before, timeout=120000)
+    page.wait_for_selector("#working", state="hidden")
+    return round(time.monotonic() - began, 2)
+
+
+def main(out_dir: str) -> int:
+    from playwright.sync_api import sync_playwright
+
+    out = Path(out_dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="uishots_", dir=os.environ.get("RUNNER_TEMP") or None))
+    database, log = work / "depot.sqlite", work / "server.log"
+    passwords = {key: "Aa1-" + secrets.token_urlsafe(18) for key in ("admin", "first", "chosen")}
+    rs.SECRETS.extend(passwords.values())
+    times: dict[str, float] = {}
+    app = None
+    try:
+        rs.make_database(database)
+        rs.make_pack(work / "packs" / rs.PACK_ID)
+        from autorag.engine.config import ConfigService
+
+        defaults = ConfigService().defaults_path
+        data = yaml.safe_load(defaults.read_text(encoding="utf-8"))
+        rs.merge_into(data, rs.admin_settings(database, work / "packs"))
+        defaults.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        cfg = ConfigService().load()
+        url = f"http://127.0.0.1:{int(cfg.get('network.engine_port'))}"
+        from autorag import app_main
+
+        root = app_main.app_root(ConfigService())
+        token_file = root / str(ConfigService().engine_setting("app_main", "first_admin_token_file"))
+        logs = app_main._under(root, cfg.get("logging.folder"))  # noqa: SLF001
+        audit = logs / str(ConfigService().engine_setting("app_main", "audit_file"))
+        app = rs.App(log, url)
+        times["first_start"] = app.start()
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            context = browser.new_context(viewport={"width": 1100, "height": 800})
+            page = context.new_page()
+            console: list[str] = []
+            page.on("console", lambda m: console.append(m.text) if m.type == "error" else None)
+
+            page.goto(url + "/login")
+            shot(page, out, "01-first-run")
+            token = json.loads(token_file.read_text(encoding="utf-8"))["token"]
+            rs.SECRETS.append(token)
+            page.fill("#setup_code", token)
+            page.fill("#username", rs.ADMIN_USER)
+            page.fill("#password", passwords["admin"])
+            page.fill("#confirm", passwords["admin"])
+            with page.expect_navigation():
+                page.click("button[type=submit]")
+            rs.add_plain_user(passwords["first"])
+            done = subprocess.run([sys.executable, "-m", "autorag.app_main", "--confirm-review"], cwd=rs.REPO, capture_output=True,
+                                  text=True, timeout=180, env=dict(os.environ, PYTHONPATH=str(rs.REPO)))
+            check("review confirmed", done.returncode == 0, (done.stdout + done.stderr)[-300:])
+
+            page.goto(url + "/login")
+            shot(page, out, "02-sign-in")
+            sign_in(page, url, rs.PLAIN_USER, "not the password")
+            shot(page, out, "03-sign-in-refused")
+            check("a refused sign-in is visible", page.locator(".error-card").is_visible())
+            sign_in(page, url, rs.PLAIN_USER, passwords["first"])
+            shot(page, out, "04-password-change")
+            page.fill("#current_password", passwords["first"])
+            page.fill("#password", passwords["chosen"])
+            page.fill("#confirm", passwords["chosen"])
+            with page.expect_navigation():
+                page.click("button[type=submit]")
+            shot(page, out, "05-sign-in-after-change")
+            check("after the password change the sign-in page says why", page.locator(".notice").count() == 1, page.url)
+            sign_in(page, url, rs.PLAIN_USER, passwords["chosen"])
+            check("plain sign-in in a real browser works", page.url.endswith("/chat"), page.url)
+
+            loads = []
+            for _ in range(5):
+                began = time.monotonic()
+                page.goto(url + "/chat")
+                loads.append(time.monotonic() - began)
+            times["chat_page_load_median"] = round(sorted(loads)[2], 3)
+            shot(page, out, "06-empty-chat")
+
+            posts: list[str] = []
+            page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and r.url.endswith("/ask") else None)
+            page.fill("#question", "first line")
+            page.press("#question", "Shift+Enter")
+            check("Shift+Enter makes a new line and sends nothing", "\n" in page.input_value("#question") and not posts)
+            page.fill("#question", TOTAL)
+            page.press("#question", "Enter")
+            page.wait_for_selector("#working", state="visible", timeout=5000)
+            page.screenshot(path=str(out / "07-working-1100.png"))
+            check("waiting: working shown and button locked", page.locator(".ask-form button").is_disabled())
+            page.press("#question", "Enter")
+            page.wait_for_selector("#answer article", timeout=120000)
+            page.wait_for_selector("#working", state="hidden")
+            check("Enter twice sends once", len(posts) == 1, str(len(posts)))
+            check("the box is empty after success", page.input_value("#question") == "", page.input_value("#question"))
+            card = page.locator("#answer article").last.inner_text()
+            check("number with thousands separators", bool(re.search(r"\b\d{2},\d{3}\b", card)), card)
+            check("period ends on the last included day", "2025-03-31" in card and "2025-04-01" not in card, card)
+            check("no raw time stamp", not re.search(r"\d\d-\d\dT\d\d:", card), card)
+            ident = page.input_value("#conversation-id")
+            boxes = page.locator("input[name=conversation_id]:visible").count()
+            check("the conversation id is not visible after the swap", bool(ident) and boxes == 0
+                  and ident not in page.inner_text("body") and page.get_attribute("#conversation-id", "type") == "hidden")
+            shot(page, out, "08-answer-with-source")
+            page.emulate_media(color_scheme="dark")
+            shot(page, out, "09-answer-dark")
+            page.emulate_media(color_scheme="light")
+
+            times["second_answer"] = ask(page, TWO)
+            check("two values are a table", page.locator("#answer article").last.locator("table.answer-table tr").count() == 2,
+                  page.locator("#answer article").last.inner_text())
+            shot(page, out, "10-table-answer")
+
+            page.goto(url + "/chat")
+            times["refusal"] = ask(page, REFUSED)
+            last = page.locator("#answer article").last
+            text = last.inner_text()
+            check("a refusal is not an answer and has no empty fields", last.locator("dl, details").count() == 0
+                  and "Period" not in text and "MSG-ACL-01" in text, text)
+            shot(page, out, "11-refusal")
+
+            # a real server fault: the audit file is held by another writer, so the app cannot finish the request
+            page.goto(url + "/chat")
+            holder = sqlite3.connect(audit)
+            holder.execute("BEGIN EXCLUSIVE")
+            try:
+                page.fill("#question", TOTAL)
+                with page.expect_response(lambda r: r.url.endswith("/ask"), timeout=120000) as waited:
+                    page.press("#question", "Enter")
+                status = waited.value.status
+                page.wait_for_selector("#working", state="hidden")
+                page.wait_for_timeout(500)
+                check("server fault: answered with status 500", status == 500, str(status))
+                check("server fault: a card is visible by the question box", page.locator("#notice .error-card").is_visible(),
+                      page.inner_text("body")[:300])
+                check("server fault: the typed question is kept", page.input_value("#question") == TOTAL)
+                shot(page, out, "12-error-server")
+                nojs = browser.new_context(viewport={"width": 1100, "height": 800}, java_script_enabled=False,
+                                           storage_state=context.storage_state())
+                other = nojs.new_page()
+                other.goto(url + "/chat")
+                other.fill("#question", TOTAL)
+                with other.expect_navigation(timeout=120000):
+                    other.click(".ask-form button")
+                other.screenshot(path=str(out / "13-error-no-javascript-1100.png"), full_page=True)
+                check("without JavaScript the card page has the menu", other.locator("header nav a").count() == 2
+                      and other.locator(".error-card").is_visible(), other.inner_text("body")[:300])
+                nojs.close()
+            finally:
+                holder.rollback()
+                holder.close()
+
+            page.goto(url + "/status")
+            headings = page.locator("main h2").count()
+            check("status: every heading has something under it", headings >= 2
+                  and page.locator("main .card ul:empty").count() == 0, str(headings))
+            shot(page, out, "14-status")
+
+            # the app is gone: the failure to send must be visible and the question kept
+            page.goto(url + "/chat")
+            app.stop()
+            page.fill("#question", TOTAL)
+            page.press("#question", "Enter")
+            page.wait_for_selector("#send-failed", state="visible", timeout=30000)
+            check("app not running: visible message, question kept", page.input_value("#question") == TOTAL)
+            check("app not running: button free again", page.locator(".ask-form button").is_enabled())
+            shot(page, out, "15-error-not-sent")
+            blocked = [line for line in console if "Content Security Policy" in line or "Refused to" in line]
+            check("nothing blocked by the content security policy", not blocked, str(blocked))
+            (out / "console.txt").write_text(rs.redact("\n".join(console)), encoding="utf-8")
+            browser.close()
+    except Exception as exc:  # noqa: BLE001 - listed, never hidden
+        check("the run reached its end", False, f"{type(exc).__name__}: {str(exc)[:300]}")
+    finally:
+        if app is not None:
+            app.stop()
+        text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+        (out / "server.log").write_text(rs.redact(text), encoding="utf-8")
+        (out / "checks.json").write_text(json.dumps({"checks": CHECKS, "seconds": times}, indent=1), encoding="utf-8")
+        print("SECONDS", json.dumps(times))
+    failed = [c["check"] for c in CHECKS if not c["ok"]]
+    print("FAILED:", failed or "none")
+    return 1 if failed or not CHECKS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "shots"))
