@@ -249,6 +249,10 @@ join_evidence:
     label: Time limit for checking one possible table link (seconds)
     help: A link whose check takes longer is reported as not checked. The SQL query timeout and the total discovery time still apply.
     default: 30
+  max_orphan_share:
+    label: Rows without a partner allowed in an automatic link (share, 0 = none)
+    help: 0.001 allows one row in a thousand. Such rows stay in totals and are an own group in breakdowns; filtering over the link is refused.
+    default: 0
   max_question_groups:
     label: Question groups shown first
     help: Every group remains in question_groups; this sets the visible review queue size.

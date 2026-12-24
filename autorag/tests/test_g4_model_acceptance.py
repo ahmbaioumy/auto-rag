@@ -20,6 +20,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_factory as af
@@ -323,6 +324,88 @@ class ConfirmationWorldsTests(unittest.TestCase):
                     self.assertEqual((both.allowed, both.reason), (False, mg.REASON_AMBIGUOUS))
                     refused += 1
         self.assertEqual((answered, refused), (12, 4))
+
+
+class RowsWithoutPartnerTests(unittest.TestCase):
+    """A few rows without a partner (admin tolerance): they stay in every total and are an own group of a breakdown; where the
+    planner cannot keep them (a filter over the link), it refuses. Default tolerance 0: such a link is not live."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        areas = [1000 + 37 * i for i in range(30)]
+        cls.g2 = _mini_world(cls._tmp.name, [
+            "CREATE TABLE area (area_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE job (job_id INTEGER PRIMARY KEY, area_id INTEGER, amount INTEGER)",
+        ])
+        conn = sqlite3.connect(cls.g2.main_path)
+        conn.executemany("INSERT INTO area VALUES (?, ?)", [(a, ("North", "South", "West", None)[i % 4]) for i, a in enumerate(areas)])
+        jobs = [(i + 1, areas[i % 30], i + 1) for i in range(300)]
+        jobs += [(301, 7, 1000), (302, 8, 2000), (303, None, 4000)]  # two rows without a partner, one without a value
+        conn.executemany("INSERT INTO job VALUES (?, ?, ?)", jobs)
+        conn.commit()
+        conn.close()
+        cls.cfg = _SVC.load()
+        cls.snapshot = _sqlite_scan(cls.g2, cls.cfg)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def _build(self, share: float) -> tuple[je.JoinEdge, am.ModelBuild]:
+        real = je._Joiner.j
+
+        def setting(joiner: Any, key: str) -> Any:
+            return {"default": share} if key == "max_orphan_share" else real(joiner, key)
+
+        with mock.patch.object(je._Joiner, "j", setting):
+            evidence = je.propose_joins(self.snapshot, config_service=_SVC, config=self.cfg,
+                                        data_connector_factory=lambda allowed: _attached_connector(self.g2, list(allowed), self.cfg))
+        imported = ki.import_knowledge(config=self.cfg, config_service=_SVC, snapshot=self.snapshot, relationships=evidence)
+        build = am.build_answer_model(list(imported.items), self.snapshot, am.classes_from_column_info(self.snapshot),
+                                      ConfirmationWorldsTests._PACK, (ConfirmationWorldsTests._BINDING,), config_service=_SVC,
+                                      hidden_names=imported.hidden_names, evidence=evidence)
+        return next(e for e in evidence.edges if e.from_table == "job" and e.to_table == "area"), build
+
+    def _rows(self, decision: mg.Decision) -> list[dict[str, Any]]:
+        conn = sqlite3.connect(self.g2.main_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            return [dict(row) for row in conn.execute(decision.sql("sqlite")).fetchall()]
+        finally:
+            conn.close()
+
+    def _plan(self, build: am.ModelBuild, **more: Any) -> mg.Decision:
+        request = mg.Request(metric="AMOUNT", formula="SUM(amount)", require_column_types=True, **more)
+        return mg.plan_metric(build.model, request, dialect="sqlite")
+
+    def test_with_no_tolerance_the_link_is_not_live(self) -> None:
+        edge, build = self._build(0)
+        self.assertFalse(edge.accepted)
+        self.assertFalse(self._plan(build, group_by=("label",)).allowed)
+
+    def test_more_orphans_than_tolerated_stay_a_question(self) -> None:
+        self.assertFalse(self._build(0.001)[0].accepted)
+
+    def test_tolerated_orphans_stay_in_the_total_and_are_an_own_group_with_their_count(self) -> None:
+        edge, build = self._build(0.01)
+        self.assertTrue(edge.accepted)
+        self.assertIn("orphans_tolerated", edge.corroboration_flags)
+        total = sum(range(1, 301)) + 7000
+        self.assertEqual([row["value"] for row in self._rows(self._plan(build))], [total])
+        grouped = self._plan(build, group_by=("label",))
+        self.assertTrue(grouped.allowed, grouped.reason)
+        self.assertIn("rows_without_partner:job.area_id->area", grouped.notes)
+        rows = self._rows(grouped)
+        self.assertEqual(sum(row["value"] for row in rows), total)
+        counted = {key: value for row in rows for key, value in row.items() if key.startswith(mg.WITHOUT_PARTNER_PREFIX) and value}
+        own = [row for row in rows if any(row[key] for key in counted)]
+        self.assertEqual([(row["label"], row["value"], list(counted.values())) for row in own], [(None, 3000, [2])])
+
+    def test_a_filter_over_a_link_with_orphans_is_refused(self) -> None:
+        _, build = self._build(0.01)
+        refused = self._plan(build, filters=(mg.Filter("label", "North"),))
+        self.assertEqual((refused.allowed, refused.reason), (False, mg.REASON_WITHOUT_PARTNER))
 
 
 if __name__ == "__main__":

@@ -222,10 +222,12 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         elif ((child, child_cols[0]) not in usable or (parent, parent_cols[0]) not in usable) and not hidden_declared_proof:
             reason = R_COLUMN
         elif (item.eligible and content.get("accepted") is True) or (
-            edge is not None and edge.accepted and edge.unique_parent_key and edge.orphan_rows == 0
+            edge is not None and edge.accepted and edge.unique_parent_key
+            and (edge.orphan_rows == 0 or "orphans_tolerated" in edge.corroboration_flags)
         ) or (decision is not None and decision.choice == ACCEPT and not item.admin_conflict):
             out.append(mg.Link(
                 child, child_cols[0], parent, parent_cols[0], accepted=True,
+                orphans=edge is not None and "orphans_tolerated" in edge.corroboration_flags,
                 parent_key_origin=edge.parent_key_origin if edge is not None else "declared",
                 rel_id=(
                     edge.rel_id

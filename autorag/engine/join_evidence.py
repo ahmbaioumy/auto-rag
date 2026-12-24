@@ -42,6 +42,7 @@ _IDENT_STRIP = '[]"`'
 _NOT_NULL = " ".join(("IS", "NOT", "NULL"))
 _HIDDEN_BY_VALUES = ("digit_run", "too_few_values")  # hidden for how the values look, not for what the column is named
 _KEY_SUFFIXES = ("_id", "_key")
+_TOLERATED = "orphans_tolerated"
 _WHOLE_DECIMAL = re.compile(r"(decimal|numeric)\s*\(\s*\d+\s*(,\s*0+\s*)?\)")  # declared without decimal places
 
 
@@ -481,6 +482,13 @@ class _Joiner:
         if self.used >= self.limit:
             raise _BudgetExhausted
         self.used += 1
+
+    def orphans_allowed(self, orphans: int | None, total: int | None) -> bool:
+        """No row without a partner, or no more of them than the admin allows."""
+        if orphans is None or not total:
+            return orphans == 0
+        setting = self.j("max_orphan_share")
+        return orphans <= float(setting["default"] if isinstance(setting, dict) else setting) * total
 
     def family(self, type_name: str) -> str | None:
         if _WHOLE_DECIMAL.fullmatch(str(type_name).strip().lower()):
@@ -966,7 +974,8 @@ class _Joiner:
                 flags.append("disabled")
             if untrusted:
                 flags.append("not_trusted")
-            label = INFERRED if (not total or orphans or disabled or untrusted or not type_match) else VERIFIED
+            tolerated = self.orphans_allowed(orphans, total)
+            label = INFERRED if (not total or not tolerated or disabled or untrusted or not type_match) else VERIFIED
             if not total:
                 flags.append("empty_table")
                 evidence.append(Evidence(kind="empty_table", ok=False))
@@ -985,13 +994,15 @@ class _Joiner:
             sources.append("view_sql")
             flags.append("view_sql")
             evidence.append(Evidence(kind="view_sql", count=len(p.view_names), ok=checks_pass))
-            if not p.declared and checks_pass and orphans == 0:
+            if not p.declared and checks_pass and self.orphans_allowed(orphans, total):
                 label = VERIFIED
         evidence.append(Evidence(kind="inclusion", value=inclusion, count=total - orphans, total=total, ok=inclusion >= self.min_share))
         if p.declared and type_match:
             evidence.append(Evidence(kind="type_match", ok=True))
         if orphans:
             flags.append("orphans")
+            if self.orphans_allowed(orphans, total):
+                flags.append(_TOLERATED)
             evidence.append(Evidence(kind="orphan_share", value=orphans / total, count=orphans, total=total))
         if domain is not None:
             evidence.append(Evidence(kind="key_domain", count=domain, ok=enough_domain))
@@ -1063,7 +1074,7 @@ class _Joiner:
                     and self.family(child.type_name) == self.family(parent.type_name)
                 )
                 same_type = same_type or "canonical_digit_comparison" in edge.corroboration_flags
-                if edge.orphan_rows == 0 and same_type:
+                if self.orphans_allowed(edge.orphan_rows, edge.checked_rows) and same_type:
                     kept.append(edge)
                     dropped += self.mark_dropped([candidate for candidate in candidates if candidate is not edge], kept)
                     continue
@@ -1207,7 +1218,7 @@ class _Joiner:
                 direction_clear = edge.cardinality != "one_to_one"
                 base_proof = (
                     edge.unique_parent_key and edge.inclusion is not None and edge.inclusion >= self.min_share
-                    and edge.orphan_rows == 0 and edge.checked_rows > 0
+                    and self.orphans_allowed(edge.orphan_rows, edge.checked_rows) and edge.checked_rows > 0
                     and edge.child_distinct is not None and edge.child_distinct >= self.min_child_values
                 )
                 name_and_chance = strong_name if measured_parent else (strong_name or (domain_ok and chance_ok))

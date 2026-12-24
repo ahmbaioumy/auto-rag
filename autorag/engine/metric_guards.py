@@ -59,6 +59,8 @@ REASON_ROW_RATIO_TOTAL = "row_ratio_aggregate"
 REASON_FAN_OUT = "fan_out"
 REASON_LINK = "link_not_confirmed"
 MEASURED_KEY_DUPLICATE_PREFIX = "__measured_key_duplicate_"
+WITHOUT_PARTNER_PREFIX = "__rows_without_partner_"
+REASON_WITHOUT_PARTNER = "rows_without_partner"
 REASON_UNKNOWN = "unknown_name"
 REASON_CANNOT = "cannot_plan"
 REASON_PERIOD = "bad_period"
@@ -151,6 +153,7 @@ class Link:
     accepted: bool  # always given (G-3): a link is never confirmed by default
     parent_key_origin: str | None = None
     rel_id: str | None = None
+    orphans: bool = False  # a few child rows have no parent row (tolerated): kept, shown apart, never filtered over
 
 
 @dataclass(frozen=True)
@@ -583,6 +586,8 @@ class _Scope:
             return exp.column(column, table=self.world.alias_of(table))
         how, path = self.world.route(self.table, table)
         if how == "up":
+            if purpose != "group" and any(link.orphans for link in path):
+                raise self._without_partner(name, table, path)
             for link in path:
                 self.joins.setdefault(link.parent_table, link)
             return exp.column(column, table=self.world.alias_of(table))
@@ -608,6 +613,30 @@ class _Scope:
                 raise _refuse(REASON_FINER, MSG_FINER_GRAIN, metric=self.metric, source_grain=label, requested_grain=name)
             raise _refuse(REASON_FAN_OUT, MSG_FAN_OUT, metric=self.metric, source_grain=label, other=table)
         raise _refuse(REASON_LINK, MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
+
+    def _without_partner(self, name: str, table: str, path: list[Link]) -> "_Refusal":
+        """A filter or calculation over a link with tolerated orphan rows cannot keep those rows: refused."""
+        missing = "; ".join(
+            f"{k.child_table}.{k.child_column} -> {k.parent_table}.{k.parent_column}" for k in path if k.orphans
+        )
+        text = get_message(MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
+        return _Refusal(Decision(False, MSG_LINK_UNCONFIRMED, text, REASON_WITHOUT_PARTNER,
+                                 details=(("table_a", self.table), ("table_b", table), ("links", missing))))
+
+    def without_partner(self, select: exp.Select) -> tuple[exp.Select, list[exp.Expression]]:
+        """For a breakdown: one marker per joined link with orphans (the group of the rows without a partner) and their count."""
+        markers: list[exp.Expression] = []
+        for index, link in enumerate(link for link in self.joins.values() if link.orphans):
+            child = exp.column(link.child_column, table=self.world.alias_of(link.child_table))
+            parent = exp.column(link.parent_column, table=self.world.alias_of(link.parent_table))
+            marker = exp.Case(
+                ifs=[exp.If(this=exp.and_(exp.Not(this=exp.Is(this=child, expression=exp.Null())),
+                                          exp.Is(this=parent, expression=exp.Null())), true=exp.Literal.number(1))],
+                default=exp.Literal.number(0),
+            )
+            markers.append(marker)
+            select = select.select(exp.Sum(this=marker.copy()).as_(f"{WITHOUT_PARTNER_PREFIX}{index}"))
+        return select, markers
 
     def attach(self, select: exp.Select) -> exp.Select:
         world = self.world
@@ -903,14 +932,30 @@ def _plan(world: _World, request: Request, dialect: str | None) -> Decision:
     blocks, terms = _blocks(world, request, lifted)
     completeness = _check_completeness(world, request, blocks, check.ast)
     where_ast = check.where_ast
+    open_links = _group_orphan_links(world, request, blocks)
     plan_blocks = [_build_block(world, request, block, where_ast) for block in blocks]
     _check_row_filter_reach(world, request, blocks, plan_blocks)
     notes = completeness + tuple(f"pre_aggregated:{t}" for t in request.join_tables if world.route(blocks[0].table, t)[0] == "down")
+    notes += tuple(f"{REASON_WITHOUT_PARTNER}:{k.child_table}.{k.child_column}->{k.parent_table}" for k in open_links)
     if len(blocks) == 1:
         select = plan_blocks[0].single(lifted)
         return Decision(True, plan=_quote_reserved(select), columns=(*request.group_by, VALUE_COLUMN), notes=notes)
     combined = _quote_reserved(_combine(request, lifted, blocks, plan_blocks, world.names))
     return Decision(True, plan=combined, columns=(*request.group_by, VALUE_COLUMN), notes=notes)
+
+
+def _group_orphan_links(world: _World, request: Request, blocks: list[_Block]) -> list[Link]:
+    """The links with orphan rows that a breakdown goes over. Only one plain block can show those rows as an own group."""
+    found: dict[Link, None] = {}
+    for block in blocks:
+        for name in request.group_by:
+            table = world.column_home(name)[0]
+            how, path = world.route(block.table, table) if table != block.table else ("same", [])
+            open_links = [link for link in path if how == "up" and link.orphans]
+            if open_links and (len(blocks) > 1 or block.semi is not None):
+                raise _Scope(world, block.table, request.metric)._without_partner(name, table, path)
+            found.update(dict.fromkeys(open_links))
+    return list(found)
 
 
 def _blocks(world: _World, request: Request, lifted: Any) -> tuple[list[_Block], dict[int, _Term]]:
@@ -1008,7 +1053,10 @@ class _Built:
             select = scope.attach(select)
             if conditions:
                 select = select.where(*conditions)
-            return select.group_by(*[ref.copy() for ref in group_refs]) if group_refs else select
+            if not group_refs:
+                return select
+            select, markers = scope.without_partner(select)
+            return select.group_by(*[ref.copy() for ref in group_refs], *markers)
         return self._semi(scope, conditions, projections, needed, group_names)
 
     def _semi(
