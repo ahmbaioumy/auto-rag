@@ -29,6 +29,7 @@ from autorag.engine import answer_factory as af
 from autorag.engine import app_sources as src
 from autorag.engine import discovery
 from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
 from autorag.engine import pack_validator
 from autorag.engine import source_review as src_review
@@ -230,6 +231,33 @@ class AdminKnowledge:
         tables = kb.allowed_tables(snapshot, kb.read_hidden_names(self.store, generation))
         return [(self.source_id, self.source_id)] + [(f"{self.source_id}/{t.replace('.', '/')}", t) for t in tables]
 
+    def review(self) -> dict[str, Any]:
+        """The source review of the active generation for the "Confirm data" page: {"open", "fingerprint", "columns": [(column,
+        current tag, proposed tag)], "bindings": [(pack field, table.column)]}. Names and tags only; an entry that names a hidden
+        table, column or field is left out."""
+        generation = self.store.active_generation()
+        if generation is None:
+            return {"open": False, "fingerprint": "", "columns": [], "bindings": []}
+        review = src_review.read_reviews(self.store, generation).get(self.source_id) or {}
+        with self.store.reader_for(generation) as reader:
+            accepted = src_review.accepted(reader.read_items(), self.source_id)
+        hidden = {km.normalize_hidden_name(str(n)) for n in kb.read_hidden_names(self.store, generation)}
+
+        def shown(*names: str) -> bool:
+            return not any(km.normalize_hidden_name(part) in hidden for name in names for part in re.split(r"[./]", str(name)) if part)
+
+        tags = kref.read_column_tags(self.store, generation, self.source_id)
+        columns = [(path, tags.get(path, kref.TAG_UNCHECKED), str(tag)) for path, tag in sorted((review.get("columns") or {}).items())
+                   if shown(path)]
+        bindings = [(field, str(place)) for field, place in sorted((review.get("bindings") or {}).items()) if shown(field, place)]
+        fingerprint = str(review.get("fingerprint", ""))
+        return {"open": bool(review) and accepted.get("fingerprint") != fingerprint, "fingerprint": fingerprint,
+                "columns": columns, "bindings": bindings}
+
+    def confirm(self, fingerprint: str) -> str:
+        """THE same call as --confirm-review (`confirm_source_review`), on the app's own store: "confirmed" or a message id."""
+        return confirm_source_review(self._svc, store=self.store, source_id=self.source_id, expected_fingerprint=fingerprint)
+
 
 class AppStatus:
     """The status page: engine and answer service state, and per source the last reading time of the active generation."""
@@ -411,21 +439,25 @@ def _under(root: Path, value: Any) -> Path:
 
 
 def confirm_source_review(config_service: ConfigService | None = None, *, data_dir: Path | None = None,
-                          expected_fingerprint: str | None = None) -> str:
+                          expected_fingerprint: str | None = None, store: KnowledgeStore | None = None,
+                          source_id: str | None = None) -> str:
     """THE documented admin call for WO-APP5 point 2: accept the build's proposal (one review per source) for the configured source
     of this app, in the app's own store. Takes effect without a build (new generation) and survives every rebuild.
     Returns "confirmed" or a message id: MSG-SEC-13 when the knowledge changed meanwhile (read again and repeat; nothing is lost),
     `source_review.MSG_NO_REVIEW` when there is no proposal. A server route must call this same function."""
     svc = config_service or ConfigService()
     cfg = svc.load()
-    root = Path(data_dir) if data_dir is not None else app_root(svc)
-    settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))
-    store = KnowledgeStore(settings)
-    entry = src.configured_entry(cfg)
-    if entry is None:
-        return src_review.MSG_NO_REVIEW
-    try:
-        src_review.confirm(store, src.source_id_of(entry), expected_fingerprint=expected_fingerprint)
+    if store is None:  # the command line: the app's store from the settings; the admin page passes the running app's store
+        root = Path(data_dir) if data_dir is not None else app_root(svc)
+        settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))
+        store = KnowledgeStore(settings)
+    if source_id is None:
+        entry = src.configured_entry(cfg)
+        if entry is None:
+            return src_review.MSG_NO_REVIEW
+        source_id = src.source_id_of(entry)
+    try:  # sr.confirm republishes under the store's commit lock (expected generation checked there)
+        src_review.confirm(store, source_id, expected_fingerprint=expected_fingerprint)
     except src_review.ReviewMissing:
         return src_review.MSG_NO_REVIEW
     except StoreRefusedError as exc:

@@ -33,10 +33,11 @@ POST_ROUTES = {
 
 
 class AdminWorld:
-    def __init__(self, case: unittest.TestCase, *, admin_routes_of: str = "") -> None:
+    def __init__(self, case: unittest.TestCase, *, confirmed: bool = True) -> None:
         self.app = _App(case)
         self.app.build()
-        self.app.confirm_review()
+        if confirmed:
+            self.app.confirm_review()
         self.app.auth.create_user("ada", _PASSWORD, roles=("admin",), must_change=False)  # the seeded admin role
         _gate, _entry, answers = self.app.parts()
         self.knowledge = app_main.AdminKnowledge(self.app.store, SRC, self.app.svc)
