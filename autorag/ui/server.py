@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import hashlib
 import logging
+import re
 import secrets
 import threading
 import time
@@ -229,8 +230,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
             })
     reading_time = _answer_value(answer, "reading_time", "")
     if not reading_time:
-        reading_time = next((item["read_at"] for item in source_lines if isinstance(item, dict) and item["read_at"]),
-                            _text(config, "UI-READING-TIME-UNKNOWN"))
+        reading_time = next((item["read_at"] for item in source_lines if isinstance(item, dict) and item["read_at"]), "")
     return {
         "text": str(text),
         "sources": source_lines,
@@ -239,6 +239,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "steps": str(_answer_value(answer, "steps", _answer_value(answer, "why",
                                                                      _answer_value(answer, "scope", "")))),
         "choices": [str(item) for item in raw_choices],
+        "row_limited": bool(_answer_value(answer, "row_limited", False)),
         "message_id": message_id,  # a refusal shows its id next to the text (the admin can look it up)
     }
 
@@ -294,8 +295,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         verified = sessions.verify(token, current_generation=current_generation)
         return verified.principal_id, sessions.touch(token, current_generation=current_generation)
 
-    def shell(nav: bool = True) -> dict[str, Any]:
-        return _shell(config_service, nav)
+    def shell(nav: bool = True, current: str = "") -> dict[str, Any]:
+        return _shell(config_service, nav, current)
 
     def response_html(body: str, status_code: int = 200) -> HTMLResponse:
         return HTMLResponse(body, status_code=status_code, headers={
@@ -482,7 +483,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         chats = []
         for ident, conv in history.for_principal(principal_id):
             label = conv.turns[-1].question if conv.turns else _text(config_service, "UI-NEW-CONVERSATION")
-            chats.append('<li><a href="/chat?conversation_id={}">{}</a></li>'.format(ident, _escape(label)))
+            marked = ' aria-current="page"' if ident == current else ""
+            chats.append('<li><a href="/chat?conversation_id={}"{}>{}</a></li>'.format(ident, marked, _escape(label)))
         transcript = []
         conv = history.owned(principal_id, current) if current else None
         if conv:
@@ -496,27 +498,37 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     transcript.append(_answer_html(turn.question, turn.answer, config_service, current,
                                                    request.cookies.get("csrf", "")))
                 else:
-                    transcript.append("<article><p>{}</p><p>{}</p></article>".format(
+                    transcript.append('<article><div class="turn-question"><p>{}</p></div>'
+                                      '<div class="turn-answer card"><p>{}</p></div></article>'.format(
                         _escape(turn.question), _escape(_text(config_service, "UI-ANSWER-NO-LONGER-AVAILABLE"))))
         if oob:
-            oob_id = '<input id="conversation-id" name="conversation_id" value="{}" hx-swap-oob="outerHTML">'.format(_escape(current))
+            oob_id = '<input id="conversation-id" type="hidden" name="conversation_id" value="{}" hx-swap-oob="outerHTML">'.format(
+                _escape(current))
             oob_history = '<ul id="history-list" hx-swap-oob="innerHTML">{}</ul>'.format("".join(chats))
             return "".join(transcript) + oob_id + oob_history
+        def t(key: str) -> str:
+            return _escape(_text(config_service, key))
+
         csrf = csrf_field(request)
-        question = ('<form method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">' + csrf +
+        question = ('<form class="ask-form" method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">' + csrf +
                     '<input id="conversation-id" type="hidden" name="conversation_id" value="{}">'.format(_escape(current)) +
-                    '<label for="question">{}</label><textarea id="question" name="question" required></textarea>'
-                    '<button type="submit">{}</button></form>'.format(
-                        _escape(_text(config_service, "UI-QUESTION")), _escape(_text(config_service, "UI-ASK"))))
-        logout_form = '<form method="post" action="/logout">{}<button type="submit">{}</button></form>'.format(
-            csrf, _escape(_text(config_service, "UI-LOGOUT")))
+                    '<label for="question">{}</label><div class="ask-row">'
+                    '<textarea id="question" name="question" rows="2" required aria-describedby="question-hint"></textarea>'
+                    '<button type="submit">{}</button></div><p id="question-hint" class="muted">{}</p></form>'.format(
+                        t("UI-QUESTION"), t("UI-ASK"), t("UI-QUESTION-HINT")))
+        logout_form = '<form method="post" action="/logout">{}<button type="submit" class="secondary">{}</button></form>'.format(
+            csrf, t("UI-LOGOUT"))
         script = ('<script src="/static/htmx.min.js" defer></script><script src="/static/htmx-errors.js" defer></script>'
-                  + _COPY_SCRIPT)
-        body = '<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout"><aside><h2>{}</h2><ul id="history-list">{}</ul><a href="/chat">{}</a>{}</aside>'
-        body += '<section><div id="answer">{}</div>{}</section></div>{}'
-        return body.format(_escape(_text(config_service, "UI-HISTORY")), "".join(chats),
-                           _escape(_text(config_service, "UI-NEW-CONVERSATION")), logout_form,
-                           "".join(transcript), question, script)
+                  '<script src="/static/chat.js" defer></script>' + _COPY_SCRIPT)
+        sidebar = ('<aside><a class="button-link" href="/chat">{}</a><h2>{}</h2><ul id="history-list">{}</ul>{}</aside>'.format(
+            t("UI-NEW-CONVERSATION"), t("UI-HISTORY"), "".join(chats), logout_form))
+        # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
+        composer = ('<div class="composer"><p id="working" class="working" role="status" hidden>{}</p><div id="notice"></div>'
+                    '<p id="send-failed" class="send-failed" role="alert" hidden>{}</p>{}</div>'.format(
+                        t("UI-WORKING"), t("UI-SEND-FAILED"), question))
+        return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + sidebar +
+                '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1><div id="answer">' + "".join(transcript) +
+                '</div><p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>' + composer + '</section></div>' + script)
 
     @app.get("/chat")
     async def chat_page(request: Request) -> Response:
@@ -527,7 +539,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         requested = request.query_params.get("conversation_id", "")
         current = requested if history.owned(principal, requested) else ""
         body = chat_body(request, principal, current)
-        result = response_html(render_app_shell(shell(), body))
+        result = response_html(render_app_shell(shell(current="/chat"), body))
         set_session(result, token)
         return result
 
@@ -571,7 +583,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         is_htmx = _is_htmx(request)
         result = response_html(chat_body(request, principal, ident, oob=True) if is_htmx else
-                               render_app_shell(shell(), chat_body(request, principal, ident)))
+                               render_app_shell(shell(current="/chat"), chat_body(request, principal, ident)))
         set_session_response(result, token)
         return result
 
@@ -600,7 +612,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 "engine_state": str(_answer_value(snapshot, "engine", unknown)),
                 "model_state": str(_answer_value(snapshot, "model", unknown))}
         catalog = _catalog(config_service, ("UI-REFRESH-HEALTH", "UI-ENGINE-STATE", "UI-MODEL-STATE"))
-        result = response_html(render_status(data, catalog, shell()))
+        result = response_html(render_status(data, catalog, shell(current="/status")))
         set_session_response(result, token)
         return result
 
@@ -641,38 +653,91 @@ def _error_response(config: Any, request: Request | None, message_key: str, stat
     return HTMLResponse(page, status_code=status_code)
 
 
-def _shell(config: Any, nav: bool = True) -> dict[str, Any]:
+def _shell(config: Any, nav: bool = True, current: str = "") -> dict[str, Any]:
     title = _text(config, "UI-APP-TITLE")
-    links = ([{"href": "/chat", "label": _text(config, "UI-CHAT")},
-              {"href": "/status", "label": _text(config, "UI-STATUS")}] if nav else [])
+    links = ([{"href": "/chat", "label": _text(config, "UI-CHAT"), "current": current == "/chat"},
+              {"href": "/status", "label": _text(config, "UI-STATUS"), "current": current == "/status"}] if nav else [])
     return {"app_title": title, "navigation": links}
 
 
+# One result line as the engine words it: "<measure name>: <number>". Only the look changes; label and number stay as written.
+_VALUE_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
+_ISO_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*")
+
+
+def _text_html(text: str) -> str:
+    """One value: large number. Several values: a table with aligned numbers. Anything else: the text as it is."""
+    found = [_VALUE_LINE.fullmatch(line) for line in text.split("\n")]
+    if not all(found):
+        return '<p class="answer-text">{}</p>'.format(_escape(text))
+    if len(found) == 1:
+        return ('<p class="answer-text answer-number"><span class="number-label">{}: </span>'
+                '<span class="number-value">{}</span></p>').format(_escape(found[0][1]), _escape(found[0][2]))
+    rows = "".join('<tr><th scope="row">{}</th><td>{}</td></tr>'.format(_escape(m[1]), _escape(m[2])) for m in found)
+    return '<div class="table-scroll" tabindex="0"><table class="answer-table"><tbody>{}</tbody></table></div>'.format(rows)
+
+
+def _unique(values: Any) -> str:
+    return ", ".join(dict.fromkeys(str(value) for value in values if str(value)))
+
+
 def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "") -> str:
+    """One turn: the question, then exactly one of: a question back (choices), "not answered" (refusal), or an answer.
+    Empty fields are left out."""
+    def t(key: str) -> str:
+        return _escape(_text(config, key))
+
     source = _answer_value(answer, "sources", _answer_value(answer, "source_lines", [])) or []
-    period = _answer_value(answer, "period", "")
-    reading_time = _answer_value(answer, "reading_time", "")
-    steps = _answer_value(answer, "steps", _answer_value(answer, "why", ""))
+    text = str(_answer_value(answer, "text", _answer_value(answer, "answer", "")))
     choices = _answer_value(answer, "choices", []) or []
     message_id = str(_answer_value(answer, "message_id", "") or "")
-    id_html = '<p class="message-id"><code>{}</code></p>'.format(_escape(message_id)) if message_id else ""
-    details = "".join("<li>{}</li>".format(_escape(_text(config, "UI-SOURCE-LINE",
-        measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
-        period=item.get("period", ""), filters=item.get("filters", ""), read_at=item.get("read_at", ""))
-        if isinstance(item, dict) else item)) for item in source)
-    choice_html = "".join(('<form method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">'
+    id_html = '<p class="message-id muted"><code>{}</code></p>'.format(_escape(message_id)) if message_id else ""
+    if choices:
+        buttons = "".join(('<form method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">'
                            '<input type="hidden" name="csrf_token" value="{}">'
                            '<input type="hidden" name="conversation_id" value="{}">'
-                           '<button type="submit" name="question" value="{}">{}</button></form>').format(
+                           '<button type="submit" class="secondary" name="question" value="{}">{}</button></form>').format(
                                _escape(csrf), _escape(conversation_id), _escape(item), _escape(item)) for item in choices)
-    return ('<article><p>{}</p><h2>{}</h2><p>{}</p>{}<p>{} {}</p><p>{} {}</p>'
-            '<h3>{}</h3><ul>{}</ul><details><summary>{}</summary><p>{}</p></details>{}</article>').format(
-                _escape(question), _escape(_text(config, "UI-ANSWER")),
-                _escape(_answer_value(answer, "text", _answer_value(answer, "answer", ""))), id_html,
-                _escape(_text(config, "UI-PERIOD")), _escape(period),
-                _escape(_text(config, "UI-READING-TIME")), _escape(reading_time),
-                _escape(_text(config, "UI-SOURCES")), details,
-                _escape(_text(config, "UI-WHY")), _escape(steps), choice_html)
+        body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p><div class="choices">{}</div>{}'.format(
+            t("UI-QUESTION-BACK"), _escape(text), buttons, id_html)
+        kind = "ask-back"
+    elif message_id and not source:
+        body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p>{}'.format(t("UI-NOT-ANSWERED"), _escape(text), id_html)
+        kind = "refusal"
+    else:
+        body = '<h2 class="sr-only">{}</h2>{}{}{}'.format(t("UI-ANSWER"), _text_html(text), id_html,
+                                                        _evidence_html(answer, source, config))
+        kind = "result"
+    return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(
+        _escape(question), kind, body))
+
+
+def _evidence_html(answer: Any, source: Any, config: Any) -> str:
+    """The small source card and the folded "how I got this"."""
+    def t(key: str) -> str:
+        return _escape(_text(config, key))
+
+    lines = [item for item in source if isinstance(item, dict)]
+    other = [str(item) for item in source if not isinstance(item, dict) and str(item)]
+    # the engine's own source period first: it names the last day that is inside the period
+    period = _unique(item.get("period", "") for item in lines) or str(_answer_value(answer, "period", "") or "")
+    read = str(_answer_value(answer, "reading_time", "") or "")
+    short = _ISO_TIME.fullmatch(read)
+    facts = (("UI-PERIOD", period),
+             ("UI-SOURCES", _unique(item.get("source", "") for item in lines) or _unique(other)),
+             ("UI-READING-TIME", "{} {}".format(short[1], short[2]) if short else read))
+    pairs = "".join('<div><dt>{}</dt><dd>{}</dd></div>'.format(t(key), _escape(value)) for key, value in facts if value)
+    card = '<dl class="source-card">{}</dl>'.format(pairs) if pairs else ""
+    steps = str(_answer_value(answer, "steps", _answer_value(answer, "why", "")) or "")
+    if steps and _answer_value(answer, "row_limited", False):
+        card += '<p class="notice">{}</p>'.format(_escape(steps))  # the limit on the user's rows is never folded away
+    details = "".join("<li>{}</li>".format(_escape(_text(config, "UI-SOURCE-LINE",
+        measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
+        period=item.get("period", ""), filters=item.get("filters", ""), read_at=item.get("read_at", "")))) for item in lines)
+    inner = ("<ul>{}</ul>".format(details) if details else "") + ("<p>{}</p>".format(_escape(steps)) if steps else "")
+    if inner:
+        card += '<details><summary>{}</summary>{}</details>'.format(t("UI-WHY"), inner)
+    return card
 
 
 def serve(app: FastAPI, port: int, host: str | None = None) -> None:

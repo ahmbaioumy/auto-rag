@@ -17,8 +17,8 @@ def _t(catalog: dict[str, str], key: str) -> str:
     return catalog[key]
 
 
-def _page(data: dict[str, Any], shell: dict[str, Any], body: str) -> str:
-    return render_app_shell(shell, "<h1>{}</h1>{}".format(_e(data["title"]), body))
+def _page(data: dict[str, Any], shell: dict[str, Any], body: str, layout: str = "narrow") -> str:
+    return render_app_shell(shell, '<div class="page {}"><h1>{}</h1>{}</div>'.format(layout, _e(data["title"]), body))
 
 
 def _field(name: str, label: str, input_type: str, data: dict[str, Any]) -> str:
@@ -104,14 +104,16 @@ def render_ask_answer(data: dict[str, Any], catalog: dict[str, str], shell: dict
 
 def render_status(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
     rows = "".join("<li>{}: {}</li>".format(_e(item["source"]), _e(item["refresh_health"])) for item in data["sources"])
-    body = "<h2>{}</h2><ul>{}</ul><h2>{}</h2><p>{}</p><h2>{}</h2><p>{}</p>".format(
-        _e(_t(catalog, "UI-REFRESH-HEALTH")), rows, _e(_t(catalog, "UI-ENGINE-STATE")), _e(data["engine_state"]),
-        _e(_t(catalog, "UI-MODEL-STATE")), _e(data["model_state"]))
-    return _page(data, shell, body)
+    body = '<section class="card"><h2>{}</h2><p>{}</p><h2>{}</h2><p>{}</p></section>'.format(
+        _e(_t(catalog, "UI-ENGINE-STATE")), _e(data["engine_state"]), _e(_t(catalog, "UI-MODEL-STATE")), _e(data["model_state"]))
+    if rows:
+        body += '<section class="card"><h2>{}</h2><ul>{}</ul></section>'.format(_e(_t(catalog, "UI-REFRESH-HEALTH")), rows)
+    return _page(data, shell, body, "wide")
 
 
 def render_users(data: dict[str, Any], catalog: dict[str, str], shell: dict[str, Any]) -> str:
     headers = "".join('<th scope="col">{}</th>'.format(_e(_t(catalog, key))) for key in ("UI-USERNAME", "UI-ROLE", "UI-STATUS"))
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(
         _e(user["username"]), _e(user["role"]), _e(user["status"])) for user in data["users"])
-    return _page(data, shell, "<table><thead><tr>{}</tr></thead><tbody>{}</tbody></table>".format(headers, rows))
+    return _page(data, shell, '<div class="table-scroll" tabindex="0"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
+        headers, rows), "wide")

@@ -334,8 +334,88 @@ class WebUiTests(unittest.TestCase):
 
     def test_proposal_text_fallback_and_missing_key_failure(self) -> None:
         self.assertEqual(_text(MissingCatalogue(), "UI-APP-TITLE"), _STRINGS["UI-APP-TITLE"])
-        with self.assertRaises(KeyError):
-            _text(MissingCatalogue(), "UI-NOT-IN-EITHER-CATALOGUE")
+        with self.assertLogs("autorag.ui.server", "ERROR"):  # a missing text never breaks a page: the id is shown
+            self.assertEqual(_text(MissingCatalogue(), "UI-NOT-IN-EITHER-CATALOGUE"), "UI-NOT-IN-EITHER-CATALOGUE")
+
+    def _ask_htmx(self, question: str) -> httpx.Response:
+        return self.client.post("/ask", data={"question": question, "csrf_token": self.client.cookies["csrf"]},
+                                headers={**self.headers(), "HX-Request": "true"})
+
+    def test_a_question_back_is_not_an_answer_and_has_no_empty_fields(self) -> None:
+        self.login()
+        self.answers.answer = {"text": "Which one do you mean?", "choices": ["First one", "Second one"], "sources": [],
+                               "period": "", "reading_time": "", "steps": ""}
+        page = self._ask_htmx("show it").text
+        for absent in (">Answer<", "Period", "Reading time", "Sources", "<details", "<dt>"):
+            self.assertNotIn(absent, page)
+        text_at, first_at = page.index("Which one do you mean?"), page.index('value="First one"')
+        self.assertLess(text_at, first_at)  # the choices are buttons directly under the question
+        self.assertNotIn("<p", page[page.index('<div class="choices">'):page.index("</article>")])
+
+    def test_a_refusal_is_not_an_answer_and_has_no_empty_fields(self) -> None:
+        self.login()
+        self.answers.answer = {"text": "You may not see that.", "message_id": "MSG-X-01", "sources": [], "period": "",
+                               "reading_time": "", "steps": ""}
+        page = self._ask_htmx("show it").text
+        self.assertIn(_STRINGS["UI-NOT-ANSWERED"], page)
+        self.assertIn('class="message-id', page)
+        for absent in (">Answer<", "Period", "Reading time", "Sources", "<details", "<dt>"):
+            self.assertNotIn(absent, page)
+
+    def test_an_answer_shows_only_the_fields_it_has(self) -> None:
+        self.login()
+        self.answers.answer = {"text": "things: 7"}
+        page = self._ask_htmx("how many").text
+        self.assertIn('<span class="number-value">7</span>', page)
+        for absent in ("Period", "Reading time", "Sources", "<details", "<dt>", "Not provided"):
+            self.assertNotIn(absent, page)
+
+    def test_two_values_become_a_table_and_the_source_period_is_the_one_shown(self) -> None:
+        self.login()
+        line = SourceLine("things", "store", ("t",), "2025-03-01 - 2025-03-31", "none", "2026-12-23T10:05:09+00:00")
+        self.answers.answer = {"text": "things: 7\nother <b>: 8", "source_lines": [line], "period": ["2025-03-01", "2025-04-01"]}
+        page = self._ask_htmx("how many").text
+        self.assertIn('<th scope="row">other &lt;b&gt;</th><td>8</td>', page)
+        card = page[page.index('class="source-card"'):page.index("</dl>")]
+        self.assertIn("2025-03-01 - 2025-03-31", card)
+        self.assertNotIn("2025-04-01", card)  # the engine's end date is the first day outside the period
+        self.assertIn("2026-12-23 10:05", card)
+
+    def test_the_conversation_id_is_never_a_visible_field(self) -> None:
+        self.login()
+        for page in (self._ask_htmx("first").text, self.client.get("/chat").text):
+            fields = re.findall(r'<input[^>]*name="conversation_id"[^>]*>', page)
+            self.assertTrue(fields)
+            for field_html in fields:
+                self.assertIn('type="hidden"', field_html)
+
+    def test_box_is_emptied_only_after_success_and_sending_is_locked_while_waiting(self) -> None:
+        self.login()
+        page = self.client.get("/chat").text
+        self.assertIn('/static/chat.js', page)
+        self.assertIn('id="working" class="working" role="status" hidden', page)
+        script = (_UI / "static" / "chat.js").read_text(encoding="utf-8")
+        self.assertIn('if (typed && xhr.status === 200) byId("question").value = "";', script)
+        self.assertEqual(script.count('.value = ""'), 1)  # the text stays after an error
+        self.assertIn("stopImmediatePropagation", script)  # a second send is stopped
+        self.assertIn("button.disabled = on", script)
+        self.assertIn('event.key !== "Enter" || event.shiftKey', script)
+
+    def test_errors_and_failures_have_a_visible_place(self) -> None:
+        self.login()
+        page = self.client.get("/chat").text
+        self.assertIn('<div id="notice"></div>', page)
+        self.assertIn('id="send-failed" class="send-failed" role="alert" hidden', page)
+        self.assertIn(_STRINGS["UI-SEND-FAILED"], page)
+        script = (_UI / "static" / "htmx-errors.js").read_text(encoding="utf-8")
+        self.assertIn("event.detail.target = notice", script)
+        self.assertIn('xhr.status === 0) byId("send-failed").hidden = false',
+                      (_UI / "static" / "chat.js").read_text(encoding="utf-8"))
+
+    def test_the_current_page_is_marked(self) -> None:
+        self.login()
+        self.assertIn('<a href="/chat" aria-current="page">', self.client.get("/chat").text)
+        self.assertIn('<a href="/status" aria-current="page">', self.client.get("/status").text)
 
     def test_every_page_and_error_response_sends_same_origin_referrer_policy(self) -> None:
         """"no-referrer" made real Chromium send "Origin: null" on form posts, so every sign-in was refused (run 51457864458)."""
