@@ -30,6 +30,7 @@ import sqlglot
 from sqlglot import expressions as exp
 
 from autorag.engine import answer_router as ar
+from autorag.engine import ask_back
 from autorag.engine import answer_verifier as av
 from autorag.engine import knowledge_model as km
 from autorag.engine import formula_ast as fa
@@ -91,6 +92,8 @@ _NOTE_IDS = {
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
+    # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
+    "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
 }
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
@@ -199,6 +202,7 @@ class Answer:
     amount_labels: tuple[str, ...] = ()  # names of the values that are amounts (value_kind); any other value is shown as written
     answer_notes: tuple[AnswerNote, ...] = ()
     note_texts: tuple[str, ...] = ()  # the notes as finished sentences (`note_sentences`), for numbers and refusals
+    choices: tuple[ask_back.Choice, ...] = ()  # OWN-28: the buttons of a question back (label shown, value sent)
 
 
 @dataclass(frozen=True)
@@ -469,6 +473,7 @@ class AnswerEngine:
         self._resolve = kr.ResolveSettings.from_config(service)
         self._port = int(service.engine_setting("audit", "sentinel_no_port"))
         language.load()  # start check: a missing or broken language file stops here with a clear message, never an empty list
+        self._ask_back = ask_back.AskBack(self)
 
     @property
     def _catalogue(self) -> Catalogue:
@@ -519,27 +524,41 @@ class AnswerEngine:
     # ---- entry -------------------------------------------------------------------------------------------------------------
 
     def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
-               filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None, default_period: bool = False) -> Answer:
-        """`default_period`: the period was chosen by the app, not asked for; the answer says so."""
-        call = _Call()
+               filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None, default_period: bool = False,
+               conversation_id: str = "") -> Answer:
+        """`default_period`: the period was chosen by the app, not asked for; the answer says so. `conversation_id`: where the
+        questions back of this user are remembered (OWN-28)."""
+
+        self._tls.call = None
+
+        def run(asked: str) -> tuple[Answer, _Call]:
+            return self._once(asked, principal_id, period, filters, draft, default_period)
+
         try:
             try:
-                self._egress.ensure_healthy()
-                try:
-                    out = self._on_generation(question, principal_id, period, filters, draft, default_period and period is not None, call)
-                except _Stop as stop:
-                    out = stop.answer
-                    # T7: the unknown-figure reply carries nothing about what was asked, so a forbidden measure stays unknown
-                    if not out.resources and call.resources and out.message_id != MSG_NOTHING_FOUND:  # B1: otherwise a refusal carries them
-                        out = replace(out, resources=call.resources)
-                out = self._hidden_now_pass(self._worded(self._latest_guard(question, out)))
+                out, call, extra = self._ask_back.respond(question, principal_id, conversation_id, run)
             except Exception as error:
-                self._record_failure(principal_id, error, call)  # a connector, egress or store failure is written down, then still raised
+                last = getattr(self._tls, "call", None) or _Call()
+                self._record_failure(principal_id, error, last)  # written down, then still raised
                 raise
-            self._record(principal_id, out, call)
+            self._record(principal_id, out, call or _Call(), extra)
             return out
         finally:
             self._tls.catalogue = None
+
+    def _once(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
+              filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool) -> tuple[Answer, _Call]:
+        """One full normal answer (not yet written to the audit)."""
+        call = self._tls.call = _Call()
+        self._egress.ensure_healthy()
+        try:
+            out = self._on_generation(question, principal_id, period, filters, draft, default_period and period is not None, call)
+        except _Stop as stop:
+            out = stop.answer
+            # T7: the unknown-figure reply carries nothing about what was asked, so a forbidden measure stays unknown
+            if not out.resources and call.resources and out.message_id != MSG_NOTHING_FOUND:  # B1: otherwise a refusal carries them
+                out = replace(out, resources=call.resources)
+        return self._hidden_now_pass(self._worded(self._latest_guard(question, out))), call
 
     @staticmethod
     def _latest_guard(question: str, out: Answer) -> Answer:
@@ -2000,13 +2019,14 @@ class AnswerEngine:
         evidence = tuple(p.passage_id for p in found) + tuple(c.plan_certificate_id for c in claims)
         return replace(Answer(route.kind), text=text, evidence=evidence, labels=labels)
 
-    def _record(self, principal_id: str, out: Answer, call: _Call) -> None:
+    def _record(self, principal_id: str, out: Answer, call: _Call, extra: Mapping[str, object] | None = None) -> None:
         """An audit failure raises, so nothing is returned unrecorded. Names typed by the user were cleaned before they got here."""
         notices = {"admin_notices": list(self._catalogue.admin_notices)} if self._catalogue.admin_notices else {}
         self._write(_REFUSED if out.message_id else _RELEASED,
                     {"principal": principal_id, "route": out.kind, "message_id": out.message_id,
                      "admin_record": dict(out.admin_record), "evidence_count": len(out.evidence), "left_out": call.left_out,
-                     "refused_words": [self._clean(w) for w in out.refused_words[: language.load().max_shown]], **notices})
+                     "refused_words": [self._clean(w) for w in out.refused_words[: language.load().max_shown]], **notices,
+                     **(extra or {})})
 
     def _record_failure(self, principal_id: str, error: Exception, call: _Call) -> None:
         """The error TYPE only: its text can carry SQL or values. Nothing was released."""

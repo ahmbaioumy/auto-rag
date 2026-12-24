@@ -67,6 +67,7 @@ class DemoQuestionTests(unittest.TestCase):
         march = "sale_date >= '2025-03-01' AND sale_date < '2025-04-01'"
         price = one(f"SELECT SUM(sales_amount) * 1.0 / SUM(quantity) FROM lines WHERE {march}")
         quarter = one("SELECT SUM(sales_amount) FROM lines WHERE sale_date >= '2025-04-01' AND sale_date < '2025-07-01'")
+        march_total = one(f"SELECT SUM(sales_amount) FROM lines WHERE {march}")
         stock = one("SELECT SUM(stock_units) FROM stock WHERE stock_date = '2025-03-31'")
         # number -> (question, figure that must be shown or None, message id of the refusal or None)
         cases = {
@@ -77,7 +78,7 @@ class DemoQuestionTests(unittest.TestCase):
             13: ("Compare total sales in March 2025 and April 2025", None, ae.MSG_COMPARE_PERIODS),
             14: ("What was the stock on hand on 31 March 2025?", str(stock), None),
             16: ("How is business going?", None, ae.MSG_NOTHING_FOUND),
-            17: ("What is totl sales in March 2025?", None, ae.MSG_NOTHING_FOUND),
+            17: ("What is totl sales in March 2025?", str(march_total), None),  # OWN-28: obvious typo, answered and said
             18: ("What was total customer satisfaction in March 2025?", None, ae.MSG_NOTHING_FOUND),
             19: ("Why was total sales different in February 2025 than in January 2025?", None, ae.MSG_WHY_UNSUPPORTED),
         }

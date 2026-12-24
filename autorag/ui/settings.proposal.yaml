@@ -17,3 +17,39 @@ answer:
     recommended: 5
     range: [1, 20]
     topic: "answering"
+  ask_back_max_choices:
+    name: "Choices offered in a question back"
+    default: 3
+    recommended: 3
+    range: [1, 5]
+    topic: "Answers"
+  ask_back_max_in_row:
+    name: "Questions back in a row"
+    default: 2
+    recommended: 2
+    range: [1, 5]
+    topic: "Answers"
+  ask_back_similarity:
+    name: "How close a mistyped word must be to a name"
+    default: 0.75
+    recommended: 0.75
+    range: [0.6, 1.0]
+    topic: "Answers"
+  ask_back_obvious_typo:
+    name: "Obvious typing mistakes"
+    default: "answer_and_say"
+    recommended: "answer_and_say"
+    range: ["answer_and_say", "always_ask"]
+    topic: "Answers"
+  ask_back_typo_min_letters:
+    name: "Letters a mistyped word needs to be answered at once"
+    default: 4
+    recommended: 4
+    range: [3, 10]
+    topic: "Answers"
+  ask_back_typo_min_letters_single_word:
+    name: "Letters needed when the name is one word"
+    default: 5
+    recommended: 5
+    range: [4, 12]
+    topic: "Answers"

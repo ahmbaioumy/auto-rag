@@ -289,6 +289,12 @@ def _grouped(number: str) -> str:
     return re.sub(r"(?<=\d)(?=(\d{3})+(?!\d))", ",", whole) + dot + rest
 
 
+def _choice(item: Any) -> dict[str, str]:
+    """One button: what it shows and the question it sends (a plain string is both)."""
+    value = str(_answer_value(item, "value", item))
+    return {"label": str(_answer_value(item, "label", value)), "value": value}
+
+
 def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
     """Keep only fields rendered to the user; discard the original engine object."""
     raw_sources = _answer_value(answer, "sources", _answer_value(answer, "source_lines",
@@ -337,7 +343,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "reading_time": str(reading_time),
         "steps": steps,
         "checked_at": checked_at,
-        "choices": [str(item) for item in raw_choices],
+        "choices": [_choice(item) for item in raw_choices],
         "row_limited": bool(_answer_value(answer, "row_limited", False)),
         "amounts": [str(item) for item in _answer_value(answer, "amount_labels", _answer_value(answer, "amounts", ())) or ()],
         "message_id": message_id,  # a refusal shows its id next to the text (the admin can look it up)
@@ -908,12 +914,15 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
                       "".join("<li>{}</li>".format(_escape(item)) for item in note_texts)) if note_texts else ""
     id_html = ('<details class="for-it"><summary>{}</summary><p class="message-id"><code>{}</code></p></details>'.format(
         t("UI-DETAILS-IT"), _escape(message_id)) if message_id else "")
+    buttons = ""
     if choices:
         buttons = "".join(('<form method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">'
                            '<input type="hidden" name="csrf_token" value="{}">'
                            '<input type="hidden" name="conversation_id" value="{}">'
                            '<button type="submit" class="secondary" name="question" value="{}">{}</button></form>').format(
-                               _escape(csrf), _escape(conversation_id), _escape(item), _escape(item)) for item in choices)
+                               _escape(csrf), _escape(conversation_id), _escape(_choice(item)["value"]),
+                               _escape(_choice(item)["label"])) for item in choices)
+    if choices and message_id:
         body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p><div class="choices">{}</div>{}{}'.format(
             t("UI-QUESTION-BACK"), _escape(text), buttons, notes_html, id_html)
         kind = "ask-back"
@@ -922,9 +931,9 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
             t("UI-NOT-ANSWERED"), _escape(text), notes_html, id_html)
         kind = "refusal"
     else:
-        body = '<h2 class="sr-only">{}</h2>{}{}{}{}'.format(t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()),
-                                                        notes_html, id_html,
-                                                        _evidence_html(answer, source, config))
+        body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}'.format(
+            t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()), notes_html,
+            '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config))
         kind = "result"
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(
         _escape(question), kind, body))

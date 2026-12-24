@@ -13,6 +13,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import dataclasses
+import inspect
 import json
 import logging
 import os
@@ -87,6 +88,7 @@ class _Release:
     columns: str | None  # the classification key of the columns used, in the answer's generation
     once: bool = False  # B1: a reply that names something but carries no dependencies: shown once, then no longer available
     notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
+    choices: tuple[str, ...] = ()  # OWN-28: the questions of its buttons; no other button is shown under it
 
 
 class _Unknown:
@@ -116,6 +118,8 @@ class Answers:
         that carries a handoff is never shown again (nothing to compare it with). `max_records`: release records kept (default:
         engine setting app_main.release_records_max); the oldest is dropped first and its answer is then no longer shown."""
         self._engine, self._refusal, self._gate, self._entry = engine, refusal, gate, entrypoint
+        # OWN-28: an engine that takes `conversation_id` remembers its questions back per conversation
+        self._per_conversation = engine is not None and "conversation_id" in inspect.signature(engine.answer).parameters
         self._max = int(max_records if max_records is not None else ConfigService().engine_setting(_APP, "release_records_max"))
         self._released: collections.OrderedDict[tuple[str, str], _Release] = collections.OrderedDict()
         self._lock = threading.Lock()
@@ -140,7 +144,8 @@ class Answers:
         if self._engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=self._refusal)
         else:
-            out = self._engine.answer(question, principal_id)
+            more = {"conversation_id": conversation_id} if self._per_conversation else {}
+            out = self._engine.answer(question, principal_id, **more)
         handoff = getattr(out, "handoff", None)
         columns: str | None = None
         if handoff is not None:
@@ -161,7 +166,8 @@ class Answers:
         dropped: list[tuple[str, str]] = []
         with self._lock:
             self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
-                                                                  once, notes)
+                                                                  once, notes,
+                                                                  tuple(c.value for c in getattr(out, "choices", ())))
             while len(self._released) > self.max_records:  # B7: the oldest goes first
                 dropped.append(self._released.popitem(last=False)[0])
         for key in dropped:  # outside the lock: the history takes its own lock
@@ -183,6 +189,10 @@ class Answers:
             return False
         shown = answer.get("note_texts") if isinstance(answer, Mapping) else getattr(answer, "note_texts", ())
         if not set(map(str, shown or ())) <= set(map(str, record.notes)):  # a record vouches only for its own notes
+            return False
+        offered = answer.get("choices") if isinstance(answer, Mapping) else getattr(answer, "choices", ())
+        values = {str(c["value"] if isinstance(c, Mapping) else getattr(c, "value", c)) for c in (offered or ())}
+        if not values <= set(record.choices):
             return False
         try:
             return self._still_valid(principal_id, record)
