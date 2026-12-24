@@ -10,6 +10,7 @@ show the existing first-run page; the token, any password and the session key ar
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import dataclasses
 import json
@@ -105,11 +106,14 @@ class Answers:
     PM ruling (finding 1): there is no global lock between this comparison and the page leaving the server; a change saved in that
     moment applies from the next display on. That remaining moment is accepted."""
 
-    def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None) -> None:
+    def __init__(self, engine: ae.AnswerEngine | None, refusal: str | None, gate: Any = None, *, entrypoint: Any = None,
+                 max_records: int | None = None) -> None:
         """`entrypoint`: the app's AnswerOrchestrator (fresh release identity, hide list in force, the store). Without it an answer
-        that carries a handoff is never shown again (nothing to compare it with)."""
+        that carries a handoff is never shown again (nothing to compare it with). `max_records`: release records kept (default:
+        engine setting app_main.release_records_max); the oldest is dropped first and its answer is then no longer shown."""
         self._engine, self._refusal, self._gate, self._entry = engine, refusal, gate, entrypoint
-        self._released: dict[tuple[str, str], _Release] = {}
+        self._max = int(max_records if max_records is not None else ConfigService().engine_setting(_APP, "release_records_max"))
+        self._released: collections.OrderedDict[tuple[str, str], _Release] = collections.OrderedDict()
         self._lock = threading.Lock()
 
     def ask(self, principal_id: str, conversation_id: str, question: str) -> ae.Answer:
@@ -128,6 +132,8 @@ class Answers:
         release_id = secrets.token_urlsafe(18)
         with self._lock:
             self._released[(principal_id, release_id)] = _Release(_shown_texts(out), tuple(out.resources), handoff, state, columns)
+            while len(self._released) > max(self._max, 1):
+                self._released.popitem(last=False)
         return dataclasses.replace(out, release_id=release_id)
 
     def can_release(self, principal_id: str, answer: Any) -> bool:
@@ -537,7 +543,9 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                 stack.callback(connector.close)
                 entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=svc)  # type: ignore[arg-type]
                 engine = af.build_engine(config_service=svc, pack=pack, source_id=source.source_id, store=store, connector=connector,
-                                         egress=egress, audit=audit, gate=gate, entrypoint=entrypoint, hidden_names=hidden)
+                                         egress=egress, audit=audit, gate=gate, entrypoint=entrypoint, hidden_names=hidden,
+                                         hidden_names_reader=lambda generation: (*kb.read_hidden_names(store, generation),
+                                                                                 *entrypoint.current_hidden_names()))
             step_done(step)
             step = STEPS[7]
             bootstrap = BootstrapManager(auth, root / str(svc.engine_setting(_APP, "first_admin_token_file")), cfg, config_service=svc)

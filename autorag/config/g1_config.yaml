@@ -764,6 +764,8 @@ app_main:
   app_folder: AutoRAG
   # the admin's settings file in the app folder (start option --settings <path> overrides); created from the defaults on the first start
   settings_file: settings.yaml
+  # stored answers the chat page can show again (per app process); the oldest is dropped first and then shows as no longer available
+  release_records_max: 5000
   audit_file: audit.sqlite
   egress_block_file: last_egress_block.json
   auth_file: auth_acl.sqlite
