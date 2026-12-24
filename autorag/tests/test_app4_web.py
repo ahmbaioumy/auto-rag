@@ -97,6 +97,20 @@ class CanReleaseTests(unittest.TestCase):
         self.assertFalse(answers.can_release("ann", {"text": "unknown", "release_id": out.release_id}))
         self.assertFalse(answers.can_release("ann", {"text": "Total: 5"}))  # no release id: unknown
 
+    def test_notes_are_part_of_the_released_answer(self) -> None:
+        class Noted:
+            def answer(self, question: str, principal_id: str) -> ae.Answer:
+                return ae.Answer("data", message_id="MSG-SEM-15", resources=("src/t/c",), note_texts=("No rows for Site B.",))
+
+        gate = _Gate()
+        answers = app_main.Answers(Noted(), None, gate)  # type: ignore[arg-type]
+        out = answers.ask("ann", "c1", "total?")
+        shown = {"text": "MSG-SEM-15", "release_id": out.release_id, "note_texts": ["No rows for Site B."]}
+        self.assertTrue(answers.can_release("ann", shown))
+        self.assertFalse(answers.can_release("ann", {**shown, "note_texts": ["another note"]}))  # not this answer's note
+        gate.allowed = False  # a refusal whose fixed text needs no right still names things in its notes
+        self.assertFalse(answers.can_release("ann", shown))
+
     def test_a_refusal_without_data_can_be_shown_again(self) -> None:
         answers = app_main.Answers(None, "MSG-REP-CLI-need-source", _Gate())
         out = answers.ask("ann", "c1", "total?")

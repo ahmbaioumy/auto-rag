@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import threading
 import time
@@ -295,6 +296,95 @@ class WebUiTests(unittest.TestCase):
         page = self.client.get("/chat", params={"conversation_id": found.group(1)})
         self.assertIn("no longer available under your current access", page.text)
         self.assertNotIn("&lt;script&gt;alert(1)", page.text)
+
+    def test_notes_follow_the_released_number_on_chat_reload_and_history(self) -> None:
+        self.login()
+        long_name = "Quarterly regional distribution measure " * 10
+        notes = tuple("Check {} {} before using this number.".format(long_name, index)
+                      for index in range(1, 6))
+        self.answers.answer = {"text": "Long named measure: 742", "note_texts": notes + (notes[0],),
+                               "answer_notes": ("note identity",)}
+        result = self._ask_htmx("how many").text
+        self.assertIn('<span class="number-value">742</span>', result)
+        self.assertIn(_STRINGS["UI-ANSWER-NOTES"], result)
+        for note in notes:
+            self.assertIn(note, result)
+        article = result.split("<article>", 1)[1].split("</article>", 1)[0]
+        self.assertEqual(article.count(notes[0]), 1)
+        self.assertLess(article.index("number-value"), article.index(_STRINGS["UI-ANSWER-NOTES"]))
+        self.assertNotIn("<details", article)
+        conversation_id = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', result).group(1)
+        reloaded = self.client.get("/chat", params={"conversation_id": conversation_id}).text
+        self.assertIn(notes[-1], reloaded)
+
+    def test_notes_are_escaped_and_refusal_notes_are_visible_outside_the_foldout(self) -> None:
+        self.login()
+        hostile = "Verify <img src=x onerror=alert(1)> before use."
+        self.answers.answer = {"text": "Not available", "message_id": "MSG-X-01", "note_texts": (hostile,),
+                               "answer_notes": ("note identity",)}
+        page = self._ask_htmx("why").text
+        self.assertIn("Verify &lt;img src=x onerror=alert(1)&gt; before use.", page)
+        self.assertNotIn("<img src=x", page)
+        article = page.split("<article>", 1)[1].split("</article>", 1)[0]
+        self.assertLess(article.index(_STRINGS["UI-PLEASE-NOTE"]), article.index('<details class="for-it"'))
+        self.assertNotIn(_STRINGS["UI-ANSWER-NOTES"], article)  # a refusal has no number to have notes for
+
+    def test_notes_show_under_a_table_answer_of_a_breakdown(self) -> None:
+        self.login()
+        note = "These groups have entries only for part of the period: Site B."
+        self.answers.answer = {"text": "Site A: 12\nSite B: 34", "note_texts": (note,)}
+        article = self._ask_htmx("by site").text.split("<article>", 1)[1].split("</article>", 1)[0]
+        self.assertIn('class="answer-table"', article)
+        self.assertLess(article.index("answer-table"), article.index(note))
+
+    def test_a_saved_answer_with_notes_is_plain_data_and_shows_again(self) -> None:
+        self.login()
+        note = "The newest day has no rows for 2 accounts."
+        self.answers.answer = {"text": "amount: 12", "note_texts": (note,), "answer_notes": (object(),)}
+        created = self._ask_htmx("how many").text
+        ident = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', created).group(1)
+        history = self.app.state.history
+        saved = history.owned("alice", ident).turns[0].answer
+        self.assertNotIn("answer_notes", saved)  # the engine's note objects are never saved or shown
+        read_back = json.loads(json.dumps(saved))  # written and read: only finished sentences and plain values
+        history.items[ident].turns[0].answer = read_back
+        page = self.client.get("/chat", params={"conversation_id": ident}).text
+        self.assertIn(note, page)
+
+    def test_changed_rights_hide_both_number_and_its_notes(self) -> None:
+        self.login()
+        self.answers.answer = {"text": "Restricted amount: 987", "note_texts": ("Restricted note sentence.",)}
+        csrf = self.client.cookies["csrf"]
+        created = self.client.post("/ask", data={"question": "first", "csrf_token": csrf}, headers=self.headers())
+        found = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', created.text)
+        self.assertIsNotNone(found)
+        self.assertIn("Restricted note sentence.", created.text)
+        self.answers.allow_release = False
+        page = self.client.get("/chat", params={"conversation_id": found.group(1)}).text
+        self.assertNotIn("987", page)
+        self.assertNotIn("Restricted note sentence.", page)
+
+    def test_old_saved_answer_without_note_fields_still_opens(self) -> None:
+        self.login()
+        created = self._ask_htmx("legacy").text
+        found = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', created)
+        self.assertIsNotNone(found)
+        conversation_id = found.group(1)
+        turn = self.app.state.history.owned("alice", conversation_id).turns[0]
+        turn.answer = {"text": "Legacy value: 12", "sources": [], "period": "", "reading_time": "", "steps": ""}
+        page = self.client.get("/chat", params={"conversation_id": conversation_id}).text
+        self.assertIn('<span class="number-value">12</span>', page)
+        self.assertNotIn(_STRINGS["UI-ANSWER-NOTES"], page)
+
+    def test_half_open_periods_show_the_last_counted_day_in_answer_and_sources(self) -> None:
+        self.login()
+        self.answers.answer = {"text": "amount: 4", "period": ["2025-03-31", "2025-04-01"],
+                               "source_lines": [SourceLine("amount", "warehouse", ("table",),
+                                                            "2025-03-31", "", "")]}
+        page = self._ask_htmx("how many").text
+        self.assertIn("31 Mar 2025", page)
+        self.assertNotIn("1 Apr 2025", page)
+        self.assertNotIn("31 Mar 2025 - 31 Mar 2025", page)
 
     def test_logout_revokes_copied_cookie_without_revoking_another_session(self) -> None:
         copied = self.login()

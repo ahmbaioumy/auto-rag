@@ -21,6 +21,8 @@
 .answer-number .number-value { font-size: 2.25rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .answer-table td { text-align: right; font-size: 1.5rem; font-weight: 700; }
 .answer-table th { font-weight: 500; }
+.answer-notes, .answer-notes li { overflow-wrap: anywhere; }
+.answer-notes h3 { font-size: inherit; }
 .message-id { margin: 0 0 .25rem; color: var(--muted); }
 .for-it summary { color: var(--muted); }
 .choices { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }

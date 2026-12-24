@@ -86,6 +86,7 @@ class _Release:
     state: tuple[Any, Any]  # (mask setting, hide-list key) read before the answer was made
     columns: str | None  # the classification key of the columns used, in the answer's generation
     once: bool = False  # B1: a reply that names something but carries no dependencies: shown once, then no longer available
+    notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
 
 
 class _Unknown:
@@ -150,15 +151,17 @@ class Answers:
         # B1, the ONE place for every reply: an answer is kept with its handoff; a refusal with its dependencies (resources) is
         # kept and checked at every display like an answer; a refusal that names something (its text is more than the fixed
         # catalogue text of its id) but has no known dependencies is shown once only, later "no longer available".
-        once = handoff is None and not out.resources and _names_something(out)
+        once = handoff is None and not out.resources and bool(_names_something(out) or getattr(out, "note_texts", ()))
         # A refusal that is only the fixed catalogue text of its id reveals nothing, so it needs no rights to be shown. Without
         # this every denial would check the very right the user lacks and read "no longer available" instead of the denial.
-        needed = tuple(out.resources) if handoff is not None or _names_something(out) else ()
+        # notes are part of the released answer: they may name a group or a day, so an answer with notes needs the same rights
+        notes = tuple(getattr(out, "note_texts", ()) or ())
+        needed = tuple(out.resources) if handoff is not None or notes or _names_something(out) else ()
         release_id = secrets.token_urlsafe(18)
         dropped: list[tuple[str, str]] = []
         with self._lock:
             self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
-                                                                  once)
+                                                                  once, notes)
             while len(self._released) > self.max_records:  # B7: the oldest goes first
                 dropped.append(self._released.popitem(last=False)[0])
         for key in dropped:  # outside the lock: the history takes its own lock
@@ -177,6 +180,9 @@ class Answers:
             if record is not None and record.once and value("text") in record.texts:
                 self._released.pop(key, None)  # B1: shown this once, never again
         if record is None or value("text") not in record.texts:
+            return False
+        shown = answer.get("note_texts") if isinstance(answer, Mapping) else getattr(answer, "note_texts", ())
+        if not set(map(str, shown or ())) <= set(map(str, record.notes)):  # a record vouches only for its own notes
             return False
         try:
             return self._still_valid(principal_id, record)
