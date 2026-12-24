@@ -28,7 +28,7 @@ from pydantic import (
     field_validator,
 )
 
-from autorag.tools.config_loader import load_proof_config
+from autorag.tools.config_loader import load_proof_config, own_copy, shared_proof_config, shared_yaml
 
 _G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
 
@@ -486,11 +486,17 @@ class ConfigService:
 
     @staticmethod
     def _read_yaml_dict(path: Path, label: str) -> dict[str, Any]:
+        """The file's mapping as it is now; the caller's own copy."""
+        return own_copy(ConfigService._shared_yaml_dict(path, label))
+
+    @staticmethod
+    def _shared_yaml_dict(path: Path, label: str) -> dict[str, Any]:
+        """The stored mapping of the file's present content: read only, never handed out."""
         if not path.is_file():
             if label == "strings":
                 raise ConfigError(f"missing:{label}:{path}")
             raise ConfigError(get_message("MSG-CFG-14", label=label, path=path))
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        loaded = shared_yaml(path)
         if not isinstance(loaded, dict):
             if label == "strings":
                 raise ConfigError(f"invalid_yaml_root:{label}:{path}")
@@ -540,11 +546,11 @@ class ConfigService:
 
     def engine_setting(self, section: str, key: str) -> Any:
         """Return an operational engine setting from autorag/config/g1_config.yaml."""
-        g1_cfg = load_proof_config(_G1_PATHS_CONFIG)
+        g1_cfg = shared_proof_config(_G1_PATHS_CONFIG)
         sec = g1_cfg.get(section)
         if not isinstance(sec, dict) or key not in sec:
             raise ConfigError(self.get_message("MSG-CFG-21", section=section, key=key))
-        return sec[key]
+        return own_copy(sec[key])
 
     def load_prompt(self, prompt_key: str) -> str:
         """Load a prompt template from autorag/config/prompts/ via g1_config.yaml paths."""
@@ -901,7 +907,7 @@ class ConfigService:
 
     def get_message(self, message_id: str, /, **kwargs: Any) -> str:
         """Load a user-facing string from strings.en.yaml by message ID or dotted path."""
-        strings = self._read_yaml_dict(self.strings_path, "strings")
+        strings = self._shared_yaml_dict(self.strings_path, "strings")  # only a str is taken out
         template = _message_template(strings, message_id, self.strings_path)
         return template.format(**kwargs) if kwargs else template
 
