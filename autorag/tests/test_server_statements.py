@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import secrets
 import sys
 import tempfile
 import unittest
@@ -42,7 +43,7 @@ from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.engine.sql_guard import SqlSafetyError, validate_and_bound_sql
 
 _DEMO = Path(__file__).resolve().parents[2] / "scripts" / "demo"
-_PASSWORD = "Server statement test password 1"
+_PASSWORD = "Aa1-" + secrets.token_urlsafe(18)  # a throwaway account in a temp folder: no fixed value
 _EXTRA_QUESTIONS = (
     "What is total sales by category in March 2025?",
     "What is total units sold by shop on the latest day?",
