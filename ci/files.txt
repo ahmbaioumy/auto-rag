@@ -1,0 +1,2 @@
+# Snapshot file list for ci/num-base-1 (from num-base 2fb4708a391e0eb0ffabdf6079d986d646bbdf5f)
+ALL
