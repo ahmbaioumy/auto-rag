@@ -211,6 +211,13 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual((out.text, out.message_id), ("", "MSG-ACC-01" if question == "What is AHT?" else "MSG-KNW-01"), question)
         self.assertEqual(world.sql, [])
 
+    def test_a_column_without_rights_is_refused_before_any_query(self) -> None:
+        world = World(self)  # ann may read the table, but not one column the measure needs
+        world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/obs/talk", pg.Effect.DENY)))
+        out = world.ask("What is AHT?")
+        self.assertEqual((out.text, out.message_id), ("", "MSG-ACC-01"))
+        self.assertEqual(world.sql, [])  # refused before reading, not only withheld afterwards
+
     def test_permission_change_during_the_query_releases_nothing(self) -> None:
         world = World(self)
         real = world.connector.execute_query
