@@ -553,7 +553,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             if first_run:
                 bootstrap.issue()  # owner-only file; the first-run page asks for it. Never logged.
                 _LOG.warning("first_run message_id=MSG-ACC-05")
-            answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None)
+            answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None,
+                              max_records=int(svc.engine_setting(_APP, "release_records_max")))
             admin = AdminKnowledge(store, source.source_id, svc) if source is not None else None
             parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin)
             server = server_factory(parts)
