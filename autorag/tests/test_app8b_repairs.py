@@ -145,7 +145,7 @@ class PendingMeasureWithDimensionOfAnotherTable(unittest.TestCase):
         unknown = self.answers.ask("cid", "c", "What is quorble sales?")
         self.assertNotEqual(out.message_id, _WAITING, out)
         self.assertEqual(out.message_id, unknown.message_id)
-        self.assertNotIn("cross sales", out.message.lower())
+        self.assertEqual(out.message, unknown.message.replace("quorble", "cross"))  # the same reply; only the user's own words differ
 
 
 class LiteralEqualToADimensionId(unittest.TestCase):
