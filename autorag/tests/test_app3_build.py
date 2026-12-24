@@ -286,6 +286,73 @@ class BuildKnowledge(unittest.TestCase):
         self.assertIn("password", seen["hidden"])
         self.assertEqual(seen["replies"], before)
 
+    def test_a_column_found_sensitive_by_a_daily_update_is_never_named_or_offered(self) -> None:
+        """V6, daily update: two new columns (one secret by its name, one holding e-mail addresses by its values) are left out of
+        the items, no reply offers or names them, and asking for one reads like asking for any unknown word."""
+        from unittest.mock import MagicMock
+        from autorag import app_main
+        from autorag.engine import answer_factory as af
+        from autorag.engine import discovery, join_evidence as je, knowledge_import as ki
+        from autorag.engine import policy_gate as pg
+        from autorag.engine.audit import AuditStore
+
+        source_id = self.source.source_id
+
+        class Rights:
+            def snapshot(self) -> pg.PolicyState:
+                return pg.PolicyState(1, {"admin": pg.Principal("admin", roles=("reader",))},
+                                      (pg.Rule("reader", source_id, pg.Effect.ALLOW),), (), {})
+
+        pack = dict(_PACK, kpis=[{"id": "TOTAL_GROSS", "name": "total gross", "unit": "count", "formula": "SUM(gross)"}],
+                    answerable_metrics=["TOTAL_GROSS"], pack={"id": "p", "name": "p", "version": "1"})
+        kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg, pack=pack)
+        conn = sqlite3.connect(self.db)
+        conn.execute("ALTER TABLE bill ADD COLUMN password NVARCHAR(40)")
+        conn.execute("ALTER TABLE bill ADD COLUMN reachline NVARCHAR(60)")
+        conn.execute("UPDATE bill SET password = 'word-' || bill_id, reachline = 'person' || bill_id || '@example.com'")
+        conn.commit()
+        conn.close()
+
+        catalog = self.source.connect([])
+        try:
+            snapshot = discovery.scan(catalog, data_connector_factory=self.source.connect, config_service=self.svc,
+                                      config=self.cfg, write_output=False)
+        finally:
+            catalog.close()
+        evidence = je.propose_joins(snapshot, data_connector_factory=self.source.connect, config_service=self.svc, config=self.cfg)
+        imported = ki.import_knowledge(config=self.cfg, config_service=self.svc, snapshot=snapshot, snapshot_label=source_id,
+                                       relationships=evidence)
+        coordinator = kb.production_coordinator(self.store, self.svc, source=self.source, pack=pack)
+        capture = coordinator.build_structure_capture(source_id, snapshot, imported.items,
+                                                      str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
+        self.assertTrue(coordinator.publish([capture], "daily-1").published)
+        with self.store.reader_for(self.store.active_generation()) as reader:
+            stored = json.dumps([[i.subject, i.content] for i in reader.read_items()], default=str).casefold()
+        for name in ("password", "reachline"):
+            self.assertNotIn(name, stored)
+
+        auth = MagicMock()
+        auth.acl_epoch.return_value = 1
+        engine, _entrypoint, admin = app_main.build_source_components(
+            self.source, store=self.store, config=self.cfg, config_service=self.svc, pack=pack, egress=MagicMock(),
+            audit=AuditStore(self.root / "audit.sqlite"), gate=af.make_gate(self.svc, Rights()), auth=auth)
+
+        def shown(question: str) -> str:
+            a = engine.answer(question, "admin")
+            return " | ".join([a.kind, str(a.message_id), a.text, a.message, a.scope, a.source_text, *a.note_texts]).casefold()
+
+        self.assertIn("846", shown("What is total gross?").replace(",", ""))
+        offered = ("What is total gross?", "What is total grosz?", "What is total gross by zebrafish?", "What is the total?",
+                   "What is the colour of the moon?", "Show everything about bill", "What is gross by zone label?")
+        for question in offered:
+            text = shown(question)
+            for name in ("password", "reachline", "example.com", "word-"):
+                self.assertNotIn(name, text, question)
+        for name in ("password", "reachline"):
+            for form in ("What is total {}?", "What is total gross by {}?", "How many {} are there?"):
+                asked, unknown = shown(form.format(name)), shown(form.format("zebrafish"))
+                self.assertEqual(asked.replace(name, "zebrafish"), unknown, form.format(name))
+
     def test_allowed_tables_come_from_the_snapshot(self) -> None:
         result = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)
         self.assertEqual(set(kb.allowed_tables(result.snapshot)), {"zone", "sale", "bill"})
