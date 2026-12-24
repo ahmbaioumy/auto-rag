@@ -342,6 +342,8 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "amounts": [str(item) for item in _answer_value(answer, "amount_labels", _answer_value(answer, "amounts", ())) or ()],
         "message_id": message_id,  # a refusal shows its id next to the text (the admin can look it up)
         "release_id": str(_answer_value(answer, "release_id", "") or ""),  # the key of its release record; never rendered
+        "answer_notes": _answer_value(answer, "answer_notes", ()) or (),
+        "note_texts": [str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)],
     }
 
 
@@ -901,6 +903,9 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
     text = str(_answer_value(answer, "text", _answer_value(answer, "answer", "")))
     choices = _answer_value(answer, "choices", []) or []
     message_id = str(_answer_value(answer, "message_id", "") or "")
+    note_texts = tuple(dict.fromkeys(str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)))
+    notes_html = ('<section class="answer-notes"><h3>{}</h3><ul>{}</ul></section>').format(
+                      t("UI-ANSWER-NOTES"), "".join("<li>{}</li>".format(_escape(item)) for item in note_texts)) if note_texts else ""
     id_html = ('<details class="for-it"><summary>{}</summary><p class="message-id"><code>{}</code></p></details>'.format(
         t("UI-DETAILS-IT"), _escape(message_id)) if message_id else "")
     if choices:
@@ -909,14 +914,16 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
                            '<input type="hidden" name="conversation_id" value="{}">'
                            '<button type="submit" class="secondary" name="question" value="{}">{}</button></form>').format(
                                _escape(csrf), _escape(conversation_id), _escape(item), _escape(item)) for item in choices)
-        body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p><div class="choices">{}</div>{}'.format(
-            t("UI-QUESTION-BACK"), _escape(text), buttons, id_html)
+        body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p><div class="choices">{}</div>{}{}'.format(
+            t("UI-QUESTION-BACK"), _escape(text), buttons, notes_html, id_html)
         kind = "ask-back"
     elif message_id and not source:
-        body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p>{}'.format(t("UI-NOT-ANSWERED"), _escape(text), id_html)
+        body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p>{}{}'.format(
+            t("UI-NOT-ANSWERED"), _escape(text), notes_html, id_html)
         kind = "refusal"
     else:
-        body = '<h2 class="sr-only">{}</h2>{}{}{}'.format(t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()), id_html,
+        body = '<h2 class="sr-only">{}</h2>{}{}{}{}'.format(t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()),
+                                                        notes_html, id_html,
                                                         _evidence_html(answer, source, config))
         kind = "result"
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(
