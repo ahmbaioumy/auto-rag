@@ -13,6 +13,7 @@ import sqlite3
 import tempfile
 import unittest
 from decimal import Decimal
+from unittest import mock
 from pathlib import Path
 
 from autorag.engine import answer_engine as ae
@@ -315,6 +316,25 @@ class EndToEndTests(unittest.TestCase):
         self.assertNotIn("Payroll", hidden.message)
         world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/secret", pg.Effect.ALLOW)))
         self.assertEqual(world.ask("What is payroll?").message_id, "MSG-KNW-04")
+
+    def test_n11_k1_rights_on_filters_grouping_and_unknown_dependencies_come_before_the_planner(self) -> None:
+        # Sol 16: team is denied. Before n11 the plans of "AHT by team" and "AHT for Tier1" were built first, so a planner message
+        # (a type it refuses) could answer before the rights did
+        world = World(self)
+        world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/obs/team", pg.Effect.DENY)))
+        planned: list[object] = []
+        real = world.engine._plans
+        world.engine._plans = lambda *args, **more: planned.append(args) or real(*args, **more)  # type: ignore[method-assign]
+        for question in ("Show AHT by team", "What is AHT for Tier1?"):
+            out = world.ask(question)
+            self.assertEqual((out.text, out.message_id), ("", ae.MSG_NOTHING_FOUND), question)
+        self.assertEqual((planned, world.sql), ([], []))
+        # Sol 7: no dependencies (the path search reached its limit) never lets the planner answer, not even a user with rights:
+        # the reply is the one for an unknown measure (before n11 the planned resources were used and MSG-SEM-08 came out)
+        moneyish = World(self, kind="moneyish")
+        with mock.patch.object(mb, "dependencies", return_value=None):
+            out = moneyish.ask("What is AHT?")
+        self.assertEqual((out.text, out.message_id, moneyish.sql), ("", ae.MSG_NOTHING_FOUND, []))
 
     def test_permission_change_during_the_query_releases_nothing(self) -> None:
         world = World(self)

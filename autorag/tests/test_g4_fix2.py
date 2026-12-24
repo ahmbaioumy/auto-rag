@@ -198,6 +198,17 @@ class FactoryPackTests(unittest.TestCase):
         self.assertEqual(tuple(m.metric_id for m in catalogue.metrics), ("OPENED_TOTAL",))
         self.assertEqual(catalogue.admin_notices, ())
 
+    def test_n11_k1_a_waiting_measure_carries_the_column_paths_it_depends_on(self) -> None:
+        # Sol 8: allow obs, deny obs/payroll. Before n11 only the table path src/obs was checked, so "Payroll" was named as waiting
+        payroll = {"id": "PAYROLL", "name": "Payroll", "unit": "count", "active_variant": "v",
+                   "formula_variants": {"v": {"formula": "SUM(payroll)"}}}
+        pack = _tickets(kpis=[*_tickets()["kpis"], payroll], answerable_metrics=["CLOSE_RATE", "PAYROLL"])
+        catalogue = af.build_catalogue(config_service=_Setting(["CLOSE_RATE", "PAYROLL"]), pack=pack, model=self.model,
+                                       source_id="src", connector=self.connector, gate=self.gate,
+                                       pending_fields={"payroll": "obs.payroll"})
+        paths = {found for term, _, found in catalogue.pending_terms if term == "Payroll"}
+        self.assertEqual(paths, {("src/obs", "src/obs/day", "src/obs/payroll")})
+
     def test_the_audit_row_of_an_answer_is_a_local_event(self) -> None:
         self.engine(_tickets()).answer("What was the ticket close rate in December 2026?", "ann")
         conn = sqlite3.connect(self.audit.db_path)
