@@ -98,7 +98,8 @@ class World:
     def __init__(self, case: unittest.TestCase, *, completeness: str = "complete", kind: str = "int", items: list | None = None,
                  values: tuple[str, ...] = ("Tier1", "Tier2"), glossary: tuple[str, ...] = (), rows: tuple[tuple, ...] = (),
                  mask: object = None, hidden: tuple[str, ...] = (), extra_metrics: tuple = (), customer: bool = False,
-                 dimension_aliases: dict[str, tuple[str, ...]] | None = None) -> None:
+                 dimension_aliases: dict[str, tuple[str, ...]] | None = None, extra_sql: tuple[str, ...] = (),
+                 extra_tables: tuple[str, ...] = ()) -> None:
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         case.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -113,15 +114,19 @@ class World:
         if customer:  # BL-G5-14 gate test: a customer column next to the normal ones, tagged customer data below
             conn.execute("ALTER TABLE obs ADD COLUMN customer_name TEXT")
             conn.execute("UPDATE obs SET customer_name = 'Cora Nilsen'")
+        for statement in extra_sql:  # n9: a second fact table of a test (its name also goes in extra_tables)
+            conn.execute(statement)
         conn.commit()
         conn.close()
         self.policy = Policy()
+        self.policy.change(rules=(*self.policy.state.rules,
+                                  *(pg.Rule("analyst", f"src/{table}", pg.Effect.ALLOW) for table in extra_tables)))
         if customer:
             self.policy.change(sensitivity={"src/obs/customer_name": "contact_data"})
         self.audit = AuditStore(root / "audit.sqlite")
         self.egress = EgressGuard.from_config(config, config_service=service, audit_db_path=root / "egress.sqlite",
                                               last_block_path=root / "block.json")
-        self.connector = ReadOnlySqlConnector.for_sqlite(db, allowed_tables=("obs",), config_service=service, audit_store=self.audit,
+        self.connector = ReadOnlySqlConnector.for_sqlite(db, allowed_tables=("obs", *extra_tables), config_service=service, audit_store=self.audit,
                                                          egress_guard=self.egress)
         case.addCleanup(self.connector.close)
         self.connector.test_connection()
@@ -181,6 +186,34 @@ class World:
             conn.close()
 
 
+_GOALS_SQL = ("CREATE TABLE goals (goal_id TEXT, day TEXT, target INTEGER)",)
+
+
+def _with_goals(world: World) -> None:
+    """n9: a second fact table (goals) and a ratio over both tables: answered contacts per target."""
+    catalogue = world.engine._catalogue
+    model = dataclasses.replace(
+        catalogue.model,
+        tables=(*catalogue.model.tables, mg.Table("goals", ("goal_id",), time_column="day", time_unit="day", label="goal")),
+        measures=(*catalogue.model.measures, mg.Measure("target", "goals", "target", column_type="int", additivity="additive")))
+    metric = mb.MetricSpec("ATTAIN", "v", "SUM(answered) / SUM(target)", None, ("attainment",), "percent", "Attainment")
+    world.engine._catalogue = dataclasses.replace(catalogue, model=model, metrics=(*catalogue.metrics, metric))
+
+
+def _with_balances(world: World) -> None:
+    """n9: a stock measure (balance per account, the last value of the period) in its own table."""
+    catalogue = world.engine._catalogue
+    table = mg.Table("bal", ("account_id", "day"), time_column="day", time_unit="day", label="balance", entity_columns=("account_id",))
+    model = dataclasses.replace(
+        catalogue.model, tables=(*catalogue.model.tables, table),
+        measures=(*catalogue.model.measures, mg.Measure("balance", "bal", "balance", column_type="real", additivity="semi_additive:last")))
+    metric = mb.MetricSpec("BAL", "v", "SUM(balance)", None, ("balance",), "", "Balance")
+    world.engine._catalogue = dataclasses.replace(catalogue, model=model, metrics=(*catalogue.metrics, metric))
+
+
+_BAL_SQL = ("CREATE TABLE bal (account_id TEXT, day TEXT, balance REAL)",)
+
+
 class EndToEndTests(unittest.TestCase):
     def test_breakdown_collapses_raw_spellings_and_uses_weighted_ratio_parts(self) -> None:
         world = World(self, values=("Tier1", "TIER1", "Tier1 ", "Tier2"),
@@ -233,6 +266,26 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual((out.text, out.message_id), ("", ae.MSG_NOTHING_FOUND), question)
             self.assertNotIn("AHT", out.message)
         self.assertEqual(world.sql, [])
+
+    def test_n9_8_rights_come_before_every_extra_query_and_an_empty_forbidden_table_answers_the_same(self) -> None:
+        # a user without rights on the measure's table: no member read, no latest-day query, and the same answer whether the
+        # table holds rows or none (before n9: the latest-day query ran first; an empty table gave MSG-SEM-01, a filled one ACC-01)
+        answers = []
+        for empty in (False, True):
+            world = World(self)
+            if empty:
+                conn = sqlite3.connect(world.db)
+                conn.execute("DELETE FROM obs")
+                conn.commit()
+                conn.close()
+            readers: list[str] = []
+            members = world.engine._catalogue.members
+            world.engine._catalogue = dataclasses.replace(
+                world.engine._catalogue, member_reader=lambda principal: (readers.append(principal), members)[1])
+            out = world.engine.answer("What is the latest AHT?", "eve")
+            answers.append((out.text, out.message_id))
+            self.assertEqual((world.sql, readers), ([], []), empty)
+        self.assertEqual(answers, [("", "MSG-ACC-01"), ("", "MSG-ACC-01")])
 
     def test_permission_change_during_the_query_releases_nothing(self) -> None:
         world = World(self)
@@ -516,6 +569,56 @@ class EndToEndTests(unittest.TestCase):
                              ("Average handle time: 20.00 seconds", ("2026-12-04", "2026-12-05"),
                               "Filters used: none. Period used: 2026-12-04 - 2026-12-04."), word)
 
+    def test_n9_2_latest_day_is_the_newest_day_with_a_row_for_this_measure(self) -> None:
+        # the metric's own filter (answered > 6) holds only on 12-02 (talk 900); 12-03 has a row of another kind. Before n9 the
+        # newest day of the whole table (12-03) was used and the answer was "no data" for the measure
+        big = mb.MetricSpec("BIG_TALK", "v", "SUM(talk)", "answered > 6", ("big talk",), "seconds", "Big talk")
+        out = World(self, extra_metrics=(big,)).ask("What is the latest big talk?")
+        self.assertEqual((out.message_id, out.period), (None, ("2026-12-02", "2026-12-03")), out.answer_notes)
+        self.assertIn("900", out.text)
+        # talk is empty on the newest row (12-04): the newest day on which both parts of AHT have a value is 12-03 (330 / 5)
+        empty = World(self, rows=(("R3", "2026-12-04", "Tier1", 5, None, 10, 20),)).ask("What is the latest AHT?")
+        self.assertEqual((empty.message_id, empty.period, empty.text),
+                         (None, ("2026-12-03", "2026-12-04"), "Average handle time: 66.00 seconds"))
+
+    def test_n9_4_latest_day_is_never_after_today_and_later_rows_are_noted(self) -> None:
+        # a row dated 2027-01-05 (after today, 2026-12-22): before n9 it was "the latest" (100 / 5 = 20.00)
+        world = World(self, rows=(("R3", "2027-01-05", "Tier1", 5, 100, 10, 20),))
+        out = world.ask("What is the latest AHT?")
+        self.assertEqual((out.message_id, out.period, out.text),
+                         (None, ("2026-12-03", "2026-12-04"), "Average handle time: 66.00 seconds"))
+        self.assertTrue(any(note.kind == "rows_after_today" and note.message_id == "MSG-SEM-32" for note in out.answer_notes),
+                        out.answer_notes)
+        only_later = World(self)
+        conn = sqlite3.connect(only_later.db)
+        conn.execute("UPDATE obs SET day = '2027-01-05'")
+        conn.commit()
+        conn.close()
+        none = only_later.ask("What is the latest AHT?")  # only rows after today: no data up to today, and the later rows noted
+        self.assertEqual((none.text, none.message_id), ("", "MSG-SEM-15"))
+        self.assertTrue(any(note.kind == "rows_after_today" for note in none.answer_notes), none.answer_notes)
+
+    def test_n9_3_latest_stock_notes_accounts_without_a_row_on_the_newest_day(self) -> None:
+        # A=100 and B=50 on 12-21; the 12-22 load so far has only B=55. Before n9 "latest balance" was 55 for 2026-12-22 without
+        # a note. 1 of 2 accounts missing is above the 5% limit: no number, the day before is offered
+        world = World(self, extra_sql=(*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-21', 100), ('B', '2026-12-21', 50), "
+                                                  "('B', '2026-12-22', 55)"), extra_tables=("bal",))
+        _with_balances(world)
+        out = world.ask("What is the latest balance?")
+        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), out.answer_notes)
+        notes = {note.kind: (note.message_id, dict(note.values)) for note in out.answer_notes}
+        self.assertEqual(notes["stock_entities_missing"], ("MSG-SEM-35", {"missing": 1, "entities": 2, "day": "2026-12-22"}))
+        self.assertEqual(notes["ask_previous_day"], ("MSG-SEM-36", {"day": "2026-12-21"}))
+        self.assertNotIn("A", [value for _, values in notes.values() for value in values.values()])  # counts only, no names
+        # 1 of 21 accounts missing (4.8%, under the limit): the number is shown with the note
+        rows = ", ".join([f"('A{n}', '2026-12-21', 10)" for n in range(21)] + [f"('A{n}', '2026-12-22', 10)" for n in range(20)])
+        small = World(self, extra_sql=(*_BAL_SQL, f"INSERT INTO bal VALUES {rows}"), extra_tables=("bal",))
+        _with_balances(small)
+        shown = small.ask("What is the latest balance?")
+        self.assertEqual((shown.message_id, shown.period), (None, ("2026-12-22", "2026-12-23")))
+        note = next(note for note in shown.answer_notes if note.kind == "stock_entities_missing")
+        self.assertEqual(dict(note.values), {"missing": 1, "entities": 21, "day": "2026-12-22"})
+
     def test_today_is_calendar_day_and_names_latest_data_day_when_empty(self) -> None:
         world = World(self)
         out = world.ask("What is AHT today?")
@@ -527,6 +630,22 @@ class EndToEndTests(unittest.TestCase):
         out = today.ask("What is AHT today?")
         self.assertEqual((out.text, out.period), ("Average handle time: 20.00 seconds", ("2026-12-22", "2026-12-23")))
 
+    def test_n9_6_today_over_two_fact_tables_with_rows_today_is_answered_not_no_data(self) -> None:
+        # before n9 the today check could not read two fact tables and said "no data" (MSG-SEM-15) although both have rows today
+        world = World(self, rows=(("R3", "2026-12-22", "Tier1", 5, 100, 10, 20),),
+                      extra_sql=(*_GOALS_SQL, "INSERT INTO goals VALUES ('G1', '2026-12-03', 40), ('G2', '2026-12-22', 10)"),
+                      extra_tables=("goals",))
+        _with_goals(world)
+        out = world.ask("What is attainment today?")
+        self.assertEqual((out.message_id, out.period, out.text), (None, ("2026-12-22", "2026-12-23"), "Attainment: 50.00%"),
+                         world.sql)
+        empty = World(self, extra_sql=(*_GOALS_SQL, "INSERT INTO goals VALUES ('G1', '2026-12-03', 40)"), extra_tables=("goals",))
+        _with_goals(empty)
+        none = empty.ask("What is attainment today?")  # no row today in either table: no data, and the latest day is named
+        self.assertEqual((none.message_id, none.period), ("MSG-SEM-15", ("2026-12-22", "2026-12-23")))
+        note = next(note for note in none.answer_notes if note.kind == "latest_available_day")
+        self.assertEqual(dict(note.values), {"requested_day": "2026-12-22", "latest_day": "2026-12-03"})
+
     def test_partial_period_names_visible_data_range_without_claiming_completeness(self) -> None:
         world = World(self)
         out = world.ask("What is AHT in December 2026?")
@@ -534,6 +653,16 @@ class EndToEndTests(unittest.TestCase):
         note = next(note for note in out.answer_notes if note.kind == "partial_data_range")
         self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-19", {"start": "2026-12-02", "end": "2026-12-03"}))
         self.assertEqual(sum(note.kind == "completeness_unconfirmed" for note in out.answer_notes), 1)
+
+    def test_n9_5_partial_period_uses_the_filters_of_the_number(self) -> None:
+        # Tier2 has rows from 12-01 to 12-31, Tier1 only on 12-02: the Tier1 December figure covers one day. Before n9 the range
+        # was read over the whole table (12-01 to 12-31) and no partial-period note was given
+        world = World(self, rows=(("R3", "2026-12-01", "Tier2", 5, 100, 10, 20), ("R4", "2026-12-31", "Tier2", 5, 100, 10, 20)))
+        out = world.ask("What is AHT in December 2026?", filters=(mg.Filter("team", "Tier1"),))
+        self.assertEqual((out.message_id, out.text), (None, "Average handle time: 90.00 seconds"))
+        note = next((note for note in out.answer_notes if note.kind == "partial_data_range"), None)
+        self.assertIsNotNone(note, out.answer_notes)
+        self.assertEqual(dict(note.values), {"start": "2026-12-02", "end": "2026-12-02"})
 
     def test_ratio_over_threshold_refuses_with_structured_empty_row_counts(self) -> None:
         world = World(self, rows=(("R3", "2026-12-04", "Tier1", 10, None, 10, 20),))
@@ -904,6 +1033,20 @@ class EndToEndTests(unittest.TestCase):
             out = world.ask(question)
             self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-15"), question)
         self.assertEqual(world.ask("What was answered contacts in November 2026?").text, "Answered contacts: 0 contacts")  # SUM = 0
+
+    def test_n9_1_every_division_in_the_formula_gets_the_empty_row_check(self) -> None:
+        # points is empty in 1 of 3 rows (33%, above the 5% setting). The division sits under a minus, a multiplication or ABS:
+        # before n9 only a division at the very top was checked, so these figures were shown without any note
+        extra = (mb.MetricSpec("QA_GAP", "v", "1 - SUM(points) / SUM(possible)", None, ("QA gap",), "", "QA gap"),
+                 mb.MetricSpec("QA_PCT", "v", "SUM(points) / SUM(possible) * 100", None, ("QA points",), "", "QA points"),
+                 mb.MetricSpec("QA_ABS", "v", "ABS(SUM(points) / SUM(possible))", None, ("QA size",), "", "QA size"))
+        world = World(self, rows=(("R3", "2026-12-04", "Tier1", 4, 100, None, 50),), extra_metrics=extra)
+        for question in ("What is QA gap?", "What is QA points?", "What is QA size?"):
+            out = world.ask(question)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), question)
+            note = next((note for note in out.answer_notes if note.kind == "ratio_empty_rows"), None)
+            self.assertIsNotNone(note, question)
+            self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-20", {"numerator": 1, "denominator": 0}), question)
 
     def test_ratio_with_a_small_measurable_empty_share_is_answered_with_structured_counts(self) -> None:
         rows = tuple((f"R{i}", "2026-12-04", "Tier1", 4, 100, None if i == 0 else 25, 50) for i in range(30))

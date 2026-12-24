@@ -51,6 +51,15 @@ MSG_NO_DATA = "MSG-SEM-15"
 MSG_COMPARE_PERIODS = "MSG-SEM-27"
 MSG_WHY_UNSUPPORTED = "MSG-SEM-28"
 MSG_TODAY_EMPTY = "MSG-SEM-29"
+# answer notes (n9); texts the kit does not carry are in the app's own strings file
+MSG_LATEST_AVAILABLE = "MSG-SEM-26"  # {requested_day} {latest_day}
+MSG_ROWS_AFTER_TODAY = "MSG-SEM-32"  # {today}
+MSG_NOT_CHECKABLE = "MSG-SEM-33"
+MSG_LATEST_UNCLEAR = "MSG-SEM-34"
+MSG_STOCK_MISSING = "MSG-SEM-35"  # {missing} {entities} {day}
+MSG_ASK_PREVIOUS_DAY = "MSG-SEM-36"  # {day}
+# outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
+_ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
 MSG_UNCONFIRMED = "MSG-KNW-04"  # {subject}: "... nobody has confirmed it. Ask your admin to confirm it." (nearest kit text)
 _SCOPE, _NO_FILTERS, _ALL_DATES, _DEFAULT_PERIOD = "MSG-SEM-11", "MSG-SEM-12", "MSG-SEM-13", "MSG-SEM-14"
 _ROW_LIMITED = "MSG-SEM-16"
@@ -110,6 +119,14 @@ class AnswerNote:
     kind: str
     values: tuple[tuple[str, object], ...]
     message_id: str
+
+
+@dataclass(frozen=True)
+class _Newest:
+    """The newest day the asked measures have data for (n9 points 2 and 4), with the notes the answer has to show."""
+    status: str
+    day: _dt.date | None = None
+    notes: tuple[AnswerNote, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -216,6 +233,7 @@ class _Call:
     today_requested: bool = False
     latest_day: str | None = None
     group_notes: list[AnswerNote] = field(default_factory=list)
+    probe_notes: list[AnswerNote] = field(default_factory=list)  # n9: notes of the newest-day and stock checks
     # the parts of the question that were recognised, by position (parameter values, names, the period, period phrases, members):
     # everything outside them must be a filler word or sign, else the question is refused (the rest rule, `_rest`)
     consumed: list[tuple[int, int]] = field(default_factory=list)
@@ -228,6 +246,29 @@ Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
 def _unusable(item: Any) -> bool:
     """BL-G5-14: an item the gate emptied or marked unusable (MSG-PRV-01) is left out of every answer."""
     return getattr(item, "usable", True) is False or bool(getattr(item, "unusable_reason", None))
+
+
+def _flag(condition: exp.Expression) -> exp.Expression:
+    """1 for a row that meets the condition, else 0 (summed by the probes)."""
+    return exp.If(this=condition, true=exp.Literal.number(1), false=exp.Literal.number(0))
+
+
+def _filled(ref: exp.Expression | None) -> list[exp.Expression]:
+    """The condition "this measure has a value in the row" (none for a part without a measure column)."""
+    return [] if ref is None else [exp.Not(this=exp.Is(this=ref.copy(), expression=exp.Null()))]
+
+
+def _on_day(time: exp.Expression, day: _dt.date) -> list[exp.Expression]:
+    return [exp.GTE(this=time.copy(), expression=mg._day(day)),
+            exp.LT(this=time.copy(), expression=mg._day(day + _dt.timedelta(days=1)))]
+
+
+def _as_day(value: Any) -> _dt.date | None:
+    return None if value is None else _dt.date.fromisoformat(str(value)[:10])
+
+
+def _count(value: Any) -> int:
+    return 0 if value is None else int(value)
 
 
 def _is_number(value: Any) -> bool:
@@ -464,6 +505,7 @@ class AnswerEngine:
     def _answer(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call,
                 generation: int | None = None) -> Answer:
+        self._tls.probe_rows = {}  # n9: probe rows of THIS answer attempt only
         waiting = self._waiting(ar.REFUSAL, question)  # a measure that waits for the admin's source review (WO-APP5 2): never
         if waiting is not None:  # routed (it is not in the measure list), never "unknown word"; the same text for every user
             raise _Stop(waiting)
@@ -479,6 +521,7 @@ class AnswerEngine:
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
         if first.metrics:
+            self._measure_rights(first, principal_id)  # n9 point 8: before the member read and before any other query
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 try:
                     call.members = tuple(reader(principal_id))
@@ -509,10 +552,22 @@ class AnswerEngine:
         if self._definition_request(question, route):
             route = self._definition_text_route(question, [p.passage_id for p in passages])
         builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
+        if builds:  # n9 point 8: every table and column the plans read (group labels too) before any extra query
+            planned = tuple(dict.fromkeys(r for _, built in builds for r in built.resources))
+            if not planned or not self._gate.check(principal_id, planned).allowed:
+                raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
         if builds and period is None and language.load().asks_for_latest(question):
-            period = self._latest_period(builds, principal_id, filters)
-            if period is None:
-                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+            groups = self._probe_groups(route, builds, principal_id, None, filters)
+            newest = self._newest_day(groups)
+            call.probe_notes.extend(newest.notes)
+            if newest.status == _NO_ROWS:
+                self._no_rows(route, builds, principal_id, None, {})
+                raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(call.probe_notes)))
+            if newest.status != _FOUND or newest.day is None:
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED,
+                                   answer_notes=(*call.probe_notes, self._unchecked_note(newest.status))))
+            self._stock_coverage(route, groups, newest.day, call)
+            period = (newest.day, newest.day + _dt.timedelta(days=1))
             call.latest_day = period[0].isoformat()
             span = (period[0].isoformat(), period[1].isoformat())
             builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
@@ -532,26 +587,26 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=stale))
         scope: dict[str, Any] = {}
         if builds:  # a data answer always states the filters, the period and any row limit the query used
-            data_range = self._partial_data_range(builds, principal_id, period) if period is not None else None
+            data_range = (self._partial_data_range(route, builds, principal_id, period, filters)
+                          if period is not None else None)
             scope = {"filters": tuple(sorted((k, str(v)) for k, v in applied.items())), "period": span, "period_default": default_period,
                      "row_limited": any(built.row_limited for _, built in builds), "data_range": data_range}
             if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
                 raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))  # the row rule lets no row through: never a number, not even 0
         if builds and call.today_requested and period is not None:
-            today = self._today()
-            if self._latest_period(builds, principal_id, filters, exact_day=today) is None:
-                try:
-                    self._rows_visible(route, builds, principal_id, period, scope)
-                except _Stop as stopped:
-                    if stopped.answer.message_id != MSG_NO_DATA:
-                        raise
-                latest = self._latest_period(builds, principal_id, filters)
-                notes = ((AnswerNote("latest_available_day",
-                                     (("requested_day", today.isoformat()),
-                                      ("latest_day", latest[0].isoformat())), "MSG-SEM-26"),)
-                         if latest is not None else ())
-                raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=notes, **scope))
-        answer_notes, empty_share = self._empty_ratio_notes(builds)
+            state = self._rows_state(self._probe_groups(route, builds, principal_id, period, filters))
+            if state == _NOT_CHECKABLE:
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(self._unchecked_note(state),), **scope))
+            if state == _NO_ROWS:
+                self._no_rows(route, builds, principal_id, period, scope)
+                newest = self._newest_day(self._probe_groups(route, builds, principal_id, None, filters))
+                notes = list(newest.notes)
+                if newest.status == _FOUND and newest.day is not None:
+                    notes.insert(0, AnswerNote("latest_available_day", (("requested_day", self._today().isoformat()),
+                                                                       ("latest_day", newest.day.isoformat())), MSG_LATEST_AVAILABLE))
+                raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(notes), **scope))
+        answer_notes, empty_share = self._empty_ratio_notes(builds, self._probe_groups(route, builds, principal_id, period, filters))
+        answer_notes = (*answer_notes, *call.probe_notes)
         has_empty_rows = any(note.kind == "ratio_empty_rows" and any(value for _, value in note.values
                                                                         if isinstance(value, int))
                              for note in answer_notes)
@@ -913,69 +968,186 @@ class AnswerEngine:
 
     # ---- release checks ----------------------------------------------------------------------------------------------------
 
+    def _measure_rights(self, route: ar.Route, principal_id: str) -> None:
+        """n9 point 8: the rights on every table and column the asked measures read, checked BEFORE any query of this answer (the
+        member list, the latest day, today, the data range, the empty rows). The plans are built without reading data; a user
+        without the right gets the same refusal whether the table is empty or filled."""
+        cat = self._catalogue
+        source = cat.source_id
+        resources: list[str] = []
+        for spec in cat.metrics:
+            if spec.metric_id not in route.metrics:
+                continue
+            built = mb.build(spec, cat.model, declared=cat.parameters, overrides=route.parameters, source_id=source,
+                             row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"))
+            resources += built.resources
+        if resources and not self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed:
+            raise _Stop(Answer(route.kind, message_id=pg.MSG_DENIED))
+
     def _row_rules(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str) -> dict[str, Any]:
         """The principal's row rule for every table the measures read (None: the table has no row rule)."""
         source = self._catalogue.source_id
         tables = dict.fromkeys(table for _, built in builds for table in built.certificate.get("home_facts", ()))
         return {table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}") for table in tables}
 
-    def _latest_period(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
-                       filters: Sequence[mg.Filter] = (), exact_day: _dt.date | None = None) -> tuple[_dt.date, _dt.date] | None:
-        """Resolve the latest day under the same principal row rights and member filters as the metric query."""
-        table_names = {name for _, built in builds for name in built.certificate.get("home_facts", ())}
-        if len(table_names) != 1:
-            return None
-        table_name = next(iter(table_names))
-        table = next((item for item in self._catalogue.model.tables if item.name == table_name), None)
-        if table is None or table.time_column is None or table.time_unit != "day":
-            return None
-        source = self._catalogue.source_id
-        row_filter = self._gate.row_filter(principal_id, f"{source}/{table_name.replace('.', '/')}")
-        query = exp.select(exp.Max(this=exp.column(table.time_column)).as_("latest_day")).from_(exp.table_(table_name))
-        if row_filter is not None:
-            query = query.where(row_filter)
-        if exact_day is not None:
-            query = query.where(exp.GTE(this=exp.column(table.time_column), expression=mg._day(exact_day)))
-            query = query.where(exp.LT(this=exp.column(table.time_column),
-                                       expression=mg._day(exact_day + _dt.timedelta(days=1))))
-        for item in filters:
-            dimension = next((dim for dim in self._catalogue.model.dimensions if dim.id == item.dimension), None)
-            if dimension is None or dimension.table != table_name:
-                return None
-            query = query.where(mg.member_filter_predicate(exp.column(dimension.column), item))
-        decision = mg.Decision(True, plan=query, columns=("latest_day",))
-        rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
-        if not rows or rows[0].get("latest_day") is None:
-            return None
-        day = _dt.date.fromisoformat(str(rows[0]["latest_day"])[:10])
-        return day, day + _dt.timedelta(days=1)
+    # ---- probes over the rows of the certified plan (n9) -------------------------------------------------------------------
 
-    def _partial_data_range(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
-                            period: tuple[_dt.date, _dt.date]) -> tuple[str, str] | None:
-        """Report visible outer dates only when a requested daily period is partial; this does not check interior gaps."""
-        table_names = {name for _, built in builds for name in built.certificate.get("home_facts", ())}
-        if not table_names:
-            return None
+    def _probe_groups(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                      period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter]
+                      ) -> list[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]]:
+        """Per asked measure: the rows its certified plan reads for this period, these filters and this user's row rule (None: no
+        certified plan, so nothing about its rows can be said)."""
+        cat = self._catalogue
+        source = cat.source_id
+        return [(spec, mb.probes(spec, cat.model, declared=cat.parameters, overrides=route.parameters, period=period,
+                                 filters=tuple(filters),
+                                 row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}")))
+                for spec, _ in builds]
+
+    def _probe(self, source: mg.ProbeSource, projections: Sequence[tuple[str, exp.Expression]], *,
+               where: Sequence[exp.Expression] = (), group: Sequence[exp.Expression] = ()) -> tuple[dict[str, Any], tuple[str, ...]]:
+        select, columns = source.query(projections, where=where, group=group)
+        return self._probe_rows(select, columns), columns
+
+    def _probe_rows(self, select: exp.Select, columns: Sequence[str]) -> dict[str, Any]:
+        """One probe row; the same probe (two measures over the same rows) is read once per answer."""
+        decision = mg.probe_decision(select, columns)
+        sql = decision.sql(self._connector.dialect)
+        memo = getattr(self._tls, "probe_rows", None)
+        if memo is not None and sql in memo:
+            return dict(memo[sql])
+        rows = self._release(self._connector.execute_query(sql), decision)
+        row = dict(rows[0]) if rows else {}
+        if memo is not None:
+            memo[sql] = row
+        return dict(row)
+
+    def _rows_state(self, groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]]) -> str:
+        """n9 point 6: rows / no rows / can not be checked, over exactly the rows the number reads."""
+        if not groups or any(sources is None for _, sources in groups):
+            return _NOT_CHECKABLE
+        for _, sources in groups:
+            for source in sources or ():
+                row, columns = self._probe(source, [("day_rows", exp.Count(this=exp.Star()))])
+                if _count(row.get(columns[0])):
+                    return _ROWS
+        return _NO_ROWS
+
+    def _newest_day(self, groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]]) -> _Newest:
+        """n9 points 2 and 4: the newest day up to today on which EVERY measure of the asked formulas has a row with a value, under
+        the metric's own filter, the question's filters and the user's row rule. Rows dated after today are never used, only
+        noted; a day on which not every part has data is unclear (refused)."""
+        if not groups or any(sources is None for _, sources in groups):
+            return _Newest(_NOT_CHECKABLE)
+        limit = self._today() + _dt.timedelta(days=1)
+        newest: list[_dt.date] = []
+        parts: list[tuple[mg.ProbeSource, exp.Expression | None]] = []
+        missing = later = False
+        for _, sources in groups:
+            for source in sources or ():
+                if source.time is None:
+                    return _Newest(_NOT_CHECKABLE)
+                refs: list[exp.Expression | None] = [ref for _, ref in source.measures] or [None]
+                projections: list[tuple[str, exp.Expression]] = []
+                for ref in refs:
+                    filled = _filled(ref)
+                    before = exp.and_(exp.LT(this=source.time.copy(), expression=mg._day(limit)), *filled)
+                    after = exp.and_(exp.GTE(this=source.time.copy(), expression=mg._day(limit)), *filled)
+                    projections.append(("latest_day", exp.Max(this=exp.If(this=before, true=source.time.copy(), false=exp.Null()))))
+                    projections.append(("later_rows", exp.Sum(this=_flag(after))))
+                    parts.append((source, ref))
+                row, columns = self._probe(source, projections)
+                for index in range(0, len(columns), 2):
+                    day = _as_day(row.get(columns[index]))
+                    later = later or _count(row.get(columns[index + 1])) > 0
+                    if day is None:
+                        missing = True
+                    else:
+                        newest.append(day)
+        notes = ((AnswerNote("rows_after_today", (("today", self._today().isoformat()),), MSG_ROWS_AFTER_TODAY),)
+                 if later else ())
+        if missing or not newest:
+            return _Newest(_NO_ROWS, notes=notes)
+        day = min(newest)
+        if any(found != day for found in newest):  # the parts' newest days differ: each must have data on the common day
+            for source, ref in parts:
+                assert source.time is not None
+                row, columns = self._probe(source, [("day_rows", exp.Sum(this=_flag(exp.and_(*_on_day(source.time, day),
+                                                                                             *_filled(ref)))))])
+                if not _count(row.get(columns[0])):
+                    return _Newest(_UNCLEAR, notes=notes)
+        return _Newest(_FOUND, day, notes)
+
+    def _stock_coverage(self, route: ar.Route, groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]],
+                        day: _dt.date, call: _Call) -> None:
+        """n9 point 3: a stock on its newest day counts only the entities with a row that day (never carried forward: a closed
+        account would come back). The entities of the data day before that have no row on the newest day are counted and noted
+        ("N of M"); above the empty-value limit no number is given and the day before is offered. Counts only, never names."""
+        limit = float(self._service.engine_setting("answer", "max_empty_value_share"))
+        for _, sources in groups:
+            for source in sources or ():
+                if not source.entities or source.time is None:
+                    continue
+                filled = [condition for _, ref in source.measures for condition in _filled(ref)]
+                before = exp.and_(exp.LT(this=source.time.copy(), expression=mg._day(day)), *filled)
+                row, columns = self._probe(source, [("previous_day", exp.Max(this=exp.If(this=before, true=source.time.copy(),
+                                                                                            false=exp.Null())))])
+                previous = _as_day(row.get(columns[0]))
+                if previous is None:
+                    continue
+                on_previous, on_day = exp.and_(*_on_day(source.time, previous)), exp.and_(*_on_day(source.time, day))
+                inner, (was, now) = source.query(
+                    [("on_previous", exp.Max(this=_flag(on_previous))), ("on_day", exp.Max(this=_flag(on_day)))],
+                    where=[exp.or_(on_previous.copy(), on_day.copy()), *filled], group=source.entities)
+                alias = source.take("entity_days")
+                was_there = exp.EQ(this=exp.column(was, table=alias), expression=exp.Literal.number(1))
+                not_now = exp.EQ(this=exp.column(now, table=alias), expression=exp.Literal.number(0))
+                counted, missed = source.take("entity_rows"), source.take("missing_rows")
+                outer = exp.select(exp.alias_(exp.Sum(this=_flag(was_there)), counted),
+                                   exp.alias_(exp.Sum(this=_flag(exp.and_(was_there.copy(), not_now))), missed)
+                                   ).from_(inner.subquery(alias))
+                found = self._probe_rows(outer, (counted, missed))
+                entities, missing = _count(found.get(counted)), _count(found.get(missed))
+                if not missing or not entities:
+                    continue
+                call.probe_notes.append(AnswerNote("stock_entities_missing", (("missing", missing), ("entities", entities),
+                                                                             ("day", day.isoformat())), MSG_STOCK_MISSING))
+                if missing / entities > limit:
+                    offer = AnswerNote("ask_previous_day", (("day", previous.isoformat()),), MSG_ASK_PREVIOUS_DAY)
+                    raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(*call.probe_notes, offer)))
+
+    def _no_rows(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                 period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:
+        """Before "no data": a row rule that hides every row is the access refusal (it never tells whether hidden rows exist)."""
+        try:
+            self._rows_visible(route, builds, principal_id, period, scope)
+        except _Stop as stopped:
+            if stopped.answer.message_id != MSG_NO_DATA:
+                raise
+
+    @staticmethod
+    def _unchecked_note(status: str) -> AnswerNote:
+        if status == _UNCLEAR:
+            return AnswerNote("latest_day_unclear", (), MSG_LATEST_UNCLEAR)
+        return AnswerNote("check_not_possible", (), MSG_NOT_CHECKABLE)
+
+    def _partial_data_range(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                            period: tuple[_dt.date, _dt.date], filters: Sequence[mg.Filter]) -> tuple[str, str] | None:
+        """Report visible outer dates only when a requested daily period is partial; this does not check interior gaps. n9 point 5:
+        read over exactly the rows the number reads (the question's filters, the metric's own filter, the user's row rule)."""
         ranges: list[tuple[_dt.date, _dt.date]] = []
-        for table_name in sorted(table_names):
-            table = next((item for item in self._catalogue.model.tables if item.name == table_name), None)
-            if table is None or table.time_column is None or table.time_unit != "day":
+        for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
+            if sources is None:
                 return None
-            query = exp.select(exp.Min(this=exp.column(table.time_column)).as_("first_day"),
-                               exp.Max(this=exp.column(table.time_column)).as_("last_day")).from_(exp.table_(table_name))
-            query = query.where(exp.GTE(this=exp.column(table.time_column), expression=mg._day(period[0])))
-            query = query.where(exp.LT(this=exp.column(table.time_column), expression=mg._day(period[1])))
-            row_filter = self._gate.row_filter(
-                principal_id, f"{self._catalogue.source_id}/{table_name.replace('.', '/')}"
-            )
-            if row_filter is not None:
-                query = query.where(row_filter)
-            decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("first_day", "last_day"))
-            rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
-            if not rows or rows[0].get("first_day") is None or rows[0].get("last_day") is None:
-                continue
-            ranges.append((_dt.date.fromisoformat(str(rows[0]["first_day"])[:10]),
-                           _dt.date.fromisoformat(str(rows[0]["last_day"])[:10])))
+            for source in sources:
+                if source.time is None:
+                    return None
+                row, columns = self._probe(source, [("first_day", exp.Min(this=source.time.copy())),
+                                                    ("last_day", exp.Max(this=source.time.copy()))])
+                first, last = _as_day(row.get(columns[0])), _as_day(row.get(columns[1]))
+                if first is None or last is None:
+                    continue
+                ranges.append((first, last))
         if not ranges:
             return None
         first = max(item[0] for item in ranges)
@@ -984,71 +1156,57 @@ class AnswerEngine:
             return None
         return first.isoformat(), last.isoformat()
 
-    def _empty_ratio_notes(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[tuple[AnswerNote, ...], float | None]:
-        """Count NULL-bearing rows on each ratio side only when one fact table makes the count measurable."""
+    def _empty_ratio_notes(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]],
+                           groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]] | None = None
+                           ) -> tuple[tuple[AnswerNote, ...], float | None]:
+        """n9 point 1: EVERY division of the formula, wherever it stands (under a minus, a multiplication, ABS, a CASE ...), gets
+        the count of rows with an empty value on its numerator and on its denominator side, over the rows the number reads (one
+        function for all; the same note and limit as before). A side over two fact tables adds the counts of both. No probe of
+        the certified plan: the counts are "not measured", never 0."""
         notes: list[AnswerNote] = []
         largest_share = 0.0
         measures = {item.id: item for item in self._catalogue.model.measures}
         dimensions = tuple(item.id for item in self._catalogue.model.dimensions)
-        for spec, built in builds:
+        by_spec = {id(spec): sources for spec, sources in groups} if groups is not None else {}
+        for spec, _ in builds:
             checked = fa.check_formula(spec.formula, measures=measures, dimensions=dimensions, where=spec.where,
                                        parameters=self._catalogue.parameters, parameter_values=self._catalogue.parameters)
-            tree = checked.ast
-            if tree is None or tree.get("t") != "div":
+            divisions = [node for node in mg._walk_nodes(checked.ast) if node.get("t") == "div"] if checked.ast is not None else []
+            if not divisions:
                 continue
-            if len(built.certificate.get("home_facts", ())) != 1:
+            sources = by_spec.get(id(spec))
+            if sources is None:
                 notes.append(AnswerNote("ratio_empty_rows_not_measured", (("metric", spec.metric_id),), "MSG-SEM-21"))
                 return tuple(notes), None
-            side_counts: list[int | None] = []
-            for side in tree.get("a", ()):
-                names: set[str] = set()
-
-                def collect(node: object) -> None:
-                    if isinstance(node, dict):
-                        if node.get("t") == "col" and node.get("n") in measures:
-                            names.add(str(node["n"]))
-                        for child in node.values():
-                            if isinstance(child, (dict, list, tuple)):
-                                collect(child)
-                    elif isinstance(node, (list, tuple)):
-                        for child in node:
-                            collect(child)
-
-                collect(side)
-                columns = [measures[name].column for name in sorted(names)]
-                if not columns or built.decision.plan is None:
-                    side_counts.append(None)
+            seen: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+            for node in divisions:
+                sides = tuple(tuple(sorted({n for n in mg._names(side) if n in measures})) for side in node.get("a", ())[:2])
+                if len(sides) != 2 or sides in seen:
                     continue
-                query = built.decision.plan.copy()
-                source_columns = [next((item.copy() for item in query.find_all(exp.Column)
-                                        if item.name.casefold() == column.casefold()), None) for column in columns]
-                nulls: list[exp.Expression] = []
-                for found in source_columns:
-                    if found is None:
-                        continue
-                    nulls.append(exp.Is(this=found, expression=exp.Null()))
-                if not nulls:
-                    side_counts.append(None)
-                    continue
-                condition = nulls[0]
-                for empty in nulls[1:]:
-                    condition = exp.Or(this=condition, expression=empty)
-                empty_flag = exp.If(this=condition, true=exp.Literal.number(1), false=exp.Literal.number(0))
-                query.set("expressions", [exp.Count(this=exp.Star()).as_("total_rows"),
-                                           exp.Sum(this=empty_flag).as_("empty_rows")])
-                query.set("group", None)
-                query.set("having", None)
-                decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("total_rows", "empty_rows"))
-                rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
-                total_rows = int(rows[0]["total_rows"]) if rows and rows[0].get("total_rows") is not None else 0
-                count = int(rows[0]["empty_rows"]) if rows and rows[0].get("empty_rows") is not None else 0
-                side_counts.append(count)
-                if total_rows:
-                    largest_share = max(largest_share, count / total_rows)
-            if len(side_counts) == 2 and any(count for count in side_counts if count is not None):
-                notes.append(AnswerNote("ratio_empty_rows", (("numerator", side_counts[0]), ("denominator", side_counts[1])),
-                                        "MSG-SEM-20"))
+                seen.add(sides)  # type: ignore[arg-type]
+                counts = []
+                for names in sides:
+                    empty, total = self._empty_rows(sources, names)
+                    counts.append(empty)
+                    if total:
+                        largest_share = max(largest_share, empty / total)
+                if any(counts):
+                    notes.append(AnswerNote("ratio_empty_rows", (("numerator", counts[0]), ("denominator", counts[1])),
+                                            "MSG-SEM-20"))
         return tuple(notes), largest_share
+
+    def _empty_rows(self, sources: Sequence[mg.ProbeSource], names: Sequence[str]) -> tuple[int, int]:
+        """(rows with an empty value in any of these measures, rows read) over the sources that hold them."""
+        empty = total = 0
+        for source in sources:
+            refs = [ref for measure, ref in source.measures if measure in names]
+            if not refs:
+                continue
+            condition = exp.or_(*[exp.Is(this=ref.copy(), expression=exp.Null()) for ref in refs])
+            row, columns = self._probe(source, [("total_rows", exp.Count(this=exp.Star())), ("empty_rows", exp.Sum(this=_flag(condition)))])
+            total += _count(row.get(columns[0]))
+            empty += _count(row.get(columns[1]))
+        return empty, total
 
     def _rows_visible(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                       period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:
