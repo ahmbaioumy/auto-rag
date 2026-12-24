@@ -4,9 +4,9 @@ The app runs as its own process (`python -m autorag.app_main`) on 127.0.0.1 over
 does the first-run page, sign-in, password change and the questions. Every shown number is compared with handwritten SQL run
 here, separately from the app. No test doubles, no TestClient, no added or changed browser headers.
 
-Two things have no way in the product and are done here by hand (both are written into results.json as faults):
-  * `app_main` reads no admin settings file, so the settings are merged into the kit default.yaml of THIS throwaway checkout;
-  * there is no page or command to create a normal user and grant rights, so the product's own AuthStore is called.
+The normal user and the rights are made on the administrator's pages. One thing has no way in the product and is done here
+by hand (written into results.json as a fault):
+  * `app_main` reads no admin settings file, so the settings are merged into the kit default.yaml of THIS throwaway checkout.
 
 Usage: python scripts/web/real_start.py <out_dir>     (exit 0 = everything works and all comparisons agree)
 """
@@ -241,24 +241,23 @@ class App:
                 self.proc.kill()
 
 
-def add_plain_user(password: str) -> None:
-    """No page or command for this exists: the product's own AuthStore on the app's own files and vault."""
-    from autorag import app_main
-    from autorag.engine.audit import AuditStore
-    from autorag.engine.auth_store import AuthStore, KeyringVault
-    from autorag.engine.config import ConfigService
-
-    svc = ConfigService()
-    cfg = svc.load()
-    root = app_main.app_root(svc)
-    logs = app_main._under(root, cfg.get("logging.folder"))  # noqa: SLF001
-    keys = KeyringVault(str(svc.engine_setting("g9_security", "keyring_service")))
-    store = AuthStore(root / str(svc.engine_setting("app_main", "auth_file")), cfg, config_service=svc,
-                      codec=app_main._codec(keys, cfg, svc), audit_store=AuditStore(logs / str(svc.engine_setting("app_main", "audit_file"))),  # noqa: SLF001
-                      ledger_vault=keys)
-    store.ensure_role(ROLE)
-    store.create_user(PLAIN_USER, password, roles=(ROLE,), must_change=True)
-    store.grant_resource(ROLE, [f"{SOURCE_ID}/{table}" for table in GRANTED])
+def add_plain_user(page, url: str, password: str, submit) -> None:
+    """The administrator's own pages, as a person does it: role, user with a temporary password, then the table boxes."""
+    page.goto(url + "/admin/users")
+    role_form = "form[action='/admin/roles/create']"
+    page.fill(role_form + " input[name=role]", ROLE)
+    submit(page, role_form + " button[type=submit]")
+    user_form = "form[action='/admin/users/create']"
+    page.fill(user_form + " input[name=username]", PLAIN_USER)
+    page.select_option(user_form + " select[name=role]", ROLE)
+    page.fill(user_form + " input[name=temporary_password]", password)
+    submit(page, user_form + " button[type=submit]")
+    rights = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{ROLE}']"))
+    for table in GRANTED:
+        rights.locator(f"input[type=checkbox][name='r:{SOURCE_ID}/{table}']").check()
+    with page.expect_navigation():
+        rights.locator("button[type=submit]").click()
+    page.wait_for_load_state("load")
 
 
 def network_block() -> str:
@@ -445,10 +444,10 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             return {"status": status, "answer": page.locator("body").inner_text()[:400], "message_id": "", "all": page.content(),
                     "seconds": round(time.monotonic() - began, 2), "card": True}
         seconds = round(time.monotonic() - began, 2)
-        ident = article.locator(".message-id code")
+        ident = article.locator(".message-id code")  # inside a folded block: read the text, not what is painted
         whole = article.inner_text()
-        return {"status": status, "answer": article.locator("h2 + p").first.inner_text(), "seconds": seconds, "card": False,
-                "message_id": ident.inner_text() if ident.count() else "", "all": whole.split("\n", 1)[-1]}
+        return {"status": status, "answer": article.locator(".answer-text, .answer-table").first.inner_text(), "seconds": seconds, "card": False,
+                "message_id": ident.text_content().strip() if ident.count() else "", "all": whole.split("\n", 1)[-1]}
 
     def sql(statement: str) -> list[tuple]:
         with sqlite3.connect(database) as conn:
@@ -510,10 +509,10 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
         watch(user)
         step = "create normal user and grant rights"
         try:
-            add_plain_user(passwords["first"])
-            run.step(step, True, "by the AuthStore library: " + ", ".join(GRANTED))
-            run.fault(step, "no page or command exists to create a user or grant rights; AuthStore was called by the script",
-                      "autorag/ui/server.py:352")
+            add_plain_user(page, url, passwords["first"], submit)
+            shot(page, "02b-admin-users")
+            run.step(step, page.url.endswith("/admin/users") and PLAIN_USER in page.inner_text("table"),
+                     "on the admin pages: " + ", ".join(GRANTED))
             step = "normal user sign-in and password change"
             sign_in(user, PLAIN_USER, passwords["first"])
             shot(user, "03-password-change")
@@ -523,10 +522,10 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             user.fill("#confirm", passwords["chosen"])
             submit(user, "button[type=submit]")
             note = user.url
-            if user.url.endswith("/login"):  # the change ends every session: sign in again, as a person would
+            if "/login" in user.url:  # the change ends every session: the page says so, then sign in again as a person would
                 shot(user, "03b-after-password-change")
-                run.fault(step, "after the password change the sign-in page is shown again without any message; the script signed "
-                          "in with the new password", "autorag/ui/server.py:455")
+                said = user.inner_text("body")
+                run.step("the sign-in page says the password was changed", "Your password was changed." in said, said[:200])
                 sign_in(user, PLAIN_USER, passwords["chosen"])
                 note = "signed in again with the new password, then " + user.url
             run.step(step, user.url.endswith("/chat"), note)

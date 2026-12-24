@@ -278,7 +278,7 @@ def _local_time(config: Any, value: str) -> str:
     if moment is None:
         return value
     local = moment.astimezone() if moment.tzinfo else moment
-    return _text(config, "UI-DATE-TIME", date=_readable_days(config, local.date().isoformat()), time=local.strftime("%H:%M"))
+    return _text(config, "UI-DATE-TIME", date=_readable_days(config, local.date().isoformat()), time=local.strftime(_text(config, "UI-TIME")))
 
 
 def _grouped(number: str) -> str:
