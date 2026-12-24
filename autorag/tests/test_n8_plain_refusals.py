@@ -1,4 +1,4 @@
-﻿"""N8 user-facing refusal reasons and permission-aware measure suggestions."""
+"""N8 user-facing refusal reasons and permission-aware measure suggestions."""
 
 from __future__ import annotations
 

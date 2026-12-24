@@ -23,7 +23,8 @@ class Fix5AuditTests(unittest.TestCase):
             world = World(self)
             answer = world.ask(question)
             self.assertEqual((answer.text, answer.message_id, world.sql, world.cache_calls),
-                             ("", ae.MSG_BREAKDOWN if question.startswith("Which team") else "MSG-SEM-01", [], []), question)
+                             ("", ae.MSG_BREAKDOWN if question.startswith("Which team")
+                              else ae.MSG_COMPARE_PERIODS if " and " in question else "MSG-SEM-01", [], []), question)
 
         second_measure = World(self, extra_metrics=(mb.MetricSpec("OTHER", "v", "SUM(answered)", None, ("other measure",), "count", "Other"),))
         answer = second_measure.ask("AHT for other measure")

@@ -1,4 +1,4 @@
-﻿"""N7 regressions: calendar quarters, named days, and measure-name breakdown masking."""
+"""N7 regressions: calendar quarters, named days, and measure-name breakdown masking."""
 
 from __future__ import annotations
 

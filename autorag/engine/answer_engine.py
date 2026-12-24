@@ -1119,7 +1119,7 @@ class AnswerEngine:
         spans += [match.span() for match in years]
         if sum(bool(x) for x in (days or named_days, year_months, quarters, months, years)) > 1 or len([*days, *named_days]) > 2 \
                 or len(year_months) > 1 or len(quarters) > 1 or len(months) > 1 or len(years) > 1:
-            raise _Stop(Answer(kind, message_id=self._two_periods(text)))
+            raise _Stop(Answer(kind, message_id=self._two_periods(text, spans)))
         if named_days:
             spans = sorted(spans)
             ordered_days = list(zip((match.span() for match in _ISO_DAY.finditer(text)), days))
@@ -1131,7 +1131,7 @@ class AnswerEngine:
         # missing: refused, never read as the single period.
         if len(days) == 2:
             if not self._range_form(text, spans[0], spans[1]):
-                raise _Stop(Answer(kind, message_id=self._two_periods(text)))
+                raise _Stop(Answer(kind, message_id=self._two_periods(text, spans)))
         elif any(self._half_range(text, start) for start, _ in spans):
             raise refuse
         try:  # a year outside the calendar ("in 0000", "December 9999", "2026-13") is refused, never a crash
@@ -1733,7 +1733,8 @@ class AnswerEngine:
         lang = language.load()
         if _asks_why(question):
             raise _Stop(Answer(route.kind, message_id=MSG_WHY_UNSUPPORTED))
-        measure_spans = language.phrase_spans(question, names)
+        grouping = rf"(?<!\w)(?:{lang.alternatives(lang.grouping_words)})(?!\w)"
+        measure_spans = language.phrase_spans(question, [name for name in names if re.search(grouping, name, re.IGNORECASE)])
         asks_breakdown = lang.asks_for_breakdown(language.blank(question, measure_spans), self._dimension_words())
         if asks_breakdown and (not call.group_by or rest.words):
             raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))
@@ -1933,9 +1934,16 @@ class AnswerEngine:
         return claims
 
     @staticmethod
-    def _two_periods(text: str) -> str:
-        """Why a question with two periods is refused: a why question is told that reasons cannot be explained yet."""
-        return MSG_WHY_UNSUPPORTED if _asks_why(text) else MSG_COMPARE_PERIODS
+    def _two_periods(text: str, spans: Sequence[tuple[int, int]]) -> str:
+        """The reason given for two periods, only as far as it is known: a why question is told that reasons cannot be explained
+        yet; two periods joined by a word ("March and April") are a comparison; anything else (a dash, a slash) keeps the general
+        text."""
+        lang = language.load()
+        if _asks_why(text):
+            return MSG_WHY_UNSUPPORTED
+        first, second = (sorted(spans) + [(0, 0), (0, 0)])[:2]
+        joined = re.search(rf"(?<!\w)(?:{lang.alternatives(lang.joiner_words)})(?!\w)", text[first[1]:second[0]], re.IGNORECASE)
+        return MSG_COMPARE_PERIODS if joined else av.MSG_REFUSED
 
     def _group_row_count(self, built: mb.Built) -> int:
         """Count the complete grouped answer in SQL so a capped result can be labelled as partial."""
