@@ -40,6 +40,7 @@ _STEP_ORDER = ("thought", "tool", "args")  # the order the model writes them in:
 _STEP_KEYS = frozenset(_STEP_ORDER)
 _PROMPT_KEY = "loop_system_prompt"
 _SCHEMA_NAME = "loop_step"
+_LOOP_RETRY_LIMIT = 1
 MSG_NUMBER, MSG_LIMIT, MSG_STOPPED, MSG_UNKNOWN_REF = "MSG-LOOP-01", "MSG-LOOP-02", "MSG-LOOP-03", "MSG-LOOP-04"
 MSG_CLAIM, MSG_NO_DOCS, MSG_BAD_STEP, MSG_TABLE = "MSG-LOOP-05", "MSG-LOOP-06", "MSG-LOOP-07", "MSG-LOOP-08"
 MSG_PERIODS, MSG_NEWEST, MSG_ALL_ASSUMED = "MSG-LOOP-14", "MSG-LOOP-15", "MSG-LOOP-16"
@@ -121,7 +122,7 @@ class AdapterLoopModel:
         result = self._adapter.complete_json(
             transcript, set(_STEP_KEYS), system_prompt=system, schema_name=_SCHEMA_NAME, deadline=deadline,
             call_timeout_sec=None if deadline is None else max(0.0, deadline - time.monotonic()),
-            retry_note=lambda why: _message(MSG_BAD_STEP, why=why), schema=schema,
+            retry_note=lambda why: _message(MSG_BAD_STEP, why=why), retry_limit=_LOOP_RETRY_LIMIT, schema=schema,
             max_tokens=max_tokens, template_args=self._template_args,
             trace=self._trace)
         return result["parsed"]

@@ -358,11 +358,18 @@ class Toolbox:
         spec = next((m for m in self.cat.metrics if m.metric_id == wanted), None)
         if spec is None:
             raise ToolError(WHY_UNKNOWN_MEASURE)
+        # Apply the same dependency and policy check before any tool reveals a
+        # measure's metadata or accepts it as an input. The execution path checks
+        # again immediately before reading, so rights changes between calls apply.
+        self._plan(spec, Period(self.s.today, self.s.today + _dt.timedelta(days=1), "day"), (), check_freshness=False)
         return spec
 
     def _dimension(self, raw: Any) -> mg.Dimension:
         found = next((d for d in self.cat.model.dimensions if d.id == raw), None)
-        if found is None:
+        if found is None or not self.e._gate.check(  # noqa: SLF001
+            self.s.principal_id,
+            (f"{self.cat.source_id}/{found.table.replace('.', '/')}/{found.column}",),
+        ).allowed:
             raise ToolError(WHY_UNKNOWN_DIMENSION)
         return found
 
@@ -405,18 +412,19 @@ class Toolbox:
         return self.e._release(connector.execute_query(decision.sql(connector.dialect)), decision)  # noqa: SLF001
 
     def _plan(self, spec: mb.MetricSpec, period: Period, filters: tuple[mg.Filter, ...],
-              group_by: tuple[str, ...] = ()) -> mb.Built:
+              group_by: tuple[str, ...] = (), *, check_freshness: bool = True) -> mb.Built:
         built = mb.build(spec, self.cat.model, declared=self.cat.parameters, overrides={}, period=period.bounds, group_by=group_by,
                          filters=filters, source_id=self.cat.source_id, row_filter=self._row_filter)
+        if not self.e._gate.check(self.s.principal_id, built.resources).allowed:  # noqa: SLF001
+            raise ToolError(WHY_UNKNOWN_MEASURE)
         if not built.decision.allowed:
             raise ToolError(built.decision.message_id or WHY_CANNOT_PLAN, built.decision.message)
-        if not self.e._gate.check(self.s.principal_id, built.resources).allowed:  # noqa: SLF001
-            raise ToolError(pg.MSG_DENIED, _message(pg.MSG_DENIED))
         if any(pg.lets_no_row(rows) for rows in self.e._row_rules([(spec, built)], self.s.principal_id).values()):  # noqa: SLF001
             raise ToolError(pg.MSG_DENIED, _message(pg.MSG_DENIED))  # the row rule lets no row through: never a number, not even 0
-        stale = self.e._stale(self.s.handoff)  # noqa: SLF001
-        if stale is not None:
-            raise ToolError(stale, _message(stale))
+        if check_freshness:
+            stale = self.e._stale(self.s.handoff)  # noqa: SLF001
+            if stale is not None:
+                raise ToolError(stale, _message(stale))
         return built
 
     def _run(self, spec: mb.MetricSpec, period: Period, filters: tuple[mg.Filter, ...],
@@ -510,13 +518,30 @@ class Toolbox:
             folded = " ".join(names).casefold()
             return any(w in folded for w in words)
 
+        visible_metrics: list[mb.MetricSpec] = []
+        for metric in self.cat.metrics:
+            try:
+                self._spec({"measure": metric.metric_id})
+            except ToolError as error:
+                if error.why in (WHY_UNKNOWN_MEASURE, pg.MSG_DENIED):
+                    continue
+                raise
+            visible_metrics.append(metric)
+        visible_dimensions: list[mg.Dimension] = []
+        for dimension in self.cat.model.dimensions:
+            try:
+                visible_dimensions.append(self._dimension(dimension.id))
+            except ToolError:
+                continue
+        visible_dimension_ids = {dimension.id for dimension in visible_dimensions}
         measures = [{"id": m.metric_id, "name": self.e._clean(m.name), "unit": m.unit}  # noqa: SLF001
-                    for m in self.cat.metrics if hit(m.metric_id, m.name, *m.aliases)]
+                    for m in visible_metrics if hit(m.metric_id, m.name, *m.aliases)]
         dimensions = [{"id": d.id, "words": [self.e._clean(w) for w in self.cat.dimension_aliases.get(d.id, ())]}  # noqa: SLF001
-                      for d in self.cat.model.dimensions if hit(d.id, *self.cat.dimension_aliases.get(d.id, ()))]
-        members = [{"dimension": d, "member": v} for d, v in self.s.members if hit(v)][:limit]
+                      for d in visible_dimensions if hit(d.id, *self.cat.dimension_aliases.get(d.id, ()))]
+        members = [{"dimension": d, "member": v} for d, v in self.s.members
+                   if d in visible_dimension_ids and hit(v)][:limit]
         return {"measures": measures, "dimensions": dimensions, "members": members,
-                "all_measures": [m.metric_id for m in self.cat.metrics], "all_dimensions": [d.id for d in self.cat.model.dimensions]}
+                "all_measures": [m.metric_id for m in visible_metrics], "all_dimensions": sorted(visible_dimension_ids)}
 
     def query(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
         spec, period, filters = self._spec(args), self._period(args.get("period")), self._filters(args.get("filters"))

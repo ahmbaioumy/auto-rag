@@ -166,6 +166,92 @@ def _cell(result: al.LoopResult, ref_prefix: str = "") -> list[lt.Cell]:
 
 
 class HappyPathTests(unittest.TestCase):
+    def test_loop_catalogue_hides_measure_whose_column_right_is_denied(self) -> None:
+        w = World(self)
+        denied = pg.Rule("analyst", "src/obs/points", pg.Effect.DENY)
+        w.policy.change(rules=(*w.policy.state.rules, denied))
+        handoff = w.entry.prepare("QA score", "ann")
+        session = lt.ToolSession(w.engine, "ann", handoff, _TODAY, 0, 20, members=(("site", "East"),))
+        toolbox = lt.Toolbox(session)
+
+        found = toolbox.run("find", {"text": "QA"})["data"]
+        self.assertEqual(found["measures"], [])
+        self.assertNotIn("QA", found["all_measures"])
+        with self.assertRaises(lt.ToolError) as explain:
+            toolbox.run("explain", {"measure": "QA"})
+        with self.assertRaises(lt.ToolError) as absent:
+            toolbox.run("explain", {"measure": "DOES_NOT_EXIST"})
+        with self.assertRaises(lt.ToolError) as near_name:
+            toolbox.run("explain", {"measure": "QAX"})
+        self.assertEqual(explain.exception.why, absent.exception.why)
+        self.assertEqual(explain.exception.text, absent.exception.text)
+        self.assertEqual(explain.exception.why, near_name.exception.why)
+        self.assertEqual(explain.exception.text, near_name.exception.text)
+
+        admin = pg.Principal("admin", roles=("admin",))
+        rules = (*w.policy.state.rules, pg.Rule("admin", "src/obs", pg.Effect.ALLOW))
+        w.policy.change(principals={**w.policy.state.principals, "admin": admin}, rules=rules)
+        admin_handoff = w.entry.prepare("QA score", "admin")
+        admin_tools = lt.Toolbox(lt.ToolSession(w.engine, "admin", admin_handoff, _TODAY, 0, 20,
+                                                members=(("site", "East"),)))
+        self.assertEqual(admin_tools.run("find", {"text": "QA"})["data"]["measures"][0]["id"], "QA")
+        self.assertEqual(admin_tools.run("explain", {"measure": "QA"})["data"]["measure"], "QA")
+
+    def test_find_hides_dimension_and_members_when_column_right_is_denied(self) -> None:
+        w = World(self)
+        denied = pg.Rule("analyst", "src/obs/site", pg.Effect.DENY)
+        w.policy.change(rules=(*w.policy.state.rules, denied))
+        handoff = w.entry.prepare("site", "ann")
+        toolbox = lt.Toolbox(lt.ToolSession(w.engine, "ann", handoff, _TODAY, 0, 20,
+                                            members=(("site", "East"),)))
+        found = toolbox.run("find", {"text": "East site"})["data"]
+        self.assertEqual(found["dimensions"], [])
+        self.assertEqual(found["members"], [])
+        self.assertEqual(found["all_dimensions"], [])
+
+    def test_loop_tool_rights_are_rechecked_after_access_is_withdrawn(self) -> None:
+        w = World(self)
+        handoff = w.entry.prepare("QA score", "ann")
+        session = lt.ToolSession(w.engine, "ann", handoff, _TODAY, 0, 20, members=(("site", "East"),))
+        toolbox = lt.Toolbox(session)
+        self.assertEqual(toolbox.run("explain", {"measure": "QA"})["data"]["measure"], "QA")
+        denied = pg.Rule("analyst", "src/obs/points", pg.Effect.DENY)
+        w.policy.change(rules=(*w.policy.state.rules, denied))
+        with self.assertRaises(lt.ToolError) as error:
+            toolbox.run("explain", {"measure": "QA"})
+        self.assertEqual(error.exception.why, lt.WHY_UNKNOWN_MEASURE)
+
+    def test_every_registered_tool_keeps_denied_measure_hidden(self) -> None:
+        w = World(self)
+        denied = pg.Rule("analyst", "src/obs/answered", pg.Effect.DENY)
+        w.policy.change(rules=(*w.policy.state.rules, denied))
+        handoff = w.entry.prepare("answered contacts", "ann")
+        session = lt.ToolSession(w.engine, "ann", handoff, _TODAY, 0, 20, members=(("site", "East"),))
+        toolbox = lt.Toolbox(session)
+        calls: dict[str, dict[str, Any]] = {
+            "find": {"text": "answered contacts"},
+            "query": {"measure": "ANSWERED", "period": "2026-12-01"},
+            "compare": {"measure": "ANSWERED", "period": "2026-12-01", "compare_to": "2026-12-02"},
+            "trend": {"measure": "ANSWERED", "period": "2026-12-01", "unit": "day"},
+            "breakdown": {"measure": "ANSWERED", "period": "2026-12-01", "dimension": "site"},
+            "explain": {"measure": "ANSWERED"},
+            "search_documents": {"text": "QA"},
+        }
+        self.assertEqual(set(calls), set(toolbox.tools))
+        for name, args in calls.items():
+            with self.subTest(tool=name):
+                if name == "find":
+                    result = toolbox.run(name, args)
+                    self.assertNotIn("answered", json.dumps(result["data"]).casefold())
+                elif name == "search_documents":
+                    result = toolbox.run(name, args)
+                    self.assertNotIn("answered contacts", json.dumps(result["data"]).casefold())
+                else:
+                    with self.assertRaises(lt.ToolError) as error:
+                        toolbox.run(name, args)
+                    self.assertEqual(error.exception.why, lt.WHY_UNKNOWN_MEASURE)
+                    self.assertEqual(error.exception.text, lt.ToolError(lt.WHY_UNKNOWN_MEASURE).text)
+
     def test_code_writes_the_figure_with_measure_scope_and_period(self) -> None:
         w = World(self)
         model = Scripted(step("query", measure="ANSWERED", period="2026-12-01"), step("finish", text="Answered contacts: {r1.1}."))

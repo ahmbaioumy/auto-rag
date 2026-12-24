@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import time
 import unittest
+from dataclasses import replace
 from typing import Any
 from unittest import mock
 
@@ -82,6 +83,26 @@ class TimeTests(unittest.TestCase):
         self.assertEqual(len(server.payloads[0]["messages"]), 2)
         self.assertIn(get_message("MSG-LOOP-07", why="x").split("x")[0], server.payloads[1]["messages"][-1]["content"])
         self.assertEqual(server.payloads[1]["messages"][-2], {"role": "assistant", "content": "not json"})
+
+    def test_loop_repeats_once_for_each_configured_retry_value(self) -> None:
+        for configured in (0, 1, 3):
+            with self.subTest(configured=configured):
+                server = Server("bad one", "bad two", "bad three", "bad four")
+                _, adapter = adapter_for(self, server)
+                adapter.swap_slot(replace(adapter.slot, malformed_output_retries=configured))
+                with self.assertRaises(ModelAdapterError):
+                    ask(al.AdapterLoopModel(adapter))
+                self.assertEqual(len(server.payloads), 2)
+
+    def test_non_loop_callers_keep_configured_retry_value(self) -> None:
+        for configured in (0, 1, 3):
+            with self.subTest(configured=configured):
+                server = Server("bad one", "bad two", "bad three", "bad four")
+                _, adapter = adapter_for(self, server)
+                adapter.swap_slot(replace(adapter.slot, malformed_output_retries=configured))
+                with self.assertRaises(ModelAdapterError):
+                    adapter.complete_json("ordinary caller", {"tool"})
+                self.assertEqual(len(server.payloads), 1 + configured)
 
 
 if __name__ == "__main__":
