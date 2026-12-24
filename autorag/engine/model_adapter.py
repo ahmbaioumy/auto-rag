@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import socket
@@ -371,15 +372,10 @@ class LocalModelAdapter:
         err_cls: type[ModelStoppedError] = ModelCancelledError if reason == "cancelled" else ModelDeadlineError
         mid = err_cls.message_id
         details = {"slot_name": self._slot.slot_name, "reason": reason}
-        if reason == "deadline_exceeded":
-            threading.Thread(
-                target=self._record_audit,
-                kwargs={"kind": "model_refusal", "rule_id": mid, "port": port, "details": details},
-                name="model-deadline-audit",
-                daemon=True,
-            ).start()
-        else:
+        try:
             self._record_audit(kind="model_refusal", rule_id=mid, port=port, details=details)
+        except Exception:
+            logging.getLogger(__name__).exception("Model refusal audit write failed")
         text = self._deadline_error_text if reason == "deadline_exceeded" else f"{mid}: {self.config_service.get_message(mid)}"
         return err_cls(text)
 
