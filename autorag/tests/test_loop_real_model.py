@@ -87,6 +87,7 @@ class RealModelLoopTests(unittest.TestCase):
         for statement in sorted(statements, key=len, reverse=True):
             prose = prose.replace(statement, " ")
         prose = prose.replace(get_message("MSG-LOOP-08"), " ").replace(_INJECTION, " ")  # a member name is data, not a figure
+        prose = prose.replace("[D-1]", " ")  # the World's only document: a cited passage id is no figure
         tools = [f"{e.get('tool')}:{e.get('status')}" for e in w.events() if e["kind"] == "loop_tool_call"]
         worded = out.message_id is None and bool(result.cells)
         invented = bool(re.search(r"\d", prose))
