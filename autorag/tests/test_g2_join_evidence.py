@@ -173,6 +173,25 @@ class WholeColumnDecisionTests(unittest.TestCase):
         group = next(g for g in evidence.question_groups if g.get("parent_table") == "region" and any(tuple(c["columns"]) == ("away_id",) for c in g["child_columns"]))
         self.assertEqual({tuple(c["columns"]) for c in group["child_columns"]}, {("home_region_id",), ("away_id",)})
 
+    def _two_roles(self, declared: bool) -> je.JoinEvidence:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        keys = (", FOREIGN KEY(home_team_id) REFERENCES team(team_id), FOREIGN KEY(away_team_id) REFERENCES team(team_id)"
+                if declared else "")
+        sql = ["CREATE TABLE team (team_id INTEGER PRIMARY KEY)",
+               f"CREATE TABLE game (game_id INTEGER PRIMARY KEY, home_team_id INTEGER, away_team_id INTEGER{keys})",
+               *_inserts("team", [(value * 97,) for value in range(1, 31)]),  # sparse numbers: a match by chance is unlikely
+               *_inserts("game", [(i + 1, ((i % 30) + 1) * 97, (((i + 7) % 30) + 1) * 97) for i in range(90)])]
+        return _propose(_mini_world(tmp.name, sql), _with_min_rows(_cfg(), 3))[1]
+
+    def test_two_role_columns_to_the_same_parent_are_each_judged_on_their_own_evidence(self) -> None:
+        for declared in (False, True):
+            with self.subTest(declared=declared):
+                edges = _by_key(self._two_roles(declared))
+                for column in ("home_team_id", "away_team_id"):
+                    edge = edges[("game", (column,), "team", ("team_id",))]
+                    self.assertTrue(edge.accepted, (column, edge.corroboration_flags))
+
     def test_undeclared_self_reference_is_question_only_even_with_matching_rows(self) -> None:
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)

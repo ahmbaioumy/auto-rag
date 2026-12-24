@@ -225,6 +225,19 @@ class Rule8SeveralPathsTests(unittest.TestCase):
             self.assertEqual((out.allowed, out.reason, out.message_id), (False, mg.REASON_AMBIGUOUS, mg.MSG_PATH_AMBIGUOUS))
             self.assertIn("f.d_id -> d.d_id", dict(out.details)["first_links"])
 
+    def test_two_live_roles_are_never_chosen_silently_until_the_admin_keeps_one(self) -> None:
+        tables = [_table("g", [_col("g_id", _INT), _col("home_id", _INT), _col("away_id", _INT), _col("amount", _NUM)], ["g_id"]),
+                  _table("t", [_col("t_id", _INT), _col("region")], ["t_id"])]
+        edges = [_edge("rel_home", "g", ["home_id"], "t", ["t_id"]), _edge("rel_away", "g", ["away_id"], "t", ["t_id"])]
+        refused = mg.plan_metric(_build(tables, edges, pack=_PACK, shares={"R01": 1.0}).model, _SUM)
+        self.assertEqual(refused.reason, mg.REASON_AMBIGUOUS)
+        ways = dict(refused.details)["first_links"]
+        self.assertIn("g.home_id -> t.t_id", ways)
+        self.assertIn("g.away_id -> t.t_id", ways)
+        default = am.Confirmation(am.Q_LINK, "relationship:rel_away", am.REJECT)
+        after = _build(tables, edges, pack=_PACK, shares={"R01": 1.0}, confirmations=[default])
+        self.assertTrue(mg.plan_metric(after.model, _SUM).allowed)
+
     def test_one_way_answers_and_a_listed_twice_link_is_one_way(self) -> None:
         self.assertTrue(mg.plan_metric(self._model(self._VIA), self._REQUEST).allowed)
         self.assertTrue(mg.plan_metric(self._model((self._DIRECT, self._DIRECT)), self._REQUEST).allowed)

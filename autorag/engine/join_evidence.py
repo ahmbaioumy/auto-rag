@@ -1102,10 +1102,12 @@ class _Joiner:
                     and self.family(self.col_info(sibling.from_schema, sibling.from_table, sibling.from_cols[0]).type_name) == child_family
                 ), None)
                 if role_sibling is not None:
+                    # two columns to one parent are normally both true links: noted (the question groups show the roles), no veto
                     edge.corroboration_flags.append("second_role_column")
-                    edge.evidence.append(Evidence(kind="role_candidate", ok=False, detail=role_sibling.from_cols[0]))
-                    keep_as_question.append(edge)
-                    continue
+                    edge.evidence.append(Evidence(kind="role_candidate", detail=role_sibling.from_cols[0]))
+                    if not named:  # without name evidence it stays a question, never "not asked"
+                        keep_as_question.append(edge)
+                        continue
                 if not named and (generic_own_key or not domain_ok or not chance_ok or not passes):
                     not_asked_count += self.mark_not_asked([edge], kept)
                     continue
