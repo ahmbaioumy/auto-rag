@@ -108,7 +108,8 @@ class Rule2AutomaticLinkTests(unittest.TestCase):
         edges = [_edge("rel_two", "c", ["p_id", "c_id"], "p", ["p_id", "p_code"]), _edge("rel_nokey", "c", ["c_id"], "p", ["p_code"]),
                  _edge("rel_many", "c", ["p_id"], "p", ["p_id"], cardinality="one_to_many")]
         build = _build([parent, _CHILD], edges)
-        self.assertEqual(build.model.links, ())
+        # never joined over; the open ones reach the planner as not accepted (they can block a silent choice)
+        self.assertEqual([k for k in build.model.links if k.accepted], [])
         reasons = {e.subject: e.reason for e in build.admin_queue if e.kind == am.Q_LINK}
         self.assertEqual(reasons, {"relationship:rel_two": am.R_SHAPE, "relationship:rel_nokey": am.R_PARENT_KEY,
                                    "relationship:rel_many": am.R_SHAPE})
@@ -120,7 +121,7 @@ class Rule3UnprovenLinkTests(unittest.TestCase):
 
     def test_an_unproven_link_goes_to_the_admin_with_its_evidence_and_is_refused(self) -> None:
         build = _build([_PARENT, _CHILD], [self._INFERRED], pack=_PACK, shares={"R01": 1.0})
-        self.assertEqual(build.model.links, ())
+        self.assertEqual(build.model.links, (mg.Link("c", "p_id", "p", "p_id", accepted=False),))
         entry = _queue(build, am.Q_LINK)["relationship:rel_cp"]
         self.assertEqual(entry.reason, am.R_NOT_PROVEN)
         self.assertIn(("orphan_rows", "1"), entry.evidence)
@@ -137,7 +138,7 @@ class Rule3UnprovenLinkTests(unittest.TestCase):
         self.assertEqual((rejected.model.links, _queue(rejected, am.Q_LINK)), ((), {}))
         keyless = _table("p", [_col("p_id", _INT), _col("region")])
         refused = _build([keyless, _CHILD], [self._INFERRED], confirmations=[accept])
-        self.assertEqual(refused.model.links, ())
+        self.assertEqual([k for k in refused.model.links if k.accepted], [])
         self.assertEqual(_queue(refused, am.Q_LINK)["relationship:rel_cp"].reason, am.R_PARENT_KEY)
 
 
@@ -148,7 +149,7 @@ class Rule4KeylessTableTests(unittest.TestCase):
         self.assertEqual(next(t for t in build.model.tables if t.name == "c").grain, ())
         self.assertTrue(mg.plan_metric(build.model, _SUM).allowed)
         upward = _build([_table("p", [_col("p_id", _INT), _col("region")]), _CHILD], [_LINK])
-        self.assertEqual(upward.model.links, ())
+        self.assertEqual([k for k in upward.model.links if k.accepted], [])
 
 
 class Rule5TypesTests(unittest.TestCase):

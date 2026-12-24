@@ -226,11 +226,11 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             edge is not None and edge.accepted and edge.unique_parent_key
             and (edge.orphan_rows == 0 or "orphans_tolerated" in edge.corroboration_flags)
         ) or (decision is not None and decision.choice == ACCEPT and not item.admin_conflict):
-            unmatched = edge is not None and bool(edge.orphan_rows)
+            tolerated = edge is not None and "orphans_tolerated" in edge.corroboration_flags
             out.append(mg.Link(
                 child, child_cols[0], parent, parent_cols[0], accepted=True,
-                orphans=unmatched,
-                noted=unmatched and "orphans_tolerated" not in edge.corroboration_flags,
+                orphans=tolerated,
+                noted=edge is not None and bool(edge.orphan_rows) and not tolerated,
                 coverage=True,
                 private=hidden_declared_proof and not ((child, child_cols[0]) in usable and (parent, parent_cols[0]) in usable),
                 parent_key_origin=edge.parent_key_origin if edge is not None else "declared",

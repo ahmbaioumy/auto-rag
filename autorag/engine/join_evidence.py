@@ -1384,7 +1384,6 @@ class _Joiner:
         dropped = 0
         chosen: list[_Pair] = []
         total = checked = 0
-        ordered: list[_Pair] = []
         unmeasured: list[_Pair] = []
         if wanted:
             self.conn = self.factory([_allowed_name(self.dialect, s, t) for s, t in wanted])
@@ -1424,8 +1423,7 @@ class _Joiner:
                         self.spot("limit_reached", table=table, schema=schema, count=count, label="not checked")
                 finally:
                     edges = [found[i] for i in sorted(found) if found[i] is not None]  # type: ignore[misc]
-                    unmeasured = [*self.over_time, *self.failed, *(p for i, p in enumerate(chosen) if i not in reached),
-                                  *(p for p in ordered[self.cap:] if p.view_names or name_score(p.child_cols[0], p.parent_table, p.parent_cols[0]) is not None)]
+                    unmeasured = [*self.over_time, *self.failed, *(p for i, p in enumerate(chosen) if i not in reached)]
             except _BudgetExhausted:
                 # during profiling nothing is chosen yet: what was not checked are the declared links (and the undeclared candidates
                 # that were never built)
@@ -1526,12 +1524,16 @@ class _Joiner:
         """A pair that was stopped, failed or never reached is an open alternative for its column, never "no counter-evidence":
         it is asked, and nothing that only measuring made live for that column stays live. A declared key is authoritative."""
         declared = {self.group_of(e) for e in edges if "declared_fk" in e.sources}
+        live = {self.group_of(e) for e in edges if e.accepted}
         have = {(self.group_of(e), e.to_schema, e.to_table, e.to_cols) for e in edges}
         open_columns: set[tuple] = set()
         for pair in pairs:
             column = (pair.child_schema, pair.child_table, pair.child_cols)
             if pair.declared or column in declared or (column, pair.parent_schema, pair.parent_table, pair.parent_cols) in have:
                 continue
+            named = pair.view_names or name_score(pair.child_cols[0], pair.parent_table, pair.parent_cols[0]) is not None
+            if not named and column not in live:
+                continue  # nothing rests on it: no name or view points there and the column has no live link
             open_columns.add(column)
             have.add((column, pair.parent_schema, pair.parent_table, pair.parent_cols))
             rel_id = "rel_" + hashlib.sha256(repr(pair.key).encode()).hexdigest()[: int(self.j("id_length"))]
@@ -1559,12 +1561,17 @@ class _Joiner:
             if edge.dropped or len(edge.from_cols) != 1:
                 continue
             table = self.tables.get((edge.from_schema, edge.from_table))
+            parent = self.tables.get((edge.to_schema, edge.to_table))
             stat = self.stats.get((edge.from_schema, edge.from_table, edge.from_cols[0]))
-            own_key = table is not None and stat is not None and stat.nonnull == stat.rows == stat.distinct and (
-                edge.from_cols[0] in self.single_keys(table) or not self.single_keys(table)
+            # both columns are their table's key: both declared, or neither table declares one and the names are the same
+            keys = self.single_keys(table) if table is not None else set()
+            other = self.single_keys(parent) if parent is not None else set()
+            two_keys = edge.from_cols[0] in keys and edge.to_cols[0] in other or (
+                not keys and not other and _norm(edge.from_cols[0]) == _norm(edge.to_cols[0])
             )
             identical = (
-                own_key and edge.unique_parent_key and edge.orphan_rows == 0 and edge.child_distinct == edge.key_domain
+                two_keys and stat is not None and stat.nonnull == stat.rows == stat.distinct
+                and edge.unique_parent_key and edge.orphan_rows == 0 and edge.child_distinct == edge.key_domain
             )
             if not identical:
                 continue

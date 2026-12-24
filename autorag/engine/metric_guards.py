@@ -155,10 +155,11 @@ class Link:
     accepted: bool  # always given (G-3): a link is never confirmed by default
     parent_key_origin: str | None = None
     rel_id: str | None = None
-    orphans: bool = False  # some child rows have no parent row: kept, shown apart in a breakdown
-    noted: bool = False  # ... and the admin accepted the link knowing it: a filter is answered, with their number
-    coverage: bool = False  # count the rows without a partner again with every query over this link
-    private: bool = False  # over a hidden column: no name and no count is ever shown
+    orphans: bool = False  # a few child rows have no parent row (tolerated): kept, shown apart, never filtered over
+    # the admin accepted the link knowing rows have no partner: shown apart in a breakdown, a filter answered with their number
+    noted: bool = field(default=False, compare=False)
+    coverage: bool = field(default=False, compare=False)  # count the rows without a partner again with every query over this link
+    private: bool = field(default=False, compare=False)  # over a hidden column: no name and no count is ever shown
 
 
 @dataclass(frozen=True)
@@ -623,7 +624,7 @@ class _Scope:
             return exp.column(column, table=self.world.alias_of(table))
         how, path = self.world.route(self.table, table)
         if how == "up":
-            if purpose != "group" and any(link.orphans and not link.noted for link in path):
+            if purpose != "group" and any(link.orphans for link in path):
                 raise self._without_partner(name, table, path)
             for link in path:
                 self.joins.setdefault(link.parent_table, link)
@@ -663,7 +664,7 @@ class _Scope:
     def without_partner(self, select: exp.Select) -> tuple[exp.Select, list[exp.Expression]]:
         """For a breakdown: one marker per joined link with orphans (the group of the rows without a partner) and their count."""
         markers: list[exp.Expression] = []
-        for index, link in enumerate(link for link in self.joins.values() if link.orphans):
+        for index, link in enumerate(link for link in self.joins.values() if link.orphans or link.noted):
             child = exp.column(link.child_column, table=self.world.alias_of(link.child_table))
             parent = exp.column(link.parent_column, table=self.world.alias_of(link.parent_table))
             marker = exp.If(
@@ -1028,7 +1029,7 @@ def _group_orphan_links(world: _World, request: Request, blocks: list[_Block]) -
         for name in request.group_by:
             table = world.column_home(name)[0]
             how, path = world.route(block.table, table) if table != block.table else ("same", [])
-            open_links = [link for link in path if how == "up" and link.orphans]
+            open_links = [link for link in path if how == "up" and (link.orphans or link.noted)]
             if open_links and (len(blocks) > 1 or block.semi is not None):
                 raise _Scope(world, block.table, request.metric)._without_partner(name, table, path)
             found.update(dict.fromkeys(open_links))

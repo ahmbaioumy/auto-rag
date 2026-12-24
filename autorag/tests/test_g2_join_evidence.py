@@ -1659,7 +1659,8 @@ class CapAndBudgetTests(unittest.TestCase):
             return conn
 
         _, ev = _propose(self.g2, self.cfg, snap=self.snap, wrap=wrap)
-        self.assertEqual(len(ev.edges), len(self.snap.foreign_keys))
+        # every declared link, and every named or view pair that could not be measured, stays an open one; none is live
+        self.assertEqual(sum("declared_fk" in e.sources for e in ev.edges), len(self.snap.foreign_keys))
         self.assertTrue(all("not_checked" in e.corroboration_flags and not e.accepted for e in ev.edges))
         spots = [b for b in ev.blind_spots if b.reason_id == "join_check_failed"]
         self.assertTrue(spots and all(b.error_type == "RuntimeError" for b in spots))
