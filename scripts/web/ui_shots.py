@@ -79,6 +79,10 @@ def shot(page, out: Path, name: str) -> None:
         page.screenshot(path=str(out / f"{name}-{width}.png"))
         wide = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
         check(f"{name} {width}px: no sideways scrolling", wide <= 1, str(wide))
+        cut = page.evaluate("""() => [...document.querySelectorAll('#history-list a')].filter(a => a.offsetParent &&
+          (a.getBoundingClientRect().right > document.documentElement.clientWidth + 1 || a.getBoundingClientRect().left < -1))
+          .map(a => a.textContent.trim().slice(0, 30))""")
+        check(f"{name} {width}px: no conversation off the edge", not cut, str(cut))
     small, low = page.evaluate(SMALL), page.evaluate(LOW)
     check(f"{name}: text 16 px or more", not small, str(small))
     check(f"{name}: controls 44 px high or more", not low, str(low))
@@ -206,6 +210,7 @@ def main(out_dir: str) -> int:
             check("the number equals the own SQL", f"{own:,}" in card, f"own={own} shown={card[:200]}")
             check("period in words, ends on the last included day", "1 Mar 2025 - 31 Mar 2025" in card and "Apr" not in card, card)
             check("no raw time stamp", not re.search(r"\d\d-\d\dT\d\d:", card), card)
+            check("reading time in the readable form", bool(re.search(r"\b\d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d\b", card)), card)
             ident = page.input_value("#conversation-id")
             boxes = page.locator("input[name=conversation_id]:visible").count()
             check("the conversation id is not visible after the swap", bool(ident) and boxes == 0
@@ -267,6 +272,25 @@ def main(out_dir: str) -> int:
             check("status: every heading has something under it", headings >= 2
                   and page.locator("main .card ul:empty").count() == 0, str(headings))
             shot(page, out, "14-status")
+
+            # the real network guard stops (test-only start script): its own card must be visible through htmx (status 503)
+            app.stop()
+            app = rs.App(log, url, command=("scripts/web/guard_stop_app.py",))
+            app.start()
+            sign_in(page, url, rs.PLAIN_USER, passwords["chosen"])
+            page.fill("#question", TOTAL)
+            with page.expect_response(lambda r: r.url.endswith("/ask"), timeout=120000) as waited:
+                page.press("#question", "Enter")
+            status = waited.value.status
+            page.wait_for_selector("#working", state="hidden")
+            page.wait_for_timeout(500)
+            body = page.inner_text("body")
+            check("guard stop: answered with status 503", status == 503, str(status))
+            check("guard stop: the safety card is visible by the question box", page.locator("#notice .safety-stop").is_visible(),
+                  body[:300])
+            check("guard stop: no 'Try again' and no answer", "Try again" not in body
+                  and page.locator("#answer article").count() == 0, body[:300])
+            shot(page, out, "16-safety-stop")
 
             # the app is gone: the failure to send must be visible and the question kept
             page.goto(url + "/chat")

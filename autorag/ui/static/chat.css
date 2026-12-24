@@ -44,13 +44,14 @@ details ul { padding-left: 1.25rem; }
 
 @media (max-width: 44rem) {
   .chat-layout { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
-  /* one compact strip: the two buttons side by side, the conversations in one row that scrolls sideways */
+  /* one compact strip: the two buttons side by side, the conversations in rows below them */
   .chat-layout aside { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem .5rem;
     border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
   .chat-layout aside h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .chat-layout aside form { grid-column: 2; grid-row: 1; }
   .chat-layout aside .button-link { grid-column: 1; grid-row: 1; }
-  #history-list { grid-column: 1 / -1; display: flex; gap: .5rem; overflow-x: auto; }
+  #history-list { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .5rem; max-height: 10rem; overflow-y: auto; }
+  #history-list li { min-width: 0; }
   #history-list:empty { display: none; }
   #history-list a { max-width: 12rem; border: 1px solid var(--line); background: var(--surface); }
   .chat-main { min-height: 60vh; }

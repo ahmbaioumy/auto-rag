@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 from autorag.engine.auth_session import AuthError
 from autorag.engine.config import ConfigError
+from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.periods import included_days
 from autorag.ui.pages import render_first_admin, render_login, render_password_change, render_status
 from autorag.ui.render import render_app_shell
@@ -231,7 +232,9 @@ def _local_time(value: str) -> str:
         moment = None
     if moment is None:
         return value
-    return (moment.astimezone() if moment.tzinfo else moment).strftime("%Y-%m-%d %H:%M")
+    local = moment.astimezone() if moment.tzinfo else moment
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return "{} {} {}, {:02d}:{:02d}".format(local.day, months[local.month - 1], local.year, local.hour, local.minute)
 
 
 def _grouped(number: str) -> str:
@@ -501,7 +504,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
         if not _post_is_same_origin(request, data, sessions):
             return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
-        token = request.cookies.get("session", "")
+        try:
+            _principal, token = identity(request, changing=True)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
         try:
             if not hmac.compare_digest(data.get("password", "").encode("utf-8"), data.get("confirm", "").encode("utf-8")):
                 return _error_response(config_service, request, "UI-PASSWORD-CHANGE-FAILED", 400)
@@ -548,19 +554,43 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         transcript = []
         conv = history.owned(principal_id, current) if current else None
         if conv:
-            for turn in conv.turns:
-                release_check = getattr(answers, "can_release", None)
+            epoch = getattr(answers, "rights_epoch", None)
+            lock_getter = getattr(answers, "coordination_lock", None)
+
+            def render_turns() -> str:
+                rendered = []
+                for turn in conv.turns:
+                    release_check = getattr(answers, "can_release", None)
+                    try:
+                        released = callable(release_check) and bool(release_check(principal_id, turn.answer))
+                    except Exception:
+                        released = False
+                    if released:
+                        rendered.append(_answer_html(turn.question, turn.answer, config_service, current,
+                                                      request.cookies.get("csrf", "")))
+                    else:
+                        rendered.append(_refused_turn(turn.question, config_service))
+                return "".join(rendered)
+
+            # one rights state for the whole page; without the two means to prove that, no stored answer is shown
+            page = None
+            if callable(epoch) and callable(lock_getter):
                 try:
-                    released = callable(release_check) and bool(release_check(principal_id, turn.answer))
-                except Exception:
-                    released = False
-                if released:
-                    transcript.append(_answer_html(turn.question, turn.answer, config_service, current,
-                                                   request.cookies.get("csrf", "")))
-                else:
-                    transcript.append('<article><div class="turn-question"><p>{}</p></div>'
-                                      '<div class="turn-answer card"><p>{}</p></div></article>'.format(
-                        _escape(turn.question), _escape(_text(config_service, "UI-ANSWER-NO-LONGER-AVAILABLE"))))
+                    for _attempt in range(3):
+                        lock = lock_getter()
+                        if lock is None:
+                            break
+                        with lock:
+                            before = epoch()
+                            rendered = render_turns()
+                            after = epoch()
+                        if before is not None and before == after:
+                            page = rendered
+                            break
+                except Exception as error:
+                    _log_fault(error)
+            transcript.append(page if page is not None else
+                              "".join(_refused_turn(turn.question, config_service) for turn in conv.turns))
         if oob:
             oob_id = '<input id="conversation-id" type="hidden" name="conversation_id" value="{}" hx-swap-oob="outerHTML">'.format(
                 _escape(current))
@@ -598,7 +628,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             return RedirectResponse("/login", status_code=303)
         requested = request.query_params.get("conversation_id", "")
         current = requested if history.owned(principal, requested) else ""
-        body = chat_body(request, principal, current)
+        body = await run_in_threadpool(chat_body, request, principal, current)  # may wait for the settings lock
         result = response_html(render_app_shell(shell(current="/chat"), body))
         set_session(result, token)
         return result
@@ -632,13 +662,15 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         try:
             raw_answer = await run_in_threadpool(answers.ask, principal, ident, question)
             answer = _released_answer(raw_answer, config_service)
+        except EgressBlockedError:
+            return _safety_stop_response(config_service, request)
         except Exception as error:
             return _error_response(config_service, request, "UI-ANSWER-FAILED", 500, reference=_log_fault(error))
         if not history.append(principal, ident, Turn(question, answer)):
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         is_htmx = _is_htmx(request)
-        result = response_html(chat_body(request, principal, ident, oob=True) if is_htmx else
-                               render_app_shell(shell(current="/chat"), chat_body(request, principal, ident)))
+        body = await run_in_threadpool(chat_body, request, principal, ident, is_htmx)  # may wait for the settings lock
+        result = response_html(body if is_htmx else render_app_shell(shell(current="/chat"), body))
         set_session_response(result, token)
         return result
 
@@ -703,6 +735,19 @@ def _error_card(config: Any, message_key: str, *, script: bool = True, server_fa
                 _escape(_text(config, "UI-ERROR-WHY")), _escape(_text(config, "UI-ERROR-WHY" + cause)),
                 _escape(_text(config, "UI-ERROR-NEXT")), _escape(_text(config, "UI-ERROR-NEXT" + cause)),
                 _escape(message), _escape(_text(config, "UI-COPIED")), _escape(_text(config, "UI-COPY-DETAILS")))
+
+
+def _refused_turn(question: str, config: Any) -> str:
+    return '<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card"><p>{}</p></div></article>'.format(
+        _escape(question), _escape(_text(config, "UI-ANSWER-NO-LONGER-AVAILABLE")))
+
+
+def _safety_stop_response(config: Any, request: Request) -> HTMLResponse:
+    card = '<section class="safety-stop card" role="alert"><p>{}</p></section>'.format(
+        _escape(_text(config, "UI-SAFETY-STOPPED")))
+    if _is_htmx(request):
+        return HTMLResponse(card, status_code=503)
+    return HTMLResponse(render_app_shell(_shell(config, current="/chat"), card), status_code=503)
 
 
 def _is_htmx(request: Request | None) -> bool:

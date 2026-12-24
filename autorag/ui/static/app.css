@@ -56,6 +56,9 @@ button:disabled { cursor: progress; background: var(--line); border-color: var(-
 summary { min-height: 2.75rem; padding: .6rem 0; cursor: pointer; color: var(--accent); }
 
 .error-card, .send-failed { background: var(--danger-soft); border: 1px solid var(--danger); border-radius: .75rem; padding: 1rem 1.25rem; margin: 1rem 0; }
+/* after .card: a safety stop looks like a fault, not like an answer */
+.card.safety-stop { background: var(--danger-soft); border-color: var(--danger); }
+#notice .safety-stop { margin: 0 0 .5rem; }
 .error-card h1 { font-size: 1.2rem; color: var(--danger); margin-bottom: .5rem; }
 .error-card h2 { font-size: 1rem; margin: .75rem 0 0; }
 .error-card p { margin: .25rem 0; }

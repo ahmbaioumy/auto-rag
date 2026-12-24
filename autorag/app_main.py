@@ -23,6 +23,7 @@ from typing import Any, Protocol
 import yaml
 
 from autorag.engine import answer_engine as ae
+from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine import answer_factory as af
 from autorag.engine import app_sources as src
 from autorag.engine import discovery
@@ -99,6 +100,12 @@ class Answers:
             if resources and (self._gate is None or not self._gate.check(principal_id, resources).allowed):
                 return False
         return True
+
+    def rights_epoch(self) -> str | None:
+        return self._gate.epoch() if self._gate is not None else None
+
+    def coordination_lock(self) -> Any:
+        return SETTINGS_LOCK
 
 
 def _shown_texts(out: ae.Answer) -> tuple[str, ...]:

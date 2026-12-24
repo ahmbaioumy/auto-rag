@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import time
 import unittest
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from autorag.engine.auth_session import AuthError, SessionTokenCodec
 from autorag.engine.config import ConfigService
+from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.periods import included_days
 from autorag.engine.value_kind import is_amount
 from autorag.ui.server import _text, create_app, serve
@@ -123,6 +125,8 @@ class Answers:
         self.fail = False
         self.answer: object = {"text": "<script>alert(1)</script>", "sources": ["source <img>"],
                                "period": "2026", "reading_time": "1 minute", "steps": "checked totals", "choices": []}
+        self.rights_version = 1
+        self.rights_lock = threading.RLock()
 
     def ask(self, principal_id: str, conversation_id: str, question: str) -> object:
         if self.delay:
@@ -134,6 +138,12 @@ class Answers:
 
     def can_release(self, principal_id: str, answer: object) -> bool:
         return self.allow_release and principal_id == "alice"
+
+    def rights_epoch(self) -> int:
+        return self.rights_version
+
+    def coordination_lock(self):
+        return self.rights_lock
 
 
 class Status:
@@ -330,6 +340,163 @@ class WebUiTests(unittest.TestCase):
         self.assertEqual(first.get("/chat").headers["location"], "/login")
         self.assertEqual(second.get("/chat").status_code, 200)
 
+    def test_every_authenticated_route_rejects_a_saved_cookie_after_logout_with_real_sessions(self) -> None:
+        svc = ConfigService()
+        codec = SessionTokenCodec(b"k" * 32, svc.load(), config_service=svc)
+
+        class RealSessions(Auth):
+            def sign_in(self, principal_id: str, password: str) -> str:
+                return codec.issue(principal_id, 1)
+
+            def validate(self, token: str, *, for_password_change: bool = False) -> object:
+                return codec.verify(token, current_generation=1)
+
+            def change_password_with_token(self, token: str, old_password: str, new_password: str) -> None:
+                self.changed = getattr(self, "changed", 0) + 1
+
+        real_auth = RealSessions()
+        app = create_app(Config(), real_auth, codec, Answers())
+        app.state.bound_port = 8000
+        expected_routes = {
+            ("GET", "/first-run"), ("POST", "/first-run"), ("GET", "/login"), ("POST", "/login"),
+            ("GET", "/password-change"), ("POST", "/password-change"), ("POST", "/logout"),
+            ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"),
+        }
+        actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
+                         for method in route.methods - {"HEAD", "OPTIONS"}}
+        self.assertEqual(actual_routes, expected_routes)
+        client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False)
+        saved_session = self.login(client)
+        saved_csrf = client.cookies["csrf"]
+        client.post("/logout", data={"csrf_token": saved_csrf}, headers=self.headers())
+        routes = (
+            ("GET", "/chat", None), ("GET", "/status", None),
+            ("GET", "/password-change", None),
+            ("POST", "/ask", {"question": "x"}),
+            ("POST", "/password-change", {"current_password": "old", "password": "new", "confirm": "new"}),
+            ("POST", "/logout", {}),
+        )
+        for method, path, fields in routes:
+            with self.subTest(method=method, path=path):
+                client.cookies.set("session", saved_session, domain="127.0.0.1", path="/")
+                client.cookies.set("csrf", saved_csrf, domain="127.0.0.1", path="/")
+                data = None if fields is None else {**fields, "csrf_token": saved_csrf}
+                result = client.request(method, path, data=data, headers=self.headers())
+                self.assertIn(result.status_code, (204, 303))
+                self.assertEqual(result.headers.get("location", "/login"), "/login")
+                self.assertEqual(getattr(real_auth, "changed", 0), 0)
+
+    def test_network_guard_stop_uses_its_fixed_card_without_inner_details(self) -> None:
+        self.login()
+        self.answers.ask = mock.Mock(side_effect=EgressBlockedError("secret address and policy detail"))
+        expected = _STRINGS["UI-SAFETY-STOPPED"]
+        for htmx in (False, True):
+            result = self.client.post("/ask", data={"question": "x", "csrf_token": self.client.cookies["csrf"]},
+                                      headers={**self.headers(), **({"HX-Request": "true"} if htmx else {})})
+            self.assertEqual(result.status_code, 503)
+            self.assertIn('class="safety-stop card" role="alert"', result.text)
+            self.assertIn(expected, result.text)
+            self.assertNotIn("secret address", result.text)
+            self.assertNotIn(_STRINGS["UI-ERROR-NEXT-GENERIC"], result.text)
+            self.assertNotIn("data-copy-details", result.text)
+
+    def test_transcript_rechecks_all_turns_when_rights_epoch_changes(self) -> None:
+        self.login()
+        first = self.client.post("/ask", data={"question": "first turn", "csrf_token": self.client.cookies["csrf"]},
+                                 headers=self.headers())
+        ident = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', first.text).group(1)
+        second = self.client.post("/ask", data={"question": "second turn", "conversation_id": ident,
+                                                "csrf_token": self.client.cookies["csrf"]}, headers=self.headers())
+        self.assertEqual(second.status_code, 200)
+        seen: list[str] = []
+        original = self.answers.can_release
+
+        def changing(principal_id: str, answer: object) -> bool:
+            seen.append(str(answer.get("text", "")))
+            allowed = original(principal_id, answer)
+            if len(seen) == 1:
+                self.answers.rights_version += 1
+            return allowed
+
+        self.answers.can_release = changing
+        page = self.client.get("/chat", params={"conversation_id": ident})
+        self.assertEqual(len(seen), 4)
+        self.assertIn("first turn", page.text)
+        self.assertIn("second turn", page.text)
+
+    def test_transcript_stays_refused_if_rights_keep_changing_during_all_checks(self) -> None:
+        self.login()
+        first = self.client.post("/ask", data={"question": "sensitive first", "csrf_token": self.client.cookies["csrf"]},
+                                 headers=self.headers())
+        ident = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', first.text).group(1)
+        self.client.post("/ask", data={"question": "sensitive second", "conversation_id": ident,
+                                      "csrf_token": self.client.cookies["csrf"]}, headers=self.headers())
+        self.answers.can_release = lambda principal_id, answer: (setattr(self.answers, "rights_version",
+                                                                           self.answers.rights_version + 1) or True)
+        page = self.client.get("/chat", params={"conversation_id": ident})
+        self.assertNotIn("<script>alert(1)</script>", page.text)
+        self.assertEqual(page.text.count(_STRINGS["UI-ANSWER-NO-LONGER-AVAILABLE"]), 2)
+
+    def test_a_page_without_one_rights_state_is_refused_not_shown(self) -> None:
+        self.login()
+        first = self.client.post("/ask", data={"question": "one", "csrf_token": self.client.cookies["csrf"]},
+                                 headers=self.headers())
+        ident = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', first.text).group(1)
+        for name, value in (("rights_epoch", None), ("coordination_lock", None), ("rights_epoch", lambda: None),
+                            ("coordination_lock", lambda: None)):
+            with self.subTest(name=name, value=value):
+                setattr(self.answers, name, value)
+                page = self.client.get("/chat", params={"conversation_id": ident}).text
+                self.assertNotIn("&lt;script&gt;alert(1)", page)
+                self.assertIn(_STRINGS["UI-ANSWER-NO-LONGER-AVAILABLE"], page)
+                delattr(self.answers, name)
+
+    def test_a_held_rights_lock_does_not_stop_other_pages(self) -> None:
+        async def scenario() -> None:
+            transport = httpx.ASGITransport(app=self.app)
+            first = httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000")
+            second = httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000")
+            headers = self.headers()
+            await first.get("/login", headers=headers)
+            await first.post("/login", data={"username": "alice", "password": "correct password",
+                                             "csrf_token": first.cookies["csrf"]}, headers=headers)
+            asked = await first.post("/ask", data={"question": "one", "csrf_token": first.cookies["csrf"]}, headers=headers)
+            ident = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', asked.text).group(1)
+            held = threading.Event()
+
+            def hold() -> None:
+                with self.answers.rights_lock:
+                    held.set()
+                    time.sleep(1.0)
+
+            holder = threading.Thread(target=hold)
+            holder.start()
+            held.wait(5)
+            started = time.perf_counter()  # before the waiting page starts: a frozen server must count
+            waiting = asyncio.create_task(first.get("/chat", params={"conversation_id": ident}))
+            await asyncio.sleep(0.05)
+            other = await second.get("/login", headers=headers)
+            elapsed = time.perf_counter() - started
+            self.assertEqual(other.status_code, 200)
+            self.assertLess(elapsed, 0.5)
+            self.assertEqual((await waiting).status_code, 200)
+            holder.join()
+            await first.aclose()
+            await second.aclose()
+
+        asyncio.run(scenario())
+
+    def test_reading_time_uses_period_style_and_mobile_history_wraps(self) -> None:
+        from autorag.ui.server import _local_time
+
+        with mock.patch("autorag.ui.server.datetime") as clock:
+            clock.fromisoformat.return_value = datetime(2026, 12, 24, 6, 36)
+            self.assertEqual(_local_time("2026-12-24T06:36:00"), "24 Dec 2026, 06:36")
+        css = (_UI / "static" / "chat.css").read_text(encoding="utf-8")
+        mobile = css.split("@media (max-width: 44rem)", 1)[1]
+        self.assertRegex(mobile, r"#history-list\s*\{[^}]*flex-wrap:\s*wrap")
+        self.assertNotIn("overflow-x", mobile)
+
     def test_the_period_names_the_last_included_day_for_a_month_a_year_and_one_day(self) -> None:
         self.login()
         for period, shown, last in ((("2025-03-01", "2025-04-01"), "1 Mar 2025 - 31 Mar 2025", "2025-03-31"),
@@ -347,7 +514,7 @@ class WebUiTests(unittest.TestCase):
         self.answers.answer = {"text": "things: 52786", "amounts": ["things"], "reading_time": "2026-12-24T01:50:51+00:00"}
         page = self._ask_htmx("how many").text
         self.assertIn('<span class="number-value">52,786</span>', page)
-        self.assertRegex(page, r"<dd>2026-12-2\d \d\d:\d\d</dd>")
+        self.assertRegex(page, r"<dd>24 Dec 2026, \d\d:\d\d</dd>")
         self.assertNotIn("T01:50:51", page)
         for raw_text, shown in (("things: -1234567.5", "-1,234,567.5"), ("share: 15.3879", "15.3879"), ("n: 999", "999")):
             self.answers.answer = {"text": raw_text, "amounts": [raw_text.split(":")[0]]}
