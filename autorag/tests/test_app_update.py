@@ -10,13 +10,13 @@ from datetime import datetime
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
-from zoneinfo import ZoneInfo
 
 from autorag.engine.app_update import next_daily_due, UpdateSupervisor
 from autorag.engine import knowledge_refresh as kr
 from autorag.engine.config import ConfigService
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
 from autorag.engine.refresh_scheduler import RefreshScheduler
+from autorag.testsupport.clock_zones import NEW_YORK
 
 
 class DailyDueTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class DailyDueTests(unittest.TestCase):
         self.assertEqual(due.isoformat(), "2026-12-25T02:00:00+04:00")
 
     def test_next_due_tracks_local_clock_across_offset_change(self) -> None:
-        zone = ZoneInfo("America/New_York")
+        zone = NEW_YORK
         before = datetime(2026, 3, 7, 9, 0, tzinfo=zone)
         due = next_daily_due(before, "09:00", zone)
         self.assertEqual((due.day, due.hour, due.utcoffset().total_seconds()), (8, 9, -14400))

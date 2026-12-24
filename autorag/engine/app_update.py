@@ -29,10 +29,11 @@ def retry_wait_seconds(attempt: int, base_seconds: int) -> int | None:
     return base_seconds * (2 ** (attempt - 1))
 
 
-def startup_update_due(last_success: datetime | None, now: datetime, daily_time: str) -> bool:
+def startup_update_due(last_success: datetime | None, now: datetime, daily_time: str,
+                       local_timezone: Any = None) -> bool:
     if last_success is None:
         return True
-    return now >= next_daily_due(last_success, daily_time)
+    return now >= next_daily_due(last_success, daily_time, local_timezone)
 
 
 def classify_update_failure(kind: str, error_id: str | None = None) -> str:
@@ -88,6 +89,7 @@ class UpdateSupervisor:
         self._retry_due: datetime | None = None
         self._running_since: datetime | None = None
         self._auto_blocked = False
+        self._daily_covered: tuple[date, str] | None = None
         self._cancel_current = threading.Event()
 
     def _execute_claimed(self, trigger: str) -> bool:
@@ -171,8 +173,10 @@ class UpdateSupervisor:
         return self.run_now("start")
 
     def run_daily_if_due(self, now: datetime, due: datetime) -> bool:
-        if now < due:
+        covered = (due.date(), self.daily_time)
+        if now < due or covered == self._daily_covered:  # a clock set back by hand reaches the same time a second time
             return False
+        self._daily_covered = covered
         return self.run_now("daily")
 
     def start(self, *, startup_due: bool = True) -> None:
@@ -194,6 +198,10 @@ class UpdateSupervisor:
 
     def restore_history(self, runs: tuple[RefreshRun, ...], source_id: str, now: datetime) -> None:
         recent = [run for run in runs if run.source_id == source_id]
+        for run in recent:  # today's daily time already served before a restart
+            ended = datetime.fromisoformat(run.ended_at).astimezone()
+            if run.trigger == "daily" and ended.date() == now.date() and ended.strftime("%H:%M") >= self.daily_time:
+                self._daily_covered = (now.date(), self.daily_time)
         if not recent or recent[0].result != "failed":
             self._attempt_day, self._attempts_today, self._retry_due, self._auto_blocked = now.date(), 0, None, False
             return
@@ -260,6 +268,8 @@ class AppUpdateService:
                  pack: Mapping[str, Any] | None) -> None:
         self.store, self.scheduler, self.source = store, scheduler, source
         self.runner, self.config_service, self.audit, self.pack = runner, config_service, audit, pack
+        self._pending: tuple[Any, Any] | None = None
+        self._pending_guard = threading.Lock()
         daily_time = str(config_service.load().get("refresh.daily_time"))
         config = config_service.load()
         self.supervisor = UpdateSupervisor(self._run, daily_time=daily_time,
@@ -277,12 +287,11 @@ class AppUpdateService:
                                              daily_time=self.supervisor.daily_time, exc=exc)
 
     def _run(self, trigger: str, cancelled: Callable[[], bool]) -> RefreshRun:
-        source_hint = self.source
-        if source_hint is None:
-            return False
+        daily_time, source = self.supervisor.daily_time, None
         try:
             daily_time = str(self.config_service.load().get("refresh.daily_time"))
             with self.store.coordination_lock():
+                self._apply_pending()
                 source, runner = self.source, self.runner
                 if source is None or runner is None:
                     return False
@@ -290,22 +299,28 @@ class AppUpdateService:
                     return self.scheduler.run_refresh(source.source_id, runner, trigger=trigger,
                                                       daily_time=daily_time, cancelled=cancelled)
         except Exception as exc:
-            return self.scheduler.record_failure(source_hint.source_id, trigger=trigger, daily_time=daily_time, exc=exc)
+            source = source or self.source
+            if source is None:
+                return False
+            return self.scheduler.record_failure(source.source_id, trigger=trigger, daily_time=daily_time, exc=exc)
 
     def start(self) -> None:
         if self.source is not None:
             now = datetime.now().astimezone()
-            runs = self.scheduler.list_runs()
-            latest_failure = next((run for run in runs if run.source_id == self.source.source_id and
-                                   run.result == "failed"), None)
-            active_read = self._active_read_time(self.source.source_id)
-            if (latest_failure is not None and latest_failure.failure_kind == "structure_changed" and
-                    active_read is not None and active_read >= datetime.fromisoformat(latest_failure.ended_at).astimezone()):
-                self.supervisor.clear_structure_block()
-                runs = tuple(run for run in runs if run.result != "failed" or
-                             datetime.fromisoformat(run.ended_at).astimezone() > active_read)
-            self.supervisor.restore_history(runs, self.source.source_id, now)
+            self._restore_history(self.source.source_id, now)
             self.supervisor.start(startup_due=self._startup_due(now, self.source.source_id))
+
+    def _restore_history(self, source_id: str, now: datetime) -> None:
+        """Attempts and blocks of the stored runs; a "structure changed" failure older than the last Build no longer counts."""
+        runs = self.scheduler.list_runs()
+        latest_failure = next((run for run in runs if run.source_id == source_id and run.result == "failed"), None)
+        active_read = self._active_read_time(source_id)
+        if (latest_failure is not None and latest_failure.failure_kind == "structure_changed" and
+                active_read is not None and active_read >= datetime.fromisoformat(latest_failure.ended_at).astimezone()):
+            self.supervisor.clear_structure_block()
+            runs = tuple(run for run in runs if run.result != "failed" or
+                         datetime.fromisoformat(run.ended_at).astimezone() > active_read)
+        self.supervisor.restore_history(runs, source_id, now)
 
     def stop(self) -> None:
         self.supervisor.stop()
@@ -327,26 +342,37 @@ class AppUpdateService:
         return self.set_daily_time(default_daily_time(self.config_service))
 
     def set_source(self, source: kb.KnowledgeSource | None) -> None:
-        self.supervisor.cancel_current()
-        worker = threading.Thread(target=self._replace_source, args=(source,), daemon=True)
-        worker.start()
-
-    def _replace_source(self, source: kb.KnowledgeSource | None) -> None:
-        with self.store.coordination_lock():
-            self.source = source
-            if source is None:
-                self.runner = None
-                self.supervisor.set_enabled(False)
-                self.supervisor.clear_structure_block()
-                self.supervisor.clear_cancel()
-                return
+        """The last call wins. Source and runner change at once, so a thread still waiting for the shared lock can only start
+        the newest source, or nothing after a removal; the running update is cancelled and never waited for."""
+        coordinator, runner = None, None
+        if source is not None:
             coordinator = kb.production_coordinator(self.store, self.config_service, source=source, pack=self.pack)
-            self.scheduler.coordinator = coordinator
-            self.runner = build_source_runner(source, self.store, self.config_service, self.audit, self.pack, coordinator)
-            now = datetime.now().astimezone()
-            self.supervisor.restore_history(self.scheduler.list_runs(), source.source_id, now)
+            runner = build_source_runner(source, self.store, self.config_service, self.audit, self.pack, coordinator)
+        with self._pending_guard:
+            self.source, self.runner, self._pending = source, runner, (source, coordinator)
+            self.supervisor.cancel_current()
+        threading.Thread(target=self._apply_under_lock, daemon=True).start()
+
+    def _apply_under_lock(self) -> None:
+        with self.store.coordination_lock():
+            self._apply_pending()
+
+    def _apply_pending(self) -> None:
+        """What may change only while no update publishes (the caller holds the shared lock)."""
+        with self._pending_guard:
+            pending, self._pending = self._pending, None
+            if pending is None:
+                return
             self.supervisor.clear_cancel()
-            self.supervisor.set_enabled(True, startup_due=self._startup_due(now, source.source_id))
+        source, coordinator = pending
+        if source is None:
+            self.supervisor.set_enabled(False)
+            self.supervisor.clear_structure_block()
+            return
+        self.scheduler.coordinator = coordinator
+        now = datetime.now().astimezone()
+        self._restore_history(source.source_id, now)
+        self.supervisor.set_enabled(True, startup_due=self._startup_due(now, source.source_id))
 
     def _active_read_time(self, source_id: str) -> datetime | None:
         generation = self.store.active_generation()

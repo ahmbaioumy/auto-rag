@@ -69,7 +69,7 @@ def _rows(ctx: AdminContext, runs: tuple[Any, ...]) -> str:
 
 
 async def update_body(ctx: AdminContext, request: Request) -> str:
-    if ctx.update is None:
+    if ctx.update is None or ctx.update.source is None:
         return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-NO-SOURCE"))
     snapshot = await run_in_threadpool(ctx.update.snapshot)
     metadata = _ui_setting(ctx.config, "refresh", "daily_time")
@@ -111,7 +111,7 @@ async def update_body(ctx: AdminContext, request: Request) -> str:
     attrs = _text(ctx.config, "UI-ADMIN-UPDATE-POLL-ATTRIBUTE", seconds=poll)
     panel = '<section id="update-panel" {}>{}{}<h2>{}</h2>{}{}</section>'.format(
         attrs, running, failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"), _rows(ctx, snapshot["runs"]), active_text)
-    return "<h1>{}</h1><p>{}</p><p>{}</p>{}<h2>{}</h2>{}{}".format(
+    return '<script src="/static/htmx.min.js" defer></script><h1>{}</h1><p>{}</p><p>{}</p>{}<h2>{}</h2>{}{}'.format(
         _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-HELP"),
         _t(ctx, "UI-ADMIN-UPDATE-NEXT", at=_date_time(ctx, snapshot["next_run"])), time_form,
         _t(ctx, "UI-ADMIN-UPDATE-RUN"), action, panel)

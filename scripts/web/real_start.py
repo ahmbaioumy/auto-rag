@@ -13,6 +13,7 @@ Usage: python scripts/web/real_start.py <out_dir>     (exit 0 = everything works
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -429,6 +430,175 @@ def main(out_dir: str) -> int:
     return 0 if works else 1
 
 
+# ---- the daily update on its page ------------------------------------------------------------------------------------------------
+
+def daily_update(run: Run, app: App, url: str, database: Path, work: Path, page, user, passwords: dict[str, str],
+                 sign_in, ask, sql) -> None:
+    """Every number is compared with own SQL after the change; the person only presses the button and waits."""
+    flag = work / "slow_update_seconds"
+    question, statement = QUESTIONS[0][2], QUESTIONS[0][3]
+    march = "SELECT shipment_id FROM shipment WHERE " + _MARCH + " ORDER BY shipment_id LIMIT 1"
+
+    def change(*statements: str) -> None:
+        with contextlib.closing(sqlite3.connect(database)) as conn, conn:
+            for one in statements:
+                conn.execute(one)
+
+    def raise_units(by: int) -> None:
+        change(f"UPDATE shipment SET units = units + {by} WHERE shipment_id = ({march})")
+
+    def update_page() -> str:
+        page.goto(url + "/admin/update")
+        return page.inner_text("body")
+
+    def rows() -> int:
+        return page.locator("#update-panel tbody tr").count()
+
+    def first_row() -> list[str]:
+        cells = page.locator("#update-panel tbody tr").first.locator("td")
+        return [(cells.nth(i).text_content() or "").strip() for i in range(cells.count())]
+
+    def wait_row(before: int, name: str, limit: float) -> list[str]:
+        """The page polls by itself; loaded again by hand only to tell "no run" from "page does not show it"."""
+        began = time.monotonic()
+        while time.monotonic() - began < limit:
+            try:
+                if rows() > before and first_row():
+                    break
+            except Exception:  # noqa: BLE001 - the panel is being replaced
+                pass
+            time.sleep(1)
+        else:
+            update_page()
+            if rows() > before:
+                run.fault(name, "the run ended but the page did not show it by itself; loaded again by hand")
+        run.timing[name] = round(time.monotonic() - began, 2)
+        headings = page.locator("h1").count()
+        if headings != 1:
+            run.fault(name, f"after the page refreshed itself it holds {headings} headings", "autorag/ui/update_pages.py")
+        return first_row() if rows() > before else []
+
+    def press_update() -> int:
+        update_page()
+        before = rows()
+        press(page, "form[action='/admin/update/run'] button")
+        return before
+
+    def wait_running() -> bool:
+        for _ in range(20):
+            if "An update is running" in update_page():
+                return True
+            time.sleep(0.5)
+        return False
+
+    def same(label: str, picture: str = "") -> float:
+        began = time.monotonic()
+        got = ask(user, question)
+        took = round(time.monotonic() - began, 2)
+        if picture:
+            pictures(run, user, picture)
+        own = sql(statement)[0][0]
+        run.step(label, not got["card"] and not got["message_id"] and shows(got["answer"], own),
+                 f"shown={got['answer']!r} id={got['message_id']} own={own} after {took} s")
+        return took
+
+    def data_line() -> str:
+        found = re.search(r"Answers currently use the last good data[^\n]*", update_page())
+        return found.group(0) if found else ""
+
+    def succeeded(row: list[str]) -> bool:
+        return bool(row) and row[4] == text("UI-ADMIN-UPDATE-OK")
+
+    app.close(60)
+    app.command = ("scripts/web/slow_update_app.py", str(flag))
+    app.start()
+    sign_in(page, ADMIN_USER, passwords["admin"])
+    sign_in(user, PLAIN_USER, passwords["chosen"])
+
+    # 1 a changed row and a new column, then "Update now"
+    old = sql(statement)[0][0]
+    change("ALTER TABLE shipment ADD COLUMN pallet_count INTEGER")
+    raise_units(1000)
+    update_page()
+    pictures(run, page, "90-update-normal")
+    row = wait_row(press_update(), "91-update-now", 90)
+    run.step("Update now ends with a successful run", succeeded(row), " | ".join(row))
+    run.step("the run names the changed table", len(row) > 7 and "shipment" in row[7], " | ".join(row[6:]))
+    pictures(run, page, "91-update-done")
+    run.step("the data really changed", sql(statement)[0][0] != old)
+    same("after Update now the new value is answered", "92-answer-after-update")
+
+    # 2 the daily time, a minute ahead: nobody presses anything
+    raise_units(500)
+    now = dt.datetime.now()
+    due = (now + dt.timedelta(minutes=1)).replace(second=0, microsecond=0)
+    if (due - now).total_seconds() < 20:
+        due += dt.timedelta(minutes=1)
+    update_page()
+    page.fill("#daily-time", due.strftime("%H:%M"))
+    press(page, "form[action='/admin/update/schedule'] button:not([name=reset])")
+    update_page()
+    run.step("the new daily time is shown", page.input_value("#daily-time") == due.strftime("%H:%M"), page.input_value("#daily-time"))
+    row = wait_row(rows(), "93-daily-run", (due - dt.datetime.now()).total_seconds() + 90)
+    run.step("the daily update runs by itself", succeeded(row) and row[2] == text("UI-ADMIN-UPDATE-TRIGGER-DAILY"), " | ".join(row))
+    pictures(run, page, "93-daily-run")
+    same("after the daily run the new value is answered")
+
+    # 3 a question while a slowed-down update runs
+    flag.write_text("45", encoding="utf-8")
+    raise_units(300)
+    before = press_update()
+    running = wait_running()
+    pictures(run, page, "94-update-running")
+    run.step("the page says that an update is running", running)
+    took = same("a question during a slow update gives the right number", "95-question-during-update")
+    still = "An update is running" in update_page()
+    run.step("the answer did not wait for the update", still and took < 30, f"update still running={still}, answer {took} s")
+    row = wait_row(before, "96-slow-update-end", 120)
+    run.step("the slow update ends with a successful run", succeeded(row), " | ".join(row))
+    flag.unlink()
+
+    # 4 the database file is gone, then back
+    away = database.with_suffix(".away")
+    held = sql(statement)[0][0]
+    database.rename(away)
+    try:
+        row = wait_row(press_update(), "97-file-gone", 90)
+        body = update_page()
+        pictures(run, page, "97-update-failed")
+        run.step("without the database file the update fails", bool(row) and row[4] == text("UI-ADMIN-UPDATE-ERROR"), " | ".join(row))
+        run.step("the page gives the true reason", text("UI-ADMIN-UPDATE-REASON-DATABASE") in body, body[:400])
+        got = ask(user, question)
+        pictures(run, user, "98-question-without-file")
+        run.step("without the database file no number is shown", not shows(got["all"], held), got["answer"][:200])
+    finally:
+        away.rename(database)
+    row = wait_row(press_update(), "99-file-back", 90)
+    run.step("with the file back the next try succeeds", succeeded(row), " | ".join(row))
+    run.step("the failure is gone from the page", text("UI-ADMIN-UPDATE-REASON-DATABASE") not in update_page())
+    same("with the file back the right number is answered")
+
+    # 5 the process is killed in the middle of an update
+    line = data_line()
+    flag.write_text("60", encoding="utf-8")
+    raise_units(200)
+    press_update()
+    running = wait_running()
+    app.kill()
+    flag.unlink()
+    run.step("the process was killed while an update ran", running)
+    app.start()
+    sign_in(page, ADMIN_USER, passwords["admin"])
+    sign_in(user, PLAIN_USER, passwords["chosen"])
+    again = data_line()
+    pictures(run, page, "99b-page-after-killed-update")
+    run.step("after a killed update the old state is in use and nothing is left running",
+             bool(line) and again == line and "An update is running" not in page.inner_text("body"), f"before={line!r} after={again!r}")
+    same("after a killed update no wrong number is shown", "99c-answer-after-killed-update")
+    row = wait_row(press_update(), "99d-update-after-kill", 90)
+    run.step("after a killed update the next update succeeds", succeeded(row), " | ".join(row))
+
+
 # ---- the data source, set up on the administrator's page -----------------------------------------------------------------------
 
 _STRINGS: dict[str, str] = {}
@@ -555,6 +725,11 @@ def remove_connection(run: Run, app: App, url: str, passwords: dict[str, str]) -
         press(admin, form + " button")
         pictures(run, admin, "70-connection-removed")
         run.step("remove the connection", text("UI-SOURCE-TABLES-NEED-CONNECTION") in admin.inner_text("body"), admin.url)
+        admin.goto(url + "/admin/update")
+        pictures(run, admin, "70b-update-page-without-source")
+        run.step("after removal the update page asks for a source and offers no update",
+                 text("UI-ADMIN-UPDATE-NO-SOURCE") in admin.inner_text("body")
+                 and admin.locator("form[action='/admin/update/run']").count() == 0, admin.inner_text("body")[:200])
         user = browser.new_context(viewport={"width": 1100, "height": 800}).new_page()
         sign_in_on(user, url, PLAIN_USER, passwords["chosen"])
         user.goto(url + "/chat")
@@ -894,6 +1069,15 @@ def browse(run: Run, app: App, url: str, database: Path, token_file: Path, passw
             pictures(run, page, "61-page-after-kill")
         except Exception as exc:  # noqa: BLE001
             run.crashed(step, exc)
+        try:
+            daily_update(run, app, url, database, database.parent, page, user, passwords, sign_in, ask, sql)
+        except Exception as exc:  # noqa: BLE001
+            shot(page, "error-daily-update")
+            run.crashed("daily update", exc)
+        finally:
+            (database.parent / "slow_update_seconds").unlink(missing_ok=True)
+            app.stop()
+            app.command = ("-m", "autorag.app_main")
         run.step("the browser asked only 127.0.0.1", not run.external, ", ".join(sorted(set(run.external))))
         browser.close()
 

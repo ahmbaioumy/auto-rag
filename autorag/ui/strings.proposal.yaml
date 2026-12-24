@@ -179,7 +179,7 @@ UI-ADMIN-UPDATE-UNKNOWN-TIME: "Not recorded"
 UI-ADMIN-UPDATE-SOURCE-GENERIC: "Configured source"
 UI-ADMIN-UPDATE-DURATION: "{minutes} min"
 UI-ADMIN-UPDATE-DATETIME: "{day} {month} {year}, {hour}:{minute}"
-UI-ADMIN-UPDATE-POLL-ATTRIBUTE: 'hx-get="/admin/update/status" hx-trigger="every {seconds} seconds" hx-swap="outerHTML"'
+UI-ADMIN-UPDATE-POLL-ATTRIBUTE: 'hx-get="/admin/update/status" hx-trigger="every {seconds} seconds" hx-swap="outerHTML" hx-select="#update-panel"'
 UI-ADMIN-UPDATE-TABLES-SUMMARY: "{count} tables"
 UI-ADMIN-UPDATE-DETAILS: "Details"
 UI-ADMIN-UPDATE-TRIGGER-START: "App start"
