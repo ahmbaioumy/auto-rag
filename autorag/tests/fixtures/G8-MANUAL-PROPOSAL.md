@@ -230,6 +230,26 @@ Settings an administrator may change:
 Purpose: Folder where each structure scan saves its result file. Earlier results are kept so you can go back to them.
 
 Settings an administrator may change: Not decided yet.
+### refresh_capture
+
+Purpose: Limits how much the app reads from a data source in one refresh, so that a very large table cannot be read without end. A refresh that reaches a limit is reported as incomplete and nothing is published from it. Keep the recommended values unless a refresh reports that it is incomplete.
+
+Settings an administrator may change:
+- Max pages per source capture: Maximum number of paginated source pages fetched during a single refresh capture before failing closed as incomplete.
+- Max records per source capture: Maximum number of records fetched during a single refresh capture before failing closed as incomplete.
+- Default SQL capture page size: Default number of rows requested per keyset SQL page during refresh capture (clamped below sources.max_rows_per_query minus lookahead_rows so completion is never decided on a capped query).
+- SQL capture lookahead rows: Number of extra lookahead rows requested beyond the page size to detect whether more rows exist without relying on a capped query result.
+
+### doc_worker
+
+Purpose: Settings of the separate helper program that reads documents.
+
+Settings an administrator may change:
+- Worker wait poll interval (seconds): Lower values respond faster; higher values reduce idle CPU polling.
+- Worker teardown wait (seconds): Used after TerminateProcess before revoking temporary ACL grants and deleting the profile.
+- Worker pipe buffer size (bytes): Larger buffers help when workers return large JSON payloads.
+- Worker ACL command timeout (seconds): Raise only if the runtime or model directory contains very many files on slow storage.
+
 ## Glossary
 
 - **Allowed values:** Choices accepted for a setting.
