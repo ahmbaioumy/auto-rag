@@ -295,6 +295,17 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((denied.text, denied.message_id, world.sql), ("", ae.MSG_NOTHING_FOUND, []))
         self.assertEqual(world.ask("What is AHT?").message_id, "MSG-SEM-08")  # a user with rights still gets the planner's reason
 
+    def test_n10_h_a_waiting_measure_is_named_only_to_a_user_with_rights_on_its_tables(self) -> None:
+        # before n10 everybody asking "payroll" was told it waits for confirmation, while an unknown word got another reply
+        world = World(self)
+        world.engine._catalogue = dataclasses.replace(world.engine._catalogue,
+                                                      pending_terms=(("payroll", "Payroll", ("src/secret",)),))
+        hidden, unknown = world.ask("What is payroll?"), world.ask("What is zorble?")
+        self.assertEqual((hidden.message_id, hidden.message), (unknown.message_id, unknown.message))
+        self.assertNotIn("Payroll", hidden.message)
+        world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/secret", pg.Effect.ALLOW)))
+        self.assertEqual(world.ask("What is payroll?").message_id, "MSG-KNW-04")
+
     def test_permission_change_during_the_query_releases_nothing(self) -> None:
         world = World(self)
         real = world.connector.execute_query
