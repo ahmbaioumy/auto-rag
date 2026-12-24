@@ -45,6 +45,7 @@ class SourceCapture:
     pages: tuple[CapturedPage, ...]
     cursor: SourceCursor
     completeness: Completeness
+    snapshot_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class PublicationResult:
     generation: int | None
     cursors: tuple[SourceCursor, ...]
     run_id: str
+    message_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,10 @@ class CacheIdentity:
     knowledge_generation: int
     acl_version: str
     source_watermarks: tuple[tuple[str, str], ...]
+    mode: str = "historical"
+    approved_sources: tuple[str, ...] = ()
+    mask_enabled: bool = True
+    hidden_names_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -119,6 +125,16 @@ class AccessChecker(Protocol):
 
 
 class AnswerEntrypoint(Protocol):
-    def prepare(self, question: str, principal_id: str) -> AnswerHandoff: ...
+    """Answer-side boundary (G4/G6 call this). Empty source_ids is refused with MSG-ACL-01; required_sources None = all required."""
 
-    def recheck_before_release(self, handoff: AnswerHandoff) -> AuthorizationSnapshot: ...
+    def prepare(
+        self,
+        question: str,
+        principal_id: str,
+        *,
+        source_ids: Sequence[str],
+        required_sources: Sequence[str] | None = None,
+        mode: FreshnessMode = FreshnessMode.HISTORICAL,
+    ) -> AnswerHandoff: ...
+
+    def recheck_before_release(self, handoff: AnswerHandoff, resource_ids: Sequence[str] = ()) -> AuthorizationSnapshot: ...
