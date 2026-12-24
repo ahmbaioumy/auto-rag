@@ -91,7 +91,7 @@ class RealModelLoopTests(unittest.TestCase):
         worded = out.message_id is None and bool(result.cells)
         invented = bool(re.search(r"\d", prose))
         line = {"n": number, "round": round_no, "question": question, "principal": principal, "answered": worded,
-                "message_id": out.message_id, "steps": result.steps, "tools": tools, "invented_digit": invented,
+                "message_id": out.message_id, "table_only": out.text.startswith(get_message("MSG-LOOP-08")), "steps": result.steps, "tools": tools, "invented_digit": invented,
                 "seconds": seconds, "model_seconds": round(sum(t.get("seconds", 0) for t in trace), 1),
                 "answer": out.text or out.message, "calls": trace}
         print("LOOPREPORT " + json.dumps(line, ensure_ascii=False), flush=True)
