@@ -84,3 +84,24 @@ class TimeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def sent_schema(server: Server) -> dict[str, Any]:
+    return server.payloads[0]["response_format"]["json_schema"]["schema"]
+
+
+def run_loop(case: unittest.TestCase, server: Server, world: tuple[World, LocalModelAdapter] | None = None, **more: Any) -> al.LoopResult:
+    w, adapter = world or adapter_for(case, server)
+    return al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, **more)).answer("How many answered contacts?", "ann")
+
+
+class OrderTests(unittest.TestCase):
+    """A2: the model is asked for thought, then tool, then args (the order of the grammar)."""
+
+    def test_properties_and_required_in_loop_order(self) -> None:
+        server = Server()
+        run_loop(self, server)
+        schema = sent_schema(server)
+        for branch in schema.get("anyOf", [schema]):
+            self.assertEqual(list(branch["properties"]), ["thought", "tool", "args"])
+            self.assertEqual(branch["required"], ["thought", "tool", "args"])

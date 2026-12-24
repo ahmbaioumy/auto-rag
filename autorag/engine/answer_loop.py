@@ -35,7 +35,8 @@ from autorag.engine.stop_errors import ModelAdapterError, ModelStoppedError
 
 KIND = "loop"
 FINISH = "finish"
-_STEP_KEYS = frozenset({"thought", "tool", "args"})
+_STEP_ORDER = ("thought", "tool", "args")  # the order the model writes them in: think, choose, fill
+_STEP_KEYS = frozenset(_STEP_ORDER)
 _PROMPT_KEY = "loop_system_prompt"
 _SCHEMA_NAME = "loop_step"
 MSG_NUMBER, MSG_LIMIT, MSG_STOPPED, MSG_UNKNOWN_REF = "MSG-LOOP-01", "MSG-LOOP-02", "MSG-LOOP-03", "MSG-LOOP-04"
@@ -68,8 +69,15 @@ TOOL_ARGS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
 }
 
 
+def step_schema() -> dict[str, Any]:
+    """The reply the server's grammar allows for one step."""
+    return {"type": "object", "properties": {k: {"type": "string"} for k in _STEP_ORDER}, "required": list(_STEP_ORDER),
+            "additionalProperties": False}
+
+
 class LoopModel(Protocol):
-    def next_step(self, system: str, transcript: str, *, deadline: float | None) -> Mapping[str, Any]: ...
+    def next_step(self, system: str, transcript: str, *, deadline: float | None,
+                  schema: Mapping[str, Any] | None = None) -> Mapping[str, Any]: ...
 
 
 class AdapterLoopModel:
@@ -79,11 +87,12 @@ class AdapterLoopModel:
     def __init__(self, adapter: Any) -> None:
         self._adapter = adapter
 
-    def next_step(self, system: str, transcript: str, *, deadline: float | None) -> Mapping[str, Any]:
+    def next_step(self, system: str, transcript: str, *, deadline: float | None,
+                  schema: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
         result = self._adapter.complete_json(
             transcript, set(_STEP_KEYS), system_prompt=system, schema_name=_SCHEMA_NAME, deadline=deadline,
             call_timeout_sec=None if deadline is None else max(0.0, deadline - time.monotonic()),
-            retry_note=lambda why: _message(MSG_BAD_STEP, why=why))
+            retry_note=lambda why: _message(MSG_BAD_STEP, why=why), schema=schema)
         return result["parsed"]
 
 
@@ -266,7 +275,8 @@ class AnswerLoop:
                 return self._limit(box, _LIMIT_TIME), steps, thoughts
             steps += 1
             try:
-                reply = self.model.next_step(self._system, lt.dumps(transcript), deadline=self._clock() + remaining)
+                reply = self.model.next_step(self._system, lt.dumps(transcript), deadline=self._clock() + remaining,
+                                             schema=step_schema())
             except ModelStoppedError:
                 return self._limit(box, _LIMIT_TIME), steps, thoughts
             except ModelAdapterError:

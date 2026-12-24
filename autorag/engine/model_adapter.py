@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -455,6 +455,7 @@ class LocalModelAdapter:
         cancel: CancelToken | None = None,
         call_timeout_sec: float | None = None,
         retry_note: Callable[[str], str] | None = None,
+        schema: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
 
@@ -473,6 +474,13 @@ class LocalModelAdapter:
         base_url = f"{parsed_url.scheme}://{parsed_url.hostname}:{port}"
         sys_text = self._resolve_system_prompt(system_prompt)
 
+        if schema is None:
+            schema = {
+                "type": "object",
+                "properties": {k: {"type": "string"} for k in sorted(required_keys)},
+                "required": sorted(required_keys),
+                "additionalProperties": False,
+            }
         payload: dict[str, Any] = {
             "model": active.model_id,
             "messages": [
@@ -486,12 +494,7 @@ class LocalModelAdapter:
                 "json_schema": {
                     "name": schema_name,
                     "strict": True,
-                    "schema": {
-                        "type": "object",
-                        "properties": {k: {"type": "string"} for k in sorted(required_keys)},
-                        "required": sorted(required_keys),
-                        "additionalProperties": False,
-                    },
+                    "schema": schema,
                 },
             },
         }

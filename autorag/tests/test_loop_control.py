@@ -64,7 +64,7 @@ class Scripted:
         self.transcripts: list[list[dict[str, Any]]] = []
         self.systems: list[str] = []
 
-    def next_step(self, system: str, transcript: str, *, deadline: float | None) -> dict[str, str]:
+    def next_step(self, system: str, transcript: str, *, deadline: float | None, **offer: Any) -> dict[str, str]:
         self.systems.append(system)
         self.transcripts.append(json.loads(transcript))
         if not self.steps:
