@@ -396,6 +396,10 @@ def main(out_dir: str) -> int:
         app.stop()
         run.timing["second_start_without_build"] = app.start()
         app.stop()
+        # OWN-28: ask back in the started app, on the demo's shop data in an app data folder of its own (same artifact)
+        asked_back = subprocess.run([sys.executable, str(REPO / "scripts" / "demo" / "askback_real.py"), str(out / "askback")],
+                                    cwd=REPO, timeout=900, env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
+        run.step("ask back in the started app (20 demo questions and the owner's cases)", asked_back.returncode == 0)
         run.timing["build_estimate"] = round(run.timing["first_start_with_build"] - run.timing["second_start_without_build"], 2)
         try:
             measure(run, work, url, passwords["chosen"])
