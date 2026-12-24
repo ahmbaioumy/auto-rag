@@ -1,0 +1,99 @@
+"""WO-APP8 A4: the admin page "Confirm data" shows the open source review in simple words and confirms it with one button (the
+same function as --confirm-review). Untested when written (builder runs no tests).
+
+RED FIRST: the review could only be confirmed with a command line call; no page showed it. Real parts: the integrated test app
+(real build, real review, real store), real AuthStore, real web routes."""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from autorag.engine import knowledge_build as kb
+from autorag.engine import source_review as sr
+from autorag.tests.test_app6_integrated import SRC, _AMOUNT_Q, _numbers
+from autorag.tests.test_app8_admin_users import _EVIL, _HOST, _POST, AdminWorld
+from autorag.ui.server import _text
+
+
+class ConfirmData(unittest.TestCase):
+    def setUp(self) -> None:
+        # A number column with two values: the scan can not decide it, so the review proposes it.
+        self.world = AdminWorld(self, confirmed=False, extra_sql=("ALTER TABLE sale ADD COLUMN rare INTEGER",
+                                                                  "UPDATE sale SET rare = id WHERE id <= 2"))
+        self.store = self.world.app.store
+
+    def _review(self) -> dict:
+        return sr.read_reviews(self.store, self.store.active_generation())[SRC]
+
+    def _accepted(self) -> dict:
+        with self.store.reader_for(self.store.active_generation()) as reader:
+            return sr.accepted(reader.read_items(), SRC)
+
+    def _confirm(self, client, fingerprint: str, headers=_POST):
+        return client.post("/admin/data/confirm", data={"fingerprint": fingerprint, "csrf_token": client.cookies.get("csrf", "")},
+                           headers=headers)
+
+    def test_every_route_is_guarded(self) -> None:
+        fingerprint = self._review()["fingerprint"]
+        anonymous = self.world.client()
+        self.assertEqual(anonymous.get("/admin/data", headers=_HOST).headers.get("location"), "/login")
+        anonymous.get("/login", headers=_HOST)
+        self.assertEqual(self._confirm(anonymous, fingerprint).headers.get("location"), "/login")
+        user = self.world.signed_in("ann")
+        self.assertEqual(user.get("/admin/data", headers=_HOST).status_code, 403)
+        self.assertEqual(self._confirm(user, fingerprint).status_code, 403)
+        admin = self.world.signed_in("ada")
+        self.assertEqual(self._confirm(admin, fingerprint, _EVIL).status_code, 403)
+        other = self.world.signed_in("ada", computer="10.0.0.9")
+        self.assertEqual(other.get("/admin/data", headers=_HOST).status_code, 403)
+        self.assertEqual(self._confirm(other, fingerprint).status_code, 403)
+        self.assertEqual(self._accepted(), {})  # nothing was confirmed
+
+    def test_the_page_shows_columns_and_bindings_in_simple_words_and_no_values(self) -> None:
+        admin = self.world.signed_in("ada")
+        page = admin.get("/admin/data", headers=_HOST)
+        self.assertEqual(page.status_code, 200)
+        review = self._review()
+        for field, place in review["bindings"].items():
+            self.assertIn(_text(self.world.app.svc, "UI-ADMIN-BINDING", field=field, place=place), page.text)
+        self.assertIn("main.sale/rare", review["columns"])
+        for path in review["columns"]:
+            self.assertIn(path, page.text)
+        self.assertIn(_text(self.world.app.svc, "UI-TAG-public"), page.text)
+        self.assertIn(f'value="{review["fingerprint"]}"', page.text)
+        for value in ("West", "East", "North"):  # data values of the source never appear
+            self.assertNotIn(value, page.text)
+
+    def test_a_hidden_column_is_not_shown(self) -> None:
+        generation = self.store.active_generation()
+        names = sorted({*kb.read_hidden_names(self.store, generation), "refund_amount"})
+        kb.republish(self.store, generation, add_files={kb.HIDDEN_NAMES_FILE: json.dumps(names).encode("utf-8")})
+        page = self.world.signed_in("ada").get("/admin/data", headers=_HOST)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("refund_amount", page.text)
+
+    def test_one_button_confirms_and_the_number_is_answered(self) -> None:
+        admin = self.world.signed_in("ada")
+        admin.get("/admin/data", headers=_HOST)
+        sent = self._confirm(admin, self._review()["fingerprint"])
+        self.assertEqual((sent.status_code, sent.headers.get("location")), (303, "/admin/data"))
+        self.assertEqual(self._accepted().get("fingerprint"), self._review()["fingerprint"])
+        _gate, _entry, answers = self.world.app.parts()
+        out = answers.ask("ann", "c", _AMOUNT_Q)
+        self.assertIn(self.world.app.total("sale", "amount"), _numbers(out.text), out)
+        page = admin.get("/admin/data", headers=_HOST)
+        self.assertIn(_text(self.world.app.svc, "UI-ADMIN-DATA-NOTHING"), page.text)
+        actions = [(k, d.get("action"), d.get("target")) for k, d in self.world.audit() if k == "admin_action"]
+        self.assertIn(("admin_action", "data_confirm", SRC), actions)
+
+    def test_a_proposal_that_changed_meanwhile_is_not_confirmed(self) -> None:
+        admin = self.world.signed_in("ada")
+        sent = self._confirm(admin, "not-what-the-admin-saw")
+        self.assertEqual(sent.status_code, 409)
+        self.assertIn(_text(self.world.app.svc, "UI-ADMIN-DATA-CHANGED"), sent.text)
+        self.assertEqual(self._accepted(), {})
+
+
+if __name__ == "__main__":
+    unittest.main()
