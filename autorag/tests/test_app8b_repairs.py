@@ -400,6 +400,26 @@ class TwoOverlappingCaptures(unittest.TestCase):
         self.assertNotIn("gross", _bound(app))  # B's proof
 
 
+class OlderStoredSnapshot(unittest.TestCase):
+    """WO-APP10 G1: a snapshot stored before the model gained fields is still read; a changed one is still refused."""
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "g3" / "fixture_snapshot.json"  # stored before the type-inference fields
+
+    def test_the_file_as_stored_is_what_the_hash_covers(self) -> None:
+        stored = six.json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        self.assertNotIn("type_inferred", stored["tables"][0]["columns"][0])  # control: really the older form
+        read = discovery.read_snapshot(self.FIXTURE.read_bytes())
+        self.assertEqual(read.content_sha256, discovery.snapshot_content_sha256(read))
+        self.assertEqual(discovery.read_snapshot(read).content_sha256, read.content_sha256)  # reading it again works
+
+    def test_a_changed_file_is_still_refused(self) -> None:
+        for change in ({"sensitive": True}, {"name": "other"}, {"type_inferred": True}):
+            stored = six.json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+            stored["tables"][0]["columns"][0].update(change)
+            with self.assertRaises(discovery.SnapshotHashMismatchError, msg=change):
+                discovery.read_snapshot(stored)
+
+
 class CommonLimit(unittest.TestCase):
     def _turn(self, answers: app_main.Answers, history: MemoryHistory, conversation: str) -> str:
         out = answers.ask("ann", conversation, "q")
