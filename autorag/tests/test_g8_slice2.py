@@ -19,7 +19,7 @@ KIT = ROOT / "AutoRAG_Opus_Handoff" / "auto_rag_v6_4_agent_kit" / "CX_Knowledge_
 CATALOG = {
     "UI-CURRENT-PASSWORD": "Current password",
     "UI-USERNAME": "Username", "UI-PASSWORD": "Password", "UI-SIGN-IN": "Sign in",
-    "UI-NEW-PASSWORD": "New password", "UI-CONFIRM-PASSWORD": "Confirm password",
+    "UI-CURRENT-PASSWORD": "Current password", "UI-NEW-PASSWORD": "New password", "UI-CONFIRM-PASSWORD": "Confirm password",
     "UI-CHANGE-PASSWORD": "Change password", "UI-QUESTION": "Question", "UI-ASK": "Ask",
     "UI-ANSWER": "Answer", "UI-SOURCES": "Sources", "UI-WHY": "Why this answer",
     "UI-CANCEL": "Cancel", "UI-THUMB-UP": "Helpful", "UI-THUMB-DOWN": "Not helpful",
@@ -43,7 +43,7 @@ CATALOG = {
 }
 SHELL = {"app_title": "Assistant", "navigation": [{"label": "Main", "href": "/"}]}
 FORM = {"action": "/submit", "csrf_token": "token"}
-AUTOCOMPLETE = {"username": "username", "password": "new-password", "confirm": "new-password"}
+AUTOCOMPLETE = {"username": "username", "current_password": "current-password", "password": "new-password", "confirm": "new-password"}
 
 
 class Dom(HTMLParser):

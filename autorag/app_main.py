@@ -26,6 +26,7 @@ from typing import Any, Protocol
 import yaml
 
 from autorag.engine import answer_engine as ae
+from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine import answer_factory as af
 from autorag.engine import app_sources as src
 from autorag.engine import discovery
@@ -220,6 +221,12 @@ class Answers:
         sources = {str(r).split("/", 1)[0] for r in resources}
         accepted = {sid: dict(src_review.accepted(items, sid).get("columns") or {}) for sid in sources}
         return kref.used_column_key(store, generation, resources, accepted)
+
+    def rights_epoch(self) -> str | None:
+        return self._gate.epoch() if self._gate is not None else None
+
+    def coordination_lock(self) -> Any:
+        return SETTINGS_LOCK
 
     def _still_valid(self, principal_id: str, record: _Release) -> bool:
         if record.state != self._state():

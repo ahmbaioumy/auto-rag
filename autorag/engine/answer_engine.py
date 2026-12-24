@@ -36,11 +36,13 @@ from autorag.engine import policy_gate as pg
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine.audit import AuditStore, release_rows
+from autorag.engine.periods import included_days
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore
 from autorag.engine.sensitive import SensitivePolicy, build_policy
 from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.engine.value_kind import is_amount
 
 MSG_NOTHING_FOUND = "MSG-KNW-01"
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
@@ -130,6 +132,7 @@ class Answer:
     # B5 (PM ruling): the time the binding proof was last measured. The proof shows WHICH column is meant, not that every row
     # read later is right; it is renewed at every refresh. Shown under "How I got this"; no measuring per question.
     checked_at: str = ""
+    amount_labels: tuple[str, ...] = ()  # names of the values that are amounts (value_kind); any other value is shown as written
 
 
 @dataclass(frozen=True)
@@ -150,8 +153,8 @@ def _filters_text(out: Answer) -> str:
 
 def _period_text(out: Answer) -> str:
     if out.period:
-        start, end = (_dt.date.fromisoformat(d) for d in out.period)
-        period = f"{start.isoformat()} - {(end - _dt.timedelta(days=1)).isoformat()}"
+        first, last = included_days(*out.period)
+        period = f"{first} - {last}"
         if out.period_default:  # never say "all dates" or hide that the app chose the period
             period = get_message(_DEFAULT_PERIOD, period=period)
         return period
@@ -525,7 +528,9 @@ class AnswerEngine:
         out = replace(self._verified(route, claims, builds, found, draft, call), **scope)
         out = replace(out, resources=resources)
         if builds:
-            out = replace(out, source_lines=self._source_lines(builds), checked_at=self._catalogue.proof_checked_at)
+            columns = [d.column for d in self._catalogue.model.dimensions]
+            out = replace(out, source_lines=self._source_lines(builds), checked_at=self._catalogue.proof_checked_at,
+                          amount_labels=tuple(spec.name or spec.metric_id for spec, _ in builds if is_amount(spec.formula, columns)))
         self._recheck(route, handoff)
         if draft is not None:  # a model-worded answer is never stored
             latest, bypasses = True, True

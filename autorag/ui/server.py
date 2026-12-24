@@ -6,11 +6,13 @@ import contextlib
 import hmac
 import hashlib
 import logging
+import re
 import secrets
 import threading
 import time
 import traceback
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.parse import parse_qs, urlsplit
@@ -25,8 +27,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from autorag.engine.auth_session import AuthError
 from autorag.engine.config import ConfigError
+from autorag.engine.egress_guard import EgressBlockedError
+from autorag.engine.periods import included_days
 from autorag.ui.pages import render_first_admin, render_login, render_password_change, render_status
 from autorag.ui.render import render_app_shell
+from autorag.tools.config_loader import own_copy, shared_yaml
 
 
 # Not "no-referrer": with it Chromium sends "Origin: null" on form posts, which _post_is_same_origin refuses.
@@ -147,7 +152,7 @@ def _text(config: Any, key: str, **values: Any) -> str:
         pass
     try:
         path = Path(__file__).with_name("strings.proposal.yaml")
-        catalogue = yaml.safe_load(path.read_text(encoding="utf-8"))
+        catalogue = shared_yaml(path)  # parsed once per file content; a changed file applies on the next call
         if isinstance(catalogue, dict) and key in catalogue:
             return str(catalogue[key]).format(**values)
     except (OSError, yaml.YAMLError, KeyError, IndexError, ValueError):
@@ -193,8 +198,7 @@ def _ui_setting(config: Any, section: str, key: str) -> Any:
     try:
         return config.engine_setting(section, key)
     except (KeyError, ConfigError):
-        settings = yaml.safe_load(Path(__file__).with_name("settings.proposal.yaml").read_text(encoding="utf-8"))
-        return settings[section][key]
+        return own_copy(shared_yaml(Path(__file__).with_name("settings.proposal.yaml"))[section][key])
 
 
 def _session_binding(sessions: Any, token: str) -> str:
@@ -238,6 +242,53 @@ def _answer_value(answer: Any, name: str, default: Any = "") -> Any:
     return getattr(answer, name, default)
 
 
+def _period_words(config: Any, start: str, end: str) -> str:
+    """The query's half-open period as the days that are in it; one day is named once."""
+    try:
+        first, last = included_days(start, end)
+    except ValueError:  # not ISO dates: say nothing rather than a wrong day
+        return ""
+    shown = first if first == last else _text(config, "UI-PERIOD-RANGE", start=first, end=last)
+    return _readable_days(config, shown)
+
+
+_ISO_DAY = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?![\dT:])")
+
+
+def _readable_days(config: Any, value: str) -> str:
+    """"2025-03-01 - 2025-03-31" -> "1 Mar 2025 - 31 Mar 2025"; one day twice is named once. Which days are meant is not
+    decided here (engine/periods.py); only their writing changes."""
+    months = _text(config, "UI-MONTHS").split()
+
+    def day(found: Any) -> str:
+        month = int(found[2])
+        if len(months) != 12 or not 1 <= month <= 12:
+            return found[0]
+        return "{} {} {}".format(int(found[3]), months[month - 1], found[1])
+
+    return re.sub(r"(\d{1,2} \S+ \d{4}) - \1(?!\d)", r"\1", _ISO_DAY.sub(day, value))
+
+
+def _local_time(config: Any, value: str) -> str:
+    """An ISO time stamp as this computer's local date and time; anything else stays as written."""
+    try:
+        moment = datetime.fromisoformat(value) if "T" in value else None
+    except ValueError:
+        moment = None
+    if moment is None:
+        return value
+    local = moment.astimezone() if moment.tzinfo else moment
+    return _text(config, "UI-DATE-TIME", date=_readable_days(config, local.date().isoformat()), time=local.strftime("%H:%M"))
+
+
+def _grouped(number: str) -> str:
+    """52786 -> 52,786 (whole part only; the decimals stay as they are)."""
+    whole, dot, rest = number.partition(".")
+    if "," in whole:
+        return number
+    return re.sub(r"(?<=\d)(?=(\d{3})+(?!\d))", ",", whole) + dot + rest
+
+
 def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
     """Keep only fields rendered to the user; discard the original engine object."""
     raw_sources = _answer_value(answer, "sources", _answer_value(answer, "source_lines",
@@ -249,7 +300,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
     if not isinstance(raw_choices, (list, tuple)):
         raw_choices = [raw_choices]
     if isinstance(period_value, (list, tuple)) and len(period_value) == 2:
-        period = _text(config, "UI-PERIOD-RANGE", start=str(period_value[0]), end=str(period_value[1]))
+        period = _period_words(config, str(period_value[0]), str(period_value[1]))
     elif period_value is None:
         period = str(_answer_value(answer, "scope", ""))
     else:
@@ -274,8 +325,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
             })
     reading_time = _answer_value(answer, "reading_time", "")
     if not reading_time:
-        reading_time = next((item["read_at"] for item in source_lines if isinstance(item, dict) and item["read_at"]),
-                            _text(config, "UI-READING-TIME-UNKNOWN"))
+        reading_time = next((item["read_at"] for item in source_lines if isinstance(item, dict) and item["read_at"]), "")
     steps = str(_answer_value(answer, "steps", _answer_value(answer, "why", _answer_value(answer, "scope", ""))))
     checked_at = str(_answer_value(answer, "checked_at", "") or "")
     if checked_at:  # B5: when the binding proof was last measured (renewed at every refresh)
@@ -288,6 +338,8 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "steps": steps,
         "checked_at": checked_at,
         "choices": [str(item) for item in raw_choices],
+        "row_limited": bool(_answer_value(answer, "row_limited", False)),
+        "amounts": [str(item) for item in _answer_value(answer, "amount_labels", _answer_value(answer, "amounts", ())) or ()],
         "message_id": message_id,  # a refusal shows its id next to the text (the admin can look it up)
         "release_id": str(_answer_value(answer, "release_id", "") or ""),  # the key of its release record; never rendered
     }
@@ -350,8 +402,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         verified = sessions.verify(token, current_generation=current_generation)
         return verified.principal_id, sessions.touch(token, current_generation=current_generation)
 
-    def shell(nav: bool = True) -> dict[str, Any]:
-        return _shell(config_service, nav)
+    def shell(nav: bool = True, current: str = "") -> dict[str, Any]:
+        return _shell(config_service, nav, current)
 
     def response_html(body: str, status_code: int = 200) -> HTMLResponse:
         return HTMLResponse(body, status_code=status_code, headers={
@@ -369,7 +421,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if host_name.lower() not in {expected_host, "localhost"} or not port_ok:
             response: Response = _error_response(config_service, request, "UI-REQUEST-REFUSED", 400)
         else:
-            response = await call_next(request)
+            try:
+                response = await call_next(request)
+            except Exception as error:
+                response = _error_response(config_service, request, "UI-ANSWER-FAILED", 500,
+                                           reference=_log_fault(error))
         response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", _REFERRER_POLICY)
@@ -466,6 +522,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         cat = _catalog(config_service, ("UI-USERNAME", "UI-PASSWORD", "UI-SIGN-IN"))
         data = {"title": _text(config_service, "UI-SIGN-IN"), "action": "/login", "csrf_token": csrf,
                 "autocomplete": {"username": "username", "password": "current-password"}}
+        if request.query_params.get("notice") == "password-changed":
+            data["notice"] = _text(config_service, "UI-PASSWORD-CHANGED")
         result = response_html(render_login(data, cat, shell(False)))
         csrf_cookie(result, csrf)
         result.set_cookie("csrf_seed", seed, httponly=True, samesite="strict", secure=False, path="/")
@@ -488,7 +546,6 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             cat = _catalog(config_service, ("UI-USERNAME", "UI-PASSWORD", "UI-SIGN-IN"))
             info = {"title": _text(config_service, "UI-SIGN-IN"), "action": "/login", "csrf_token": csrf,
                     "autocomplete": {"username": "username", "password": "current-password"},
-                    "errors": {"password": _text(config_service, "UI-LOGIN-FAILED")},
                     "error_card": _error_card(config_service, "UI-LOGIN-FAILED")}
             result = response_html(render_login(info, cat, shell(False)), 401)
             csrf_cookie(result, csrf)
@@ -522,13 +579,20 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
         if not _post_is_same_origin(request, data, sessions):
             return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
-        token = request.cookies.get("session", "")
+        try:
+            _principal, token = identity(request, changing=True)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
         try:
             if not hmac.compare_digest(data.get("password", "").encode("utf-8"), data.get("confirm", "").encode("utf-8")):
                 return _error_response(config_service, request, "UI-PASSWORD-CHANGE-FAILED", 400)
             auth_store.change_password_with_token(token, data.get("current_password", ""), data.get("password", ""))
         except AuthError:
             return _error_response(config_service, request, "UI-PASSWORD-CHANGE-FAILED", 400)
+        try:
+            identity(request)
+        except AuthError:  # the change ended this session: say why the sign-in page comes now
+            return RedirectResponse("/login?notice=password-changed", status_code=303)
         return RedirectResponse("/chat", status_code=303)
 
     @app.post("/logout")
@@ -568,43 +632,80 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         """Every turn is checked again on every display (`can_release`), the turn just answered included."""
         chats = []
         for ident, conv in history.for_principal(principal_id):
-            label = shown_question(principal_id, conv.turns[-1].question) if conv.turns else _text(config_service, "UI-NEW-CONVERSATION")
-            chats.append('<li><a href="/chat?conversation_id={}">{}</a></li>'.format(ident, _escape(label)))
+            if not conv.turns:  # a question that failed leaves no empty entry in the list
+                continue
+            label = shown_question(principal_id, conv.turns[-1].question)
+            marked = ' aria-current="page"' if ident == current else ""
+            chats.append('<li><a href="/chat?conversation_id={}"{}>{}</a></li>'.format(ident, marked, _escape(label)))
         transcript = []
         conv = history.owned(principal_id, current) if current else None
         if conv:
-            for turn in conv.turns:
-                release_check = getattr(answers, "can_release", None)
+            epoch = getattr(answers, "rights_epoch", None)
+            lock_getter = getattr(answers, "coordination_lock", None)
+
+            def render_turns() -> str:
+                rendered = []
+                for turn in conv.turns:
+                    release_check = getattr(answers, "can_release", None)
+                    try:
+                        released = callable(release_check) and bool(release_check(principal_id, turn.answer))
+                    except Exception:
+                        released = False
+                    question = shown_question(principal_id, turn.question)
+                    if released:
+                        rendered.append(_answer_html(question, turn.answer, config_service, current,
+                                                      request.cookies.get("csrf", "")))
+                    else:
+                        rendered.append(_refused_turn(question, config_service))
+                return "".join(rendered)
+
+            # one rights state for the whole page; without the two means to prove that, no stored answer is shown
+            page = None
+            if callable(epoch) and callable(lock_getter):
                 try:
-                    released = callable(release_check) and bool(release_check(principal_id, turn.answer))
-                except Exception:
-                    released = False
-                question = shown_question(principal_id, turn.question)
-                if released:
-                    transcript.append(_answer_html(question, turn.answer, config_service, current,
-                                                   request.cookies.get("csrf", "")))
-                else:
-                    transcript.append("<article><p>{}</p><p>{}</p></article>".format(
-                        _escape(question), _escape(_text(config_service, "UI-ANSWER-NO-LONGER-AVAILABLE"))))
+                    for _attempt in range(3):
+                        lock = lock_getter()
+                        if lock is None:
+                            break
+                        with lock:
+                            before = epoch()
+                            rendered = render_turns()
+                            after = epoch()
+                        if before is not None and before == after:
+                            page = rendered
+                            break
+                except Exception as error:
+                    _log_fault(error)
+            transcript.append(page if page is not None else
+                              "".join(_refused_turn(shown_question(principal_id, turn.question), config_service) for turn in conv.turns))
         if oob:
-            oob_id = '<input id="conversation-id" name="conversation_id" value="{}" hx-swap-oob="outerHTML">'.format(_escape(current))
+            oob_id = '<input id="conversation-id" type="hidden" name="conversation_id" value="{}" hx-swap-oob="outerHTML">'.format(
+                _escape(current))
             oob_history = '<ul id="history-list" hx-swap-oob="innerHTML">{}</ul>'.format("".join(chats))
             return "".join(transcript) + oob_id + oob_history
+        def t(key: str) -> str:
+            return _escape(_text(config_service, key))
+
         csrf = csrf_field(request)
-        question = ('<form method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">' + csrf +
+        question = ('<form class="ask-form" method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">' + csrf +
                     '<input id="conversation-id" type="hidden" name="conversation_id" value="{}">'.format(_escape(current)) +
-                    '<label for="question">{}</label><textarea id="question" name="question" required></textarea>'
-                    '<button type="submit">{}</button></form>'.format(
-                        _escape(_text(config_service, "UI-QUESTION")), _escape(_text(config_service, "UI-ASK"))))
-        logout_form = '<form method="post" action="/logout">{}<button type="submit">{}</button></form>'.format(
-            csrf, _escape(_text(config_service, "UI-LOGOUT")))
+                    '<label for="question">{}</label><div class="ask-row">'
+                    '<textarea id="question" name="question" rows="2" required aria-describedby="question-hint"></textarea>'
+                    '<button type="submit">{}</button></div><p id="question-hint" class="muted">{}</p></form>'.format(
+                        t("UI-QUESTION"), t("UI-ASK"), t("UI-QUESTION-HINT")))
+        logout_form = '<form method="post" action="/logout">{}<button type="submit" class="secondary">{}</button></form>'.format(
+            csrf, t("UI-LOGOUT"))
         script = ('<script src="/static/htmx.min.js" defer></script><script src="/static/htmx-errors.js" defer></script>'
-                  + _COPY_SCRIPT)
-        body = '<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout"><aside><h2>{}</h2><ul id="history-list">{}</ul><a href="/chat">{}</a>{}</aside>'
-        body += '<section><div id="answer">{}</div>{}</section></div>{}'
-        return body.format(_escape(_text(config_service, "UI-HISTORY")), "".join(chats),
-                           _escape(_text(config_service, "UI-NEW-CONVERSATION")), logout_form,
-                           "".join(transcript), question, script)
+                  '<script src="/static/chat.js" defer></script>' + _COPY_SCRIPT)
+        sidebar = ('<aside><a class="button-link" href="/chat">{}</a><h2>{}</h2><ul id="history-list">{}</ul>{}</aside>'.format(
+            t("UI-NEW-CONVERSATION"), t("UI-HISTORY"), "".join(chats), logout_form))
+        # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
+        composer = ('<div class="composer"><p id="working" class="working" role="status" hidden>{}</p><div id="notice"></div>'
+                    '<p id="send-failed" class="send-failed" role="alert" hidden>{}</p>{}</div>'.format(
+                        t("UI-WORKING"), t("UI-SEND-FAILED"), question))
+        return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + sidebar +
+                '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1><div id="answer">' + "".join(transcript) +
+                '</div><p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>' + composer + '</section></div>' + script)
 
     @app.get("/chat")
     async def chat_page(request: Request) -> Response:
@@ -614,8 +715,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             return RedirectResponse("/login", status_code=303)
         requested = request.query_params.get("conversation_id", "")
         current = requested if history.owned(principal, requested) else ""
-        body = chat_body(request, principal, current)
-        navigation = shell()
+        body = await run_in_threadpool(chat_body, request, principal, current)  # may wait for the settings lock
+        navigation = shell(current="/chat")
         if callable(getattr(auth_store, "is_admin", None)) and auth_store.is_admin(principal):
             navigation["navigation"].append({"href": "/admin", "label": _text(config_service, "UI-ADMIN")})
         result = response_html(render_app_shell(navigation, body))
@@ -651,18 +752,15 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         try:
             raw_answer = await run_in_threadpool(answers.ask, principal, ident, question)
             answer = _released_answer(raw_answer, config_service)
+        except EgressBlockedError:
+            return _safety_stop_response(config_service, request)
         except Exception as error:
-            reference = secrets.token_hex(8)
-            frame = traceback.extract_tb(error.__traceback__)[-1] if error.__traceback__ else None
-            logging.getLogger(__name__).error("Answer request failed ref=%s type=%s at=%s:%s", reference,
-                                              type(error).__name__, frame.name if frame else "unknown",
-                                              frame.lineno if frame else "unknown")
-            return _error_response(config_service, request, "UI-ANSWER-FAILED", 500, reference=reference)
+            return _error_response(config_service, request, "UI-ANSWER-FAILED", 500, reference=_log_fault(error))
         if not history.append(principal, ident, Turn(question, answer)):
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         is_htmx = _is_htmx(request)
-        result = response_html(chat_body(request, principal, ident, oob=True) if is_htmx else
-                               render_app_shell(shell(), chat_body(request, principal, ident)))
+        body = await run_in_threadpool(chat_body, request, principal, ident, is_htmx)  # may wait for the settings lock
+        result = response_html(body if is_htmx else render_app_shell(shell(current="/chat"), body))
         set_session_response(result, token)
         return result
 
@@ -685,13 +783,13 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 "source": str(_answer_value(source, "source", _answer_value(source, "name", unknown))),
                 "refresh_health": _text(config_service, "UI-SOURCE-STATUS",
                                          health=str(_answer_value(source, "health", unknown)),
-                                         last_reading_time=str(_answer_value(source, "last_reading_time", unknown))),
+                                         last_reading_time=_local_time(config_service, str(_answer_value(source, "last_reading_time", unknown)))),
             })
         data = {"title": _text(config_service, "UI-STATUS"), "sources": sources,
                 "engine_state": str(_answer_value(snapshot, "engine", unknown)),
                 "model_state": str(_answer_value(snapshot, "model", unknown))}
         catalog = _catalog(config_service, ("UI-REFRESH-HEALTH", "UI-ENGINE-STATE", "UI-MODEL-STATE"))
-        result = response_html(render_status(data, catalog, shell()))
+        result = response_html(render_status(data, catalog, shell(current="/status")))
         set_session_response(result, token)
         return result
 
@@ -711,17 +809,40 @@ def _escape(value: Any) -> str:
     return escape(str(value), quote=True)
 
 
-def _error_card(config: Any, message_key: str, *, script: bool = True, **values: Any) -> str:
+def _log_fault(error: BaseException) -> str:
+    """A reference number for the user and the log (kind and place only, never the question or a value)."""
+    reference = secrets.token_hex(8)
+    frame = traceback.extract_tb(error.__traceback__)[-1] if error.__traceback__ else None
+    logging.getLogger(__name__).error("Answer request failed ref=%s type=%s at=%s:%s", reference, type(error).__name__,
+                                      frame.name if frame else "unknown", frame.lineno if frame else "unknown")
+    return reference
+
+
+def _error_card(config: Any, message_key: str, *, script: bool = True, server_fault: bool = False, **values: Any) -> str:
     """`script=False` for a card swapped into the chat page, which already loads copy-details.js (no second click handler)."""
     message = _text(config, message_key, **values)
+    cause = "-SERVER" if server_fault else "-GENERIC"  # a fault of the app is never blamed on sign-in or rights
     return ('<section class="error-card" role="alert"><h1>{}</h1><p>{}</p>'
             '<h2>{}</h2><p>{}</p><h2>{}</h2><p>{}</p>'
             '<button type="button" data-copy-details="{}" data-copied="{}">{}</button>'
             '<span aria-live="polite"></span></section>' + (_COPY_SCRIPT if script else '')).format(
                 _escape(_text(config, "UI-ERROR-TITLE")), _escape(message),
-                _escape(_text(config, "UI-ERROR-WHY")), _escape(_text(config, "UI-ERROR-WHY-GENERIC")),
-                _escape(_text(config, "UI-ERROR-NEXT")), _escape(_text(config, "UI-ERROR-NEXT-GENERIC")),
+                _escape(_text(config, "UI-ERROR-WHY")), _escape(_text(config, "UI-ERROR-WHY" + cause)),
+                _escape(_text(config, "UI-ERROR-NEXT")), _escape(_text(config, "UI-ERROR-NEXT" + cause)),
                 _escape(message), _escape(_text(config, "UI-COPIED")), _escape(_text(config, "UI-COPY-DETAILS")))
+
+
+def _refused_turn(question: str, config: Any) -> str:
+    return '<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card"><p>{}</p></div></article>'.format(
+        _escape(question), _escape(_text(config, "UI-ANSWER-NO-LONGER-AVAILABLE")))
+
+
+def _safety_stop_response(config: Any, request: Request) -> HTMLResponse:
+    card = '<section class="safety-stop card" role="alert"><p>{}</p></section>'.format(
+        _escape(_text(config, "UI-SAFETY-STOPPED")))
+    if _is_htmx(request):
+        return HTMLResponse(card, status_code=503)
+    return HTMLResponse(render_app_shell(_shell(config, current="/chat"), card), status_code=503)
 
 
 def _is_htmx(request: Request | None) -> bool:
@@ -731,44 +852,102 @@ def _is_htmx(request: Request | None) -> bool:
 def _error_response(config: Any, request: Request | None, message_key: str, status_code: int, **values: Any) -> HTMLResponse:
     """WO-APP5 point 5: an htmx request gets the card alone (static/htmx-errors.js lets htmx swap a 4xx/5xx into #answer); any other
     request (no JavaScript) gets a full page with the card. Text is escaped in `_error_card` either way."""
+    fault = status_code >= 500
     if _is_htmx(request):
-        return HTMLResponse(_error_card(config, message_key, script=False, **values), status_code=status_code)
-    page = render_app_shell(_shell(config), _error_card(config, message_key, **values))
+        return HTMLResponse(_error_card(config, message_key, script=False, server_fault=fault, **values), status_code=status_code)
+    current = "/chat" if request is not None and request.url.path == "/ask" else ""
+    page = render_app_shell(_shell(config, current=current), _error_card(config, message_key, server_fault=fault, **values))
     return HTMLResponse(page, status_code=status_code)
 
 
-def _shell(config: Any, nav: bool = True) -> dict[str, Any]:
+def _shell(config: Any, nav: bool = True, current: str = "") -> dict[str, Any]:
     title = _text(config, "UI-APP-TITLE")
-    links = ([{"href": "/chat", "label": _text(config, "UI-CHAT")},
-              {"href": "/status", "label": _text(config, "UI-STATUS")}] if nav else [])
+    links = ([{"href": "/chat", "label": _text(config, "UI-CHAT"), "current": current == "/chat"},
+              {"href": "/status", "label": _text(config, "UI-STATUS"), "current": current == "/status"}] if nav else [])
     return {"app_title": title, "navigation": links}
 
 
+# One result line as the engine words it: "<measure name>: <number>". Only the look changes; label and number stay as written.
+_VALUE_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
+
+
+def _text_html(text: str, amounts: Any = ()) -> str:
+    """One value: large number. Several values: a table with aligned numbers. Anything else: the text as it is."""
+    found = [_VALUE_LINE.fullmatch(line) for line in text.split("\n")]
+
+    def shown(match: Any) -> str:  # only a value the engine calls an amount gets thousands separators
+        return _grouped(match[2]) if match[1] in amounts else match[2]
+
+    if not all(found):
+        return '<p class="answer-text">{}</p>'.format(_escape(text))
+    if len(found) == 1:
+        return ('<p class="answer-text answer-number"><span class="number-label">{}<span class="sr-only">: </span></span>'
+                '<span class="number-value">{}</span></p>').format(_escape(found[0][1]), _escape(shown(found[0])))
+    rows = "".join('<tr><th scope="row">{}</th><td>{}</td></tr>'.format(_escape(m[1]), _escape(shown(m))) for m in found)
+    return '<div class="table-scroll" tabindex="0"><table class="answer-table"><tbody>{}</tbody></table></div>'.format(rows)
+
+
+def _unique(values: Any) -> str:
+    return ", ".join(dict.fromkeys(str(value) for value in values if str(value)))
+
+
 def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "") -> str:
+    """One turn: the question, then exactly one of: a question back (choices), "not answered" (refusal), or an answer.
+    Empty fields are left out."""
+    def t(key: str) -> str:
+        return _escape(_text(config, key))
+
     source = _answer_value(answer, "sources", _answer_value(answer, "source_lines", [])) or []
-    period = _answer_value(answer, "period", "")
-    reading_time = _answer_value(answer, "reading_time", "")
-    steps = _answer_value(answer, "steps", _answer_value(answer, "why", ""))
+    text = str(_answer_value(answer, "text", _answer_value(answer, "answer", "")))
     choices = _answer_value(answer, "choices", []) or []
     message_id = str(_answer_value(answer, "message_id", "") or "")
-    id_html = '<p class="message-id"><code>{}</code></p>'.format(_escape(message_id)) if message_id else ""
-    details = "".join("<li>{}</li>".format(_escape(_text(config, "UI-SOURCE-LINE",
-        measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
-        period=item.get("period", ""), filters=item.get("filters", ""), read_at=item.get("read_at", ""))
-        if isinstance(item, dict) else item)) for item in source)
-    choice_html = "".join(('<form method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">'
+    id_html = ('<details class="for-it"><summary>{}</summary><p class="message-id"><code>{}</code></p></details>'.format(
+        t("UI-DETAILS-IT"), _escape(message_id)) if message_id else "")
+    if choices:
+        buttons = "".join(('<form method="post" action="/ask" hx-post="/ask" hx-target="#answer" hx-swap="innerHTML">'
                            '<input type="hidden" name="csrf_token" value="{}">'
                            '<input type="hidden" name="conversation_id" value="{}">'
-                           '<button type="submit" name="question" value="{}">{}</button></form>').format(
+                           '<button type="submit" class="secondary" name="question" value="{}">{}</button></form>').format(
                                _escape(csrf), _escape(conversation_id), _escape(item), _escape(item)) for item in choices)
-    return ('<article><p>{}</p><h2>{}</h2><p>{}</p>{}<p>{} {}</p><p>{} {}</p>'
-            '<h3>{}</h3><ul>{}</ul><details><summary>{}</summary><p>{}</p></details>{}</article>').format(
-                _escape(question), _escape(_text(config, "UI-ANSWER")),
-                _escape(_answer_value(answer, "text", _answer_value(answer, "answer", ""))), id_html,
-                _escape(_text(config, "UI-PERIOD")), _escape(period),
-                _escape(_text(config, "UI-READING-TIME")), _escape(reading_time),
-                _escape(_text(config, "UI-SOURCES")), details,
-                _escape(_text(config, "UI-WHY")), _escape(steps), choice_html)
+        body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p><div class="choices">{}</div>{}'.format(
+            t("UI-QUESTION-BACK"), _escape(text), buttons, id_html)
+        kind = "ask-back"
+    elif message_id and not source:
+        body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p>{}'.format(t("UI-NOT-ANSWERED"), _escape(text), id_html)
+        kind = "refusal"
+    else:
+        body = '<h2 class="sr-only">{}</h2>{}{}{}'.format(t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()), id_html,
+                                                        _evidence_html(answer, source, config))
+        kind = "result"
+    return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(
+        _escape(question), kind, body))
+
+
+def _evidence_html(answer: Any, source: Any, config: Any) -> str:
+    """The small source card and the folded "how I got this"."""
+    def t(key: str) -> str:
+        return _escape(_text(config, key))
+
+    lines = [item for item in source if isinstance(item, dict)]
+    other = [str(item) for item in source if not isinstance(item, dict) and str(item)]
+    # the engine's own source period first: it names the last day that is inside the period
+    period = _unique(item.get("period", "") for item in lines) or str(_answer_value(answer, "period", "") or "")
+    read = str(_answer_value(answer, "reading_time", "") or "")
+    facts = (("UI-PERIOD", _readable_days(config, period)),
+             ("UI-SOURCES", _unique(item.get("source", "") for item in lines) or _unique(other)),
+             ("UI-READING-TIME", _local_time(config, read)))
+    pairs = "".join('<div><dt>{}</dt><dd>{}</dd></div>'.format(t(key), _escape(value)) for key, value in facts if value)
+    card = '<dl class="source-card">{}</dl>'.format(pairs) if pairs else ""
+    steps = _readable_days(config, str(_answer_value(answer, "steps", _answer_value(answer, "why", "")) or ""))
+    if steps and _answer_value(answer, "row_limited", False):
+        card += '<p class="notice">{}</p>'.format(_escape(steps))  # the limit on the user's rows is never folded away
+    details = "".join("<li>{}</li>".format(_escape(_text(config, "UI-SOURCE-LINE",
+        measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
+        period=_readable_days(config, str(item.get("period", ""))), filters=item.get("filters", ""), read_at=_local_time(config, str(item.get("read_at", "")))))) for item in lines)
+    inner = ("<ul>{}</ul>".format(details) if details else "") + ("<p>{}</p>".format(_escape(steps)) if steps else "")
+    if inner:
+        card += '<details><summary>{}</summary>{}</details>'.format(t("UI-WHY"), inner)
+    return card
 
 
 def serve(app: FastAPI, port: int, host: str | None = None, *, listener: Any = None) -> None:

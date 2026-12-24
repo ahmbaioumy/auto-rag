@@ -23,15 +23,21 @@ RED FIRST (what failed before these steps):
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import re
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest import mock
+
+import httpx
 
 from fastapi.testclient import TestClient
 
@@ -39,6 +45,7 @@ from autorag import app_main
 from autorag.engine import answer_factory as af
 from autorag.engine import answer_model as am
 from autorag.engine import config as cfg_mod
+from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine import discovery
 from autorag.engine import join_evidence as je
 from autorag.engine import knowledge_build as kb
@@ -247,10 +254,55 @@ class IntegratedApp(unittest.TestCase):
         self.gate, self.entry, self.answers = self.app.parts()
         self.client = self.app.web(self.answers)
 
+    def test_a_held_settings_lock_delays_only_the_page_that_needs_it(self) -> None:
+        _sign_in(self, self.client, "ann")
+        ident = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', _ask(self, self.client, _AMOUNT_Q)).group(1)
+        cookies = dict(self.client.cookies)
+        held = threading.Event()
+
+        def hold() -> None:  # as a settings save or the daily update does
+            with SETTINGS_LOCK:
+                held.set()
+                time.sleep(3.0)
+
+        async def scenario() -> tuple[float, float, str]:
+            transport = httpx.ASGITransport(app=self.client.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000", cookies=cookies) as browser:
+                holder = threading.Thread(target=hold)
+                holder.start()
+                held.wait(5)
+                began = time.perf_counter()
+                waiting = asyncio.create_task(browser.get("/chat", params={"conversation_id": ident}))
+                await asyncio.sleep(0.05)
+                other = await browser.get("/login", headers={"Host": "127.0.0.1:8000"})
+                quick = time.perf_counter() - began  # from before the waiting page: a frozen server must count
+                self.assertEqual(other.status_code, 200)
+                page = await waiting
+                slow = time.perf_counter() - began
+                holder.join()
+                return quick, slow, page.text
+
+        quick, slow, page = asyncio.run(scenario())
+        print(f"LOCK_HELD_3S other_page={quick:.3f}s page_needing_rights={slow:.3f}s")
+        self.assertLess(quick, 1.0)
+        self.assertGreater(slow, 2.0)
+        self.assertIn(self.app.total("sale", "amount"), _numbers(_last_answer(page)))
+
+    def test_a_network_guard_stop_is_shown_as_a_safety_stop(self) -> None:
+        _sign_in(self, self.client, "ann")
+        with mock.patch.object(EgressGuard, "is_healthy", return_value=False):  # the real engine refuses through the real guard
+            page = self.client.post("/ask", data={"question": _AMOUNT_Q, "csrf_token": self.client.cookies["csrf"]},
+                                    headers=_HEADERS)
+        self.assertEqual(page.status_code, 503, page.text[:500])
+        self.assertIn("safety-stop", page.text)
+        self.assertNotIn("Try again", page.text)
+
     def test_full_rights_get_the_right_number(self) -> None:
         _sign_in(self, self.client, "ann")
         answer = _last_answer(_ask(self, self.client, _AMOUNT_Q))
         self.assertIn(self.app.total("sale", "amount"), _numbers(answer), answer)
+        direct = self.answers.ask("ann", "kind", _AMOUNT_Q)  # the real engine says which values may be grouped
+        self.assertEqual(direct.amount_labels, ("total amount",))
         refund = _last_answer(_ask(self, self.client, _REFUND_Q))
         self.assertIn(self.app.total("refund", "refund_amount"), _numbers(refund), refund)
 
