@@ -275,6 +275,8 @@ class _Call:
     # the parts of the question that were recognised, by position (parameter values, names, the period, period phrases, members):
     # everything outside them must be a filler word or sign, else the question is refused (the rest rule, `_rest`)
     consumed: list[tuple[int, int]] = field(default_factory=list)
+    # named days and quarters that `_period_in` turned into the period: the later qualifier check must not read their words again
+    read_periods: list[tuple[int, int]] = field(default_factory=list)
     masked: list[tuple[str, str]] = field(default_factory=list)  # (measure label, released text) of values the release masked
 
 
@@ -772,6 +774,7 @@ class AnswerEngine:
             raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
         call.today_requested = bool(today_spans)
         found, period_spans = self._period_in(language.blank(question, spans + today_spans), kind)
+        call.read_periods = [(start, end) for start, end in period_spans if self._names_day_or_quarter(question[start:end])]
         spans += period_spans
         spans += today_spans
         spans += av.period_phrase_spans(language.blank(question, spans))  # "last month", "Q3": qualifiers_ok decides on them
@@ -798,6 +801,16 @@ class AnswerEngine:
                                              if dim == dimension and raw.strip().casefold() == value.strip().casefold()))
             merged[dimension] = mg.Filter(dimension, value, raw_values)
         return period, tuple(merged.values()), default_period
+
+    @staticmethod
+    def _names_day_or_quarter(phrase: str) -> bool:
+        """A period phrase the qualifier check cannot read itself: a quarter word, or a day written with a month name."""
+        lang = language.load()
+        quarters = lang.alternatives(word for spellings in lang.quarter_words.values() for word in spellings)
+        if re.search(rf"(?<![\w-])(?:{quarters})(?![\w-])", phrase, re.IGNORECASE):
+            return True
+        return bool(re.search(rf"\b(?:{lang.alternatives(lang.months)})\b", phrase, re.IGNORECASE)
+                    and re.search(r"(?<!\d)\d{1,2}(?!\d)", phrase))
 
     def _group_by_in(self, question: str) -> tuple[tuple[str, ...], list[tuple[int, int]]]:
         """Recognise one listed dimension after a configured grouping word and return its consumed span."""
@@ -939,7 +952,7 @@ class AnswerEngine:
         spans += [match.span() for match in years]
         if sum(bool(x) for x in (days or named_days, year_months, quarters, months, years)) > 1 or len(days) + len(named_days) > 2 \
                 or len(year_months) > 1 or len(quarters) > 1 or len(months) > 1 or len(years) > 1:
-            raise _Stop(Answer(kind, message_id=MSG_COMPARE_PERIODS))
+            raise _Stop(Answer(kind, message_id=self._two_periods(text)))
         if named_days:
             spans = sorted(spans)
             ordered_days = list(zip((match.span() for match in _ISO_DAY.finditer(text)), days))
@@ -951,7 +964,7 @@ class AnswerEngine:
         # missing: refused, never read as the single period.
         if len(days) == 2:
             if not self._range_form(text, spans[0], spans[1]):
-                raise _Stop(Answer(kind, message_id=MSG_COMPARE_PERIODS))
+                raise _Stop(Answer(kind, message_id=self._two_periods(text)))
         elif any(self._half_range(text, start) for start, _ in spans):
             raise refuse
         try:  # a year outside the calendar ("in 0000", "December 9999", "2026-13") is refused, never a crash
@@ -1363,7 +1376,7 @@ class AnswerEngine:
         if rest.signs:  # "%", "/", ":", "-", an invisible character ...: refused, never read past
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         qualifier_question = language.blank(
-            question, language.phrase_spans(question, lang.latest_only_words)
+            question, [*language.phrase_spans(question, lang.latest_only_words), *call.read_periods]
         )
         if not av.qualifiers_ok(
             qualifier_question, period=span, filters=tuple(applied.items()), known_values=values, names=names,
@@ -1480,6 +1493,13 @@ class AnswerEngine:
                               label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
                               certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
         return claims
+
+    @staticmethod
+    def _two_periods(text: str) -> str:
+        """Why a question with two periods is refused: a why question is told that reasons cannot be explained yet."""
+        lang = language.load()
+        why = re.match(rf"\s*(?:{lang.alternatives(lang.why_question_words)})(?!\w)", text, re.IGNORECASE)
+        return MSG_WHY_UNSUPPORTED if why else MSG_COMPARE_PERIODS
 
     def _group_row_count(self, built: mb.Built) -> int:
         """Count the complete grouped answer in SQL so a capped result can be labelled as partial."""

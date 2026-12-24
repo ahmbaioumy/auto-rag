@@ -173,6 +173,18 @@ class ReadingNoteTests(unittest.TestCase):
         with self.assertRaises(ae._Stop):
             world.engine._period_in("2025 Q2", "measure")
 
+    def test_named_days_and_quarter_spellings_are_answered_for_exactly_their_dates(self) -> None:
+        rows = (("R3", "2025-03-31", "Tier1", 2, 200, 0, 0), ("R4", "2025-04-02", "Tier1", 4, 100, 0, 0))
+        world = te.World(self, rows=rows)
+        for question, text, period in (
+                ("What was AHT on 31 March 2025?", "100.00", ("2025-03-31", "2025-04-01")),
+                ("What was AHT on March 31, 2025?", "100.00", ("2025-03-31", "2025-04-01")),
+                ("What was AHT in Q2 2025?", "25.00", ("2025-04-01", "2025-07-01")),
+                ("What was AHT in 2nd quarter 2025?", "25.00", ("2025-04-01", "2025-07-01"))):
+            out = world.ask(question)
+            self.assertEqual((out.message_id, out.period), (None, period), question)
+            self.assertIn(text, out.text, question)
+
     def test_a_day_range_with_one_month_name_is_never_read_as_one_day(self) -> None:
         world = te.World(self)
         out = world.ask("What was AHT from 1 to 31 March 2025?")
