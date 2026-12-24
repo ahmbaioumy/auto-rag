@@ -462,9 +462,11 @@ def _check(draft: str, claims: Sequence[ClaimRecord], settings: VerifierSettings
             return no("citation_hash")
         cited.add(citation.source_id)
         rest = rest.replace(span, " ")  # numbers inside a verbatim quote are grounded by the quote
-    if any(marker not in cited for marker in _MARKER.findall(draft)):
+    token = sensitive.mask_token  # the settings' mask is brackets too, but no citation; only this exact text is exempt
+    unmasked = (lambda text: text.replace(token, " ")) if token else (lambda text: text)
+    if any(marker not in cited for marker in _MARKER.findall(unmasked(draft))):
         return no("citation_id")
-    rest = _MARKER.sub(" ", rest)
+    rest = _MARKER.sub(" ", unmasked(rest))
     if any(ch.isnumeric() and not ch.isdecimal() for ch in rest):  # fractions, superscripts, Roman numeral signs
         return no("number_in_words")
     # contact-shaped text outside verified quotes is never released, and a quote must already be masked
