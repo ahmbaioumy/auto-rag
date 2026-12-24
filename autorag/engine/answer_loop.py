@@ -56,7 +56,7 @@ _BRACES = re.compile(r"[{}]")
 _LIMIT_STEPS, _LIMIT_TIME, _LIMIT_QUERIES = "answer.max_llm_calls_per_question", "conversation.max_answer_sec", \
     "answer.max_queries_per_question"
 _LIMIT_THOUGHT = "answer.max_thought_chars"
-_TOKENS_STEP, _TOKENS_THINKING, _TOKENS_FINAL = "answer.max_tokens_per_step", "answer.max_tokens_per_thinking_step", \
+_LEN_STEP, _LEN_THINKING, _LEN_FINAL = "answer.max_tokens_per_step", "answer.max_tokens_per_thinking_step", \
     "answer.max_tokens_final_text"
 REASONING_OFF, REASONING_LOW = "off", "low"  # None = the server's default
 _TEMPLATE_ARGS = {REASONING_OFF: {"enable_thinking": False}, REASONING_LOW: {"reasoning_effort": REASONING_LOW}}
@@ -172,7 +172,7 @@ class StepLimits:
 
     @classmethod
     def from_config(cls, config: Any) -> "StepLimits":
-        return cls(*(int(config.get(k)) for k in (_LIMIT_THOUGHT, _TOKENS_STEP, _TOKENS_THINKING, _TOKENS_FINAL)))
+        return cls(*(int(config.get(k)) for k in (_LIMIT_THOUGHT, _LEN_STEP, _LEN_THINKING, _LEN_FINAL)))
 
     def tokens(self, thinks: bool, may_answer: bool) -> int:
         """The most one reply may hold: more for a thinking model, and room for the text once there is something to write."""
