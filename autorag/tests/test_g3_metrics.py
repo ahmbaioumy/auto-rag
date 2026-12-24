@@ -474,7 +474,7 @@ class TestProperties(unittest.TestCase):
                 mg.Table("o", ("oid",)),
             ),
             measures=(
-                mg.Measure("requested", "f", "requested"), mg.Measure("fulfilled", "f", "fulfilled"),
+                mg.Measure("requested", "f", "requested", additivity="additive"), mg.Measure("fulfilled", "f", "fulfilled", additivity="additive"),
                 mg.Measure("bal", "b", "bal", additivity="semi_additive:last"), mg.Measure("buyers", "o", "buyer", additivity="non_additive", aggregate="distinct_count"),
             ),
             dimensions=(mg.Dimension("grp", "o", "grp"),), links=(), time_units=g3_metric_model.TIME_UNITS,
@@ -539,9 +539,9 @@ _HIDDEN = frozenset({"store_costs", "hid_table"})
 def _private_model() -> mg.Model:
     return mg.Model(
         tables=(mg.Table("f", ("id",), label="row"), mg.Table("store_costs", ("cid",)), mg.Table("hid_table", ("hid",))),
-        measures=(mg.Measure("x", "f", "x"),),
+        measures=(mg.Measure("x", "f", "x", additivity="additive"),),
         dimensions=(mg.Dimension("store_costs", "store_costs", "c"), mg.Dimension("hd", "hid_table", "h")),
-        links=(mg.Link("store_costs", "f_id", "f", "id"), mg.Link("f", "hid_id", "hid_table", "hid", accepted=False)),
+        links=(mg.Link("store_costs", "f_id", "f", "id", accepted=True), mg.Link("f", "hid_id", "hid_table", "hid", accepted=False)),
         time_units=g3_metric_model.TIME_UNITS,
     )
 
@@ -669,8 +669,8 @@ class TestNullGroupsAndRowRatios(unittest.TestCase):
         conn.executemany("INSERT INTO b VALUES (?,?,?)", rows_b)
         model = mg.Model(
             tables=(mg.Table("d", ("id",)), mg.Table("a", ("id",)), mg.Table("b", ("id",))),
-            measures=(mg.Measure("x", "a", "x"), mg.Measure("y", "b", "y")), dimensions=(mg.Dimension("g", "d", "g"),),
-            links=(mg.Link("a", "did", "d", "id"), mg.Link("b", "did", "d", "id")),
+            measures=(mg.Measure("x", "a", "x", additivity="additive"), mg.Measure("y", "b", "y", additivity="additive")), dimensions=(mg.Dimension("g", "d", "g"),),
+            links=(mg.Link("a", "did", "d", "id", accepted=True), mg.Link("b", "did", "d", "id", accepted=True)),
         )
         return conn, model
 
@@ -880,7 +880,7 @@ class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
         model = mg.Model(
             tables=(mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"), mg.Table("regions", ("id",))),
             measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:last"),),
-            dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("balances", "region_id", "regions", "id"),),
+            dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("balances", "region_id", "regions", "id", accepted=True),),
             time_units=("day", "month"),
         )
         for mode in ("first", "last", "avg"):
@@ -906,7 +906,7 @@ class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
             model = mg.Model(
                 tables=(mg.Table("balances", ("account_id", "d_region", "snapshot_date"), time_column="snapshot_date", time_unit="day"), mg.Table("regions", ("id",))),
                 measures=(mg.Measure("bal", "balances", "balance", additivity="semi_additive:" + mode),),
-                dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("balances", "d_region", "regions", "id"),),
+                dimensions=(mg.Dimension("region", "regions", "label"),), links=(mg.Link("balances", "d_region", "regions", "id", accepted=True),),
                 time_units=("day", "month"),
             )
             decision = mg.plan_metric(model, mg.Request(metric="b", formula="SUM(bal)", group_by=("region",), period=(dt.date(2026, 2, 1), dt.date(2026, 3, 1))), dialect=_SQLITE)
@@ -980,9 +980,9 @@ class TestDerivedTablesHaveUniqueColumns(unittest.TestCase):
                 tables=(
                     mg.Table("balances", tuple(grain), time_column=when, time_unit="day"), mg.Table("regions", (parent_id,)), mg.Table("sales", (sales_id,), time_column="sday", time_unit="day"),
                 ),
-                measures=(mg.Measure("bal", "balances", amount, additivity="semi_additive:" + mode), mg.Measure("sold", "sales", sales_extra)),
+                measures=(mg.Measure("bal", "balances", amount, additivity="semi_additive:" + mode), mg.Measure("sold", "sales", sales_extra, additivity="additive")),
                 dimensions=(mg.Dimension("region", "regions", parent_label), mg.Dimension("account", "balances", account)),
-                links=(mg.Link("balances", fk, "regions", parent_id), mg.Link("sales", sales_fk, "regions", parent_id)),
+                links=(mg.Link("balances", fk, "regions", parent_id, accepted=True), mg.Link("sales", sales_fk, "regions", parent_id, accepted=True)),
                 time_units=("day", "month"),
             )
             seen["dimension_is_entity"] += 1
@@ -1110,7 +1110,7 @@ class TestRowRatiosOnlyDirectlyUnderArithmetic(unittest.TestCase):
         )
         model = mg.Model(
             tables=(mg.Table("facts", ("id",)),),
-            measures=(mg.Measure("a", "facts", "fulfilled"), mg.Measure("b", "facts", "requested"), mg.Measure("x", "facts", "x")),
+            measures=(mg.Measure("a", "facts", "fulfilled", additivity="additive"), mg.Measure("b", "facts", "requested", additivity="additive"), mg.Measure("x", "facts", "x", additivity="additive")),
             dimensions=(), links=(),
         )
         return conn, model
@@ -1160,8 +1160,8 @@ class TestRowRatiosOnlyDirectlyUnderArithmetic(unittest.TestCase):
         )
         model = mg.Model(
             tables=(mg.Table("d", ("id",)), mg.Table("facts", ("id",))),
-            measures=(mg.Measure("a", "facts", "a"), mg.Measure("b", "facts", "b")),
-            dimensions=(mg.Dimension("g", "d", "g"),), links=(mg.Link("facts", "did", "d", "id"),),
+            measures=(mg.Measure("a", "facts", "a", additivity="additive"), mg.Measure("b", "facts", "b", additivity="additive")),
+            dimensions=(mg.Dimension("g", "d", "g"),), links=(mg.Link("facts", "did", "d", "id", accepted=True),),
         )
         decision = self._plan(model, "CASE WHEN g = 'N' THEN SUM(a) / SUM(b) ELSE 0 END", group_by=("g",))
         self.assertTrue(decision.allowed, decision.message)
@@ -1214,13 +1214,13 @@ class TestSchemaQualifiedTables(unittest.TestCase):
                 mg.Table("dbo.balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"),
             ),
             measures=(
-                mg.Measure("revenue", "dbo.sales", "amount"), mg.Measure("tee", "dbo.sales", "t"), mg.Measure("back", "dbo.returns", "back"),
+                mg.Measure("revenue", "dbo.sales", "amount", additivity="additive"), mg.Measure("tee", "dbo.sales", "t", additivity="additive"), mg.Measure("back", "dbo.returns", "back", additivity="additive"),
                 mg.Measure("bal", "dbo.balances", "balance", additivity="semi_additive:" + (semi or "last")),
             ),
             dimensions=(mg.Dimension("region", "dbo.regions", "label"), mg.Dimension("account", "dbo.balances", "account_id")),
             links=(
-                mg.Link("dbo.sales", "rid", "dbo.regions", "id"), mg.Link("dbo.returns", "rid", "dbo.regions", "id"),
-                mg.Link("dbo.balances", "rid", "dbo.regions", "id"),
+                mg.Link("dbo.sales", "rid", "dbo.regions", "id", accepted=True), mg.Link("dbo.returns", "rid", "dbo.regions", "id", accepted=True),
+                mg.Link("dbo.balances", "rid", "dbo.regions", "id", accepted=True),
             ),
             time_units=("day", "month"),
         )
@@ -1240,7 +1240,7 @@ class TestSchemaQualifiedTables(unittest.TestCase):
 
     def test_the_astra_round_three_source_binds_and_sums_to_thirty(self) -> None:
         conn = self._connect()
-        model = mg.Model(tables=(mg.Table("dbo.sales", ("id",)),), measures=(mg.Measure("revenue", "dbo.sales", "amount"),), dimensions=(), links=())
+        model = mg.Model(tables=(mg.Table("dbo.sales", ("id",)),), measures=(mg.Measure("revenue", "dbo.sales", "amount", additivity="additive"),), dimensions=(), links=())
         decision = mg.plan_metric(model, mg.Request(metric="Revenue", formula="SUM(revenue)"), dialect=_TSQL)
         self.assertTrue(decision.allowed)
         self.assertEqual(conn.execute(decision.sql(_SQLITE)).fetchone()[0], 35)
@@ -1277,7 +1277,7 @@ class TestSchemaQualifiedTables(unittest.TestCase):
                 self.assertEqual(self._run(conn, model, "SUM(bal)", ()), [(sum(by_region.values()),)])
 
     def test_unqualified_plans_keep_their_own_table_names_as_qualifiers(self) -> None:
-        model = mg.Model(tables=(mg.Table("sales", ("id",)),), measures=(mg.Measure("revenue", "sales", "amount"),), dimensions=(), links=())
+        model = mg.Model(tables=(mg.Table("sales", ("id",)),), measures=(mg.Measure("revenue", "sales", "amount", additivity="additive"),), dimensions=(), links=())
         self.assertEqual(mg.plan_metric(model, mg.Request(metric="R", formula="SUM(revenue)"), dialect=_SQLITE).sql(_SQLITE), "SELECT SUM(sales.amount) AS value FROM sales")
 
 
@@ -1312,14 +1312,14 @@ class TestColumnsOutsideAggregatesMustBeGroupColumns(unittest.TestCase):
                 mg.Table("balances", ("account_id", "snapshot_date"), time_column="snapshot_date", time_unit="day"),
             ),
             measures=(
-                mg.Measure("amount", "facts", "amount"), mg.Measure("back", "facts", "back"), mg.Measure("refund", "refunds", "refund"),
+                mg.Measure("amount", "facts", "amount", additivity="additive"), mg.Measure("back", "facts", "back", additivity="additive"), mg.Measure("refund", "refunds", "refund", additivity="additive"),
                 mg.Measure("bal", "balances", "balance", additivity="semi_additive:" + semi),
             ),
             dimensions=(
                 mg.Dimension("region", "regions", "label"), mg.Dimension("zone", "regions", "label"), mg.Dimension("other", "regions", "code"),
                 mg.Dimension("rid", "facts", "rid"), mg.Dimension("day", "facts", "day"),
             ),
-            links=(mg.Link("facts", "rid", "regions", "id"), mg.Link("refunds", "rid", "regions", "id"), mg.Link("balances", "rid", "regions", "id")),
+            links=(mg.Link("facts", "rid", "regions", "id", accepted=True), mg.Link("refunds", "rid", "regions", "id", accepted=True), mg.Link("balances", "rid", "regions", "id", accepted=True)),
             time_units=("day", "month"),
         )
 
@@ -1460,8 +1460,8 @@ class TestSeededFormulaTreesAreRefusedOrEqualTheReference(unittest.TestCase):
             )
             model = mg.Model(
                 tables=(mg.Table(fact, ("id",)), mg.Table(region, ("id",))),
-                measures=(mg.Measure("a", fact, "va"), mg.Measure("b", fact, "vb"), mg.Measure("c", fact, "t")),
-                dimensions=(mg.Dimension("region", region, "label"),), links=(mg.Link(fact, "rid", region, "id"),),
+                measures=(mg.Measure("a", fact, "va", additivity="additive"), mg.Measure("b", fact, "vb", additivity="additive"), mg.Measure("c", fact, "t", additivity="additive")),
+                dimensions=(mg.Dimension("region", region, "label"),), links=(mg.Link(fact, "rid", region, "id", accepted=True),),
             )
             where = f"seed={seed} tree={number} qualified={qualified} grouped={grouped} formula={text}"
             decision = mg.plan_metric(model, mg.Request(metric="M", formula=text, group_by=("region",) if grouped else ()), dialect=_SQLITE)
