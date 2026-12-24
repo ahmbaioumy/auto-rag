@@ -453,11 +453,17 @@ class LocalModelAdapter:
         schema_name: str = "intent_classification",
         deadline: float | None = None,
         cancel: CancelToken | None = None,
+        call_timeout_sec: float | None = None,
+        retry_note: Callable[[str], str] | None = None,
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
 
         `deadline` (monotonic, from request_deadline) and `cancel` bound the whole call: queue wait, generation and
         retries share one budget, and a stopped request never returns an answer.
+
+        `call_timeout_sec` replaces model.request_timeout_sec for this caller's calls (still capped by `deadline`).
+        With `retry_note` a timeout is never repeated (it stops the request); only a malformed reply or a server error is
+        repeated, and a malformed reply goes back to the model with `retry_note(why)`.
         """
         self.egress_guard.ensure_healthy()
         active = self._slot
@@ -492,19 +498,21 @@ class LocalModelAdapter:
         if not assert_no_db_credentials(payload):
             raise ModelAdapterError(self.config_service.get_message("MSG-MOD-06"))
 
+        limit_sec = float(active.request_timeout_sec if call_timeout_sec is None else call_timeout_sec)
         self._acquire_slot(port, deadline, cancel)
         try:
             last_error: Exception | None = None
             with build_guarded_httpx_client(
                 self.egress_guard,
                 transport=self._transport,
-                timeout=active.request_timeout_sec,
+                timeout=limit_sec,
             ) as client:
                 for attempt in range(1 + max(0, int(active.malformed_output_retries))):
                     stop = self._stop_reason(deadline, cancel)
                     if stop is not None:
                         raise self._stopped(stop, port)
-                    call_timeout = float(active.request_timeout_sec)
+                    call_timeout = limit_sec
+                    content: Any = None
                     if deadline is not None:
                         call_timeout = max(0.0, min(call_timeout, deadline - time.monotonic()))
                     try:
@@ -612,7 +620,20 @@ class LocalModelAdapter:
                     except (httpx.HTTPError, ModelAdapterError, KeyError, IndexError, TypeError, ValueError) as exc:
                         self.egress_guard.ensure_healthy()
                         last_error = exc
-                        continue
+                        if retry_note is None:
+                            continue
+                        if isinstance(exc, httpx.TimeoutException):
+                            raise self._stopped("deadline_exceeded", port) from exc
+                        if isinstance(exc, httpx.HTTPStatusError):
+                            if exc.response.status_code < HTTPStatus.INTERNAL_SERVER_ERROR:
+                                break
+                        elif isinstance(exc, httpx.HTTPError):
+                            break
+                        elif isinstance(content, str):  # malformed: the repeat says what was wrong
+                            payload["messages"] = payload["messages"][:2] + [
+                                {"role": "assistant", "content": content},
+                                {"role": "user", "content": retry_note(self._scrub(str(exc)))},
+                            ]
 
             final_stop = self._stop_reason(deadline, cancel)
             if final_stop is not None:

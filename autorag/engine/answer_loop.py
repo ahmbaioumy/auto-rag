@@ -80,8 +80,10 @@ class AdapterLoopModel:
         self._adapter = adapter
 
     def next_step(self, system: str, transcript: str, *, deadline: float | None) -> Mapping[str, Any]:
-        result = self._adapter.complete_json(transcript, set(_STEP_KEYS), system_prompt=system, schema_name=_SCHEMA_NAME,
-                                             deadline=deadline)
+        result = self._adapter.complete_json(
+            transcript, set(_STEP_KEYS), system_prompt=system, schema_name=_SCHEMA_NAME, deadline=deadline,
+            call_timeout_sec=None if deadline is None else max(0.0, deadline - time.monotonic()),
+            retry_note=lambda why: _message(MSG_BAD_STEP, why=why))
         return result["parsed"]
 
 
