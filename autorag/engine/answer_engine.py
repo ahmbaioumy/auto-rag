@@ -514,6 +514,7 @@ class AnswerEngine:
             if newest.status != _FOUND or newest.day is None:
                 raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED,
                                    answer_notes=(*call.probe_notes, self._unchecked_note(newest.status))))
+            self._stock_coverage(route, groups, newest.day, call)
             period = (newest.day, newest.day + _dt.timedelta(days=1))
             call.latest_day = period[0].isoformat()
             span = (period[0].isoformat(), period[1].isoformat())
@@ -985,6 +986,44 @@ class AnswerEngine:
                 if not _count(row.get(columns[0])):
                     return _Newest(_UNCLEAR, notes=notes)
         return _Newest(_FOUND, day, notes)
+
+    def _stock_coverage(self, route: ar.Route, groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]],
+                        day: _dt.date, call: _Call) -> None:
+        """n9 point 3: a stock on its newest day counts only the entities with a row that day (never carried forward: a closed
+        account would come back). The entities of the data day before that have no row on the newest day are counted and noted
+        ("N of M"); above the empty-value limit no number is given and the day before is offered. Counts only, never names."""
+        limit = float(self._service.engine_setting("answer", "max_empty_value_share"))
+        for _, sources in groups:
+            for source in sources or ():
+                if not source.entities or source.time is None:
+                    continue
+                filled = [condition for _, ref in source.measures for condition in _filled(ref)]
+                before = exp.and_(exp.LT(this=source.time.copy(), expression=mg._day(day)), *filled)
+                row, columns = self._probe(source, [("previous_day", exp.Max(this=exp.If(this=before, true=source.time.copy(),
+                                                                                            false=exp.Null())))])
+                previous = _as_day(row.get(columns[0]))
+                if previous is None:
+                    continue
+                on_previous, on_day = exp.and_(*_on_day(source.time, previous)), exp.and_(*_on_day(source.time, day))
+                inner, (was, now) = source.query(
+                    [("on_previous", exp.Max(this=_flag(on_previous))), ("on_day", exp.Max(this=_flag(on_day)))],
+                    where=[exp.or_(on_previous.copy(), on_day.copy()), *filled], group=source.entities)
+                alias = source.take("entity_days")
+                was_there = exp.EQ(this=exp.column(was, table=alias), expression=exp.Literal.number(1))
+                not_now = exp.EQ(this=exp.column(now, table=alias), expression=exp.Literal.number(0))
+                counted, missed = source.take("entity_rows"), source.take("missing_rows")
+                outer = exp.select(exp.alias_(exp.Sum(this=_flag(was_there)), counted),
+                                   exp.alias_(exp.Sum(this=_flag(exp.and_(was_there.copy(), not_now))), missed)
+                                   ).from_(inner.subquery(alias))
+                found = self._probe_rows(outer, (counted, missed))
+                entities, missing = _count(found.get(counted)), _count(found.get(missed))
+                if not missing or not entities:
+                    continue
+                call.probe_notes.append(AnswerNote("stock_entities_missing", (("missing", missing), ("entities", entities),
+                                                                             ("day", day.isoformat())), MSG_STOCK_MISSING))
+                if missing / entities > limit:
+                    offer = AnswerNote("ask_previous_day", (("day", previous.isoformat()),), MSG_ASK_PREVIOUS_DAY)
+                    raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(*call.probe_notes, offer)))
 
     def _no_rows(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                  period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:
