@@ -11,6 +11,7 @@ import unittest
 from fastapi.testclient import TestClient
 
 from autorag.engine import metric_builder as mb
+from autorag.engine import policy_gate as pg
 from autorag.tests import test_g4_engine as te
 from autorag.tests import test_web_ui as wt
 from autorag.ui.server import create_app
@@ -123,6 +124,30 @@ class OwnerCases(unittest.TestCase):
         self.assertEqual(chat.buttons(), [])
         self.assertIn("I can answer questions about", card)
 
+    def test_why_and_two_periods_say_what_is_not_possible_and_offer_the_nearest_question(self) -> None:
+        chat = _Chat(self, _world(self))
+        card = chat.ask("Why was total sales lower in December 2026?")
+        self.assertIn("I can't explain reasons yet.", card)
+        self.assertIn("'lower'", card)
+        self.assertEqual(chat.buttons()[0][0], "What is total sales in December 2026?")
+        card = chat.ask("Compare total sales in November 2026 and December 2026")
+        self.assertIn("I can't compare two periods yet.", card)
+        self.assertEqual([v for v, _ in chat.buttons()][:2],
+                         ["What is total sales in November 2026?", "What is total sales in December 2026?"])
+
+    def test_the_full_page_without_javascript_shows_the_question_back_and_its_buttons(self) -> None:
+        chat = _Chat(self, _world(self))
+        chat.ask("How is business going?")
+        page = chat.client.get("/chat", params={"conversation_id": chat.conversation}).text
+        self.assertIn('method="post" action="/ask"', page)
+        self.assertIn("Which one did you mean?", html.unescape(page))
+        plain = chat.client.post("/ask", data={"question": chat.buttons()[0][0], "conversation_id": chat.conversation,
+                                              "csrf_token": chat.client.cookies["csrf"]},
+                                 headers={"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000",
+                                          "Content-Type": "application/x-www-form-urlencoded"}).text
+        self.assertIn("<html", plain)
+        self.assertIn("You confirmed:", html.unescape(plain))
+
 
 class MistakeLine(unittest.TestCase):
     """The PM line of 24 Dec 17:00 and 17:20: answered at once only when every condition holds, otherwise asked."""
@@ -191,6 +216,18 @@ class Rights(unittest.TestCase):
                 card = chat.ask(f"What is {name} in December 2026?")
                 seen.append((re.sub(r"<p>[^<]*</p>", "", card, count=1), chat.buttons()))
             self.assertEqual(seen[0], seen[1], forbidden)
+
+    def test_an_exactly_typed_hidden_name_reads_like_an_invented_word(self) -> None:
+        hidden = mb.MetricSpec("SECRET", "v", "SUM(talk)", None, ("total salez",), "count", "Total salez")
+        cards = []
+        for typed in ("salez", "salex"):
+            world = _world(self, (*_SHOP, hidden))
+            world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/obs/talk", pg.Effect.DENY)))
+            chat = _Chat(self, world)
+            card = chat.ask(f"What is total {typed} in December 2026?")
+            self.assertIn(f"I read 'total {typed}' as total sales.", card)
+            cards.append((card.replace(typed, "XXXXX").split('<form')[0], chat.answers.out.text))
+        self.assertEqual(cards[0], cards[1])
 
     def test_a_changed_button_text_is_an_ordinary_question(self) -> None:
         world = _world(self)

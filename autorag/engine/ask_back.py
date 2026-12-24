@@ -202,8 +202,10 @@ class AskBack:
                 return shared, call, {**audit, "asked_back": True}
             state.in_row = 0
             return self._year_note(question, out), call, audit
-        if state.in_row >= int(self._set("ask_back_max_in_row")):
+        if state.in_row >= int(self._set("ask_back_max_in_row")):  # enough questions back: what can be asked
             state.in_row = 0
+            if out.message_id != ae_ids().MSG_NOTHING_FOUND:
+                out = self._with_list(out, principal_id, question)
             return out, call, audit
         if confirmed or out.answer_notes or out.admin_record:
             state.in_row = 0
