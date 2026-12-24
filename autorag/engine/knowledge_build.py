@@ -118,7 +118,10 @@ def build_knowledge(
                                            snapshot_label=source.source_id, relationships=evidence)
             step = STEPS[3]
             tell(step, 3, total)
-            coordinator = kref.RefreshCoordinator(store, config_service=config_service)
+            # B4: the production refresh measures every validation rule again on its own scan before it publishes, so a valid
+            # binding survives an ordinary refresh; measuring not possible = the bindings are withdrawn and wait for the admin
+            prover = refresh_prover(source, pack, store, config_service) if pack is not None else None
+            coordinator = kref.RefreshCoordinator(store, config_service=config_service, binding_prover=prover)
             capture = coordinator.build_structure_capture(source.source_id, snapshot, imported.items,
                                                           str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
             published = coordinator.publish([capture], f"build-{source.source_id}-{int(started * 1000)}")

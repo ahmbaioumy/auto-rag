@@ -120,6 +120,7 @@ class _App:
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         case.addCleanup(tmp.cleanup)
         self.case = case
+        self.pack: dict[str, Any] = _PACK  # a test may give its own pack before build()
         self.root = Path(tmp.name)
         self.db = _db(self.root / "shop.sqlite")
         self.svc = _settings(self.root, self.db)
@@ -142,7 +143,7 @@ class _App:
         return ReadOnlySqlConnector.for_sqlite(self.db, allowed_tables=list(allowed), config_service=self.svc)
 
     def build(self) -> None:
-        kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg, audit_store=self.audit, pack=_PACK)
+        kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg, audit_store=self.audit, pack=self.pack)
 
     def confirm_review(self) -> None:
         review = sr.read_reviews(self.store, self.store.active_generation())[SRC]
@@ -161,7 +162,7 @@ class _App:
                                     audit_store=self.audit)
         imported = ki.import_knowledge(config=self.cfg, config_service=self.svc, snapshot=snapshot, snapshot_label=SRC,
                                        relationships=evidence)
-        prover = kb.refresh_prover(self.source, _PACK, self.store, self.svc) if prove else None
+        prover = kb.refresh_prover(self.source, self.pack, self.store, self.svc) if prove else None
         coordinator = kref.RefreshCoordinator(self.store, config_service=self.svc, binding_prover=prover)
         capture = coordinator.build_structure_capture(SRC, snapshot, imported.items,
                                                       str(snapshot.content_sha256 or discovery.snapshot_content_sha256(snapshot)))
@@ -180,7 +181,7 @@ class _App:
         self.case.addCleanup(connector.close)
         gate = af.make_gate(self.svc, AuthPolicySource(self.auth))
         entrypoint = kref.AnswerOrchestrator(self.store, AuthAcl(self.auth, gate), config_service=self.svc)
-        engine = af.build_engine(config_service=self.svc, pack=_PACK, source_id=SRC, store=self.store, connector=connector,
+        engine = af.build_engine(config_service=self.svc, pack=self.pack, source_id=SRC, store=self.store, connector=connector,
                                  egress=egress, audit=self.audit, gate=gate, entrypoint=entrypoint, hidden_names=hidden)  # type: ignore[arg-type]
         return gate, entrypoint, app_main.Answers(engine, None, gate)
 
@@ -436,7 +437,7 @@ class PlanningRefusals(unittest.TestCase):
 
     def test_a_measure_reading_a_table_without_rights_gets_the_general_denial(self) -> None:
         out = self.answers.ask("cid", "c", _CROSS_Q)  # cid has the sale table only; the saved filter reads the refund table
-        self.assertEqual(out.message_id, pg.MSG_DENIED, out)
+        self.assertIn(out.message_id, (pg.MSG_DENIED, "MSG-ACL-01"), out)  # B2: the coordinator may refuse first (all tables)
         shown = " ".join((out.text, out.message, out.scope, *(str(v) for v in out.refused_words))).lower()
         for name in ("refund", "refund_zone", "refund_amount", "total refund"):
             self.assertNotIn(name, shown)
@@ -496,7 +497,7 @@ class BindingProofAfterRefresh(unittest.TestCase):
     def test_an_unchanged_table_keeps_its_proof(self) -> None:
         with sqlite3.connect(self.app.db) as conn:  # only the sale table changes
             conn.executemany("INSERT INTO sale VALUES (?, ?, ?)", [(i, "North", i % 5 + 1) for i in range(31, 34)])
-        self.app.refresh()
+        self.app.refresh(prove=True)  # B4: kept because it is measured again (the production refresh), never by digest
         out, total = self._gross()
         self.assertIn(total, _numbers(out.text), out)
 

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Protocol, Sequence
+from typing import Any, Protocol, Sequence
 
 
 class FreshnessMode(Enum):
@@ -41,11 +41,16 @@ class CapturedPage:
 
 @dataclass(frozen=True)
 class SourceCapture:
+    """B6: ONE immutable object from the scan to the publication. A structure capture also carries its scan's structure (the
+    snapshot without values) and the binding proof measured on that same scan (`proof`, None = not measured); the coordinator
+    keeps nothing of it per source, so two overlapping captures can never mix."""
     source_id: str
     pages: tuple[CapturedPage, ...]
     cursor: SourceCursor
     completeness: Completeness
     snapshot_at: datetime | None = None
+    structure: Any = field(default=None, compare=False)  # discovery.Snapshot without values (structure captures only)
+    proof: bytes | None = field(default=None, compare=False)  # the binding proof measured on this capture's scan
 
 
 @dataclass(frozen=True)
