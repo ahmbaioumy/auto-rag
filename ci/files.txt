@@ -1,0 +1,2 @@
+# Snapshot file list for ci/demo-2 (from demo-target 5573797baf72616b28e126de5a1305feae3a371a)
+scripts/demo/test_judge.py

@@ -1,0 +1,61 @@
+/* Chat page: quiet conversation list, question right, answer left, question box at the bottom. */
+.chat-layout { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr); gap: 1.5rem; }
+.chat-layout aside { display: flex; flex-direction: column; align-items: stretch; gap: .5rem; min-width: 0; }
+.chat-layout aside h2 { font-size: 1rem; color: var(--muted); margin: .75rem 0 0; }
+.chat-layout aside .button-link { background: var(--surface); color: var(--accent); }
+#history-list { list-style: none; margin: 0; padding: 0; }
+#history-list a { display: block; min-height: 2.75rem; padding: .6rem .75rem; border-radius: .5rem; color: var(--text);
+  text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#history-list a:hover, #history-list a[aria-current="page"] { background: var(--soft); }
+.chat-layout aside form button { width: 100%; border-color: transparent; background: transparent; color: var(--muted); }
+
+.chat-main { display: flex; flex-direction: column; min-width: 0; min-height: calc(100vh - 6.5rem); }
+#answer article { margin: 0 0 1.5rem; scroll-margin-bottom: 14rem; }
+.turn-question { display: flex; justify-content: flex-end; }
+.turn-question p { margin: 0 0 .75rem; max-width: 80%; background: var(--soft); border-radius: 1rem 1rem .25rem 1rem;
+  padding: .6rem 1rem; white-space: pre-line; }
+.turn-answer { max-width: 92%; min-width: 0; }
+.card-title { font-size: 1rem; color: var(--muted); }
+.answer-text { white-space: pre-line; margin: .25rem 0; }
+.answer-number .number-label { display: block; color: var(--muted); }
+.answer-number .number-value { font-size: 2.25rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.answer-table td { text-align: right; font-size: 1.5rem; font-weight: 700; }
+.answer-table th { font-weight: 500; }
+.message-id { margin: 0 0 .25rem; color: var(--muted); }
+.for-it summary { color: var(--muted); }
+.choices { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.source-card { display: flex; flex-wrap: wrap; gap: .5rem 2rem; margin: .75rem 0 0; padding: .6rem .9rem; border-radius: .5rem;
+  background: var(--bg); }
+.source-card dt { color: var(--muted); }
+.source-card dd { margin: 0; }
+details ul { padding-left: 1.25rem; }
+
+.empty-hint { display: none; margin: auto; padding: 2rem 0; font-size: 1.25rem; color: var(--muted); text-align: center; }
+#answer:empty + .empty-hint { display: block; }
+
+.composer { position: sticky; bottom: 0; margin-top: auto; padding: .5rem 0 .25rem; background: var(--bg); }
+#notice .error-card, #send-failed { margin: 0 0 .5rem; max-height: 70vh; overflow-y: auto; }
+.working { margin: 0 0 .5rem; color: var(--muted); font-weight: 600; }
+.ask-form label { margin-top: 0; }
+.ask-row { display: flex; gap: .5rem; align-items: flex-end; }
+.ask-row textarea { flex: 1; min-width: 0; resize: vertical; }
+.ask-row button { min-width: 6rem; }
+.ask-form .muted { margin: .25rem 0 0; }
+
+@media (max-width: 44rem) {
+  .chat-layout { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+  /* one compact strip: the two buttons side by side, the conversations in one row that scrolls sideways */
+  .chat-layout aside { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem .5rem;
+    border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+  .chat-layout aside h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .chat-layout aside form { grid-column: 2; grid-row: 1; }
+  .chat-layout aside .button-link { grid-column: 1; grid-row: 1; }
+  #history-list { grid-column: 1 / -1; display: flex; gap: .5rem; overflow-x: auto; }
+  #history-list:empty { display: none; }
+  #history-list a { max-width: 12rem; border: 1px solid var(--line); background: var(--surface); }
+  .chat-main { min-height: 60vh; }
+  .turn-question p { max-width: 90%; }
+  .turn-answer { max-width: 100%; }
+}
+/* a new chat has no list yet: no heading over nothing */
+.chat-layout aside h2:has(+ #history-list:empty) { display: none; }
