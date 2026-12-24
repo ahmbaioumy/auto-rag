@@ -205,7 +205,8 @@ class FactoryPackTests(unittest.TestCase):
         # Sol 8: allow obs, deny obs/payroll. Before n11 only the table path src/obs was checked, so "Payroll" was named as waiting
         payroll = {"id": "PAYROLL", "name": "Payroll", "unit": "count", "active_variant": "v",
                    "formula_variants": {"v": {"formula": "SUM(payroll)"}}}
-        pack = _tickets(kpis=[*_tickets()["kpis"], payroll], answerable_metrics=["CLOSE_RATE", "PAYROLL"])
+        pack = _tickets(kpis=[*_tickets()["kpis"], payroll], answerable_metrics=["CLOSE_RATE", "PAYROLL"],
+                        standard_fields={"closed": {}, "opened": {}, "payroll": {}})  # payroll is a field without a binding yet
         catalogue = af.build_catalogue(config_service=_Setting(["CLOSE_RATE", "PAYROLL"]), pack=pack, model=self.model,
                                        source_id="src", connector=self.connector, gate=self.gate,
                                        pending_fields={"payroll": "obs.payroll"})

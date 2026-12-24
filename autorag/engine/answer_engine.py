@@ -51,6 +51,7 @@ from autorag.engine.value_kind import is_amount
 
 MSG_NOTHING_FOUND = "MSG-SEM-31"
 MSG_MEASURE_SUGGESTIONS = "MSG-SEM-30"
+MSG_TODAY_EMPTY = "MSG-SEM-29"  # no data today; the note beside it names the latest day
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
 MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_NO_DATA = "MSG-SEM-15"
@@ -635,6 +636,8 @@ class AnswerEngine:
 
     @staticmethod
     def _worded(out: Answer) -> Answer:
+        if out.message_id == MSG_NO_DATA and any(note.kind == "latest_available_day" for note in out.answer_notes):
+            out = replace(out, message=get_message(MSG_TODAY_EMPTY))
         if not out.message and out.message_id in _PLAIN:
             out = replace(out, message=get_message(out.message_id))
         elif not out.message and out.message_id:  # any other catalogue id (e.g. a G5 freshness id): its text when it needs no field

@@ -17,9 +17,12 @@ class PlainRefusalTests(unittest.TestCase):
         answer = world.ask("What is total sales today?")
         self.assertEqual(answer.message_id, ae.MSG_NO_DATA)
         self.assertIn("today", answer.message.casefold())
-        self.assertIn("2026-12-03", answer.message)
+        notes = " ".join(answer.note_texts)  # J7: the latest day once, in the shown date form, in the note
+        self.assertEqual(f"{answer.message} {notes}".count("3 December 2026"), 1, (answer.message, notes))
+        self.assertNotIn("2026-12-03", f"{answer.message} {notes}")
         denied = world.engine.answer("What is total sales today?", "eve")
         self.assertNotIn("2026-12-03", denied.message)
+        self.assertNotIn("3 December 2026", f"{denied.message} {' '.join(denied.note_texts)}")
 
     def test_multiple_periods_have_a_specific_reason_before_query(self) -> None:
         world = World(self)
