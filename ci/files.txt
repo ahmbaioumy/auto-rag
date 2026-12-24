@@ -1,0 +1,2 @@
+# Snapshot file list for ci/ask-1 (from app-ask 46a612fe6cadf2066563d17ba1e95843ffa5dd76)
+ALL
