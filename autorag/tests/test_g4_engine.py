@@ -617,6 +617,29 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((none.text, none.message_id), ("", "MSG-SEM-15"))
         self.assertTrue(any(note.kind == "rows_after_today" for note in none.answer_notes), none.answer_notes)
 
+    def test_n10_f_every_stock_answer_compares_with_all_accounts_of_the_days_before(self) -> None:
+        # A=100 on 12-20, B=50 on 12-21, B=55 on 12-22. Before n10 latest compared only with 12-21 (B alone: nothing missing, 55),
+        # a named day was not checked at all (55) and December gave 155 from two different days, all without a note
+        world = World(self, extra_sql=(*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-20', 100), ('B', '2026-12-21', 50), "
+                                                  "('B', '2026-12-22', 55)"), extra_tables=("bal",))
+        _with_balances(world)
+        for label, more in (("latest", {}), ("day", {"period": (dt.date(2026, 12, 22), dt.date(2026, 12, 23))}),
+                            ("month", {"period": _PERIOD})):
+            question = "What is the latest balance?" if label == "latest" else "What is balance?"
+            out = world.ask(question, **more)
+            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), (label, out.answer_notes))
+            notes = {note.kind: dict(note.values) for note in out.answer_notes}
+            self.assertEqual(notes["stock_entities_missing"], {"missing": 1, "entities": 2, "day": "2026-12-22"}, label)
+            self.assertEqual(notes["ask_previous_day"], {"day": "2026-12-21"}, label)
+        # all accounts present on the day shown: the month answer names the day its balances belong to
+        full = World(self, extra_sql=(*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-20', 100), ('A', '2026-12-22', 90), "
+                                                 "('B', '2026-12-22', 55)"), extra_tables=("bal",))
+        _with_balances(full)
+        month = full.ask("What is balance?", period=_PERIOD)
+        self.assertIsNone(month.message_id, month.answer_notes)
+        self.assertIn(("stock_day", "MSG-SEM-53", {"day": "2026-12-22"}),
+                      [(note.kind, note.message_id, dict(note.values)) for note in month.answer_notes])
+
     def test_n9_3_latest_stock_notes_accounts_without_a_row_on_the_newest_day(self) -> None:
         # A=100 and B=50 on 12-21; the 12-22 load so far has only B=55. Before n9 "latest balance" was 55 for 2026-12-22 without
         # a note. 1 of 2 accounts missing is above the 5% limit: no number, the day before is offered
