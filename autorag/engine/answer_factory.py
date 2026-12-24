@@ -217,7 +217,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         elif not found.names & set(places) or found.names & unplaced:
             continue
         else:
-            paths = mb.table_paths(found.tables, source_id)
+            paths = mb.dependency_paths(found, model, source_id, places)  # n11 K1: tables AND columns
         pending_list += [(term, spec.name or spec.metric_id, paths)
                          for term in dict.fromkeys((spec.name, spec.metric_id, *spec.aliases)) if term and str(term).casefold() not in bound_words]
     pending_terms = tuple(pending_list)

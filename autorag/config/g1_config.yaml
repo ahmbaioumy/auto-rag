@@ -379,7 +379,12 @@ answer:
   common_day_search_steps: 10
   # Topic: answers. Plain name: "Days to look back for missing items of a balance". Default 31, recommended 31, range 1-366.
   # A balance answer compares the items of its day with every item that had a row in this many days before (n10 point F).
+  # An item without any row in these days counts as ended (closed) and is not counted as missing.
   stock_lookback_days: 31
+  # Topic: answers. Plain name: "Share of balance items without an entry that stops the answer". Default 0.5, recommended 0.5,
+  # range 0-1. Items without an entry on the day shown are always named with a count; only above this share no number is
+  # given (separate from max_empty_value_share for empty entries; n11 K4).
+  stock_missing_refuse_share: 0.5
   suggested_measure_limit: 5
   # Topic: answers. Plain name: "Names listed in a note". Default 5, recommended 5, range 1-20.
   # A note that lists names (for example groups with entries for only part of the period) names this many, then "and N more".

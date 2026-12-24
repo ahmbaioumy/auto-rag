@@ -13,6 +13,7 @@ import sqlite3
 import tempfile
 import unittest
 from decimal import Decimal
+from unittest import mock
 from pathlib import Path
 
 from autorag.engine import answer_engine as ae
@@ -333,6 +334,25 @@ class EndToEndTests(unittest.TestCase):
         self.assertNotIn("Payroll", hidden.message)
         world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/secret", pg.Effect.ALLOW)))
         self.assertEqual(world.ask("What is payroll?").message_id, "MSG-KNW-04")
+
+    def test_n11_k1_rights_on_filters_grouping_and_unknown_dependencies_come_before_the_planner(self) -> None:
+        # Sol 16: team is denied. Before n11 the plans of "AHT by team" and "AHT for Tier1" were built first, so a planner message
+        # (a type it refuses) could answer before the rights did
+        world = World(self)
+        world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/obs/team", pg.Effect.DENY)))
+        planned: list[object] = []
+        real = world.engine._plans
+        world.engine._plans = lambda *args, **more: planned.append(args) or real(*args, **more)  # type: ignore[method-assign]
+        for question in ("Show AHT by team", "What is AHT for Tier1?"):
+            out = world.ask(question)
+            self.assertEqual((out.text, out.message_id), ("", ae.MSG_NOTHING_FOUND), question)
+        self.assertEqual((planned, world.sql), ([], []))
+        # Sol 7: no dependencies (the path search reached its limit) never lets the planner answer, not even a user with rights:
+        # the reply is the one for an unknown measure (before n11 the planned resources were used and MSG-SEM-08 came out)
+        moneyish = World(self, kind="moneyish")
+        with mock.patch.object(mb, "dependencies", return_value=None):
+            out = moneyish.ask("What is AHT?")
+        self.assertEqual((out.text, out.message_id, moneyish.sql), ("", ae.MSG_NOTHING_FOUND, []))
 
     def test_permission_change_during_the_query_releases_nothing(self) -> None:
         world = World(self)
@@ -665,10 +685,14 @@ class EndToEndTests(unittest.TestCase):
                             ("month", {"period": _PERIOD})):
             question = "What is the latest balance?" if label == "latest" else "What is balance?"
             out = world.ask(question, **more)
-            self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), (label, out.answer_notes))
+            # n11 K4 (changed expectation): 1 of 2 missing is not above the stock limit (50%): the number of the day shown (55,
+            # A is not included, also not in the month) with the note; before n11 it was refused
+            self.assertIsNone(out.message_id, (label, out.answer_notes))
+            self.assertIn("55", out.text, label)
+            self.assertNotIn("155", out.text, label)
             notes = {note.kind: dict(note.values) for note in out.answer_notes}
             self.assertEqual(notes["stock_entities_missing"], {"missing": 1, "entities": 2, "day": "2026-12-22"}, label)
-            self.assertEqual(notes["ask_previous_day"], {"day": "2026-12-21"}, label)
+            self.assertNotIn("ask_previous_day", notes, label)
         # all accounts present on the day shown: the month answer names the day its balances belong to
         full = World(self, extra_sql=(*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-20', 100), ('A', '2026-12-22', 90), "
                                                  "('B', '2026-12-22', 55)"), extra_tables=("bal",))
@@ -678,19 +702,40 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn(("stock_day", "MSG-SEM-53", {"day": "2026-12-22"}),
                       [(note.kind, note.message_id, dict(note.values)) for note in month.answer_notes])
 
+    def test_n11_k4_every_stock_source_has_its_own_day(self) -> None:
+        # Sol 11: balance X has account A on 12-22, balance Y has account C on 12-21. Before n11 one day (12-22) was used for both,
+        # so C counted as missing (1 of 1) and the valid total was refused. Now each source is checked on its own day, both named
+        sql = (*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-22', 100)", "CREATE TABLE bal2 (account_id TEXT, day TEXT, balance2 REAL)",
+               "INSERT INTO bal2 VALUES ('C', '2026-12-21', 50)")
+        world = World(self, extra_sql=sql, extra_tables=("bal", "bal2"))
+        _with_balances(world)
+        catalogue = world.engine._catalogue
+        table = mg.Table("bal2", ("account_id", "day"), time_column="day", time_unit="day", label="balance", entity_columns=("account_id",))
+        model = dataclasses.replace(catalogue.model, tables=(*catalogue.model.tables, table), measures=(
+            *catalogue.model.measures, mg.Measure("balance2", "bal2", "balance2", column_type="real", additivity="semi_additive:last")))
+        metric = mb.MetricSpec("TOTAL_BAL", "v", "SUM(balance) + SUM(balance2)", None, ("total balance",), "", "Total balance")
+        world.engine._catalogue = dataclasses.replace(catalogue, model=model, metrics=(*catalogue.metrics, metric))
+        out = world.ask("What is total balance?", period=_PERIOD)
+        self.assertIsNone(out.message_id, out.answer_notes)
+        self.assertIn("150", out.text)
+        self.assertFalse(any(note.kind == "stock_entities_missing" for note in out.answer_notes), out.answer_notes)
+        self.assertEqual(sorted(dict(note.values)["day"] for note in out.answer_notes if note.kind == "stock_day"),
+                         ["2026-12-21", "2026-12-22"])
+
     def test_n9_3_latest_stock_notes_accounts_without_a_row_on_the_newest_day(self) -> None:
-        # A=100 and B=50 on 12-21; the 12-22 load so far has only B=55. Before n9 "latest balance" was 55 for 2026-12-22 without
-        # a note. 1 of 2 accounts missing is above the 5% limit: no number, the day before is offered
+        # A=100, B=50 and C=10 on 12-21; the 12-22 load so far has only B=55. Before n9 "latest balance" was 55 for 2026-12-22
+        # without a note. n11 K4 (changed): 2 of 3 accounts missing is above the stock limit (50%, before n11 1 of 2 above 5%):
+        # no number, the day and the counts are named and the day before is offered
         world = World(self, extra_sql=(*_BAL_SQL, "INSERT INTO bal VALUES ('A', '2026-12-21', 100), ('B', '2026-12-21', 50), "
-                                                  "('B', '2026-12-22', 55)"), extra_tables=("bal",))
+                                                  "('C', '2026-12-21', 10), ('B', '2026-12-22', 55)"), extra_tables=("bal",))
         _with_balances(world)
         out = world.ask("What is the latest balance?")
         self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), out.answer_notes)
         notes = {note.kind: (note.message_id, dict(note.values)) for note in out.answer_notes}
-        self.assertEqual(notes["stock_entities_missing"], ("MSG-SEM-35", {"missing": 1, "entities": 2, "day": "2026-12-22"}))
+        self.assertEqual(notes["stock_entities_missing"], ("MSG-SEM-35", {"missing": 2, "entities": 3, "day": "2026-12-22"}))
         self.assertEqual(notes["ask_previous_day"], ("MSG-SEM-36", {"day": "2026-12-21"}))
         self.assertNotIn("A", [value for _, values in notes.values() for value in values.values()])  # counts only, no names
-        # 1 of 21 accounts missing (4.8%, under the limit): the number is shown with the note
+        # 1 of 21 accounts missing (under the limit): the number is shown with the note
         rows = ", ".join([f"('A{n}', '2026-12-21', 10)" for n in range(21)] + [f"('A{n}', '2026-12-22', 10)" for n in range(20)])
         small = World(self, extra_sql=(*_BAL_SQL, f"INSERT INTO bal VALUES {rows}"), extra_tables=("bal",))
         _with_balances(small)
@@ -736,8 +781,9 @@ class EndToEndTests(unittest.TestCase):
 
     def test_n10_b_empty_inputs_of_any_formula_are_counted(self) -> None:
         # answered is empty in 1 of 3 rows (33%, above the 5% setting): before n10 "15 contacts" was shown without a word
+        # n11 K5 (changed expectation): a SUM gives the number with the count of empty entries (before n11: refused above 5%)
         out = World(self, rows=(("R3", "2026-12-04", "Tier1", None, 100, 10, 20),)).ask("Give answered contacts")
-        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"))
+        self.assertEqual((out.text, out.message_id), ("Answered contacts: 15 contacts", None))
         note = next(note for note in out.answer_notes if note.kind == "input_empty_rows")
         self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-52", {"empty": 1, "total": 3}))
         # 1 of 33 rows empty (3%, under the setting): the number with the note
@@ -745,12 +791,35 @@ class EndToEndTests(unittest.TestCase):
         shown = World(self, rows=rows).ask("Give answered contacts")
         self.assertEqual((shown.message_id, shown.text), (None, "Answered contacts: 45 contacts"))
         self.assertEqual(dict(next(n for n in shown.answer_notes if n.kind == "input_empty_rows").values), {"empty": 1, "total": 33})
-        # every input empty: no data, never 0 (COUNT over empty values gave 0 before n10)
+        # n11 K5 (changed expectation): COUNT has no empty-entry rule, so COUNT over empty entries is 0 (n10 said no data)
         counted = mb.MetricSpec("ANSWER_ROWS", "v", "COUNT(answered)", None, ("answer rows",), "rows", "Answer rows")
         world = World(self, rows=(("R3", "2026-11-10", "Tier1", None, 1, 1, 1), ("R4", "2026-11-11", "Tier1", None, 1, 1, 1)),
                       extra_metrics=(counted,))
         empty = world.ask("What was answer rows in November 2026?")
-        self.assertEqual((empty.text, empty.message_id), ("", "MSG-SEM-15"))
+        self.assertIsNone(empty.message_id, empty.answer_notes)
+        self.assertIn("0", empty.text)
+
+    def test_n11_k5_empty_entries_count_avg_and_all_empty(self) -> None:
+        # Sol 14: talk is empty on 1 of 3 rows. Before n11 COUNT(talk) and AVG(talk) were refused (1 of 3 above the 5% limit);
+        # COUNT has no empty-entry rule at all (2 is right), AVG gives the number with the count, only all empty is no data
+        extra = (mb.MetricSpec("TALK_AVG", "v", "AVG(talk)", None, ("average talk",), "seconds", "Average talk"),
+                 mb.MetricSpec("TALK_COUNT", "v", "COUNT(talk)", None, ("talk count",), "contacts", "Talk count"))
+        world = World(self, rows=(("R3", "2026-12-04", "Tier1", 5, None, 1, 1),), extra_metrics=extra)
+        counted = world.ask("What is talk count?")
+        self.assertIsNone(counted.message_id, counted.answer_notes)
+        self.assertIn("2", counted.text)
+        self.assertFalse(any(note.kind == "input_empty_rows" for note in counted.answer_notes), counted.answer_notes)
+        average = world.ask("What is average talk?")
+        self.assertIsNone(average.message_id, average.answer_notes)
+        self.assertIn("615", average.text)
+        note = next(note for note in average.answer_notes if note.kind == "input_empty_rows")
+        self.assertEqual(dict(note.values), {"empty": 1, "total": 3})
+        empty = World(self, extra_metrics=extra)
+        conn = sqlite3.connect(empty.db)
+        conn.execute("UPDATE obs SET talk = NULL")
+        conn.commit()
+        conn.close()
+        self.assertEqual(empty.ask("What is average talk?").message_id, "MSG-SEM-15")
 
     def test_n10_a_only_rows_up_to_today_count_for_every_period(self) -> None:
         # today is 2026-12-22. A row dated 2026-12-30 (answered 7) was counted in "December 2026" before n10: 22 instead of 15
@@ -770,6 +839,32 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(every.text, "Answered contacts: 15 contacts")
         self.assertTrue(any(note.kind == "rows_after_today" for note in every.answer_notes), every.answer_notes)
 
+    def test_n11_k2_an_undated_part_never_lets_rows_after_today_into_the_number(self) -> None:
+        # Sol 10: answered 90 dated 2026-12-23 (after today) next to an undated target. Before n11 the undated part made the
+        # all-dates answer skip today's boundary, so 15 + 90 = 105 answered contacts were counted against the target
+        def undated(world: World) -> None:
+            catalogue = world.engine._catalogue
+            model = dataclasses.replace(
+                catalogue.model, tables=(*catalogue.model.tables, mg.Table("goals", ("goal_id",), label="goal")),
+                measures=(*catalogue.model.measures, mg.Measure("target", "goals", "target", column_type="int", additivity="additive")))
+            metric = mb.MetricSpec("ATTAIN", "v", "SUM(answered) / SUM(target)", None, ("attainment",), "percent", "Attainment")
+            world.engine._catalogue = dataclasses.replace(catalogue, model=model, metrics=(*catalogue.metrics, metric))
+
+        goals = ("CREATE TABLE goals (goal_id TEXT, target INTEGER)", "INSERT INTO goals VALUES ('G1', 30)")
+        later = World(self, rows=(("R3", "2026-12-23", "Tier1", 90, 100, 1, 1),), extra_sql=goals, extra_tables=("goals",))
+        undated(later)
+        out = later.ask("What is attainment?")
+        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), out.answer_notes)
+        self.assertEqual({note.kind for note in out.answer_notes}, {"rows_after_today", "undated_part"})
+        # no rows after today: the number, and the undated part is named as counted in full
+        clean = World(self, extra_sql=goals, extra_tables=("goals",))
+        undated(clean)
+        out = clean.ask("What is attainment?")
+        self.assertIsNone(out.message_id, out.answer_notes)
+        note = next(note for note in out.answer_notes if note.kind == "undated_part")
+        self.assertEqual(note.message_id, "MSG-SEM-58")
+        self.assertIn("target", dict(note.values)["part"].casefold())
+
     def test_n10_c_range_notes_describe_each_part_and_each_shown_group(self) -> None:
         # obs has rows on 12-02 and 12-03, goals on 12-20 and 12-21. Before n10 the note intersected both: "12-20 to 12-03"
         world = World(self, extra_sql=(*_GOALS_SQL, "INSERT INTO goals VALUES ('G1', '2026-12-20', 40), ('G2', '2026-12-21', 10)"),
@@ -786,6 +881,19 @@ class EndToEndTests(unittest.TestCase):
         self.assertIsNone(by_team.message_id, by_team.answer_notes)
         note = next(note for note in by_team.answer_notes if note.kind == "partial_groups")
         self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-56", {"groups": "Tier1"}))
+
+    def test_n11_k3_the_group_range_probe_reads_only_the_shown_groups(self) -> None:
+        # Sol 3/17: before n11 the range of every group of the table was read (a full grouped scan; under the row cap another
+        # group than the shown one could come back). Now the shown groups' own keys filter the probe
+        world = World(self, rows=(("R3", "2026-12-01", "Tier2", 5, 100, 10, 20), ("R4", "2026-12-21", "Tier2", 5, 100, 10, 20)))
+        out = world.ask("Show AHT by team", period=(dt.date(2026, 12, 1), dt.date(2026, 12, 22)))
+        self.assertIsNone(out.message_id, out.answer_notes)
+        probe = [sql for sql in world.sql if "MIN(" in sql.upper() and "GROUP BY" in sql.upper()]
+        self.assertEqual(len(probe), 1, world.sql)
+        self.assertIn(" IN (", probe[0].upper())
+        self.assertTrue("'Tier1'" in probe[0] and "'Tier2'" in probe[0], probe[0])
+        note = next(note for note in out.answer_notes if note.kind == "partial_groups")
+        self.assertEqual(dict(note.values), {"groups": "Tier1"})
 
     def test_n9_5_partial_period_uses_the_filters_of_the_number(self) -> None:
         # Tier2 has rows from 12-01 to 12-31, Tier1 only on 12-02: the Tier1 December figure covers one day. Before n9 the range

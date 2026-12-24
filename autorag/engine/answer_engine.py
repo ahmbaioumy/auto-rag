@@ -12,6 +12,7 @@ the query, BEFORE the rows reach claims, the model draft, the answer text, the a
 from __future__ import annotations
 
 import datetime as _dt
+from decimal import Decimal
 import difflib
 import hashlib
 import inspect
@@ -77,6 +78,8 @@ MSG_MEASURE_GROUP = "MSG-SEM-54"  # {measure} {group}: the label of one number w
 MSG_RANGE_PART = "MSG-SEM-55"  # {part} {start} {end}: the range of ONE part of the formula when the parts differ
 MSG_PARTIAL_GROUPS = "MSG-SEM-56"  # {groups}: shown groups whose data does not cover the whole period
 MSG_AND_MORE = "MSG-SEM-57"  # {names} {count}: a list of names in a note, cut
+MSG_UNDATED_PART = "MSG-SEM-58"  # {part}: a part without a date column, read in full
+MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every shown group
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -87,6 +90,7 @@ _NOTE_IDS = {
     "partial_range_not_checked": MSG_RANGE_NOT_CHECKED,
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
+    "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
 }
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
@@ -303,6 +307,8 @@ class _Call:
     resources: tuple[str, ...] = ()  # n10 point H (from app-join): the tables a waiting measure depends on
     group_members: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # n10 point C: the grouping the plans use
     shown_groups: set[str] = field(default_factory=set)  # n10 point C: the group labels this answer shows (released)
+    shown_keys: list[Any] = field(default_factory=list)  # n11 K3: their keys as the plan returned them (only a probe filter)
+    keys_known: bool = True  # n11 K3: False when a key can not be matched to its shown row
     members: tuple[tuple[str, str], ...] = ()  # the member values this principal may see, read once per answer
     group_by: tuple[str, ...] = ()
     today_requested: bool = False
@@ -341,6 +347,27 @@ def _filled(ref: exp.Expression | None) -> list[exp.Expression]:
 def _on_day(time: exp.Expression, day: _dt.date) -> list[exp.Expression]:
     return [exp.GTE(this=time.copy(), expression=mg._day(day)),
             exp.LT(this=time.copy(), expression=mg._day(day + _dt.timedelta(days=1)))]
+
+
+def _key_literal(value: Any) -> exp.Expression | None:
+    """n11 K3: a group key as a literal of a probe filter (None: a type that can not be written as one)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float, Decimal)):
+        return exp.Literal.number(str(value))
+    return exp.Literal.string(value) if isinstance(value, str) else None
+
+
+def _names_outside_count(node: Any) -> list[str]:
+    """n11 K5: the measure names a formula reads outside COUNT (a COUNT skips empty entries, 0 is a right answer there)."""
+    if isinstance(node, dict):
+        if node.get("t") == "fn" and node.get("n") == "COUNT":
+            return []
+        own = [node["n"]] if node.get("t") == "col" else []
+        return own + [name for value in node.values() for name in _names_outside_count(value)]
+    if isinstance(node, list):
+        return [name for value in node for name in _names_outside_count(value)]
+    return []
 
 
 def _asks_why(text: str) -> bool:
@@ -659,13 +686,15 @@ class AnswerEngine:
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
         if first.metrics:
-            self._measure_rights(first, question, principal_id)  # n9 point 8: before the member read and before any other query
+            self._measure_rights(first, question, principal_id, filters)  # n9 point 8: before the member read and any other query
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 try:
                     call.members = tuple(reader(principal_id))
                 except mg.MemberListLimitExceeded:
                     raise _Stop(Answer(first.kind, message_id=av.MSG_REFUSED)) from None
             period, filters, default_period = self._stated(question, first, period, filters, default_period, call)
+            if filters or call.group_by:  # n11 K1: the filter and group columns the question names, before any plan
+                self._measure_rights(first, question, principal_id, filters, call.group_by)
         span = (period[0].isoformat(), period[1].isoformat()) if period else None
         applied = {f.dimension: f.value for f in filters}
         # G5 SEAM: authorize first; the handoff carries the principal, the pinned generation and the cache identity. The key also
@@ -714,7 +743,10 @@ class AnswerEngine:
             if bounded != period:
                 period = bounded
                 builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
-            self._stock_answer_coverage(route, builds, principal_id, period, filters, call)  # n10 point F: every stock answer
+            window = self._stock_answer_coverage(route, builds, principal_id, period, filters, call)  # n10 point F: every stock answer
+            if window is not None and window != period:  # n11 K4: the number reads the stock day(s), as the notes say
+                period = window
+                builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         found = self._passages(route, question, principal_id, passages, items)
         # the release covers every table the measures depend on (B2), not only the columns the plan reads
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]
@@ -756,11 +788,12 @@ class AnswerEngine:
                 raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=tuple(notes), **scope))
         answer_notes, empty_share = self._empty_ratio_notes(builds, self._probe_groups(route, builds, principal_id, period, filters))
         answer_notes = (*answer_notes, *call.probe_notes)
-        if any(note.kind == "input_empty_rows" and dict(note.values).get("empty") == dict(note.values).get("total")
-               for note in answer_notes):  # n10 point B: every input empty is no data, never 0
+        all_empty = any(note.kind == "inputs_all_empty" for note in answer_notes)
+        answer_notes = tuple(note for note in answer_notes if note.kind != "inputs_all_empty")
+        if all_empty:  # n10 point B / n11 K5: every entry of every input empty is no data, never 0
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, answer_notes=answer_notes, **scope))
-        has_empty_rows = any(note.kind in ("ratio_empty_rows", "input_empty_rows") and any(value for _, value in note.values
-                                                                                         if isinstance(value, int))
+        # n11 K5: only a division keeps the empty-row refusal (ruling as before); other inputs give the number with their count
+        has_empty_rows = any(note.kind == "ratio_empty_rows" and any(value for _, value in note.values if isinstance(value, int))
                              for note in answer_notes)
         if has_empty_rows and (language.load().has_all_scope(question) or empty_share is None or
                                empty_share > float(self._service.engine_setting("answer", "max_empty_value_share"))):
@@ -1158,32 +1191,28 @@ class AnswerEngine:
 
     # ---- release checks ----------------------------------------------------------------------------------------------------
 
-    def _measure_rights(self, route: ar.Route, question: str, principal_id: str) -> None:
+    def _measure_rights(self, route: ar.Route, question: str, principal_id: str, filters: Sequence[mg.Filter] = (),
+                        group_by: Sequence[str] = ()) -> None:
         """n9 point 8: the rights on every table and column the asked measures read, checked BEFORE any query of this answer (the
         member list, the latest day, today, the data range, the empty rows). The plans are built without reading data; a user
         without the right gets the same refusal whether the table is empty or filled, and the same one as for a measure that does
-        not exist."""
+        not exist. n11 K1: the question's filter and group columns are dependencies too (checked again once they are read, before
+        the plans); a measure without dependencies gets the reply for an unknown measure, never a message of the planner."""
         cat = self._catalogue
-        source = cat.source_id
         resources: list[str] = []
-        homes = {**{d.id: (d.table, d.column) for d in cat.model.dimensions}, **{m.id: (m.table, m.column) for m in cat.model.measures}}
-        times = {t.name: t.time_column for t in cat.model.tables if t.time_column}
+        unplannable = False
         for spec in cat.metrics:
             if spec.metric_id not in route.metrics:
                 continue
             # n10 point G: every table and column the measure DEPENDS on, read from its checked formula (no plan needed), so a
             # refused plan can not answer before the rights do; without dependencies the planned resources as before
-            found = mb.dependencies(spec, cat.model, parameters=cat.parameters)
+            found = mb.dependencies(spec, cat.model, parameters=cat.parameters, filters=tuple(filters), group_by=tuple(group_by))
             if found is None:
-                built = mb.build(spec, cat.model, declared=cat.parameters, overrides=route.parameters, source_id=source,
-                                 row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"))
-                resources += built.resources
+                unplannable = True
                 continue
-            resources += mb.table_paths(found.tables, source)
-            columns = [homes[name] for name in sorted(found.names) if name in homes]
-            columns += [(table, times[table]) for table in found.tables if table in times]
-            resources += [f"{path}/{column}" for table, column in columns for path in mb.table_paths((table,), source)]
-        if resources and not self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed:
+            resources += mb.dependency_paths(found, cat.model, cat.source_id)
+        allowed = not resources or self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed
+        if unplannable or not allowed:
             raise _Stop(self._nothing_found(route.kind, question, principal_id))
 
     def _row_rules(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str) -> dict[str, Any]:
@@ -1296,19 +1325,25 @@ class AnswerEngine:
         return _Newest(_FOUND, day, notes)
 
     def _stock_coverage(self, route: ar.Route, groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]],
-                        day: _dt.date, call: _Call) -> None:
+                        day: _dt.date | Mapping[str, _dt.date], call: _Call) -> None:
         """n9 point 3: a stock on its newest day counts only the entities with a row that day (never carried forward: a closed
         account would come back). The entities of the data day before that have no row on the newest day are counted and noted
-        ("N of M"); above the empty-value limit no number is given and the day before is offered. Counts only, never names."""
-        limit = float(self._service.engine_setting("answer", "max_empty_value_share"))
+        ("N of M"); above the empty-value limit no number is given and the day before is offered. Counts only, never names.
+        n11 K4: `day` per source table (each source its own stock day) or one day for all; missing items always give the number
+        with the note, a refusal only above answer.stock_missing_refuse_share (its own setting); items without a row in the
+        lookback days count as ended."""
+        limit = float(self._service.engine_setting("answer", "stock_missing_refuse_share"))
         lookback = int(self._service.engine_setting("answer", "stock_lookback_days"))
-        start = day - _dt.timedelta(days=lookback)
         for _, sources in groups:
             for source in sources or ():
                 if not source.entities or source.time is None:
                     continue
+                own = day.get(source.table) if isinstance(day, Mapping) else day
+                if own is None:
+                    continue
+                day_of_source, start = own, own - _dt.timedelta(days=lookback)
                 filled = [condition for _, ref in source.measures for condition in _filled(ref)]
-                before = exp.and_(exp.LT(this=source.time.copy(), expression=mg._day(day)), *filled)
+                before = exp.and_(exp.LT(this=source.time.copy(), expression=mg._day(day_of_source)), *filled)
                 row, columns = self._probe(source, [("previous_day", exp.Max(this=exp.If(this=before, true=source.time.copy(),
                                                                                             false=exp.Null())))])
                 previous = _as_day(row.get(columns[0]))
@@ -1316,8 +1351,8 @@ class AnswerEngine:
                     continue
                 # n10 point F: every entity with a row in the `lookback` days before the day shown, not only on the data day before
                 on_previous = exp.and_(exp.GTE(this=source.time.copy(), expression=mg._day(start)),
-                                       exp.LT(this=source.time.copy(), expression=mg._day(day)))
-                on_day = exp.and_(*_on_day(source.time, day))
+                                       exp.LT(this=source.time.copy(), expression=mg._day(day_of_source)))
+                on_day = exp.and_(*_on_day(source.time, day_of_source))
                 inner, (was, now) = source.query(
                     [("on_previous", exp.Max(this=_flag(on_previous))), ("on_day", exp.Max(this=_flag(on_day)))],
                     where=[exp.or_(on_previous.copy(), on_day.copy()), *filled], group=source.entities)
@@ -1333,7 +1368,7 @@ class AnswerEngine:
                 if not missing or not entities:
                     continue
                 call.probe_notes.append(AnswerNote("stock_entities_missing", (("missing", missing), ("entities", entities),
-                                                                             ("day", day.isoformat())), MSG_STOCK_MISSING))
+                                                                             ("day", day_of_source.isoformat())), MSG_STOCK_MISSING))
                 if missing / entities > limit:
                     offer = AnswerNote("ask_previous_day", (("day", previous.isoformat()),), MSG_ASK_PREVIOUS_DAY)
                     raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(*call.probe_notes, offer)))
@@ -1348,7 +1383,9 @@ class AnswerEngine:
                      ) -> tuple[_dt.date, _dt.date] | None:
         """n10 point A: the period the number reads, ending at the latest with today. A period that has not started: refused with
         that reason. A period that is not over: the number so far, with the last day that has data. All dates with rows dated after
-        today: from the first day with data up to today, and the later rows are noted (only later rows: no data)."""
+        today: from the first day with data up to today, and the later rows are noted (only later rows: no data). n11 K2: a part
+        without a date is read in full and named; the plan can not bound the dated parts alone, so dated rows after today next to
+        an undated part are refused (never in the number), and a part that can not be probed is refused too."""
         limit = self._today_limit()
         if period is not None:
             if period[0] >= limit:
@@ -1374,12 +1411,14 @@ class AnswerEngine:
             return clipped
         first: _dt.date | None = None
         later = False
-        for _, sources in self._probe_groups(route, builds, principal_id, None, filters):
+        undated: list[AnswerNote] = []
+        for spec, sources in self._probe_groups(route, builds, principal_id, None, filters):
             if sources is None:
-                return None
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(self._unchecked_note(_NOT_CHECKABLE),)))
             for source in sources:
                 if source.time is None:
-                    return None
+                    undated.append(AnswerNote("undated_part", (("part", self._part_name(spec, source, sources)),), MSG_UNDATED_PART))
+                    continue
                 row, columns = self._probe(source, [
                     ("first_day", exp.Min(this=exp.If(this=exp.LT(this=source.time.copy(), expression=mg._day(limit)),
                                                       true=source.time.copy(), false=exp.Null()))),
@@ -1387,6 +1426,10 @@ class AnswerEngine:
                 day = _as_day(row.get(columns[0]))
                 first = day if first is None or (day is not None and day < first) else first
                 later = later or _count(row.get(columns[1])) > 0
+        if later and undated:
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(
+                AnswerNote("rows_after_today", (("today", self._today().isoformat()),), MSG_ROWS_AFTER_TODAY), *undated)))
+        call.probe_notes.extend(undated)
         if not later:
             return None
         if not any(note.kind == "rows_after_today" for note in call.probe_notes):
@@ -1396,15 +1439,18 @@ class AnswerEngine:
         return first, limit
 
     def _stock_answer_coverage(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
-                               period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call) -> None:
+                               period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call
+                               ) -> tuple[_dt.date, _dt.date] | None:
         """n10 point F: a stock answer for a named day or a period is checked like "latest": the day it belongs to is the last day
         with a value in the period (never after today), its entities are compared with those of the days before (_stock_coverage),
-        and a period answer names that day."""
+        and a period answer names that day. n11 K4: every source has its OWN stock day (differing days are all named) and is
+        checked against it. When every part is a stock, the period the number must read is returned (from the first to the last
+        stock day), so an item without an entry on its source's day is really not included (None: keep the period)."""
         inside = self._probe_groups(route, builds, principal_id, period, filters)
         if not any(source.entities for _, sources in inside for source in sources or ()):
-            return
+            return None
         limit = self._today_limit()
-        day: _dt.date | None = None
+        days: dict[str, _dt.date] = {}
         for _, sources in inside:
             for source in sources or ():
                 if not source.entities or source.time is None:
@@ -1414,12 +1460,16 @@ class AnswerEngine:
                 row, columns = self._probe(source, [("stock_day", exp.Max(this=exp.If(this=before, true=source.time.copy(),
                                                                                          false=exp.Null())))])
                 found = _as_day(row.get(columns[0]))
-                day = found if day is None or (found is not None and found > day) else day
-        if day is None:
-            return
-        if period is None or period[1] - period[0] > _dt.timedelta(days=1):
-            call.probe_notes.append(AnswerNote("stock_day", (("day", day.isoformat()),), MSG_STOCK_DAY))
-        self._stock_coverage(route, self._probe_groups(route, builds, principal_id, None, filters), day, call)
+                if found is not None:
+                    days[source.table] = max(found, days.get(source.table, found))
+        if not days:
+            return None
+        shown = sorted(set(days.values()))
+        if period is None or period[1] - period[0] > _dt.timedelta(days=1) or len(shown) > 1:
+            call.probe_notes.extend(AnswerNote("stock_day", (("day", day.isoformat()),), MSG_STOCK_DAY) for day in shown)
+        self._stock_coverage(route, self._probe_groups(route, builds, principal_id, None, filters), days, call)
+        every_stock = all(sources is not None and all(source.entities for source in sources) for _, sources in inside)
+        return (shown[0], shown[-1] + _dt.timedelta(days=1)) if every_stock else None
 
     def _no_rows(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                  period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:
@@ -1455,11 +1505,7 @@ class AnswerEngine:
                 first, last = _as_day(row.get(columns[0])), _as_day(row.get(columns[1]))
                 if first is None or last is None:
                     continue
-                name = self._clean(spec.name or spec.metric_id)
-                if len(sources) > 1:  # one measure over two tables: the part is named by the measure and its own fields
-                    fields = language.load().show_words([self._clean(m) for m, _ in source.measures], lambda text: text)
-                    name = get_message(MSG_MEASURE_GROUP, measure=name, group=fields)
-                parts.append((name, first, last))
+                parts.append((self._part_name(spec, source, sources), first, last))
         partial = [part for part in parts if not (part[1] <= period[0] and part[2] + _dt.timedelta(days=1) >= period[1])]
         if not partial:
             return None, True, ()
@@ -1469,18 +1515,38 @@ class AnswerEngine:
                                  MSG_RANGE_PART) for name, first, last in dict.fromkeys(partial))
         return None, True, notes
 
+    def _part_name(self, spec: mb.MetricSpec, source: mg.ProbeSource, sources: Sequence[mg.ProbeSource]) -> str:
+        """The name of one part of a measure: the measure, and with several blocks also the block's own fields."""
+        name = self._clean(spec.name or spec.metric_id)
+        if len(sources) > 1:
+            fields = language.load().show_words([self._clean(m) for m, _ in source.measures], lambda text: text)
+            name = get_message(MSG_MEASURE_GROUP, measure=name, group=fields)
+        return name
+
     def _partial_groups(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                         period: tuple[_dt.date, _dt.date], filters: Sequence[mg.Filter], call: _Call) -> tuple[AnswerNote, ...]:
         """n10 point C: in a breakdown the range is checked per group; the shown groups whose data does not cover the whole period
-        are named (only groups this answer shows to this user, released like the answer's own group labels)."""
+        are named (only groups this answer shows to this user, released like the answer's own group labels). n11 K3: the probe reads
+        only the shown groups (their keys filter it, never a text), so no full scan and no cap hides a shown group; a key that can
+        not be written as a filter gives "could not be checked for every group"."""
         columns = {dim.id: dim.column for dim in self._catalogue.model.dimensions}
         partial: list[str] = []
+        literals = [_key_literal(key) for key in call.shown_keys if key is not None]
+        if not call.keys_known or any(literal is None for literal in literals):
+            return (AnswerNote("partial_groups_unchecked", (), MSG_GROUPS_UNCHECKED),)
+        if not call.shown_keys:
+            return ()
         for _, sources in self._probe_groups(route, builds, principal_id, period, filters, call):
             for source in sources or ():
                 if source.time is None or not source.groups:
                     continue
-                select, names = source.query([("group_key", source.groups[0]), ("first_day", exp.Min(this=source.time.copy())),
-                                              ("last_day", exp.Max(this=source.time.copy()))], group=source.groups)
+                key = source.groups[0]
+                shown = [exp.In(this=key.copy(), expressions=[literal.copy() for literal in literals])] if literals else []
+                if None in call.shown_keys:
+                    shown.append(exp.Is(this=key.copy(), expression=exp.Null()))
+                select, names = source.query([("group_key", key), ("first_day", exp.Min(this=source.time.copy())),
+                                              ("last_day", exp.Max(this=source.time.copy()))], where=[exp.or_(*shown)],
+                                             group=source.groups)
                 decision = mg.probe_decision(select, names)
                 rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision,
                                      {names[0]: columns[call.group_by[0]]})
@@ -1534,33 +1600,42 @@ class AnswerEngine:
                 covered.update(name for names in sides for name in names)
                 counts = []
                 for names in sides:
-                    empty, total = self._empty_rows(sources, names)
+                    empty, total, _ = self._empty_rows(sources, names)
                     counts.append(empty)
                     if total:
                         largest_share = max(largest_share, empty / total)
                 if any(counts):
                     notes.append(AnswerNote("ratio_empty_rows", (("numerator", counts[0]), ("denominator", counts[1])),
                                             "MSG-SEM-20"))
-            rest = [name for name in inputs if name not in covered]  # n10 point B: every other input column of the formula
+            # n10 point B: every other input column of the formula. n11 K5: an input read only by COUNT has no empty-entry rule
+            # (COUNT skips empty entries by definition); the others give the number with the count, never a refusal for it,
+            # and "no data" only when every entry of every input is empty (the marker inputs_all_empty, never shown)
+            outside = set(_names_outside_count(checked.ast)) if checked.ast is not None else set()
+            rest = [name for name in inputs if name not in covered and name in outside]
             if rest:
-                empty, total = self._empty_rows(sources, rest)
+                empty, total, all_empty = self._empty_rows(sources, rest)
                 if empty and total:
                     notes.append(AnswerNote("input_empty_rows", (("empty", empty), ("total", total)), MSG_INPUT_EMPTY))
-                    largest_share = max(largest_share, empty / total)
+                if total and all_empty == total:
+                    notes.append(AnswerNote("inputs_all_empty", (), MSG_INPUT_EMPTY))
         return tuple(notes), largest_share
 
-    def _empty_rows(self, sources: Sequence[mg.ProbeSource], names: Sequence[str]) -> tuple[int, int]:
-        """(rows with an empty value in any of these measures, rows read) over the sources that hold them."""
-        empty = total = 0
+    def _empty_rows(self, sources: Sequence[mg.ProbeSource], names: Sequence[str]) -> tuple[int, int, int]:
+        """(rows with an empty value in any of these measures, rows read, rows with all of them empty) over the sources that hold
+        them (one probe per source)."""
+        empty = total = every = 0
         for source in sources:
             refs = [ref for measure, ref in source.measures if measure in names]
             if not refs:
                 continue
             condition = exp.or_(*[exp.Is(this=ref.copy(), expression=exp.Null()) for ref in refs])
-            row, columns = self._probe(source, [("total_rows", exp.Count(this=exp.Star())), ("empty_rows", exp.Sum(this=_flag(condition)))])
+            all_of = exp.and_(*[exp.Is(this=ref.copy(), expression=exp.Null()) for ref in refs])
+            row, columns = self._probe(source, [("total_rows", exp.Count(this=exp.Star())), ("empty_rows", exp.Sum(this=_flag(condition))),
+                                                ("all_empty_rows", exp.Sum(this=_flag(all_of)))])
             total += _count(row.get(columns[0]))
             empty += _count(row.get(columns[1]))
-        return empty, total
+            every += _count(row.get(columns[2]))
+        return empty, total, every
 
     def _rows_visible(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                       period: tuple[_dt.date, _dt.date] | None, scope: Mapping[str, Any]) -> None:
@@ -1831,11 +1906,15 @@ class AnswerEngine:
         for spec, built in builds:
             columns = {dim.id: dim.column for dim in self._catalogue.model.dimensions}
             grouped = {shown: columns[dimension] for shown, dimension in zip(built.decision.columns, call.group_by)}
-            rows = self._release(self._connector.execute_query(built.decision.sql(self._connector.dialect)), built.decision, grouped)
+            raw = self._connector.execute_query(built.decision.sql(self._connector.dialect))
+            rows = self._release(raw, built.decision, grouped)
             label = spec.name or spec.metric_id
             if call.group_by:
-                call.shown_groups.update(str(row.get(built.decision.columns[0])) for row in rows
-                                         if _is_number(row.get(mg.VALUE_COLUMN)))
+                shown = [(before.get(built.decision.columns[0]), after) for before, after in zip(raw, rows)
+                         if _is_number(after.get(mg.VALUE_COLUMN))]
+                call.shown_groups.update(str(after.get(built.decision.columns[0])) for _, after in shown)
+                call.keys_known = call.keys_known and len(raw) == len(rows)
+                call.shown_keys.extend(key for key, _ in shown if key not in call.shown_keys)
             if call.group_by and any(row.get(built.decision.columns[0]) == "MSG-SEM-24" for row in rows):
                 call.group_notes.append(AnswerNote("group_member_unknown", (), "MSG-SEM-24"))
             if call.group_by:
