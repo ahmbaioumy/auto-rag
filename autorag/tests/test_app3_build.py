@@ -239,24 +239,34 @@ class BuildKnowledge(unittest.TestCase):
         running real engine must answer as before the build."""
         from unittest.mock import MagicMock, patch
         from autorag import app_main
+        from autorag.engine import answer_factory as af
+        from autorag.engine import policy_gate as pg
+
+        source_id = self.source.source_id
+
+        class Rights:  # the real gate over fixed rights: the user "admin" may read the whole source
+            def snapshot(self) -> pg.PolicyState:
+                return pg.PolicyState(1, {"admin": pg.Principal("admin", roles=("reader",))},
+                                      (pg.Rule("reader", source_id, pg.Effect.ALLOW),), (), {})
 
         pack = dict(_PACK, kpis=[{"id": "TOTAL_GROSS", "name": "total gross", "unit": "count", "formula": "SUM(gross)"}],
                     answerable_metrics=["TOTAL_GROSS"], pack={"id": "p", "name": "p", "version": "1"})
         kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg, pack=pack)
-        gate = MagicMock()
-        gate.check.return_value.allowed = True
-        gate.epoch.return_value = "1"
+        gate = af.make_gate(self.svc, Rights())
+        auth = MagicMock()
+        auth.acl_epoch.return_value = 1
         engine, _entrypoint, _admin = app_main.build_source_components(
             self.source, store=self.store, config=self.cfg, config_service=self.svc, pack=pack, egress=MagicMock(),
             audit=MagicMock(),
-            gate=gate, auth=MagicMock())
+            gate=gate, auth=auth)
         questions = ("What is total gross?", "What is total password?")
 
         def replies() -> list:
             out = [engine.answer(q, "admin") for q in questions]
-            return [(a.status, a.message_id, a.text) for a in out]
+            return [(a.kind, a.message_id, a.text) for a in out]
 
         before = replies()
+        self.assertIsNone(before[0][1], before)  # the comparison below is about a real figure
         with sqlite3.connect(self.db) as conn:
             conn.execute("CREATE TABLE staff (staff_id INTEGER PRIMARY KEY, password NVARCHAR(40))")
             conn.executemany("INSERT INTO staff VALUES (?, ?)", [(i, f"word-{i}") for i in range(1, 41)])

@@ -611,7 +611,7 @@ class SourcesController:
                                     "step_text": "UI-SOURCE-BUILD-STOPPED" if stopped else "UI-SOURCE-BUILD-FAILED",
                                     "reason": ("UI-SOURCE-BUILD-STOPPED-KEPT" if stopped else
                                                "UI-SOURCE-BUILD-NO-BASE" if previous_generation is None else
-                                               "UI-SOURCE-BUILD-FAILED" if restore_ok else "UI-SOURCE-BUILD-RESTORE-FAILED"),
+                                               "UI-SOURCE-BUILD-STOPPED-KEPT" if restore_ok else "UI-SOURCE-BUILD-RESTORE-FAILED"),
                                     "error_type": type(exc).__name__})
                 reason = str(self._state["reason"])
                 self._write_state()
