@@ -429,6 +429,18 @@ def table_paths(tables: Iterable[str], source_id: str) -> tuple[str, ...]:
     return tuple(sorted(_SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."))) for table in tables if table))
 
 
+def dependency_paths(found: Dependencies, model: mg.Model, source_id: str, places: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """n11 K1: the ACL paths of every table AND column a metric depends on: the homes of its names (a waiting field at its proposed
+    place "table.column"), the time column of every table, and the tables themselves."""
+    homes = {**{d.id: (d.table, d.column) for d in model.dimensions}, **{m.id: (m.table, m.column) for m in model.measures}}
+    homes.update({str(f): (str(p).rpartition(".")[0], str(p).rpartition(".")[2]) for f, p in (places or {}).items() if p})
+    times = {t.name: t.time_column for t in model.tables if t.time_column}
+    columns = [homes[name] for name in found.names if name in homes] + [(t, times[t]) for t in found.tables if t in times]
+    paths = set(table_paths(found.tables, source_id))
+    paths.update(f"{path}/{column}" for table, column in columns for path in table_paths((table,), source_id))
+    return tuple(sorted(paths))
+
+
 def probes(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] | None = None,
            overrides: Mapping[str, object] | None = None, period: tuple[_dt.date, _dt.date] | None = None,
            filters: tuple[mg.Filter, ...] = (), group_by: tuple[str, ...] = (),

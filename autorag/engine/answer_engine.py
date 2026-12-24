@@ -593,13 +593,15 @@ class AnswerEngine:
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
         if first.metrics:
-            self._measure_rights(first, question, principal_id)  # n9 point 8: before the member read and before any other query
+            self._measure_rights(first, question, principal_id, filters)  # n9 point 8: before the member read and any other query
             if reader is not None:  # the members THIS principal may see, read per answer (never shared between users)
                 try:
                     call.members = tuple(reader(principal_id))
                 except mg.MemberListLimitExceeded:
                     raise _Stop(Answer(first.kind, message_id=av.MSG_REFUSED)) from None
             period, filters, default_period = self._stated(question, first, period, filters, default_period, call)
+            if filters or call.group_by:  # n11 K1: the filter and group columns the question names, before any plan
+                self._measure_rights(first, question, principal_id, filters, call.group_by)
         span = (period[0].isoformat(), period[1].isoformat()) if period else None
         applied = {f.dimension: f.value for f in filters}
         # G5 SEAM: authorize first; the handoff carries the principal, the pinned generation and the cache identity. The key also
@@ -1068,32 +1070,28 @@ class AnswerEngine:
 
     # ---- release checks ----------------------------------------------------------------------------------------------------
 
-    def _measure_rights(self, route: ar.Route, question: str, principal_id: str) -> None:
+    def _measure_rights(self, route: ar.Route, question: str, principal_id: str, filters: Sequence[mg.Filter] = (),
+                        group_by: Sequence[str] = ()) -> None:
         """n9 point 8: the rights on every table and column the asked measures read, checked BEFORE any query of this answer (the
         member list, the latest day, today, the data range, the empty rows). The plans are built without reading data; a user
         without the right gets the same refusal whether the table is empty or filled, and the same one as for a measure that does
-        not exist."""
+        not exist. n11 K1: the question's filter and group columns are dependencies too (checked again once they are read, before
+        the plans); a measure without dependencies gets the reply for an unknown measure, never a message of the planner."""
         cat = self._catalogue
-        source = cat.source_id
         resources: list[str] = []
-        homes = {**{d.id: (d.table, d.column) for d in cat.model.dimensions}, **{m.id: (m.table, m.column) for m in cat.model.measures}}
-        times = {t.name: t.time_column for t in cat.model.tables if t.time_column}
+        unplannable = False
         for spec in cat.metrics:
             if spec.metric_id not in route.metrics:
                 continue
             # n10 point G: every table and column the measure DEPENDS on, read from its checked formula (no plan needed), so a
             # refused plan can not answer before the rights do; without dependencies the planned resources as before
-            found = mb.dependencies(spec, cat.model, parameters=cat.parameters)
+            found = mb.dependencies(spec, cat.model, parameters=cat.parameters, filters=tuple(filters), group_by=tuple(group_by))
             if found is None:
-                built = mb.build(spec, cat.model, declared=cat.parameters, overrides=route.parameters, source_id=source,
-                                 row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"))
-                resources += built.resources
+                unplannable = True
                 continue
-            resources += mb.table_paths(found.tables, source)
-            columns = [homes[name] for name in sorted(found.names) if name in homes]
-            columns += [(table, times[table]) for table in found.tables if table in times]
-            resources += [f"{path}/{column}" for table, column in columns for path in mb.table_paths((table,), source)]
-        if resources and not self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed:
+            resources += mb.dependency_paths(found, cat.model, cat.source_id)
+        allowed = not resources or self._gate.check(principal_id, tuple(dict.fromkeys(resources))).allowed
+        if unplannable or not allowed:
             raise _Stop(self._nothing_found(route.kind, question, principal_id))
 
     def _row_rules(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str) -> dict[str, Any]:
