@@ -453,6 +453,7 @@ class AnswerEngine:
     def _answer(self, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
                 filters: tuple[mg.Filter, ...], draft: Draft | None, default_period: bool, call: _Call,
                 generation: int | None = None) -> Answer:
+        self._tls.probe_rows = {}  # n9: probe rows of THIS answer attempt only
         waiting = self._waiting(ar.REFUSAL, question)  # a measure that waits for the admin's source review (WO-APP5 2): never
         if waiting is not None:  # routed (it is not in the measure list), never "unknown word"; the same text for every user
             raise _Stop(waiting)
@@ -917,9 +918,17 @@ class AnswerEngine:
         return self._probe_rows(select, columns), columns
 
     def _probe_rows(self, select: exp.Select, columns: Sequence[str]) -> dict[str, Any]:
+        """One probe row; the same probe (two measures over the same rows) is read once per answer."""
         decision = mg.probe_decision(select, columns)
-        rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
-        return dict(rows[0]) if rows else {}
+        sql = decision.sql(self._connector.dialect)
+        memo = getattr(self._tls, "probe_rows", None)
+        if memo is not None and sql in memo:
+            return dict(memo[sql])
+        rows = self._release(self._connector.execute_query(sql), decision)
+        row = dict(rows[0]) if rows else {}
+        if memo is not None:
+            memo[sql] = row
+        return dict(row)
 
     def _rows_state(self, groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]]) -> str:
         """n9 point 6: rows / no rows / can not be checked, over exactly the rows the number reads."""
