@@ -16,6 +16,7 @@ from typing import Any
 from autorag.engine import answer_model as am
 from autorag.engine import config as cfg_mod
 from autorag.engine import knowledge_build as kb
+from autorag.engine import app_sources
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.testsupport import g3_netguard
@@ -114,9 +115,109 @@ class BuildKnowledge(unittest.TestCase):
         without = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)
         self.assertIsNone(kb.read_proof(self.store, without.generation))  # no pack: no proof, no automatic binding
 
+    def test_existing_generation_build_carries_its_proof_before_structure_publication(self) -> None:
+        from unittest.mock import patch
+
+        kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)
+        factory = kb.production_coordinator
+        observed: list[bool] = []
+
+        class Coordinator:
+            def __init__(self, real: Any) -> None:
+                self.real = real
+
+            def build_structure_capture(self, *args: Any, **kwargs: Any):
+                return self.real.build_structure_capture(*args, **kwargs)
+
+            def publish(self, captures: Any, run_id: str):
+                observed.extend(capture.proof is not None for capture in captures)
+                return self.real.publish(captures, run_id)
+
+        with patch.object(kb, "production_coordinator",
+                          side_effect=lambda *args, **kwargs: Coordinator(factory(*args, **kwargs))):
+            kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg, pack=_PACK)
+        self.assertTrue(observed)
+        self.assertTrue(all(observed))
+
+    def test_question_during_binding_proof_uses_previous_published_generation(self) -> None:
+        import threading
+        from unittest.mock import patch
+        from autorag import app_main
+
+        first = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)
+        old_generation = first.generation
+        proof_started, allow_proof = threading.Event(), threading.Event()
+        real_prove = kb.bp.prove_bindings
+
+        def pause_proof(*args: Any, **kwargs: Any):
+            proof_started.set()
+            self.assertTrue(allow_proof.wait(5))
+            return real_prove(*args, **kwargs)
+
+        failure: list[BaseException] = []
+
+        def build() -> None:
+            try:
+                kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg, pack=_PACK)
+            except BaseException as exc:
+                failure.append(exc)
+
+        observed: list[int | None] = []
+
+        class GenerationEngine:
+            def answer(self, question: str, principal_id: str):
+                observed.append(self_store.active_generation())
+                return app_main.ae.Answer("refused", message_id="MSG-SEM-15")
+
+        self_store = self.store
+        answers = app_main.Answers(GenerationEngine(), None)
+        with patch.object(kb.bp, "prove_bindings", side_effect=pause_proof):
+            worker = threading.Thread(target=build)
+            worker.start()
+            self.assertTrue(proof_started.wait(5))
+            question = threading.Thread(target=answers.ask, args=("admin", "conversation", "hello"))
+            question.start()
+            question.join(5)
+            allow_proof.set()
+            worker.join(10)
+        self.assertFalse(question.is_alive())
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(failure)
+        self.assertEqual(observed, [old_generation])
+        self.assertNotEqual(self.store.active_generation(), old_generation)
+
+    def test_start_build_real_proof_failure_keeps_no_base_reason_for_restart(self) -> None:
+        from unittest.mock import patch
+        from autorag import app_main
+        from autorag.ui.sources_pages import SourcesController
+
+        controller = SourcesController(self.svc, store=self.store, pack=_PACK)
+        controller.list_tables = lambda _ident: []
+        with patch("autorag.ui.sources_pages.app_sources.knowledge_source", return_value=self.source), \
+                patch.object(kb.bp, "prove_bindings", side_effect=RuntimeError("proof failed")):
+            controller.start_build("admin")
+            acquired = controller._run_lock.acquire(timeout=10)
+            self.assertTrue(acquired)
+            controller._run_lock.release()
+        self.assertEqual(controller.state()["state"], "failed")
+        self.assertEqual(controller.state()["reason"], "UI-SOURCE-BUILD-NO-BASE")
+        restarted = SourcesController(self.svc, store=self.store, pack=_PACK)
+        self.assertEqual(restarted.state()["reason"], "UI-SOURCE-BUILD-NO-BASE")
+        answers = app_main.Answers(None, "UI-SOURCE-NOT-CONNECTED")
+        self.assertEqual(answers.ask("admin", "conversation", "What is AHT?").message_id,
+                         "UI-SOURCE-NOT-CONNECTED")
+
     def test_allowed_tables_come_from_the_snapshot(self) -> None:
         result = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)
         self.assertEqual(set(kb.allowed_tables(result.snapshot)), {"zone", "sale", "bill"})
+
+    def test_explicit_none_selection_does_not_read_any_user_table(self) -> None:
+        data = self.cfg.to_dict()
+        data["sources"]["selected_tables"] = [app_sources.NO_TABLES_SELECTED]
+        selected_cfg = self.svc._validate_and_build(data)  # noqa: SLF001 - validate the same saved choice the page writes
+        result = kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=selected_cfg)
+        self.assertEqual(result.snapshot.tables, [])
+        self.assertEqual(kb.allowed_tables(result.snapshot), ())
 
     def test_admin_confirmations_are_admin_items_kept_by_a_rebuild(self) -> None:
         kb.build_knowledge(self.source, store=self.store, config_service=self.svc, config=self.cfg)

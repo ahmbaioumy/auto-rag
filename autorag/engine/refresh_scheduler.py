@@ -190,6 +190,16 @@ class RefreshScheduler:
         now: datetime | None = None,
         poll_wait_hours: float | None = None,
     ) -> StartupCatchUpResult:
+        with kr.source_operation_lock(self.coordinator.store):
+            return self._on_startup_or_wake_locked(runner, now=now, poll_wait_hours=poll_wait_hours)
+
+    def _on_startup_or_wake_locked(
+        self,
+        runner: Callable[[str], rc.SourceCapture],
+        *,
+        now: datetime | None = None,
+        poll_wait_hours: float | None = None,
+    ) -> StartupCatchUpResult:
         cfg = self._config_service.load()
         host_mode = str(cfg.get("refresh.host_mode"))
         deployment_mode = str(cfg.get("app.deployment_mode"))

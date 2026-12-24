@@ -17,11 +17,13 @@ from typing import Any
 from autorag.engine import discovery
 from autorag.engine import knowledge_build as kb
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigService, EngineConfig, is_loopback_server, resolve_sql_connection_port
+from autorag.engine.config import NO_TABLES_SELECTED, ConfigService, EngineConfig, is_loopback_server, resolve_sql_connection_port
 from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.path_allow import PathRejectedError, validate_path
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
 _SQLITE = "sqlite"
+_PARENT_DIRECTORY_SEGMENT = ".."
 
 
 class SourceRefused(RuntimeError):
@@ -32,25 +34,58 @@ class SourceRefused(RuntimeError):
         self.message_id = message_id
 
 
-def configured_entry(cfg: EngineConfig) -> Mapping[str, Any] | None:
+def configured_entry(cfg: EngineConfig, svc: ConfigService | None = None) -> Mapping[str, Any] | None:
     entries = [e for e in (cfg.get("sources.sql_connections") or []) if isinstance(e, Mapping)]
-    return entries[0] if entries else None
+    service = svc or ConfigService()
+    limit = int(service.engine_setting("sources_admin", "connection_limit")["default"])
+    limited = entries[:limit]
+    return limited[0] if limited else None
 
 
 def source_id_of(entry: Mapping[str, Any]) -> str:
     return str(entry.get("id") or entry.get("name") or entry.get("database"))
 
 
-def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore, egress: EgressGuard) -> kb.KnowledgeSource:
+def validate_sqlite_source_path(raw: str | Path, svc: ConfigService, *, data_root: Path | None,
+                                protected_roots: Sequence[Path] = ()) -> Path:
+    raw_path = Path(raw)
+    if _PARENT_DIRECTORY_SEGMENT in raw_path.parts:
+        raise SourceRefused("UI-SOURCE-PATH-REFUSED")
+    try:
+        candidate = validate_path(raw, base=data_root or Path.cwd(), allow_lan=False, svc=svc)
+    except PathRejectedError as exc:
+        raise SourceRefused("UI-SOURCE-PATH-REFUSED") from exc
+    except (OSError, ValueError) as exc:
+        raise SourceRefused("UI-SOURCE-PATH-REFUSED") from exc
+    roots = (*protected_roots, *((data_root,) if data_root is not None else ()))
+    for protected in roots:
+        try:
+            candidate.relative_to(Path(protected).resolve())
+        except ValueError:
+            continue
+        else:
+            raise SourceRefused("UI-SOURCE-PROTECTED-PATH")
+    return candidate
+
+
+def _sqlite_path(raw: str, svc: ConfigService, data_root: Path | None,
+                 protected_roots: Sequence[Path] = ()) -> Path:
+    candidate = validate_sqlite_source_path(raw, svc, data_root=data_root, protected_roots=protected_roots)
+    if not candidate.is_file():
+        raise SourceRefused("MSG-REP-CLI-file-missing")
+    return candidate
+
+
+def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore, egress: EgressGuard,
+                     entry: Mapping[str, Any] | None = None, data_root: Path | None = None,
+                     protected_roots: Sequence[Path] = ()) -> kb.KnowledgeSource:
     """The configured source as a `KnowledgeSource`; refused (never a fallback) when the settings do not allow it."""
-    entry = configured_entry(cfg)
+    entry = entry or configured_entry(cfg, svc)
     if entry is None:
         raise SourceRefused("MSG-REP-CLI-need-source")
     sid = source_id_of(entry)
     if str(entry.get("dialect") or "") == _SQLITE:
-        path = Path(str(entry["database"]))
-        if not path.is_file():
-            raise SourceRefused("MSG-REP-CLI-file-missing")
+        path = _sqlite_path(str(entry["database"]), svc, data_root, protected_roots)
 
         def connect_file(allowed: Sequence[str]) -> ReadOnlySqlConnector:
             return ReadOnlySqlConnector.for_sqlite(path, allowed_tables=list(allowed), config_service=svc, audit_store=audit,
@@ -62,8 +97,10 @@ def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore
     if not is_loopback_server(str(entry.get("server"))):
         raise SourceRefused("MSG-REP-CLI-not-local")
     username = str(entry.get("username") or "")
+    credential_id = str(entry.get("credential_id") or sid)
+    service_name = str(svc.engine_setting("discovery_report", "keyring_service")) + ":" + credential_id
     secret = ReadOnlySqlConnector.fetch_vault_secret(  # from the OS vault only; never from the settings file or a command line
-        service_name=str(svc.engine_setting("discovery_report", "keyring_service")), username=username, config_service=svc,
+        service_name=service_name, username=username, config_service=svc,
         audit_store=audit)
 
     def connect_server(allowed: Sequence[str]) -> ReadOnlySqlConnector:
@@ -82,4 +119,6 @@ def answer_tables(cfg: EngineConfig, snapshot: discovery.Snapshot | None, hidden
         return ()
     found = kb.allowed_tables(snapshot, tuple(hidden_names))
     chosen = {str(t).casefold() for t in (cfg.get("sources.selected_tables") or [])}
+    if NO_TABLES_SELECTED.casefold() in chosen:
+        return ()
     return tuple(t for t in found if not chosen or t.casefold() in chosen)

@@ -295,7 +295,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
 
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
                status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
-               admin: Any = None) -> FastAPI:
+               admin: Any = None, sources: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
@@ -305,6 +305,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     started = int(time.time()) if not_before is None else int(not_before)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config_service = config_service
+    app.state.status_provider = status_provider
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
     history: HistoryStore = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
     listen = getattr(answers, "on_drop", None)
@@ -697,9 +698,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
 
     from autorag.ui import admin_pages  # late import: admin_pages uses this module's helpers
 
-    admin_pages.register(app, admin_pages.AdminContext(
+    admin_context = admin_pages.AdminContext(
         config_service, auth_store, sessions, identity, lambda body, code: response_html(render_app_shell(shell(), body), code),
-        set_session_response, from_this_computer, admin))
+        set_session_response, from_this_computer, admin, sources)
+    app.state.admin_context = admin_context
+    admin_pages.register(app, admin_context)
     return app
 
 
