@@ -287,6 +287,14 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual((world.sql, readers), ([], []), empty)
         self.assertEqual(answers, [("", ae.MSG_NOTHING_FOUND), ("", ae.MSG_NOTHING_FOUND)])
 
+    def test_n10_g_rights_come_before_any_planner_message(self) -> None:
+        # the measure's column has a type the planner refuses: before n10 a user without rights got that planner message
+        # (MSG-SEM-08), so a forbidden measure could be told apart from one that does not exist
+        world = World(self, kind="moneyish")
+        denied = world.engine.answer("What is AHT?", "eve")
+        self.assertEqual((denied.text, denied.message_id, world.sql), ("", ae.MSG_NOTHING_FOUND, []))
+        self.assertEqual(world.ask("What is AHT?").message_id, "MSG-SEM-08")  # a user with rights still gets the planner's reason
+
     def test_permission_change_during_the_query_releases_nothing(self) -> None:
         world = World(self)
         real = world.connector.execute_query
