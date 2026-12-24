@@ -533,7 +533,8 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=stale))
         scope: dict[str, Any] = {}
         if builds:  # a data answer always states the filters, the period and any row limit the query used
-            data_range = self._partial_data_range(builds, principal_id, period) if period is not None else None
+            data_range = (self._partial_data_range(route, builds, principal_id, period, filters)
+                          if period is not None else None)
             scope = {"filters": tuple(sorted((k, str(v)) for k, v in applied.items())), "period": span, "period_default": default_period,
                      "row_limited": any(built.row_limited for _, built in builds), "data_range": data_range}
             if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
@@ -991,32 +992,23 @@ class AnswerEngine:
             return AnswerNote("latest_day_unclear", (), MSG_LATEST_UNCLEAR)
         return AnswerNote("check_not_possible", (), MSG_NOT_CHECKABLE)
 
-    def _partial_data_range(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
-                            period: tuple[_dt.date, _dt.date]) -> tuple[str, str] | None:
-        """Report visible outer dates only when a requested daily period is partial; this does not check interior gaps."""
-        table_names = {name for _, built in builds for name in built.certificate.get("home_facts", ())}
-        if not table_names:
-            return None
+    def _partial_data_range(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                            period: tuple[_dt.date, _dt.date], filters: Sequence[mg.Filter]) -> tuple[str, str] | None:
+        """Report visible outer dates only when a requested daily period is partial; this does not check interior gaps. n9 point 5:
+        read over exactly the rows the number reads (the question's filters, the metric's own filter, the user's row rule)."""
         ranges: list[tuple[_dt.date, _dt.date]] = []
-        for table_name in sorted(table_names):
-            table = next((item for item in self._catalogue.model.tables if item.name == table_name), None)
-            if table is None or table.time_column is None or table.time_unit != "day":
+        for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
+            if sources is None:
                 return None
-            query = exp.select(exp.Min(this=exp.column(table.time_column)).as_("first_day"),
-                               exp.Max(this=exp.column(table.time_column)).as_("last_day")).from_(exp.table_(table_name))
-            query = query.where(exp.GTE(this=exp.column(table.time_column), expression=mg._day(period[0])))
-            query = query.where(exp.LT(this=exp.column(table.time_column), expression=mg._day(period[1])))
-            row_filter = self._gate.row_filter(
-                principal_id, f"{self._catalogue.source_id}/{table_name.replace('.', '/')}"
-            )
-            if row_filter is not None:
-                query = query.where(row_filter)
-            decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=("first_day", "last_day"))
-            rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
-            if not rows or rows[0].get("first_day") is None or rows[0].get("last_day") is None:
-                continue
-            ranges.append((_dt.date.fromisoformat(str(rows[0]["first_day"])[:10]),
-                           _dt.date.fromisoformat(str(rows[0]["last_day"])[:10])))
+            for source in sources:
+                if source.time is None:
+                    return None
+                row, columns = self._probe(source, [("first_day", exp.Min(this=source.time.copy())),
+                                                    ("last_day", exp.Max(this=source.time.copy()))])
+                first, last = _as_day(row.get(columns[0])), _as_day(row.get(columns[1]))
+                if first is None or last is None:
+                    continue
+                ranges.append((first, last))
         if not ranges:
             return None
         first = max(item[0] for item in ranges)
