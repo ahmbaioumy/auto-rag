@@ -589,6 +589,16 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((note.message_id, dict(note.values)), ("MSG-SEM-19", {"start": "2026-12-02", "end": "2026-12-03"}))
         self.assertEqual(sum(note.kind == "completeness_unconfirmed" for note in out.answer_notes), 1)
 
+    def test_n9_5_partial_period_uses_the_filters_of_the_number(self) -> None:
+        # Tier2 has rows from 12-01 to 12-31, Tier1 only on 12-02: the Tier1 December figure covers one day. Before n9 the range
+        # was read over the whole table (12-01 to 12-31) and no partial-period note was given
+        world = World(self, rows=(("R3", "2026-12-01", "Tier2", 5, 100, 10, 20), ("R4", "2026-12-31", "Tier2", 5, 100, 10, 20)))
+        out = world.ask("What is AHT in December 2026?", filters=(mg.Filter("team", "Tier1"),))
+        self.assertEqual((out.message_id, out.text), (None, "Average handle time: 90.00 seconds"))
+        note = next((note for note in out.answer_notes if note.kind == "partial_data_range"), None)
+        self.assertIsNotNone(note, out.answer_notes)
+        self.assertEqual(dict(note.values), {"start": "2026-12-02", "end": "2026-12-02"})
+
     def test_ratio_over_threshold_refuses_with_structured_empty_row_counts(self) -> None:
         world = World(self, rows=(("R3", "2026-12-04", "Tier1", 10, None, 10, 20),))
         out = world.ask("What is AHT?")
