@@ -245,6 +245,24 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     return out, joined
 
 
+def group_confirmations(group: Mapping[str, Any], items: Sequence[km.KnowledgeItem], *, to_table: str | None = None,
+                        removed: Collection[str] = ()) -> tuple[Confirmation, ...]:
+    """One admin answer for a whole question group of the link search. Every link of the group to the chosen table is accepted
+    (`to_table` must be named when the group offers several); each link in `removed` (rel ids), and every other suggestion for a
+    column answered this way, is rejected. A column with no link to the chosen table stays open."""
+    targets = {link["to_table"] for link in group["links"]}
+    if to_table is None and len(targets) == 1:
+        to_table = next(iter(targets))
+    ids = {str(i.content.get("rel_id") or i.content.get("hidden_rel_id")): i.item_id for i in items if i.kind == _RELATION}
+    answered = {(link["from_table"], tuple(link["from_columns"])) for link in group["links"] if link["to_table"] == to_table}
+    out = []
+    for link in group["links"]:
+        if (link["from_table"], tuple(link["from_columns"])) in answered and link["rel_id"] in ids:
+            keep = link["to_table"] == to_table and link["rel_id"] not in removed
+            out.append(Confirmation(Q_LINK, ids[link["rel_id"]], ACCEPT if keep else REJECT))
+    return tuple(out)
+
+
 def _link_evidence(item: km.KnowledgeItem, edge: JoinEdge | None) -> tuple[tuple[str, str], ...]:
     content = item.content
     shown = [("from", f"{content['from']}({', '.join(content.get('from_cols') or ())})"),

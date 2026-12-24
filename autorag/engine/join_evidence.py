@@ -1534,6 +1534,7 @@ class _Joiner:
                     for e in members
                 ],
                 "labels": sorted({edge.trust_level for edge in members}),
+                "links": [self.group_link(e) for e in members],
                 "benefit_order": 0 if self.table_has_measures(schema, table) else 1,
             })
         for (schema, table, cols), members in grouped.items():
@@ -1570,17 +1571,65 @@ class _Joiner:
                 "parent_columns": list(cols),
                 "labels": sorted({e.trust_level for e in members}),
                 "child_columns": child_columns,
+                "links": [self.group_link(e) for e in members],
                 "benefit_order": 0 if fact_first else 1,
             })
+        items = self.merge_numbered(items)
+        by_id = {edge.rel_id: edge for edge in edges}
         items.sort(key=lambda x: (
             x["benefit_order"],
             0 if any(child.get("name_evidence", False) for child in x.get("child_columns", [])) or x["kind"] == "multiple_parents" else 1,
+            self.evidence_rank([by_id[link["rel_id"]] for link in x["links"]]),
             repr(x),
         ))
         limit = self.question_limit()
         for i, item in enumerate(items):
             item["displayed"] = i < limit
+            item["page"] = i // max(limit, 1) + 1
         return items
+
+    @staticmethod
+    def group_link(edge: JoinEdge) -> dict[str, Any]:
+        """One open link of a question: the group can be confirmed as a whole, and this link alone can be left out."""
+        return {
+            "rel_id": edge.rel_id, "from_schema": edge.from_schema, "from_table": edge.from_table,
+            "from_columns": list(edge.from_cols), "to_schema": edge.to_schema, "to_table": edge.to_table,
+            "to_columns": list(edge.to_cols), "label": edge.trust_level,
+        }
+
+    @staticmethod
+    def merge_numbered(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Columns that differ only by a number (slot_1 to slot_11) and may point to the same tables are ONE question."""
+        merged: dict[tuple, dict[str, Any]] = {}
+        out: list[dict[str, Any]] = []
+        for item in items:
+            if item["kind"] != "multiple_parents":
+                out.append(item)
+                continue
+            child = item["child"]
+            key = (
+                child["schema"], child["table"], tuple(re.sub(r"\d+", "#", _norm(c)) for c in child["columns"]),
+                frozenset((c["schema"], c["table"]) for c in item["candidates"]),
+            )
+            home = merged.get(key)
+            if home is None:
+                merged[key] = item
+                out.append(item)
+                continue
+            for part in ("child_columns", "candidates", "links"):
+                home[part] += [entry for entry in item[part] if entry not in home[part]]
+            home["labels"] = sorted({*home["labels"], *item["labels"]})
+        return out
+
+    def evidence_rank(self, members: list[JoinEdge]) -> tuple:
+        """Smaller is better: the closest name, then the largest share of rows that find a partner, then the least likely chance."""
+        names = [
+            next((ev.count for ev in edge.evidence if ev.kind == "name_match" and isinstance(ev.count, int)), math.inf)
+            for edge in members
+        ]
+        shares = [edge.inclusion or 0 for edge in members]
+        chances = [edge.chance_p for edge in members if edge.chance_p is not None]
+        return min(names, default=math.inf), -max(shares, default=0), min(chances, default=math.inf)
 
     def table_has_measures(self, schema: str, table: str) -> bool:
         measure_types = {"float", "real", "decimal", "numeric", "money", "smallmoney"}

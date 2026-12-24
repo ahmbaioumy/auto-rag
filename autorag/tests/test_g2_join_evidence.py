@@ -15,8 +15,10 @@ from unittest import mock
 
 import yaml
 
+from autorag.engine import answer_model as am
 from autorag.engine import discovery
 from autorag.engine import join_evidence as je
+from autorag.engine import knowledge_import as ki
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import EngineConfig
 from autorag.engine.sql_connector import ReadOnlySqlConnector
@@ -869,6 +871,59 @@ class StandstillTests(unittest.TestCase):
         with self.assertRaises(Exception):
             conn.execute_query("SELECT COUNT(*) AS n FROM depots a, depots b, depots c WHERE a.bays + b.bays > c.bays")
         self.assertLess(time.monotonic() - started, 5)
+
+
+class QuestionGroupTests(unittest.TestCase):
+    """Numbered columns that point the same way are ONE question; every link stays reachable and separately removable."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        skaters = [5000 + 41 * i for i in range(40)]
+        clubs = [900 + 53 * i for i in range(24)]
+        cls.slots = [f"{side}_skater_{n}" for side in ("home", "away") for n in range(1, 15)]
+        cls.clubs = ["host_club_ref", "guest_club_ref"]
+        sql = [
+            "CREATE TABLE skater (skater_ref INTEGER PRIMARY KEY)",
+            "CREATE TABLE skater_card (skater_ref INTEGER PRIMARY KEY)",
+            "CREATE TABLE club (club_ref INTEGER PRIMARY KEY)",
+            "CREATE TABLE fixture_list (fixture_id INTEGER PRIMARY KEY, "
+            + ", ".join(f"{name} INTEGER" for name in cls.slots + cls.clubs) + ")",
+            *_inserts("skater", [(value,) for value in skaters]),
+            *_inserts("skater_card", [(value,) for value in skaters]),
+            *_inserts("club", [(value,) for value in clubs]),
+            *_inserts("fixture_list", [
+                (i + 1, *(skaters[(i + 3 * k) % len(skaters)] for k in range(len(cls.slots))), clubs[i % 24], clubs[(i + 5) % 24])
+                for i in range(80)
+            ]),
+        ]
+        cls.snap, cls.ev = _propose(_mini_world(cls._tmp.name, sql), _with_min_rows(_cfg(), 3))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def test_thirty_links_are_at_most_ten_questions_and_none_is_lost(self) -> None:
+        groups = self.ev.question_groups
+        self.assertLessEqual(len(groups), 10)
+        asked = {link["from_columns"][0] for group in groups for link in group["links"]}
+        live = {e.from_cols[0] for e in self.ev.edges if e.accepted}
+        self.assertEqual(set(self.slots + self.clubs) - asked - live, set())
+        open_ids = {e.rel_id for e in self.ev.edges if not e.dropped and not e.accepted and e.trust_level != je.REJECTED}
+        self.assertEqual({link["rel_id"] for group in groups for link in group["links"]}, open_ids)
+        self.assertEqual([group["page"] for group in groups], [i // self.ev.question_group_limit + 1 for i in range(len(groups))])
+
+    def test_one_confirmation_covers_a_group_and_each_link_can_be_left_out(self) -> None:
+        group = next(g for g in self.ev.question_groups if any(l["from_columns"] == ["home_skater_1"] for l in g["links"]))
+        columns = {link["from_columns"][0] for link in group["links"]}
+        self.assertEqual(columns, {f"home_skater_{n}" for n in range(1, 15)})
+        out = next(l["rel_id"] for l in group["links"] if l["from_columns"] == ["home_skater_2"] and l["to_table"] == "skater")
+        items = ki.import_knowledge(config=_cfg(), config_service=_SVC, snapshot=self.snap, relationships=self.ev).items
+        choices = am.group_confirmations(group, items, to_table="skater", removed=(out,))
+        chosen = {c.subject: c.choice for c in choices}
+        for link in group["links"]:
+            wanted = am.ACCEPT if link["to_table"] == "skater" and link["rel_id"] != out else am.REJECT
+            self.assertEqual(chosen["relationship:" + link["rel_id"]], wanted, link)
 
 
 class HypergeometricTests(unittest.TestCase):
