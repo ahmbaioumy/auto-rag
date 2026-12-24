@@ -42,6 +42,9 @@ class Claims:
     issued_at: int
 
 
+_STARTED = int(time.time())  # one value per run: a token says the same issue time at every read, as a real one does
+
+
 class Sessions:
     def derive(self, label: str) -> bytes:
         return b"unit-test-only-secret"
@@ -49,7 +52,7 @@ class Sessions:
     def peek(self, token: str) -> Claims:
         if not token.startswith("valid-token-"):
             raise AuthError("MSG-ACC-01", "denied")
-        return Claims("alice", 1, int(time.time()) + int(token.rsplit("-", 1)[1]))
+        return Claims("alice", 1, _STARTED + int(token.rsplit("-", 1)[1]))
 
     def verify(self, token: str, *, current_generation: int) -> Claims:
         claims = self.peek(token)
