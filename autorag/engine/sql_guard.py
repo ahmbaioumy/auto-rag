@@ -176,6 +176,9 @@ def _validate_ast_allowlist(stmt: exp.Expression, allowed_functions: frozenset[s
             raise SqlSafetyError(get_message("MSG-SQL-24"))
         if isinstance(node, _ALLOWED_NODE_TYPES):
             continue
+        # N'...' only: a Unicode string literal carries text, no expression (needed for non-ASCII filter values).
+        if type(node) is exp.National and isinstance(node.this, str):
+            continue
         if isinstance(node, exp.Func):
             if isinstance(node, exp.Anonymous):
                 fn_name = (node.name or "").strip().lower()
