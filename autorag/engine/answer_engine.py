@@ -758,14 +758,43 @@ class AnswerEngine:
             spans.append(match.span())
         plain = [m for m in lang.months if m not in lang.months_capitalised_only]
         capital = [m.capitalize() for m in lang.months if m in lang.months_capitalised_only]
-        month_re = re.compile(rf"\b((?i:{lang.alternatives(plain)})|{lang.alternatives(capital)})\b(?:\s+(\d{{4}})(?![\d-]))?")
+        month_names = rf"((?i:{lang.alternatives(plain)})|{lang.alternatives(capital)})"
+        day_suffix = lang.alternatives(lang.day_ordinal_suffixes)
+        named_days: list[_dt.date] = []
+        day_spans: list[tuple[int, int]] = []
+        month_day = re.compile(rf"\b{month_names}\s+(\d{{1,2}})(?:{day_suffix})?(?!\d)(?:,?\s+(\d{{4}})(?![\d-]))?")
+        day_month = re.compile(rf"\b(\d{{1,2}})(?:{day_suffix})?(?!\d)\s+(?:(?:{lang.alternatives(lang.describing_words)})\s+)?{month_names}(?:\s+(\d{{4}})(?![\d-]))?")
+        for match, month_first in [(m, True) for m in month_day.finditer(left(spans))] + [(m, False) for m in day_month.finditer(left(spans))]:
+            parts = match.groups()
+            month_name = parts[0] if month_first else parts[1]
+            day_text = parts[1] if month_first else parts[0]
+            year_text = parts[2]
+            if year_text is None:
+                raise refuse
+            try:
+                named_days.append(_dt.date(int(year_text), lang.months.index(month_name.casefold()) + 1, int(day_text)))
+            except ValueError:
+                raise refuse from None
+            day_spans.append(match.span())
+        spans += day_spans
+        quarter_words = {word: int(number) for number, spellings in lang.quarter_words.items() for word in spellings}
+        quarter_re = re.compile(rf"(?<![\w-])(?P<quarter>{lang.alternatives(quarter_words)})(?![\w-])"
+                                rf"(?:\s+(?:(?:{lang.alternatives(lang.describing_words)})\s+)?(?P<year>\d{{4}})(?![\d-]))?", re.IGNORECASE)
+        quarters = list(quarter_re.finditer(left(spans)))
+        spans += [match.span() for match in quarters]
+        month_re = re.compile(rf"\b{month_names}\b(?:\s+(\d{{4}})(?![\d-]))?")
         months = list(month_re.finditer(left(spans)))
         spans += [match.span() for match in months]
         years = list(_BARE_YEAR.finditer(left(spans)))
         spans += [match.span() for match in years]
-        if sum(bool(x) for x in (days, year_months, months, years)) > 1 or len(days) > 2 or len(year_months) > 1 or len(months) > 1 \
-                or len(years) > 1:
+        if sum(bool(x) for x in (days or named_days, year_months, quarters, months, years)) > 1 or len(days) + len(named_days) > 2 \
+                or len(year_months) > 1 or len(quarters) > 1 or len(months) > 1 or len(years) > 1:
             raise refuse
+        if named_days:
+            spans = sorted(spans)
+            ordered_days = list(zip((match.span() for match in _ISO_DAY.finditer(text)), days))
+            ordered_days.extend(zip(day_spans, named_days))
+            days = [value for _, value in sorted(ordered_days)]
         # fix5 (audit 40, points 1-2): a word may only be consumed when it had an effect. Two days are one range ONLY in the
         # configured forms ("between X and Y", "from X to Y"); "on X and Y", "X or Y", "X, Y" and two equal days in any other form
         # are refused. A range word right before a single day, month or year ("from 2026-12-10", "to December") has its other half
@@ -782,6 +811,16 @@ class AnswerEngine:
                 return (days[0], days[-1] + _dt.timedelta(days=1)), spans
             if year_months:
                 return self._month_range(*year_months[0], len(lang.months)), spans
+            if quarters:
+                quarter = quarter_words[quarters[0].group("quarter").casefold()]
+                today = self._today()
+                current_quarter = (today.month - 1) // 3 + 1
+                year_text = quarters[0].group("year")
+                year = int(year_text) if year_text else (today.year if quarter <= current_quarter else today.year - 1)
+                start_month = (quarter - 1) * 3 + 1
+                start = self._month_range(year, start_month, len(lang.months))[0]
+                end = self._month_range(year, start_month + 2, len(lang.months))[1]
+                return (start, end), spans
             if months:
                 number = lang.months.index(months[0].group(1).casefold()) + 1
                 today = self._today()
@@ -1053,7 +1092,8 @@ class AnswerEngine:
         if rest.signs:  # punctuation with meaning or an unrecognized mark is refused before words are considered
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
         lang = language.load()
-        asks_breakdown = lang.asks_for_breakdown(question, self._dimension_words())
+        measure_spans = language.phrase_spans(question, names)
+        asks_breakdown = lang.asks_for_breakdown(language.blank(question, measure_spans), self._dimension_words())
         if asks_breakdown and (not call.group_by or rest.words):
             raise _Stop(Answer(route.kind, message_id=MSG_BREAKDOWN))
         if rest.words and any(word.casefold() in {name.casefold() for name in self._dimension_words()} for word in rest.words):

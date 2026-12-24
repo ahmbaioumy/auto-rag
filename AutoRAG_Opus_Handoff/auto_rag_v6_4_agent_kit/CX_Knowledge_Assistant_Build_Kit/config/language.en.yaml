@@ -47,6 +47,12 @@ months: ["january", "february", "march", "april", "may", "june", "july", "august
 months_capitalised_only: ["may"]
 # Short month names that make a stated period the engine cannot check.
 month_abbreviations: ["jan", "feb", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"]
+day_ordinal_suffixes: ["st", "nd", "rd", "th"]
+quarter_words:
+  "1": ["q1", "first quarter", "1st quarter"]
+  "2": ["q2", "second quarter", "2nd quarter"]
+  "3": ["q3", "third quarter", "3rd quarter"]
+  "4": ["q4", "fourth quarter", "4th quarter"]
 weekdays: ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 # Relative periods: stating one is refused (the engine can only check dates). Also covers the notation q1 to q4 in
 # code.

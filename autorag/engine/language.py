@@ -20,10 +20,10 @@ from autorag.engine.config import ConfigError, ConfigService, get_engine_setting
 LANGUAGE_FILE = "language.en.yaml"
 _VERSION_KEY = "version"
 _LISTS = ("latest_words", "grouping_words", "grouping_exceptions", "filler_words", "filler_signs", "document_words", "magnitude_words", "months",
-          "months_capitalised_only", "month_abbreviations", "weekdays", "relative_words", "relative_prefixes", "relative_units",
+          "months_capitalised_only", "month_abbreviations", "day_ordinal_suffixes", "weekdays", "relative_words", "relative_prefixes", "relative_units",
           "count_nouns", "qualifier_words", "article_words", "percent_words", "joiner_words", "assignment_words", "describing_words", "english_words", "foreign_words", "foreign_marks",
           "measure_reference_words", "definition_words", "all_scope_words")
-_MAPS = ("time_units", "currencies", "range_words", "meaning_question_words")
+_MAPS = ("time_units", "currencies", "range_words", "meaning_question_words", "quarter_words")
 _NUMBER_LISTS = ("units", "tens", "scales", "ambiguous")
 _REFUSAL = "refusal_words"
 _NUMBER_WORDS = "number_words"
@@ -48,6 +48,8 @@ class Language:
     months: tuple[str, ...]  # january .. december: the position is the month number
     months_capitalised_only: tuple[str, ...]  # month words that are also ordinary words ("may")
     month_abbreviations: tuple[str, ...]
+    day_ordinal_suffixes: tuple[str, ...]
+    quarter_words: Mapping[str, tuple[str, ...]]
     weekdays: tuple[str, ...]
     relative_words: tuple[str, ...]
     relative_prefixes: tuple[str, ...]
