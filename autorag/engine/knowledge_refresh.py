@@ -584,12 +584,6 @@ class RefreshCoordinator:
         self._config_service = config_service or ConfigService()
         self._hidden_names_loader = hidden_names_loader
         self._mark_secrets = mark_secrets or MarkSecrets(store.root)
-        self._capture_discovery: dict[str, tuple[discovery.Snapshot | None, str, bool]] = {}
-        self._capture_errors: dict[str, str] = {}
-        # per source: (hide list used to build the items, captured columns, withheld values - memory only)
-        self._capture_hidden: dict[str, tuple[frozenset[str], frozenset[str], list[tuple[str, Any]]]] = {}
-        # per source: the fields the watermark was declared to come from (publish re-checks them against the hide list)
-        self._capture_wm_fields: dict[str, frozenset[str]] = {}
         # sources whose last publish was refused because a captured column was hidden after capture
         self._late_hidden: set[str] = set()
 
@@ -646,7 +640,7 @@ class RefreshCoordinator:
 
     def _scrub_capture_marks(self, cap: rc.SourceCapture, hide: frozenset[str]) -> rc.SourceCapture:
         """Hash the watermark and cursor when a field they were built from is hidden at publish time."""
-        fields = self._capture_wm_fields.get(cap.source_id)
+        fields = cap.watermark_fields
         if fields is None or not (fields & hide):
             return cap
         # Each mark is judged on its own: an already hashed watermark must not keep a raw cursor (no early return).
@@ -711,11 +705,6 @@ class RefreshCoordinator:
         """
         ts: datetime | None = datetime.now(timezone.utc) if snapshot_at is _UNSET else snapshot_at  # type: ignore[assignment]
         watermark = self._scrub_watermark(watermark, watermark_fields)
-        self._capture_wm_fields.pop(source_id, None)
-        if watermark_fields is not None:
-            self._capture_wm_fields[source_id] = frozenset(km.normalize_hidden_name(str(f)) for f in watermark_fields)
-        self._capture_discovery.pop(source_id, None)
-        self._capture_hidden.pop(source_id, None)
         page = rc.CapturedPage(
             source_id=source_id,
             records=tuple(items),
@@ -728,6 +717,8 @@ class RefreshCoordinator:
             cursor=rc.SourceCursor(source_id=source_id, cursor=cursor, watermark=watermark),
             completeness=rc.Completeness.COMPLETE if complete else rc.Completeness.INCOMPLETE,
             snapshot_at=ts,
+            watermark_fields=None if watermark_fields is None
+            else frozenset(km.normalize_hidden_name(str(f)) for f in watermark_fields),
         )
 
     def build_structure_capture(
@@ -832,8 +823,6 @@ class RefreshCoordinator:
         max_records: int | None = None,
         snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
-        self._capture_discovery.pop(source_id, None)
-        self._capture_hidden.pop(source_id, None)
         cfg = self._config_service.load()
         page_limit = int(max_pages) if max_pages is not None else int(cfg.get("refresh_capture.default_max_pages"))
         rec_limit = int(max_records) if max_records is not None else int(cfg.get("refresh_capture.default_max_records"))
@@ -910,7 +899,6 @@ class RefreshCoordinator:
         snapshot_at: datetime | None | object = _UNSET,
     ) -> rc.SourceCapture:
         """Capture a SQL table using keyset pagination with limit+1 truncation detection."""
-        self._capture_errors.pop(source_id, None)
         cfg = self._config_service.load()
         eff_page_size = int(page_size) if page_size is not None else int(cfg.get("refresh_capture.default_sql_page_size"))
         lookahead = int(cfg.get("refresh_capture.lookahead_rows"))
@@ -989,15 +977,12 @@ class RefreshCoordinator:
             snapshot_at=snapshot_at,
         )
         if cap.completeness != rc.Completeness.COMPLETE:
-            self._capture_discovery[source_id] = (None, table, False)
             return cap
         wm = watermark_fn(all_rows)
         captured = frozenset(km.normalize_hidden_name(str(c).strip().strip("[]`\"")) for c in columns)
         if captured & hide:
             # The watermark may be built from a hidden column: keep change detection, drop the value.
             wm = "wm-h-" + hashlib.sha256(wm.encode("utf-8")).hexdigest()
-        self._capture_hidden[source_id] = (hide, captured, withheld_values)
-        self._capture_wm_fields[source_id] = captured
         cur_val = f"cur-{len(all_rows)}-{wm}"
         result = rc.SourceCapture(
             source_id=cap.source_id,
@@ -1005,6 +990,8 @@ class RefreshCoordinator:
             cursor=rc.SourceCursor(source_id=source_id, cursor=cur_val, watermark=wm),
             completeness=rc.Completeness.COMPLETE,
             snapshot_at=cap.snapshot_at,
+            hidden=(hide, captured, tuple(withheld_values)),
+            watermark_fields=captured,
         )
         try:
             catalog_tables: Collection[str] = ()
@@ -1039,7 +1026,6 @@ class RefreshCoordinator:
                 config=cfg,
                 catalog_page_rows=catalog_page_rows,
             )
-            self._capture_discovery[source_id] = (snap, table, True)
             # The items must list every column of the source table, not only the captured ones: the
             # schema hash written at publish is rebuilt from this list when an answer is checked.
             leaf = table.split(".")[-1].strip("[]`\"").casefold()
@@ -1062,14 +1048,10 @@ class RefreshCoordinator:
                 updated_pages.append(rc.CapturedPage(
                     source_id=page.source_id, records=tuple(enriched), next_cursor=page.next_cursor, complete=page.complete
                 ))
-            result = rc.SourceCapture(
-                source_id=result.source_id, pages=tuple(updated_pages), cursor=result.cursor,
-                completeness=result.completeness, snapshot_at=result.snapshot_at,
-            )
+            result = dataclasses.replace(result, pages=tuple(updated_pages), discovery=(snap, table, True, None))
         except Exception as exc:
             # Fail closed: no columns means "unknown"; the error type reaches the admin record at publish.
-            self._capture_discovery[source_id] = (None, table, False)
-            self._capture_errors[source_id] = type(exc).__name__
+            result = dataclasses.replace(result, discovery=(None, table, False, type(exc).__name__))
         return result
 
     @staticmethod
@@ -1118,6 +1100,7 @@ class RefreshCoordinator:
         stored_items: Sequence[km.KnowledgeItem] | None = None,
         hidden_field_names: Mapping[str, Collection[str]] | None = None,
         structures: Mapping[str, discovery.Snapshot] | None = None,
+        discoveries: Mapping[str, tuple[Any, str, bool, str | None]] | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Classify the item set that will be installed in a generation.
 
@@ -1154,7 +1137,7 @@ class RefreshCoordinator:
             try:
                 if policy_error:
                     raise RuntimeError(_ERR_POLICY_UNAVAILABLE)
-                discovery_entry = self._capture_discovery.get(source_id) if source_id in refreshed_ids else None
+                discovery_entry = (discoveries or {}).get(source_id) if source_id in refreshed_ids else None
                 if structure is not None:
                     # Structure items carry names and keys only, never a value (ruling 2): the item side is clean; the
                     # per-column result is what G4 reads (read_column_tags). An incomplete scan publishes nothing as checked.
@@ -1165,11 +1148,10 @@ class RefreshCoordinator:
                     else:
                         state = "clean"
                 elif discovery_entry is not None:
-                    snap, target_table, scan_ok = discovery_entry
+                    snap, target_table, scan_ok, error_type = discovery_entry
                     matches = [] if snap is None else [t for t in snap.tables if t.name.casefold() == target_table.split(".")[-1].strip("[]`\"").casefold()]
                     blocked = {"not_checked", "limit_reached", "scan_possibly_incomplete", "catalog_query_denied"}
                     if not scan_ok:
-                        error_type = self._capture_errors.get(source_id)
                         reason = f"scan_failed:{error_type}" if error_type else "incomplete"
                     elif len(matches) != 1 or any(b.reason_id in blocked for b in (snap.blind_spots if snap else [])):
                         reason = "incomplete"
@@ -1347,12 +1329,12 @@ class RefreshCoordinator:
                     # it out of the items, and G4 reads its tag (a bare name such as "id" would block every other table).
                     structures[cap.source_id] = snap.model_dump(mode="json")
             for cap in captures:
-                fields = self._capture_wm_fields.get(cap.source_id)
+                fields = cap.watermark_fields
                 raw_mark = cap.cursor.watermark
                 if fields is not None and fields & hide_now and not sensitive.is_hashed_mark(raw_mark or "", _HASHED_MARK, _MARK_NO_KEY):
                     raise ks.StoreRefusedError(_MSG_PRIVACY)  # hide list grew again during the commit wait
-                if cap.source_id in self._capture_hidden:
-                    used_then, cols, _ = self._capture_hidden[cap.source_id]
+                if cap.hidden is not None:
+                    used_then, cols, _ = cap.hidden
                     if (cols & hide_now) - used_then:
                         self._late_hidden.add(cap.source_id)
                         # Items were built with a field that is hidden now; they cannot be re-split: capture again.
@@ -1365,15 +1347,20 @@ class RefreshCoordinator:
             hidden_field_names: dict[str, list[str]] = {}  # field NAMES only (from unstripped items, never values)
             for source_id in sorted(updated_ids):
                 own = [i for i in new_items if item_owner(i, sql_now) == source_id]
-                if source_id in self._capture_hidden:
-                    captured[source_id] = self._capture_hidden[source_id]
-                else:
+                mine = [c for c in captures if c.source_id == source_id]
+                notes = [c.hidden for c in mine if c.hidden is not None]
+                # what the publication's OWN captures say; two captures of one source: everything either one withheld counts
+                used = frozenset.intersection(*(n[0] for n in notes)) if notes else hide_now
+                selected = frozenset().union(*(n[1] for n in notes))
+                withheld = [pair for n in notes for pair in n[2]]
+                if len(notes) < len(mine):  # ready-made items are split here, before storage
                     raw_fields, _ = _source_fields(own)
                     hidden_field_names[source_id] = [
                         name for name in raw_fields if km.normalize_hidden_name(name) in hide_now
                     ]
-                    own, selected, withheld = _split_ready_items(own, hide_now)
-                    captured[source_id] = (hide_now, selected, withheld)
+                    own, ready_selected, ready_withheld = _split_ready_items(own, hide_now)
+                    used, selected, withheld = used & hide_now, selected | ready_selected, withheld + list(ready_withheld)
+                captured[source_id] = (used, selected, withheld)
                 # GATE IN: the one checkpoint before storage. Neither the value nor the NAME of a hidden field stays in an
                 # item, at any level; hashes are recomputed after cleaning.
                 record = sensitive.hidden_value_record(
@@ -1423,6 +1410,7 @@ class RefreshCoordinator:
                     preserved + judged_items, updated_ids, cfg_now, refreshed_ids=updated_ids, hidden_names=hide_now,
                     stored_items=merged_items, hidden_field_names=hidden_field_names,
                     structures={cap.source_id: cap.structure for cap in captures if cap.structure is not None},
+                    discoveries={cap.source_id: cap.discovery for cap in captures if cap.discovery is not None},
                 )
             )
             for source_id in updated_ids:

@@ -41,9 +41,10 @@ class CapturedPage:
 
 @dataclass(frozen=True)
 class SourceCapture:
-    """B6: ONE immutable object from the scan to the publication. A structure capture also carries its scan's structure (the
-    snapshot without values) and the binding proof measured on that same scan (`proof`, None = not measured); the coordinator
-    keeps nothing of it per source, so two overlapping captures can never mix."""
+    """B6: ONE immutable object from the scan to the publication; everything that describes this capture travels in it, the
+    coordinator keeps nothing of it per source, so two overlapping captures can never mix. A structure capture also carries its
+    scan's structure (the snapshot without values) and the binding proof measured on that same scan (`proof`, None = not
+    measured)."""
     source_id: str
     pages: tuple[CapturedPage, ...]
     cursor: SourceCursor
@@ -51,6 +52,11 @@ class SourceCapture:
     snapshot_at: datetime | None = None
     structure: Any = field(default=None, compare=False)  # discovery.Snapshot without values (structure captures only)
     proof: bytes | None = field(default=None, compare=False)  # the binding proof measured on this capture's scan
+    # SQL row captures: (hide list the items were built with, captured columns, withheld values). Memory only, never printed.
+    hidden: tuple[frozenset[str], frozenset[str], tuple[tuple[str, Any], ...]] | None = field(default=None, compare=False, repr=False)
+    watermark_fields: frozenset[str] | None = field(default=None, compare=False)  # the fields the watermark was built from
+    # SQL row captures: (discovery.Snapshot or None, table, scan succeeded, error type or None)
+    discovery: tuple[Any, str, bool, str | None] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

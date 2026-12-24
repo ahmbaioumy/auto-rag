@@ -14,6 +14,7 @@ Which repair makes each test green (RED before it):
   * NameHiddenAfterTheStart ........................ B3 with A5 (hidden names read per answer, one pass for every refusal)
   * PermutedDataRefreshRuleBroken .................. B4 (no digest: not measured = withdrawn and waiting for the admin)
   * ProductionRefreshKeepsValidBinding ............. B4 (the build/refresh measures again before it publishes)
+  * CaptureCarriesItsOwnData ....................... C1 (hidden values, columns and watermark fields travel in the capture)
   * LastCheckTime .................................. B5 (the answer carries measured_on "at"; "How I got this" shows it)
   * TwoOverlappingCaptures ......................... B6 (structure and proof travel inside the capture)
   * CommonLimit .................................... B7 (one limit, oldest first, record and turn go together)
@@ -22,8 +23,12 @@ Which repair makes each test green (RED before it):
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
 
 from autorag import app_main
@@ -35,9 +40,13 @@ from autorag.engine import knowledge_refresh as kref
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import source_review as sr
+from autorag.engine.config import ConfigService
+from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.tests import test_app6_integrated as six
 from autorag.tests.test_app6_integrated import (SRC, _AMOUNT_Q, _App, _CROSS_Q, _GROSS_Q, _REFUND_Q, _ask, _conversation, _numbers,
                                                 _last_answer, _reopen, _sign_in)
+from autorag.testsupport.g5_proof_sources import proof_item
 from autorag.ui.server import MemoryHistory, Turn
 from autorag.ui.server import _text as ui_text
 
@@ -234,6 +243,84 @@ class PermutedDataRefreshRuleBroken(unittest.TestCase):
         self._permute()
         self.app.refresh(prove=True)
         self.assertNotIn("gross", _bound(self.app))
+
+
+class CaptureCarriesItsOwnData(unittest.TestCase):
+    """C1: capture B of the same source (published never, failed, or dropped) changes nothing about the publication of A."""
+
+    SECRET_A, SECRET_B = "Zebrasecret77", "Otterword55"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.svc = ConfigService()
+        self.db = self.root / "facts.sqlite"
+        with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, label TEXT, secret TEXT)")
+            conn.execute("INSERT INTO facts VALUES (1, ?, ?)", (f"note about {self.SECRET_A}", self.SECRET_A))
+        settings = dataclasses.replace(StoreSettings.from_config(self.svc), store_folder=str(self.root / "store"))
+        self.store = KnowledgeStore(settings)
+        self.hidden: list[str] = []
+        self.coordinator = kref.RefreshCoordinator(self.store, config_service=self.svc,
+                                                   hidden_names_loader=lambda cfg, reader: tuple(self.hidden))
+
+    def _capture(self, columns: tuple[str, ...] = ("id", "label", "secret")) -> Any:
+        conn = ReadOnlySqlConnector.for_sqlite(self.db, allowed_tables=("facts",), config_service=self.svc)
+        self.addCleanup(conn.close)
+        self.assertTrue(conn.test_connection().ok)
+        return self.coordinator.capture_sql_keyset(
+            "src_h", conn, table="facts", columns=columns, key_column="id",
+            row_to_item=lambda r: proof_item(item_id=f"sql-{r['id']}", source_id="src_h", text=str(r["label"]), row=r),
+            watermark_fn=lambda rows: "wm-1")
+
+    def _second(self, fails: bool, columns: tuple[str, ...] = ("id", "label", "secret")) -> None:
+        with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE facts SET label = 'plain', secret = ?", (self.SECRET_B,))
+        second = self._capture(("id", "label", "no_such_column") if fails else columns)
+        self.assertEqual(second.completeness.name, "INCOMPLETE" if fails else "COMPLETE")
+
+    def _stored(self, generation: int) -> str:
+        with self.store.reader_for(generation) as reader:
+            items = reader.read_items()
+        return "".join(i.model_dump_json() for i in items) + six.json.dumps(self.store.watermarks(generation))
+
+    def _hidden_values(self, fails: bool) -> None:
+        self.hidden.append("secret")
+        first = self._capture()
+        self._second(fails)
+        published = self.coordinator.publish([first], "c1-values")
+        self.assertTrue(published.published, published)
+        self.assertNotIn(self.SECRET_A, self._stored(published.generation))
+
+    def test_hidden_values_stay_with_their_capture(self) -> None:
+        self._hidden_values(fails=False)
+
+    def test_hidden_values_stay_when_the_second_capture_fails(self) -> None:
+        self._hidden_values(fails=True)
+
+    def _columns(self, fails: bool) -> None:
+        first = self._capture()  # "secret" not hidden yet: its values are inside the items
+        self._second(fails, columns=("id", "label"))
+        self.hidden.append("secret")
+        published = self.coordinator.publish([first], "c1-columns")
+        self.assertFalse(published.published, published)
+        self.assertEqual(published.message_id, "MSG-PRV-01")
+
+    def test_captured_columns_stay_with_their_capture(self) -> None:
+        self._columns(fails=False)
+
+    def test_captured_columns_stay_when_the_second_capture_fails(self) -> None:
+        self._columns(fails=True)
+
+    def test_watermark_fields_stay_with_their_capture(self) -> None:
+        item = proof_item(item_id="ev-1", source_id="src_w", text="a fact", row={"fact": "a fact"})
+        first = self.coordinator.build_capture("src_w", [item], "RAWMARK-7731", None, watermark_fields=("secret",))
+        self.coordinator.build_capture("src_w", [item], "RAWMARK-other", None, watermark_fields=("updated_at",))  # dropped
+        self.hidden.append("secret")
+        published = self.coordinator.publish([first], "c1-mark")
+        self.assertTrue(published.published, published)
+        self.assertNotIn("7731", six.json.dumps(self.store.watermarks(published.generation)))
 
 
 class ProductionRefreshKeepsValidBinding(unittest.TestCase):
