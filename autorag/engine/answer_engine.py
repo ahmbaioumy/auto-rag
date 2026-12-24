@@ -82,6 +82,7 @@ MSG_PARTIAL_GROUPS = "MSG-SEM-56"  # {groups}: shown groups whose data does not 
 MSG_AND_MORE = "MSG-SEM-57"  # {names} {count}: a list of names in a note, cut
 MSG_UNDATED_PART = "MSG-SEM-58"  # {part}: a part without a date column, read in full
 MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every shown group
+MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -201,6 +202,7 @@ class Answer:
     amount_labels: tuple[str, ...] = ()  # names of the values that are amounts (value_kind); any other value is shown as written
     answer_notes: tuple[AnswerNote, ...] = ()
     note_texts: tuple[str, ...] = ()  # the notes as finished sentences (`note_sentences`), for numbers and refusals
+    day_notice: str = ""  # MSG_OLD_DAY as a finished sentence, shown at the number itself; "" = no such warning
 
 
 @dataclass(frozen=True)
@@ -838,6 +840,8 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA, **scope))
         out = replace(self._verified(route, claims, builds, found, draft, call), **scope)
         out = replace(out, resources=resources)
+        if builds and call.latest_day is not None and _dt.date.fromisoformat(call.latest_day) < self._today():
+            out = replace(out, day_notice=get_message(MSG_OLD_DAY, day=_shown_value(call.latest_day)))
         if builds:
             columns = [d.column for d in self._catalogue.model.dimensions]
             out = replace(out, source_lines=self._source_lines(builds), checked_at=self._catalogue.proof_checked_at,

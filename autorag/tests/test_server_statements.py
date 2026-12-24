@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
-import secrets
 import sys
 import tempfile
 import unittest
@@ -41,9 +40,9 @@ from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
 from autorag.engine.rights import AuthAcl, AuthPolicySource
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 from autorag.engine.sql_guard import SqlSafetyError, validate_and_bound_sql
+from autorag.tests import test_app6_integrated as ti
 
 _DEMO = Path(__file__).resolve().parents[2] / "scripts" / "demo"
-_PASSWORD = "Aa1-" + secrets.token_urlsafe(18)  # a throwaway account in a temp folder: no fixed value
 _EXTRA_QUESTIONS = (
     "What is total sales by category in March 2025?",
     "What is total units sold by shop on the latest day?",
@@ -119,61 +118,78 @@ class _AsServer:
                 mock.patch.object(je, "propose_joins", keeping_sqlite(je.propose_joins))]
 
 
-class ServerStatements(unittest.TestCase):
-    def test_every_statement_for_sql_server_passes_the_apps_own_guard(self) -> None:
-        data, questions = _demo_module("data"), _demo_module("questions")
+class DemoCompany:
+    """The demo company in a temp folder, wired as app_main wires the app. `build` reads the catalogue and confirms the review."""
+
+    def __init__(self, case: unittest.TestCase) -> None:
+        self.case = case
+        self.data, self.questions = _demo_module("data"), _demo_module("questions")
+        data = self.data
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        database = root / "shop.sqlite"
+        case.addCleanup(tmp.cleanup)
+        root = self.root = Path(tmp.name)
+        database = self.database = root / "shop.sqlite"
         data.make_database(database)
         data.make_pack(root / "packs" / data.PACK_ID)
-        svc = cfg_mod.ConfigService(user_config_path=root / "settings.yaml")
+        svc = self.svc = cfg_mod.ConfigService(user_config_path=root / "settings.yaml")
         svc.save({"sources": {"sql_connections": [{"id": data.SOURCE_ID, "dialect": "sqlite", "server": "local",
                                                    "database": str(database)}]},
                   "knowledge": {"domain_packs_folder": str(root / "packs"), "active_domain_pack": data.PACK_ID}})
-        cfg = svc.load()
-        pack, _folder = app_main.load_pack(cfg)
-        audit = AuditStore(root / "audit.sqlite")
-        store = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(root / "store")))
+        cfg = self.cfg = svc.load()
+        self.pack, _folder = app_main.load_pack(cfg)
+        audit = self.audit = AuditStore(root / "audit.sqlite")
+        self.store = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(root / "store")))
         codec = SessionTokenCodec(generate_signing_key(svc), cfg, config_service=svc)
-        auth = AuthStore(root / "auth_acl.sqlite", cfg, config_service=svc, codec=codec, audit_store=audit,
-                         ledger_path=root / "revocation_ledger.jsonl")
+        auth = self.auth = AuthStore(root / "auth_acl.sqlite", cfg, config_service=svc, codec=codec, audit_store=audit,
+                                     ledger_path=root / "revocation_ledger.jsonl")
         auth.ensure_role(data.ROLE)
-        auth.create_user("ann", _PASSWORD, roles=(data.ROLE,), must_change=False)
+        auth.create_user("ann", ti._PASSWORD, roles=(data.ROLE,), must_change=False)  # noqa: SLF001 - ti._sign_in uses it
         auth.grant_resource(data.ROLE, [f"{data.SOURCE_ID}/{table}" for table in data.GRANTED])
-        egress = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=root / "audit.sqlite",
-                                         last_block_path=root / "egress_block.json")
+        self.egress = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=root / "audit.sqlite",
+                                              last_block_path=root / "egress_block.json")
 
-        def connect(allowed: Any) -> ReadOnlySqlConnector:
-            return ReadOnlySqlConnector.for_sqlite(database, allowed_tables=list(allowed), config_service=svc,
-                                                   audit_store=audit, egress_guard=egress)
+    def connect(self, allowed: Any) -> ReadOnlySqlConnector:
+        return ReadOnlySqlConnector.for_sqlite(self.database, allowed_tables=list(allowed), config_service=self.svc,
+                                               audit_store=self.audit, egress_guard=self.egress)
 
+    def build(self) -> tuple[Any, ReadOnlySqlConnector]:
+        source = self.data.SOURCE_ID
+        kb.build_knowledge(kb.KnowledgeSource(source, self.connect), store=self.store, config_service=self.svc,
+                           config=self.cfg, audit_store=self.audit, pack=self.pack)
+        review = sr.read_reviews(self.store, self.store.active_generation())[source]
+        sr.confirm(self.store, source, expected_fingerprint=review["fingerprint"])
+        generation = self.store.active_generation()
+        hidden = kb.read_hidden_names(self.store, generation)
+        snapshot = kb.read_structure(self.store, generation, source)
+        connector = self.connect(kb.allowed_tables(snapshot, hidden))
+        self.case.addCleanup(connector.close)
+        return hidden, connector
+
+    def answers(self, connector: ReadOnlySqlConnector, hidden: Any, *, row_rules: Any = (), today: Any = None) -> app_main.Answers:
+        gate = af.make_gate(self.svc, AuthPolicySource(self.auth, row_rules=row_rules))
+        entrypoint = kref.AnswerOrchestrator(self.store, AuthAcl(self.auth, gate), config_service=self.svc)
+        engine = af.build_engine(config_service=self.svc, pack=self.pack, source_id=self.data.SOURCE_ID, store=self.store,
+                                 connector=connector, egress=self.egress, audit=self.audit, gate=gate,
+                                 entrypoint=entrypoint, hidden_names=hidden, **({"today": today} if today else {}))  # type: ignore[arg-type]
+        return app_main.Answers(engine, None, gate, entrypoint=entrypoint)
+
+
+class ServerStatements(unittest.TestCase):
+    def test_every_statement_for_sql_server_passes_the_apps_own_guard(self) -> None:
+        company = DemoCompany(self)
         server = _AsServer()
         patches = server.patches()
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
-        kb.build_knowledge(kb.KnowledgeSource(data.SOURCE_ID, connect), store=store, config_service=svc, config=cfg,
-                           audit_store=audit, pack=pack)
-        review = sr.read_reviews(store, store.active_generation())[data.SOURCE_ID]
-        sr.confirm(store, data.SOURCE_ID, expected_fingerprint=review["fingerprint"])
-        generation = store.active_generation()
-        hidden = kb.read_hidden_names(store, generation)
-        snapshot = kb.read_structure(store, generation, data.SOURCE_ID)
-        connector = connect(kb.allowed_tables(snapshot, hidden))
-        self.addCleanup(connector.close)
-        asked = [q["text"] for q in questions.build(database)] + list(_EXTRA_QUESTIONS)
+        hidden, connector = company.build()
+        asked = [q["text"] for q in company.questions.build(company.database)] + list(_EXTRA_QUESTIONS)
+        data = company.data
         shops = f"{data.SOURCE_ID}/shops"
         rules = (pg.RowRule(data.ROLE, shops, pg.Effect.ALLOW, (pg.Condition("shop_name", ("Riverside", "Hillside")),)),)
         answered = {}
         for with_rules, texts in (((), asked), (rules, _EXTRA_QUESTIONS)):  # without and with a row rule
-            gate = af.make_gate(svc, AuthPolicySource(auth, row_rules=with_rules))
-            entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=svc)
-            engine = af.build_engine(config_service=svc, pack=pack, source_id=data.SOURCE_ID, store=store, connector=connector,
-                                     egress=egress, audit=audit, gate=gate, entrypoint=entrypoint,  # type: ignore[arg-type]
-                                     hidden_names=hidden)
-            answers = app_main.Answers(engine, None, gate, entrypoint=entrypoint)
+            answers = company.answers(connector, hidden, row_rules=with_rules)
             for question in texts:
                 out = answers.ask("ann", "c", question)
                 if out.text:

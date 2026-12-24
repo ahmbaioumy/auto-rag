@@ -343,6 +343,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "message_id": message_id,  # a refusal shows its id next to the text (the admin can look it up)
         "release_id": str(_answer_value(answer, "release_id", "") or ""),  # the key of its release record; never rendered
         "note_texts": [str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)],
+        "day_notice": str(_answer_value(answer, "day_notice", "") or ""),
     }
 
 
@@ -927,12 +928,18 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
             t("UI-NOT-ANSWERED"), _escape(text), notes_html, id_html)
         kind = "refusal"
     else:
-        body = '<h2 class="sr-only">{}</h2>{}{}{}{}'.format(t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()),
-                                                        notes_html, id_html,
+        body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}'.format(t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()),
+                                                        _day_html(answer), notes_html, id_html,
                                                         _evidence_html(answer, source, config))
         kind = "result"
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(
         _escape(question), kind, body))
+
+
+def _day_html(answer: Any) -> str:
+    """The warning that a number is not today's figure: one sentence right at the number and again in "how I got this"."""
+    sentence = str(_answer_value(answer, "day_notice", "") or "")
+    return '<p class="notice day-notice">{}</p>'.format(_escape(sentence)) if sentence else ""
 
 
 def _evidence_html(answer: Any, source: Any, config: Any) -> str:
@@ -957,6 +964,7 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
         measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
         period=_readable_days(config, str(item.get("period", ""))), filters=item.get("filters", ""), read_at=_local_time(config, str(item.get("read_at", "")))))) for item in lines)
     inner = ("<ul>{}</ul>".format(details) if details else "") + ("<p>{}</p>".format(_escape(steps)) if steps else "")
+    inner = _day_html(answer) + inner if inner else inner
     if inner:
         card += '<details><summary>{}</summary>{}</details>'.format(t("UI-WHY"), inner)
     return card
