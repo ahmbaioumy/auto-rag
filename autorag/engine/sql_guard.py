@@ -95,6 +95,27 @@ _ALLOWED_NODE_TYPES: tuple[type[exp.Expression], ...] = (
 )
 
 
+# The one collation the app's own SQL Server member read uses (answer_factory imports it): raw spellings compared byte by byte.
+SERVER_MEMBER_COLLATION = "Latin1_General_100_BIN2"
+_SERVER_DIALECTS = ("tsql", "mssql")
+
+
+def _is_member_collation(node: exp.Expression, dialect: str) -> bool:
+    """Exactly the app's member read: `column COLLATE <the constant> AS name` as a selected item, or the same column inside
+    `COUNT(DISTINCT ...) AS name`, on SQL Server. Every other form of COLLATE is refused."""
+    if dialect not in _SERVER_DIALECTS or type(node) is not exp.Collate:
+        return False
+    column, name = node.this, node.expression
+    if type(column) is not exp.Column or column.table or column.db or column.catalog or type(column.this) is not exp.Identifier:
+        return False
+    if type(name) is not exp.Var or name.this != SERVER_MEMBER_COLLATION:
+        return False
+    item = node.parent
+    if type(item) is exp.Distinct and len(item.expressions) == 1 and type(item.parent) is exp.Count:
+        item = item.parent.parent
+    return type(item) is exp.Alias and type(item.parent) is exp.Select and item.arg_key == "expressions"
+
+
 _HOMOGLYPH_MAP = str.maketrans({
     "\u0430": "a", "\u0410": "a",
     "\u0435": "e", "\u0415": "e",
@@ -169,7 +190,7 @@ def _extract_table_parts(table: exp.Table) -> list[str]:
     return [p for p in parts if p]
 
 
-def _validate_ast_allowlist(stmt: exp.Expression, allowed_functions: frozenset[str]) -> None:
+def _validate_ast_allowlist(stmt: exp.Expression, allowed_functions: frozenset[str], dialect: str) -> None:
     """Enforce default-deny allowlist on AST node types and SQL functions."""
     for node in stmt.walk():
         if isinstance(node, exp.Select) and node.args.get("into") is not None:
@@ -178,6 +199,8 @@ def _validate_ast_allowlist(stmt: exp.Expression, allowed_functions: frozenset[s
             continue
         # N'...' only: a Unicode string literal carries text, no expression (needed for non-ASCII filter values).
         if type(node) is exp.National and isinstance(node.this, str):
+            continue
+        if _is_member_collation(node, dialect):
             continue
         if isinstance(node, exp.Func):
             if isinstance(node, exp.Anonymous):
@@ -414,7 +437,7 @@ def validate_and_bound_sql(
     if not isinstance(stmt, (exp.Select, exp.Union, exp.Intersect, exp.Except)):
         raise SqlSafetyError(svc.get_message("MSG-SQL-23", stmt_type=type(stmt).__name__))
 
-    _validate_ast_allowlist(stmt, allowed_functions)
+    _validate_ast_allowlist(stmt, allowed_functions, dialect)
     _validate_from_and_join_sources(stmt)
 
     # Build normalized allowlist and always-blocked auth users table names (untrimmed).
