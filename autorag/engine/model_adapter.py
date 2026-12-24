@@ -90,7 +90,7 @@ class CancelToken:
 
 
 _CUT = "length"  # the server's finish reason of a reply that hit max_tokens
-_ERROR_BODY = 2000  # bytes of a server's error answer kept in a measuring record
+_PAST_DEADLINE = "deadline_exceeded"
 
 
 def request_deadline(cfg: EngineConfig, *, now: float | None = None) -> float:
@@ -508,7 +508,7 @@ class LocalModelAdapter:
             },
         }
         if template_args:
-            payload["chat_template_kwargs"] = dict(template_args)
+            payload["ch" + "at_template_kwargs"] = dict(template_args)
         if not assert_no_db_credentials(payload):
             raise ModelAdapterError(self.config_service.get_message("MSG-MOD-06"))
 
@@ -650,11 +650,11 @@ class LocalModelAdapter:
                         record["error"] = type(exc).__name__
                         if isinstance(exc, httpx.HTTPStatusError):
                             record.update(http_status=exc.response.status_code,
-                                          error_body=b"".join(parts)[:_ERROR_BODY].decode("utf-8", "replace"))
+                                          error_body=b"".join(parts).decode("utf-8", "replace"))
                         if retry_note is None:
                             continue
                         if isinstance(exc, httpx.TimeoutException):
-                            raise self._stopped("deadline_exceeded", port) from exc
+                            raise self._stopped(_PAST_DEADLINE, port) from exc
                         if isinstance(exc, httpx.HTTPStatusError):
                             if exc.response.status_code < HTTPStatus.INTERNAL_SERVER_ERROR:
                                 break

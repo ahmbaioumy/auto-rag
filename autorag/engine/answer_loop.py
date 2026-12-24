@@ -319,8 +319,8 @@ class AnswerLoop:
         repair_available = bounce_available = reminder_available = True
         steps = 0
         limits = StepLimits.from_config(self.e._config)  # noqa: SLF001
-        offered = [t for t in box.tools if t != _SEARCH or box.has_documents()] + [FINISH]
-        schema = step_schema(offered, limits.max_thought_chars)
+        names = [t for t in box.tools if t != _SEARCH or box.has_documents()] + [FINISH]
+        schema = step_schema(names, limits.max_thought_chars)
         while steps < settings.max_steps:
             remaining = settings.max_seconds - (self._clock() - started)
             if remaining <= 0:
