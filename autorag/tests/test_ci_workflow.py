@@ -57,6 +57,7 @@ _REQUIRED_SYNTHETIC_TESTS = (
     "test_app8_requirements",
     "test_app8_settings_file",
     "test_app8_web_root",
+    "test_app8_admin_users",
 )
 
 

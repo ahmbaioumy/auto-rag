@@ -126,8 +126,8 @@ def _form(request_body: bytes) -> dict[str, str]:
     return {key: values[0] for key, values in parsed.items() if values}
 
 
-async def _request_form(request: Request, config: Any) -> dict[str, str] | None:
-    limit = int(_ui_setting(config, "web", "max_request_body_bytes"))
+async def _request_form(request: Request, config: Any, limit_key: str = "max_request_body_bytes") -> dict[str, str] | None:
+    limit = int(_ui_setting(config, "web", limit_key))
     content_length = request.headers.get("content-length", "")
     if content_length:
         try:
@@ -246,12 +246,14 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
 
 
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
-               status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None) -> FastAPI:
+               status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
+               admin: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
     setup code from the owner-only token file. The code travels only in a POST body (never in a URL), is never logged, and
-    works once (the manager deletes the file; a second admin is refused inside the creating transaction)."""
+    works once (the manager deletes the file; a second admin is refused inside the creating transaction).
+    `admin` (app_main.AdminKnowledge): the knowledge layer the admin pages show (admin_pages.py; None = no data source yet)."""
     started = int(time.time()) if not_before is None else int(not_before)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config_service = config_service
@@ -561,7 +563,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         requested = request.query_params.get("conversation_id", "")
         current = requested if history.owned(principal, requested) else ""
         body = chat_body(request, principal, current)
-        result = response_html(render_app_shell(shell(), body))
+        navigation = shell()
+        if callable(getattr(auth_store, "is_admin", None)) and auth_store.is_admin(principal):
+            navigation["navigation"].append({"href": "/admin", "label": _text(config_service, "UI-ADMIN")})
+        result = response_html(render_app_shell(navigation, body))
         set_session(result, token)
         return result
 
@@ -638,6 +643,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         set_session_response(result, token)
         return result
 
+    from autorag.ui import admin_pages  # late import: admin_pages uses this module's helpers
+
+    admin_pages.register(app, admin_pages.AdminContext(
+        config_service, auth_store, sessions, identity, lambda body, code: response_html(render_app_shell(shell(), body), code),
+        set_session_response, from_this_computer, admin))
     return app
 
 

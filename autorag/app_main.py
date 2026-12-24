@@ -66,6 +66,7 @@ class AppParts:
     host: str
     port: int
     source: kb.KnowledgeSource | None = None
+    admin: AdminKnowledge | None = None  # the admin pages' view of the knowledge layer (None: no source configured)
 
 
 ServerFactory = Callable[[AppParts], Server]
@@ -211,6 +212,25 @@ def _shown_texts(out: ae.Answer) -> tuple[str, ...]:
     return tuple(dict.fromkeys(texts))
 
 
+class AdminKnowledge:
+    """What the admin pages read from the active knowledge layer: the data source and its tables (rights boxes). Names only,
+    never a value; hidden tables are left out."""
+
+    def __init__(self, store: KnowledgeStore, source_id: str, config_service: ConfigService) -> None:
+        self.store, self.source_id, self._svc = store, source_id, config_service
+
+    def resources(self) -> list[tuple[str, str]]:
+        """(ACL path, label): the source itself, then every table of its structure in the active generation."""
+        generation = self.store.active_generation()
+        if generation is None:
+            return []
+        snapshot = kb.read_structure(self.store, generation, self.source_id)
+        if snapshot is None:
+            return [(self.source_id, self.source_id)]
+        tables = kb.allowed_tables(snapshot, kb.read_hidden_names(self.store, generation))
+        return [(self.source_id, self.source_id)] + [(f"{self.source_id}/{t.replace('.', '/')}", t) for t in tables]
+
+
 class AppStatus:
     """The status page: engine and answer service state, and per source the last reading time of the active generation."""
 
@@ -242,7 +262,7 @@ class WebServer:
         self._web, self._parts = web, parts
         status = AppStatus(parts.store, parts.source, lambda key: web._text(parts.config_service, key))  # noqa: SLF001
         self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status,
-                                  bootstrap=parts.bootstrap if parts.first_run else None)
+                                  bootstrap=parts.bootstrap if parts.first_run else None, admin=parts.admin)
 
     def serve(self) -> None:
         self._web.serve(self.app, self._parts.port, self._parts.host)
@@ -494,7 +514,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                 bootstrap.issue()  # owner-only file; the first-run page asks for it. Never logged.
                 _LOG.warning("first_run message_id=MSG-ACC-05")
             answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None)
-            parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source)
+            admin = AdminKnowledge(store, source.source_id, svc) if source is not None else None
+            parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin)
             server = server_factory(parts)
             stack.callback(server.shutdown)
             step_done(step)
