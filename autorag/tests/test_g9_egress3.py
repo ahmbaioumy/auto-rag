@@ -88,7 +88,11 @@ class TestIndependentTimer(_GuardCase):
                 for patch in reversed(patches):
                     patch.stop()
             time.sleep(1.0)
-            self.assertEqual(self.guard.state, "EGRESS_HALTED")  # latched: a scan that comes back changes nothing
+            # latched: the scan is back, yet the halt stays and nothing is released (answer_engine asks ensure_healthy)
+            self.assertEqual(self.guard.state, "EGRESS_HALTED")
+            self.assertFalse(self.guard.is_healthy())
+            with self.assertRaises(EgressBlockedError):
+                self.guard.ensure_healthy()
 
     def test_a_sleeping_computer_is_not_a_stuck_scan(self) -> None:
         real = time
@@ -101,6 +105,40 @@ class TestIndependentTimer(_GuardCase):
                 jumped[0] = 3600.0  # every thread stood still for an hour
                 time.sleep(1.5)  # the timer looks several times
                 _wait(lambda: self.guard.is_healthy() or self.guard.state != "RUNNING")
+                self.assert_running()
+
+
+    def test_a_scan_begun_before_sleep_does_not_count_as_fresh_after_waking(self) -> None:
+        real = time
+        jumped = [0.0]
+        clock = types.SimpleNamespace(monotonic=lambda: real.monotonic() + jumped[0], perf_counter=real.perf_counter,
+                                      time=real.time, sleep=real.sleep)
+        real_scan = eg.scan_pid_tree_once
+        entered = [threading.Event(), threading.Event()]
+        go = [threading.Event(), threading.Event()]
+        for event in go:
+            self.addCleanup(event.set)
+        calls = [0]
+
+        def scan(**kwargs):
+            number = calls[0]
+            calls[0] += 1
+            if number < len(go):
+                entered[number].set()
+                go[number].wait(_WAIT_S)
+            return real_scan(**kwargs)
+
+        with mock.patch.object(eg, "time", clock):
+            with self.as_app():
+                with mock.patch.object(eg, "scan_pid_tree_once", scan):
+                    self.assertTrue(entered[0].wait(_WAIT_S))  # a scan is running
+                    jumped[0] = 3600.0  # the computer sleeps in the middle of it
+                    go[0].set()  # it ends after waking
+                    self.assertTrue(entered[1].wait(_WAIT_S))  # the first scan begun after waking has not ended yet
+                    with self.assertRaises(EgressBlockedError):
+                        self.guard.ensure_healthy()
+                    go[1].set()
+                    _wait(self.guard.is_healthy)
                 self.assert_running()
 
 

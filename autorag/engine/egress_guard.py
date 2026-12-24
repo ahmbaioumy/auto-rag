@@ -1050,7 +1050,7 @@ class EgressGuard:
         )
         self.socket_guard.on_stall = lambda reason: self.halt(reason=reason)
         self.max_scan_age_s = float(get_engine_setting("egress", "scan_max_age_sec"))
-        self._last_scan: float | None = None  # monotonic time the watchdog last finished a scan
+        self._last_scan: float | None = None  # monotonic time the last FINISHED scan BEGAN (never its end)
         self.allowlisted_ports: set[int] = set()
         self.pinned_hosts: dict[tuple[str, int], str] = {}
         self._parsed_cidrs: list[ipaddress.IPv4Network] = []
@@ -1500,6 +1500,7 @@ class EgressGuard:
 
         try:
             # Fail-closed startup verification before returning
+            first_began = time.monotonic()
             try:
                 self._first_scan(target_root, kill_on_violation)
             except Exception as exc:
@@ -1508,7 +1509,7 @@ class EgressGuard:
                     self._set_halted()
                     self._terminate_managed_children()
                 raise
-            self._last_scan = time.monotonic()
+            self._last_scan = first_began
             with self._watchdog_lock:
                 self._watchdog_stats["polls_completed"] = 1
 
@@ -1523,6 +1524,7 @@ class EgressGuard:
                     now_t = time.perf_counter()
                     gap_ms = (now_t - last_t) * 1000.0
                     last_t = now_t
+                    began = time.monotonic()  # a scan that sleeps through its run is as old as its start
                     try:
                         self._poll_tree_once(target_root, kill_on_violation=kill_on_violation)
                     except Exception as exc:
@@ -1531,7 +1533,7 @@ class EgressGuard:
                         stop_event.set()
                         self._terminate_managed_children()
                         break
-                    self._last_scan = time.monotonic()
+                    self._last_scan = began
                     with self._watchdog_lock:
                         self._watchdog_stats["polls_completed"] += 1
                         if gap_ms > float(self._watchdog_stats["max_poll_gap_ms"]):
