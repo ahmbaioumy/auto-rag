@@ -185,7 +185,8 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
            chosen: Mapping[tuple[str, str], Confirmation], evidence: JoinEvidence | None,
            queue: list[QueueEntry]) -> tuple[list[mg.Link], set[tuple[str, str]]]:
     """Rules 2 and 3: automatic only for an eligible, usable, accepted, single-column link to one parent row over a proven parent key.
-    An admin "accept" lifts only the missing proof, never the shape or the key (that would multiply rows); "reject" drops the link."""
+    An admin "accept" lifts only the missing proof, never the shape or the key (that would multiply rows); "reject" drops the link.
+    A key that was only measured as unique counts as a key; every query over it checks again that it still is."""
     edges = {e.rel_id: e for e in (evidence.edges if evidence is not None else ())}
     out: list[mg.Link] = []
     open_links: list[mg.Link] = []  # asked, not yet confirmed: never joined over
@@ -214,7 +215,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         if content.get("cardinality") not in _ONE_PARENT or len(child_cols) != 1 or len(parent_cols) != 1:
             reason = R_SHAPE
         elif parent_cols not in keys.get(parent, ()) and not (
-            edge is not None and edge.accepted and edge.unique_parent_key
+            edge is not None and (edge.accepted or (decision is not None and decision.choice == ACCEPT)) and edge.unique_parent_key
             and edge.parent_key_origin in {"declared", "measured"}
         ):
             reason = R_PARENT_KEY

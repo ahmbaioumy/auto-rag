@@ -255,7 +255,7 @@ class ConfirmationWorldsTests(unittest.TestCase):
     # true link columns of the job table per world shape
     _SHAPES = (("area_id",), ("area_ref",), ("pickup_area_id", "dropoff_area_id"), ("origin", "target"))
 
-    def _world(self, shape: tuple[str, ...], seed: int) -> Any:
+    def _world(self, shape: tuple[str, ...], seed: int, keyed: bool) -> Any:
         rng = random.Random(seed)
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -263,7 +263,7 @@ class ConfirmationWorldsTests(unittest.TestCase):
         jobs = [(i + 1, *(rng.choice(areas) for _ in shape), rng.choice(areas[:6]), rng.randint(1, 500)) for i in range(120)]
         columns = ", ".join(f"{name} INTEGER" for name in shape)
         g2 = _mini_world(tmp.name, [
-            "CREATE TABLE area (area_id INTEGER PRIMARY KEY, label TEXT)",
+            f"CREATE TABLE area (area_id INTEGER{' PRIMARY KEY' if keyed else ' NOT NULL'}, label TEXT)",
             f"CREATE TABLE job (job_id INTEGER PRIMARY KEY, {columns}, batch_no INTEGER, amount INTEGER)",
         ])
         conn = sqlite3.connect(g2.main_path)
@@ -283,10 +283,10 @@ class ConfirmationWorldsTests(unittest.TestCase):
     def test_only_confirmed_links_are_calculated_and_the_true_ones_give_right_totals(self) -> None:
         cfg = _SVC.load()
         answered = refused = 0
-        for world in range(8):
+        for world in range(8):  # worlds 4-7 declare no key on the area table: its uniqueness is only measured
             shape = self._SHAPES[world % len(self._SHAPES)]
             with self.subTest(world=world, shape=shape):
-                g2 = self._world(shape, 20261224 + world)
+                g2 = self._world(shape, 20261224 + world, keyed=world < len(self._SHAPES))
                 snapshot = _sqlite_scan(g2, cfg)
                 evidence = je.propose_joins(snapshot, config_service=_SVC, config=cfg,
                                             data_connector_factory=lambda allowed: _attached_connector(g2, list(allowed), cfg))
