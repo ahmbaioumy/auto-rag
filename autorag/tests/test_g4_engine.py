@@ -800,6 +800,22 @@ class EndToEndTests(unittest.TestCase):
         self.assertIsNone(empty.message_id, empty.answer_notes)
         self.assertIn("0", empty.text)
 
+    def test_n12_f1_a_refusal_with_data_notes_keeps_its_column_paths(self) -> None:
+        # Sol join 1: AHT is refused with the count of one empty talk entry. Before n12 the refusal kept only the table path, so
+        # after talk was denied (table still allowed) the saved refusal and its count were still shown
+        from autorag import app_main
+
+        world = World(self, rows=(("R3", "2026-12-04", "Tier1", 5, None, 1, 1),))
+        answers = app_main.Answers(world.engine, None, world.gate)
+        out = answers.ask("ann", "c1", "What is AHT?")
+        self.assertEqual((out.text, out.message_id), ("", "MSG-SEM-01"), out.answer_notes)
+        self.assertTrue(out.answer_notes)
+        self.assertTrue({"src/obs/talk", "src/obs/answered"} <= set(out.resources), out.resources)
+        shown = {"release_id": out.release_id, "text": out.message, "note_texts": out.note_texts}
+        self.assertTrue(answers.can_release("ann", shown))
+        world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/obs/talk", pg.Effect.DENY)))
+        self.assertFalse(answers.can_release("ann", shown))
+
     def test_n11_k5_empty_entries_count_avg_and_all_empty(self) -> None:
         # Sol 14: talk is empty on 1 of 3 rows. Before n11 COUNT(talk) and AVG(talk) were refused (1 of 3 above the 5% limit);
         # COUNT has no empty-entry rule at all (2 is right), AVG gives the number with the count, only all empty is no data
