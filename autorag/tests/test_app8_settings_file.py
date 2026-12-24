@@ -7,13 +7,16 @@ injected server (no web framework)."""
 from __future__ import annotations
 
 import logging
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
 from autorag import app_main
+from autorag.engine import path_allow
 from autorag.engine.auth_store import InMemoryVault
 from autorag.engine.config import ConfigService
 from autorag.testsupport import g3_netguard
@@ -105,6 +108,44 @@ class SettingsFile(unittest.TestCase):
         code, logs = self._run()
         self.assertEqual(code, 1)
         self.assertTrue(all("typed-into-the-file" not in line for line in logs))
+
+    def test_a_relative_path_is_read_from_the_start_folder(self) -> None:
+        app_main.write_default_settings(ConfigService(), self.file)
+        doc = yaml.safe_load(self.file.read_text(encoding="utf-8"))
+        doc["network"]["engine_port"] = 8799
+        self.file.write_text(yaml.safe_dump(doc), encoding="utf-8")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.file.parent)
+        self.file = Path(self.file.name)  # relative, as typed after --settings
+        code, _ = self._run()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.servers[0].parts.port, 8799)
+        self.assertTrue(self.servers[0].parts.config_service.user_config_path.is_absolute())
+
+    def test_network_and_device_paths_are_refused_without_file_access(self) -> None:
+        real_stat = os.stat
+        touched: list[str] = []
+
+        def watched(path: object, *args: object, **kwargs: object) -> os.stat_result:
+            if "server" in str(path):
+                touched.append(str(path))
+                raise OSError("no network")
+            return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        svc = ConfigService()
+        with mock.patch("os.stat", watched):
+            for raw in (r"\\server\share\settings.yaml", "//server/share/settings.yaml", r"\\?\C:\server\settings.yaml"):
+                with self.assertRaises(app_main.SettingsFileError, msg=raw):
+                    app_main.settings_path(raw, svc)
+        self.assertEqual(touched, [])
+
+    def test_a_mapped_network_drive_is_refused(self) -> None:
+        with mock.patch.object(path_allow, "_get_drive_type", return_value=4):  # 4 = DRIVE_REMOTE
+            code, logs = self._run()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.servers, [])
+        self.assertFalse(self.file.exists())
+        self.assertTrue(any("settings_file_refused" in line and "UI-SETTINGS-FILE-NOT-LOCAL" in line for line in logs), logs)
 
     def test_the_start_option_is_read(self) -> None:
         self.assertEqual(app_main.start_options(["--settings", str(self.file)]).settings, self.file)

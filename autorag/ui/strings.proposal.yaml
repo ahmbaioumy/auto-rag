@@ -90,6 +90,7 @@ UI-CREATE-ADMIN: "Create administrator"
 UI-FIRST-RUN-FAILED: "The administrator could not be created. Check the setup code, the user name and the password rules, and try again."
 UI-FIRST-RUN-DONE: "There is already an administrator. Sign in."
 # Settings file of the app (app_main): header written on the first start, and the start refusals
+UI-SETTINGS-FILE-NOT-LOCAL: "The settings file {path} is not on a drive of this computer. Put it in a folder on this computer (not a network share or network drive)."
 UI-SETTINGS-FILE-HEADER: "Settings of this app. Change a value, save the file and start the app again. Passwords and keys are never stored in this file."
 UI-SETTINGS-FILE-ALLOWED: "Allowed values: {values}"
 UI-SETTINGS-FILE-LOCKED: "Locked: this value can not be changed."
