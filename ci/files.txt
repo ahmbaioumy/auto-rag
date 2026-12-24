@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-recovery (from app-recovery e1bd8af496ce363c60d98ae83c11ad66665811e5)
+ALL
