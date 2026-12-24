@@ -14,6 +14,7 @@ import math
 import os
 import re
 import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -34,7 +35,7 @@ CORROBORATION = "corroboration_needed"
 REJECTED = "rejected"
 AMBIGUOUS = "ambiguous"
 _LABEL_ORDER = (REJECTED, CORROBORATION, INFERRED, VERIFIED)
-_QUESTION_LABELS = (INFERRED, CORROBORATION, AMBIGUOUS, REJECTED)
+_QUESTION_LABELS = (INFERRED, CORROBORATION, AMBIGUOUS)
 
 _IDENT_STRIP = '[]"`'
 _NOT_NULL = " ".join(("IS", "NOT", "NULL"))
@@ -65,6 +66,8 @@ class JoinEdge(BaseModel):
     bridge_allocation_rule: str | None = None
     trust_level: str
     accepted: bool = False
+    dropped: bool = False
+    unique_parent_key: bool = False
     status_text: str
     sources: list[str] = Field(default_factory=list)
     role_playing: bool = False
@@ -88,6 +91,9 @@ class JoinBlindSpot(BlindSpot):
 class JoinEvidence(BaseModel):
     edges: list[JoinEdge] = Field(default_factory=list)
     blind_spots: list[JoinBlindSpot] = Field(default_factory=list)
+    question_groups: list[dict[str, Any]] = Field(default_factory=list)
+    question_group_limit: int = 100
+    dropped_candidates: int = 0
     queries_used: int = 0
     candidates_total: int = 0
     candidates_checked: int = 0
@@ -210,22 +216,39 @@ def orphan_batch_sql(
     one, zero = exp.Literal.number(1), exp.Literal.number(0)
     inner: list[exp.Expression] = []
     outer: list[exp.Expression] = []
+    joins: list[tuple[exp.Expression, exp.Expression]] = []
     for i, (child_cols, parent, parent_cols) in enumerate(items):
         present = [exp.Not(this=exp.Is(this=_col(c, "c"), expression=exp.Null())) for c in child_cols]
-        match = [exp.EQ(this=_col(pc, "p"), expression=_col(cc, "c")) for cc, pc in zip(child_cols, parent_cols)]
-        probe = exp.select(one).from_(_table_node(dialect, parent, "p")).where(exp.and_(*match))
-        missing = exp.and_(*present, exp.Not(this=exp.Exists(this=probe)))
-        # per child row: 1 when the row has a value but no parent row. SQL Server refuses an aggregate over a subquery, so
-        # the probes are computed in a derived table and summed outside it.
+        alias = f"p{i}"
+        source_alias = f"src{i}"
+        parent_query = exp.select(
+            *( _col(pc, source_alias).as_(f"k{j}") for j, pc in enumerate(parent_cols))
+        ).from_(_table_node(dialect, parent, source_alias))
+        parent_nonnull = [exp.Not(this=exp.Is(this=_col(pc, source_alias), expression=exp.Null())) for pc in parent_cols]
+        parent_query = parent_query.where(exp.and_(*parent_nonnull)).distinct()
+        parent_values = parent_query.subquery(alias)
+        match = [
+            exp.EQ(this=exp.column(f"k{j}", table=alias, quoted=True), expression=_col(cc, "c"))
+            for j, cc in enumerate(child_cols)
+        ]
+        joins.append((parent_values, exp.and_(*match)))
+        missing = exp.and_(*present, exp.Is(this=exp.column("k0", table=alias, quoted=True), expression=exp.Null()))
+        # A left join lets the database build/reuse a join index; each pair's unmatched flag is reused by the aggregates.
         inner.append(exp.If(this=missing, true=one, false=zero).as_(f"f{i}"))
         outer.append(exp.Sum(this=exp.column(f"f{i}")).as_(f"o{i}"))
         if len(child_cols) == 1:
-            inner.append(exp.If(this=missing, true=_col(child_cols[0], "c"), false=exp.Null()).as_(f"v{i}"))
-            outer.append(exp.Count(this=exp.Distinct(expressions=[exp.column(f"v{i}")])).as_(f"od{i}"))
+            inner.append(_col(child_cols[0], "c").as_(f"v{i}"))
+            orphan_value = exp.If(
+                this=exp.EQ(this=exp.column(f"f{i}"), expression=one), true=exp.column(f"v{i}"), false=exp.Null()
+            )
+            outer.append(exp.Count(this=exp.Distinct(expressions=[orphan_value])).as_(f"od{i}"))
         else:
             inner.append(exp.If(this=exp.and_(*present), true=one, false=zero).as_(f"w{i}"))
             outer.append(exp.Sum(this=exp.column(f"w{i}")).as_(f"t{i}"))
-    derived = exp.select(*inner).from_(_table_node(dialect, child, "c")).subquery("x")
+    inner_query = exp.select(*inner).from_(_table_node(dialect, child, "c"))
+    for table_node, condition in joins:
+        inner_query = inner_query.join(table_node, on=condition, join_type="LEFT")
+    derived = inner_query.subquery("x")
     return exp.select(*outer).from_(derived).sql(dialect=dialect)
 
 
@@ -242,7 +265,76 @@ class _BudgetExhausted(Exception):
 
 
 def _norm(name: str) -> str:
-    return str(name).strip().strip(_IDENT_STRIP).lower()
+    text = str(name).strip().strip(_IDENT_STRIP)
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text)
+    return re.sub(r"[\s-]+", "_", text).lower()
+
+
+def _plural(name: str) -> str:
+    if name.endswith("y") and len(name) > 1 and name[-2] not in "aeiou":
+        return name[:-1] + "ies"
+    if name.endswith(("s", "x", "z", "ch", "sh")):
+        return name + "es"
+    return name + "s"
+
+
+def _singular(name: str) -> str:
+    if name.endswith("ies") and len(name) > 3:
+        return name[:-3] + "y"
+    if name.endswith("es") and len(name) > 2:
+        return name[:-2]
+    if name.endswith("s") and not name.endswith("ss") and len(name) > 1:
+        return name[:-1]
+    return name
+
+
+def _table_forms(name: str) -> set[str]:
+    normalized = _norm(name)
+    return {normalized, _plural(normalized), _singular(normalized)}
+
+
+def table_name_score(child_column: str, parent_table: str) -> int | None:
+    child = _norm(child_column)
+    table = _norm(parent_table)
+    forms = _table_forms(table)
+    if child == table:
+        return 2
+    if child.endswith("_id") and child[:-3] in forms:
+        return 3
+    if child == table + "_id":
+        return 4
+    return None
+
+
+def name_fits_parent(child_column: str, parent_table: str, parent_key: str) -> bool:
+    """Generic identifier naming evidence, independent of business-domain vocabularies."""
+    return name_score(child_column, parent_table, parent_key) is not None
+
+
+def name_score(child_column: str, parent_table: str, parent_key: str) -> int | None:
+    child = _norm(child_column)
+    table = _norm(parent_table)
+    key = _norm(parent_key)
+    table_forms = _table_forms(table)
+    if child == key and child in {"id", "code"} and child != table:
+        return None
+    table_score = table_name_score(child_column, table)
+    if table_score is not None:
+        return table_score
+    if child == key:
+        return 0
+    if child.endswith("_id") and child[:-3] == key:
+        return 1
+    if child == table:
+        return 2
+    if key not in {"id", "code"} and child.endswith("_" + key):
+        return 5
+    if any(child.endswith("_" + form + "_id") for form in table_forms):
+        return 5
+    table_tail = table.rsplit("_", 1)[-1]
+    if table_tail and child.startswith(table_tail + "_") and child.endswith("_id"):
+        return 5
+    return None
 
 
 @dataclass(frozen=True)
@@ -294,12 +386,15 @@ class _Joiner:
         self.dialect = "sqlite" if snap.dialect == "sqlite" else "tsql"
         self._settings: dict[str, Any] = {}
         self.limit = int(cfg.get("auto_build.max_discovery_queries"))
+        self.elapsed_limit = float(cfg.get("auto_build.max_join_discovery_seconds"))
+        self.started = time.monotonic()
         self.used = int(snap.queries_used)
         self.cap = int(cfg.get("auto_build.max_candidate_pairs"))
         self.route_cap = int(cfg.get("auto_build.max_route_search_steps"))
         self.route_stopped: set[tuple[str, str, tuple[str, ...]]] = set()
         self.min_share = float(cfg.get("auto_build.inclusion_min_share"))
         self.min_domain = int(cfg.get("auto_build.min_key_domain_size"))
+        self.min_child_values = int(cfg.get("auto_build.min_child_values_for_auto_link"))
         self.alpha = float(cfg.get("auto_build.chance_overlap_alpha"))
         self.reject_max = float(cfg.get("auto_build.reject_inclusion_max"))
         self.row_cap = int(cfg.get("sources.max_rows_per_query"))
@@ -331,6 +426,8 @@ class _Joiner:
         )
 
     def take(self) -> None:
+        if time.monotonic() - self.started >= self.elapsed_limit:
+            raise _BudgetExhausted
         if self.used >= self.limit:
             raise _BudgetExhausted
         self.used += 1
@@ -357,6 +454,16 @@ class _Joiner:
             and not col.unreadable
             and self.family(col.type_name) == "integer"
         )
+
+    @staticmethod
+    def pair_priority(pair: _Pair) -> tuple:
+        if pair.declared:
+            tier = 0
+        elif any(_norm(child) == _norm(parent) for child, parent in zip(pair.child_cols, pair.parent_cols)):
+            tier = 1
+        else:
+            tier = 2
+        return tier, pair.rank, 0 if pair.parent_declared_key else 1, pair.key
 
     def run(self, sql: str) -> list[dict[str, Any]]:
         assert self.conn is not None
@@ -415,6 +522,11 @@ class _Joiner:
 
     def build_candidates(self, fks: list[ForeignKeyInfo]) -> dict[tuple, _Pair]:
         pairs: dict[tuple, _Pair] = {}
+        composite_pairs = {
+            (fk.schema_name, fk.table, child_col, fk.ref_schema, fk.ref_table, parent_col)
+            for fk in fks if len(fk.columns) > 1
+            for child_col, parent_col in zip(fk.columns, fk.ref_columns)
+        }
         for fk in fks:
             key = (fk.schema_name, fk.table, tuple(fk.columns), fk.ref_schema, fk.ref_table, tuple(fk.ref_columns))
             pair = pairs.setdefault(key, _Pair(*key))
@@ -423,6 +535,11 @@ class _Joiner:
         parents: list[tuple[str, str, str, bool]] = []
         for (schema, table), t in self.tables.items():
             declared_keys = self.single_keys(t)
+            composite_key_cols = {
+                column
+                for key in ([tuple(t.primary_key)] if t.primary_key else []) + [tuple(k) for k in t.unique_keys]
+                if len(key) > 1 for column in key
+            }
             for c in t.columns:
                 fam = self.family(c.type_name)
                 st = self.stats.get((schema, table, c.name))
@@ -430,12 +547,14 @@ class _Joiner:
                     continue
                 if st.nonnull > 0:
                     children.append((schema, table, c.name, fam))
-                    if c.name in declared_keys or st.nonnull == st.distinct:
+                    if c.name in declared_keys or (c.name not in composite_key_cols and st.nonnull == st.distinct):
                         parents.append((schema, table, c.name, c.name in declared_keys))
         families = {(s, t, c): f for s, t, c, f in children}
         for cs, ct, cc, cf in children:
             for ps, pt, pc, pk in parents:
-                if (cs, ct) == (ps, pt) or families[(ps, pt, pc)] != cf:
+                if (cs, ct) == (ps, pt) or families.get((ps, pt, pc)) != cf:
+                    continue
+                if (cs, ct, cc, ps, pt, pc) in composite_pairs:
                     continue
                 key = (cs, ct, (cc,), ps, pt, (pc,))
                 pair = pairs.setdefault(key, _Pair(*key))
@@ -664,6 +783,11 @@ class _Joiner:
         enough_domain = domain is not None and domain >= self.min_domain
         chance_ok = chance_p is not None and chance_p <= self.alpha
         checks_pass = inclusion >= self.min_share and enough_domain and chance_ok
+        child_type = self.col_info(p.child_schema, p.child_table, p.child_cols[0])
+        parent_type = self.col_info(p.parent_schema, p.parent_table, p.parent_cols[0])
+        child_family = self.family(child_type.type_name) if child_type is not None else None
+        parent_family = self.family(parent_type.type_name) if parent_type is not None else None
+        type_match = len(p.child_cols) > 1 or (child_family is not None and child_family == parent_family)
         if p.declared:
             sources.append("declared_fk")
             disabled = any(f.disabled for f in p.declared)
@@ -675,7 +799,10 @@ class _Joiner:
                 flags.append("disabled")
             if untrusted:
                 flags.append("not_trusted")
-            label = INFERRED if (orphans or disabled or untrusted) else VERIFIED
+            label = INFERRED if (orphans or disabled or untrusted or not type_match) else VERIFIED
+            if not type_match:
+                flags.append("type_mismatch")
+                evidence.append(Evidence(kind="type_match", ok=False))
         else:
             limits = [INFERRED]
             if not enough_domain:
@@ -691,6 +818,8 @@ class _Joiner:
             if not p.declared and checks_pass and orphans == 0:
                 label = VERIFIED
         evidence.append(Evidence(kind="inclusion", value=inclusion, count=total - orphans, total=total, ok=inclusion >= self.min_share))
+        if p.declared and type_match:
+            evidence.append(Evidence(kind="type_match", ok=True))
         if orphans:
             flags.append("orphans")
             evidence.append(Evidence(kind="orphan_share", value=orphans / total, count=orphans, total=total))
@@ -719,6 +848,7 @@ class _Joiner:
             cardinality="one_to_one" if unique_child else "many_to_one",
             trust_level=label,
             accepted=label == VERIFIED,
+            unique_parent_key=p.parent_declared_key,
             status_text=self.msg(f"MSG-JOIN-STATUS-{label}"),
             sources=sources,
             corroboration_flags=flags,
@@ -731,6 +861,209 @@ class _Joiner:
             chance_p=chance_p,
             evidence=evidence,
         )
+
+    def resolve_columns(self, edges: list[JoinEdge]) -> tuple[list[JoinEdge], int]:
+        """Resolve undeclared single-column candidates once per child column across the full graph."""
+        all_edges = edges
+        groups: dict[tuple[str, str, tuple[str, ...]], list[JoinEdge]] = {}
+        for edge in edges:
+            if len(edge.from_cols) == 1:
+                groups.setdefault((edge.from_schema, edge.from_table, edge.from_cols), []).append(edge)
+        kept = [e for e in edges if len(e.from_cols) != 1]
+        dropped = 0
+        not_asked_count = 0
+        for candidates in groups.values():
+            declared_edges = [edge for edge in candidates if "declared_fk" in edge.sources]
+            if len(declared_edges) > 1:
+                for edge in declared_edges:
+                    self.make_ambiguous(edge, len(declared_edges))
+                    kept.append(edge)
+                dropped += self.mark_dropped([edge for edge in candidates if "declared_fk" not in edge.sources], kept)
+                continue
+            if declared_edges:
+                edge = declared_edges[0]
+                child = self.col_info(edge.from_schema, edge.from_table, edge.from_cols[0])
+                parent = self.col_info(edge.to_schema, edge.to_table, edge.to_cols[0])
+                same_type = (
+                    child is not None and parent is not None and self.family(child.type_name) is not None
+                    and self.family(child.type_name) == self.family(parent.type_name)
+                )
+                if edge.orphan_rows == 0 and same_type:
+                    kept.append(edge)
+                    dropped += self.mark_dropped([candidate for candidate in candidates if candidate is not edge], kept)
+                    continue
+                kept.append(edge)
+
+            plausible: list[JoinEdge] = []
+            keep_as_question: list[JoinEdge] = []
+            to_drop: list[JoinEdge] = []
+            for edge in candidates:
+                if "declared_fk" in edge.sources:
+                    continue
+                child = self.col_info(edge.from_schema, edge.from_table, edge.from_cols[0])
+                parent = self.col_info(edge.to_schema, edge.to_table, edge.to_cols[0])
+                child_family = self.family(child.type_name) if child is not None else None
+                parent_family = self.family(parent.type_name) if parent is not None else None
+                type_ok = child_family is not None and child_family == parent_family
+                score = name_score(edge.from_cols[0], edge.to_table, edge.to_cols[0])
+                view_match = "view_sql" in edge.sources
+                named = score is not None or view_match
+                self.record_name_evidence(edge, score, view_match)
+                if not any(ev.kind == "type_match" for ev in edge.evidence):
+                    edge.evidence.append(Evidence(kind="type_match", ok=type_ok))
+                passes = (edge.inclusion or 0) >= self.min_share
+                enough_child_values = edge.child_distinct is not None and edge.child_distinct >= self.min_child_values
+                domain_ok = edge.key_domain is not None and edge.key_domain >= self.min_domain
+                chance_ok = edge.chance_p is not None and edge.chance_p <= self.alpha
+                child_table_info = self.tables.get((edge.from_schema, edge.from_table))
+                child_stat = self.stats.get((edge.from_schema, edge.from_table, edge.from_cols[0]))
+                generic_own_key = (
+                    _norm(edge.from_cols[0]) in {"id", "code"}
+                    and child_table_info is not None
+                    and (
+                        edge.from_cols[0] in self.single_keys(child_table_info)
+                        or child_stat is not None and child_stat.nonnull > 0 and child_stat.nonnull == child_stat.distinct
+                    )
+                )
+                if not named and (generic_own_key or not domain_ok or not chance_ok or not passes):
+                    not_asked_count += self.mark_not_asked([edge], kept)
+                    continue
+                if type_ok and named and passes and edge.checked_rows > 0 and enough_child_values:
+                    plausible.append(edge)
+                elif type_ok and named:
+                    keep_as_question.append(edge)
+                    if not named and edge.trust_level == VERIFIED:
+                        edge.trust_level = INFERRED
+                        edge.accepted = False
+                        edge.status_text = self.msg(f"MSG-JOIN-STATUS-{INFERRED}")
+                elif type_ok and passes and domain_ok and chance_ok:
+                    keep_as_question.append(edge)
+                else:
+                    to_drop.append(edge)
+            if len(plausible) > 1:
+                table_named = [
+                    edge for edge in plausible
+                    if table_name_score(edge.from_cols[0], edge.to_table) in {2, 3, 4}
+                ]
+                if len(table_named) == 1:
+                    home = table_named[0]
+                    others = [edge for edge in plausible if edge is not home]
+                    if all(self.measured_key_containment(other, home, all_edges) is True for other in others):
+                        for edge in others:
+                            edge.dropped = True
+                            edge.accepted = False
+                            edge.trust_level = REJECTED
+                            edge.status_text = self.msg(f"MSG-JOIN-STATUS-{REJECTED}")
+                            edge.corroboration_flags.append("same_key_home_table")
+                            edge.evidence.append(Evidence(kind="home_table", ok=False, detail=f"same key, table {home.to_table} is its home"))
+                            kept.append(edge)
+                            dropped += 1
+                        plausible = [home]
+            strong_table_parents = [
+                edge for edge in plausible
+                if table_name_score(edge.from_cols[0], edge.to_table) in {2, 3, 4}
+                and edge.unique_parent_key and edge.orphan_rows == 0
+                and edge.child_distinct is not None and edge.child_distinct >= self.min_child_values
+            ]
+            if len(strong_table_parents) == 1:
+                unnamed_alternatives = [
+                    edge for edge in keep_as_question
+                    if not any(ev.kind == "name_match" and ev.ok for ev in edge.evidence)
+                    and "view_sql" not in edge.sources
+                ]
+                if unnamed_alternatives:
+                    dropped += self.mark_dropped(unnamed_alternatives, kept)
+                    keep_as_question = [edge for edge in keep_as_question if edge not in unnamed_alternatives]
+            unnamed_candidates = [
+                edge for edge in keep_as_question
+                if edge.inclusion is not None and edge.inclusion >= self.min_share
+                and not any(ev.kind == "name_match" and ev.ok for ev in edge.evidence)
+            ]
+            if len(unnamed_candidates) > 1:
+                for question in unnamed_candidates:
+                    question.corroboration_flags.append("multiple_plausible_parents")
+                    question.evidence.append(Evidence(kind="candidate_count", count=len(unnamed_candidates), ok=False))
+            if len(plausible) > 1:
+                plausible.sort(key=lambda e: (
+                    0 if "declared_fk" in e.sources else next((ev.count if isinstance(ev.count, int) else 9 for ev in reversed(e.evidence) if ev.kind == "name_match"), 9),
+                    -(e.inclusion or 0), e.to_schema, e.to_table, e.to_cols,
+                ))
+                for edge in plausible:
+                    self.make_ambiguous(edge, len(plausible))
+                    kept.append(edge)
+            elif len(plausible) == 1:
+                edge = plausible[0]
+                score = name_score(edge.from_cols[0], edge.to_table, edge.to_cols[0])
+                view_match = "view_sql" in edge.sources
+                strong_name = score in {2, 3, 4}
+                domain_ok = edge.key_domain is not None and edge.key_domain >= self.min_domain
+                chance_ok = edge.chance_p is not None and edge.chance_p <= self.alpha
+                base_proof = (
+                    edge.unique_parent_key and edge.inclusion is not None and edge.inclusion >= self.min_share
+                    and edge.orphan_rows == 0 and edge.checked_rows > 0
+                    and edge.child_distinct is not None and edge.child_distinct >= self.min_child_values
+                )
+                full_proof = base_proof and (strong_name or (domain_ok and chance_ok))
+                if declared_edges:
+                    self.make_ambiguous(edge, len(plausible) + 1)
+                elif edge.trust_level == VERIFIED and not full_proof:
+                    edge.trust_level = INFERRED
+                    edge.accepted = False
+                    edge.status_text = self.msg(f"MSG-JOIN-STATUS-{INFERRED}")
+                elif full_proof:
+                    edge.trust_level = VERIFIED
+                    edge.accepted = True
+                    edge.status_text = self.msg(f"MSG-JOIN-STATUS-{VERIFIED}")
+                kept.append(edge)
+            kept.extend(keep_as_question)
+            dropped += self.mark_dropped(to_drop, kept, preserve_label=True)
+        if not_asked_count:
+            dropped += not_asked_count
+            self.spot("not_asked", count=not_asked_count)
+        return kept, dropped
+
+    def mark_not_asked(self, edges: list[JoinEdge], kept: list[JoinEdge]) -> int:
+        for edge in edges:
+            edge.accepted = False
+            edge.dropped = True
+            edge.corroboration_flags.append("not_asked_no_name_evidence")
+            edge.evidence.append(Evidence(kind="not_asked", ok=False, detail="no name/view evidence and generic key or failed domain/chance/inclusion"))
+            kept.append(edge)
+        return len(edges)
+
+    def measured_key_containment(self, other: JoinEdge, home: JoinEdge, edges: list[JoinEdge]) -> bool | None:
+        measured = next((
+            edge for edge in edges
+            if edge.from_schema == other.to_schema and edge.from_table == other.to_table
+            and edge.from_cols == other.to_cols and edge.to_schema == home.to_schema
+            and edge.to_table == home.to_table and edge.to_cols == home.to_cols
+        ), None)
+        if measured is None or measured.inclusion is None or measured.checked_rows <= 0:
+            return None
+        return measured.inclusion == 1.0 and measured.orphan_rows == 0
+
+    def record_name_evidence(self, edge: JoinEdge, score: int | None, view_match: bool) -> None:
+        if any(ev.kind == "name_match" for ev in edge.evidence):
+            return
+        edge.evidence.append(Evidence(kind="name_match", ok=score is not None or view_match, count=score, detail="view_sql" if view_match else None))
+
+    def make_ambiguous(self, edge: JoinEdge, count: int) -> None:
+        edge.trust_level = AMBIGUOUS
+        edge.accepted = False
+        edge.corroboration_flags.append("multiple_plausible_parents")
+        edge.evidence.append(Evidence(kind="candidate_count", count=count, ok=False))
+        edge.status_text = self.msg(f"MSG-JOIN-STATUS-{AMBIGUOUS}")
+
+    def mark_dropped(self, edges: list[JoinEdge], kept: list[JoinEdge], *, preserve_label: bool = False) -> int:
+        for edge in edges:
+            if not preserve_label:
+                edge.trust_level = REJECTED
+                edge.status_text = self.msg(f"MSG-JOIN-STATUS-{REJECTED}")
+            edge.accepted = False
+            edge.dropped = True
+            edge.corroboration_flags.append("no_qualifying_parent")
+            kept.append(edge)
+        return len(edges)
 
     # ---- run ---------------------------------------------------------------------------------------
     def run_all(self) -> JoinEvidence:
@@ -746,6 +1079,7 @@ class _Joiner:
             for schema, table, cols in ((fk.schema_name, fk.table, fk.columns), (fk.ref_schema, fk.ref_table, fk.ref_columns)):
                 wanted.setdefault((schema, table), []).extend(cols)
         edges: list[JoinEdge] = []
+        dropped = 0
         chosen: list[_Pair] = []
         total = checked = 0
         if wanted:
@@ -756,7 +1090,7 @@ class _Joiner:
                 self.profile_tables(wanted)
                 pairs = self.build_candidates(fks)
                 self.mark_views(pairs)
-                ordered = sorted(pairs.values(), key=lambda q: (q.rank, 0 if q.parent_declared_key else 1, q.key))
+                ordered = sorted(pairs.values(), key=self.pair_priority)
                 total = len(ordered)
                 chosen = ordered[: self.cap]
                 if total > len(chosen):
@@ -779,15 +1113,26 @@ class _Joiner:
             except _BudgetExhausted:
                 # during profiling nothing is chosen yet: what was not checked are the declared links (and the undeclared candidates
                 # that were never built)
-                self.spot("limit_reached", count=max(len(chosen) - checked, 0) if chosen else len(fks))
+                self.spot("limit_reached", count=max(len(chosen) - checked, 0) if chosen else len(fks), label="not checked")
+            edges, dropped = self.resolve_columns(edges)
             competing = self.competing(self.structural_fks())
             affected = sum(1 for e in edges if "declared_fk" in e.sources and self.group_of(e) in self.route_stopped)
             if affected:
                 self.spot("route_search_stopped", count=affected)
             self.finish_edges(edges, competing)
+        question_groups = self.question_groups(edges)
         self.questions(edges)
         self.audit_done(len(edges), total, checked)
-        return JoinEvidence(edges=edges, blind_spots=self.spots, queries_used=self.used, candidates_total=total, candidates_checked=checked)
+        return JoinEvidence(
+            edges=edges,
+            blind_spots=self.spots,
+            question_groups=question_groups,
+            question_group_limit=self.question_limit(),
+            dropped_candidates=dropped,
+            queries_used=self.used,
+            candidates_total=total,
+            candidates_checked=checked,
+        )
 
     def chunks(self, chosen: list[_Pair]) -> list[tuple[int, tuple[str, str], list[int]]]:
         """Group the chosen pairs by child table and cut each group into statements of the configured size, best-ranked first."""
@@ -853,11 +1198,99 @@ class _Joiner:
                 e.status_text = self.msg(f"MSG-JOIN-STATUS-{AMBIGUOUS}")
 
     def questions(self, edges: list[JoinEdge]) -> None:
-        """One blind spot per label that has relationships to look at, carrying the count (not one entry per relationship)."""
+        """Summarize logical question groups by label, not by the number of candidate edges."""
         for label in _QUESTION_LABELS:
-            n = sum(1 for e in edges if e.trust_level == label)
+            n = sum(1 for edge in edges if edge.trust_level == label and not edge.dropped)
             if n:
                 self.spot("relationship_label_items", count=n, label=label, status=self.msg(f"MSG-JOIN-STATUS-{label}"))
+        n_rejected = sum(1 for edge in edges if edge.trust_level == REJECTED and not edge.dropped)
+        if n_rejected:
+            self.spot("relationship_label_items", count=n_rejected, label=REJECTED, status=self.msg(f"MSG-JOIN-STATUS-{REJECTED}"))
+
+    def question_groups(self, edges: list[JoinEdge]) -> list[dict[str, Any]]:
+        ambiguous: dict[tuple[str, str, tuple[str, ...]], list[JoinEdge]] = {}
+        grouped: dict[tuple[str, str, tuple[str, ...]], list[JoinEdge]] = {}
+        ambiguous_children = {
+            (edge.from_schema, edge.from_table, edge.from_cols)
+            for edge in edges
+            if "multiple_plausible_parents" in edge.corroboration_flags
+        }
+        for edge in edges:
+            if edge.trust_level in _QUESTION_LABELS and not edge.dropped:
+                child_key = (edge.from_schema, edge.from_table, edge.from_cols)
+                if child_key in ambiguous_children and (
+                    "multiple_plausible_parents" in edge.corroboration_flags or "declared_fk" in edge.sources
+                ):
+                    ambiguous.setdefault(child_key, []).append(edge)
+                else:
+                    parent_key = (edge.to_schema, edge.to_table, edge.to_cols)
+                    grouped.setdefault(parent_key, []).append(edge)
+        items = []
+        for (schema, table, child_cols), members in ambiguous.items():
+            members.sort(key=lambda e: (
+                0 if "declared_fk" in e.sources else 1,
+                next((ev.count if isinstance(ev.count, int) else 9 for ev in reversed(e.evidence) if ev.kind == "name_match"), 9),
+                -(e.inclusion or 0), e.to_schema, e.to_table, e.to_cols,
+            ))
+            items.append({
+                "kind": "multiple_parents",
+                "child": {"schema": schema, "table": table, "columns": list(child_cols)},
+                "child_columns": [{
+                    "schema": schema,
+                    "table": table,
+                    "columns": list(child_cols),
+                    "label": members[0].trust_level,
+                    "name_evidence": any(
+                        ev.kind == "name_match" and ev.ok for edge in members for ev in edge.evidence
+                    ),
+                }],
+                "candidates": [
+                    {"schema": e.to_schema, "table": e.to_table, "columns": list(e.to_cols), "inclusion": e.inclusion, "label": e.trust_level}
+                    for e in members
+                ],
+                "labels": sorted({edge.trust_level for edge in members}),
+                "benefit_order": 0 if self.table_has_measures(schema, table) else 1,
+            })
+        for (schema, table, cols), members in grouped.items():
+            fact_first = any(self.table_has_measures(e.from_schema, e.from_table) for e in members)
+            items.append({
+                "kind": "parent_key",
+                "parent_schema": schema,
+                "parent_table": table,
+                "parent_columns": list(cols),
+                "labels": sorted({e.trust_level for e in members}),
+                "child_columns": [
+                    {
+                        "schema": e.from_schema,
+                        "table": e.from_table,
+                        "columns": list(e.from_cols),
+                        "label": e.trust_level,
+                        "name_evidence": any(ev.kind == "name_match" and ev.ok for ev in e.evidence),
+                    }
+                    for e in members
+                ],
+                "benefit_order": 0 if fact_first else 1,
+            })
+        items.sort(key=lambda x: (
+            x["benefit_order"],
+            0 if any(child.get("name_evidence", False) for child in x.get("child_columns", [])) or x["kind"] == "multiple_parents" else 1,
+            repr(x),
+        ))
+        limit = self.question_limit()
+        for i, item in enumerate(items):
+            item["displayed"] = i < limit
+        return items
+
+    def table_has_measures(self, schema: str, table: str) -> bool:
+        measure_types = {"float", "real", "decimal", "numeric", "money", "smallmoney"}
+        return any(
+            re.sub(r"\(.*", "", c.type_name).strip().lower() in measure_types
+            for t in self.tables.values() if t.schema_name == schema and t.name == table for c in t.columns
+        )
+
+    def question_limit(self) -> int:
+        setting = self.j("max_question_groups")
+        return int(setting["default"] if isinstance(setting, dict) else setting)
 
     def audit_done(self, edges: int, total: int, checked: int) -> None:
         if self.audit is None:

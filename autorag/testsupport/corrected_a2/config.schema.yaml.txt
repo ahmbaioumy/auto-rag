@@ -1,0 +1,3208 @@
+# =============================================================================
+# CX Knowledge Assistant - configuration schema
+# Every setting the app uses. Nothing may be hardcoded in the code.
+# Each key: type, default, help (shown under the field on the admin screen),
+# screen (where the admin edits it), and optional allowed values / range.
+# secret: true = stored encrypted, never shown again after saving.
+# locked: true = always on; the admin screen shows it read-only.
+#
+# Value types
+#   bool, int, float, string      plain values (range: [min, max] limits int and float)
+#   enum                          one of `allowed`
+#   path                          a file or folder path on the engine machine
+#   time                          "HH:MM", 24-hour clock, engine time zone
+#   date                          ISO date "YYYY-MM-DD"
+#   list[X]                       a list whose items are all of type X (list[string] = list of strings)
+#
+# Custom types (structured values; each field is edited on the screen named in `screen`)
+#   connection     one saved database connection (sources.sql_connections):
+#                    {id: string, name: string, dialect: sql_server | sqlite, server: string,
+#                     port: int (optional, range 1..65535; falls back to sources.port),
+#                     database: string (sqlite: the file path), username: string, password: secret string,
+#                     tls_cafile: path (optional), expected_hostname: string (optional)}
+#                  The Test button must confirm the account cannot write (rule 9).
+#   source_refresh  one per-source refresh override (refresh.per_source_overrides):
+#                    {source_id: string, schedule: string (cron-like or daily_time), max_age_hours: int,
+#                     retries: int, retry_delay_min: int, stale_behavior: fail_closed}
+#   folder_scope   one document-folder access rule (documents.folder_scopes):
+#                    {folder: path, roles: list[string]}   (role names; a folder not listed is admin-only)
+#   role           one access role (roles.definitions):
+#                    {name: string, data_scope: ALL | FROM_USER | list[string], can_admin: bool}
+#                  ALL = every value of the scoping dimension; FROM_USER = the list stored on each user's own
+#                  record (set on the Users screen for local users; read from the column named in
+#                  roles.scope_column for the sql_table method); list[string] = fixed members of
+#                  roles.scope_dimension (for example the email queues only).
+#   web_site       one internal web site for the Web Reader (web_reader.sites; product phase after G4):
+#                    {name: string, address: string (https URL), username: string, password: secret string,
+#                     recorded_login: string (id of the saved login recording), depth: int, page_limit: int,
+#                     include_paths: list[string], exclude_paths: list[string], schedule: time}
+#   business_profile  the required first setup answer (knowledge.business_profile):
+#                    {industry: string (an installed industry pack id, or "Other"), summary: string (plain words:
+#                     what the business does, its channels or stores, the KPIs it cares about)}
+# =============================================================================
+
+app:
+  ui_language:
+    type: enum
+    allowed:
+    - en
+    default: en
+    screen: Settings > General
+    help: Language of the app screens.
+    admin_label: App language
+    description: Language of the app screens.
+    recommended: en
+    group: app
+    tier: Basic
+  timezone:
+    type: string
+    default: Asia/Dubai
+    screen: Settings > General
+    help: Time zone for 'today', 'yesterday' and schedules.
+    admin_label: Time zone
+    description: Time zone for 'today', 'yesterday' and schedules.
+    recommended: Asia/Dubai
+    group: app
+    tier: Basic
+  week_start:
+    type: enum
+    allowed:
+    - monday
+    - sunday
+    - saturday
+    default: monday
+    screen: Settings > General
+    help: First day of the week for weekly figures.
+    admin_label: First day of week
+    description: First day of the week for weekly figures.
+    recommended: monday
+    group: app
+    tier: Basic
+  fiscal_year_start_month:
+    type: int
+    default: 1
+    range:
+    - 1
+    - 12
+    screen: Settings > General
+    help: Month the financial year starts.
+    admin_label: Financial year start month
+    description: Month the financial year starts.
+    recommended: 1
+    group: app
+    tier: Basic
+  company_name:
+    type: string
+    default: ''
+    screen: Settings > General
+    help: Shown in the title bar and on exports.
+    admin_label: Company name
+    description: Shown in the title bar and on exports.
+    recommended: ''
+    group: app
+    tier: Basic
+  today_override:
+    type: date
+    default: null
+    screen: Settings > Advanced
+    help: Testing only. Makes the app treat this date as today. Leave empty in normal use.
+    admin_label: Override today's date (testing)
+    description: Testing only. Makes the app treat this date as today. Leave empty in normal use.
+    recommended: null
+    group: app
+    tier: Advanced
+  test_mode:
+    type: bool
+    default: false
+    screen: Settings > Advanced
+    help: Set only by the POC test profile. Shows a red TEST MODE banner on every screen and in every export.
+    admin_label: Test mode banner
+    description: Shows a red Test Mode banner on every screen and in every export. Turn on only during trial or test runs, never for normal company use.
+    recommended: false
+    group: app
+    tier: Advanced
+  theme:
+    type: enum
+    allowed:
+    - light
+    - dark
+    - system
+    default: system
+    screen: Settings > General
+    help: Screen colours.
+    admin_label: Color theme
+    description: Screen colours.
+    recommended: system
+    group: app
+    tier: Basic
+  deployment_mode:
+    type: enum
+    allowed:
+    - single_pc
+    - shared_pc_remote_desktop
+    - shared_pc_run_from_share
+    default: single_pc
+    locked: true
+    screen: Settings > General
+    admin_label: Deployment mode
+    description: Controls whether the app runs on one computer or in a shared-PC setup. Leave on the single-computer setting for normal use; change only when IT sets up a shared server.
+    help: POC runs in single_pc mode only (OWN-19, zero IT/admin). Shared-PC modes unlock post-POC after IT approval.
+    tier: Basic
+    recommended: single_pc
+    group: app
+network:
+  allowed_hosts:
+    type: list[string]
+    default: &id001
+    - 127.0.0.1
+    screen: Settings > Network
+    help: 'Computer names the app may connect to. Default is this computer only (P1 / OWN-14: NO internet ever; admin-approved company LAN services such as read-only SQL servers, backup share, or company model API are allowed). Internet addresses are always blocked.'
+    admin_label: Allowed hostnames / IPs
+    description: Company server names the app is allowed to reach, in addition to this computer. Keep the default for offline-only use, or add approved internal database, backup, or company AI servers. Internet addresses are always blocked.
+    recommended: *id001
+    group: network
+    tier: Basic
+  allowed_cidrs:
+    type: list[string]
+    default: &id002 []
+    screen: Settings > Network
+    help: 'Extra local address ranges the app may connect to. Empty by default: add only the ranges you need. Internet addresses are always blocked.'
+    admin_label: Allowed local IP subnets
+    description: 'Extra local address ranges the app may connect to. Empty by default: add only the ranges you need. Internet addresses are always blocked.'
+    recommended: *id002
+    group: network
+    tier: Advanced
+  resolve_and_check_ip:
+    type: bool
+    default: true
+    locked: true
+    screen: Settings > Network
+    help: Check the real address a name resolves to before connecting, so a name cannot point outside the allowed list.
+    admin_label: Verify host IP before connect
+    description: Check the real address a name resolves to before connecting, so a name cannot point outside the allowed list.
+    recommended: true
+    group: network
+    tier: Advanced
+  engine_host:
+    type: string
+    default: 127.0.0.1
+    screen: Settings > Network
+    help: 'Where the engine listens. Locked to 127.0.0.1 only (OWN-15: NO LAN web hosting; shared PC uses Remote Desktop or Run-from-share with IT NTFS folders).'
+    locked: true
+    admin_label: Local engine bind address
+    description: Locks the engine to listen only on this computer so other machines on the network cannot connect to it. Do not change this setting.
+    recommended: 127.0.0.1
+    group: network
+    tier: Basic
+  engine_port:
+    type: int
+    default: 8765
+    range:
+    - 1024
+    - 65535
+    screen: Settings > Network
+    help: Port desktop apps use to reach the engine.
+    admin_label: Local engine port
+    description: Port desktop apps use to reach the engine.
+    recommended: 8765
+    group: network
+    tier: Basic
+  engine_address_for_clients:
+    type: string
+    default: http://127.0.0.1:8765
+    screen: Settings > Network
+    help: Address desktop apps use to reach the engine machine.
+    admin_label: Client engine address
+    description: Address desktop apps use to reach the engine machine.
+    recommended: http://127.0.0.1:8765
+    group: network
+    tier: Advanced
+  tls_enabled:
+    type: bool
+    default: false
+    screen: Settings > Network
+    help: Encrypt traffic between desktop apps and the engine. Required before allowing network access.
+    admin_label: Encrypt client-to-engine traffic
+    description: Encrypt traffic between desktop apps and the engine. Required before allowing network access.
+    recommended: false
+    group: network
+    tier: Advanced
+  client_token:
+    type: string
+    secret: true
+    default: null
+    screen: Settings > Network
+    help: Shared key so only your desktop apps can talk to the engine. Generated at install.
+    admin_label: Client shared secret token
+    description: Shared key so only your desktop apps can talk to the engine. Generated at install.
+    recommended: null
+    group: network
+    tier: Advanced
+  egress_scan_interval_ms:
+    type: int
+    default: 250
+    range:
+    - 100
+    - 5000
+    screen: Settings > Network > Advanced
+    admin_label: Offline watchdog scan interval (ms)
+    description: How often the offline safety watchdog checks engine and child processes for unapproved network connections.
+    help: How often the psutil watchdog inspects engine and child OS sockets for unapproved outbound connections.
+    tier: Advanced
+    recommended: 250
+    group: network
+sources:
+  sql_connections:
+    type: list[connection]
+    default: &id003 []
+    screen: Sources > Databases
+    help: Databases to read. Each has server, database, username, password (encrypted) and a Test button.
+    admin_label: Read-only SQL connections
+    description: Databases to read. Each has server, database, username, password (encrypted) and a Test button.
+    recommended: *id003
+    group: sources
+    tier: Basic
+  require_read_only_account:
+    type: bool
+    default: true
+    locked: true
+    screen: Sources > Databases
+    help: Always on. The app refuses accounts that can change data.
+    admin_label: Require read-only SQL account
+    description: Always on. The app refuses accounts that can change data.
+    recommended: true
+    group: sources
+    tier: Basic
+  credential_storage:
+    type: enum
+    allowed:
+    - os_keychain
+    default: os_keychain
+    screen: Sources > Databases > Advanced
+    help: Passwords are kept in the computer's protected store, never in files or profiles.
+    admin_label: Credential vault backend
+    description: Passwords are kept in the computer's protected store, never in files or profiles.
+    recommended: os_keychain
+    group: sources
+    tier: Advanced
+  sql_driver:
+    type: enum
+    allowed:
+    - pymssql
+    - pyodbc
+    - python-tds
+    default: pymssql
+    screen: Sources > Databases > Advanced
+    help: How the app talks to SQL Server (pymssql is the zero-admin default; python-tds is gated by sources.python_tds_enabled).
+    admin_label: SQL Server driver
+    description: Chooses which database driver connects to SQL Server. Leave on pymssql for standard setups; switch to python-tds only when IT instructs you to use the fallback driver.
+    recommended: pymssql
+    group: sources
+    tier: Advanced
+  query_timeout_sec:
+    type: int
+    default: 30
+    range:
+    - 5
+    - 600
+    screen: Sources > Databases
+    help: 'Longest time one query may run (PM DBA load cap default: 30s).'
+    admin_label: SQL query timeout (sec)
+    description: 'Longest time one query may run (PM DBA load cap default: 30s).'
+    recommended: 30
+    group: sources
+    tier: Basic
+  max_parallel_queries:
+    type: int
+    default: 2
+    range:
+    - 1
+    - 16
+    screen: Sources > Databases > Advanced
+    help: Most queries the app runs on a source at the same time, to protect the source system.
+    admin_label: Max concurrent SQL queries
+    description: Most queries the app runs on a source at the same time, to protect the source system.
+    recommended: 2
+    group: sources
+    tier: Advanced
+  max_rows_per_query:
+    type: int
+    default: 50000
+    range:
+    - 100
+    - 1000000
+    screen: Sources > Databases
+    help: Safety limit on rows returned by one query.
+    admin_label: Max rows per SQL query
+    description: Safety limit on rows returned by one query.
+    recommended: 50000
+    group: sources
+    tier: Basic
+  selected_tables:
+    type: list[string]
+    default: &id004 []
+    screen: Sources > Tables
+    help: Tables the app reads. Tick or untick on the Tables screen.
+    admin_label: Selected database tables
+    description: Tables the app reads. Tick or untick on the Tables screen.
+    recommended: *id004
+    group: sources
+    tier: Basic
+  documents_watch_folder:
+    type: path
+    default: null
+    screen: Knowledge > Documents
+    help: Shared folder the app watches for SOPs, targets and rules.
+    admin_label: Watched documents folder
+    description: Shared folder the app watches for SOPs, targets and rules.
+    recommended: null
+    group: sources
+    tier: Basic
+  document_types:
+    type: list[string]
+    default: &id005
+    - pdf
+    - docx
+    - xlsx
+    - csv
+    - txt
+    screen: Knowledge > Documents
+    help: File types read from the watched folder and admin uploads.
+    admin_label: Supported document file types
+    description: File types read from the watched folder and admin uploads.
+    recommended: *id005
+    group: sources
+    tier: Basic
+  port:
+    type: int
+    default: 1433
+    range:
+    - 1
+    - 65535
+    screen: Sources > Connections
+    admin_label: SQL Server TCP port
+    description: Network port number of your read-only database server. Change this only if your database administrator runs SQL Server on a non-standard port.
+    help: The fixed TCP port of your read-only SQL Server. The app does not search for named instances on the network.
+    tier: Basic
+    recommended: 1433
+    group: sources
+  index_db_free_text:
+    type: bool
+    default: false
+    screen: Sources > Databases
+    admin_label: Search database note & comment fields
+    description: Allow searching free-text note and comment columns in databases. Off by default; turning on requires privacy confirmation, access scope, and retention rules.
+    help: Per-source switch to index free-text note/comment columns (OFF by default; requires privacy warning, ACL scope & retention rules).
+    tier: Basic
+    recommended: false
+    group: sources
+  sql_server_enabled:
+    type: bool
+    default: false
+    locked: true
+    screen: Sources > Databases > Advanced
+    admin_label: Enable live SQL Server connections
+    description: Safety switch that keeps live SQL Server connections turned off until encrypted read-only verification passes. Leave off unless your administrator has verified live database security.
+    help: Locked disabled (false) until live read-only SQL Server TLS proof passes (OWNER-SQL-01).
+    tier: Advanced
+    recommended: false
+    group: sources
+  python_tds_enabled:
+    type: bool
+    default: false
+    locked: true
+    screen: Sources > Databases > Advanced
+    admin_label: Enable python-tds fallback driver
+    description: Safety switch that keeps the backup database driver turned off until encrypted connection verification passes. Leave off unless IT specifically enables it.
+    help: 'Locked disabled (false) until live SQL Server TDS TLS proof passes (OI-35, PM Ruling #3).'
+    tier: Advanced
+    recommended: false
+    group: sources
+  owner_sql_02_required:
+    type: bool
+    default: true
+    locked: true
+    screen: Sources > Databases > Advanced
+    admin_label: Require company-network SQL proof (OWNER-SQL-02)
+    description: Safety lock requiring verified company-network SQL Server TLS proof before enabling non-loopback SQL Server connections.
+    help: Locked enabled (true) until company-network SQL Server TLS proof passes (OWNER-SQL-02).
+    tier: Advanced
+    recommended: true
+    group: sources
+documents:
+  max_file_mb:
+    type: int
+    default: 50
+    range:
+    - 1
+    - 1000
+    screen: Knowledge > Documents > Advanced
+    help: Largest document the app will read.
+    admin_label: Max document file size (MB)
+    description: Largest document the app will read.
+    recommended: 50
+    group: documents
+    tier: Advanced
+  ocr_enabled:
+    type: bool
+    default: false
+    screen: Knowledge > Documents
+    help: Read scanned PDFs with the local text-recognition model. Slower.
+    admin_label: Enable scanned PDF text recognition (OCR)
+    description: Read scanned PDFs with the local text-recognition model. Slower.
+    recommended: false
+    group: documents
+    tier: Basic
+  extract_rules:
+    type: bool
+    default: true
+    screen: Knowledge > Documents
+    help: Turn policy text (targets, thresholds, exclusions) into candidate business rules that are checked against the data.
+    admin_label: Extract policy rules from documents
+    description: Turn policy text (targets, thresholds, exclusions) into candidate business rules that are checked against the data.
+    recommended: true
+    group: documents
+    tier: Basic
+  stale_source_alert_days:
+    type: int
+    default: 90
+    range:
+    - 1
+    - 3650
+    screen: Knowledge > Documents
+    help: Warn when a document has not changed for this many days.
+    admin_label: Stale document alert age (days)
+    description: Warn when a document has not changed for this many days.
+    recommended: 90
+    group: documents
+    tier: Basic
+  role_scope_from_folder:
+    type: bool
+    default: true
+    screen: Knowledge > Documents
+    help: Documents inherit the access scope of the folder or site they came from.
+    admin_label: Inherit access scope from folder
+    description: Documents inherit the access scope of the folder or site they came from.
+    recommended: true
+    group: documents
+    tier: Basic
+  authoritative_folder:
+    type: path
+    default: null
+    screen: Knowledge > Documents
+    help: Folder whose documents may set official definitions (for example the service-level formula). Documents elsewhere can only confirm or flag a conflict. Keep write access to this folder limited.
+    admin_label: Authoritative definitions folder
+    description: Folder whose documents may set official definitions (for example the service-level formula). Documents elsewhere can only confirm or flag a conflict. Keep write access to this folder limited.
+    recommended: null
+    group: documents
+    tier: Basic
+  folder_scopes:
+    type: list[folder_scope]
+    default: &id006 []
+    screen: Knowledge > Documents
+    help: Which role may see documents from each folder. A folder not listed is visible to admins only.
+    admin_label: Document folder role permissions
+    description: Which role may see documents from each folder. A folder not listed is visible to admins only.
+    recommended: *id006
+    group: documents
+    tier: Basic
+web_reader:
+  enabled:
+    type: bool
+    default: false
+    screen: Sources > Web sites
+    help: 'Turn the Web Reader on or off. Off by default: the Web Reader is built after the proof gates.'
+    admin_label: Enable Web Reader
+    description: 'Turn the Web Reader on or off. Off by default: the Web Reader is built after the proof gates.'
+    recommended: false
+    group: web_reader
+    tier: Advanced
+  sites:
+    type: list[web_site]
+    default: &id007 []
+    screen: Sources > Web sites
+    help: 'Each site: address, username, password (encrypted), recorded login, depth, page limit, include/exclude paths, schedule.'
+    admin_label: Configured internal web sites
+    description: 'Each site: address, username, password (encrypted), recorded login, depth, page limit, include/exclude paths, schedule.'
+    recommended: *id007
+    group: web_reader
+    tier: Advanced
+  default_depth:
+    type: int
+    default: 2
+    range:
+    - 0
+    - 6
+    screen: Sources > Web sites
+    help: How many links deep to follow from the start page.
+    admin_label: Default crawl link depth
+    description: How many links deep to follow from the start page.
+    recommended: 2
+    group: web_reader
+    tier: Advanced
+  default_page_limit:
+    type: int
+    default: 200
+    range:
+    - 1
+    - 5000
+    screen: Sources > Web sites
+    help: Most pages read per site per run.
+    admin_label: Default max pages per site
+    description: Most pages read per site per run.
+    recommended: 200
+    group: web_reader
+    tier: Advanced
+  pause_between_pages_sec:
+    type: float
+    default: 2.0
+    range:
+    - 0.5
+    - 30
+    screen: Sources > Web sites
+    help: Wait between pages so the site does not lock the account.
+    admin_label: Pause between page fetches (sec)
+    description: Wait between pages so the site does not lock the account.
+    recommended: 2.0
+    group: web_reader
+    tier: Advanced
+  allowed_schemes:
+    type: list[string]
+    default: &id008
+    - https
+    screen: Sources > Web sites > Advanced
+    help: Web address types the reader may open. Plain http is allowed only if you add it.
+    admin_label: Allowed web URL schemes
+    description: Types of web addresses the web reader is allowed to open. Leave as https for encrypted sites only; add http only for trusted internal pages.
+    recommended: *id008
+    group: web_reader
+    tier: Advanced
+  max_redirects:
+    type: int
+    default: 3
+    range:
+    - 0
+    - 10
+    screen: Sources > Web sites > Advanced
+    help: Most redirects followed. Every redirect target is checked against the allowed list.
+    admin_label: Max HTTP redirects
+    description: Most redirects followed. Every redirect target is checked against the allowed list.
+    recommended: 3
+    group: web_reader
+    tier: Advanced
+  allowed_download_types:
+    type: list[string]
+    default: &id009
+    - csv
+    - xlsx
+    - pdf
+    screen: Sources > Web sites > Advanced
+    help: File types the reader may download.
+    admin_label: Allowed download file types
+    description: File types the reader may download.
+    recommended: *id009
+    group: web_reader
+    tier: Advanced
+  max_download_mb:
+    type: int
+    default: 50
+    range:
+    - 1
+    - 1000
+    screen: Sources > Web sites > Advanced
+    help: Largest file the reader may download.
+    admin_label: Max downloaded file size (MB)
+    description: Largest file the reader may download.
+    recommended: 50
+    group: web_reader
+    tier: Advanced
+  blocked_click_words:
+    type: list[string]
+    default: &id010
+    - save
+    - submit
+    - delete
+    - remove
+    - approve
+    - reject
+    - logout
+    - sign out
+    - send
+    - pay
+    screen: Sources > Web sites > Advanced
+    help: Buttons and links the reader will never click.
+    admin_label: Blocked button/link words
+    description: Buttons and links the reader will never click.
+    recommended: *id010
+    group: web_reader
+    tier: Advanced
+  save_page_screenshots:
+    type: bool
+    default: true
+    screen: Sources > Web sites
+    help: Keep a picture of each page read, for checking answers later.
+    admin_label: Save page screenshots
+    description: Keep a picture of each page read, for checking answers later.
+    recommended: true
+    group: web_reader
+    tier: Advanced
+  keep_session_days:
+    type: int
+    default: 7
+    range:
+    - 0
+    - 30
+    screen: Sources > Web sites
+    help: Reuse a login session for this many days before logging in again.
+    admin_label: Web login session retention (days)
+    description: Reuse a login session for this many days before logging in again.
+    recommended: 7
+    group: web_reader
+    tier: Advanced
+auto_build:
+  all_tables_by_default:
+    type: bool
+    default: true
+    screen: Knowledge > Build
+    help: Use every readable table unless you untick it.
+    admin_label: Include all readable tables by default
+    description: Use every readable table unless you untick it.
+    recommended: true
+    group: auto_build
+    tier: Basic
+  require_admin_before_chat:
+    type: bool
+    default: false
+    screen: Knowledge > Build
+    help: Off = chat opens as soon as the automatic build passes its deterministic checks (and roles are set). On = chat also waits until an admin opens the build report.
+    admin_label: Require admin build review before chat
+    description: Off = chat opens as soon as the automatic build passes its deterministic checks (and roles are set). On = chat also waits until an admin opens the build report.
+    recommended: false
+    group: auto_build
+    tier: Basic
+  min_precision:
+    type: float
+    default: 0.95
+    range:
+    - 0.8
+    - 0.999
+    screen: Knowledge > Build > Advanced
+    help: Target precision used to set the confidence threshold for 'accepted' knowledge. Accepted knowledge is always labelled; only proven knowledge is shown without a label.
+    admin_label: Minimum accepted knowledge precision
+    description: Target precision used to set the confidence threshold for 'accepted' knowledge. Accepted knowledge is always labelled; only proven knowledge is shown without a label.
+    recommended: 0.95
+    group: auto_build
+    tier: Advanced
+  max_exception_questions:
+    type: int
+    default: 10
+    range:
+    - 0
+    - 50
+    screen: Knowledge > Build
+    help: Most questions the build puts in the admin's optional list. Relationships with "two possible routes" are listed first, then "suggested" ones. Chat never waits for them.
+    admin_label: Max exception questions per build
+    description: Most questions the build puts in the admin's optional list. Relationships with "two possible routes" are listed first, then "suggested" ones. Chat never waits for them.
+    recommended: 10
+    group: auto_build
+    tier: Basic
+  profile_sample_rows:
+    type: int
+    default: 100000
+    range:
+    - 1000
+    - 10000000
+    screen: Knowledge > Build > Advanced
+    help: Rows read per table when learning its structure. Large tables are sampled by time.
+    admin_label: Sample rows per table for profiling
+    description: Rows read per table when learning its structure. Large tables are sampled by time.
+    recommended: 100000
+    group: auto_build
+    tier: Advanced
+  rule_match_share:
+    type: float
+    default: 0.995
+    range:
+    - 0.9
+    - 1.0
+    screen: Knowledge > Build > Advanced
+    help: Share of rows that must follow a discovered rule (for example a total equal to its parts) before it is trusted.
+    admin_label: Minimum row share for discovered rules
+    description: Share of rows that must follow a discovered rule (for example a total equal to its parts) before it is trusted.
+    recommended: 0.995
+    group: auto_build
+    tier: Advanced
+  rule_tolerance:
+    type: float
+    default: 1.0
+    range:
+    - 0
+    - 1000
+    screen: Knowledge > Build > Advanced
+    help: Absolute rounding allowed (in the column's own unit) when checking discovered rules.
+    admin_label: Absolute rule rounding tolerance
+    description: Absolute rounding allowed (in the column's own unit) when checking discovered rules.
+    recommended: 1.0
+    group: auto_build
+    tier: Advanced
+  rule_rel_tolerance:
+    type: float
+    default: 0.0005
+    range:
+    - 0
+    - 0.1
+    screen: Knowledge > Build > Advanced
+    help: Relative rounding allowed when checking discovered rules (0.0005 = 0.05%). A rule holds if either tolerance is met.
+    admin_label: Relative rule rounding tolerance
+    description: Relative rounding allowed when checking discovered rules (0.0005 = 0.05%). A rule holds if either tolerance is met.
+    recommended: 0.0005
+    group: auto_build
+    tier: Advanced
+  inclusion_min_share:
+    type: float
+    default: 0.99
+    range:
+    - 0.8
+    - 1.0
+    screen: Knowledge > Build > Advanced
+    help: Share of a column's values that must exist in the other table before a join is considered.
+    admin_label: Minimum value overlap for joins
+    description: Share of a column's values that must exist in the other table before a join is considered.
+    recommended: 0.99
+    group: auto_build
+    tier: Advanced
+  chance_overlap_alpha:
+    type: float
+    default: 0.001
+    range:
+    - 1.0e-06
+    - 0.1
+    screen: Knowledge > Build > Advanced
+    help: How unlikely an overlap must be by chance before it counts as evidence for a join. Smaller = stricter.
+    admin_label: Join overlap statistical threshold
+    description: How unlikely an overlap must be by chance before it counts as evidence for a join. Smaller = stricter.
+    recommended: 0.001
+    group: auto_build
+    tier: Advanced
+  min_key_domain_size:
+    type: int
+    default: 20
+    range:
+    - 2
+    - 100000
+    screen: Knowledge > Build > Advanced
+    help: Fewest different key values a join needs before it can be proven from data alone (protects tiny tables).
+    admin_label: Minimum distinct keys for join proof
+    description: Fewest different key values a join needs before it can be proven from data alone (protects tiny tables).
+    recommended: 20
+    group: auto_build
+    tier: Advanced
+  sample_coverage_max_share:
+    type: float
+    default: 0.2
+    range:
+    - 0.01
+    - 0.9
+    screen: Knowledge > Build > Advanced
+    help: 'A table whose events cover less than this share of a related table''s events is treated as a sample: examples only, never totals.'
+    admin_label: Sample-table coverage threshold
+    description: 'A table whose events cover less than this share of a related table''s events is treated as a sample: examples only, never totals.'
+    recommended: 0.2
+    group: auto_build
+    tier: Advanced
+  query_history_enabled:
+    type: bool
+    default: true
+    screen: Knowledge > Build
+    help: Learn joins and formulas from the database's own query history when the read-only account may see it.
+    admin_label: Learn from database query history
+    description: Learn joins and formulas from the database's own query history when the read-only account may see it.
+    recommended: true
+    group: auto_build
+    tier: Advanced
+  run_window_start:
+    type: time
+    default: 01:00
+    screen: Knowledge > Build > Advanced
+    help: Earliest time a build or refresh may run heavy queries on the source (24-hour clock, engine time zone).
+    admin_label: Build run window start time
+    description: Earliest time a build or refresh may run heavy queries on the source (24-hour clock, engine time zone).
+    recommended: 01:00
+    group: auto_build
+    tier: Advanced
+  run_window_end:
+    type: time
+    default: 06:00
+    screen: Knowledge > Build > Advanced
+    help: Latest time heavy build work may continue; unfinished work resumes next window, the previous version stays live.
+    admin_label: Build run window end time
+    description: Latest time heavy build work may continue; unfinished work resumes next window, the previous version stays live.
+    recommended: 06:00
+    group: auto_build
+    tier: Advanced
+  max_build_hours:
+    type: int
+    default: 6
+    range:
+    - 1
+    - 72
+    screen: Knowledge > Build > Advanced
+    help: Most hours of work one build may use in total. Unfinished work resumes in the next run window and the previous knowledge version stays live until the new one is complete and passes its checks.
+    admin_label: Max hours per build
+    description: Most hours of work one build may use in total. Unfinished work resumes in the next run window and the previous knowledge version stays live until the new one is complete and passes its checks.
+    recommended: 6
+    group: auto_build
+    tier: Advanced
+  random_seed:
+    type: int
+    default: 20261211
+    screen: Knowledge > Build > Advanced
+    help: Fixed seed for sampling, so two builds of the same data give the same result.
+    range:
+    - 0
+    - 2147483647
+    admin_label: Build sampling random seed
+    description: Fixed seed for sampling, so two builds of the same data give the same result.
+    recommended: 20261211
+    group: auto_build
+    tier: Advanced
+  llm_call_budget_per_build:
+    type: int
+    default: 5000
+    range:
+    - 100
+    - 1000000
+    screen: Knowledge > Build > Advanced
+    help: Most model calls one build may make; the build report shows how many were used.
+    admin_label: Max model calls per build
+    description: Most model calls one build may make; the build report shows how many were used.
+    recommended: 5000
+    group: auto_build
+    tier: Advanced
+  max_key_columns:
+    type: int
+    default: 3
+    range:
+    - 1
+    - 6
+    screen: Knowledge > Build > Advanced
+    help: Largest number of columns tested together as a table's unique key.
+    admin_label: Max columns in composite key test
+    description: Largest number of columns tested together as a table's unique key.
+    recommended: 3
+    group: auto_build
+    tier: Advanced
+  max_rule_terms:
+    type: int
+    default: 8
+    range:
+    - 2
+    - 12
+    screen: Knowledge > Build > Advanced
+    help: Largest number of parts tested in a 'total = sum of parts' rule.
+    admin_label: Max terms in sum-of-parts rules
+    description: Largest number of parts tested in a 'total = sum of parts' rule.
+    recommended: 8
+    group: auto_build
+    tier: Advanced
+  read_view_definitions:
+    type: bool
+    default: true
+    screen: Knowledge > Build
+    help: Learn business logic from existing views and stored procedures (read only).
+    admin_label: Read SQL view and procedure definitions
+    description: Learn business logic from existing views and stored procedures (read only).
+    recommended: true
+    group: auto_build
+    tier: Advanced
+  report_sql_folder:
+    type: path
+    default: null
+    screen: Knowledge > Build
+    help: Optional folder of existing report queries to learn definitions from.
+    admin_label: Existing report SQL queries folder
+    description: Optional folder of existing report queries to learn definitions from.
+    recommended: null
+    group: auto_build
+    tier: Advanced
+  consistency_questions_per_metric:
+    type: int
+    default: 3
+    range:
+    - 1
+    - 20
+    screen: Knowledge > Build > Advanced
+    help: Questions the build writes for itself per metric for its consistency check (never reported as accuracy).
+    admin_label: Consistency check questions per metric
+    description: Questions the build writes for itself per metric for its consistency check (never reported as accuracy).
+    recommended: 3
+    group: auto_build
+    tier: Advanced
+  allow_pack_draft_export:
+    type: bool
+    default: true
+    screen: Knowledge > Domain pack
+    help: Let the admin save the learned, generic knowledge as a draft industry pack (never data or company values).
+    admin_label: Allow exporting draft domain pack
+    description: Let the admin save the learned, generic knowledge as a draft industry pack (never data or company values).
+    recommended: true
+    group: auto_build
+    tier: Advanced
+  sample_rows_shown:
+    type: int
+    default: 5
+    range:
+    - 1
+    - 20
+    screen: Knowledge > Build
+    help: How many example rows are shown for each table in the structure scan report.
+    admin_label: Sample rows shown per table
+    description: How many example rows are shown for each table in the structure scan report.
+    recommended: 5
+    group: auto_build
+    tier: Advanced
+  exclude_sensitive_columns:
+    type: bool
+    default: true
+    locked: true
+    screen: Knowledge > Build
+    help: Always on. Two classes of columns are found by their values. Secrets (password hashes, salts, national or government ID numbers, card-like numbers) are never indexed, sent to the model or shown. Contact data (phone numbers, email addresses, customer references) is never put in the search index or sent to the model as context; it may still appear in query results shown to users who are allowed to see that data while customer-data masking is off (privacy.mask_customer_data, D6).
+    admin_label: Exclude sensitive columns automatically
+    description: Always on. Two classes of columns are found by their values. Secrets (password hashes, salts, national or government ID numbers, card-like numbers) are never indexed, sent to the model or shown. Contact data (phone numbers, email addresses, customer references) is never put in the search index or sent to the model as context; it may still appear in query results shown to users who are allowed to see that data while customer-data masking is off (privacy.mask_customer_data).
+    recommended: true
+    group: auto_build
+    tier: Basic
+  excluded_tables:
+    type: list[string]
+    default: &id011 []
+    screen: Knowledge > Build
+    help: Tables the build never reads. The login users table is always excluded as well.
+    admin_label: Excluded database tables
+    description: Tables the build never reads. The login users table is always excluded as well.
+    recommended: *id011
+    group: auto_build
+    tier: Basic
+  sensitive_name_patterns:
+    type: list[string]
+    default: []
+    screen: Knowledge > Build > Advanced
+    help: Extra words (for example a local-language word for ID number) that hide a column. The built-in list always applies; these only add to it.
+    admin_label: Extra sensitive column name words
+    description: Extra words that mark a column as sensitive when they appear in its name. The built-in list always applies and cannot be switched off; words added here only add to it.
+    recommended: []
+    group: auto_build
+    tier: Advanced
+  sensitive_value_patterns:
+    type: list[string]
+    default: []
+    screen: Knowledge > Build > Advanced
+    help: Extra value patterns that hide a column. The built-in patterns always apply; these only add to them.
+    admin_label: Extra sensitive value patterns
+    description: Extra text patterns (regular expressions) that mark a column as sensitive when its values match. The built-in patterns always apply and cannot be switched off; patterns added here only add to them.
+    recommended: []
+    group: auto_build
+    tier: Advanced
+  max_candidate_pairs:
+    type: int
+    default: 2000
+    range:
+    - 10
+    - 1000000
+    screen: Knowledge > Build > Advanced
+    help: Upper limit on column pairs checked as possible table links. The rest are listed as not checked.
+    admin_label: Most column pairs to check
+    description: Upper limit on column pairs checked as possible links between tables. Pairs beyond the limit are listed as not checked.
+    recommended: 2000
+    group: auto_build
+    tier: Advanced
+  max_join_discovery_seconds:
+    type: int
+    default: 1800
+    range:
+    - 1
+    - 86400
+    screen: Knowledge > Build > Advanced
+    help: Maximum wall-clock time in seconds for discovering table links. Declared links are checked first, then similar names, then other candidates. When time expires, the report lists how many pairs remain unchecked.
+    admin_label: Maximum table-link discovery time (seconds)
+    description: Upper time budget for link discovery, measured in seconds. The build retains every measured result and reports the number of candidate pairs left unchecked when the budget expires.
+    unit: seconds
+    recommended: 1800
+    group: auto_build
+    tier: Advanced
+  max_route_search_steps:
+    type: int
+    default: 10000
+    range:
+    - 100
+    - 100000000
+    screen: Knowledge > Build > Advanced
+    help: Upper limit on steps when looking for two different routes between the same tables. When reached, the report says some conflicts may be missed.
+    admin_label: Most steps for the two-route search
+    description: Upper limit on steps the scan takes when it looks for two different routes of declared links between the same two tables. If the limit is reached the search stops early and the report lists a warning, because some two-route conflicts may then be missed.
+    recommended: 10000
+    group: auto_build
+    tier: Advanced
+  max_discovery_queries:
+    type: int
+    default: 5000
+    range:
+    - 50
+    - 1000000
+    screen: Knowledge > Build > Advanced
+    help: Upper limit on queries per structure scan. When reached, the scan stops and lists what it did not read.
+    admin_label: Most database queries per scan
+    description: Upper limit on queries one structure scan may send to the database. When it is reached the scan stops and lists what was not read.
+    recommended: 5000
+    group: auto_build
+    tier: Advanced
+  reject_inclusion_max:
+    type: float
+    default: 0.05
+    range:
+    - 0.0
+    - 0.5
+    screen: Knowledge > Build > Advanced
+    help: Links whose values hardly overlap (at or below this share) are rejected and listed.
+    admin_label: Overlap share below which a link is rejected
+    description: A possible link whose child values barely appear in the parent column (at or below this share) is rejected and listed with its reason.
+    recommended: 0.05
+    group: auto_build
+    tier: Advanced
+  opaque_id_min_distinct_share:
+    type: float
+    default: 0.9
+    range:
+    - 0.5
+    - 1.0
+    screen: Knowledge > Build > Advanced
+    help: Code-like text columns that are not keys are hidden when at least this share of values are different.
+    admin_label: Share of distinct values that marks a code column as hidden
+    description: A text column made of letter-and-digit codes that is not a key is hidden as a likely customer reference when at least this share of its values are different.
+    recommended: 0.9
+    group: auto_build
+    tier: Advanced
+  min_value_check_rows:
+    type: int
+    default: 5
+    range:
+    - 1
+    - 1000
+    screen: Knowledge > Build > Advanced
+    help: Columns with fewer filled values than this are hidden to be safe and listed.
+    admin_label: Fewest filled values needed to check a column
+    description: A column with fewer filled values than this cannot be checked for sensitive content, so it is hidden to be safe and listed as a blind spot.
+    recommended: 5
+    group: auto_build
+    tier: Advanced
+  value_index_max_distinct:
+    type: int
+    default: 5000
+    range:
+    - 10
+    - 1000000
+    screen: Knowledge > Build > Advanced
+    help: Columns with more different values than this are not added to the search index of names and codes.
+    admin_label: Max distinct values to index
+    description: Columns with more different values than this are not added to the search index of names and codes.
+    recommended: 5000
+    group: auto_build
+    tier: Advanced
+  graph_lambda_ambig:
+    type: float
+    default: 0.5
+    range:
+    - 0.0
+    - 10.0
+    screen: Knowledge > Build > Advanced
+    admin_label: Duplicate-path penalty
+    description: Penalty applied when two join paths compete over the same foreign-key columns.
+    help: Penalty applied when two join paths compete over the same foreign-key column set.
+    tier: Advanced
+    recommended: 0.5
+    group: auto_build
+  graph_lambda_len:
+    type: float
+    default: 0.2
+    range:
+    - 0.0
+    - 5.0
+    screen: Knowledge > Build > Advanced
+    admin_label: Extra-hop join penalty
+    description: Penalty per extra intermediate table hop when choosing primary join paths.
+    help: Penalty per extra intermediate hop when selecting primary join paths.
+    tier: Advanced
+    recommended: 0.2
+    group: auto_build
+knowledge:
+  domain_packs_folder:
+    type: path
+    default: domain/packs
+    screen: Knowledge > Domain pack
+    help: Folder holding domain packs.
+    admin_label: Domain packs folder
+    description: Folder holding domain packs.
+    recommended: domain/packs
+    group: knowledge
+    tier: Basic
+  active_domain_pack:
+    type: string
+    default: ''
+    screen: Knowledge > Domain pack
+    help: 'Industry pack that adds named KPIs and specialist calculations. Empty = chosen automatically: the pack that matches the industry in the business profile (knowledge.business_profile) is used when one is installed; otherwise no pack is used and the local model drafts an industry file. A pack name = use that pack. none = use no pack even if one matches (tests and comparison runs). Changing it re-runs the build.'
+    admin_label: Active domain pack
+    description: 'Industry pack that adds named KPIs and specialist calculations. Empty = chosen automatically: the pack that matches the industry in the business profile (knowledge.business_profile) is used when one is installed; otherwise no pack is used and the local model drafts an industry file. A pack name = use that pack. none = use no pack even if one matches (tests and comparison runs). Changing it re-runs the build.'
+    recommended: ''
+    group: knowledge
+    tier: Basic
+  deleted_rows_full_check:
+    type: enum
+    allowed:
+    - weekly
+    - daily
+    - false
+    default: weekly
+    screen: Knowledge > Advanced
+    help: How often tables without keys are fully compared to find deleted rows.
+    admin_label: Deleted-rows full check frequency
+    description: How often tables without keys are fully compared to find deleted rows.
+    recommended: weekly
+    group: knowledge
+    tier: Advanced
+  versions_to_keep:
+    type: int
+    default: 10
+    range:
+    - 2
+    - 60
+    screen: Knowledge > Versions
+    help: How many past knowledge versions to keep for rollback.
+    admin_label: Knowledge versions kept for rollback
+    description: How many past knowledge versions to keep for rollback.
+    recommended: 10
+    group: knowledge
+    tier: Basic
+  business_profile:
+    type: business_profile
+    default: null
+    screen: Setup > Business
+    help: 'Required at setup: pick your industry and write a short summary of your business (what you do, main channels or stores, the KPIs you care about). The system reads this before your database. The industry you pick selects knowledge.active_domain_pack when a matching pack is installed; with Other (or no matching pack) the local model drafts an industry file instead.'
+    admin_label: Business profile summary
+    description: 'Required at setup: pick your industry and write a short summary of your business (what you do, main channels or stores, the KPIs you care about). The system reads this before your database. The industry you pick selects knowledge.active_domain_pack when a matching pack is installed; with Other (or no matching pack) the local model drafts an industry file instead.'
+    recommended: null
+    group: knowledge
+    tier: Basic
+  model_knowledge_probe:
+    type: bool
+    default: true
+    screen: Knowledge > Build
+    help: Before reading the database, ask the local model what it knows about your industry and show it as 'What I know about your business'. Its knowledge is only a hint until the data confirms it.
+    admin_label: Run initial industry knowledge probe
+    description: Before reading the database, ask the local model what it knows about your industry and show it as 'What I know about your business'. Its knowledge is only a hint until the data confirms it.
+    recommended: true
+    group: knowledge
+    tier: Advanced
+  model_draft_max_kpis:
+    type: int
+    default: 60
+    range:
+    - 0
+    - 300
+    screen: Knowledge > Build > Advanced
+    help: Most KPIs the local model may draft for an industry that has no installed industry file.
+    admin_label: Max KPIs drafted by model
+    description: Most KPIs the local model may draft for an industry that has no installed industry file.
+    recommended: 60
+    group: knowledge
+    tier: Advanced
+  format_version:
+    type: string
+    default: ossie-0.3+cx1
+    screen: Knowledge > Advanced
+    help: Version of the knowledge-layer file format (Ossie core plus our extension files).
+    admin_label: Knowledge layer format version
+    description: Version of the knowledge-layer file format (Ossie core plus our extension files).
+    recommended: ossie-0.3+cx1
+    group: knowledge
+    tier: Advanced
+  subject_area_max_tables:
+    type: int
+    default: 10
+    range:
+    - 2
+    - 100
+    screen: Knowledge > Advanced
+    help: Large databases are split automatically into subject areas of at most this many connected tables; each area is searched as one unit.
+    admin_label: Max tables per subject area
+    description: Large databases are split automatically into subject areas of at most this many connected tables; each area is searched as one unit.
+    recommended: 10
+    group: knowledge
+    tier: Advanced
+  embedding_model_path:
+    type: path
+    default: models/bge-m3
+    screen: Settings > Model
+    help: Local embedding model folder.
+    admin_label: Local embedding model folder
+    description: Folder on this computer where the local text-search embedding model is stored. Change only if you move the model files to a different folder.
+    recommended: models/bge-m3
+    group: knowledge
+    tier: Basic
+  arabic_normalisation:
+    type: bool
+    default: true
+    screen: Knowledge > Documents
+    help: Treat Arabic letter variants and diacritics as the same when searching.
+    admin_label: Normalize Arabic letter variants
+    description: Treat Arabic letter variants and diacritics as the same when searching.
+    recommended: true
+    group: knowledge
+    tier: Basic
+  summary_grains:
+    type: list[string]
+    default: &id012
+    - day
+    - week
+    screen: Knowledge > Advanced
+    help: 'Optional speed aid: pre-built summaries made at each refresh. Not used before the question-answering phase (G4); the value is kept for later. A summary is never the source of an answer''s number; numbers always come from a live read-only query (knowledge layer K4, no data copy).'
+    admin_label: Pre-built summary time grains
+    description: 'Optional speed aid: pre-built summaries made at each refresh. Not used before the question-answering phase (G4); the value is kept for later. A summary is never the source of an answer''s number; numbers always come from a live read-only query (knowledge layer K4, no data copy).'
+    recommended: *id012
+    group: knowledge
+    tier: Advanced
+  store_folder:
+    type: path
+    default: knowledge_store
+    screen: Knowledge > Versions
+    help: Folder for saved knowledge versions. Needs no administrator rights. A relative name is placed under the app data folder (the exact base is set by the engine); a full path is also allowed.
+    admin_label: Knowledge store folder
+    description: Folder where the app keeps each saved version of its business knowledge. It must be a folder your own Windows account can write to; a relative name is placed under the app data folder (the exact base is set by the engine).
+    recommended: knowledge_store
+    group: knowledge
+    tier: Advanced
+  authority_order:
+    type: list[string]
+    default:
+    - verified_admin
+    - installed_pack
+    - authoritative_document
+    - data_evidence
+    - model_draft
+    screen: Knowledge > Authority
+    help: Most trusted first - verified_admin, installed_pack, authoritative_document, data_evidence, model_draft. Each name exactly once; model_draft stays last. Changing the order changes which fact wins when two sources disagree.
+    admin_label: Which source wins a clash
+    description: Order of trust when two sources define the same fact, most trusted first. Each of the five names must appear exactly once, and the AI-drafted source must stay last, so it never outranks an admin-verified or installed-pack fact.
+    recommended:
+    - verified_admin
+    - installed_pack
+    - authoritative_document
+    - data_evidence
+    - model_draft
+    group: knowledge
+    tier: Advanced
+  conflict_policy:
+    type: enum
+    allowed:
+    - block
+    default: block
+    locked: true
+    screen: Knowledge > Authority
+    help: Safety rule, always on. The question is refused and both facts are listed for the admin.
+    admin_label: When two facts disagree
+    description: Always refuse to answer when two equally trusted facts disagree, and show both to the admin to fix. The app never guesses or picks the newest.
+    recommended: block
+    group: knowledge
+    tier: Advanced
+  effective_date_interval:
+    type: enum
+    allowed:
+    - half_open
+    default: half_open
+    locked: true
+    screen: Knowledge > Authority
+    help: Safety rule, always on. Start date included, end date excluded.
+    admin_label: How start and end dates count
+    description: A fact is valid from its start date up to, but not including, its end date. Locked so a date boundary never counts a fact twice.
+    recommended: half_open
+    group: knowledge
+    tier: Advanced
+  provenance_hash:
+    type: enum
+    allowed:
+    - sha256
+    default: sha256
+    locked: true
+    screen: Knowledge > Authority
+    help: Safety rule, always on. Uses SHA-256 fingerprints.
+    admin_label: Fingerprint method for sources
+    description: Method used to fingerprint each fact and the files it came from, so any answer can be traced and any change is detected. Locked.
+    recommended: sha256
+    group: knowledge
+    tier: Advanced
+  formula_dialect:
+    type: enum
+    allowed:
+    - tsql
+    - sqlite
+    default: tsql
+    screen: Knowledge > Formulas
+    help: tsql = SQL Server (default for company data). sqlite = built-in synthetic test data. The choice is recorded with each formula fingerprint.
+    admin_label: SQL flavour for formulas
+    description: The SQL flavour used to read business formulas before they are checked. Use the SQL Server setting for company data; the SQLite setting is for the built-in test data.
+    recommended: tsql
+    group: knowledge
+    tier: Advanced
+  formula_allowed_functions:
+    type: list[string]
+    default:
+    - SUM
+    - COUNT
+    - AVG
+    - MIN
+    - MAX
+    - ABS
+    - NULLIF
+    - COALESCE
+    - CAST
+    allowed:
+    - SUM
+    - COUNT
+    - AVG
+    - MIN
+    - MAX
+    - ABS
+    - NULLIF
+    - COALESCE
+    - CAST
+    screen: Knowledge > Formulas
+    help: Function names a formula may use (upper case). You can remove names from this list but not add others. Plain arithmetic, CASE and comparisons inside conditions are always allowed. Unlisted functions are refused.
+    admin_label: Functions allowed in formulas
+    description: Functions a business formula may use. Anything not listed is refused with a message, so a formula can never run free-form SQL.
+    recommended:
+    - SUM
+    - COUNT
+    - AVG
+    - MIN
+    - MAX
+    - ABS
+    - NULLIF
+    - COALESCE
+    - CAST
+    group: knowledge
+    tier: Advanced
+  report_file_name:
+    type: string
+    default: knowledge_report.html
+    screen: Knowledge > Versions
+    help: File name of the readable page that lists every saved fact in plain words - where it came from, who decided it, and for which dates and scope.
+    admin_label: Knowledge report file name
+    description: File name of the readable page that lists every saved fact in plain words - where it came from, who decided it, and for which dates and scope.
+    recommended: knowledge_report.html
+    pattern: '[A-Za-z0-9][A-Za-z0-9._ -]*\.html'
+    pattern_message: MSG-KRP-FILENAME
+    group: knowledge
+    tier: Basic
+  report_sections:
+    type: list[string]
+    default:
+    - summary
+    - attention
+    - items
+    allowed:
+    - summary
+    - attention
+    - items
+    allowed_message: MSG-KRP-BADSECTION
+    screen: Knowledge > Versions
+    help: Which parts the readable knowledge page shows, in this order - summary, attention (facts that need a look) and items (every saved fact). Remove a name to hide that part.
+    admin_label: Parts of the knowledge report
+    description: Which parts the readable knowledge page shows, and in what order. The summary counts the facts, attention lists the ones that need an admin to look at them, and items lists every saved fact in plain words.
+    recommended:
+    - summary
+    - attention
+    - items
+    group: knowledge
+    tier: Advanced
+  report_attention_statuses:
+    type: list[string]
+    default:
+    - admin_conflict
+    - not_usable
+    - untraceable
+    - conflict
+    - needs_confirmation
+    - blocked
+    allowed:
+    - admin_conflict
+    - not_usable
+    - expired
+    - not_yet_effective
+    - untraceable
+    - conflict
+    - needs_confirmation
+    - blocked
+    - outranked
+    allowed_message: MSG-KRP-BADSTATUS
+    screen: Knowledge > Versions
+    help: Which kinds of unused facts the knowledge page lists under "Needs attention". Facts whose dates ended (expired), have not started (not_yet_effective) or are simply outranked are normal history, so they are left out by default.
+    admin_label: Which unused facts need attention
+    description: Choose which kinds of facts that are not being used are listed under "Needs attention" on the knowledge page. By default those that need an admin to act - a clash with an admin fact, a clash between equal sources, a missing source, an unconfirmed draft - are listed; expired or outranked facts are normal history and are not.
+    recommended:
+    - admin_conflict
+    - not_usable
+    - untraceable
+    - conflict
+    - needs_confirmation
+    - blocked
+    group: knowledge
+    tier: Advanced
+  commit_lock_wait_sec:
+    type: int
+    default: 30
+    range:
+    - 1
+    - 600
+    screen: Knowledge > Versions
+    help: How long a save waits for another save in progress to finish before giving up and leaving the current version untouched.
+    admin_label: Wait for another save (seconds)
+    description: How long a save waits for another save in progress to finish before giving up and leaving the current version untouched.
+    recommended: 30
+    group: knowledge
+    tier: Advanced
+  rename_retry_count:
+    type: int
+    default: 5
+    range:
+    - 1
+    - 20
+    screen: Knowledge > Versions
+    help: How many times to retry when Windows briefly blocks renaming a finished version folder (for example, a virus scanner holding it).
+    admin_label: Folder rename retries
+    description: How many times to retry when Windows briefly blocks renaming a finished version folder (for example, a virus scanner holding it).
+    recommended: 5
+    group: knowledge
+    tier: Advanced
+  rename_retry_wait_ms:
+    type: int
+    default: 200
+    range:
+    - 50
+    - 5000
+    screen: Knowledge > Versions
+    help: Pause between folder rename retries, in milliseconds. The same pause is used between checks while waiting for another update to release the commit lock.
+    admin_label: Folder rename retry wait (ms)
+    description: Pause between folder rename retries, in milliseconds. The same pause is used between checks while waiting for another update to release the commit lock.
+    recommended: 200
+    group: knowledge
+    tier: Advanced
+  process_time_tolerance_sec:
+    type: int
+    default: 5
+    range:
+    - 1
+    - 60
+    screen: Knowledge > Versions
+    help: Allowed clock difference when deciding whether a left-over lock or reader marker belongs to a program that is still running. A larger value treats more markers as live. It is also the age after which an unreadable lock file is treated as left over.
+    admin_label: Process clock tolerance (seconds)
+    description: Allowed clock difference when deciding whether a left-over lock or reader marker belongs to a program that is still running. A larger value treats more markers as live. It is also the age after which an unreadable lock file is treated as left over.
+    recommended: 5
+    group: knowledge
+    tier: Advanced
+refresh:
+  semantic_drift_threshold:
+    type: float
+    default: 0.2
+    range:
+    - 0.01
+    - 1.0
+    screen: Knowledge > Refresh > Advanced
+    help: How much a column's value pattern may shift (same name and type) before its proven knowledge is re-checked.
+    admin_label: Semantic drift alert threshold
+    description: How much a column's value pattern may shift (same name and type) before its proven knowledge is re-checked.
+    recommended: 0.2
+    group: refresh
+    tier: Advanced
+  mode:
+    type: enum
+    allowed:
+    - scheduled
+    - manual
+    - freshness_triggered
+    default: scheduled
+    screen: Refresh
+    help: 'How refresh starts. Default is scheduled per source (owner principle P3, 2026-12-14: scheduled per-source refresh is critical). A closed app cannot run a schedule by itself; any OS task or always-on host must be explicit, and missed runs show a truthful stale state.'
+    admin_label: Refresh trigger mode
+    description: Controls how data refreshes are triggered. Leave on scheduled so each source updates on its own timetable; missed runs show a clear out-of-date warning.
+    recommended: scheduled
+    group: refresh
+    tier: Basic
+  daily_time:
+    type: time
+    default: 02:00
+    screen: Refresh
+    help: Fallback start time used by any source that has no schedule of its own.
+    admin_label: Default daily refresh time
+    description: Fallback start time used by any source that has no schedule of its own.
+    recommended: 02:00
+    group: refresh
+    tier: Basic
+  sql_schedule:
+    type: string
+    default: daily_time
+    screen: Refresh > Sources
+    help: 'Default schedule for SQL sources: a cron-like expression, or the word daily_time to use the fallback time above. Override per source in refresh.per_source_overrides.'
+    admin_label: Default SQL refresh schedule
+    description: Default timetable for updating database sources, using either a schedule pattern or a daily time. Change this if you want database refreshes to run at a different hour.
+    recommended: daily_time
+    group: refresh
+    tier: Basic
+  sql_max_age_hours:
+    type: int
+    default: 24
+    range:
+    - 1
+    - 8760
+    screen: Refresh > Sources
+    help: How old this source's data may be. Within this age, if a refresh fails, answers still show and are marked out of date. After this age, answers from the source are blocked until a successful refresh.
+    admin_label: Max SQL data age before answers are blocked (hours)
+    description: Answers from this source are blocked once its data is older than this. Lower this if your team needs fresher numbers; raise it if refreshes run less often.
+    recommended: 24
+    group: refresh
+    tier: Basic
+  sql_retries:
+    type: int
+    default: 3
+    range:
+    - 0
+    - 10
+    screen: Refresh > Sources
+    help: Retries for a failed SQL source refresh.
+    admin_label: SQL refresh retry attempts
+    description: Number of times the app retries a failed database refresh before reporting an error. Raise this if your network has brief dropouts.
+    recommended: 3
+    group: refresh
+    tier: Advanced
+  sql_retry_delay_min:
+    type: int
+    default: 15
+    range:
+    - 1
+    - 240
+    screen: Refresh > Sources
+    help: Minutes between SQL source retries.
+    admin_label: Minutes between SQL refresh retries
+    description: Wait time in minutes between retry attempts after a failed database refresh. Increase this if your database server needs longer to recover from busy periods.
+    recommended: 15
+    group: refresh
+    tier: Advanced
+  sql_stale_behavior:
+    type: enum
+    allowed:
+    - fail_closed
+    default: fail_closed
+    locked: true
+    screen: Refresh > Sources
+    help: Within the maximum age, the last verified data is labelled stale; past the maximum age, all answers from that source are blocked until a successful refresh; questions that need the latest data are always refused. The source watermark advances only after a complete validated publish.
+    admin_label: Stale SQL safety policy
+    description: When a refresh fails, the last verified data is labelled as out of date until the maximum age is reached; after that, all answers from that source are blocked until a refresh succeeds. Questions that require the latest numbers are always refused. This safety policy cannot be changed so outdated data is never mistaken for current numbers.
+    recommended: fail_closed
+    group: refresh
+    tier: Basic
+  documents_schedule:
+    type: string
+    default: daily_time
+    screen: Refresh > Sources
+    help: 'Default schedule for document sources: a cron-like expression, or the word daily_time to use the fallback time above.'
+    admin_label: Default document refresh schedule
+    description: Default timetable for updating document folders, using either a schedule pattern or a daily time. Change this to control when new or edited documents are indexed.
+    recommended: daily_time
+    group: refresh
+    tier: Basic
+  documents_max_age_hours:
+    type: int
+    default: 24
+    range:
+    - 1
+    - 8760
+    screen: Refresh > Sources
+    help: How old this source's data may be. Within this age, if a refresh fails, answers still show and are marked out of date. After this age, answers from the source are blocked until a successful refresh.
+    admin_label: Max document data age before answers are blocked (hours)
+    description: Answers from this source are blocked once its data is older than this.
+    recommended: 24
+    group: refresh
+    tier: Basic
+  documents_retries:
+    type: int
+    default: 3
+    range:
+    - 0
+    - 10
+    screen: Refresh > Sources
+    help: Retries for a failed document source refresh.
+    admin_label: Document refresh retry attempts
+    description: Retries for a failed document source refresh.
+    recommended: 3
+    group: refresh
+    tier: Advanced
+  documents_retry_delay_min:
+    type: int
+    default: 15
+    range:
+    - 1
+    - 240
+    screen: Refresh > Sources
+    help: Minutes between document source retries.
+    admin_label: Minutes between document retries
+    description: Minutes between document source retries.
+    recommended: 15
+    group: refresh
+    tier: Advanced
+  documents_stale_behavior:
+    type: enum
+    allowed:
+    - fail_closed
+    default: fail_closed
+    locked: true
+    screen: Refresh > Sources
+    help: 'Same rule as SQL sources. Within the maximum age, the last verified data is labelled stale; past the maximum age, all answers from that source are blocked until a successful refresh; questions that need the latest data are always refused.'
+    admin_label: Stale document safety policy
+    description: When a refresh fails, the last verified document index is labelled as out of date until the maximum age is reached; after that, all answers from that source are blocked until a refresh succeeds. Questions that require the latest information are always refused. Leave on the default for safe reporting.
+    recommended: fail_closed
+    group: refresh
+    tier: Basic
+  per_source_overrides:
+    type: list[source_refresh]
+    default: &id013 []
+    screen: Refresh > Sources > Advanced
+    help: Optional per-source overrides of schedule, max_age_hours, retries, retry_delay_min and stale_behavior (fail_closed only). Each entry names one source.
+    admin_label: Per-source refresh overrides
+    description: Optional per-source overrides of schedule, max_age_hours, retries, retry_delay_min and stale_behavior (fail_closed only). Each entry names one source.
+    recommended: *id013
+    group: refresh
+    tier: Advanced
+  retry_count:
+    type: int
+    default: 3
+    range:
+    - 0
+    - 10
+    screen: Refresh
+    help: How many times to retry a failed refresh (fallback for sources without their own retries).
+    admin_label: Fallback refresh retry count
+    description: How many times to retry a failed refresh (fallback for sources without their own retries).
+    recommended: 3
+    group: refresh
+    tier: Advanced
+  retry_wait_min:
+    type: int
+    default: 15
+    range:
+    - 1
+    - 240
+    screen: Refresh
+    help: Minutes to wait between retries.
+    admin_label: Fallback minutes between retries
+    description: Minutes to wait between retries.
+    recommended: 15
+    group: refresh
+    tier: Advanced
+  incremental:
+    type: bool
+    default: true
+    screen: Refresh
+    help: Load only new or changed rows using each table's date column.
+    admin_label: Incremental date-based refresh
+    description: Load only new or changed rows using each table's date column.
+    recommended: true
+    group: refresh
+    tier: Basic
+  require_benchmark_pass:
+    type: bool
+    default: true
+    screen: Refresh
+    help: Switch to the new knowledge only if the benchmark passes.
+    admin_label: Require benchmark pass before publish
+    description: Switch to the new knowledge only if the benchmark passes.
+    recommended: true
+    group: refresh
+    tier: Basic
+  schema_change_check:
+    type: bool
+    default: true
+    screen: Refresh
+    help: Alert when source tables gain, lose or rename columns.
+    admin_label: Alert on source schema changes
+    description: Alert when source tables gain, lose or rename columns.
+    recommended: true
+    group: refresh
+    tier: Basic
+  lease_ttl_sec:
+    type: int
+    default: 300
+    range:
+    - 60
+    - 3600
+    screen: Refresh > Advanced
+    admin_label: Refresh worker lease timeout (sec)
+    description: Seconds without a worker heartbeat before a stalled refresh lock is reclaimed.
+    help: Seconds without a worker heartbeat before a stalled refresh lock is reclaimed.
+    tier: Advanced
+    recommended: 300
+    group: refresh
+  heartbeat_interval_sec:
+    type: int
+    default: 30
+    range:
+    - 10
+    - 300
+    screen: Refresh > Advanced
+    admin_label: Worker heartbeat interval (sec)
+    description: Seconds between worker lease heartbeats during an active refresh run (at most one third of lease timeout).
+    help: Seconds between worker lease heartbeats during an active refresh run.
+    tier: Advanced
+    recommended: 30
+    group: refresh
+  host_mode:
+    type: enum
+    allowed:
+    - catch_up_on_wake
+    - always_on_host
+    default: catch_up_on_wake
+    screen: Refresh
+    admin_label: Refresh host mode
+    description: 'Where scheduled refreshes run: catch up when signed in on a single PC, or run on schedule on an always-on shared host.'
+    help: catch_up_on_wake (default for single_pc) catches up missed runs at sign-in; always_on_host runs on schedule on a shared PC.
+    tier: Basic
+    recommended: catch_up_on_wake
+    group: refresh
+model:
+  engine_type:
+    type: enum
+    allowed:
+    - bundled_llama_cpp
+    - openai_compatible_local
+    default: openai_compatible_local
+    screen: Settings > Model
+    help: Default is a user-supplied local model server reached on the loopback address (v6.1 core defaults, Q26a). The bundled runtime is optional. An in-house model on a private LAN is superseded at runtime by owner principle P1 (2026-12-14).
+    admin_label: Local AI server type
+    description: Chooses which local AI model server the app uses on this computer. Leave on the default user-supplied local server unless you are using the bundled model runner.
+    recommended: openai_compatible_local
+    group: model
+    tier: Basic
+  model_file:
+    type: path
+    default: null
+    screen: Settings > Model
+    help: Model file (GGUF) for the bundled runtime. Import new models from a file.
+    admin_label: Local AI model file
+    description: Model file used by the built-in local AI runner. Change this when you import a different local model file.
+    recommended: null
+    group: model
+    tier: Basic
+  endpoint_address:
+    type: string
+    default: null
+    screen: Settings > Model
+    help: Address of another local model server. Must be on the allow-list.
+    admin_label: Local AI server URL
+    description: Address of another local model server. Must be on the allow-list.
+    recommended: null
+    group: model
+    tier: Basic
+  context_tokens:
+    type: int
+    default: 16384
+    range:
+    - 2048
+    - 131072
+    screen: Settings > Model
+    help: How much text the model can read at once.
+    admin_label: Model context window (tokens)
+    description: How much text the model can read at once.
+    recommended: 16384
+    group: model
+    tier: Basic
+  temperature:
+    type: float
+    default: 0.1
+    range:
+    - 0
+    - 1
+    screen: Settings > Model > Advanced
+    help: Lower = more consistent answers.
+    admin_label: Model response randomness (temperature)
+    description: Lower = more consistent answers.
+    recommended: 0.1
+    group: model
+    tier: Advanced
+  seed:
+    type: int
+    default: 20261211
+    screen: Settings > Model > Advanced
+    help: Fixed seed for the model, so the same input gives the same output. The build's consistency check uses this seed plus one for the step that writes its questions, so writing and reading use different seeds.
+    range:
+    - 0
+    - 2147483647
+    admin_label: Model random seed
+    description: Fixed seed for the model, so the same input gives the same output. The build's consistency check uses this seed plus one for the step that writes its questions, so writing and reading use different seeds.
+    recommended: 20261211
+    group: model
+    tier: Advanced
+  max_concurrent_requests:
+    type: int
+    default: 2
+    range:
+    - 1
+    - 16
+    screen: Settings > Model
+    help: Questions answered at the same time; others wait in a queue.
+    admin_label: Max concurrent model requests
+    description: Questions answered at the same time; others wait in a queue.
+    recommended: 2
+    group: model
+    tier: Basic
+  prompts_folder:
+    type: path
+    default: config/prompts
+    screen: Settings > Model > Advanced
+    help: Prompt templates used by the engine.
+    admin_label: Prompt templates folder
+    description: Prompt templates used by the engine.
+    recommended: config/prompts
+    group: model
+    tier: Advanced
+  plan_mode:
+    type: enum
+    allowed:
+    - free_then_constrained
+    - constrained_only
+    default: free_then_constrained
+    screen: Settings > Model > Advanced
+    help: 'How the model writes the query plan: short free reasoning then a strict format, or the strict format only. The model test picks the better one.'
+    admin_label: Query plan generation mode
+    description: 'How the model writes the query plan: short free reasoning then a strict format, or the strict format only. The model test picks the better one.'
+    recommended: free_then_constrained
+    group: model
+    tier: Advanced
+  source:
+    type: enum
+    allowed:
+    - local
+    - company_model_api
+    - local_first_with_company_fallback
+    default: local
+    screen: Settings > Model
+    admin_label: Model source
+    description: 'Where AI answers are generated: local model on this computer, or an approved internal company model API.'
+    help: 'Where AI answers are generated (OWN-14): local (default), company_model_api, or local_first_with_company_fallback.'
+    tier: Basic
+    recommended: local
+    group: model
+  company_api_url:
+    type: string
+    default: null
+    screen: Settings > Model
+    admin_label: Company model API URL
+    description: Approved HTTPS web address of an internal company model service on the local network (API key stored in OS vault).
+    help: Approved HTTPS URL of an internal company model service on the LAN (OWN-14); host must be in network.allowed_hosts.
+    tier: Advanced
+    recommended: null
+    group: model
+  company_api_enabled:
+    type: bool
+    default: false
+    locked: true
+    screen: Settings > Model > Advanced
+    admin_label: Enable company model API route
+    description: Safety gate keeping remote company model API routes disabled until company endpoint trust is configured and verified.
+    help: Locked disabled (false) until C3 company-endpoint trust closure (OWNER-C3-01).
+    tier: Advanced
+    recommended: false
+    group: model
+  request_timeout_sec:
+    type: int
+    default: 60
+    range:
+    - 10
+    - 300
+    screen: Settings > Model
+    admin_label: Model request timeout (sec)
+    description: Maximum seconds to wait for a single AI model response before cancelling and showing a timeout message.
+    help: Maximum seconds to wait for a single model generation before cancelling and showing a plain timeout message.
+    tier: Basic
+    recommended: 60
+    group: model
+  pending_queue_max:
+    type: int
+    default: 8
+    range:
+    - 1
+    - 64
+    screen: Settings > Model
+    admin_label: Max waiting requests
+    description: Maximum requests allowed in the waiting queue before new requests are asked to wait.
+    help: Maximum requests allowed in the pending model job queue before new requests receive a busy refusal.
+    tier: Basic
+    recommended: 8
+    group: model
+  malformed_output_retries:
+    type: int
+    default: 1
+    range:
+    - 0
+    - 3
+    screen: Settings > Model > Advanced
+    admin_label: Invalid model output retries
+    description: Number of retries when the model returns invalid structured output before refusing safely.
+    help: Number of retries when the model returns invalid JSON/schema before refusing.
+    tier: Advanced
+    recommended: 1
+    group: model
+conversation:
+  max_answer_sec:
+    type: int
+    default: 90
+    range:
+    - 10
+    - 600
+    screen: Settings > Chat
+    help: Longest wait for an answer before a clear message is shown.
+    admin_label: Max wait time per answer (sec)
+    description: Longest wait for an answer before a clear message is shown.
+    recommended: 90
+    group: conversation
+    tier: Basic
+  chats_kept_per_user:
+    type: int
+    default: 50
+    range:
+    - 1
+    - 1000
+    screen: Settings > Chat
+    help: Number of past chats each user keeps.
+    admin_label: Saved chats kept per user
+    description: Number of past chats each user keeps.
+    recommended: 50
+    group: conversation
+    tier: Advanced
+  storage_mb_per_user:
+    type: int
+    default: 50
+    range:
+    - 1
+    - 2000
+    screen: Settings > Chat
+    help: Storage limit for each user's chats.
+    admin_label: Chat storage limit per user (MB)
+    description: Storage limit for each user's chats.
+    recommended: 50
+    group: conversation
+    tier: Advanced
+  retention_days:
+    type: int
+    default: 90
+    range:
+    - 1
+    - 3650
+    screen: Settings > Chat
+    help: Chats older than this are deleted.
+    admin_label: Chat history retention (days)
+    description: Chats older than this are deleted.
+    recommended: 90
+    group: conversation
+    tier: Advanced
+  show_how_i_got_this:
+    type: bool
+    default: true
+    screen: Settings > Chat
+    help: Show tables, queries and documents used for each answer.
+    admin_label: Show sources and queries used
+    description: Show tables, queries and documents used for each answer.
+    recommended: true
+    group: conversation
+    tier: Basic
+  show_charts:
+    type: bool
+    default: true
+    screen: Settings > Chat
+    help: Add a chart when it helps.
+    admin_label: Show charts in answers
+    description: Add a chart when it helps.
+    recommended: true
+    group: conversation
+    tier: Basic
+  allow_excel_export:
+    type: bool
+    default: true
+    screen: Settings > Chat
+    help: Show the Export to Excel button.
+    admin_label: Allow exporting answers to Excel
+    description: Show the Export to Excel button.
+    recommended: true
+    group: conversation
+    tier: Basic
+  cache_answers_until_refresh:
+    type: bool
+    default: true
+    screen: Settings > Chat
+    help: Reuse answers to identical questions until the next refresh. Answers are cached per data-access scope, never shared across scopes. The cache key includes source watermark and ACL epoch (Q26b). The cache is cleared at every refresh and is never used for a question whose period includes today, which is always read live.
+    admin_label: Cache answers until next refresh
+    description: Reuses answers to identical questions until the next data refresh, kept separate per user permission group. Cleared at every refresh and never used for questions about today's live numbers.
+    recommended: true
+    group: conversation
+    tier: Basic
+  latest_bypasses_cache:
+    type: bool
+    default: true
+    locked: true
+    screen: Settings > Chat
+    help: Always on (Q26b). Questions that need the latest or current data bypass the answer cache unless the source watermark and ACL epoch are revalidated live.
+    admin_label: Bypass cache for latest-data questions
+    description: Ensures questions asking for the latest or current data always skip saved answers and check live data and permissions. Keep this enabled.
+    recommended: true
+    group: conversation
+    tier: Basic
+  show_confidence:
+    type: bool
+    default: true
+    screen: Settings > Chat
+    help: Show high, medium or low confidence with the reason.
+    admin_label: Show answer confidence level
+    description: Show high, medium or low confidence with the reason.
+    recommended: true
+    group: conversation
+    tier: Basic
+uploads:
+  user_upload_types:
+    type: list[string]
+    default: &id014
+    - xlsx
+    - csv
+    - pdf
+    - docx
+    screen: Settings > Uploads
+    help: 'Deferred past G8 (OI-33): Attach button is hidden until an upload & prompt-injection contract is added.'
+    admin_label: Allowed chat upload file types
+    description: File types users are allowed to attach in chat. Currently disabled and hidden until upload safety rules are added.
+    recommended: *id014
+    group: uploads
+    tier: Advanced
+  max_file_mb:
+    type: int
+    default: 20
+    range:
+    - 1
+    - 500
+    screen: Settings > Uploads
+    help: Largest file a user can attach.
+    admin_label: Max chat upload size (MB)
+    description: Largest file a user can attach.
+    recommended: 20
+    group: uploads
+    tier: Advanced
+  keep_user_uploads:
+    type: bool
+    default: false
+    screen: Settings > Uploads
+    help: Phase 1 keeps no attachments after the chat.
+    admin_label: Retain user chat uploads
+    description: Phase 1 keeps no attachments after the chat.
+    recommended: false
+    group: uploads
+    tier: Advanced
+auth:
+  method:
+    type: enum
+    allowed:
+    - local
+    default: local
+    locked: true
+    screen: Users > Login
+    help: Where usernames and passwords are kept. Locked to local = app-managed accounts always (OWN-18; includes CSV bulk import, forced password change on first login, and admin reset; no Active Directory). auth.method=sql_table is rejected at startup/save.
+    admin_label: User authentication method
+    description: Controls where user accounts and passwords are stored. Locked to app-managed local accounts with bulk spreadsheet import, first-login password change, and admin reset.
+    recommended: local
+    group: auth
+    tier: Basic
+  hashing:
+    type: enum
+    allowed:
+    - pbkdf2_sha256
+    - bcrypt
+    - sha256_salt_prefix
+    default: pbkdf2_sha256
+    screen: Users > Login
+    help: How passwords are stored. Local users are always stored with pbkdf2_sha256 (strong, salted, slow). For the sql_table method this names the method your users table already uses. sha256_salt_prefix is for POC test data only.
+    admin_label: Password hashing algorithm
+    description: Controls how user passwords are protected in storage. Leave on the strong default method; the weaker option is for test data only.
+    recommended: pbkdf2_sha256
+    group: auth
+    tier: Basic
+  pbkdf2_iterations:
+    type: int
+    default: 600000
+    range:
+    - 600000
+    - 10000000
+    screen: Users > Login > Advanced
+    help: How many times a password is scrambled before it is stored. Higher is safer and slightly slower at login. The default follows current industry guidance for PBKDF2-SHA256; do not lower it.
+    admin_label: Password scramble strength (iterations)
+    description: How many times a password is scrambled before it is saved. Higher is safer and slightly slower at sign-in; do not lower the default.
+    recommended: 600000
+    group: auth
+    tier: Advanced
+  min_password_length:
+    type: int
+    default: 12
+    range:
+    - 12
+    - 128
+    screen: Users > Login
+    help: Shortest password the Users screen accepts for local users.
+    admin_label: Minimum password length
+    description: Shortest password the Users screen accepts for local users.
+    recommended: 12
+    group: auth
+    tier: Basic
+  allow_weak_hashing:
+    type: bool
+    default: false
+    screen: Users > Login > Advanced
+    help: Legacy fixture-only switch (OWN-18; sql_table is rejected at startup/save). Local users can never use a weak method.
+    admin_label: Allow weak hashing (legacy fixture only)
+    description: Legacy test-only switch that is blocked for normal app accounts. Leave off so all user passwords use strong protection.
+    recommended: false
+    group: auth
+    tier: Advanced
+  lockout_after_failures:
+    type: int
+    default: 5
+    range:
+    - 3
+    - 20
+    screen: Users > Login
+    help: Failed logins before a short lockout.
+    admin_label: Failed logins before lockout
+    description: Failed logins before a short lockout.
+    recommended: 5
+    group: auth
+    tier: Basic
+  users_connection:
+    type: string
+    default: null
+    screen: Users > Login
+    help: Legacy fixture-only (OWN-18). Saved database connection name for legacy sql_table fixtures.
+    admin_label: Legacy users database connection
+    description: Legacy test-only setting naming a saved database connection for old user tables. Leave blank for normal local accounts.
+    recommended: null
+    group: auth
+    tier: Advanced
+  users_table:
+    type: string
+    default: app_users
+    screen: Users > Login
+    help: Legacy fixture-only (OWN-18). Table with usernames and passwords. The build never reads this table.
+    admin_label: Legacy users table name
+    description: Legacy test-only setting naming an old database user table. The app never reads this table; leave blank for normal use.
+    recommended: app_users
+    group: auth
+    tier: Advanced
+  column_username:
+    type: string
+    default: username
+    screen: Users > Login
+    help: Legacy fixture-only (OWN-18). Username column.
+    admin_label: Legacy username column
+    description: Legacy test-only setting for the username column in an old user table. Not used with local accounts.
+    recommended: username
+    group: auth
+    tier: Advanced
+  column_password_hash:
+    type: string
+    default: password_hash
+    screen: Users > Login
+    help: Legacy fixture-only (OWN-18). Password column (hashed).
+    admin_label: Legacy password hash column
+    description: Legacy test-only setting for the hashed password column in an old user table. Not used with local accounts.
+    recommended: password_hash
+    group: auth
+    tier: Advanced
+  column_salt:
+    type: string
+    default: password_salt
+    screen: Users > Login
+    help: Legacy fixture-only (OWN-18). Salt column, if used.
+    admin_label: Legacy password salt column
+    description: Legacy test-only setting for the password salt column in an old user table. Not used with local accounts.
+    recommended: password_salt
+    group: auth
+    tier: Advanced
+  column_role:
+    type: string
+    default: role
+    screen: Users > Login
+    help: Legacy fixture-only (OWN-18). Role column.
+    admin_label: Legacy role column
+    description: Legacy test-only setting for the role column in an old user table. Not used with local accounts.
+    recommended: role
+    group: auth
+    tier: Advanced
+  column_active:
+    type: string
+    default: is_active
+    screen: Users > Login
+    help: Legacy fixture-only (OWN-18). Active flag column.
+    admin_label: Legacy active flag column
+    description: Legacy test-only setting for the active-status column in an old user table. Not used with local accounts.
+    recommended: is_active
+    group: auth
+    tier: Advanced
+  force_password_change_on_first_login:
+    type: bool
+    default: true
+    screen: Users > Login
+    admin_label: Force password change on first login
+    description: Require newly imported or admin-reset local users to choose a new password when they first sign in.
+    help: Requires newly imported or admin-reset local users to set a new password at first sign-in (OWN-18).
+    tier: Basic
+    recommended: true
+    group: auth
+  lockout_duration_min:
+    type: int
+    default: 15
+    range:
+    - 1
+    - 1440
+    screen: Users > Login
+    admin_label: Account lockout minutes
+    description: Minutes a locked user account must wait before signing in again unless unlocked by an admin.
+    help: Minutes a locked user must wait before signing in again unless unlocked by an admin.
+    tier: Basic
+    recommended: 15
+    group: auth
+  session_idle_timeout_min:
+    type: int
+    default: 30
+    range:
+    - 5
+    - 480
+    screen: Users > Login > Advanced
+    admin_label: Session idle timeout (minutes)
+    description: Minutes of inactivity before a signed-in session expires automatically.
+    help: Minutes of inactivity before a signed user session expires automatically.
+    tier: Advanced
+    recommended: 30
+    group: auth
+  session_absolute_timeout_hours:
+    type: int
+    default: 12
+    range:
+    - 1
+    - 168
+    screen: Users > Login > Advanced
+    admin_label: Maximum session length (hours)
+    description: Longest time a sign-in session remains valid before requiring a fresh sign-in.
+    help: Longest time a sign-in session remains valid before requiring a fresh sign-in.
+    tier: Advanced
+    recommended: 12
+    group: auth
+  bootstrap_token_ttl_min:
+    type: int
+    default: 15
+    range:
+    - 5
+    - 60
+    screen: Users > Login > Advanced
+    admin_label: First-run setup token expiry (minutes)
+    description: Minutes the one-time local administrator setup token remains valid after first startup.
+    help: Minutes the one-time local admin bootstrap token remains valid after first startup.
+    tier: Advanced
+    recommended: 15
+    group: auth
+roles:
+  definitions:
+    type: list[role]
+    default: &id015
+    - name: admin
+      data_scope: ALL
+      can_admin: true
+    - name: user
+      data_scope: FROM_USER
+      can_admin: false
+    screen: Users > Roles
+    help: 'Each role: name, data it can see (ALL, FROM_USER = the list on each user''s own record, or a fixed list of values of the scoping dimension), admin rights.'
+    admin_label: Access roles and scopes
+    description: 'Each role: name, data it can see (ALL, FROM_USER = the list on each user''s own record, or a fixed list of values of the scoping dimension), admin rights.'
+    recommended: *id015
+    group: roles
+    tier: Basic
+  scope_column:
+    type: string
+    default: null
+    screen: Users > Roles
+    help: Legacy fixture-only (OWN-18). With local users the admin sets each user's values on the Users screen.
+    admin_label: Legacy user scope column
+    description: Legacy test-only setting for the data-scope column in an old user table. With local accounts, set each user's access scope on the Users screen.
+    recommended: null
+    group: roles
+    tier: Advanced
+  scope_dimension:
+    type: string
+    default: null
+    screen: Users > Roles
+    help: Which dimension limits data access (for example a team, branch or queue). Chosen from the dimensions the build found.
+    admin_label: Access scoping dimension
+    description: Which dimension limits data access (for example a team, branch or queue). Chosen from the dimensions the build found.
+    recommended: null
+    group: roles
+    tier: Basic
+  fail_closed:
+    type: bool
+    default: true
+    locked: true
+    screen: Users > Roles
+    help: Always on. Until data access by role is set up, only admin accounts can chat. Setting this up is the one setup step that blocks chat.
+    admin_label: Block non-admin chat until roles set
+    description: Always on. Until data access by role is set up, only admin accounts can chat. Setting this up is the one setup step that blocks chat.
+    recommended: true
+    group: roles
+    tier: Basic
+benchmark:
+  alert_drop_pts:
+    type: int
+    default: 5
+    range:
+    - 1
+    - 50
+    screen: Benchmark
+    help: Alert when any category score drops by this many points.
+    admin_label: Benchmark score drop alert (points)
+    description: Alert when any category score drops by this many points.
+    recommended: 5
+    group: benchmark
+    tier: Advanced
+evaluation:
+  structure_f1_min_dev:
+    type: float
+    default: 0.8
+    range:
+    - 0.5
+    - 1.0
+    screen: Benchmark > Gates
+    help: 'Spike mark A1 (also gates E2, E3 and E17): lowest F1 score of the automatically built semantic model against the answer key on the development databases, per item type (joins, grains, additivity, identities, metric formulas, sample tables, sensitive columns).'
+    admin_label: Min structure F1 score (dev)
+    description: Lowest F1 score of the automatically built semantic model against the answer key on the development databases, per item type (joins, grains, additivity, identities, metric formulas, sample tables, sensitive columns).
+    recommended: 0.8
+    group: evaluation
+    tier: Advanced
+  structure_f1_min_heldout:
+    type: float
+    default: 0.7
+    range:
+    - 0.5
+    - 1.0
+    screen: Benchmark > Gates
+    help: 'Spike mark A1 (also gates E2, E3 and E17): same, on each held-out database the builder never saw. Wrong additivity on held-out databases must be zero regardless (A1-add).'
+    admin_label: Min structure F1 score (held-out)
+    description: Lowest F1 score of the automatically built semantic model on each held-out database the builder never saw. Wrong additivity on held-out databases must be zero regardless.
+    recommended: 0.7
+    group: evaluation
+    tier: Advanced
+  retrieval_recall_at5_min_pct:
+    type: int
+    default: 85
+    range:
+    - 50
+    - 100
+    screen: Benchmark > Gates
+    help: 'E4 and spike mark D1: share of test questions whose supporting document passage is in the top 5 results (85 by decision D24).'
+    admin_label: Min retrieval recall@5 (%)
+    description: Share of test questions whose supporting document passage is in the top 5 results (default 85%).
+    recommended: 85
+    group: evaluation
+    tier: Advanced
+  arabic_recall_at5_min_pct:
+    type: int
+    default: 80
+    range:
+    - 50
+    - 100
+    screen: Benchmark > Gates
+    help: 'E5 (Arabic questions). DEFERRED by owner decision D5: v1 accepts English questions only, so this is not a gate. The key stays so the gate can be switched on when Arabic questions are built.'
+    admin_label: Min Arabic retrieval recall@5 (%)
+    description: 'Arabic retrieval gate (deferred in v1): v1 accepts English questions only, so this is not an active gate. The key stays so the gate can be switched on when Arabic questions are built.'
+    recommended: 80
+    group: evaluation
+    tier: Advanced
+  faithfulness_min_pct:
+    type: int
+    default: 95
+    range:
+    - 50
+    - 100
+    screen: Benchmark > Gates
+    help: Share of document-based sentences that must be supported by the cited passage.
+    admin_label: Min answer faithfulness (%)
+    description: Share of document-based sentences that must be supported by the cited passage.
+    recommended: 95
+    group: evaluation
+    tier: Advanced
+  calibration_min_lower_bound:
+    type: float
+    default: 0.9
+    range:
+    - 0.5
+    - 0.999
+    screen: Benchmark > Gates
+    help: 'Spike mark A2(b): the 95% lower bound of precision that automatically accepted knowledge, pooled across item types, must reach on the unseen (held-out) test databases. Per-type bounds are reported only. If the pooled bound is missed, accepted items keep their labels and the label rate (M11) is re-checked.'
+    admin_label: Min calibration precision lower bound
+    description: The 95% lower bound of precision that automatically accepted knowledge, pooled across item types, must reach on the unseen (held-out) test databases. Per-type bounds are reported only. If the pooled bound is missed, accepted items keep their labels and the label rate is re-checked.
+    recommended: 0.9
+    group: evaluation
+    tier: Advanced
+  root_cause_first_required:
+    type: int
+    default: 5
+    range:
+    - 1
+    - 5
+    screen: Benchmark > Gates
+    help: 'E8: planted causes that must be ranked first (out of 5).'
+    admin_label: Planted root causes ranked first
+    description: Planted causes that must be ranked first (out of 5).
+    recommended: 5
+    group: evaluation
+    tier: Advanced
+  probabilistic_runs:
+    type: int
+    default: 3
+    range:
+    - 1
+    - 10
+    screen: Benchmark > Gates
+    help: Runs per probabilistic test; the gate uses the worst run.
+    admin_label: Runs per probabilistic test
+    description: Runs per probabilistic test; the gate uses the worst run.
+    recommended: 3
+    group: evaluation
+    tier: Advanced
+  zero_failure_categories:
+    type: list[string]
+    default: &id016
+    - E6
+    - E7
+    - E8
+    - E9
+    - E10
+    - E11
+    - E12
+    - E13
+    - E14
+    - E15
+    - E16
+    - E19
+    screen: Benchmark > Gates
+    help: Categories that must have no failures. Cannot be lowered without a recorded decision.
+    admin_label: Zero-failure evaluation categories
+    description: Categories that must have no failures. Cannot be lowered without a recorded decision.
+    recommended: *id016
+    group: evaluation
+    tier: Advanced
+trust:
+  allow_inferred_in_answers:
+    type: bool
+    default: true
+    screen: Knowledge > Trust
+    help: Let inferred knowledge produce numbers, always with its assumption shown in the answer. Off = only verified knowledge gives numbers (more refusals).
+    admin_label: Allow labelled inferred knowledge in answers
+    description: Let inferred knowledge produce numbers, always with its assumption shown in the answer. Off = only verified knowledge gives numbers (more refusals).
+    recommended: true
+    group: trust
+    tier: Advanced
+  inference_min_confidence:
+    type: float
+    default: 0.85
+    range:
+    - 0.5
+    - 0.99
+    screen: Knowledge > Trust
+    help: 'Below this, an item is low confidence: it never produces numbers and the app asks a clarifying question instead.'
+    admin_label: Min confidence for inferred knowledge
+    description: 'Below this, an item is low confidence: it never produces numbers and the app asks a clarifying question instead.'
+    recommended: 0.85
+    group: trust
+    tier: Advanced
+  demote_on_schema_change:
+    type: bool
+    default: true
+    screen: Knowledge > Trust
+    help: Lower affected items to unverified when source columns change.
+    admin_label: Demote affected knowledge on schema change
+    description: Lower affected items to unverified when source columns change.
+    recommended: true
+    group: trust
+    tier: Advanced
+planner:
+  min_coverage_pct:
+    type: int
+    default: 100
+    range:
+    - 50
+    - 100
+    screen: Knowledge > Advanced
+    help: Share of expected time buckets that must exist before a total is given without a warning.
+    admin_label: Min time-bucket coverage (%)
+    description: Share of expected time buckets that must exist before a total is given without a warning.
+    recommended: 100
+    group: planner
+    tier: Advanced
+  default_version_rule:
+    type: enum
+    allowed:
+    - latest_approved
+    - latest
+    default: latest_approved
+    screen: Knowledge > Advanced
+    help: Which version of versioned data (for example forecast snapshots) is used.
+    admin_label: Default versioned-data rule
+    description: Which version of versioned data (for example forecast snapshots) is used.
+    recommended: latest_approved
+    group: planner
+    tier: Advanced
+answer:
+  generated_sql_fallback:
+    type: bool
+    default: false
+    screen: Settings > Answers
+    help: Decided off by the lead architect (D19). When a question cannot be expressed as a typed query, the model may write SQL over virtual views written as CTEs inside the query (nothing is created in the source) that carry the role filters; checked and labelled. Off = refuse those questions. Only the separate measured fallback arm of the proof gate (G4) turns it on.
+    admin_label: Allow generated SQL fallback
+    description: Controls whether the AI may write a custom read-only query when a question does not match a standard report. Keep off unless specifically enabled for controlled evaluation.
+    recommended: false
+    group: answer
+    tier: Advanced
+  self_correction_rounds:
+    type: int
+    default: 2
+    range:
+    - 0
+    - 5
+    screen: Settings > Answers > Advanced
+    help: Times the app may fix and retry a query that failed to run.
+    admin_label: SQL self-correction retry rounds
+    description: Times the app may fix and retry a query that failed to run.
+    recommended: 2
+    group: answer
+    tier: Advanced
+  confidence_samples:
+    type: int
+    default: 3
+    range:
+    - 1
+    - 10
+    screen: Settings > Answers > Advanced
+    help: Extra model runs used only to judge confidence, never to pick the answer.
+    admin_label: Model samples for confidence check
+    description: Extra model runs used only to judge confidence, never to pick the answer.
+    recommended: 3
+    group: answer
+    tier: Advanced
+  max_llm_calls_per_question:
+    type: int
+    default: 6
+    range:
+    - 1
+    - 30
+    screen: Settings > Answers > Advanced
+    help: Most model calls one question may use, to keep answers fast.
+    admin_label: Max model calls per question
+    description: Most model calls one question may use, to keep answers fast.
+    recommended: 6
+    group: answer
+    tier: Advanced
+  max_alternative_values:
+    type: int
+    default: 2
+    range:
+    - 1
+    - 2
+    screen: Settings > Answers > Advanced
+    help: 'Most values shown when a definition is assumed: the main one and at most one alternative.'
+    admin_label: Max alternative definitions shown
+    description: 'Most values shown when a definition is assumed: the main one and at most one alternative.'
+    recommended: 2
+    group: answer
+    tier: Advanced
+  number_leak_check:
+    type: bool
+    default: true
+    locked: true
+    screen: Settings > Answers
+    help: Always on. Every number in an answer must come from the query results.
+    admin_label: Verify all numbers against query results
+    description: Always on. Every number in an answer must come from the query results.
+    recommended: true
+    group: answer
+    tier: Basic
+  assumption_label_check:
+    type: bool
+    default: true
+    locked: true
+    screen: Settings > Answers
+    help: Always on. Any number that depends on unproven knowledge carries a label written by the app, not by the model.
+    admin_label: Label unverified assumptions in answers
+    description: Always on. Any number that depends on unproven knowledge carries a label written by the app, not by the model.
+    recommended: true
+    group: answer
+    tier: Basic
+  text_cue_words:
+    type: list[string]
+    default: &answer_text_cue_words
+    - guide
+    - definition
+    - document
+    - quote
+    - policy
+    - evidence
+    screen: Settings > Answers > Advanced
+    help: Words in a question that ask for the document text instead of the number.
+    admin_label: Words that ask for document text
+    description: Words in a question that ask for the document text instead of the number.
+    recommended: *answer_text_cue_words
+    group: answer
+    tier: Advanced
+  exclusion_words:
+    type: list[string]
+    default: &answer_exclusion_words
+    - excluding
+    - except
+    - without
+    - 'not'
+    screen: Settings > Answers > Advanced
+    help: A measure named right after one of these words is left out of the answer.
+    admin_label: Words that leave a measure out
+    description: A measure named right after one of these words is left out of the answer.
+    recommended: *answer_exclusion_words
+    group: answer
+    tier: Advanced
+  search_ignore_words:
+    type: list[string]
+    default: &answer_search_ignore_words
+    - the
+    - what
+    - does
+    - say
+    - give
+    - and
+    - its
+    - from
+    - for
+    - is
+    - a
+    - of
+    screen: Settings > Answers > Advanced
+    help: Common words that are not used to find document passages.
+    admin_label: Words ignored when searching documents
+    description: Common words that are not used to find document passages.
+    recommended: *answer_search_ignore_words
+    group: answer
+    tier: Advanced
+  assumption_sensitivity_tolerance:
+    type: float
+    default: 0.01
+    range:
+    - 0
+    - 0.5
+    screen: Settings > Answers > Advanced
+    help: If the other likely definition changes a number by more than this share, the answer shows both values.
+    admin_label: Alternative-definition sensitivity tolerance
+    description: If the other likely definition changes a number by more than this share, the answer shows both values.
+    recommended: 0.01
+    group: answer
+    tier: Advanced
+  ask_when_ambiguous:
+    type: bool
+    default: true
+    screen: Settings > Answers
+    help: Ask one short question in chat when a term could mean two things.
+    admin_label: Ask clarifying question when ambiguous
+    description: Ask one short question in chat when a term could mean two things.
+    recommended: true
+    group: answer
+    tier: Basic
+  metric_ids:
+    type: list[string]
+    default: []
+    screen: Settings > Answers > Advanced
+    help: The measures that may be answered with a number. Leave this empty to use the list of the active pack; fill it only to replace that list. Each one must exist in the pack with a formula.
+    admin_label: Measures answered with a number
+    description: The measures that may be answered with a number. Leave this empty to use the list of the active pack; fill it only to replace that list. Each one must exist in the pack with a formula.
+    recommended: []
+    group: answer
+    tier: Advanced
+retrieval:
+  chunk_max_tokens:
+    type: int
+    default: 512
+    range:
+    - 128
+    - 2048
+    screen: Knowledge > Documents > Advanced
+    help: Largest document piece. Documents are split at headings and paragraphs first.
+    admin_label: Max document chunk size (tokens)
+    description: Largest document piece. Documents are split at headings and paragraphs first.
+    recommended: 512
+    group: retrieval
+    tier: Advanced
+  chunk_overlap_tokens:
+    type: int
+    default: 96
+    range:
+    - 0
+    - 512
+    screen: Knowledge > Documents > Advanced
+    help: Text repeated between neighbouring pieces so meaning is not cut.
+    admin_label: Document chunk overlap (tokens)
+    description: Text repeated between neighbouring pieces so meaning is not cut.
+    recommended: 96
+    group: retrieval
+    tier: Advanced
+  keyword_top_k:
+    type: int
+    default: 50
+    range:
+    - 5
+    - 500
+    screen: Knowledge > Search > Advanced
+    help: Candidates taken from keyword search.
+    admin_label: Keyword search top-K candidates
+    description: Candidates taken from keyword search.
+    recommended: 50
+    group: retrieval
+    tier: Advanced
+  vector_top_k:
+    type: int
+    default: 50
+    range:
+    - 5
+    - 500
+    screen: Knowledge > Search > Advanced
+    help: Candidates taken from meaning (vector) search.
+    admin_label: Vector search top-K candidates
+    description: Candidates taken from meaning (vector) search.
+    recommended: 50
+    group: retrieval
+    tier: Advanced
+  fusion_k:
+    type: int
+    default: 60
+    range:
+    - 1
+    - 200
+    screen: Knowledge > Search > Advanced
+    help: Rank-fusion constant used to merge keyword and vector results.
+    admin_label: Rank-fusion constant (RRF k)
+    description: Rank-fusion constant used to merge keyword and vector results.
+    recommended: 60
+    group: retrieval
+    tier: Advanced
+  rerank_enabled:
+    type: bool
+    default: false
+    screen: Knowledge > Search
+    help: 'Re-score the best candidates with a local reranking model. Off by default (Q22): enable only after a held-out quality gain and latency budget are proven.'
+    admin_label: Enable local reranking model
+    description: Re-orders top search results using a second local model for higher accuracy. Leave off unless you have verified the speed and quality trade-off.
+    recommended: false
+    group: retrieval
+    tier: Advanced
+  rerank_model_path:
+    type: path
+    default: models/reranker
+    screen: Settings > Model
+    help: Local reranking model folder.
+    admin_label: Local reranking model folder
+    description: Folder on this computer where the optional local result-reranking model is stored. Set this only if you turn on local reranking.
+    recommended: models/reranker
+    group: retrieval
+    tier: Advanced
+  final_top_k:
+    type: int
+    default: 8
+    range:
+    - 1
+    - 50
+    screen: Knowledge > Search
+    help: Pieces of knowledge given to the model per question.
+    admin_label: Final knowledge chunks sent to model
+    description: Pieces of knowledge given to the model per question.
+    recommended: 8
+    group: retrieval
+    tier: Advanced
+  text_match_share:
+    type: float
+    default: 1.0
+    range:
+    - 0.0
+    - 1.0
+    screen: Knowledge > Search
+    help: How many of the question's search words a passage must contain, compared with the best passage (1.0 = as many as the best one).
+    admin_label: Required share of matching search words
+    description: A passage is quoted only when it holds at least this share of the search words found in the best passage.
+    recommended: 1.0
+    group: retrieval
+    tier: Advanced
+  context_tokens:
+    type: int
+    default: 6000
+    range:
+    - 1000
+    - 64000
+    screen: Knowledge > Search > Advanced
+    help: Most text from retrieval placed in front of the model.
+    admin_label: Max retrieval context (tokens)
+    description: Most text from retrieval placed in front of the model.
+    recommended: 6000
+    group: retrieval
+    tier: Advanced
+  full_context_max_tokens:
+    type: int
+    default: 8000
+    range:
+    - 0
+    - 64000
+    screen: Knowledge > Search > Advanced
+    help: If all knowledge cards fit in this size, give them all to the model instead of searching. 0 = always search.
+    admin_label: Full-context threshold (tokens)
+    description: If all knowledge cards fit in this size, give them all to the model instead of searching. 0 = always search.
+    recommended: 8000
+    group: retrieval
+    tier: Advanced
+  inline_values_max:
+    type: int
+    default: 10
+    range:
+    - 0
+    - 100
+    screen: Knowledge > Search > Advanced
+    help: Columns with this many different values or fewer have their values listed directly for the model; larger lists are searched.
+    admin_label: Max distinct values listed inline
+    description: Columns with this many different values or fewer have their values listed directly for the model; larger lists are searched.
+    recommended: 10
+    group: retrieval
+    tier: Advanced
+  contextual_prefix:
+    type: bool
+    default: true
+    screen: Knowledge > Documents
+    help: Add a short sentence to each document piece saying where it comes from in its document. Improves search; uses the local model during the build.
+    admin_label: Add document context prefix to chunks
+    description: Add a short sentence to each document piece saying where it comes from in its document. Improves search; uses the local model during the build.
+    recommended: true
+    group: retrieval
+    tier: Advanced
+privacy:
+  mask_customer_data:
+    type: bool
+    default: true
+    screen: Settings > Privacy
+    help: Hide customer names, phone numbers, emails and IDs in answers, exports and evidence panels. ON by default (OWN-17, 2026-12-15); disabling shows a privacy warning that the admin must confirm.
+    admin_label: Mask customer personal data
+    description: Hides customer names, phone numbers, emails, and IDs in answers, exports, and evidence panels. Keep on by default; turning it off shows a privacy warning.
+    recommended: true
+    group: privacy
+    tier: Basic
+  log_customer_text:
+    type: bool
+    default: false
+    screen: Settings > Privacy
+    help: Never log notes text unless switched on for troubleshooting.
+    admin_label: Log customer note text (troubleshooting)
+    description: Never log notes text unless switched on for troubleshooting.
+    recommended: false
+    group: privacy
+    tier: Advanced
+temp_files:
+  folder:
+    type: path
+    default: work/tmp
+    screen: Settings > Advanced
+    help: Where the engine keeps temporary files (uploads in chat, downloads, parsing).
+    admin_label: Temporary files folder
+    description: Where the engine keeps temporary files (uploads in chat, downloads, parsing).
+    recommended: work/tmp
+    group: temp_files
+    tier: Advanced
+  encrypt:
+    type: bool
+    default: true
+    screen: Settings > Advanced
+    help: Encrypt temporary files.
+    admin_label: Encrypt temporary files
+    description: Encrypts temporary working files created while indexing or answering questions. Keep on to protect sensitive company data on disk.
+    recommended: true
+    group: temp_files
+    tier: Advanced
+  delete_after_use:
+    type: bool
+    default: true
+    locked: true
+    screen: Settings > Advanced
+    help: Always on. Temporary files are deleted when the task finishes.
+    admin_label: Delete temporary files after use
+    description: Always on. Temporary files are deleted when the task finishes.
+    recommended: true
+    group: temp_files
+    tier: Advanced
+  sweep_on_start_hours:
+    type: int
+    default: 1
+    range:
+    - 1
+    - 72
+    screen: Settings > Advanced
+    help: At start-up, delete leftover temporary files older than this.
+    admin_label: Delete leftover temp files older than (hours)
+    description: At start-up, delete leftover temporary files older than this.
+    recommended: 1
+    group: temp_files
+    tier: Advanced
+plugins:
+  run_out_of_process:
+    type: bool
+    default: true
+    locked: true
+    screen: Knowledge > Domain pack
+    help: Always on. Pack calculations run in a separate worker process.
+    admin_label: Run domain plugins out-of-process
+    description: Always on. Pack calculations run in a separate worker process.
+    recommended: true
+    group: plugins
+    tier: Advanced
+  require_approved_hash:
+    type: bool
+    default: true
+    locked: true
+    screen: Knowledge > Domain pack
+    help: Always on. Only approved, unchanged plugin code runs.
+    admin_label: Require approved plugin SHA-256 hash
+    description: Always on. Only approved, unchanged plugin code runs.
+    recommended: true
+    group: plugins
+    tier: Advanced
+  max_failures_before_disable:
+    type: int
+    default: 3
+    range:
+    - 1
+    - 10
+    screen: Knowledge > Domain pack
+    help: Crashes within ten minutes before a plugin is switched off.
+    admin_label: Plugin crash limit before auto-disable
+    description: Crashes within ten minutes before a plugin is switched off.
+    recommended: 3
+    group: plugins
+    tier: Advanced
+logging:
+  level:
+    type: enum
+    allowed:
+    - error
+    - warning
+    - info
+    - debug
+    default: info
+    screen: Settings > Logs
+    help: How much detail goes in the logs.
+    admin_label: Log detail level
+    description: How much detail goes in the logs.
+    recommended: info
+    group: logging
+    tier: Basic
+  folder:
+    type: path
+    default: logs
+    screen: Settings > Logs
+    help: Where logs are written (can be on the shared folder).
+    admin_label: Log files folder
+    description: Where logs are written (can be on the shared folder).
+    recommended: logs
+    group: logging
+    tier: Basic
+  keep_days:
+    type: int
+    default: 30
+    range:
+    - 1
+    - 365
+    screen: Settings > Logs
+    help: Logs older than this are deleted.
+    admin_label: Log retention (days)
+    description: Logs older than this are deleted.
+    recommended: 30
+    group: logging
+    tier: Basic
+backup:
+  folder:
+    type: path
+    default: backups
+    screen: Settings > Backup
+    help: Where backups of setup and knowledge go.
+    admin_label: Backup destination folder
+    description: Where backups of setup and knowledge go.
+    recommended: backups
+    group: backup
+    tier: Basic
+  daily_time:
+    type: time
+    default: 03:30
+    screen: Settings > Backup
+    help: When the daily backup runs.
+    admin_label: Daily backup time
+    description: When the daily backup runs.
+    recommended: 03:30
+    group: backup
+    tier: Basic
+  keep_count:
+    type: int
+    default: 14
+    range:
+    - 1
+    - 365
+    screen: Settings > Backup
+    help: Number of backups kept.
+    admin_label: Number of backups retained
+    description: Number of backups kept.
+    recommended: 14
+    group: backup
+    tier: Basic
+features:
+  question_router:
+    type: bool
+    default: true
+    screen: Settings > Features
+    help: Choose sources per question automatically.
+    admin_label: Enable automatic question router
+    description: Choose sources per question automatically.
+    recommended: true
+    group: features
+    tier: Advanced
+  morning_briefing:
+    type: bool
+    default: false
+    screen: Settings > Features
+    help: 'Phase 2: summary of unusual movements after each refresh.'
+    admin_label: Enable morning briefing (Phase 2)
+    description: 'Phase 2: summary of unusual movements after each refresh.'
+    recommended: false
+    group: features
+    tier: Advanced
+  saved_questions:
+    type: bool
+    default: false
+    screen: Settings > Features
+    help: 'Phase 2: pin questions to re-run after each refresh.'
+    admin_label: Enable saved questions (Phase 2)
+    description: 'Phase 2: pin questions to re-run after each refresh.'
+    recommended: false
+    group: features
+    tier: Advanced
+  model_routing:
+    type: bool
+    default: false
+    screen: Settings > Features
+    help: 'Phase 2: small model for simple questions.'
+    admin_label: Enable small-model routing (Phase 2)
+    description: 'Phase 2: small model for simple questions.'
+    recommended: false
+    group: features
+    tier: Advanced
+diagnosis:
+  min_effect_pct:
+    type: float
+    default: 0.02
+    range:
+    - 0.0
+    - 0.5
+    screen: Settings > Answers > Advanced
+    admin_label: Minimum meaningful driver change
+    description: Smallest relative driver impact reported as meaningful rather than within normal range.
+    help: Smallest relative driver impact reported as material rather than within normal range.
+    tier: Advanced
+    recommended: 0.02
+    group: diagnosis
+verifier:
+  timeout_ms:
+    type: int
+    default: 5000
+    range:
+    - 500
+    - 30000
+    screen: Settings > Answers > Advanced
+    admin_label: Answer verification timeout (ms)
+    description: Longest time allowed to verify answer numbers against live query results before failing closed safely.
+    help: Longest time allowed to check answer numbers before failing closed safely.
+    tier: Advanced
+    recommended: 5000
+    group: verifier
+  decimal_abs_tol:
+    type: float
+    default: 0.005
+    range:
+    - 0.0
+    - 1.0
+    screen: Settings > Answers > Advanced
+    admin_label: Answer decimal rounding tolerance
+    description: Maximum rounding difference allowed for verified decimal or currency answers (integer counts require exact equality).
+    help: Maximum rounding difference allowed for verified decimal/currency answers.
+    tier: Advanced
+    recommended: 0.005
+    group: verifier
+  percent_abs_tol:
+    type: float
+    default: 0.0005
+    range:
+    - 0.0
+    - 0.05
+    screen: Settings > Answers > Advanced
+    admin_label: Answer percent rounding tolerance
+    description: Maximum fractional difference allowed after percent normalization (0.0005 = 0.05 percentage points).
+    help: Maximum fractional difference allowed after canonical percent normalization.
+    tier: Advanced
+    recommended: 0.0005
+    group: verifier
+  display_decimals:
+    type: int
+    default: 2
+    range:
+    - 0
+    - 6
+    screen: Settings > Answers > Advanced
+    help: Decimal places shown for a number that is not whole. Fewer places than the rounding tolerance allows makes answers refused.
+    admin_label: Decimal places shown
+    description: Decimal places shown for a number that is not whole (rounded half up).
+    recommended: 2
+    group: verifier
+    tier: Advanced
+  display_percent_decimals:
+    type: int
+    default: 2
+    range:
+    - 0
+    - 6
+    screen: Settings > Answers > Advanced
+    help: Decimal places shown for a percentage. Fewer places than the percent tolerance allows makes answers refused.
+    admin_label: Percentage decimal places shown
+    description: Decimal places shown for a percentage (rounded half up).
+    recommended: 2
+    group: verifier
+    tier: Advanced
+discovery:
+  output_dir:
+    type: path
+    default: null
+    screen: Knowledge > Build
+    help: Folder where scan results are saved. Earlier results are kept.
+    admin_label: Structure scan results folder
+    description: Folder where each structure scan saves its result file. Earlier results are kept so you can go back to them.
+    recommended: null
+    group: discovery
+    tier: Advanced
