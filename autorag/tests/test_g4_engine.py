@@ -627,6 +627,16 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((none.text, none.message_id), ("", "MSG-SEM-15"))
         self.assertTrue(any(note.kind == "rows_after_today" for note in none.answer_notes), none.answer_notes)
 
+    def test_n10_d_common_day_is_the_newest_day_with_a_value_for_every_part(self) -> None:
+        # Sol: answered 10 / talk 200 on 12-10, answered 11 / talk empty on 12-11, answered empty / talk 220 on 12-12. The newest
+        # day of answered is 12-11, of talk 12-12; before n10 only their minimum (12-11) was tried and the answer was "no common
+        # day" (MSG-SEM-34), though both parts have a value on 12-10 (200 / 10 = 20.00)
+        world = World(self, rows=(("R3", "2026-12-10", "Tier1", 10, 200, 1, 1), ("R4", "2026-12-11", "Tier1", 11, None, 1, 1),
+                                  ("R5", "2026-12-12", "Tier1", None, 220, 1, 1)))
+        out = world.ask("What is the latest AHT?")
+        self.assertEqual((out.message_id, out.period, out.text),
+                         (None, ("2026-12-10", "2026-12-11"), "Average handle time: 20.00 seconds"), out.answer_notes)
+
     def test_n10_f_every_stock_answer_compares_with_all_accounts_of_the_days_before(self) -> None:
         # A=100 on 12-20, B=50 on 12-21, B=55 on 12-22. Before n10 latest compared only with 12-21 (B alone: nothing missing, 55),
         # a named day was not checked at all (55) and December gave 155 from two different days, all without a note
