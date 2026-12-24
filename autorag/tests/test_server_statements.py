@@ -1,0 +1,194 @@
+"""join3 e-final2 S2: every statement the app builds for SQL Server goes through the app's OWN guard. No server is needed.
+
+The demo company (scripts/demo/data.py, the demo pack and its 20 questions) is built and asked as app_main wires the app. At the one
+place where the connector receives a statement, the connector says it is SQL Server: the statement is built in that spelling, goes
+through the real `validate_and_bound_sql` with the real settings, and is then run on the SQLite copy of the same rows. A check of
+the statement TEXT alone had not seen that the guard refused the app's own member read (join3 SQL proof).
+
+NOT reached here (they need a SQL Server catalogue or its refresh job): the discovery profiling and join-evidence statements
+(built from the catalogue's dialect), the keyset pages of a scheduled refresh (`KnowledgeRefresh._fetch`), the binding proof (this pack
+names no binding to measure) and the visible-rows probe of the measure-name list (`AnswerEngine._visible_measure_names`)."""
+
+from __future__ import annotations
+
+import dataclasses
+import importlib.util
+import secrets
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import sqlglot
+from sqlglot import exp
+
+from autorag import app_main
+from autorag.engine import answer_factory as af
+from autorag.engine import config as cfg_mod
+from autorag.engine import discovery
+from autorag.engine import join_evidence as je
+from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_refresh as kref
+from autorag.engine import policy_gate as pg
+from autorag.engine import source_review as sr
+from autorag.engine.audit import AuditStore
+from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
+from autorag.engine.auth_store import AuthStore
+from autorag.engine.egress_guard import EgressGuard
+from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.rights import AuthAcl, AuthPolicySource
+from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.engine.sql_guard import SqlSafetyError, validate_and_bound_sql
+
+_DEMO = Path(__file__).resolve().parents[2] / "scripts" / "demo"
+_PASSWORD = "Aa1-" + secrets.token_urlsafe(18)  # a throwaway account in a temp folder: no fixed value
+_EXTRA_QUESTIONS = (
+    "What is total sales by category in March 2025?",
+    "What is total units sold by shop on the latest day?",
+    "What is the stock on hand?",
+    "What is the latest stock on hand?",
+    "What is stock on hand by category on 31 March 2025?",
+    "What is total sales for Riverside on the latest day?",
+    "What is total hours worked for Riverside in March 2025?",
+    "What is the return rate and total returned units in March 2025?",
+    "What is total sales?",
+    "What is total zorble?",
+)
+
+
+def _demo_module(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location("demo_" + name, _DEMO / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _caller() -> str:
+    """The engine function that handed the statement to the connector."""
+    frame = sys._getframe(2)  # noqa: SLF001 - test only
+    while frame is not None and frame.f_code.co_filename.endswith(("sql_connector.py", "test_server_statements.py")):
+        frame = frame.f_back
+    return f"{Path(frame.f_code.co_filename).stem}.{frame.f_code.co_name}" if frame else "?"
+
+
+class _AsServer:
+    """While `on`, every connector says it is SQL Server; what it receives passes the real guard in that spelling."""
+
+    def __init__(self) -> None:
+        self.on = True
+        self.seen: list[tuple[str, str]] = []  # (caller, statement)
+        self.refused: list[tuple[str, str, str]] = []  # (caller, statement, the guard's reason)
+
+    def patches(self) -> list[Any]:
+        server = self
+        real_execute = ReadOnlySqlConnector.execute_query
+
+        def dialect(connector: ReadOnlySqlConnector) -> str:
+            return "tsql" if server.on else connector._dialect  # noqa: SLF001
+
+        def execute_query(connector: ReadOnlySqlConnector, sql: str, params: Any = None, **rest: Any) -> Any:
+            if not server.on:
+                return real_execute(connector, sql, params, **rest)
+            server.seen.append((_caller(), sql))
+            try:
+                guarded = validate_and_bound_sql(sql, allowed_tables=connector.allowed_tables, config=connector._config,  # noqa: SLF001
+                                                 dialect="tsql", config_service=connector._config_service)  # noqa: SLF001
+            except SqlSafetyError as error:
+                server.refused.append((_caller(), sql, str(error)))
+                raise
+            tree = sqlglot.parse_one(guarded.sql, read="tsql")
+            tree = tree.transform(lambda node: node.this if isinstance(node, exp.Collate) else node)  # SQLite lacks it
+            return connector._executor._execute(tree.sql(dialect="sqlite"), params, float(guarded.timeout_sec),  # noqa: SLF001
+                                                max_rows=guarded.max_rows)
+
+        def keeping_sqlite(real: Any) -> Any:
+            def run(*args: Any, **kwargs: Any) -> Any:  # catalogue reads and their profiling follow the file's own spelling
+                before, server.on = server.on, False
+                try:
+                    return real(*args, **kwargs)
+                finally:
+                    server.on = before
+            return run
+
+        return [mock.patch.object(ReadOnlySqlConnector, "dialect", property(dialect)),
+                mock.patch.object(ReadOnlySqlConnector, "execute_query", execute_query),
+                mock.patch.object(discovery, "scan", keeping_sqlite(discovery.scan)),
+                mock.patch.object(je, "propose_joins", keeping_sqlite(je.propose_joins))]
+
+
+class ServerStatements(unittest.TestCase):
+    def test_every_statement_for_sql_server_passes_the_apps_own_guard(self) -> None:
+        data, questions = _demo_module("data"), _demo_module("questions")
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        database = root / "shop.sqlite"
+        data.make_database(database)
+        data.make_pack(root / "packs" / data.PACK_ID)
+        svc = cfg_mod.ConfigService(user_config_path=root / "settings.yaml")
+        svc.save({"sources": {"sql_connections": [{"id": data.SOURCE_ID, "dialect": "sqlite", "server": "local",
+                                                   "database": str(database)}]},
+                  "knowledge": {"domain_packs_folder": str(root / "packs"), "active_domain_pack": data.PACK_ID}})
+        cfg = svc.load()
+        pack, _folder = app_main.load_pack(cfg)
+        audit = AuditStore(root / "audit.sqlite")
+        store = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(root / "store")))
+        codec = SessionTokenCodec(generate_signing_key(svc), cfg, config_service=svc)
+        auth = AuthStore(root / "auth_acl.sqlite", cfg, config_service=svc, codec=codec, audit_store=audit,
+                         ledger_path=root / "revocation_ledger.jsonl")
+        auth.ensure_role(data.ROLE)
+        auth.create_user("ann", _PASSWORD, roles=(data.ROLE,), must_change=False)
+        auth.grant_resource(data.ROLE, [f"{data.SOURCE_ID}/{table}" for table in data.GRANTED])
+        egress = EgressGuard.from_config(cfg, config_service=svc, audit_db_path=root / "audit.sqlite",
+                                         last_block_path=root / "egress_block.json")
+
+        def connect(allowed: Any) -> ReadOnlySqlConnector:
+            return ReadOnlySqlConnector.for_sqlite(database, allowed_tables=list(allowed), config_service=svc,
+                                                   audit_store=audit, egress_guard=egress)
+
+        server = _AsServer()
+        patches = server.patches()
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        kb.build_knowledge(kb.KnowledgeSource(data.SOURCE_ID, connect), store=store, config_service=svc, config=cfg,
+                           audit_store=audit, pack=pack)
+        review = sr.read_reviews(store, store.active_generation())[data.SOURCE_ID]
+        sr.confirm(store, data.SOURCE_ID, expected_fingerprint=review["fingerprint"])
+        generation = store.active_generation()
+        hidden = kb.read_hidden_names(store, generation)
+        snapshot = kb.read_structure(store, generation, data.SOURCE_ID)
+        connector = connect(kb.allowed_tables(snapshot, hidden))
+        self.addCleanup(connector.close)
+        asked = [q["text"] for q in questions.build(database)] + list(_EXTRA_QUESTIONS)
+        shops = f"{data.SOURCE_ID}/shops"
+        rules = (pg.RowRule(data.ROLE, shops, pg.Effect.ALLOW, (pg.Condition("shop_name", ("Riverside", "Hillside")),)),)
+        answered = {}
+        for with_rules, texts in (((), asked), (rules, _EXTRA_QUESTIONS)):  # without and with a row rule
+            gate = af.make_gate(svc, AuthPolicySource(auth, row_rules=with_rules))
+            entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=svc)
+            engine = af.build_engine(config_service=svc, pack=pack, source_id=data.SOURCE_ID, store=store, connector=connector,
+                                     egress=egress, audit=audit, gate=gate, entrypoint=entrypoint,  # type: ignore[arg-type]
+                                     hidden_names=hidden)
+            answers = app_main.Answers(engine, None, gate, entrypoint=entrypoint)
+            for question in texts:
+                out = answers.ask("ann", "c", question)
+                if out.text:
+                    answered[(bool(with_rules), question)] = out.text
+
+        reached = sorted({caller for caller, _sql in server.seen})
+        print(f"statements={len(server.seen)} answered={len(answered)} reached={reached}")
+        self.assertEqual([], server.refused[:5], f"the app's own guard refused {len(server.refused)} statement(s)")
+        everything = "\n".join(sql for _caller_name, sql in server.seen)
+        for kind, part in (("members", "SELECT DISTINCT"), ("member count", "AS member_count"), ("probe day", "first_day"),
+                           ("stock day", "stock_day"), ("group", "GROUP BY"), ("empty share", "empty_rows"), ("row rule", "'Hillside'")):
+            self.assertIn(part, everything, f"statement type not reached: {kind}")
+        self.assertIn("COLLATE Latin1_General_100_BIN2", everything)
+        self.assertGreaterEqual(len(answered), 12, answered)  # the statements ran and gave numbers
+
+
+if __name__ == "__main__":
+    unittest.main()
