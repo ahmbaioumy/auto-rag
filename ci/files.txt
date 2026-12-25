@@ -1,0 +1,2 @@
+# Snapshot file list for ci/loop-set3-1 (from loop-rights-src 1a7946f323aabf0ac6203b604b6dbd6c100ac685)
+ALL
