@@ -378,7 +378,7 @@ class OneClickNeverSumsUnitCosts(unittest.TestCase):
                 self.assertEqual((proposals[column].certainty, proposals[column].proposal), (gm.DOUBTFUL, ""))
         self.assertEqual(proposals["amount"].certainty, gm.CLEAR)
         self.assertEqual({s for s in gm.confirm_all_clear(world.store, world.model(), by="admin") if s.startswith("items.")},
-                         {"items.amount"})
+                         {"items.amount", "items.id"})  # the key too: "use" as a group or filter, never summed
 
     def test_money_next_to_a_currency_column_is_doubtful_and_says_why(self) -> None:
         world, _auth = _shaped(self, _cost_tables())

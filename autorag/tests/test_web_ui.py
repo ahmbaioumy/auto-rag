@@ -453,7 +453,8 @@ class WebUiTests(unittest.TestCase):
             ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
-                       "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/update/run",
+                       "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
+                       "/admin/data/recommended", "/admin/data/binding", "/admin/update/run",
                        "/admin/update/schedule")
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status")
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}

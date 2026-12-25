@@ -1,5 +1,5 @@
-// Own page refresh for the build and update pages: works on a PC without internet. It reads the same attributes the pages
-// already carry (hx-get, hx-trigger="every Ns", hx-select) and replaces that one block; "HX-Refresh: true" loads the page again.
+/* Own page refresh for the build and update pages: works on a PC without internet. It reads the same attributes the pages
+   already carry (hx-get, hx-trigger="every Ns", hx-select) and replaces that one block; "HX-Refresh: true" loads the page again. */
 (function () {
   "use strict";
   function watch(element) {
@@ -16,7 +16,7 @@
           var select = element.getAttribute("hx-select");
           var next = select ? page.querySelector(select) : page.body.firstElementChild;
           if (!next) { window.location.reload(); return; }
-          // an opened "details" stays as the reader left it: nothing is replaced while one is open
+          /* an opened "details" stays as the reader left it: nothing is replaced while one is open */
           if (element.querySelector("details[open]")) { again(); return; }
           element.replaceWith(next);
           watch(next);

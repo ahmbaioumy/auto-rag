@@ -210,7 +210,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
         return Generated((), (), (), {})
     chosen = {d.subject: d for d in decisions if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN)}
     kept = kept_hidden(decisions)
-    offered, usable = usable, {p: i for p, i in usable.items() if p not in kept}  # a kept-hidden column enters nothing
+    listable, usable = usable, {p: i for p, i in usable.items() if p not in kept}  # a kept-hidden column enters nothing
     labels = {plan: info.name for plan, info in names.values()}
     keyed = {(t, c) for t, sets in keys.items() for k in sets for c in k}
     proven = [l for l in links if l.accepted]  # an open link proves nothing and takes no sum away
@@ -256,7 +256,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                                        column, RANK_COUNT))
         for c in info.columns:
             place = (plan, c.name)
-            column_info = offered.get(place)
+            column_info = listable.get(place)
             if column_info is None or place in keyed or place in linked or column_info.not_comparable:
                 continue
             if _has(c.name, settings.no_measure_words):
@@ -315,9 +315,9 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
     for plan, info in names.values():  # K1: every other column the model may use is offered too: use it or keep it hidden
         for c in info.columns:
             subject, place = f"{plan}.{c.name}", (plan, c.name)
-            if subject in listed or place not in offered:
+            if subject in listed or place not in listable:
                 continue
-            proposals.append(_plain_proposal(config_service, settings, plan, labels[plan], offered[place], place in keyed or
+            proposals.append(_plain_proposal(config_service, settings, plan, labels[plan], listable[place], place in keyed or
                                              place in linked, chosen.get(subject)))
     specs = _drop_taken(specs, taken)
     measures = _checked(measures, specs)

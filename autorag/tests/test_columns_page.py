@@ -10,14 +10,9 @@ from autorag.engine import app_sources
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine.egress_guard import EgressGuard
-from autorag.tests import test_app3_rights as tr
 from autorag.tests.test_app6_integrated import _AMOUNT_Q, _PACK, _App, _numbers
 from autorag.tests.test_app8_admin_users import _HOST, _POST, AdminWorld
 from autorag.ui import server as web
-
-setUpModule = tr.setUpModule  # noqa: N816
-tearDownModule = tr.tearDownModule  # noqa: N816
-
 
 class ConfirmDataPage(unittest.TestCase):
     """The page and its routes in the app; a stored answer over a column hidden later is not shown again."""

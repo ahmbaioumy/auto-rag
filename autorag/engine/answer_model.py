@@ -284,7 +284,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     names, usable = usable_columns(snapshot, classes, hidden_names)
     if snapshot.dialect != "sqlite":  # there a "timestamp" is a row version, not a date: neither date nor number nor measure
         usable = {place: info for place, info in usable.items() if mg._base_type(info.type_name) not in settings.row_version_types}  # noqa: SLF001
-    offered = usable  # what the admin page lists, kept-hidden columns included
+    listable = usable  # what the admin page lists, kept-hidden columns included
     kept = gm.kept_hidden(confirmations)
     usable = {place: info for place, info in usable.items() if place not in kept}  # enters nothing: no figure, group, link
     for (table, column), info in usable.items():
@@ -315,7 +315,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
         dimensions = tuple(d for d in dimensions if (d.table, d.column) in confirmed)
     # run-measures G1: the Build's own figures over the same usable columns, keys and links; a pack term wins on a clash
     picks = {s: c.column for (k, s), c in chosen.items() if k == Q_TIME}
-    made = gm.generate(names, offered, keys, links, confirmations, taken | _pack_words(pack), picks, config_service=config_service,
+    made = gm.generate(names, listable, keys, links, confirmations, taken | _pack_words(pack), picks, config_service=config_service,
                        hidden_names=hidden_names)
     clash = {m.id for m in measures} | {d.id for d in dimensions}
     measures = [*measures, *(m for m in made.measures if m.id not in clash)]

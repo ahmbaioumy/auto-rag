@@ -501,9 +501,9 @@ class AdminKnowledge:
         visible = kb.allowed_tables(snapshot, hidden)
         listed = {p.subject: p for p in gm.list_proposals(build)}
         for table in snapshot.tables:
-            if f"{table.schema_name}.{table.name}" not in visible:
-                continue
             plan = am.physical_name(snapshot.dialect, table.schema_name, table.name)
+            if plan not in visible:  # allowed_tables names the tables as plans spell them, hidden ones out
+                continue
             entries = []
             for column in table.columns:
                 subject = f"{plan}.{column.name}"
