@@ -464,6 +464,13 @@ answer:
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]
+  # Plain name: "Words of a general question that carry nothing". Editable list. Every other word of a general question is in
+  # the offered question or named as left out.
+  ask_back_vague_carrier_words: ["going", "doing", "go", "goes", "went", "look", "looks", "looking", "did", "are", "is", "things",
+    "business", "we", "it", "about"]
+  # Topic: answers. Plain name: "Words for a part of a month". Editable list. "<word> of <month>" is not read yet and says so.
+  period_part_words: ["first", "second", "third", "fourth", "fifth", "last", "next", "previous", "beginning", "start", "end",
+    "middle", "half"]
   ask_back_vague_phrases: ["how is business", "how is the business", "how are we doing", "how are we", "how are things",
     "how is it going", "how did we do", "overview", "summary", "performance", "what is going on"]
 

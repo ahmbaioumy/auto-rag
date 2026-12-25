@@ -63,6 +63,8 @@ _PROPOSED = Path(__file__).resolve().parent.parent / "ui" / "strings.proposal.ya
 MSG_NO_LATEST = "MSG-SEM-40"  # a latest/now question and no period applied: no number
 MSG_COMPARE_PERIODS = "MSG-SEM-27"
 MSG_WHY_UNSUPPORTED = "MSG-SEM-28"
+MSG_NOT_UNDERSTOOD = "MSG-SEM-66"  # {words}: a wording that is not read yet (a part of a month, a left-out member)
+MSG_NO_YEAR = "MSG-SEM-67"  # {words}: a day written without its year
 MSG_DB_UNREACHABLE = "MSG-SEM-64"  # the database can not be reached: the true reason, no number, path or name
 # answer notes (n9); texts the kit does not carry are in the app's own strings file
 MSG_LATEST_AVAILABLE = "MSG-SEM-26"  # {requested_day} {latest_day}
@@ -642,6 +644,8 @@ class AnswerEngine:
         visible: list[tuple[int, float, int, mb.MetricSpec]] = []
         checked_tables: dict[str, bool] = {}
         question_words = {word.casefold() for word in re.findall(r"[^\W_]+", question)}
+        lang = language.load()  # the list is ordered by likeness to the words that may name a figure, not by grammar words
+        typed = {w for w in question_words - {w.casefold() for w in (*lang.filler_words, *lang.months)} if not w.isdigit()}
         for position, spec in enumerate(cat.metrics):
             built = mb.build(spec, cat.model, declared=cat.parameters, overrides=cat.parameters, source_id=cat.source_id,
                              row_filter=lambda table: self._gate.row_filter(principal_id, f"{cat.source_id}/{table.replace('.', '/')}"))
@@ -670,7 +674,7 @@ class AnswerEngine:
             overlap = max((len({word.casefold() for word in re.findall(r"[^\W_]+", alias)} & question_words)
                            for alias in aliases), default=0)
             similarity = max((difflib.SequenceMatcher(None, question_word, alias_word.casefold()).ratio()
-                              for question_word in question_words
+                              for question_word in typed
                               for alias in aliases
                               for alias_word in re.findall(r"[^\W_]+", alias)), default=0.0)
             visible.append((-overlap, -similarity, position, spec))
@@ -1036,6 +1040,9 @@ class AnswerEngine:
         if len(today_spans) > 1:
             raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
         call.today_requested = bool(today_spans)
+        part = self._part_of_period(language.blank(question, spans))
+        if part is not None:  # "the last week of March": never the whole month, and the true reason
+            raise _Stop(self._not_understood(kind, part[0]))
         found, period_spans = self._period_in(language.blank(question, spans + today_spans), kind)
         call.read_periods = [(start, end) for start, end in period_spans if self._names_day_or_quarter(question[start:end])]
         spans += period_spans
@@ -1149,13 +1156,25 @@ class AnswerEngine:
                 if applied:
                     taken.append((applied.start(), start))
                 if re.search(rf"\b(?:{exclusion})\s+(?:(?:{article})\s+)?$", question[:start], re.IGNORECASE):
-                    raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))  # "excluding Tier1" is not built in G4
+                    left = re.findall(rf"(?<![\w-])(?:{exclusion})(?![\w-])", question[:start], re.IGNORECASE)
+                    raise _Stop(self._not_understood(kind, left[-1]))  # "excluding Tier1" is not built in G4
                 values = per_dimension.setdefault(dimension, [])
                 if value not in values:
                     values.append(value)
         if any(len(values) > 1 for values in per_dimension.values()):
             raise _Stop(Answer(kind, message_id=MSG_BREAKDOWN))  # two groups of one dimension: one group at a time
         return {dimension: values[0] for dimension, values in per_dimension.items()}, taken
+
+    def _part_of_period(self, text: str) -> re.Match[str] | None:
+        """A part of a month ("last week of March", "end of May"): a wording that is not read yet."""
+        lang = language.load()
+        parts = lang.alternatives(self._service.engine_setting("answer", "period_part_words"))
+        units = lang.alternatives(lang.relative_units)
+        return re.search(rf"(?<![\w-])(?:{parts})(?:\s+(?:{parts}|{units}))*\s+(?:{lang.alternatives(lang.describing_words)})\s+"
+                         rf"(?:{lang.alternatives(lang.months)})(?![\w-])", text, re.IGNORECASE)
+
+    def _not_understood(self, kind: str, words: str) -> Answer:
+        return Answer(kind, message_id=av.MSG_REFUSED, message=get_message(MSG_NOT_UNDERSTOOD, words=self._clean(words)))
 
     def _period_in(self, text: str, kind: str) -> tuple[tuple[_dt.date, _dt.date] | None, list[tuple[int, int]]]:
         """(the period the question states, where it stands). `text` is the question with the parameters and everything the catalogue
@@ -1196,7 +1215,7 @@ class AnswerEngine:
             day_text = parts[1] if month_first else parts[0]
             year_text = parts[2]
             if year_text is None:
-                raise refuse
+                raise _Stop(Answer(kind, message_id=av.MSG_REFUSED, message=get_message(MSG_NO_YEAR, words=self._clean(match.group(0)))))
             try:
                 named_days.append(_dt.date(int(year_text), lang.months.index(month_name.casefold()) + 1, int(day_text)))
             except ValueError:
