@@ -150,24 +150,25 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         '<form method="post" action="/admin/sources/build">{}<button>{}</button></form>'.format(
             csrf, t("UI-SOURCE-BUILD-START")) if connections else "<p>{}</p>".format(t("UI-SOURCE-BUILD-NEEDS-CONNECTION")))
     progress = progress_html(state, messages, csrf_token, poll_seconds=progress_poll_sec)
-    return (
-        '<h1>{}</h1><p>{}</p>'
-        '<section><h2>{} {}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div></section>'
-        '<section><h2>{} {}</h2><p>{}</p><p>{}</p><form method="get" action="/admin/sources">'
+    choose = ("<p>{}</p>".format(cannot_choose) if not connections else (
+        '<p>{}</p><form method="get" action="/admin/sources">'
         '<label for="table-connection">{}</label><select id="table-connection" name="connection">{}</select>'
         '<label for="table-search">{}</label><input id="table-search" name="search" type="search" value="{}">'
         '<button>{}</button></form><p>{}</p><form method="post" action="/admin/sources/choice">{}'
-        '<input type="hidden" name="id" value="{}">{}<button>{}</button></form>{} {} {} {}{}'
-        '</section><section><h2>{} {}</h2><p>{}</p>{}<div>{}</div>{}</section>'
+        '<input type="hidden" name="id" value="{}">{}<button>{}</button></form>{} {} {} {}{}').format(
+            t("UI-SOURCE-STATUS-CHOOSE"), t("UI-SOURCE-CONNECTION-TO-USE"), connection_options, t("UI-SOURCE-SEARCH"),
+            escape(search), t("UI-SOURCE-SEARCH-BUTTON"), choice_count, csrf, escape(selected_connection), table_rows,
+            t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
+            '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
+    return (
+        '<h1>{}</h1><p>{}</p>'
+        '<section><h2>{} {}</h2><p>{}</p>{}<div>{}</div><div id="connect">{}</div></section>'
+        '<section><h2>{} {}</h2>{}</section><section><h2>{} {}</h2><p>{}</p>{}<div>{}</div>{}</section>'
         '<section><h2>{} {}</h2><p><a href="/admin/data">{}</a></p><p>{}</p><p>{}</p><p>{}</p></section>{}'
     ).format(
         t("UI-SOURCES-PAGE"), t("UI-SOURCE-ONE-DATABASE"),
         t("UI-SOURCE-STEP-1"), t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"), step_messages, "".join(cards), connect,
-        t("UI-SOURCE-STEP-2"), t("UI-SOURCE-STEP-CHOOSE"), t("UI-SOURCE-STATUS-CHOOSE"), cannot_choose,
-        t("UI-SOURCE-CONNECTION-TO-USE"), connection_options, t("UI-SOURCE-SEARCH"), escape(search), t("UI-SOURCE-SEARCH-BUTTON"),
-        choice_count, csrf, escape(selected_connection), table_rows, t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link,
-        select_all, select_none,
-        '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else "",
+        t("UI-SOURCE-STEP-2"), t("UI-SOURCE-STEP-CHOOSE"), choose,
         t("UI-SOURCE-STEP-3"), t("UI-SOURCE-STEP-BUILD"), t("UI-SOURCE-BUILD-USES-ACTIVE"), build_reason,
         progress + ('<script src="/static/htmx.min.js" defer></script>' if running else ""), build_actions,
         t("UI-SOURCE-STEP-4"), t("UI-SOURCE-STEP-CONFIRM"), t("UI-ADMIN-DATA"),

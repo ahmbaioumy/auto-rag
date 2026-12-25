@@ -716,7 +716,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                   if not transcript and not getattr(answers, "connected", True) else "")
         return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + sidebar +
                 '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + notice + '<div id="answer">' + "".join(transcript) +
-                '</div><p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>' + composer + '</section></div>' + script)
+                '</div>' + ('' if notice else '<p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>') + composer + '</section></div>' + script)
 
     @app.get("/chat")
     async def chat_page(request: Request) -> Response:
