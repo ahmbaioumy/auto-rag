@@ -21,7 +21,7 @@ from autorag import app_main
 from autorag.engine import ai_path
 from autorag.engine.config import ConfigService
 
-_TEN = (1, 2, 3, 6, 9, 10, 11, 14, 15, 18)  # total, average, share, quarter, one shop, by shop, latest day, stock, no right, no data
+_TEN = (1, 2, 3, 5, 6, 9, 10, 11, 14, 18)  # total, average, share, month, quarter, one shop, by shop, latest day, stock, no data
 _WITH_AI, _WITHOUT_AI = "Answered with AI", "Answered without AI"
 
 
@@ -71,7 +71,8 @@ def _model_records(ab: ModuleType, root: Path, svc: ConfigService, out: Path) ->
                                               encoding="utf-8")
 
 
-def prove(ab: ModuleType, admin, user, url: str, database: Path, asked: list[dict], out: Path, work: Path, switch: Path) -> None:
+def prove(ab: ModuleType, admin, user, url: str, database: Path, asked: list[dict], out: Path, work: Path, switch: Path,
+          password: str) -> None:
     """`ab`: the running askback_real module (its checks and lines are the run's result)."""
     demo, rs = ab.demo, ab.rs
     deadline = time.monotonic() + float(os.environ.get("AI_PROOF_SECONDS", "") or "inf")
@@ -85,6 +86,18 @@ def prove(ab: ModuleType, admin, user, url: str, database: Path, asked: list[dic
     body = admin.inner_text("body")
     ab.check("Status: Ready" in body, f"the model {name} is chosen and tested on the admin page "
                                       f"({time.monotonic() - began:.1f} s) | {body[body.find('Status:'):][:300]}")
+    # The AI loop asks for the right on the whole source (with table rights only it refuses with MSG-ACL-01 before any model
+    # call), so the administrator ticks the source for this role. That right covers every table, staff pay included: the
+    # no-right question is not part of this pass.
+    admin.goto(url + "/admin/users")
+    rights = admin.locator(f"form[action='/admin/rights']:has(input[name=role][value='{ab.data.ROLE}'])")
+    rights.locator(f"input[name='r:{ab.data.SOURCE_ID}']").check()
+    with admin.expect_navigation():
+        rights.locator("button[type=submit]").click()
+    user.goto(url + "/chat")
+    if "/login" in user.url:
+        demo.sign_in(user, url, rs.PLAIN_USER, password)
+    ab.say(f"RIGHTS the role now has the whole source {ab.data.SOURCE_ID}")
     by_number = {q["number"]: q for q in asked}
     items = [dict(by_number[n], label=f"Q{n:02d}") for n in _TEN]
     items += [{"label": label, "text": text, "left_out": value} for label, text, value in _left_out_questions(database)]

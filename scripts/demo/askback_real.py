@@ -309,7 +309,8 @@ def run(out: Path, ai_on: bool = False, ai_model: bool = False) -> None:
                 import ai_proof
 
                 switch = work / ("settings.yaml" + ai_proof.options_suffix())
-                steps = (lambda: ai_proof.prove(sys.modules[__name__], admin, user, url, database, asked, out, work, switch),)
+                steps = (lambda: ai_proof.prove(sys.modules[__name__], admin, user, url, database, asked, out, work, switch,
+                                                passwords["chosen"]),)
             for step in steps:
                 try:
                     step()
