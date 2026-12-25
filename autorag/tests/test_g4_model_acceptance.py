@@ -999,6 +999,15 @@ class NoSilentOtherWayTests(unittest.TestCase):
         self.assertTrue(_asked(build, "depot_ext_id"))
 
 
+class NamePointerTests(unittest.TestCase):
+    def test_what_a_column_name_points_at(self) -> None:
+        keys = {"depot_id"}
+        for column in ("depot_id", "home_depot_id"):
+            self.assertTrue(je.points_at(column, "depot", "depot_id", keys), column)
+        for column, parent in (("depot_id", "shift"), ("note", "depot"), ("name", "depot")):
+            self.assertFalse(je.points_at(column, parent, "name" if column == "name" else "depot_id", set()), (column, parent))
+
+
 class HiddenColumnLinkTests(unittest.TestCase):
     """A column hidden only for how its values look: its link is offered to the admin alone and, after yes, only joins."""
 
