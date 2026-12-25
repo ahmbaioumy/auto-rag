@@ -1,0 +1,40 @@
+pending_clarification_ttl_sec:
+  default: 300
+  recommended: 300
+  range: [30, 1800]
+  topic: AI model
+inline_catalogue_limit:
+  default: 40
+  recommended: 40
+  range: [0, 200]
+  topic: AI model
+malformed_output_retries:
+  default: 1
+  recommended: 1
+  range: [0, 2]
+  topic: AI model
+find_plan_limit:
+  default: 8
+  recommended: 8
+  range: [1, 40]
+  topic: AI model
+clarification_choices_max:
+  default: 4
+  recommended: 4
+  range: [2, 4]
+  topic: AI model
+source_quote_max_chars:
+  default: 300
+  recommended: 300
+  range: [40, 2000]
+  topic: AI model
+gap_names_max:
+  default: 10
+  recommended: 10
+  range: [1, 100]
+  topic: AI model
+remarks_max:
+  default: 2
+  recommended: 2
+  range: [0, 5]
+  topic: AI model

@@ -1,0 +1,2 @@
+# Snapshot file list for ci/loop-speed-1 (from loop-rights-src 9f41eb0aa2ba4cf288412e3395ebdcd357dfe546)
+ALL
