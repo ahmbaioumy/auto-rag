@@ -1,0 +1,164 @@
+"""askback3 (Sol 1-6): a name that two figures carry never gives a number for one of them; buttons need their rights.
+Invented pair: gross sales (SUM(possible) = 150) and net sales (SUM(talk) = 1230), both named "Total sales", loaded the way the
+app loads a pack (the shared name is taken from both). `sales` is a third figure whose shorter name stands inside it."""
+
+from __future__ import annotations
+
+import html
+import unittest
+
+from autorag import app_main
+from autorag.engine import metric_builder as mb
+from autorag.engine import policy_gate as pg
+from autorag.tests import test_askback_pages as tp
+
+_PACK = {"kpis": [{"id": "SALES_GROSS", "name": "Total sales (gross)", "formula": "SUM(possible)", "unit": "count"},
+                  {"id": "SALES_NET", "name": "Total sales (net)", "formula": "SUM(talk)", "unit": "count"}],
+         "glossary": [{"kpi": "SALES_GROSS", "term": "Gross sales"}, {"kpi": "SALES_NET", "term": "Net sales"}]}
+_PAIR = mb.load_metrics(_PACK, ("SALES_GROSS", "SALES_NET"))
+_OTHER = (mb.MetricSpec("ANY", "v", "SUM(points)", None, ("sales",), "count", "Sales"),
+          mb.MetricSpec("UNITS", "v", "SUM(points)", None, ("units sold",), "count", "Units sold"))
+_ASK = "What is total sales in December 2026?"
+_BOTH = ["What is Gross sales in December 2026?", "What is Net sales in December 2026?"]
+
+
+_PAY = mb.MetricSpec("PAY", "v", "SUM(talk)", None, ("staff pay",), "count", "Staff pay")
+
+
+def _chat(case: unittest.TestCase, extra: tuple = (*_PAIR, *_OTHER)) -> tp._Chat:
+    return tp._Chat(case, tp._world(case, extra))
+
+
+class _App:
+    """The app's own answer service (its release records and checks) between the page and the engine."""
+
+    def __init__(self, world: object, user: str) -> None:
+        self.world, self.user = world, user
+        self.app = app_main.Answers(world.engine, None, world.gate)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.app, name)
+
+    def ask(self, principal_id: str, conversation_id: str, question: str) -> object:
+        return self.app.ask(self.user, conversation_id, question)
+
+    def can_release(self, principal_id: str, answer: object) -> bool:
+        return self.app.can_release(self.user, answer)
+
+
+def _released(case: unittest.TestCase, extra: tuple) -> tp._Chat:
+    chat = _chat(case, extra)
+    service = _App(chat.answers.world, "ann")
+    chat.answers.ask, chat.answers.can_release = service.ask, service.can_release
+    return chat
+
+
+def _deny(chat: tp._Chat) -> None:
+    policy = chat.answers.world.policy
+    policy.change(rules=(*policy.state.rules, pg.Rule("analyst", "src/obs/talk", pg.Effect.DENY)))
+
+
+def _reload(chat: tp._Chat) -> str:
+    return html.unescape(chat.client.get("/chat", params={"conversation_id": chat.conversation}).text)
+
+
+class SharedName(unittest.TestCase):
+    def _asked(self, chat: tp._Chat, card: str) -> None:
+        self.assertFalse(tp._number(chat), card)
+        self.assertIn("more than one figure", card)
+
+    def test_the_third_question_in_a_row_gets_no_number(self) -> None:
+        chat = _chat(self)
+        for _ in range(3):
+            self._asked(chat, chat.ask(_ASK))
+        self.assertEqual(chat.buttons(), [])
+
+    def test_both_are_offered_and_only_the_click_gives_a_number(self) -> None:
+        chat = _chat(self)
+        self._asked(chat, chat.ask(_ASK))
+        self.assertEqual([value for value, _ in chat.buttons()][:-1], _BOTH)
+        chat.ask(_BOTH[1])
+        self.assertIn("1230", chat.answers.out.text.replace(",", ""))
+
+    def test_without_ask_back_the_engine_itself_refuses(self) -> None:
+        world = tp._world(self, (*_PAIR, *_OTHER))
+        out = world.engine._once(_ASK, "ann", None, (), None, False)[0]  # noqa: SLF001 - one answer without the dialog
+        self.assertEqual(out.message_id, "MSG-SEM-94")
+        same = tuple(mb.MetricSpec(i, "v", f, None, ("total sales",), "count", "Total sales")
+                     for i, f in (("G", "SUM(possible)"), ("N", "SUM(talk)")))
+        out = tp._world(self, same).engine._once(_ASK, "ann", None, (), None, False)[0]  # noqa: SLF001
+        self.assertEqual(out.message_id, "MSG-SEM-94")
+
+    def test_more_figures_than_choices_is_refused(self) -> None:
+        same = tuple(mb.MetricSpec(f"N{n}", "v", "SUM(points)", None, ("total sales", f"kind {word}"), "count", "Total sales")
+                     for n, word in enumerate(("red", "blue", "green", "black")))
+        chat = _chat(self, same)
+        self._asked(chat, chat.ask(_ASK))
+        self.assertEqual(chat.buttons(), [])
+
+    def test_a_corrected_typing_mistake_is_asked(self) -> None:
+        chat = _chat(self)
+        card = chat.ask("What is totl sales in December 2026?")
+        self._asked(chat, card)
+        self.assertIn("i read 'totl sales' as total sales.", card.casefold())
+        self.assertEqual([value for value, _ in chat.buttons()][:-1], _BOTH)
+
+    def test_two_figures_in_one_question(self) -> None:
+        chat = _chat(self)
+        self._asked(chat, chat.ask("What is total sales and units sold in December 2026?"))
+        self.assertEqual(len(chat.buttons()), 3)
+        self.assertTrue(all("units sold" in value for value, _ in chat.buttons()[:-1]), chat.buttons())
+
+
+class ButtonRights(unittest.TestCase):
+    def test_after_a_right_is_taken_away_the_reload_shows_no_such_button(self) -> None:
+        chat = _released(self, (tp._SHOP[0], _PAY))  # the list that "Change" shows says nothing but "Which one did you mean?"
+        chat.ask("What is totl sales in December 2026?")
+        self.assertIn("staff pay", chat.ask("Change"))
+        self.assertIn("staff pay", _reload(chat))
+        _deny(chat)
+        self.assertNotIn("staff pay", _reload(chat))
+
+    def test_change_checks_the_rights_again(self) -> None:
+        chat = _chat(self, (tp._SHOP[0], _PAY))
+        chat.ask("What is totl sales in December 2026?")
+        self.assertEqual([label for _, label in chat.buttons()], ["Change"])
+        _deny(chat)
+        card = chat.ask("Change")
+        self.assertNotIn("staff pay", card.casefold())
+
+
+class Reads(unittest.TestCase):
+    def test_a_forbidden_namesake_causes_no_extra_read(self) -> None:
+        gross = mb.MetricSpec("A_GROSS", "v", "SUM(possible)", None, ("total sales",), "count", "Total sales")
+        net = mb.MetricSpec("B_NET", "v", "SUM(talk)", None, ("total sales",), "count", "Total sales")
+        seen = []
+        for extra in ((gross,), (gross, net)):
+            chat = _chat(self, extra)
+            _deny(chat)
+            world, reads = chat.answers.world, []
+            real = world.engine._ask_back._members  # noqa: SLF001
+            world.engine._ask_back._members = lambda who, _r=real, _n=reads: (_n.append(who), _r(who))[1]  # noqa: SLF001
+            chat.ask(_ASK)
+            seen.append((len(reads), len(world.sql), chat.answers.out.text))
+        self.assertEqual(seen[0], seen[1])
+
+
+class Explanation(unittest.TestCase):
+    def test_the_note_stands_in_how_i_got_this_too(self) -> None:
+        chat = _chat(self, tp._SHOP)
+        card = chat.ask("What is totl sales in December 2026?")
+        self.assertIn("I read 'totl sales' as total sales.", card.split("How I got this", 1)[1])
+
+    def test_with_no_other_figure_there_is_no_change_and_no_promise_of_it(self) -> None:
+        chat = _chat(self, tp._SHOP[:1])
+        policy = chat.answers.world.policy
+        policy.change(rules=(*policy.state.rules, *(pg.Rule("analyst", f"src/obs/{c}", pg.Effect.DENY)
+                                                    for c in ("talk", "answered", "possible"))))
+        world_card = chat.ask("What is totl sales in December 2026?")
+        self.assertEqual(chat.buttons(), [])
+        self.assertNotIn("Change", world_card)
+
+
+if __name__ == "__main__":
+    unittest.main()
