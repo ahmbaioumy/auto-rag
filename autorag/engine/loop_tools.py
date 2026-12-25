@@ -1,13 +1,14 @@
 """Model-led loop: the read-only tools, named periods and result cells (LOOP-SPEC 1, 4, 5; PLAN-V3 a, f, i, l, m).
 
 The model passes ids only (measure, dimension, member from the catalogue the principal may see, named periods); it never writes SQL.
-Every tool runs on the SAME AnswerEngine object as the fixed path: the principal and the pinned generation come from the server
-session (`ToolSession`), plans come from `metric_builder.build` with the principal's row rule, rights are checked by the policy gate,
-freshness by the G5 handoff, and every result row goes through THE release (`AnswerEngine._release` = `release_result`). One audit
-event per tool call (catalogue ids and outcome only: no values, no member text, no model thoughts).
+Every tool runs on the SAME AnswerEngine object as the fixed path (principal and pinned generation from the server session,
+`ToolSession`). onecore O1: every figure comes from THE calculation core, `AnswerEngine.figures`, with all guards of the calculated
+path (rights, row rules, rows up to today, unsafe formulas, stock coverage, partial data, empty versus 0, latest rule on the
+user's ORIGINAL question, release). This module never reads data and never builds a query (test_one_core.py). One audit event per
+tool call (catalogue ids and outcome only: no values, no member text, no model thoughts).
 
-Missing data is never 0: an empty or zero value is checked against the rows the principal may see for the period (no rows = no data,
-or the access refusal under a row rule); rows in scope with an empty value = not defined (a zero denominator).
+Missing data is never 0: the core says "no data" (MSG-SEM-15) and the cell is NO DATA; any other refusal of the core reaches
+the model as a tool error with its true reason, never a figure.
 """
 
 from __future__ import annotations
