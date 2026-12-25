@@ -189,6 +189,11 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
 def main(out_dir: str) -> int:
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    from autorag.engine.config import ConfigService
+
+    base = str(ConfigService().engine_setting("discovery_report", "default_base_env"))
+    if os.environ.get(base):  # the browser stays where it was installed although each database gets an app folder of its own
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(os.environ[base]) / "ms-playwright"))
     data = Path(tempfile.mkdtemp(prefix="links_data_", dir=os.environ.get("RUNNER_TEMP") or None))
     make_wide(data / "wide.sqlite")
 
