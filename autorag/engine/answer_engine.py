@@ -103,6 +103,7 @@ _NOTE_IDS = {
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
+    "stock_by_date_refused": MSG_STOCK_BY_DATE,  # AI loop: the split was refused, the answer says so
     # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
     "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
     **ai_reasons.NOTE_IDS,  # ai-wire W1: the AI was not used, and why (one line)

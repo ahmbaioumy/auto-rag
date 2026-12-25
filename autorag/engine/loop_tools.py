@@ -676,6 +676,8 @@ class Toolbox:
                 raise FinalRefusal(refused) from None
             if refused.message_id == mg.MSG_CANNOT_PLAN:  # the builder's own words may carry names: never to the model
                 raise ToolError(WHY_CANNOT_PLAN) from None
+            if refused.message_id == ae.MSG_STOCK_BY_DATE:  # the model may answer without the split: the answer says so
+                self.s.core_notes.append(ae.AnswerNote("stock_by_date_refused", (), ae.MSG_STOCK_BY_DATE))
             why = str(refused.message_id or WHY_CANNOT_PLAN)
             raise ToolError(why, refused.message or _message(MSG_TOOL, why=why)) from None
         except ValueError as error:  # the builder or the SQL guard: its words may carry names, none of them reach the model

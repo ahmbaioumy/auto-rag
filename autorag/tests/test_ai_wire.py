@@ -662,6 +662,19 @@ class CoreParityMore(unittest.TestCase):
         else:
             self.assertEqual(led.text, calculated.text)
 
+    def test_too_many_rows_with_an_empty_input_give_no_ai_ratio(self) -> None:
+        wire = Wire(self, step("query", measure="QA", period="2026-12-01"), step("finish", text="{r1.1}"),
+                    step("finish", text="{r1.1}"))
+        conn = sqlite3.connect(wire.world.store_root_db)
+        conn.execute("INSERT INTO obs VALUES (?, ?, ?, ?, ?, ?)", ("R9", "2026-12-01", "East", 1, None, 40))
+        conn.commit()
+        conn.close()
+        question = "What is the QA score on 2026-12-01?"
+        calculated = wire.ask(question, conversation="calc", without_ai=True)
+        led = wire.ask(question, conversation="ai")
+        self.assertIsNotNone(calculated.message_id, calculated.text)
+        self.assertNotIn("%", led.text, (calculated.message_id, led.text, led.message_id))
+
     def test_this_month_never_counts_a_date_after_today(self) -> None:
         later = _TODAY + datetime.timedelta(days=2)
         wire = Wire(self, step("query", measure="ANSWERED", period="this month"), step("finish", text="{r1.1}"))
@@ -714,6 +727,14 @@ class CoreStockParity(unittest.TestCase):
         self.assertIn("145", led.text)
         own = {note.message_id for note in calculated.answer_notes if note.kind != "ai_without"}
         self.assertLessEqual(own, {note.message_id for note in led.answer_notes}, led.note_texts)
+
+    def test_a_refused_split_by_a_date_column_is_said_in_the_answer(self) -> None:
+        _calculated, led = self._ask(
+            self._FULL, "Show balance by snapshot in December 2026",
+            step("breakdown", measure="BAL", dimension="snapshot", period="2026-12"),
+            step("query", measure="BAL", period="2026-12"), step("finish", text="{r2.1}"), by_date=True)
+        self.assertGreater(led.ai_steps, 0, (led.text, led.message_id))
+        self.assertIn(get_message("MSG-SEM-46"), led.note_texts, (led.text, led.note_texts))
 
     def test_a_stock_by_a_date_column_gives_no_figure_per_date(self) -> None:
         calculated, led = self._ask(
