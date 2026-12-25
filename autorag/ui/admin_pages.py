@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from autorag.engine.auth_session import AuthError
-from autorag.ui import columns_view
+from autorag.ui import columns_view, links_view
 from autorag.ui.csv_import import preview_users_csv
 from autorag.ui.server import _error_response, _escape, _post_is_same_origin, _request_form, _text, _ui_setting
 
@@ -172,6 +172,14 @@ def _columns_body(ctx: AdminContext, request: Request, principal: str) -> str:
         search_from=int(service.engine_setting("generated_measures", "search_from")), search=params.get("q", ""))
 
 
+def _links_body(ctx: AdminContext, request: Request) -> str:
+    notice = ""
+    if request.query_params.get("link") == "1":
+        notice = '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-LINKS-SAVED"))
+    return notice + links_view.links_section(ctx.knowledge.links(), lambda key, **values: _text(ctx.config, key, **values),
+                                             _hidden("csrf_token", request.cookies.get("csrf", "")))
+
+
 def _doubtful(ctx: AdminContext, request: Request, review: dict[str, Any]) -> str:
     """Pack bindings without name, type and value evidence: each with its own button."""
     return "".join('<p class="notice">{}</p>{}'.format(
@@ -190,7 +198,7 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
                         for number, path in enumerate(review["undecided"], 1))
     if undecided:  # not part of the button: these stay hidden from users and from the AI
         undecided = "<h2>{}</h2><p>{}</p><ul>{}</ul>".format(_t(ctx, "UI-ADMIN-DECIDE"), _t(ctx, "UI-ADMIN-DECIDE-WHY"), undecided)
-    listed = _columns_body(ctx, request, principal)
+    listed = _links_body(ctx, request) + _columns_body(ctx, request, principal)
     doubtful = _doubtful(ctx, request, review)
     if not (review["open"] and (review["columns"] or review["bindings"])):
         return "<h1>{}</h1><p>{}</p>{}{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _t(ctx, "UI-ADMIN-DATA-NOTHING"), undecided, doubtful, listed)
@@ -403,6 +411,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         outcome, action, target, back = await run_in_threadpool(change, admin, data)
         if outcome != "saved":
             return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED" if outcome.startswith("MSG-") else outcome, 409)
+        target = target or str(ctx.knowledge.source_id)
         ctx.auth.audit_admin_action(admin, action, target)
         return done(ctx, token, back)
 
@@ -428,6 +437,24 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     @app.post("/admin/data/recommended")
     async def admin_data_recommended(request: Request) -> Response:
         return await column_change(request, all_recommended)
+
+    def one_link(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
+        reference, choice = data.get("reference", ""), data.get("choice", "")
+        outcome = ctx.knowledge.choose_link(reference, choice, data.get("generation", ""))
+        return outcome, "link_" + choice, reference, "/admin/data?link=1#links"
+
+    def one_way(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
+        subject = data.get("subject", "")
+        outcome = ctx.knowledge.choose_way(subject, data.get("choice", ""), data.get("generation", ""))
+        return outcome, "usual_way", subject, "/admin/data?link=1#links"
+
+    @app.post("/admin/data/link")
+    async def admin_data_link(request: Request) -> Response:
+        return await column_change(request, one_link)
+
+    @app.post("/admin/data/way")
+    async def admin_data_way(request: Request) -> Response:
+        return await column_change(request, one_way)
 
     @app.post("/admin/data/binding")
     async def admin_data_binding(request: Request) -> Response:

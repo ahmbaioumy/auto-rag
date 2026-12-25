@@ -91,6 +91,7 @@ MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every 
 MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
+MSG_USUAL_WAY = "MSG-SEM-110"  # {start} {way}: the way between two tables the administrator chose as the usual one
 # note kind -> its text
 _NOTE_IDS = {
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
@@ -103,7 +104,7 @@ _NOTE_IDS = {
     "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     mg.REASON_WITHOUT_PARTNER: MSG_ROWS_WITHOUT_PARENT, mg.REASON_WITHOUT_VALUE: MSG_ROWS_WITHOUT_PARENT,
-    mg.REASON_LINK_FOUND: MSG_FOUND_LINK,
+    mg.REASON_LINK_FOUND: MSG_FOUND_LINK, mg.REASON_USUAL_WAY: MSG_USUAL_WAY,
     # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
     "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
     "definition": "MEA-DEF-NOTE",  # run-measures G2: the definition in words of a figure the Build made itself
@@ -288,7 +289,9 @@ def _link_answer_notes(builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> list
             parent, _, count = parent.partition(":")
             if not arrow or child in private:
                 continue
-            if kind == mg.REASON_LINK_FOUND:
+            if kind == mg.REASON_USUAL_WAY:
+                out.append(AnswerNote(kind, (("start", child), ("way", parent)), MSG_USUAL_WAY))
+            elif kind == mg.REASON_LINK_FOUND:
                 out.append(AnswerNote(kind, (("link", f"{child} -> {parent}"),), MSG_FOUND_LINK))
             elif kind in (mg.REASON_WITHOUT_PARTNER, mg.REASON_WITHOUT_VALUE) and count:
                 out.append(AnswerNote(kind, (("n", int(count)), ("parent", parent)), MSG_ROWS_WITHOUT_PARENT))

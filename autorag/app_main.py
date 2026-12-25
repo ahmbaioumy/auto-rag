@@ -36,6 +36,7 @@ from autorag.engine import discovery
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_refresh as kref
+from autorag.engine import metric_guards as mg
 from autorag.engine import pack_validator
 from autorag.engine import source_review as src_review
 from autorag.engine.audit import AuditStore
@@ -572,10 +573,69 @@ class AdminKnowledge:
                   "columns": {**(accepted.get("columns") or {}), path: kref.TAG_PUBLIC}}
         kb.republish(self.store, generation, add_items=[src_review.review_item(review)])
 
-    def recommended(self, *, by: str) -> int | str:
-        """"Use the recommended choices": the number confirmed, or a message id."""
+    def links(self) -> dict[str, Any]:
+        """The "How your tables belong together" list: every link with the one state the answer model itself gives it, and the
+        places where two certain ways exist. Names, states and shares only; a hidden column name is in no entry."""
+        generation = self.store.active_generation()
+        out: dict[str, Any] = {"generation": generation or 0, "links": [], "ways": []}
+        if generation is None or kb.read_structure(self.store, generation, self.source_id) is None:
+            return out
+        build = self._build()
+        hidden = kb.read_hidden_names(self.store, generation)
+        shown = lambda column: "" if not column or src_review.redacted(column, hidden) else column  # noqa: E731
+        for state in build.link_states:
+            out["links"].append({
+                "reference": km.sha256_hex(state.subject), "state": state.state, "why": state.why,
+                "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
+                "parent_column": shown(state.parent_column), "can_accept": state.can_accept, "clear": state.clear,
+                "percent": None if state.share is None else int(state.share * 100)})  # rounded down: never more than measured
+        chosen = {f"{start}>{goal}": key for start, goal, key in build.model.usual_ways}
+        for start, goal, paths in mg.usual_way_questions(build.model):
+            subject = f"{start}>{goal}"
+            out["ways"].append({"subject": subject, "start": start, "goal": goal, "chosen": chosen.get(subject, ""), "options": [
+                {"key": mg.way_key(path), "path": [{"child": k.child_table, "parent": k.parent_table,
+                                                    "child_column": "" if k.private else shown(k.child_column)} for k in path]}
+                for path in paths]})
+        return out
+
+    def _current(self, generation: str) -> bool:
+        return generation == str(self.store.active_generation())
+
+    def choose_link(self, reference: str, choice: str, generation: str) -> str:
+        """Yes or No on one link: "saved", "UI-LINKS-CHANGED" (read the page again) or a message id; nothing else stores."""
+        if not self._current(generation) or choice not in (am.ACCEPT, am.REJECT):
+            return "UI-LINKS-CHANGED"
         try:
-            return len(gm.confirm_all_clear(self.store, self._build(), by=by, config_service=self._svc))
+            state = next((s for s in self._build().link_states if km.sha256_hex(s.subject) == reference), None)
+            if state is None or (choice == am.ACCEPT and not state.can_accept):
+                return "UI-LINKS-CHANGED"
+            kb.save_confirmations(self.store, [am.Confirmation(am.Q_LINK, state.subject, choice)])
+        except StoreRefusedError as exc:
+            return exc.message_id
+        return "saved"
+
+    def choose_way(self, subject: str, choice: str, generation: str) -> str:
+        """The usual way between two tables ("" = none, the app asks again): "saved" or why not."""
+        if not self._current(generation):
+            return "UI-LINKS-CHANGED"
+        try:
+            found = next((w for w in mg.usual_way_questions(self._build().model) if f"{w[0]}>{w[1]}" == subject), None)
+            if found is None or (choice and choice not in {mg.way_key(path) for path in found[2]}):
+                return "UI-LINKS-CHANGED"
+            kb.save_confirmations(self.store, [am.Confirmation(am.Q_WAY, subject, choice)])
+        except StoreRefusedError as exc:
+            return exc.message_id
+        return "saved"
+
+    def recommended(self, *, by: str) -> int | str:
+        """"Use the recommended choices": the clear figures and the clear links in one click; the number confirmed, or a message
+        id. Doubtful and personal ones stay as they are."""
+        try:
+            figures = len(gm.confirm_all_clear(self.store, self._build(), by=by, config_service=self._svc))
+            links = [am.Confirmation(am.Q_LINK, s.subject, am.ACCEPT) for s in self._build().link_states if s.clear]
+            if links:
+                kb.save_confirmations(self.store, links)
+            return figures + len(links)
         except StoreRefusedError as exc:
             return exc.message_id
         except ValueError:

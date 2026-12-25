@@ -39,6 +39,7 @@ _WORDS = re.compile(r"\W+")
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # admin-queue kinds and reasons
 Q_LINK, Q_BINDING, Q_TIME, Q_NAME, Q_TYPE = "link", "binding", "time_column", "name", "column_type"
+Q_WAY = "usual_way"  # subject = "from table>to table", choice = metric_guards.way_key of the stretch meant
 Q_COMPLETENESS = "completeness"
 Q_ENTITY = "stock_entity"  # n9 point 7: subject = table, choice = the entity columns joined by _FIELD_JOIN
 R_ENTITY_UNPROVEN = "entity_not_proven"
@@ -373,7 +374,9 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
         admin_items.append(AdminRecord(Q_COMPLETENESS, "source", "not_confirmed",
                                        tuple(("table", table) for table in unknown_tables),
                                        ("complete_all", *unknown_tables)))
-    model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units)
+    model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units,
+                     usual_ways=tuple(sorted((*c.subject.split(">", 1), c.choice) for c in confirmations
+                                             if c.kind == Q_WAY and c.choice and ">" in c.subject)))
     fingerprint = km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
     bound = tuple(p for p in entries if p.subject in proven and any(m.id == p.subject for m in measures))
     built = {m.id for m in measures}
