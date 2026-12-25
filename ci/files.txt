@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-sqlswitch-1 (from app-sources c28b269c3c00a181ab8ceee7f75c4fb09fc32a58)
+ALL

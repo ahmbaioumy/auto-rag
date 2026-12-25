@@ -1,0 +1,290 @@
+"""The admin's one SQL Server switch (run-sqlswitch): off = refused, on = works, off again = refused, and the conditions that
+stay when it is on. No SQL Server is needed: the two calls that reach a server are replaced."""
+from __future__ import annotations
+
+import contextlib
+import secrets
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
+
+from autorag.engine import app_sources as src
+from autorag.engine import sql_connector as sc
+from autorag.engine.config import ConfigError, ConfigService, get_message
+from autorag.engine.egress_guard import EgressGuard
+
+_SWITCH = "sources.sql_server_enabled"
+_PAIRED = "sources.python_tds_enabled"
+_LOCKED = "MSG-REP-CLI-locked"
+
+
+class _Cursor:
+    def __init__(self, permissions: list[tuple[str, int]]) -> None:
+        self.permissions, self.rows = permissions, []
+
+    def execute(self, sql: str, *_args: object) -> None:
+        if sql == sc.HAS_PERMS_BY_NAME_SQL:
+            self.rows = self.permissions
+        elif sql == sc.ENCRYPT_OPTION_SQL:
+            self.rows = [("TRUE",)]
+        else:
+            self.rows = []
+
+    def fetchall(self) -> list[tuple]:
+        return list(self.rows)
+
+    def close(self) -> None:
+        pass
+
+
+class _Base(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.svc = ConfigService(user_config_path=self.folder / "settings.yaml")
+
+    def switch(self, on: bool) -> None:
+        self.svc.save(src.sql_switch_updates(self.svc, on))
+
+    def connector(self, host: str = "127.0.0.1") -> sc.ReadOnlySqlConnector:
+        return sc.ReadOnlySqlConnector.for_sql_server(
+            host=host, database="d", username="reader", password="pw", allowed_tables=["dbo.t"], port=1433,
+            tls_cafile="ca.pem", expected_hostname="localhost", config_service=self.svc,
+            egress_guard=EgressGuard.from_config(self.svc.load(), config_service=self.svc))
+
+    @contextlib.contextmanager
+    def server(self):
+        probe = sc._ProbeResult(ok=True, read_only_enforced=True, principal_checked=True)  # noqa: SLF001
+        with patch.object(sc.TdsReadOnlyExecutor, "_probe", return_value=probe), \
+                patch.object(sc.TdsReadOnlyExecutor, "_execute", return_value=[{"n": 1}]) as execute:
+            yield execute
+
+
+class SwitchTests(_Base):
+    def test_off_refused_on_works_off_again_refused(self) -> None:
+        self.assertFalse(self.svc.load().get(_SWITCH))
+        with self.assertRaises(sc.ConnectorSecurityError):
+            self.connector()
+        self.switch(True)
+        cfg = self.svc.load()
+        self.assertEqual((cfg.get(_SWITCH), cfg.get(_PAIRED), cfg.get("sources.sql_driver")), (True, True, "python-tds"))
+        with self.server() as execute:
+            connector = self.connector()
+            self.assertTrue(connector.test_connection().ok)
+            self.assertEqual(connector.execute_query("SELECT n FROM dbo.t"), [{"n": 1}])
+            self.switch(False)
+            cfg = self.svc.load()
+            self.assertEqual((cfg.get(_SWITCH), cfg.get(_PAIRED), cfg.get("sources.sql_driver")), (False, False, "pymssql"))
+            with self.assertRaises(sc.ConnectorSecurityError):
+                connector.execute_query("SELECT n FROM dbo.t")  # made while on, refused once off
+            self.assertFalse(connector.test_connection().ok)
+            self.assertEqual(execute.call_count, 1)
+            with self.assertRaises(sc.ConnectorSecurityError):
+                self.connector()
+
+    def test_switched_off_while_a_statement_runs_no_row_is_handed_on(self) -> None:
+        self.switch(True)
+        with self.server() as execute:
+            connector = self.connector()
+            connector.test_connection()
+
+            def run(*_args: object, **_kwargs: object) -> list[dict]:
+                self.switch(False)
+                return [{"n": 1}]
+
+            execute.side_effect = run
+            with self.assertRaises(sc.ConnectorSecurityError):
+                connector.execute_query("SELECT n FROM dbo.t")
+
+    def test_the_company_network_proof_stays_locked(self) -> None:
+        with self.assertRaises(ConfigError):
+            self.svc.save({"sources": {"owner_sql_02_required": False}})
+
+
+class ConditionsWithTheSwitchOnTests(_Base):
+    def setUp(self) -> None:
+        super().setUp()
+        self.switch(True)
+
+    def test_only_a_server_on_this_computer(self) -> None:
+        entry = {"id": "far", "dialect": "sql_server", "server": "10.1.2.3", "database": "d", "username": "reader"}
+        with self.assertRaises(ConfigError):
+            self.svc.save({"sources": {"sql_connections": [entry]}})
+        with self.assertRaises(sc.ConnectorSecurityError):
+            self.connector("10.1.2.3")
+        with self.assertRaises(src.SourceRefused) as caught:
+            src.knowledge_source(self.svc.load(), self.svc, audit=None, egress=None, entry=entry)  # type: ignore[arg-type]
+        self.assertEqual(caught.exception.message_id, "MSG-REP-CLI-not-local")
+
+    def test_a_local_looking_name_that_leads_elsewhere_is_never_opened(self) -> None:
+        connector = self.connector("db.localhost")
+        with patch.object(connector._egress_guard, "resolve_host_ipv4", return_value="192.168.7.9"), \
+                patch.object(sc, "LoopbackForwarder") as forwarder, patch.object(sc, "connect_tds_tls") as connect:
+            self.assertFalse(connector.test_connection().ok)
+        forwarder.assert_not_called()
+        connect.assert_not_called()
+
+    def test_an_account_that_can_write_is_refused(self) -> None:
+        for extra, expected in (([], True), ([("INSERT", 1)], False)):
+            conn = Mock()
+            conn.cursor.return_value = _Cursor([("SELECT", 1), *extra])
+            connector = self.connector()
+            with patch.object(sc.TdsReadOnlyExecutor, "_open_connection",
+                              lambda _self, _timeout, conn=conn: contextlib.nullcontext(conn)), \
+                    patch.object(sc, "get_tds_tls_protocol_version", return_value="TLSv1.2"):
+                self.assertEqual(connector.test_connection().ok, expected)
+
+    def test_the_connection_is_opened_with_tls_and_the_certificate_to_check(self) -> None:
+        connector = self.connector()
+        with patch.object(sc, "LoopbackForwarder", MagicMock()), patch.object(sc, "connect_tds_tls") as connect:
+            connector.test_connection()
+        self.assertEqual((connect.call_args.kwargs["cafile"], connect.call_args.kwargs["server_hostname"]),
+                         ("ca.pem", "localhost"))
+
+    def test_no_password_in_the_settings(self) -> None:
+        unshown = secrets.token_hex()
+        entry = {"id": "s", "dialect": "sql_server", "server": "127.0.0.1", "database": "d", "username": "reader"}
+        entry["password"] = unshown
+        with self.assertRaises(ConfigError):
+            self.svc.save({"sources": {"sql_connections": [entry]}})
+        self.assertNotIn(unshown, (self.folder / "settings.yaml").read_text(encoding="utf-8"))
+
+    def test_every_statement_goes_through_the_guard(self) -> None:
+        with self.server() as execute:
+            connector = self.connector()
+            connector.test_connection()
+            for statement in ("DELETE FROM dbo.t", "SELECT n FROM dbo.other"):
+                with self.assertRaises(Exception):
+                    connector.execute_query(statement)
+            execute.assert_not_called()
+
+
+class AnswerTests(_Base):
+    def test_no_answer_from_sql_server_while_off(self) -> None:
+        from autorag.app_main import Answers
+        from autorag.engine import answer_engine as ae
+
+        self.switch(True)
+        engine = Mock()
+        engine._connector = self.connector()
+        engine.answer.return_value = ae.Answer("answer", text="42")
+        answers = Answers(engine, None, max_records=5)
+        self.assertEqual(answers.ask("ann", "c", "q").text, "42")
+
+        def while_switching_off(*_args: object) -> ae.Answer:
+            self.switch(False)
+            return ae.Answer("answer", text="42")
+
+        engine.answer.side_effect = while_switching_off
+        during = answers.ask("ann", "c", "q")
+        engine.answer.reset_mock()
+        after = answers.ask("ann", "c", "q")
+        for out in (during, after):
+            self.assertEqual((out.kind, out.message_id, out.text), ("refused", _LOCKED, ""))
+        engine.answer.assert_not_called()
+        self.assertTrue(get_message(_LOCKED))
+
+
+class BuildTests(_Base):
+    def controller(self, **kwargs: object):
+        from autorag.ui.sources_pages import SourcesController
+
+        self.switch(True)
+        self.svc.save({"sources": {"sql_connections": [
+            {"id": "s", "dialect": "sql_server", "server": "127.0.0.1", "database": "d", "username": "reader"}]}})
+        store = MagicMock()
+        store.root = self.folder / "store"
+        store.active_generation.return_value = 1
+        controller = SourcesController(self.svc, store=store, egress=Mock(), data_root=self.folder, **kwargs)
+        return controller
+
+    def test_switched_off_during_a_build_nothing_new_is_kept(self) -> None:
+        published = Mock()
+        controller = self.controller(on_published=published)
+        controller.list_tables = Mock(return_value=[])
+
+        def build(*_args: object, **_kwargs: object) -> Mock:
+            self.switch(False)
+            return Mock()
+
+        with patch.object(sc.ReadOnlySqlConnector, "fetch_vault_secret", return_value="pw"), \
+                patch("autorag.ui.sources_pages.kb.build_knowledge", side_effect=build):
+            controller._run_build_locked()
+        self.assertEqual((controller.state()["state"], controller.state()["reason"]), ("failed", _LOCKED))
+        published.assert_not_called()
+
+    def test_off_no_build_and_no_table_list(self) -> None:
+        controller = self.controller()
+        self.switch(False)
+        with patch("autorag.ui.sources_pages.kb.build_knowledge") as build:
+            controller._run_build_locked()
+        build.assert_not_called()
+        self.assertEqual(controller.state()["reason"], _LOCKED)
+        with self.assertRaises(Exception) as caught:
+            controller.list_tables("s")
+        self.assertEqual(getattr(caught.exception, "message_id", ""), _LOCKED)
+
+    def test_the_table_list_says_that_sql_server_is_off(self) -> None:
+        from autorag.ui.sources_view import build_page
+
+        html = build_page([{"id": "s", "dialect": "sql_server"}], [], (), {"table_error": _LOCKED}, lambda key, **values: key)
+        self.assertIn(_LOCKED, html)
+        self.assertNotIn("UI-SOURCE-TABLES-FAILED", html)
+
+    def test_on_again_brings_the_read_data_back_and_off_stops_a_build(self) -> None:
+        published = Mock()
+        controller = self.controller(on_published=published)
+        with patch.object(sc.ReadOnlySqlConnector, "fetch_vault_secret", return_value="pw"):
+            controller.server_switch_changed(True)
+        published.assert_called_once()
+        controller._state["state"] = "running"
+        controller.server_switch_changed(False)
+        self.assertTrue(controller._stop.is_set())
+
+
+class SettingsRouteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from autorag.tests.test_app8_admin_users import AdminWorld
+        from autorag.ui.server import create_app
+        from autorag.ui.sources_pages import SourcesController
+
+        self.world = AdminWorld(self, confirmed=False)
+        app_world = self.world.app
+        _gate, _entry, answers = app_world.parts()
+        app = create_app(app_world.svc, app_world.auth, app_world.auth.codec, answers, admin=self.world.knowledge,
+                         sources=SourcesController(app_world.svc, store=app_world.store))
+        app.state.bound_port = 8000
+        self.world.web = app
+
+    def value(self) -> bool:
+        return self.world.app.svc.load().get(_SWITCH)
+
+    def test_only_an_admin_switches_and_it_is_audited(self) -> None:
+        from autorag.tests.test_app8_admin_users import _EVIL, _HOST, _POST
+
+        form = {"present": _SWITCH, _SWITCH: "true"}
+        anonymous = self.world.client()
+        self.assertEqual(anonymous.get("/admin/settings", headers=_HOST).headers.get("location"), "/login")
+        user = self.world.signed_in("ann")
+        self.assertEqual(user.get("/admin/settings", headers=_HOST).status_code, 403)
+        self.assertEqual(self.world.post(user, "/admin/settings", dict(form), _POST).status_code, 403)
+        admin = self.world.signed_in("ada")
+        self.assertEqual(self.world.post(admin, "/admin/settings", dict(form), _EVIL).status_code, 403)
+        self.assertFalse(self.value())
+        page = admin.get("/admin/settings", headers=_HOST).text
+        self.assertIn("Allow SQL Server connections", page)
+        self.assertNotIn(_PAIRED, page)
+        self.assertIn('href="/admin/settings"', admin.get("/admin/sources", headers=_HOST).text)
+        self.assertEqual(self.world.post(admin, "/admin/settings", dict(form), _POST).status_code, 303)
+        self.assertTrue(self.value())
+        self.assertIn("{}=on".format(_SWITCH), str(self.world.audit()))
+        self.assertNotIn('href="/admin/settings"', admin.get("/admin/sources", headers=_HOST).text)
+        self.assertEqual(self.world.post(admin, "/admin/settings", {"present": _SWITCH}, _POST).status_code, 303)
+        self.assertFalse(self.value())
+        self.assertIn("{}=off".format(_SWITCH), str(self.world.audit()))
+
+
+if __name__ == "__main__":
+    unittest.main()

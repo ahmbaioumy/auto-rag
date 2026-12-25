@@ -1,0 +1,85 @@
+/* One look for every page. Light and dark follow the system setting. Text is never under 16px; controls are 44px or more. */
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9; --surface: #ffffff; --text: #1b1d21; --muted: #525866; --line: #d9dce3; --field: #737a89;
+  --accent: #1a56b8; --on-accent: #ffffff; --soft: #e8effb; --danger: #a4262c; --danger-soft: #fdeeee; --warn-soft: #fff4d6;
+  font-family: system-ui, sans-serif; font-size: 100%; line-height: 1.5; color: var(--text); background: var(--bg);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171b; --surface: #1f2228; --text: #eceef2; --muted: #b4bac7; --line: #383d47; --field: #858d9d;
+    --accent: #8ab4f8; --on-accent: #0d1b30; --soft: #26344d; --danger: #ffb4ab; --danger-soft: #3b2224; --warn-soft: #3a3120;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 2rem; min-height: 3.75rem; padding: .5rem 1.25rem;
+  background: var(--surface); border-bottom: 1px solid var(--line); }
+header strong { font-size: 1.2rem; }
+header nav { display: flex; gap: .25rem; }
+header nav a { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 1rem; border-radius: .5rem;
+  color: var(--muted); text-decoration: none; font-weight: 600; }
+header nav a:hover { background: var(--soft); }
+header nav a[aria-current="page"] { background: var(--soft); color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
+main { max-width: 68rem; margin: 0 auto; padding: 1.25rem; }
+h1 { font-size: 1.5rem; margin: 0 0 1rem; line-height: 1.3; }
+h2 { font-size: 1.125rem; margin: 1rem 0 .5rem; }
+h3 { font-size: 1rem; }
+a { color: var(--accent); }
+.muted { color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.page.narrow { max-width: 28rem; margin: 1.5rem auto; padding: 1.5rem; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 1rem; }
+.page.wide { max-width: 46rem; margin: 0 auto; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 1rem; padding: 1rem 1.25rem; margin: 0 0 1rem; }
+.card > :first-child, .card > .sr-only + * { margin-top: 0; }
+.card > :last-child { margin-bottom: 0; }
+
+label { display: block; font-weight: 600; margin: .75rem 0 .25rem; }
+input, select, textarea { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--field);
+  border-radius: .5rem; min-height: 2.75rem; padding: .5rem .75rem; }
+input, select { display: block; width: 100%; max-width: 32rem; }
+input[type="checkbox"] { width: 1.5rem; min-height: 1.5rem; height: 1.5rem; }
+label.check { display: flex; align-items: center; gap: .5rem; }
+label.check input[type="checkbox"] { flex: none; margin: 0; }
+input[type="hidden"] { display: none; }
+.kind-choice { display: flex; flex-wrap: wrap; gap: .5rem; }
+.kind-choice .button-link:not([aria-current]) { background: var(--surface); color: var(--accent); }
+input:disabled, select:disabled { color: var(--muted); }
+input[aria-describedby$="-error"] { border-color: var(--danger); }
+p[id$="-error"] { color: var(--danger); margin: .25rem 0 0; }
+button, .button-link { display: inline-flex; align-items: center; justify-content: center; font: inherit; font-weight: 600;
+  min-height: 2.75rem; padding: .5rem 1.25rem; border: 1px solid var(--accent); border-radius: .5rem; background: var(--accent);
+  color: var(--on-accent); cursor: pointer; text-decoration: none; }
+button.secondary { background: var(--surface); color: var(--accent); }
+button:disabled { cursor: progress; background: var(--line); border-color: var(--line); color: var(--text); }
+.page form > button { width: 100%; margin-top: 1.25rem; }
+summary { min-height: 2.75rem; padding: .6rem 0; cursor: pointer; color: var(--accent); }
+
+.error-card, .send-failed { background: var(--danger-soft); border: 1px solid var(--danger); border-radius: .75rem; padding: 1rem 1.25rem; margin: 1rem 0; }
+/* after .card: a safety stop looks like a fault, not like an answer */
+.card.safety-stop { background: var(--danger-soft); border-color: var(--danger); }
+#notice .safety-stop { margin: 0 0 .5rem; }
+.error-card h1 { font-size: 1.2rem; color: var(--danger); margin-bottom: .5rem; }
+.error-card h2 { font-size: 1rem; margin: .75rem 0 0; }
+.error-card p { margin: .25rem 0; }
+.error-card button { margin-top: .75rem; background: var(--surface); color: var(--accent); }
+
+.table-scroll { overflow-x: auto; max-width: 100%; }
+table { border-collapse: collapse; width: 100%; background: var(--surface); }
+th, td { text-align: left; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
+td { font-variant-numeric: tabular-nums; }
+
+.notice { background: var(--warn-soft); border-radius: .5rem; padding: .5rem .9rem; }
+
+.setting { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; margin: 1rem 0; padding: 1rem 1.25rem; }
+.setting h3 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* the label says it */
+.setting p { margin: .25rem 0; }
+.setting dl { display: flex; flex-wrap: wrap; gap: 0 .35rem; margin: .5rem 0 0; color: var(--muted); }
+.setting dt::after { content: ":"; }
+.setting dd { margin: 0 1.25rem 0 0; }
+.setting-value { display: none; } /* the field below shows the same value */
+code, kbd, pre { font-size: 1rem; } /* browsers default these to 13px */
