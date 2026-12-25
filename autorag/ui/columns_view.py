@@ -32,8 +32,10 @@ def value_kind(type_name: str, time_types: frozenset[str], group_types: frozense
     return _KIND_KEYS[kind]
 
 
-def choice_key(choice: str, type_key: str) -> str:
-    if choice == gm.USE and type_key != _KIND_KEYS["text"]:
+def choice_key(choice: str, type_key: str, proposal_kind: str = "") -> str:
+    """The catalogue id of a choice. A key, group or other plain column is just "Use": no smallest or largest is made of it."""
+    plain = proposal_kind in (gm.P_KEY, gm.P_GROUP, gm.P_OTHER)
+    if choice == gm.USE and type_key != _KIND_KEYS["text"] and not plain:
         number = type_key in (_KIND_KEYS["whole"], _KIND_KEYS["decimal"])
         return "UI-COLUMNS-CHOICE-use-number" if number else "UI-COLUMNS-CHOICE-use"
     return "UI-COLUMNS-CHOICE-" + choice
@@ -87,13 +89,13 @@ def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], form_g
     proposal, stored = entry["proposal"], entry["choice"]
     kind = value_kind(entry["type"], time_types, group_types)
     ident = "column-{}".format(number)
-    status = (say("UI-COLUMNS-DECIDED", choice=_plain(say, choice_key(stored, kind))) if stored else say("UI-COLUMNS-WAITING"))
+    status = (say("UI-COLUMNS-DECIDED", choice=_plain(say, choice_key(stored, kind, proposal.kind))) if stored else say("UI-COLUMNS-WAITING"))
     head = ('<p><strong>{}</strong> <span class="muted">{}</span></p><p>{} {}. {}</p><p>{}</p>').format(
         escape(proposal.name), say("UI-COLUMNS-RAW", name=proposal.column), say("UI-COLUMNS-KIND"), say(kind),
         escape(proposal.reason), status)
     choices = [c for c in (gm.SUM, gm.AVG, gm.LAST, gm.USE) if c in proposal.allowed] + [gm.HIDDEN]
     selected = default_choice(proposal, stored)
-    options = "".join('<option value="{}"{}>{}</option>'.format(c, " selected" if c == selected else "", say(choice_key(c, kind)))
+    options = "".join('<option value="{}"{}>{}</option>'.format(c, " selected" if c == selected else "", say(choice_key(c, kind, proposal.kind)))
                       for c in choices)
     dates = ""
     if proposal.date_columns:

@@ -161,7 +161,7 @@ def _columns_body(ctx: AdminContext, request: Request, principal: str) -> str:
                 groups = frozenset(str(x).lower() for x in service.engine_setting("answer_model", "dimension_types"))
                 kind = columns_view.value_kind(entry["type"], types, groups)
                 saved = _t(ctx, "UI-COLUMNS-SAVED", name=proposal.name,
-                           choice=_text(service, columns_view.choice_key(entry["choice"], kind)))
+                           choice=_text(service, columns_view.choice_key(entry["choice"], kind, proposal.kind)))
     notice = '<p class="notice" role="status">{}</p>'.format(saved) if saved else ""
     if data["pack_dropped"]:
         notice += '<p class="notice">{}</p>'.format(_t(ctx, "UI-PACK-NOT-FITTING"))
