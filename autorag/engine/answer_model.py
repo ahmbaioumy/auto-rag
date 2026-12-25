@@ -273,7 +273,8 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items)
     # run-measures G1: the Build's own figures over the same usable columns, keys and links; a pack term wins on a clash
     picks = {s: c.column for (k, s), c in chosen.items() if k == Q_TIME}
-    made = gm.generate(names, usable, keys, links, confirmations, taken | _pack_words(pack), picks, config_service=config_service)
+    made = gm.generate(names, usable, keys, links, confirmations, taken | _pack_words(pack), picks, config_service=config_service,
+                       hidden_names=hidden_names)
     clash = {m.id for m in measures} | {d.id for d in dimensions}
     measures = [*measures, *(m for m in made.measures if m.id not in clash)]
     for table, column in made.time_choices.items():  # G5: a date column the admin chose in a measure decision

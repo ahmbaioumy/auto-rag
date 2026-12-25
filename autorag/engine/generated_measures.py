@@ -145,7 +145,7 @@ def _value_evidence(info: discovery.ColumnInfo) -> bool:
 
 def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mapping[tuple[str, str], discovery.ColumnInfo],
              keys: Mapping[str, list[tuple[str, ...]]], links: Sequence[mg.Link], decisions: Sequence[Any], taken: Collection[str],
-             time_picks: Mapping[str, str], *, config_service: ConfigService, source_id: str = "") -> Generated:
+             time_picks: Mapping[str, str], *, config_service: ConfigService, hidden_names: Collection[str] = ()) -> Generated:
     """`names`/`usable`/`keys`/`links`: as `answer_model.build_answer_model` computed them (only usable columns, hidden names out).
     `decisions`: the admin's Confirmations of kind "measure" (others are ignored). `taken`: normalised pack names (fields, KPI ids,
     KPI names and glossary words): a generated name or word equal to one is dropped (the pack wins). `time_picks`: plan table ->
@@ -176,14 +176,14 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
         status = next((c.name for c in info.columns if (plan, c.name) in usable and _has(c.name, settings.status_words)), None)
         row_column = _row_column(plan, info, usable, keys)
         if row_column is not None:  # G2: number of rows, answers at once
-            ident = _ident(table, _ROLE_ROWS)
+            ident = _ident(plan, _ROLE_ROWS)  # ids from the plan name: the same table name in two schemas never shares one
             definition = (_text(config_service, "MEA-DEF-ROWS-STATUS", table=table, status=status) if status
                           else _text(config_service, "MEA-DEF-ROWS", table=table)) + date_words
             measures.append(mg.Measure(ident, plan, row_column, additivity=_ADDITIVE, column_type=usable[(plan, row_column)].type_name))
             specs.append(GeneratedSpec(ident, _text(config_service, "MEA-NAME-ROWS", table=table), f"COUNT({ident})",
                                        (_text(config_service, "MEA-ALIAS-ROWS", table=table),), definition, READY, plan, row_column))
         for column in sorted({c for t, c in linked if t == plan and (t, c) in usable and (t, c) not in keyed}):
-            ident = _ident(table, column, _ROLE_KEYS)  # G2: different values of a PROVEN key (the child side of an accepted link)
+            ident = _ident(plan, column, _ROLE_KEYS)  # G2: different values of a PROVEN key (the child side of an accepted link)
             measures.append(mg.Measure(ident, plan, column, additivity=_NON_ADDITIVE, column_type=usable[(plan, column)].type_name))
             shown = _shown(config_service, "MEA-NAME-KEYS", column, table, shared)
             specs.append(GeneratedSpec(ident, shown[0], f"COUNT(DISTINCT {ident})", shown[1:],
@@ -203,7 +203,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             if decision is not None and decision.choice == HIDDEN:
                 proposals.append(_proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision))
                 continue
-            base = _ident(table, c.name)
+            base = _ident(plan, c.name)
             kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(column_info.type_name)
             confirmed = decision.choice if decision is not None and kind_ok else ""
             allowed = _allowed(c.name, settings) if number else ()
@@ -235,7 +235,8 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                 specs.append(GeneratedSpec(f"{base}_{choice}", shown[0], formula_of.format(measure_name), shown[1:], definition,
                                            state, plan, c.name))
         for c in info.columns:  # G8: hidden by the privacy rule "few values": a proposal, never used before the admin's review
-            if (plan, c.name) not in usable and c.sensitive and c.sensitive_reason == _FEW_VALUES_REASON:
+            if ((plan, c.name) not in usable and c.sensitive and c.sensitive_reason == _FEW_VALUES_REASON
+                    and not _hidden(c.name, hidden_names)):  # a hidden name is never named, not even in the admin list
                 proposals.append(Proposal(f"{plan}.{c.name}", plan, c.name, P_FEW_VALUES, "", DOUBTFUL,
                                           _text(config_service, "MEA-WHY-FEW-VALUES"), (), c.name))
     specs = _drop_taken(specs, taken)
@@ -244,6 +245,13 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
     specs = [replace(s, metric_id=_FIGURE + s.metric_id[len(_PREFIX):]) for s in specs
              if s.state == WAITING or _formula_names(s.formula) <= kept]  # figure ids never equal a measure id
     return Generated(tuple(measures), tuple(specs), tuple(sorted(proposals, key=lambda p: p.subject)), time_choices)
+
+
+def _hidden(name: str, hidden_names: Collection[str]) -> bool:
+    from autorag.engine import knowledge_model as km  # the one hidden-name rule (answer_model.usable_columns uses the same)
+
+    hidden = tuple(hidden_names)
+    return bool(hidden) and km.redact_hidden(name, hidden) != name
 
 
 def _formula_names(formula: str) -> set[str]:
@@ -360,6 +368,30 @@ def decision(subject: str, choice: str, *, by: str, table: str = "", column: str
                            column_kind=base_type(column_type), by=by, at=at)
 
 
+def current_build(store: Any, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any] | None = None,
+                  hidden_names: Sequence[str] = ()) -> Any:
+    """The answer model of the active generation exactly as the answers build it (`answer_factory.GenerationModels`: structure
+    snapshot, G5 tags with the admin's accepted review, stored admin decisions, binding proof, hidden names). None = no build yet."""
+    from autorag.engine import answer_model as am  # late imports: these modules import this one
+    from autorag.engine import knowledge_build as kb
+    from autorag.engine import source_review as sr
+
+    generation = store.active_generation()
+    if generation is None:
+        return None
+    snapshot = kb.read_structure(store, generation, source_id)
+    if snapshot is None:
+        return None
+    with store.reader_for(generation) as reader:
+        items = reader.read_items()
+    accepted = sr.accepted(items, source_id)
+    review = sr.read_reviews(store, generation).get(source_id) or {}
+    classes = sr.classes(store, generation, source_id, snapshot, accepted.get("columns"), new=frozenset(review.get(sr.NEW_KEY) or ()))
+    hidden = tuple(sorted({*hidden_names, *kb.read_hidden_names(store, generation)}))
+    return am.build_answer_model(items, snapshot, classes, pack or {}, (*sr.confirmations(accepted), *kb.confirmations_from_items(items)),
+                                 config_service=config_service, hidden_names=hidden, proof=kb.read_proof(store, generation))
+
+
 def list_proposals(build: Any) -> tuple[Proposal, ...]:
     """The admin page's list: `build` = `answer_model.build_answer_model(...)` of the active generation."""
     return tuple(getattr(build, "proposals", ()) or ())
@@ -388,7 +420,7 @@ def _column_type(build: Any, proposal: Proposal) -> str:
 
 def confirm_all_clear(store: Any, build: Any, *, by: str, audit: Any = None, config_service: ConfigService | None = None) -> tuple[str, ...]:
     """"Use the recommended choices": every CLEAR proposal without a decision gets its proposal. Doubtful ones stay one by one."""
-    records = [decision(p.subject, p.proposal, by=by, table=p.table, column=p.column, column_type=_column_type(build, p), name=p.name,
+    records = [decision(p.subject, p.proposal, by=by, table=p.table, column=p.column, column_type=_column_type(build, p),
                         time_column=p.date_columns[0] if len(p.date_columns) == 1 else "")
                for p in list_proposals(build) if p.certainty == CLEAR and p.proposal and not p.decision]
     if records:
@@ -405,7 +437,7 @@ def confirm_one(store: Any, build: Any, subject: str, choice: str, *, by: str, n
     if found.date_columns and time_column and time_column not in found.date_columns:
         raise ValueError(time_column)
     record = decision(subject, choice, by=by, table=found.table, column=found.column, column_type=_column_type(build, found),
-                      name=name or found.name, words=words, time_column=time_column)
+                      name=name, words=words, time_column=time_column)  # only a name the admin typed; else the Build's
     _save(store, [record], audit, config_service, "confirm_one", by)
     return record
 

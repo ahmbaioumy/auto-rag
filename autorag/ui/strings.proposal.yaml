@@ -414,7 +414,7 @@ MEA-NAME-KEYS: "number of different {column}"
 MEA-NAME-MIN: "smallest {column}"
 MEA-NAME-MAX: "largest {column}"
 MEA-NAME-MIN-DATE: "earliest {column}"
-MEA-NAME-MAX-DATE: "latest {column}"
+MEA-NAME-MAX-DATE: "maximum {column}"  # never "latest": a period word of the language file
 MEA-NAME-SUM: "total {column}"
 MEA-NAME-AVG: "average {column}"
 MEA-NAME-LAST: "last {column}"
