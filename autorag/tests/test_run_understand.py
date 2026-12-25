@@ -8,11 +8,14 @@ every expected number comes from handwritten SQL on the same file.
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import unittest
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import generated_measures as gm
+from autorag.engine import metric_guards as mg
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
 
@@ -77,6 +80,39 @@ class SafetyWords(unittest.TestCase):
     def test_a_question_with_such_a_word_gives_no_number(self) -> None:
         _, answer = _ask(self, "What is the number of unpaid vendors?")
         self.assertIsNotNone(answer.message_id, answer)
+
+
+class OneKeyDeclaredTwice(unittest.TestCase):
+    def test_primary_key_that_is_also_unique_does_not_stop_the_build(self) -> None:
+        def twice(path: Path) -> Path:
+            with sqlite3.connect(path) as conn:
+                conn.execute("CREATE TABLE lockers (id INTEGER UNIQUE NOT NULL PRIMARY KEY, town TEXT NOT NULL)")
+                conn.executemany("INSERT INTO lockers VALUES (?, ?)", [(i, _TOWNS[i % 3]) for i in range(1, 31)])
+            return path
+
+        original, trm._db = trm._db, twice  # noqa: SLF001
+        try:
+            world = trm._World(self)  # noqa: SLF001
+        finally:
+            trm._db = original  # noqa: SLF001
+        world.hidden = ()
+        self.assertIsNotNone(world.build().generation)
+
+
+class NoInternalIdInARefusal(unittest.TestCase):
+    def test_an_unconfirmed_link_refusal_names_the_figure_readably(self) -> None:
+        world = trm._World(self)  # noqa: SLF001
+        with contextlib.closing(sqlite3.connect(world.db)) as conn:  # the link orders -> customers is not declared
+            conn.executescript("ALTER TABLE orders RENAME TO declared; CREATE TABLE orders AS SELECT * FROM declared; "
+                               "DROP TABLE declared; CREATE UNIQUE INDEX orders_key ON orders (id);")
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [trm.SRC])
+        world.build()
+        gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin")
+        out = world.engine(auth).answer("What is the total amount in orders for West?", "ann")
+        self.assertEqual(out.message_id, mg.MSG_LINK_UNCONFIRMED, out)
+        self.assertNotIn("gf_", out.message)
+        self.assertIn("confirm", out.message.casefold())
 
 
 if __name__ == "__main__":
