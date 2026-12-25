@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-path3-4 (from app-path2 029c1f227c2486db9d1ea3f6b8b9d7d1bd791ab1)
+ALL
