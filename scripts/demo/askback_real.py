@@ -8,7 +8,10 @@ Reuses run_demo.py (users, rights, asking, reading a card, saved views, pictures
 Exit 1 = a wrong figure, a figure without its note, a difference that tells a forbidden name apart, or a step that failed.
 The app gets its own empty data folder, so the run before it on the same runner changes nothing.
 
-Usage: python scripts/demo/askback_real.py <out_dir> [ai-on]   (ai-on: the switch "AI answers questions" is On, no model)
+Usage: python scripts/demo/askback_real.py <out_dir> [ai-on | ai-model]
+  ai-on: the switch "AI answers questions" is On, no model.
+  ai-model: instead of 1 and 2, the real small model is chosen and tested on the admin page; the same questions are asked with
+  the switch Off and then On, and every figure is judged against own SQL (ai_proof.py).
 """
 from __future__ import annotations
 
@@ -40,6 +43,7 @@ READ_TOTL = "I read 'totl sales' as total sales."
 FAULTS: list[str] = []
 LINES: list[str] = []
 AI_ON = "ai-on"
+AI_MODEL = "ai-model"
 SAID_NO_MODEL: list[int] = []  # questions whose card said that no model is ready (switch On)
 
 
@@ -238,7 +242,7 @@ def owner_cases(page, url: str, database: Path, out: Path) -> None:
     check(page.locator("#answer article").count() >= 2, "after reload both turns stand in the conversation")
 
 
-def run(out: Path, ai_on: bool = False) -> None:
+def run(out: Path, ai_on: bool = False, ai_model: bool = False) -> None:
     from playwright.sync_api import sync_playwright
 
     work = Path(tempfile.mkdtemp(prefix="askback_", dir=os.environ.get("RUNNER_TEMP") or None))
@@ -300,7 +304,13 @@ def run(out: Path, ai_on: bool = False) -> None:
                 demo.submit(user, "button[type=submit]")
                 if "/login" in user.url:
                     demo.sign_in(user, url, rs.PLAIN_USER, passwords["chosen"])
-            for step in (lambda: twenty(user, url, database, asked, out), lambda: owner_cases(user, url, database, out)):
+            steps = (lambda: twenty(user, url, database, asked, out), lambda: owner_cases(user, url, database, out))
+            if ai_model:
+                import ai_proof
+
+                switch = work / ("settings.yaml" + ai_proof.options_suffix())
+                steps = (lambda: ai_proof.prove(sys.modules[__name__], admin, user, url, database, asked, out, work, switch),)
+            for step in steps:
                 try:
                     step()
                 except Exception as exc:  # noqa: BLE001 - listed, never hidden; the other part still runs
@@ -321,7 +331,7 @@ def main(out_dir: str, mode: str = "") -> int:
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     try:
-        run(out, mode == AI_ON)
+        run(out, mode == AI_ON, mode == AI_MODEL)
         if mode == AI_ON:
             check(bool(SAID_NO_MODEL), f"switch On without a model: the cards say so ({SAID_NO_MODEL})")
     except Exception as exc:  # noqa: BLE001

@@ -551,7 +551,11 @@ def model_steps(run: Run, app: App, url: str, database: Path, work: Path, passwo
         browser.close()
 
 
+JOB_SECONDS = 18 * 60  # this test script only: the workflow stops the job after 20 minutes
+
+
 def main(out_dir: str) -> int:
+    began = time.monotonic()
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     run = Run(out)
@@ -591,15 +595,6 @@ def main(out_dir: str) -> int:
         asked_back = subprocess.run([sys.executable, str(REPO / "scripts" / "demo" / "askback_real.py"), str(out / "askback")],
                                     cwd=REPO, timeout=900, env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
         run.step("ask back in the started app (20 demo questions and the owner's cases)", asked_back.returncode == 0)
-        switched_on = subprocess.run([sys.executable, str(REPO / "scripts" / "demo" / "askback_real.py"), str(out / "askback-ai-on"),
-                                      "ai-on"], cwd=REPO, timeout=900,
-                                     env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
-        run.step("the same with the AI switch On and no model", switched_on.returncode == 0)
-        shown = [[line for line in (out / name / "askback.txt").read_text(encoding="utf-8").splitlines()
-                  if line.startswith(("NUMBERS", "DEMO"))] for name in ("askback", "askback-ai-on")]
-        differ = sorted(set(shown[0]) ^ set(shown[1]))
-        run.step("switch Off and On without a model: the same numbers and buttons", bool(shown[0]) and not differ,
-                 "; ".join(differ)[:600])
         try:
             measure(run, work, url, passwords["chosen"])
         except Exception as exc:  # noqa: BLE001
@@ -613,6 +608,12 @@ def main(out_dir: str) -> int:
                 run.crashed(part, exc)
             finally:
                 app.stop()
+        # aijoin: the real small model answers the demo questions; last, with the time that is left of the job
+        left = JOB_SECONDS - (time.monotonic() - began)
+        proved = subprocess.run([sys.executable, str(REPO / "scripts" / "demo" / "askback_real.py"), str(out / "ai-model"),
+                                 "ai-model"], cwd=REPO, timeout=left,
+                                env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1", AI_PROOF_SECONDS=str(int(left - 60))))
+        run.step("the real model, switch Off and On: no wrong number", proved.returncode == 0)
     except Exception as exc:  # noqa: BLE001 - every fault is listed, none hidden
         run.crashed("run", exc)
     finally:
