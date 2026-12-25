@@ -28,6 +28,11 @@ source_quote_max_chars:
   recommended: 300
   range: [40, 2000]
   topic: AI model
+gap_names_max:
+  default: 10
+  recommended: 10
+  range: [1, 100]
+  topic: AI model
 remarks_max:
   default: 2
   recommended: 2

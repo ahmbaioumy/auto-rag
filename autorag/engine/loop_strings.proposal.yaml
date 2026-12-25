@@ -40,6 +40,13 @@ LOOP-BLOCK-CHANGE-SAME: "{measure} for {group} stayed level, changing by {delta}
 LOOP-UNIT-PERCENTAGE-POINTS: "percentage points"
 LOOP-BLOCK-RANKING: "The {which} {measure} {period} was {members}, at {value}."
 LOOP-BLOCK-TREND-POINT: "{period} for {group}"
+LOOP-BLOCK-GAP-NO-DATA: "There is no data {period} for: {names}."
+LOOP-BLOCK-GAP-NOT-DEFINED: "The value {period} is not defined (nothing to divide by) for: {names}."
+LOOP-BLOCK-GAP-POINTS-NO-DATA: "There is no data for: {names}."
+LOOP-BLOCK-GAP-POINTS-NOT-DEFINED: "Not defined (nothing to divide by): {names}."
+LOOP-BLOCK-GAP-MORE: "{names} and {count} more"
+# A question with one of these, about a range of more than two days, gets every day, the start, the end and the direction.
+LOOP-COURSE-WORDS: "how did; develop; developed; development; evolve; evolved; trend; over time; day by day"
 LOOP-BLOCK-TABLE-HEADER: "Results for {group}:"
 LOOP-BLOCK-SOURCE: 'The document "{title}" says: "{quote}"'
 LOOP-BLOCK-QUOTE-ELLIPSIS: "..."

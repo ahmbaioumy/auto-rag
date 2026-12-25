@@ -492,8 +492,9 @@ class AnswerLoop:
                     if reminder_available and self._needs_documents(question, box):
                         reminder_available = False
                         raise _Remind(_message(MSG_NO_DOCS))
-                    answer = self._finish(args["blocks"], box)
-                    mismatch = self._question_mismatch(question, args["blocks"], box)
+                    blocks = self._shaped(question, args["blocks"], box)
+                    answer = self._finish(blocks, box)
+                    mismatch = self._question_mismatch(question, blocks, box)
                     if mismatch:
                         if bounce_available:
                             bounce_available = False
@@ -742,12 +743,159 @@ class AnswerLoop:
                        if cell.kind == lt.KIND_DIFFERENCE and cell.state == lt.VALUE)
         for result, kind in box.s.result_kinds.items():
             if kind in ("breakdown", "trend"):
-                if box.s.result_complete.get(result, True):
+                gaps = box.s.result_group_totals.get(result, 0) is not None and any(
+                    cell.group == result and cell.state in (lt.NO_DATA, lt.NOT_DEFINED) for cell in box.s.cells.values())
+                if box.s.result_complete.get(result, True) or gaps:
                     options.extend(({"type": "ranking", "result": result, "which": "highest"},
                                     {"type": "ranking", "result": result, "which": "lowest"}))
                 options.append({"type": "table", "result": result})
         options.extend({"type": "source", "passage": passage} for passage in box.s.passages)
         return options
+
+    def _shaped(self, question: str, blocks: Sequence[Mapping[str, str]], box: lt.Toolbox) -> Sequence[Mapping[str, str]]:
+        """The answer has the form the question asks for, whatever blocks the model chose: a course over more than two days is
+        every day with start, end and direction; "highest"/"lowest" is the ranking sentence; "per group" is the whole list.
+        Code reads what is missing itself; when it can not, the model's blocks stay."""
+        try:
+            return self._group_shape(question, self._course_shape(question, blocks, box), box)
+        except (lt.ToolError, lt.BudgetSpent, lt.DeadlineSpent):
+            return blocks
+
+    @staticmethod
+    def _block_cell(block: Mapping[str, str], box: lt.Toolbox) -> lt.Cell | None:
+        if block.get("type") in ("figure", "change"):
+            return box.s.cells.get(block.get("ref", ""))
+        if block.get("type") in ("ranking", "table"):
+            group = block.get("result", "")
+            return next((cell for cell in box.s.cells.values() if group and cell.group == group), None)
+        return None
+
+    def _course_shape(self, question: str, blocks: Sequence[Mapping[str, str]],
+                      box: lt.Toolbox) -> Sequence[Mapping[str, str]]:
+        words = [word.strip() for word in _loop_text("LOOP-COURSE-WORDS").split(";")]
+        if not language.phrase_spans(question, words):
+            return blocks
+        asked = next((period for period, is_range in self._asked_periods(question, box) if is_range and period.days() > 2), None)
+        cells = [cell for cell in (self._block_cell(block, box) for block in blocks) if cell is not None]
+        if asked is None or len({(cell.measure_id, cell.filters) for cell in cells}) != 1:
+            return blocks  # several measures or groups: the model's own choice stays
+        measure, filters = cells[0].measure_id, cells[0].filters
+        days = [(point.start, point.end) for point in lt.buckets(asked, lt.DAY, box.s.week_start)]
+
+        def over(name: str) -> list[lt.Cell]:
+            return [cell for cell in box.s.cells.values() if cell.group == name and cell.kind == lt.KIND_VALUE]
+
+        group = next((name for name, kind in box.s.result_kinds.items() if kind == "trend"
+                      and [cell.period.bounds for cell in over(name)] == days
+                      and (over(name)[0].measure_id, over(name)[0].filters) == (measure, filters)), "")
+        if not group:  # not read yet
+            group, last = "c1", asked.end - dt.timedelta(days=1)
+            box.trend({"measure": box.public_id("measure", measure), "unit": lt.DAY,
+                       "period": f"{asked.start.isoformat()}..{last.isoformat()}",
+                       "filters": [{"dimension": box.public_id("dimension", d), "member": m} for d, m in filters]}, group)
+        change = box.difference(group)
+        return [*([{"type": "change", "ref": change.ref}] if change is not None else []), {"type": "table", "result": group},
+                *(block for block in blocks if self._block_cell(block, box) is None)]
+
+    def _group_shape(self, question: str, blocks: Sequence[Mapping[str, str]],
+                     box: lt.Toolbox) -> Sequence[Mapping[str, str]]:
+        lang, words = language.load(), language.loop_words()
+        plain = language.blank(question, language.phrase_spans(question, lang.latest_only_words)).casefold()  # "most recent"
+        which = [name for name, terms in (("highest", words.highest), ("lowest", words.lowest)) if _has(terms, plain)]
+        if _has(words.increase + words.decrease, plain):
+            which = []  # "which rose most" is not the highest value
+        named: dict[str, list[str]] = {}
+        for dimension in box.cat.model.dimensions:
+            forms = [form for name in (dimension.id, *box.cat.dimension_aliases.get(dimension.id, ()))
+                     for form in (name, f"{name}s")]
+            if language.phrase_spans(question, forms):
+                named[dimension.id] = forms
+        listing = not which and lang.asks_for_breakdown(question, [form for forms in named.values() for form in forms])
+        if not which and not listing:
+            return blocks
+        group = ""
+        for block in blocks:
+            cell = self._block_cell(block, box)
+            if cell is not None and cell.group in box.s.result_kinds:
+                group = cell.group
+        if not group and len(named) == 1:
+            group = self._own_breakdown(next(iter(named)), blocks, box)
+        rows = [cell for cell in box.s.cells.values() if group and cell.group == group and cell.kind == lt.KIND_VALUE]
+        if not rows:
+            return blocks
+        dimension = ""
+        if box.s.result_kinds[group] == "breakdown":
+            dimension = rows[0].filters[-1][0]
+            asked_members = [m for d, m in box.s.members if d == dimension and language.phrase_spans(question, [m])]
+            if dimension not in named or len(asked_members) > 1:
+                return blocks  # another group than the one asked, or a choice among named members
+        elif not language.phrase_spans(question, [f for unit in lang.relative_units for f in (unit, f"{unit}s")]):
+            return blocks
+        if which:
+            try:
+                for name in which:
+                    self._render_ranking(group, name, box)
+            except _Bounce:
+                return blocks
+
+        def replaced(block: Mapping[str, str]) -> bool:
+            cell = self._block_cell(block, box)
+            if cell is None:
+                return False
+            if cell.group == group:
+                return True
+            rest = tuple(pair for pair in cell.filters if pair[0] != dimension)
+            return block.get("type") == "figure" and len(rest) < len(cell.filters) and any(
+                row.measure_id == cell.measure_id and row.period == cell.period
+                and tuple(pair for pair in row.filters if pair[0] != dimension) == rest for row in rows)
+
+        table = listing or any(block.get("type") == "table" and block.get("result") == group for block in blocks)
+        return [*({"type": "ranking", "result": group, "which": name} for name in which),
+                *([{"type": "table", "result": group}] if table else []),
+                *(block for block in blocks if not replaced(block))]
+
+    def _own_breakdown(self, dimension: str, blocks: Sequence[Mapping[str, str]], box: lt.Toolbox) -> str:
+        """The model showed single figures where the question asks over a group: the breakdown of the same measure and period."""
+        cells = [cell for cell in (self._block_cell(block, box) for block in blocks
+                                   if block.get("type") == "figure") if cell is not None]
+        bases = {(cell.measure_id, cell.period, tuple(p for p in cell.filters if p[0] != dimension)) for cell in cells}
+        if len(bases) != 1:
+            return ""
+        measure, period, filters = next(iter(bases))
+        if period.bounds is None:
+            return ""
+        last = period.end - dt.timedelta(days=1)
+        box.breakdown({"measure": box.public_id("measure", measure), "dimension": box.public_id("dimension", dimension),
+                       "period": period.start.isoformat() if last == period.start
+                       else f"{period.start.isoformat()}..{last.isoformat()}",
+                       "filters": [{"dimension": box.public_id("dimension", d), "member": m} for d, m in filters]}, "c3")
+        return "c3"
+
+    def _gap_names(self, names: Sequence[str]) -> str:
+        limit = loop_setting_values.get(self.e._service, "gap_names_max")  # noqa: SLF001
+        shown = ", ".join(names[:limit])
+        return _loop_text("LOOP-BLOCK-GAP-MORE").format(names=shown, count=len(names) - limit) if len(names) > limit else shown
+
+    def _gap_lines(self, box: lt.Toolbox, used: Sequence[lt.Cell]) -> list[str]:
+        """A "latest/now" figure (or a bare 0) on a day without data for some groups says which: no data, not defined and zero
+        stay apart."""
+        latest = language.load().asks_for_latest(box.s.question)
+        lines: list[str] = []
+        shown = {pair for cell in used for pair in cell.filters}
+        for cell in used:
+            if cell.kind != lt.KIND_VALUE or cell.group in box.s.result_kinds or cell.state == lt.MASKED \
+                    or not (latest or cell.period.latest or (cell.state == lt.VALUE and cell.raw == 0)):
+                continue
+            try:
+                gaps = box.members_without_data(cell)
+            except (lt.ToolError, lt.BudgetSpent, lt.DeadlineSpent):
+                continue
+            for dimension, empty, undefined in gaps:
+                for key, members in (("LOOP-BLOCK-GAP-NO-DATA", empty), ("LOOP-BLOCK-GAP-NOT-DEFINED", undefined)):
+                    names = [f"{dimension} {m}" for m in members if (dimension, m) not in shown]
+                    if names:
+                        lines.append(_loop_text(key).format(period=cell.period.phrase(), names=self._gap_names(names)))
+        return list(dict.fromkeys(lines))
 
     def _question_mismatch(self, question: str, blocks: Sequence[Mapping[str, str]],
                            box: lt.Toolbox) -> tuple[str, str] | None:
@@ -1069,7 +1217,10 @@ class AnswerLoop:
                 period=cell.period.phrase(), group=self._group_label(cell, box)) for cell in winners)
         else:
             names = ", ".join(self._group_label(cell, box) for cell in winners)
-        if not box.s.result_complete.get(group, True) or self._row_limited(box, values):
+        parts = [cell for cell in box.s.cells.values() if cell.group == group and cell.kind == lt.KIND_VALUE]
+        missing = [cell for cell in parts if cell.state in (lt.NO_DATA, lt.NOT_DEFINED)]
+        if any(cell.state == lt.MASKED for cell in parts) or box.s.result_group_totals.get(group, 0) is None \
+                or (not box.s.result_complete.get(group, True) and not missing) or self._row_limited(box, values):
             raise _Bounce(_loop_text("LOOP-BLOCK-WRONG-REFERENCE"))
         period = winners[0].period.phrase()
         if box.s.result_kinds[group] == "trend":
@@ -1079,6 +1230,13 @@ class AnswerLoop:
                 period = lt.Period(min(starts), max(ends), lt.RANGE).phrase()
         text = _loop_text("LOOP-BLOCK-RANKING").format(which=which, measure=winners[0].label, period=period,
                                                           members=names, value=winners[0].value_text(self._settings))
+        trend = box.s.result_kinds[group] == "trend"
+        for state, suffix in ((lt.NO_DATA, "NO-DATA"), (lt.NOT_DEFINED, "NOT-DEFINED")):
+            gone = [self._bare_period(cell.period) if trend else self._group_label(cell, box)
+                    for cell in missing if cell.state == state]
+            if gone:
+                key = f"LOOP-BLOCK-GAP-{'POINTS-' if trend else ''}{suffix}"
+                text += " " + _loop_text(key).format(period=period, names=self._gap_names(gone))
         return values, text
 
     def _remark_ok(self, remark: str, box: lt.Toolbox) -> bool:
@@ -1135,6 +1293,7 @@ class AnswerLoop:
         if used and self._row_limited(box, used):
             lines.append(_message(_ROW_LIMITED))
         evidence = tuple(dict.fromkeys([*cited, *(c.certificate for c in used if c.certificate)]))
+        text = "\n".join([text, *self._gap_lines(box, used)]) if used else text
         return ae.Answer(KIND, text=text, message_id=message_id, message=message, evidence=evidence, scope=" ".join(lines),
                          row_limited=self._row_limited(box, used) if used else False)
 

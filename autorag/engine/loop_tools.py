@@ -730,6 +730,39 @@ class Toolbox:
         in_scope = sum(self._count(table, period, filters) for table in built.certificate.get("home_facts", ()))
         return (NOT_DEFINED if in_scope else NO_DATA), None, ""
 
+    def members_without_data(self, cell: Cell) -> list[tuple[str, list[str], list[str]]]:
+        """Per group dimension the cell is not filtered by: (dimension, members without data, members not defined) in the
+        cell's period. Only member names this user may see; nothing when row rules limit the rows (a hidden row is not "none")."""
+        spec = next((m for m in self.cat.metrics if m.metric_id == cell.measure_id), None)
+        if spec is None or any(not pg.lets_every_row(self._row_filter(table)) for table in cell.tables):
+            return []
+        filters = tuple(mg.Filter(dimension, member) for dimension, member in cell.filters)
+        filtered = {dimension for dimension, _ in cell.filters}
+        found: list[tuple[str, list[str], list[str]]] = []
+        for dimension in self.cat.model.dimensions:
+            members = [member for key, member in self.s.members
+                       if key == dimension.id and self.e._clean(member) == member]  # noqa: SLF001
+            if not members or dimension.id in filtered:
+                continue
+            try:
+                self._dimension(dimension.id)
+            except ToolError:
+                continue
+            parts, built = self._run(spec, cell.period, filters, group_by=(dimension.id,))
+            if built.result_capped or built.row_limited:
+                continue
+            values = {str(row[dimension.id]): row.get(mg.VALUE_COLUMN) for row in parts if row.get(dimension.id) is not None}
+            empty: list[str] = []
+            undefined: list[str] = []
+            for member in members:
+                if values.get(member) is not None:
+                    continue  # a value, also 0, is not missing
+                state = self._state(spec, built, None, cell.period, (*filters, mg.Filter(dimension.id, member)))[0]
+                (undefined if state == NOT_DEFINED else empty).append(member)
+            if empty or undefined:
+                found.append((dimension.id, empty, undefined))
+        return found
+
     def _newest(self, spec: mb.MetricSpec, filters: tuple[mg.Filter, ...]) -> str:
         """The newest day whose measure value is defined under these filters and rights."""
         key = json.dumps([spec.metric_id, [(item.dimension, item.value) for item in filters]], ensure_ascii=False)
@@ -856,6 +889,19 @@ class Toolbox:
         cells = [self._value_cell(ref, spec, point, filters, group=ref) for point in points]
         self.s.result_complete[ref] = all(cell.state == VALUE for cell in cells)  # no ranking over a part without data
         return self._out(cells)
+
+    def difference(self, group: str) -> Cell | None:
+        """Last minus first value of a result already read (no new read); None when one of the two has no value."""
+        points = [cell for cell in self.s.cells.values() if cell.group == group and cell.kind == KIND_VALUE]
+        if len(points) < 2 or points[0].state != VALUE or points[-1].state != VALUE:
+            return None
+        first, last = points[0], points[-1]
+        diff = Cell(ref=f"{group}.change", measure_id=last.measure_id, label=_message(MSG_CHANGE, measure=last.label), unit=last.unit,
+                    filters=last.filters, period=last.period, state=VALUE, raw=as_decimal(last.raw) - as_decimal(first.raw),
+                    kind=KIND_DIFFERENCE, compare=first.period, group=group, newest=last.newest, certificate=last.certificate,
+                    tables=last.tables)
+        self.s.cells[diff.ref] = diff
+        return diff
 
     def breakdown(self, args: Mapping[str, Any], ref: str) -> dict[str, Any]:
         spec, filters = self._spec(args), self._filters(args.get("filters"))

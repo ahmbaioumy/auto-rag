@@ -1641,8 +1641,9 @@ class AskedPeriodTests(unittest.TestCase):
                                         members=world.engine._catalogue.members))  # noqa: SLF001
         box.trend({"measure": "QA", "period": "2026-12-01..2026-12-03", "unit": "day"}, "r1")
         self.assertFalse(box.s.result_complete["r1"])
-        with self.assertRaises(al._Bounce):
-            al.AnswerLoop(world.engine, Scripted())._render_ranking("r1", "highest", box)  # noqa: SLF001
+        # loopspeed T0f: ranked among the days with a value, the others are named (before: no ranking at all)
+        _, text = al.AnswerLoop(world.engine, Scripted())._render_ranking("r1", "highest", box)  # noqa: SLF001
+        self.assertIn("Not defined (nothing to divide by): 3 December 2026.", text)
 
     def test_limited_rows_still_give_a_table_with_the_note(self) -> None:
         world = World(self)
@@ -1693,6 +1694,52 @@ class RightAnswerTests(unittest.TestCase):
             step("finish", blocks=[{"type": "table", "result": "r1"}])),
             question="Show answered contacts for East per day from 1 to 2 December 2026.").answer
         self.assertIn("Results for site East:", answer.text)
+
+
+class AnswerShapeTests(unittest.TestCase):
+    """loopspeed T0 a, f, g: what the answer must say, whatever blocks the model chose."""
+
+    def answer(self, question: str, *steps: Any) -> str:
+        return World(self).run(Scripted(*steps), question=question).answer.text
+
+    def figure(self, question: str, **args: Any) -> str:
+        return self.answer(question, step("query", measure="ANSWERED", **args),
+                           step("finish", blocks=[{"type": "figure", "ref": "r1.1"}]))
+
+    def test_a_latest_zero_names_the_groups_without_data(self) -> None:
+        text = self.figure("How many answered contacts are there now?", period="latest")
+        self.assertIn("0 contacts", text)
+        self.assertIn("There is no data on 3 December 2026 for: site East", text)
+        self.assertNotIn("site West", text.split("There is no data")[1])
+
+    def test_a_past_total_has_no_gap_note(self) -> None:
+        self.assertNotIn("There is no data", self.figure("How many answered contacts on 1 December 2026?", period="2026-12-01"))
+
+    def test_the_highest_group_is_a_sentence_with_the_groups_without_data(self) -> None:
+        for steps in ((step("breakdown", measure="QA", dimension="site", period="2026-12-01"),
+                       step("finish", blocks=[{"type": "figure", "ref": "r1.1"}])),
+                      (step("query", measure="QA", period="2026-12-01", filters=[{"dimension": "site", "member": "East"}]),
+                       step("finish", blocks=[{"type": "figure", "ref": "r1.1"}]))):
+            with self.subTest(first=steps[0]):
+                text = self.answer("Which site had the highest QA score on 1 December 2026?", *steps)
+                self.assertIn("The highest QA score on 1 December 2026 was site East", text)
+                self.assertIn("There is no data on 1 December 2026 for: site Ignore", text)
+                self.assertNotIn("groups shown", text)
+
+    def test_a_list_question_is_never_only_the_highest(self) -> None:
+        text = self.answer("List the answered contacts per site for 2 December 2026.",
+                           step("breakdown", measure="ANSWERED", dimension="site", period="2026-12-02"),
+                           step("finish", blocks=[{"type": "ranking", "result": "r1", "which": "highest"}]))
+        for part in ("site East", "site West", "6 contacts", "8 contacts"):
+            self.assertIn(part, text)
+
+    def test_a_course_over_three_days_has_every_day_start_end_and_direction(self) -> None:
+        west = [{"dimension": "site", "member": "West"}]
+        text = self.answer("How did the answered contacts in West go from 1 to 3 December 2026?",
+                           step("trend", measure="ANSWERED", period="2026-12-01..2026-12-03", unit="day", filters=west),
+                           step("finish", blocks=[{"type": "ranking", "result": "r1", "which": "highest"}]))
+        for part in ("fell by 4", "1 December 2026", "2 December 2026: 8 contacts", "3 December 2026: 0 contacts"):
+            self.assertIn(part, text)
 
 
 class PeriodTests(unittest.TestCase):
