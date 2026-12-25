@@ -644,8 +644,6 @@ class AnswerEngine:
         visible: list[tuple[int, float, int, mb.MetricSpec]] = []
         checked_tables: dict[str, bool] = {}
         question_words = {word.casefold() for word in re.findall(r"[^\W_]+", question)}
-        lang = language.load()  # the list is ordered by likeness to the words that may name a figure, not by grammar words
-        typed = {w for w in question_words - {w.casefold() for w in (*lang.filler_words, *lang.months)} if not w.isdigit()}
         for position, spec in enumerate(cat.metrics):
             built = mb.build(spec, cat.model, declared=cat.parameters, overrides=cat.parameters, source_id=cat.source_id,
                              row_filter=lambda table: self._gate.row_filter(principal_id, f"{cat.source_id}/{table.replace('.', '/')}"))
@@ -674,13 +672,9 @@ class AnswerEngine:
             overlap = max((len({word.casefold() for word in re.findall(r"[^\W_]+", alias)} & question_words)
                            for alias in aliases), default=0)
             similarity = max((difflib.SequenceMatcher(None, question_word, alias_word.casefold()).ratio()
-                              for question_word in typed
+                              for question_word in question_words
                               for alias in aliases
                               for alias_word in re.findall(r"[^\W_]+", alias)), default=0.0)
-            # only a word really like a name moves it up: an unknown or hidden word leaves the fixed order, so two such
-            # questions read the same
-            if similarity < float(self._service.engine_setting("answer", "ask_back_similarity")):
-                similarity = 0.0
             visible.append((-overlap, -similarity, position, spec))
         return tuple(item[3] for item in sorted(visible, key=lambda item: item[:3]))
 
