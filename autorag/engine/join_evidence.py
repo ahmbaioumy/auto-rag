@@ -1222,8 +1222,10 @@ class _Joiner:
                         keep_as_question.append(edge)
                         continue
                 # words that chance cannot explain are worth a question even at a small share (numbers overlap by their ranges)
-                words_shared = child_family == "text" and type_ok
-                if not named and (generic_own_key or not domain_ok or not chance_ok or not (passes or words_shared)):
+                asked_share = self.j("ask_unnamed_min_share")
+                mostly_found = (edge.inclusion or 0) >= float(asked_share["default"] if isinstance(asked_share, dict) else asked_share)
+                worth_asking = passes or (type_ok and (child_family == "text" or mostly_found))
+                if not named and (generic_own_key or not domain_ok or not chance_ok or not worth_asking):
                     not_asked_count += self.mark_not_asked([edge], kept)
                     continue
                 if type_ok and named and passes and edge.checked_rows > 0 and enough_child_values:
@@ -1234,7 +1236,7 @@ class _Joiner:
                         edge.trust_level = INFERRED
                         edge.accepted = False
                         edge.status_text = self.msg(f"MSG-JOIN-STATUS-{INFERRED}")
-                elif type_ok and (passes or words_shared) and domain_ok and chance_ok:
+                elif type_ok and worth_asking and domain_ok and chance_ok:
                     keep_as_question.append(edge)
                 else:
                     to_drop.append(edge)

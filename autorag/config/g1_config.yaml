@@ -437,6 +437,13 @@ join_evidence:
     recommended: 0.9
     range: "0 to 1 (1 = never)"
     topic: Knowledge layer
+  ask_unnamed_min_share:
+    label: Ask about columns with unrelated names from this share of values found
+    help: Two columns whose names say nothing are still asked about (never used by themselves) when at least this share of the values is found in the key and chance cannot explain it.
+    default: 0.8
+    recommended: 0.8
+    range: "0 to 1 (1 = only when every value is found)"
+    topic: Knowledge layer
   use_found_connections:
     label: Use found connections
     help: automatically = a connection found by the app is used at once and named in the answer. after_confirmation = it is used only after you confirm it. Connections declared in the database are always used.
