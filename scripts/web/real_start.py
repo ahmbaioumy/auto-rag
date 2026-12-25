@@ -422,6 +422,10 @@ def main(out_dir: str) -> int:
         columns = subprocess.run([sys.executable, str(REPO / "scripts" / "web" / "columns_real.py"), str(out / "columns")],
                                  cwd=REPO, timeout=900, env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
         run.step("confirm data: hide and show a column, other words, no pack", columns.returncode == 0)
+        # core2: links confirmed through the page and the clicks to the first right answer, on chinook and on 60 columns
+        linked = subprocess.run([sys.executable, str(REPO / "scripts" / "web" / "links_real.py"), str(out / "links")],
+                                cwd=REPO, timeout=900, env=dict(os.environ, PYTHONPATH=str(REPO), PYTHONUTF8="1"))
+        run.step("confirm data: the links between tables, at most 25 clicks to the first right answer", linked.returncode == 0)
         try:
             measure(run, work, url, passwords["chosen"])
         except Exception as exc:  # noqa: BLE001
