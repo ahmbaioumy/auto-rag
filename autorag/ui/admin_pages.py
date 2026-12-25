@@ -41,6 +41,7 @@ class AdminContext:
     knowledge: Any = None  # app_main.AdminKnowledge, or None when no source is configured
     update: Any = None  # app_update.AppUpdateService, or None when no source is configured
     sources: Any = None  # sources_pages.SourcesController
+    model: Any = None  # app_model.AppModelService
 
 
 def _t(ctx: AdminContext, key: str, **values: Any) -> str:

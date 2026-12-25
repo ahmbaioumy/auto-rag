@@ -63,6 +63,124 @@ egress:
 model_adapter:
   startup_error_tail_chars: 400
 
+# Topic: Application AI model. The model server is optional; the app remains usable without it.
+app_model:
+  model_folder:
+    default: "models"
+    recommended: "models"
+    range: "one local folder name under the application data folder"
+    topic: "model"
+  api_key_slot:
+    default: "company_model_api_key"
+    recommended: "company_model_api_key"
+    range: "password vault slot name"
+    topic: "model"
+  memory_reserve_bytes:
+    default: 2147483648
+    recommended: 2147483648
+    range: [0, 68719476736]
+    topic: "model"
+  tight_memory_ratio:
+    default: 0.85
+    recommended: 0.85
+    range: [0.5, 0.99]
+    topic: "model"
+  restart_limit:
+    default: 2
+    recommended: 2
+    range: [0, 10]
+    topic: "model"
+  port_attempts:
+    default: 5
+    recommended: 5
+    range: [1, 20]
+    topic: "model"
+  log_limit_bytes:
+    default: 1048576
+    recommended: 1048576
+    range: [4096, 16777216]
+    topic: "model"
+  log_file_name:
+    default: "model-server.log"
+    recommended: "model-server.log"
+    range: "a filename without directory parts"
+    topic: "model"
+  llama_executable_relpath:
+    default: "llama_cpp/llama-server.exe"
+    recommended: "llama_cpp/llama-server.exe"
+    range: "the pinned llama-server executable in the staged runtime"
+    topic: "model"
+  cpu_threads:
+    default: 4
+    recommended: 4
+    range: [1, 64]
+    topic: "model"
+  health_timeout_sec:
+    default: 90
+    recommended: 90
+    range: [10, 600]
+    topic: "model"
+  health_poll_sec:
+    default: 0.5
+    recommended: 0.5
+    range: [0.1, 10]
+    topic: "model"
+  shutdown_timeout_sec:
+    default: 10
+    recommended: 10
+    range: [1, 60]
+    topic: "model"
+  kill_wait_sec:
+    default: 5
+    recommended: 5
+    range: [1, 30]
+    topic: "model"
+  monitor_poll_seconds:
+    default: 2
+    recommended: 2
+    range: [0.5, 30]
+    topic: "model"
+  log_chunk_bytes:
+    default: 8192
+    recommended: 8192
+    range: [1024, 65536]
+    topic: "model"
+  cors_origins:
+    default: "localhost"
+    recommended: "localhost"
+    range: "loopback app origin"
+    topic: "model"
+  completion_path:
+    default: "/v1/chat/completions"
+    recommended: "/v1/chat/completions"
+    range: "OpenAI-compatible chat completions endpoint"
+    topic: "model"
+  api_version_path:
+    default: "/v1"
+    recommended: "/v1"
+    range: "OpenAI-compatible API version path"
+    topic: "model"
+  completion_path_after_version:
+    default: "/chat/completions"
+    recommended: "/chat/completions"
+    range: "OpenAI-compatible chat completions endpoint below the API version"
+    topic: "model"
+  job_create_error:
+    default: "CreateJobObjectW failed"
+    recommended: "CreateJobObjectW failed"
+    range: "plain operating system error"
+    topic: "model"
+  job_configure_error:
+    default: "SetInformationJobObject failed"
+    recommended: "SetInformationJobObject failed"
+    range: "plain operating system error"
+    topic: "model"
+  job_assign_error:
+    default: "AssignProcessToJobObject failed"
+    recommended: "AssignProcessToJobObject failed"
+    range: "plain operating system error"
+    topic: "model"
+
 audit:
   sentinel_no_port: 0
 

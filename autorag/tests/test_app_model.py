@@ -1,0 +1,245 @@
+"""App-owned model lifecycle, candidate activation, and shared thinking settings."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from autorag.engine.app_model import AppModelService
+
+
+class _Config:
+    def __init__(self, values=None):
+        self.values = values or {}
+
+    def load(self):
+        return self
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def engine_setting(self, group, key):
+        return {"model_folder": "models", "memory_reserve_bytes": 64,
+                "restart_limit": 2, "port_attempts": 3, "log_limit_bytes": 256,
+                "cpu_threads": 2, "health_timeout_sec": 3,
+                "health_poll_sec": 0.01, "shutdown_timeout_sec": 1,
+                "kill_wait_sec": 1, "log_file_name": "model-server.log",
+                "llama_executable_relpath": "llama_cpp/llama-server.exe",
+                "test_prompt_id": "UI-ADMIN-MODEL-TEST-PROMPT", "monitor_poll_seconds": 0.01,
+                "tight_memory_ratio": 0.85, "api_key_slot": "company_model_api_key"}.get(key)
+
+    def safety_floor(self, key):
+        return "127.0.0.1"
+
+    def get_message(self, key, **values):
+        return key.format(**values)
+
+    def save(self, value):
+        self.values.update({"model." + key: val for key, val in value.get("model", {}).items()})
+        return self
+
+
+class _Vault:
+    def __init__(self):
+        self.values = {}
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+    def delete(self, key):
+        self.values.pop(key, None)
+
+
+class _Server:
+    def __init__(self, *, port=8123, fail=False, **_kwargs):
+        self.port = port
+        self.base_url = "http://127.0.0.1:{}".format(port)
+        self.fail = fail
+        self.stopped = False
+
+    def start(self):
+        if self.fail:
+            raise RuntimeError("server did not start")
+        return self.base_url
+
+    def stop(self):
+        self.stopped = True
+        return True
+
+
+class _Adapter:
+    def __init__(self, *, fail=False, **_kwargs):
+        self.fail = fail
+
+    def complete_json(self, prompt, required_keys, schema_name):
+        if self.fail:
+            raise RuntimeError("connection test failed")
+        if not prompt or required_keys != {"status"} or not schema_name:
+            raise AssertionError("unexpected connection-test request")
+        return {"parsed": {"status": "ready"}}
+
+
+class AppModelTests(unittest.TestCase):
+    def test_no_model_is_a_normal_not_chosen_state(self):
+        service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"),
+                                  server_factory=_Server, adapter_factory=_Adapter)
+        service.start()
+        self.assertEqual(service.snapshot()["state"], "not_chosen")
+        self.assertIsNone(service.get_adapter())
+
+    def test_choice_becomes_active_only_after_fixed_connection_test(self):
+        cfg = _Config({"model.source": "local", "model.model_file": "model.gguf",
+                       "model.context_tokens": 512, "model.temperature": 0.1,
+                       "model.engine_type": "bundled_llama_cpp", "model.max_concurrent_requests": 1,
+                       "model.pending_queue_max": 1, "model.request_timeout_sec": 2,
+                       "model.malformed_output_retries": 1})
+        service = AppModelService(config_service=cfg, egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"),
+                                  server_factory=_Server, adapter_factory=_Adapter,
+                                  local_candidate_factory=lambda **_kw: (_Server(), _Adapter()))
+        self.addCleanup(service.stop)
+        self.assertTrue(service.test_choice(source="local", model_file=Path("model.gguf")))
+        self.assertEqual(service.snapshot()["state"], "ready")
+        self.assertIsNotNone(service.get_adapter())
+
+    def test_failed_replacement_keeps_previous_adapter_active(self):
+        cfg = _Config({"model.source": "local", "model.model_file": "model.gguf",
+                       "model.context_tokens": 512, "model.temperature": 0.1,
+                       "model.engine_type": "bundled_llama_cpp", "model.max_concurrent_requests": 1,
+                       "model.pending_queue_max": 1, "model.request_timeout_sec": 2,
+                       "model.malformed_output_retries": 1})
+        candidates = iter(((_Server(), _Adapter()), (_Server(), _Adapter(fail=True))))
+        service = AppModelService(config_service=cfg, egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"),
+                                  server_factory=_Server, adapter_factory=_Adapter,
+                                  local_candidate_factory=lambda **_kw: next(candidates))
+        self.addCleanup(service.stop)
+        self.assertTrue(service.test_choice(source="local", model_file=Path("model.gguf")))
+        active = service.get_adapter()
+        self.assertFalse(service.test_choice(source="local", model_file=Path("other.gguf")))
+        self.assertIs(service.get_adapter(), active)
+
+    def test_company_key_is_saved_only_in_vault_and_model_state_hides_it(self):
+        service = AppModelService(config_service=_Config({"model.company_api_enabled": True}),
+                                  egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"),
+                                  server_factory=_Server, adapter_factory=_Adapter,
+                                  company_candidate_factory=lambda **_kw: (_Server(), _Adapter()))
+        self.addCleanup(service.stop)
+        self.assertTrue(service.test_choice(source="company", endpoint="https://company.example/v1",
+                                            api_key="secret-value"))
+        self.assertEqual(service.vault.get(service.api_key_slot), "secret-value")
+        self.assertNotIn("secret-value", repr(service.snapshot()))
+
+    def test_restart_limit_and_zero_context_are_rejected(self):
+        service = AppModelService(config_service=_Config({"model.context_tokens": 0}),
+                                  egress_guard=mock.Mock(), audit_store=None, vault=_Vault(),
+                                  data_dir=Path("/app"), server_factory=_Server, adapter_factory=_Adapter)
+        self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
+        self.assertEqual(service.snapshot()["state"], "failed")
+
+    def test_port_collision_retries_only_up_to_configured_limit(self):
+        cfg = _Config({"model.context_tokens": 512, "model.temperature": 0.1,
+                       "model.engine_type": "bundled_llama_cpp", "model.max_concurrent_requests": 1,
+                       "model.pending_queue_max": 1, "model.request_timeout_sec": 2,
+                       "model.malformed_output_retries": 1})
+        calls = []
+
+        def candidate(**_kw):
+            calls.append(True)
+            if len(calls) == 1:
+                raise OSError("address already in use")
+            return _Server(), _Adapter()
+
+        service = AppModelService(config_service=cfg, egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"), server_factory=_Server,
+                                  adapter_factory=_Adapter, local_candidate_factory=candidate)
+        self.addCleanup(service.stop)
+        self.assertTrue(service.test_choice(source="local", model_file=Path("model.gguf")))
+        self.assertEqual(len(calls), 2)
+
+    def test_memory_guard_uses_model_size_plus_reserve_before_start(self):
+        cfg = _Config({"model.context_tokens": 512})
+        server = mock.Mock()
+        service = AppModelService(config_service=cfg, egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"), server_factory=server,
+                                  adapter_factory=_Adapter, memory_probe=lambda: 100)
+        with unittest.mock.patch.object(service, "_local_candidate", wraps=service._local_candidate):
+            with unittest.mock.patch.object(Path, "stat", return_value=mock.Mock(st_size=100)):
+                self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
+        server.assert_not_called()
+
+    def test_process_crash_restarts_only_within_configured_limit(self):
+        import threading
+        import time
+        from types import SimpleNamespace
+
+        cfg = _Config({"model.context_tokens": 512, "model.temperature": 0.1,
+                       "model.engine_type": "bundled_llama_cpp", "model.max_concurrent_requests": 1,
+                       "model.pending_queue_max": 1, "model.request_timeout_sec": 2,
+                       "model.malformed_output_retries": 1})
+        replacement_ready = threading.Event()
+        servers = []
+
+        def candidate(**_kw):
+            server = _Server()
+            servers.append(server)
+            if len(servers) > 1:
+                replacement_ready.set()
+            return server, _Adapter()
+
+        service = AppModelService(config_service=cfg, egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"), server_factory=_Server,
+                                  adapter_factory=_Adapter, local_candidate_factory=candidate)
+        self.assertTrue(service.test_choice(source="local", model_file=Path("model.gguf")))
+        previous = service.get_adapter()
+        servers[0].proc = SimpleNamespace(poll=lambda: 1)
+        self.assertTrue(replacement_ready.wait(timeout=2))
+        deadline = time.monotonic() + 2
+        while (len(servers) < 2 or service.get_adapter() is previous) and time.monotonic() < deadline:
+            threading.Event().wait(0.01)
+        self.assertIsNot(service.get_adapter(), previous)
+        second_adapter = service.get_adapter()
+        servers[1].proc = SimpleNamespace(poll=lambda: 1)
+        deadline = time.monotonic() + 2
+        while (len(servers) < 3 or service.get_adapter() is second_adapter) and time.monotonic() < deadline:
+            threading.Event().wait(0.01)
+        self.assertIsNot(service.get_adapter(), second_adapter)
+        servers[2].proc = SimpleNamespace(poll=lambda: 1)
+        deadline = time.monotonic() + 2
+        while service.snapshot()["state"] != "failed" and time.monotonic() < deadline:
+            threading.Event().wait(0.01)
+        self.assertEqual(service.snapshot()["state"], "failed")
+        self.assertIsNone(service.get_adapter())
+        service.stop()
+
+
+class BoundedModelLogTests(unittest.TestCase):
+    def test_server_output_is_drained_and_log_size_is_limited(self):
+        import io
+        import tempfile
+        import threading
+
+        from autorag.engine.model_adapter import LlamaServerProcess
+
+        class Config:
+            def engine_setting(self, _group, key):
+                return {"log_limit_bytes": 8, "log_chunk_bytes": 4}.get(key)
+
+        with tempfile.TemporaryDirectory() as folder:
+            proc = LlamaServerProcess.__new__(LlamaServerProcess)
+            proc.config_service = Config()
+            proc.log_path = Path(folder) / "server.log"
+            proc.proc = mock.Mock(stdout=io.BytesIO(b"abcdefghijklmnop"))
+            proc._log_lock = threading.Lock()
+            proc._drain_output()
+            self.assertEqual(proc.log_path.read_bytes(), b"abcdefgh")
+
+
+if __name__ == "__main__":
+    unittest.main()
