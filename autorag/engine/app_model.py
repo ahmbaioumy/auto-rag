@@ -21,6 +21,15 @@ from autorag.engine.model_adapter import LlamaServerProcess, LocalModelAdapter, 
 from autorag.tools.manifest import sha256_file, verify_manifest
 
 _LOG = logging.getLogger(__name__)
+# Reason ids (strings file) the admin page shows for a failed model test; onecore O6: ids, never texts, in the raises
+_NO_FILE = "UI-ADMIN-MODEL-NO-FILE"
+_START_FAILED = "UI-ADMIN-MODEL-START-FAILED"
+_COMPANY_ENDPOINT = "UI-ADMIN-MODEL-COMPANY-ENDPOINT"
+_COMPANY_KEY = "UI-ADMIN-MODEL-COMPANY-KEY"
+_SOURCE = "UI-ADMIN-MODEL-SOURCE"
+_CONTEXT_INVALID = "UI-ADMIN-MODEL-CONTEXT-INVALID"
+_COMPANY_DISABLED = "UI-ADMIN-MODEL-COMPANY-DISABLED"
+_TEST_FAILED = "UI-ADMIN-MODEL-TEST-FAILED"
 
 
 def available_memory_bytes() -> int:
@@ -36,7 +45,7 @@ def available_memory_bytes() -> int:
         status = _MEMORYSTATUSEX()
         status.dwLength = ctypes.sizeof(status)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            raise OSError(ctypes.get_last_error(), "GlobalMemoryStatusEx failed")
+            raise ctypes.WinError(ctypes.get_last_error())
         return int(status.ullAvailPhys)
     pages = int(os.sysconf("SC_AVPHYS_PAGES"))
     page_size = int(os.sysconf("SC_PAGE_SIZE"))
@@ -101,7 +110,7 @@ class AppModelService:
         cfg = self.config_service.load()
         context = int(cfg.get("model.context_tokens"))
         if context <= 0:
-            raise ValueError("UI-ADMIN-MODEL-CONTEXT-INVALID")
+            raise ValueError(_CONTEXT_INVALID)
         if self.local_candidate_factory is not None:
             return self.local_candidate_factory(config=cfg, model_file=model_file, service=self)
         size = model_file.stat().st_size
@@ -147,10 +156,10 @@ class AppModelService:
     def _company_candidate(self, endpoint: str, api_key: str) -> tuple[Any, Any]:
         cfg = self.config_service.load()
         if not bool(cfg.get("model.company_api_enabled")):
-            raise PermissionError("UI-ADMIN-MODEL-COMPANY-DISABLED")
+            raise PermissionError(_COMPANY_DISABLED)
         parsed = urlparse(endpoint)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise ValueError("UI-ADMIN-MODEL-COMPANY-ENDPOINT")
+            raise ValueError(_COMPANY_ENDPOINT)
         self.egress_guard.ensure_healthy()
         self.egress_guard.resolve_host_ipv4(parsed.hostname, int(parsed.port or 443))
         if self.company_candidate_factory is not None:
@@ -166,7 +175,7 @@ class AppModelService:
     def _test_adapter(self, adapter: Any) -> None:
         result = adapter.complete_json(self._fixed_test_prompt(), {"status"}, schema_name="connection_test")
         if result.get("parsed", {}).get("status") != "ready":
-            raise ValueError("UI-ADMIN-MODEL-TEST-FAILED")
+            raise ValueError(_TEST_FAILED)
 
     def test_choice(self, *, source: str, model_file: Path | None = None, endpoint: str | None = None,
                     api_key: str | None = None, reset_restart_count: bool = True) -> bool:
@@ -188,7 +197,7 @@ class AppModelService:
         try:
             if source == "local":
                 if model_file is None:
-                    raise ValueError("UI-ADMIN-MODEL-NO-FILE")
+                    raise ValueError(_NO_FILE)
                 attempts = int(self._setting("port_attempts"))
                 for attempt in range(attempts):
                     try:
@@ -198,23 +207,23 @@ class AppModelService:
                         if "address already in use" not in str(exc).casefold() or attempt + 1 >= attempts:
                             raise
                 else:
-                    raise RuntimeError("UI-ADMIN-MODEL-START-FAILED")
+                    raise RuntimeError(_START_FAILED)
                 choice = {"source": source, "model_file": str(model_file)}
             elif source == "company":
                 if not endpoint:
-                    raise ValueError("UI-ADMIN-MODEL-COMPANY-ENDPOINT")
+                    raise ValueError(_COMPANY_ENDPOINT)
                 secret = api_key if api_key is not None else old_key
                 if not secret:
-                    raise ValueError("UI-ADMIN-MODEL-COMPANY-KEY")
+                    raise ValueError(_COMPANY_KEY)
                 if api_key is not None:
                     self.vault.set(self.api_key_slot, api_key)
                 candidate_process, candidate_adapter = self._company_candidate(endpoint, secret)
                 choice = {"source": source, "endpoint": endpoint}
             else:
-                raise ValueError("UI-ADMIN-MODEL-SOURCE")
+                raise ValueError(_SOURCE)
             self._test_adapter(candidate_adapter)
             if self._monitor_stop.is_set():
-                raise RuntimeError("model service is stopping")
+                raise RuntimeError(_START_FAILED)  # the service stops: the test is not finished
             update = {"model": {"source": "company_model_api" if source == "company" else "local"}}
             if source == "local":
                 update["model"]["model_file"] = str(model_file)

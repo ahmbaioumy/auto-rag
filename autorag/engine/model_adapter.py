@@ -384,7 +384,7 @@ class LocalModelAdapter:
         try:
             self._record_audit(kind="model_refusal", rule_id=mid, port=port, details=details)
         except Exception:
-            logging.getLogger(__name__).exception("Model refusal audit write failed")
+            logging.getLogger(__name__).exception("model_refusal_audit_write_failed")
         text = self._deadline_error_text if reason == "deadline_exceeded" else f"{mid}: {self.config_service.get_message(mid)}"
         return err_cls(text)
 
