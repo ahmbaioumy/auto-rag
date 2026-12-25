@@ -1,0 +1,268 @@
+web:
+  max_request_body_bytes: 1024
+  max_question_chars: 200
+  # admin pages (admin_pages.py): a larger body for the rights boxes and the CSV text; CSV limits of csv_import
+  max_admin_body_bytes: 131072
+  csv_max_bytes: 65536
+  csv_max_rows: 500
+refresh:
+  daily_time:
+    name: "Daily update time"
+    default: "02:00"
+    recommended: "02:00"
+    range: "00:00 through 23:59 (local time)"
+    topic: "Daily update"
+update:
+  history_limit:
+    name: "Update run history kept"
+    default: 50
+    recommended: 50
+    range: [1, 500]
+    topic: "Daily update"
+  poll_wait_seconds:
+    name: "Update schedule check interval"
+    default: 30
+    recommended: 30
+    range: [1, 300]
+    topic: "Daily update"
+  stop_join_seconds:
+    name: "Update shutdown wait"
+    default: 1
+    recommended: 1
+    range: [0, 10]
+    topic: "Daily update"
+  retry_max_tries_per_day:
+    name: "Update attempts per day"
+    default: 4
+    recommended: 4
+    range: [1, 10]
+    topic: "Daily update"
+  retry_base_wait_minutes:
+    name: "First retry wait"
+    default: 5
+    recommended: 5
+    range: [1, 120]
+    topic: "Daily update"
+sources_admin:
+  connection_limit:
+    type: int
+    default: 1
+    recommended: 1
+    range: [1, 1]
+    topic: source_admin
+    screen: Sources
+    help: UI-SOURCE-ONE-DATABASE
+  progress_poll:
+    type: int
+    default: 3
+    recommended: 3
+    range: [1, 30]
+    topic: source_admin
+    screen: Sources > Build progress
+    help: UI-SOURCE-PROGRESS-POLL-HELP
+app_main:
+  build_shutdown_wait_seconds:
+    type: int
+    default: 10
+    recommended: 10
+    range: [0, 60]
+    topic: source_admin
+    screen: Shutdown
+    help: UI-SOURCE-SHUTDOWN-WAIT-HELP
+
+answer:
+  suggested_measure_limit:
+    default: 5
+    recommended: 5
+    range: [0, 5]
+    topic: "answering"
+  note_name_limit:
+    default: 5
+    recommended: 5
+    range: [1, 20]
+    topic: "answering"
+  ask_back_max_choices:
+    name: "Choices offered in a question back"
+    default: 3
+    recommended: 3
+    range: [1, 5]
+    topic: "Answers"
+  ask_back_max_in_row:
+    name: "Questions back in a row"
+    default: 2
+    recommended: 2
+    range: [1, 5]
+    topic: "Answers"
+  ask_back_similarity:
+    name: "How close a mistyped word must be to a name"
+    default: 0.75
+    recommended: 0.75
+    range: [0.6, 1.0]
+    topic: "Answers"
+  ask_back_typo_min_letters_to_correct:
+    name: "Shortest word that is read as a typing mistake"
+    default: 3
+    recommended: 3
+    range: [2, 6]
+    topic: "Answers"
+    advanced: true
+  ask_back_obvious_typo:
+    name: "Obvious typing mistakes"
+    default: "answer_and_say"
+    recommended: "answer_and_say"
+    range: ["answer_and_say", "always_ask"]
+    topic: "Answers"
+  ask_back_typo_min_letters:
+    name: "Letters a mistyped word needs to be answered at once"
+    default: 4
+    recommended: 4
+    range: [3, 10]
+    topic: "Answers"
+  ask_back_typo_min_letters_single_word:
+    name: "Letters needed when the name is one word"
+    default: 5
+    recommended: 5
+    range: [4, 12]
+    topic: "Answers"
+# ai-wire (PM order, 25 Dec 2026): the connection of the AI loop. Read fresh at every question (autorag/engine/ai_path.py).
+# The admin's choice of an `ai.*` entry is kept in the options file next to the settings file (same file as branch app-settings).
+ai:
+  answers_questions:
+    name: "AI answers questions"
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: "AI model"
+    help: "Off until the release tests are passed. On: the AI leads when a tested model is ready; without one the app answers as before and says why."
+  thinking:
+    name: "Thinking before answering"
+    default: "automatic"
+    recommended: "automatic"
+    range: ["automatic", "fast", "deep"]
+    topic: "AI model"
+  effort_fast:
+    name: "Thinking effort at level Fast"
+    default: "low"
+    recommended: "low"
+    range: ["low", "medium", "high", "model_default"]
+    topic: "AI model"
+    advanced: true
+    help: "How hard the model is asked to think at this level. It always thinks; model_default leaves it to the model."
+  effort_automatic:
+    name: "Thinking effort at level Automatic"
+    default: "model_default"
+    recommended: "model_default"
+    range: ["low", "medium", "high", "model_default"]
+    topic: "AI model"
+    advanced: true
+    help: "How hard the model is asked to think at this level. It always thinks; model_default leaves it to the model."
+  effort_deep:
+    name: "Thinking effort at level Deep"
+    default: "high"
+    recommended: "high"
+    range: ["low", "medium", "high", "model_default"]
+    topic: "AI model"
+    advanced: true
+    help: "How hard the model is asked to think at this level. It always thinks; model_default leaves it to the model."
+  highest_level:
+    name: "Highest thinking level users may choose"
+    default: "deep"
+    recommended: "deep"
+    range: ["fast", "automatic", "deep"]
+    topic: "AI model"
+  users_may_change:
+    name: "Users may choose thinking and answer length"
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: "AI model"
+  show_thoughts:
+    name: "Show the AI's thoughts (folded, marked not checked)"
+    default: true
+    recommended: true
+    range: [true, false]
+    topic: "AI model"
+  waiting_limit:
+    name: "Questions that may wait for the AI"
+    default: 3
+    recommended: 3
+    range: [0, 20]
+    topic: "AI model"
+    help: "One question at a time per model; more waiting questions are answered without AI."
+  wait_seconds:
+    name: "Longest wait for the AI"
+    default: 30
+    recommended: 30
+    range: [1, 600]
+    topic: "AI model"
+  disconnect_check_seconds:
+    name: "How often the app checks that the page is still open"
+    default: 1
+    recommended: 1
+    range: [0.2, 10]
+    topic: "AI model"
+    advanced: true
+  options_file_suffix:
+    name: "Name ending of the file with the admin's AI choices"
+    default: ".options.yaml"
+    recommended: ".options.yaml"
+    range: "fixed: the file the settings page writes"
+    topic: "AI model"
+    advanced: true
+# ai-wire W5: the AI loop's settings (moved from autorag/engine/loop_settings.proposal.yaml, which is no longer read).
+# Values: autorag/config/g1_config.yaml section answer_loop; this entry gives name, default, recommended, range and topic.
+answer_loop:
+  pending_clarification_ttl_sec:
+    name: "How long a question back of the AI waits for a choice (seconds)"
+    default: 300
+    recommended: 300
+    range: [30, 1800]
+    topic: "AI model"
+  inline_catalogue_limit:
+    name: "Names the AI sees at once before it must search"
+    default: 40
+    recommended: 40
+    range: [0, 200]
+    topic: "AI model"
+  malformed_output_retries:
+    name: "Repairs of an unreadable AI step"
+    default: 1
+    recommended: 1
+    range: [0, 2]
+    topic: "AI model"
+  find_plan_limit:
+    name: "Results of one AI search"
+    default: 8
+    recommended: 8
+    range: [1, 40]
+    topic: "AI model"
+  clarification_choices_max:
+    name: "Choices in a question back of the AI"
+    default: 4
+    recommended: 4
+    range: [2, 4]
+    topic: "AI model"
+  source_quote_max_chars:
+    name: "Longest document quote in an AI answer (characters)"
+    default: 300
+    recommended: 300
+    range: [40, 2000]
+    topic: "AI model"
+  gap_names_max:
+    name: "Names listed when some data is missing"
+    default: 10
+    recommended: 10
+    range: [1, 100]
+    topic: "AI model"
+  course_min_days:
+    name: "Fewest days shown as a course over time"
+    default: 3
+    recommended: 3
+    range: [3, 31]
+    topic: "AI model"
+  remarks_max:
+    name: "Remarks the AI may add to an answer"
+    default: 2
+    recommended: 2
+    range: [0, 5]
+    topic: "AI model"
