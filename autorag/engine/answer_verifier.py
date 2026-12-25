@@ -350,8 +350,9 @@ def qualifiers_ok(text: str, *, period: tuple[str, str] | None, filters: Sequenc
     applied = {str(v).casefold() for _, v in filters}
     allowed = applied | {n.casefold() for n in names}
     fillers = set(language.load().filler_words)
+    lowered = text.lower()
     for value in map(str, known_values):
-        if value.casefold() in allowed:
+        if value.casefold() in allowed or not language.may_stand(value, text, lowered):
             continue
         for match in re.finditer(rf"(?<![\w-]){re.escape(value)}(?![\w-])", text, re.IGNORECASE):
             if match.group(0).islower() and match.group(0).casefold() in fillers:

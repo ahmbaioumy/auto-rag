@@ -91,6 +91,7 @@ class _Vocabulary:
                                for alias in (*s.aliases, *s.shared_aliases, s.name or "")}
         self.members = ask._members(principal_id) if self.specs else ()  # noqa: SLF001 - nothing to read without a measure
         self.entries: list[_Entry] = []
+        self._seen: set[_Entry] = set()
         for spec in self.specs:
             for alias in (*spec.aliases, *spec.shared_aliases):
                 self._add(alias, "measure")
@@ -120,8 +121,9 @@ class _Vocabulary:
 
     def _add(self, text: str, kind: str) -> None:
         words = tuple(text.split())
-        if words and _Entry(words, kind) not in self.entries:
-            self.entries.append(_Entry(words, kind))
+        if words and (entry := _Entry(words, kind)) not in self._seen:
+            self._seen.add(entry)
+            self.entries.append(entry)
 
 
 def _one_edit(a: str, b: str) -> bool:
@@ -379,8 +381,8 @@ class AskBack:
             found = tuple((dim, value) for dim, value in cat.members
                           if dim in tables and pg.lets_every_row(e._gate.row_filter(  # noqa: SLF001
                               principal_id, f"{cat.source_id}/{tables[dim].replace('.', '/')}")))
-        clean = e._cleaner()  # noqa: SLF001
-        return tuple((dim, value) for dim, value in found if value.strip() and clean(value) == value)
+        unchanged = e._member_check()  # noqa: SLF001
+        return tuple((dim, value) for dim, value in found if value.strip() and unchanged(value))
 
     # ---- dry run: does the engine itself accept this question? --------------------------------------------------------------
 
@@ -498,8 +500,8 @@ class AskBack:
         aliases = [self._alias(s, vocabulary) for s in specs]
         if not specs or any(a is None for a in aliases):
             return None
-        ambiguous = {value.casefold() for dim, value in vocabulary.members
-                     if sum(1 for d, v in vocabulary.members if v.casefold() == value.casefold()) > 1}
+        times = collections.Counter(value.casefold() for _, value in vocabulary.members)
+        ambiguous = {folded for folded, count in times.items() if count > 1}
         text = ""
         for dim, value in filters:
             text += (get_message(_FOR_DIM, dimension=dim.replace("_", " "), value=value) if value.casefold() in ambiguous
@@ -677,7 +679,7 @@ class AskBack:
         elif out.message_id == ae.MSG_BREAKDOWN:
             for dim in out.labels:
                 for d, value in vocabulary.members:
-                    if d == dim and re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
+                    if d == dim and language.may_stand(value, question, question.lower()) and re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", question, re.IGNORECASE):
                         offer(re.sub(rf"(?<![\w-]){re.escape(value)}(?![\w-])", f"{dim.replace('_', ' ')} {value}", question,
                                      flags=re.IGNORECASE))
                         break
@@ -793,7 +795,8 @@ class AskBack:
                     and not any(question[a:b].casefold() in text for text in buttons)]
         said = [get_message(_ASKED_FOR, words=e._clean(words)) for words in dict.fromkeys(missing)]  # noqa: SLF001
         dropped = [value for value in dict.fromkeys(v for _, v in vocabulary.members)
-                   if re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", blanked, re.IGNORECASE)
+                   if language.may_stand(value, blanked, blanked.lower())
+                   and re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", blanked, re.IGNORECASE)
                    and not all(value.casefold() in text for text in buttons)
                    and not any(value.casefold() == w.casefold() for o in offers for w in o.unknown)]
         if dropped:

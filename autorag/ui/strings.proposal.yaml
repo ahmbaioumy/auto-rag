@@ -431,6 +431,7 @@ MEA-NAME-MIN-DATE: "earliest {column}"
 MEA-NAME-MAX-DATE: "maximum {column}"  # never "latest": a period word of the language file
 MEA-NAME-SUM: "total {column}"
 MEA-NAME-AVG: "average {column}"
+MEA-NAME-AVG-PER: "average {column} per {table}"
 MEA-NAME-LAST: "last {column}"
 MEA-IN-TABLE: "{name} in {table}"
 MEA-DEF-ROWS: "Number of rows in {table}. All rows count."

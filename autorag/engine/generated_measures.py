@@ -171,6 +171,13 @@ def table_forms(label: str, settings: Settings) -> tuple[str, ...]:
     return tuple(dict.fromkeys(forms))
 
 
+def _one_of(label: str, settings: Settings) -> str:
+    """The spoken table name for one row of it: "orders" -> "order", "invoice" stays."""
+    head, _, last = label.rpartition(" ")
+    one = next((w for w in _other_number(last, settings.plural_endings) if len(w) < len(last)), last)
+    return f"{head} {one}".strip()
+
+
 def _has(name: str, vocabulary: Collection[str]) -> bool:
     folded = {w.casefold() for w in words_of(name)} | {name.casefold()}
     return bool(folded & set(vocabulary))
@@ -286,8 +293,9 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             offset = base_type(column_info.type_name) in _OFFSET_TYPES
             extra = status_words + (_text(config_service, "MEA-DEF-OFFSET", column=c.name) if offset else "")
             own = decision if confirmed else None
-            proposals.append(_proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
-                                       currency))
+            proposal = _proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
+                                 currency)
+            proposals.append(proposal)
             for role, key in (("MIN", "MEA-NAME-MIN-DATE" if date else "MEA-NAME-MIN"), ("MAX", "MEA-NAME-MAX-DATE" if date else "MEA-NAME-MAX")):
                 shown = _shown(config_service, key, c.name, forms, shared, own, bare_words=confirmed == USE)
                 definition = _text(config_service, f"MEA-DEF-{role}", column=c.name, table=table) + extra
@@ -308,6 +316,11 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                               + status_words + date_words)
                 specs.append(GeneratedSpec(f"{base}_{choice}", shown[0], formula_of.format(measure_name), shown[1:], definition,
                                            state, plan, c.name, RANK_OWN))
+            if confirmed == SUM and proposal.kind == P_AMOUNT:  # an amount that may be summed also has its average per row
+                short = _shown(config_service, "MEA-NAME-AVG", c.name, forms, shared, own)
+                per = _text(config_service, "MEA-NAME-AVG-PER", column=str(own.name or spoken(c.name)), table=_one_of(forms[0], settings))
+                definition = (_text(config_service, "MEA-DEF-AVG", column=c.name, table=table) + status_words + date_words)
+                specs.append(GeneratedSpec(f"{base}_{AVG}", per, f"AVG({base})", short, definition, READY, plan, c.name, RANK_OWN))
         for c in info.columns:  # G8: hidden by the privacy rule "few values": a proposal, never used before the admin's review
             if ((plan, c.name) not in usable and c.sensitive and c.sensitive_reason == _FEW_VALUES_REASON
                     and not _hidden(c.name, hidden_names)):  # a hidden name is never named, not even in the admin list
