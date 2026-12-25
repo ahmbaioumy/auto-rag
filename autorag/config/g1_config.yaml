@@ -93,6 +93,19 @@ app_model:
     recommended: 2147483648
     range: [0, 68719476736]
     topic: "model"
+  min_model_bytes:
+    name: "Smallest size of a model file"
+    default: 10485760
+    recommended: 10485760
+    range: [1, 1073741824]
+    topic: "model"
+    help: "A file smaller than this is shown as broken and is not started."
+  page_refresh_seconds:
+    name: "How often the model page refreshes while the model starts"
+    default: 3
+    recommended: 3
+    range: [1, 300]
+    topic: "model"
   tight_memory_ratio:
     default: 0.85
     recommended: 0.85

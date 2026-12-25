@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import secrets
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from autorag.engine.app_model import AppModelService
 from autorag.engine.config import ConfigService
+from autorag.engine.stop_errors import ModelEmptyAnswerError
 
 
 _KEY_SLOT = ConfigService().engine_setting("app_model", "api_key_slot")
@@ -32,7 +34,7 @@ class _Config:
                 "kill_wait_sec": 1, "log_file_name": "model-server.log",
                 "llama_executable_relpath": "llama_cpp/llama-server.exe",
                 "test_prompt_id": "UI-ADMIN-MODEL-TEST-PROMPT", "monitor_poll_seconds": 0.01,
-                "tight_memory_ratio": 0.85,
+                "tight_memory_ratio": 0.85, "min_model_bytes": 10,
                 "api_key_slot": _KEY_SLOT}.get(key)
 
     def safety_floor(self, key):
@@ -221,6 +223,30 @@ class AppModelTests(unittest.TestCase):
         seen = service.snapshot()
         self.assertEqual(seen["reason_id"], "UI-ADMIN-MODEL-MEMORY-LOW")
         self.assertEqual(seen["reason_values"], {"required": 164, "available": 100})
+
+    def test_tiny_model_file_is_broken_and_never_shown_as_fitting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            server = mock.Mock()
+            service = AppModelService(config_service=_Config({"model.context_tokens": 4096}), egress_guard=mock.Mock(), audit_store=None,
+                                      vault=_Vault(), data_dir=Path(folder), server_factory=server,
+                                      memory_probe=lambda: 10 ** 9)
+            tiny = service.model_file_path("tiny.gguf")
+            tiny.parent.mkdir(parents=True, exist_ok=True)
+            tiny.write_bytes(b"x")
+            self.assertTrue(service.snapshot()["files"][0]["broken"])
+            self.assertFalse(service.test_choice(source="local", model_file=tiny))
+            self.assertEqual("UI-ADMIN-MODEL-FILE-BROKEN", service.snapshot()["reason_id"])
+            server.assert_not_called()
+
+    def test_empty_answer_of_the_model_keeps_its_own_reason(self):
+        def empty(*_args, **_kwargs):
+            raise ModelEmptyAnswerError("nothing")
+
+        service = AppModelService(config_service=_Config({"model.context_tokens": 4096}), egress_guard=mock.Mock(), audit_store=None,
+                                  vault=_Vault(), data_dir=Path("/app"),
+                                  local_candidate_factory=lambda **_: (None, mock.Mock(complete_json=empty)))
+        self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
+        self.assertEqual("UI-ADMIN-MODEL-EMPTY-CONTENT", service.snapshot()["reason_id"])
 
     def test_process_crash_restarts_only_within_configured_limit(self):
         import threading

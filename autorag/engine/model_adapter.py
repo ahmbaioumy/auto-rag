@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from autorag.engine.stop_errors import ModelAdapterError, ModelCancelledError, ModelDeadlineError, ModelStoppedError  # noqa: F401 (re-exported: same class objects)
+from autorag.engine.stop_errors import ModelAdapterError, ModelCancelledError, ModelDeadlineError, ModelEmptyAnswerError, ModelStoppedError  # noqa: F401 (re-exported: same class objects)
 from autorag.engine.audit import AuditStore, mask_released, scrub_text
 from autorag.engine.config import ConfigService, EngineConfig, get_message, get_prompt
 from autorag.engine.egress_guard import (
@@ -660,7 +660,7 @@ class LocalModelAdapter:
                             content = None
                         raise ModelAdapterError(self.config_service.get_message("MSG-MOD-04", error=_CUT))
                     if not isinstance(content, str) or not content.strip():
-                        raise ModelAdapterError(self.config_service.get_message("UI-ADMIN-MODEL-EMPTY-CONTENT"))
+                        raise ModelEmptyAnswerError(self.config_service.get_message(ModelEmptyAnswerError.message_id))
                     parsed_json = parse_json_schema_content(content, required_keys)
                     late_stop = self._stop_reason(deadline, cancel)
                     if late_stop is not None:
@@ -785,7 +785,8 @@ class LocalModelAdapter:
                     "reason": type(last_error).__name__ if last_error else "unknown",
                 },
             )
-            raise ModelAdapterError(f"MSG-OFF-05: {msg_off_05} ({self._scrub(str(last_error))})")
+            gave_up = ModelEmptyAnswerError if isinstance(last_error, ModelEmptyAnswerError) else ModelAdapterError
+            raise gave_up(f"MSG-OFF-05: {msg_off_05} ({self._scrub(str(last_error))})")
         finally:
             if not slot_release_deferred[0]:
                 self._release_slot()

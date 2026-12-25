@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine.ai_path import setting
 from autorag.ui.admin_pages import AdminContext, done, guard
 from autorag.ui.server import _escape, _text
 
@@ -21,6 +22,11 @@ def _mb(value: Any) -> int:
     return round(int(value) / (1024 * 1024))
 
 
+def _options_file(ctx: AdminContext) -> str:
+    """The file the `ai.*` choices are read from (ai_path.admin_choice): the settings file's name with its ending added."""
+    return str(ctx.config.engine_setting("app_main", "settings_file")) + str(setting(ctx.config, "options_file_suffix"))
+
+
 async def model_body(ctx: AdminContext, request: Request) -> str:
     if ctx.model is None:
         return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-UNAVAILABLE"))
@@ -31,7 +37,8 @@ async def model_body(ctx: AdminContext, request: Request) -> str:
     reason = ""
     if snapshot.get("reason_id"):
         reason = "<p class=\"error-card\">{}</p>".format(_t(
-            ctx, snapshot["reason_id"], **{k: _mb(v) for k, v in snapshot.get("reason_values", {}).items()}))
+            ctx, snapshot["reason_id"], file=str(ctx.config.engine_setting("app_main", "settings_file")),
+            **{k: _mb(v) for k, v in snapshot.get("reason_values", {}).items()}))
         if snapshot["state"] == "ready":
             reason = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-MODEL-OLD-KEPT")) + reason
     selected = snapshot.get("selected", {})
@@ -46,6 +53,9 @@ async def model_body(ctx: AdminContext, request: Request) -> str:
     fits_keys = {"yes": "UI-ADMIN-MODEL-FITS-YES", "tight": "UI-ADMIN-MODEL-FITS-TIGHT",
                  "no": "UI-ADMIN-MODEL-FITS-NO"}
     for item in snapshot["files"]:
+        if item.get("broken"):
+            entries.append("<li>{} — {}</li>".format(_escape(item["name"]), _t(ctx, "UI-ADMIN-MODEL-FILE-BROKEN")))
+            continue
         entries.append("<li>{} — {} — {}</li>".format(
             _escape(item["name"]), _t(ctx, "UI-ADMIN-MODEL-FILE-SIZE", size=_mb(item["size"])),
             _t(ctx, fits_keys[item["fits"]])))
@@ -70,7 +80,7 @@ async def model_body(ctx: AdminContext, request: Request) -> str:
     form = ('<form method="post" action="/admin/model/test"><input type="hidden" name="csrf_token" value="{}">{}'
             '<label>{}</label><select name="model_file">{}</select>{}<button>{}</button></form>{}').format(
                 csrf, source, _t(ctx, "UI-ADMIN-MODEL-FILE"), options, server, _t(ctx, "UI-ADMIN-MODEL-TEST"), note)
-    ai_keys = ("UI-ADMIN-MODEL-SETTING-THINKING", "UI-ADMIN-MODEL-SETTING-HIGHEST",
+    ai_keys = ("UI-ADMIN-MODEL-SETTING-ANSWERS", "UI-ADMIN-MODEL-SETTING-THINKING", "UI-ADMIN-MODEL-SETTING-HIGHEST",
                "UI-ADMIN-MODEL-SETTING-USERS", "UI-ADMIN-MODEL-SETTING-SHOW")
     # one storage: the settings page. Linked when this app has it, otherwise only named.
     if any(getattr(route, "path", "") == "/admin/settings/{topic}" for route in request.app.routes):
@@ -78,8 +88,14 @@ async def model_body(ctx: AdminContext, request: Request) -> str:
             _t(ctx, key)) for key in ai_keys))
     else:
         settings = "<ul>{}</ul><p>{}</p>".format("".join("<li>{}</li>".format(_t(ctx, key)) for key in ai_keys),
-                                                 _t(ctx, "UI-ADMIN-MODEL-NO-SETTINGS-PAGE"))
-    return "<h1>{}</h1><p>{}</p><p>{}</p><p>{}</p>{}<h2>{}</h2><ul>{}</ul>{}<h2>{}</h2><p>{}</p>{}".format(
+                                                 _t(ctx, "UI-ADMIN-MODEL-NO-SETTINGS-PAGE", file=_options_file(ctx)))
+    refresh = ""
+    if snapshot["state"] == "starting":  # the same way the update page follows a running update
+        refresh = _text(ctx.config, "UI-ADMIN-MODEL-POLL-ATTRIBUTE",
+                        seconds=ctx.config.engine_setting("app_model", "page_refresh_seconds"))
+        refresh += '><script src="/static/htmx.min.js" defer></script'
+    return ('<h1>{}</h1><p>{}</p><section id="model-panel" ' + refresh + '><p>{}</p><p>{}</p>{}<h2>{}</h2><ul>{}</ul>{}'
+            '</section><h2>{}</h2><p>{}</p>{}').format(
         _t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-HELP"), state, selected_text, reason,
         _t(ctx, "UI-ADMIN-MODEL-FILES"), "".join(entries), form, _t(ctx, "UI-ADMIN-MODEL-THINKING"),
         _t(ctx, "UI-ADMIN-MODEL-THINKING-HELP"), settings)

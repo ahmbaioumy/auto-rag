@@ -30,6 +30,7 @@ _TEST_FAILED = "UI-ADMIN-MODEL-TEST-FAILED"
 _START_FAILED = "UI-ADMIN-MODEL-START-FAILED"
 _MEMORY_LOW = "UI-ADMIN-MODEL-MEMORY-LOW"
 _CRASHED = "UI-ADMIN-MODEL-CRASHED"
+_BROKEN_FILE = "UI-ADMIN-MODEL-FILE-BROKEN"
 
 
 def available_memory_bytes() -> int:
@@ -113,6 +114,8 @@ class AppModelService:
         if self.local_candidate_factory is not None:
             return self.local_candidate_factory(config=cfg, model_file=model_file, service=self)
         size = model_file.stat().st_size
+        if size < int(self._setting("min_model_bytes")):
+            raise ValueError(_BROKEN_FILE)
         free = self.memory_probe()
         reserve = int(self._setting("memory_reserve_bytes"))
         if size + reserve > free:
@@ -349,11 +352,13 @@ class AppModelService:
         files = []
         free = self.memory_probe()
         reserve = int(self._setting("memory_reserve_bytes"))
+        smallest = int(self._setting("min_model_bytes"))
         if folder.is_dir():
             for path in sorted(folder.glob("*.gguf"), key=lambda item: item.name.casefold()):
                 size = path.stat().st_size
                 files.append({"name": path.name, "size": size,
-                              "fits": memory_fit(size, free, reserve, float(self._setting("tight_memory_ratio")))})
+                              "fits": memory_fit(size, free, reserve, float(self._setting("tight_memory_ratio"))),
+                              "broken": size < smallest})
         return {"state": state, "reason_id": reason, "reason_values": dict(self._reason_values),
                 "selected": selected, "files": tuple(files),
                 "free_memory": free, "model_folder_name": str(self._setting("model_folder"))}
