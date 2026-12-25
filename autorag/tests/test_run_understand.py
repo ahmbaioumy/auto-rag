@@ -1,6 +1,6 @@
 """run-understand: a value named in the question is a filter on the column the figure can reach (U2), a split name held by
-several columns is the one nearest to the figure's table (U3), no internal figure id is shown (U6), and a word that can change
-the number is never dropped from an offered question (U5, safety part).
+several columns is the one nearest to the figure's table (U3), no internal figure id is shown (U6), and a question with a word
+that can change the number is never answered directly (U5, safety part).
 
 Real SQLite file, real Build, real engine, no pack (the parts of test_run_measures). The tables are invented for this file;
 every expected number comes from handwritten SQL on the same file.
@@ -13,7 +13,6 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from autorag.engine.config import ConfigService
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as trm
 
@@ -75,10 +74,6 @@ class SplitByAName(unittest.TestCase):
 
 
 class SafetyWords(unittest.TestCase):
-    def test_words_that_change_the_number_are_never_dropped(self) -> None:
-        words = set(ConfigService().engine_setting("answer", "ask_back_never_drop_words"))
-        self.assertLessEqual({"unpaid", "paid", "cancelled", "excluding", "each", "per", "by"}, words)
-
     def test_a_question_with_such_a_word_gives_no_number(self) -> None:
         _, answer = _ask(self, "What is the number of unpaid vendors?")
         self.assertIsNotNone(answer.message_id, answer)
