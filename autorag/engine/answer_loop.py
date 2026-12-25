@@ -1323,7 +1323,12 @@ class AnswerLoop:
     def _with_core_notes(out: ae.Answer, session: lt.ToolSession) -> ae.Answer:
         """onecore O1: the notes and "not today's figure" sentences of THE calculation core stand at the answer, whatever the model
         wrote; an answer that carries figures never leaves without them."""
-        if out.message_id is not None or not (session.core_notes or session.day_notices):
+        if out.message_id is not None:
+            return out
+        newest = [cell.period.span for cell in session.cells.values() if cell.period.latest and cell.period.span]
+        if newest and out.period is None:  # the core's latest rule chose the newest day (as the calculated path sets its period)
+            out = replace(out, period=newest[0])
+        if not (session.core_notes or session.day_notices):
             return out
         notes = tuple(dict.fromkeys((*out.answer_notes, *session.core_notes)))
         return replace(out, answer_notes=notes, note_texts=ae.note_sentences(notes),

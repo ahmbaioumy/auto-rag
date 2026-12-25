@@ -853,6 +853,7 @@ class AnswerEngine:
         member the plan leaves out) sees what the user wrote, never only the model's words. Raises `_Stop` with the true reason;
         returns the released answer (its notes and day notice belong to every number) and its claims (one per figure)."""
         call = _Call(loop=True, latest_forced=latest, group_by=tuple(group_by))
+        self._tls.probe_rows = {}  # probe rows of THIS core call only (as in `_answer`)
         route = ar.Route(ar.METRIC, metrics=tuple(dict.fromkeys(metric_ids)))
         filters = tuple(filters)
         call.members = tuple(members) if members is not None else tuple(self._catalogue.members)
