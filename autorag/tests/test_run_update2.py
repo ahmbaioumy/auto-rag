@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import datetime as dt
 import sqlite3
+import time
 import unittest
 from contextlib import closing
 from unittest import mock
 
 from autorag import app_main
 from autorag.engine import knowledge_build as kb
-from autorag.engine.app_update import create_update_service
+from autorag.engine.app_update import UpdateSupervisor, create_update_service
+from autorag.engine.refresh_scheduler import WEEKDAYS, RefreshRun, Schedule, next_due, previous_due
 from autorag.tests.test_app6_integrated import _AMOUNT_Q, _App, _ask, _last_answer, _numbers, _sign_in
+from autorag.testsupport.clock_zones import BERLIN, DUBAI
+from autorag.ui.update_pages import _schedule_values
 
 
 def _service(case: unittest.TestCase, app: _App):
@@ -140,6 +144,99 @@ class TimeOfReading(unittest.TestCase):
         self.assertTrue(service.supervisor.run_now("by_hand"))
         updated, _read = ask_at(later)
         self.assertIn(changed, _numbers(updated.text))
+
+
+def _at(day: int, hour: int, minute: int = 0, zone=DUBAI) -> dt.datetime:
+    return dt.datetime(2026, 6, day, hour, minute, tzinfo=zone)  # 1 June 2026 is a Monday
+
+
+def _every(hours: int, start: str, end: str, weekdays=WEEKDAYS) -> Schedule:
+    return Schedule("every_n_hours", "02:00", hours, start, end, weekdays)
+
+
+class PlannedRuns(unittest.TestCase):
+    """U1: daily at a time, every N hours between two times, chosen weekdays."""
+
+    def test_every_hours_between_two_times_on_chosen_weekdays(self) -> None:
+        plan = _every(3, "08:00", "15:00", ("monday", "wednesday"))
+        self.assertEqual(next_due(_at(1, 8), plan, DUBAI), _at(1, 11))
+        self.assertEqual(next_due(_at(1, 14, 1), plan, DUBAI), _at(3, 8))  # 14:00 was the last; Tuesday is not chosen
+        self.assertEqual(previous_due(_at(2, 23), plan, DUBAI), _at(1, 14))
+
+    def test_an_end_before_the_start_reaches_into_the_next_morning(self) -> None:
+        plan = _every(2, "22:00", "02:00", ("monday",))
+        self.assertEqual(next_due(_at(1, 23), plan, DUBAI), _at(2, 0))
+        self.assertEqual(next_due(_at(2, 0), plan, DUBAI), _at(2, 2))
+        self.assertEqual(next_due(_at(2, 2), plan, DUBAI), _at(8, 22))
+
+    def test_a_change_of_summer_time_gives_no_second_and_no_lost_run_of_the_day(self) -> None:
+        for month, day in ((3, 29), (10, 25)):
+            plan = Schedule("daily", "02:30")
+            first = next_due(dt.datetime(2026, month, day - 1, 12, 0, tzinfo=BERLIN), plan, BERLIN)
+            self.assertEqual(first.date(), dt.date(2026, month, day))
+            self.assertEqual(next_due(first, plan, BERLIN).date(), dt.date(2026, month, day + 1))
+
+    def _supervisor(self, clock, runs, plan, result=True) -> UpdateSupervisor:
+        def run(trigger, _cancelled):
+            runs.append(trigger)
+            return result() if callable(result) else result
+
+        supervisor = UpdateSupervisor(run, daily_time="02:00", schedule=plan, poll_seconds=0.02, stop_join_seconds=2,
+                                      retry_base_seconds=60, max_attempts_per_day=2, clock=lambda: clock[0])
+        self.addCleanup(supervisor.stop)
+        return supervisor
+
+    def test_runs_missed_during_sleep_are_made_up_once(self) -> None:
+        clock, runs = [_at(1, 7)], []
+        supervisor = self._supervisor(clock, runs, _every(1, "08:00", "18:00"))
+        supervisor.start(startup_due=False)
+        time.sleep(0.2)
+        self.assertEqual(runs, [])
+        clock[0] = _at(3, 12, 30)  # asleep over more than twenty planned times
+        time.sleep(0.4)
+        self.assertEqual(runs, ["daily"])
+        clock[0] = _at(3, 13)
+        time.sleep(0.4)
+        self.assertEqual(runs, ["daily", "daily"])
+
+    def test_the_tries_are_counted_for_each_planned_run(self) -> None:
+        clock, runs = [_at(1, 8)], []
+        failed = RefreshRun("", "", "daily", "s", "failed", None, (), (), "database_unreachable", True)
+        supervisor = self._supervisor(clock, runs, _every(2, "08:00", "18:00"), result=lambda: failed)
+        for trigger in ("daily", "retry", "retry"):
+            supervisor.run_now(trigger)
+        self.assertEqual(len(runs), 2)
+        self.assertIsNone(supervisor._retry_due)
+        clock[0] = _at(1, 10)
+        supervisor.run_now("daily")
+        self.assertEqual(len(runs), 3)
+        self.assertIsNotNone(supervisor._retry_due)
+
+    def test_a_planned_time_reached_while_a_run_is_busy_starts_nothing_and_stays_due(self) -> None:
+        clock, runs = [_at(1, 8)], []
+        supervisor = self._supervisor(clock, runs, _every(1, "08:00", "18:00"))
+        supervisor._run_lock.acquire()
+        self.assertFalse(supervisor.run_daily_if_due(_at(1, 9), _at(1, 9)))
+        supervisor._run_lock.release()
+        self.assertTrue(supervisor.run_daily_if_due(_at(1, 9, 1), _at(1, 9)))
+        self.assertEqual(runs, ["daily"])
+
+    def test_the_page_saves_the_choice_shows_the_next_run_and_refuses_no_day(self) -> None:
+        app = _App(self)
+        app.build()
+        service = _service(self, app)
+        self.assertTrue(service.set_schedule({"schedule_kind": "every_n_hours", "every_hours": 6, "window_from": "07:00",
+                                              "window_to": "19:00", "weekdays": ["monday", "friday"]}))
+        shown = service.snapshot()
+        self.assertEqual(shown["schedule"].every_hours, 6)
+        planned = dt.datetime.fromisoformat(shown["next_run"])
+        self.assertIn((planned.weekday(), planned.hour), [(d, h) for d in (0, 4) for h in (7, 13, 19)])
+        self.assertFalse(service.set_schedule({"every_hours": 25}))
+        self.assertFalse(service.set_schedule({"weekdays": ["someday"]}))
+        self.assertIsNone(_schedule_values({"days_listed": "1"}))
+        self.assertIsNone(_schedule_values({"every_hours": "two"}))
+        self.assertTrue(service.reset_schedule())
+        self.assertEqual(service.snapshot()["schedule"].kind, "daily")
 
 
 if __name__ == "__main__":

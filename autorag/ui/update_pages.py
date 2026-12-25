@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from autorag.ui.admin_pages import AdminContext, done, guard
 from autorag.engine.app_update import classify_update_action, classify_update_failure
+from autorag.engine.refresh_scheduler import SCHEDULE_DAILY, SCHEDULE_EVERY_HOURS, WEEKDAYS, Schedule
 from autorag.ui.server import _error_response, _escape, _text, _ui_setting
 
 
@@ -96,22 +97,62 @@ def _rows(ctx: AdminContext, runs: tuple[Any, ...]) -> str:
         head, "".join(rows))
 
 
+def _about(ctx: AdminContext, key: str) -> str:
+    """Default, recommended value and allowed range of one `refresh.*` setting, in one line."""
+    metadata = _ui_setting(ctx.config, "refresh", key)
+    return "<p>{} {} {}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-SETTING-DEFAULT", value=metadata["default"]),
+                                    _t(ctx, "UI-ADMIN-UPDATE-SETTING-RECOMMENDED", value=metadata["recommended"]),
+                                    _t(ctx, "UI-ADMIN-UPDATE-SETTING-RANGE", value=metadata["range"]))
+
+
+def _input(ctx: AdminContext, key: str, label: str, value: Any, attributes: str) -> str:
+    field = key.replace("_", "-")
+    return '<label for="{0}">{1}</label><input id="{0}" name="{2}" value="{3}" {4} required>{5}'.format(
+        field, _t(ctx, label), key, _escape(value), attributes, _about(ctx, key))
+
+
+def _schedule_form(ctx: AdminContext, request: Request, schedule: Schedule) -> str:
+    time_attributes = _text(ctx.config, "UI-ADMIN-UPDATE-TIME-ATTRIBUTE")
+    kinds = "".join('<option value="{}"{}>{}</option>'.format(value, " selected" if schedule.kind == value else "", _t(ctx, label))
+                    for value, label in ((SCHEDULE_DAILY, "UI-ADMIN-UPDATE-KIND-DAILY"),
+                                         (SCHEDULE_EVERY_HOURS, "UI-ADMIN-UPDATE-KIND-HOURS")))
+    days = "".join('<p><input id="day-{0}" type="checkbox" name="day_{0}"{1}><label for="day-{0}">{2}</label></p>'.format(
+        day, " checked" if day in (schedule.weekdays or WEEKDAYS) else "", _t(ctx, "UI-ADMIN-UPDATE-DAY-" + day.upper()))
+        for day in WEEKDAYS)
+    return ('<form method="post" action="/admin/update/schedule">'
+            '<input type="hidden" name="csrf_token" value="{}"><p>{}</p>'
+            '<label for="schedule-kind">{}</label><select id="schedule-kind" name="schedule_kind">{}</select>{}'
+            '{}{}{}{}'
+            '<fieldset><legend>{}</legend><input type="hidden" name="days_listed" value="1">{}{}</fieldset>'
+            '<div class="button-row"><button>{}</button><button name="reset" value="true">{}</button></div></form>').format(
+        _escape(request.cookies.get("csrf", "")), _t(ctx, "UI-ADMIN-UPDATE-TIME-HELP"),
+        _t(ctx, "UI-ADMIN-UPDATE-KIND"), kinds, _about(ctx, "schedule_kind"),
+        _input(ctx, "daily_time", "UI-ADMIN-UPDATE-TIME", schedule.daily_time, time_attributes),
+        _input(ctx, "every_hours", "UI-ADMIN-UPDATE-EVERY", schedule.every_hours, 'type="number" min="1" max="24"'),
+        _input(ctx, "window_from", "UI-ADMIN-UPDATE-FROM", schedule.window_from, time_attributes),
+        _input(ctx, "window_to", "UI-ADMIN-UPDATE-TO", schedule.window_to, time_attributes),
+        _t(ctx, "UI-ADMIN-UPDATE-DAYS"), days, _about(ctx, "weekdays"), _t(ctx, "UI-SAVE"), _t(ctx, "UI-RESET-DEFAULT"))
+
+
+def _schedule_values(data: dict[str, str]) -> dict[str, Any] | None:
+    """The `refresh.*` values the form sent; None: they can not be read, or no day is chosen. The settings check the rest."""
+    values: dict[str, Any] = {key: data[key] for key in ("schedule_kind", "daily_time", "window_from", "window_to") if key in data}
+    if "every_hours" in data:
+        if not data["every_hours"].isdecimal():
+            return None
+        values["every_hours"] = int(data["every_hours"])
+    if "days_listed" in data:
+        values["weekdays"] = [day for day in WEEKDAYS if data.get("day_" + day)]
+        if not values["weekdays"]:
+            return None
+    return values
+
+
 async def update_body(ctx: AdminContext, request: Request) -> str:
     if ctx.update is None or ctx.update.source is None:
         return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-NO-SOURCE"))
     snapshot = await run_in_threadpool(ctx.update.snapshot)
-    metadata = _ui_setting(ctx.config, "refresh", "daily_time")
-    time_form = '<form method="post" action="/admin/update/schedule">{}<label for="daily-time">{}</label>' \
-                '<input id="daily-time" name="daily_time" value="{}" {} required>' \
-                '<p>{}</p><p>{}</p><p>{}</p><div class="button-row"><button>{}</button>' \
-                '<button name="reset" value="true">{}</button></div></form>'.format(
-                    '<input type="hidden" name="csrf_token" value="{}">'.format(_escape(request.cookies.get("csrf", ""))),
-                    _t(ctx, "UI-ADMIN-UPDATE-TIME"), _escape(snapshot["daily_time"]),
-                    _text(ctx.config, "UI-ADMIN-UPDATE-TIME-ATTRIBUTE"),
-                    _t(ctx, "UI-ADMIN-UPDATE-TIME-HELP"),
-                    _t(ctx, "UI-ADMIN-UPDATE-SETTING-DEFAULT", value=metadata["default"]),
-                    _t(ctx, "UI-ADMIN-UPDATE-SETTING-RANGE", value=metadata["range"]),
-                    _t(ctx, "UI-SAVE"), _t(ctx, "UI-RESET-DEFAULT"))
+    time_form = _schedule_form(ctx, request, snapshot["schedule"])
     action = '<form method="post" action="/admin/update/run"><input type="hidden" name="csrf_token" value="{}">' \
              '<button>{}</button></form>'.format(_escape(request.cookies.get("csrf", "")), _t(ctx, "UI-ADMIN-UPDATE-RUN"))
     active = snapshot["active_data"]
@@ -182,15 +223,16 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if ctx.update is None:
             saved = False
         elif data.get("reset") == "true":
-            saved = await run_in_threadpool(ctx.update.reset_daily_time)
+            saved = await run_in_threadpool(ctx.update.reset_schedule)
         else:
-            saved = await run_in_threadpool(ctx.update.set_daily_time, data.get("daily_time", ""))
+            values = _schedule_values(data)
+            saved = bool(values) and await run_in_threadpool(ctx.update.set_schedule, values)
         if not saved:
             body = "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-INPUT"))
             result = ctx.page(body, 400)
             ctx.keep_session(result, token)
             return result
-        ctx.auth.audit_admin_action(admin, "refresh_schedule", "refresh.daily_time")
+        ctx.auth.audit_admin_action(admin, "refresh_schedule", "refresh.schedule")
         return done(ctx, token, "/admin/update")
 
     @app.post("/admin/update/run")

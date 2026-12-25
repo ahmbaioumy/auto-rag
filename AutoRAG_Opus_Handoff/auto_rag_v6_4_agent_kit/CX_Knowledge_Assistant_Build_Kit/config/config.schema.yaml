@@ -1553,6 +1553,84 @@ refresh:
     recommended: scheduled
     group: refresh
     tier: Basic
+  schedule_kind:
+    type: enum
+    allowed:
+    - daily
+    - every_n_hours
+    default: daily
+    screen: Refresh
+    help: Run the update once a day at a set time, or every few hours between two times.
+    admin_label: Update schedule
+    description: Run the update once a day at a set time, or every few hours between two times.
+    recommended: daily
+    group: refresh
+    tier: Basic
+  every_hours:
+    type: int
+    range:
+    - 1
+    - 24
+    default: 4
+    screen: Refresh
+    help: Used with the every few hours schedule.
+    admin_label: Hours between updates
+    description: Used with the every few hours schedule.
+    recommended: 4
+    group: refresh
+    tier: Basic
+  window_from:
+    type: time
+    default: '08:00'
+    screen: Refresh
+    help: Used with the every few hours schedule.
+    admin_label: First update of the day
+    description: Used with the every few hours schedule.
+    recommended: '08:00'
+    group: refresh
+    tier: Basic
+  window_to:
+    type: time
+    default: '18:00'
+    screen: Refresh
+    help: Used with the every few hours schedule. A time before the first one means the next morning.
+    admin_label: No update starts after
+    description: Used with the every few hours schedule. A time before the first one means the next morning.
+    recommended: '18:00'
+    group: refresh
+    tier: Basic
+  weekdays:
+    type: list[string]
+    allowed:
+    - monday
+    - tuesday
+    - wednesday
+    - thursday
+    - friday
+    - saturday
+    - sunday
+    default:
+    - monday
+    - tuesday
+    - wednesday
+    - thursday
+    - friday
+    - saturday
+    - sunday
+    screen: Refresh
+    help: Days on which scheduled updates run.
+    admin_label: Update days
+    description: Days on which scheduled updates run.
+    recommended:
+    - monday
+    - tuesday
+    - wednesday
+    - thursday
+    - friday
+    - saturday
+    - sunday
+    group: refresh
+    tier: Basic
   daily_time:
     type: time
     default: 02:00

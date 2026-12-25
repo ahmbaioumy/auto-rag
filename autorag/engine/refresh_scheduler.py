@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import errno
 import json
 import logging
@@ -11,7 +12,7 @@ import threading
 import uuid
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
-from datetime import datetime, time as wall_time, timedelta, timezone
+from datetime import date, datetime, time as wall_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -71,22 +72,72 @@ class RefreshRun:
     changed_items: tuple[str, ...] = ()
 
 
-def next_daily_due(now: datetime, daily_time: str, local_timezone: Any = None) -> datetime:
-    """Next configured wall-clock run. Naive local conversion lets the OS apply the date's DST rule."""
+SCHEDULE_DAILY = "daily"
+SCHEDULE_EVERY_HOURS = "every_n_hours"
+WEEKDAYS = tuple(day.casefold() for day in calendar.day_name)
+
+
+@dataclass(frozen=True)
+class Schedule:
+    """When the update is planned, on the wall clock of this computer: once a day, or every N hours from one time to another
+    (a second time before the first one means the next morning), on the chosen weekdays (of the day the runs start)."""
+
+    kind: str
+    daily_time: str
+    every_hours: int = 0
+    window_from: str = ""
+    window_to: str = ""
+    weekdays: tuple[str, ...] = WEEKDAYS
+
+    def times_on(self, day: date) -> tuple[datetime, ...]:
+        """The planned (naive, wall-clock) times of the runs that belong to `day`."""
+        if self.weekdays and WEEKDAYS[day.weekday()] not in self.weekdays:
+            return ()
+        if self.kind != SCHEDULE_EVERY_HOURS:
+            return (datetime.combine(day, wall_time.fromisoformat(self.daily_time)),)
+        moment = datetime.combine(day, wall_time.fromisoformat(self.window_from))
+        end = datetime.combine(day, wall_time.fromisoformat(self.window_to))
+        if end < moment:
+            end += timedelta(days=1)
+        planned = []
+        while moment <= end:
+            planned.append(moment)
+            moment += timedelta(hours=self.every_hours)
+        return tuple(planned)
+
+    @classmethod
+    def from_config(cls, cfg: Any) -> "Schedule":
+        return cls(str(cfg.get("refresh.schedule_kind")), str(cfg.get("refresh.daily_time")),
+                   int(cfg.get("refresh.every_hours")), str(cfg.get("refresh.window_from")),
+                   str(cfg.get("refresh.window_to")), tuple(cfg.get("refresh.weekdays") or ()))
+
+
+def _planned_around(now: datetime, schedule: Schedule, local_timezone: Any) -> list[datetime]:
+    """Every planned run of the week before and the week after `now`, aware. Naive local conversion lets the OS apply the
+    date's DST rule; a wall-clock time is planned once per day, also when the clock shows it twice or never."""
     if now.tzinfo is None:
         raise ValueError(_MSG_REF_04)
-    clock = wall_time.fromisoformat(daily_time)
-    if local_timezone is None:
-        local_now = now.astimezone()
-        due = datetime.combine(local_now.date(), clock).astimezone()
-        if due <= local_now:
-            due = datetime.combine(local_now.date() + timedelta(days=1), clock).astimezone()
-        return due
-    local_now = now.astimezone(local_timezone)
-    due = datetime.combine(local_now.date(), clock, local_timezone)
-    if due <= local_now:
-        due = datetime.combine(local_now.date() + timedelta(days=1), clock, local_timezone)
-    return due
+    today = (now.astimezone() if local_timezone is None else now.astimezone(local_timezone)).date()
+    planned = []
+    for offset in range(-len(WEEKDAYS) - 1, len(WEEKDAYS) + 2):
+        for moment in schedule.times_on(today + timedelta(days=offset)):
+            planned.append(moment.astimezone() if local_timezone is None else moment.replace(tzinfo=local_timezone))
+    return planned
+
+
+def next_due(now: datetime, schedule: Schedule, local_timezone: Any = None) -> datetime:
+    """The first planned run after `now`."""
+    return min(moment for moment in _planned_around(now, schedule, local_timezone) if moment > now)
+
+
+def previous_due(now: datetime, schedule: Schedule, local_timezone: Any = None) -> datetime:
+    """The latest planned run at or before `now`."""
+    return max(moment for moment in _planned_around(now, schedule, local_timezone) if moment <= now)
+
+
+def next_daily_due(now: datetime, daily_time: str, local_timezone: Any = None) -> datetime:
+    """The next run of a plain daily time."""
+    return next_due(now, Schedule(SCHEDULE_DAILY, daily_time), local_timezone)
 
 
 def _snapshot_table_names(snapshot: Any) -> tuple[str, ...]:
@@ -235,7 +286,8 @@ class RefreshScheduler:
                                      tuple(str(item) for item in json.loads(details)))
                      for start, end, trigger, source, result, message, read, changed, kind, retryable, details in rows)
 
-    def record_failure(self, source_id: str, *, trigger: str, daily_time: str, exc: BaseException) -> RefreshRun:
+    def record_failure(self, source_id: str, *, trigger: str, daily_time: str, exc: BaseException,
+                       schedule: Schedule | None = None) -> RefreshRun:
         ended = datetime.now().astimezone()
         kind = _failure_kind(exc)
         message_id = str(getattr(exc, "message_id", None) or _MSG_REF_04)
@@ -244,7 +296,8 @@ class RefreshScheduler:
         row = self.record_run(started_at=ended.isoformat(), ended_at=ended.isoformat(), trigger=trigger,
                               source_id=source_id, result="failed", message_id=message_id, tables_read=(),
                               tables_changed=(), failure_kind=kind, retryable=(kind == "database_unreachable"))
-        self.register_schedule(source_id, next_due_at=next_daily_due(ended, daily_time), status=_STATUS_STALE)
+        self.register_schedule(source_id, next_due_at=next_due(ended, schedule or Schedule(SCHEDULE_DAILY, daily_time)),
+                               status=_STATUS_STALE)
         with self._lock, closing(self._conn()) as conn:
             conn.execute("UPDATE scheduler_state SET last_run_at = ?, missed_count = ?, last_error_id = ? WHERE source_id = ?",
                          (ended.astimezone(timezone.utc).isoformat(), 1, message_id, source_id))
@@ -252,7 +305,7 @@ class RefreshScheduler:
 
     def run_refresh(self, source_id: str, runner: Callable[[str], rc.SourceCapture], *, trigger: str,
                     daily_time: str, now: datetime | None = None, cancelled: Callable[[], bool] | None = None,
-                    after_publish: Callable[[str], None] | None = None) -> RefreshRun:
+                    after_publish: Callable[[str], None] | None = None, schedule: Schedule | None = None) -> RefreshRun:
         """Capture and publish one source under the shared Build lock; a cancellation before publish keeps the active generation.
         `after_publish`: what still belongs to a successful update. The run is recorded (listed as finished) only after it."""
         from autorag.engine import knowledge_build as kb
@@ -299,7 +352,7 @@ class RefreshScheduler:
                               source_id=source_id, result=result, message_id=message_id,
                               tables_read=table_names, tables_changed=changed_tables, failure_kind=failure_kind,
                               retryable=(failure_kind == "database_unreachable"), changed_items=changed_items)
-        due = next_daily_due(ended, daily_time)
+        due = next_due(ended, schedule or Schedule(SCHEDULE_DAILY, daily_time))
         self.register_schedule(source_id, next_due_at=due, status=_STATUS_OK if published else _STATUS_STALE)
         with self._lock, closing(self._conn()) as conn:
             conn.execute("UPDATE scheduler_state SET last_run_at = ?, missed_count = ?, last_error_id = ? WHERE source_id = ?",

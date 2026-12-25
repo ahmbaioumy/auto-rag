@@ -54,7 +54,7 @@ class TestConfigService(unittest.TestCase):
         self.assertEqual(cfg.get("model.source"), "local")
         self.assertFalse(cfg.get("model.company_api_enabled"))
         # app join: 248 base + 7 (G4, was 255) + 5 (G5, was 253) + 6 (G6, was 254) = 266; + 3 join safety settings (links part) = 269
-        self.assertEqual(len(self.service.schema_keys), 269)
+        self.assertEqual(len(self.service.schema_keys), 274)
 
     def test_legacy_sql_connection_password_is_ignored_then_removed_on_next_save(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

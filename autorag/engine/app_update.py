@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from datetime import date, datetime, timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta
 from typing import Any, Callable, Mapping
 
 from autorag.engine import discovery
@@ -15,10 +16,12 @@ from autorag.engine import source_review as sr
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigService
 from autorag.engine.knowledge_store import KnowledgeStore
-from autorag.engine.refresh_scheduler import RefreshRun, RefreshScheduler, next_daily_due
+from autorag.engine.refresh_scheduler import (SCHEDULE_DAILY, RefreshRun, RefreshScheduler, Schedule, next_daily_due, next_due,
+                                              previous_due)
 
 _LOG = logging.getLogger(__name__)
 _MSG_REF_04 = "MSG-REF-04"
+SCHEDULE_KEYS = ("schedule_kind", "daily_time", "every_hours", "window_from", "window_to", "weekdays")
 
 
 def default_daily_time(config_service: ConfigService) -> str:
@@ -35,10 +38,11 @@ def retry_wait_seconds(attempt: int, base_seconds: int, max_attempts: int | None
 
 
 def startup_update_due(last_success: datetime | None, now: datetime, daily_time: str,
-                       local_timezone: Any = None) -> bool:
+                       local_timezone: Any = None, schedule: Schedule | None = None) -> bool:
+    """Whether a planned run was missed since the last good read; however many were missed, it is made up once."""
     if last_success is None:
         return True
-    return now >= next_daily_due(last_success, daily_time, local_timezone)
+    return now >= next_due(last_success, schedule or Schedule(SCHEDULE_DAILY, daily_time), local_timezone)
 
 
 def classify_update_failure(kind: str, error_id: str | None = None) -> str:
@@ -73,10 +77,11 @@ class UpdateSupervisor:
     def __init__(self, run: Callable[[str, Callable[[], bool]], Any], *, daily_time: str,
                  poll_seconds: float, stop_join_seconds: float, retry_base_seconds: int,
                  max_attempts_per_day: int, clock: Callable[[], datetime] | None = None,
-                 failure_handler: Callable[[str, BaseException], Any] | None = None) -> None:
+                 failure_handler: Callable[[str, BaseException], Any] | None = None,
+                 schedule: Schedule | None = None) -> None:
         self._run = run
         self._failure_handler = failure_handler
-        self.daily_time = daily_time
+        self.schedule = schedule or Schedule(SCHEDULE_DAILY, daily_time)
         self.poll_seconds = float(poll_seconds)
         self.stop_join_seconds = float(stop_join_seconds)
         self.retry_base_seconds = int(retry_base_seconds)
@@ -89,12 +94,13 @@ class UpdateSupervisor:
         self._thread_guard = threading.Lock()
         self._enabled = True
         self._startup_due = False
-        self._attempt_day: date | None = None
+        self._attempt_slot: datetime | None = None  # the planned run the attempts below belong to
         self._attempts_today = 0
         self._retry_due: datetime | None = None
         self._running_since: datetime | None = None
         self._auto_blocked = False
-        self._daily_covered: tuple[date, str] | None = None
+        self._daily_covered: datetime | None = None  # the planned time already run (wall clock)
+        self._handled: datetime | None = None  # the latest planned run the loop has seen
         self._cancel_current = threading.Event()
 
     def _execute_claimed(self, trigger: str) -> bool:
@@ -135,14 +141,27 @@ class UpdateSupervisor:
         self._attempts_today = 0
         self._retry_due = None
 
+    @property
+    def daily_time(self) -> str:
+        return self.schedule.daily_time
+
+    def _slot(self, now: datetime) -> datetime:
+        return previous_due(now, self.schedule)
+
+    def _new_slot(self, slot: datetime) -> None:
+        """A new planned run: its tries are counted from none."""
+        if self._attempt_slot != slot:
+            self._attempt_slot, self._attempts_today = slot, 0
+            self._auto_blocked = False
+            self._retry_due = None
+
     def _record_result(self, report: Any, succeeded: bool) -> None:
         now = self._clock()
         if succeeded:
-            self._attempt_day, self._attempts_today, self._retry_due = now.date(), 0, None
+            self._attempt_slot, self._attempts_today, self._retry_due = self._slot(now), 0, None
             self._auto_blocked = False
             return
-        if self._attempt_day != now.date():
-            self._attempt_day, self._attempts_today = now.date(), 0
+        self._new_slot(self._slot(now))
         self._attempts_today += 1
         retryable = bool(getattr(report, "retryable", False))
         if getattr(report, "failure_kind", "") == "structure_changed":
@@ -154,11 +173,7 @@ class UpdateSupervisor:
             self._retry_due = None
 
     def run_now(self, trigger: str) -> bool:
-        now = self._clock()
-        if self._attempt_day != now.date():
-            self._attempt_day, self._attempts_today = now.date(), 0
-            self._auto_blocked = False
-            self._retry_due = None
+        self._new_slot(self._slot(self._clock()))
         if trigger in ("start", "daily", "retry") and (self._auto_blocked or self._attempts_today >= self.max_attempts_per_day):
             return False
         if self._stopping.is_set() or not self._run_lock.acquire(blocking=False):
@@ -178,10 +193,15 @@ class UpdateSupervisor:
         return self.run_now("start")
 
     def run_daily_if_due(self, now: datetime, due: datetime) -> bool:
-        covered = (due.date(), self.daily_time)
-        if now < due or covered == self._daily_covered:  # a clock set back by hand reaches the same time a second time
+        covered = due.replace(tzinfo=None)
+        if now < due:
             return False
-        self._daily_covered = covered
+        if covered == self._daily_covered:  # a clock set back by hand reaches the same time a second time
+            self._handled = due
+            return False
+        if self._run_lock.locked():  # nothing starts while one runs; the planned run stays due and is made up after it
+            return False
+        self._daily_covered, self._handled = covered, due
         return self.run_now("daily")
 
     def start(self, *, startup_due: bool = True) -> None:
@@ -203,39 +223,40 @@ class UpdateSupervisor:
 
     def restore_history(self, runs: tuple[RefreshRun, ...], source_id: str, now: datetime) -> None:
         recent = [run for run in runs if run.source_id == source_id]
-        for run in recent:  # today's daily time already served before a restart
-            ended = datetime.fromisoformat(run.ended_at).astimezone()
-            if run.trigger == "daily" and ended.date() == now.date() and ended.strftime("%H:%M") >= self.daily_time:
-                self._daily_covered = (now.date(), self.daily_time)
+        slot = self._slot(now)
+        for run in recent:  # the latest planned run already served before a restart
+            if run.trigger == "daily" and datetime.fromisoformat(run.ended_at).astimezone() >= slot:
+                self._daily_covered = slot.replace(tzinfo=None)
         if not recent or recent[0].result != "failed":
-            self._attempt_day, self._attempts_today, self._retry_due, self._auto_blocked = now.date(), 0, None, False
+            self._attempt_slot, self._attempts_today, self._retry_due, self._auto_blocked = slot, 0, None, False
             return
-        self._auto_blocked = (recent[0].failure_kind == "structure_changed" and
-                              datetime.fromisoformat(recent[0].ended_at).astimezone().date() == now.date())
         failures = []
         for run in recent:
             if run.result == "ok":
                 break
-            ended = datetime.fromisoformat(run.ended_at).astimezone()
-            if ended.date() == now.date():
+            if datetime.fromisoformat(run.ended_at).astimezone() >= slot:
                 failures.append(run)
-        self._attempt_day, self._attempts_today = now.date(), len(failures)
         latest = recent[0]
-        if latest.retryable and self._attempts_today < self.max_attempts_per_day and not self._auto_blocked:
-            delay = retry_wait_seconds(max(1, self._attempts_today), self.retry_base_seconds, self.max_attempts_per_day)
+        self._attempt_slot, self._attempts_today = slot, len(failures)
+        self._auto_blocked = latest.failure_kind == "structure_changed" and bool(failures)
+        if latest.retryable and failures and self._attempts_today < self.max_attempts_per_day and not self._auto_blocked:
+            delay = retry_wait_seconds(self._attempts_today, self.retry_base_seconds, self.max_attempts_per_day)
             self._retry_due = now + timedelta(seconds=delay or self.retry_base_seconds)
         else:
             self._retry_due = None
 
+    def next_run(self, now: datetime) -> datetime:
+        return next_due(now, self.schedule)
+
     def _loop(self) -> None:
+        self._handled = self._slot(self._clock())
         while not self._stopping.is_set():
             if self._enabled and self._startup_due:
                 self._startup_due = False
                 self.run_now("start")
             now = self._clock()
-            due = next_daily_due(now, self.daily_time)
-            retry_due = self._retry_due if self._retry_due is not None and self._retry_due.date() == now.date() else None
-            wake_at = min(due, retry_due) if retry_due is not None else due
+            due = self.next_run(now)
+            wake_at = min(due, self._retry_due) if self._retry_due is not None else due
             delay = max(0.0, min((wake_at - now).total_seconds(), self.poll_seconds))
             self._wakeup.wait(delay)
             self._wakeup.clear()
@@ -244,18 +265,30 @@ class UpdateSupervisor:
             now = self._clock()
             if not self._enabled:
                 continue
-            if self._retry_due is not None and self._retry_due.date() == now.date() and now >= self._retry_due:
+            latest = self._slot(now)
+            if latest > self._handled:  # however many planned runs passed (sleep, a long update): one run
+                if self.run_daily_if_due(now, latest):
+                    continue
+                if latest == self._handled:  # started and failed: its own pause decides when it is tried again
+                    continue
+                self._wakeup.wait(self.poll_seconds)
+                self._wakeup.clear()
+                continue
+            if self._retry_due is not None and now >= self._retry_due:
                 retry_due = self._retry_due
                 if self.run_now("retry"):
                     continue
                 if self._retry_due == retry_due:
                     self._wakeup.wait(self.poll_seconds)
                     self._wakeup.clear()
-            if now >= due:
-                self.run_daily_if_due(now, due)
 
     def set_daily_time(self, daily_time: str) -> None:
-        self.daily_time = daily_time
+        self.set_schedule(replace(self.schedule, daily_time=daily_time))
+
+    def set_schedule(self, schedule: Schedule) -> None:
+        """A changed schedule plans from now on; it never starts a run for a time that lies behind."""
+        self.schedule = schedule
+        self._handled = previous_due(self._clock(), schedule)
         self._wakeup.set()
 
     def stop(self) -> None:
@@ -275,9 +308,8 @@ class AppUpdateService:
         self.runner, self.config_service, self.audit, self.pack = runner, config_service, audit, pack
         self._pending: tuple[Any, Any] | None = None
         self._pending_guard = threading.Lock()
-        daily_time = str(config_service.load().get("refresh.daily_time"))
-        config = config_service.load()
-        self.supervisor = UpdateSupervisor(self._run, daily_time=daily_time,
+        schedule = Schedule.from_config(config_service.load())
+        self.supervisor = UpdateSupervisor(self._run, daily_time=schedule.daily_time, schedule=schedule,
                                            poll_seconds=float(config_service.engine_setting("update", "poll_wait_seconds")),
                                            stop_join_seconds=float(config_service.engine_setting("update", "stop_join_seconds")),
                                            retry_base_seconds=int(timedelta(minutes=int(config_service.engine_setting(
@@ -319,13 +351,13 @@ class AppUpdateService:
         source = self.source
         if source is None:
             return False
-        return self.scheduler.record_failure(source.source_id, trigger=trigger,
+        return self.scheduler.record_failure(source.source_id, trigger=trigger, schedule=self.supervisor.schedule,
                                              daily_time=self.supervisor.daily_time, exc=exc)
 
     def _run(self, trigger: str, cancelled: Callable[[], bool]) -> RefreshRun:
-        daily_time, source = self.supervisor.daily_time, None
+        schedule, source = self.supervisor.schedule, None
+        daily_time = schedule.daily_time
         try:
-            daily_time = str(self.config_service.load().get("refresh.daily_time"))
             with self.store.coordination_lock():
                 self._apply_pending()
                 source, runner = self.source, self.runner
@@ -333,13 +365,15 @@ class AppUpdateService:
                     return False
                 with source.network():
                     run = self.scheduler.run_refresh(source.source_id, runner, trigger=trigger, daily_time=daily_time,
-                                                     cancelled=cancelled, after_publish=self._offer_new_columns)
+                                                     cancelled=cancelled, after_publish=self._offer_new_columns,
+                                                     schedule=schedule)
                 return run
         except Exception as exc:
             source = source or self.source
             if source is None:
                 return False
-            return self.scheduler.record_failure(source.source_id, trigger=trigger, daily_time=daily_time, exc=exc)
+            return self.scheduler.record_failure(source.source_id, trigger=trigger, daily_time=daily_time, exc=exc,
+                                                 schedule=schedule)
 
     def start(self) -> None:
         if self.source is not None:
@@ -367,16 +401,23 @@ class AppUpdateService:
             return False
         return self.supervisor.request_update("by_hand")
 
-    def set_daily_time(self, daily_time: str) -> bool:
+    def set_schedule(self, values: Mapping[str, Any]) -> bool:
+        """Saves the `refresh.*` schedule settings given; a value the settings refuse saves nothing."""
         try:
-            self.config_service.save({"refresh": {"daily_time": daily_time}})
+            saved = self.config_service.save({"refresh": dict(values)})
         except Exception:
             return False
-        self.supervisor.set_daily_time(daily_time)
+        self.supervisor.set_schedule(Schedule.from_config(saved))
         return True
+
+    def set_daily_time(self, daily_time: str) -> bool:
+        return self.set_schedule({"daily_time": daily_time})
 
     def reset_daily_time(self) -> bool:
         return self.set_daily_time(default_daily_time(self.config_service))
+
+    def reset_schedule(self) -> bool:
+        return self.set_schedule({key: self.config_service.setting_default("refresh." + key) for key in SCHEDULE_KEYS})
 
     def set_source(self, source: kb.KnowledgeSource | None) -> None:
         """The last call wins. Source and runner change at once, so a thread still waiting for the shared lock can only start
@@ -425,7 +466,7 @@ class AppUpdateService:
             return None
 
     def _startup_due(self, now: datetime, source_id: str, active_read_at: datetime | None = None) -> bool:
-        daily_time = str(self.config_service.load().get("refresh.daily_time"))
+        schedule = Schedule.from_config(self.config_service.load())
         latest_success = next((run for run in self.scheduler.list_runs()
                                if run.source_id == source_id and run.result == "ok"), None)
         last_success = datetime.fromisoformat(latest_success.ended_at) if latest_success is not None else None
@@ -433,12 +474,13 @@ class AppUpdateService:
         if active_read is not None and (last_success is None or active_read > last_success):
             last_success = active_read
         latest_run = next((run for run in self.scheduler.list_runs() if run.source_id == source_id), None)
-        if latest_run is not None and latest_run.result == "failed" and latest_run.ended_at[:10] == now.date().isoformat():
-            return False
-        return startup_update_due(last_success, now, daily_time)
+        if latest_run is not None and latest_run.result == "failed" and \
+                datetime.fromisoformat(latest_run.ended_at).astimezone() >= previous_due(now, schedule):
+            return False  # the latest planned run was tried: its retries decide, not the start
+        return startup_update_due(last_success, now, schedule.daily_time, schedule=schedule)
 
     def snapshot(self) -> dict[str, Any]:
-        daily_time = str(self.config_service.load().get("refresh.daily_time"))
+        schedule = Schedule.from_config(self.config_service.load())
         now = datetime.now().astimezone()
         generation = self.store.active_generation()
         active_data: dict[str, Any] = {"generation": generation, "read_at": None, "tables": ()}
@@ -460,7 +502,7 @@ class AppUpdateService:
             active_read = self._active_read_time(self.source.source_id)
             if active_read is not None and active_read >= datetime.fromisoformat(failure.ended_at).astimezone():
                 failure = None
-        return {"daily_time": daily_time, "next_run": next_daily_due(now, daily_time).isoformat(),
+        return {"daily_time": schedule.daily_time, "schedule": schedule, "next_run": next_due(now, schedule).isoformat(),
                 "runs": runs, "failed": failure, "active_data": active_data,
                 "daily_time_default": default_daily_time(self.config_service),
                 "new_columns": self._new_column_count(generation),

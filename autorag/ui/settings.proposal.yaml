@@ -6,6 +6,36 @@ web:
   csv_max_bytes: 65536
   csv_max_rows: 500
 refresh:
+  schedule_kind:
+    name: "Update schedule"
+    default: "daily"
+    recommended: "daily"
+    range: "daily at a time, or every few hours between two times"
+    topic: "Daily update"
+  every_hours:
+    name: "Hours between updates"
+    default: 4
+    recommended: 4
+    range: "1 to 24"
+    topic: "Daily update"
+  window_from:
+    name: "First update of the day"
+    default: "08:00"
+    recommended: "08:00"
+    range: "00:00 through 23:59 (local time)"
+    topic: "Daily update"
+  window_to:
+    name: "No update starts after"
+    default: "18:00"
+    recommended: "18:00"
+    range: "00:00 through 23:59 (local time); before the first time means the next morning"
+    topic: "Daily update"
+  weekdays:
+    name: "Update days"
+    default: "every day"
+    recommended: "every day"
+    range: "one or more of the seven days"
+    topic: "Daily update"
   daily_time:
     name: "Daily update time"
     default: "02:00"
@@ -32,7 +62,7 @@ update:
     range: [0, 10]
     topic: "Daily update"
   retry_max_tries_per_day:
-    name: "Update attempts per day"
+    name: "Update attempts per planned run"
     default: 4
     recommended: 4
     range: [1, 10]
