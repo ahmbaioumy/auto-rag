@@ -488,6 +488,15 @@ class SpokenNames(unittest.TestCase):
         for question in ("How many order items?", "How many order item?", f"How many {table}?"):
             self.assertEqual(_number(self, engine.answer(question, "ann")), Decimal(60), question)
 
+    def test_a_capital_in_the_table_name_shares_no_word(self) -> None:
+        world, auth = _shaped(self, [("CREATE TABLE Invoice (InvoiceId INTEGER PRIMARY KEY, Total INTEGER NOT NULL)", "Invoice",
+                                      [(i, (i * 7) % 61 + 1) for i in range(1, 61)])])
+        gm.confirm_one(world.store, world.model(), "Invoice.Total", gm.SUM, by="admin")
+        engine = world.engine(auth)
+        for question, sql in (("What is the largest total in invoice?", "SELECT MAX(Total) FROM Invoice"),
+                              ("What is the total in Invoice?", "SELECT SUM(Total) FROM Invoice")):
+            self.assertEqual(_number(self, engine.answer(question, "ann")), world.sql(sql), question)
+
     def test_camel_case_singular_table(self) -> None:
         self._ask("camel")
 

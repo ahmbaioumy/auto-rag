@@ -272,10 +272,11 @@ def generated_metrics(generated: Sequence[Any], pack_metrics: Sequence[mb.Metric
     A pack name or word always wins; a word two generated figures share names neither (ask back, never silently one)."""
     pack_words = {str(t).casefold() for s in pack_metrics for t in (s.name, s.metric_id, *s.aliases, *s.shared_aliases) if t}
     ready = [g for g in generated if g.state == "ready" and g.name.casefold() not in pack_words]
-    owners = Counter(w.casefold() for g in ready for w in dict.fromkeys((g.name, *g.aliases)))
+    owners = Counter(w for g in ready for w in {w.casefold() for w in (g.name, *g.aliases)})  # one figure counts a word once
     specs = []
     for g in ready:
-        words = [w for w in dict.fromkeys((g.name, *g.aliases)) if w.casefold() not in pack_words]
+        spellings = {w.casefold(): w for w in reversed((g.name, *g.aliases))}  # "in invoice" and "in Invoice" are one word
+        words = [w for w in reversed(spellings.values()) if w.casefold() not in pack_words]
         specs.append(mb.MetricSpec(g.metric_id, "", g.formula, None, tuple(w for w in words if owners[w.casefold()] == 1), "",
                                    g.name, tuple(w for w in words if owners[w.casefold()] > 1), definition=g.definition,
                                    rank=g.rank))
