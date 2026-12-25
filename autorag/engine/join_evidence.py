@@ -46,6 +46,7 @@ _KEY_SUFFIXES = ("_id", "_key")
 _TOLERATED = "orphans_tolerated"
 DENSE_OVERLAP = "dense_key_overlap"  # unnamed, unconfirmed and explainable by running numbers in one range
 _NOT_ASKED = "not_asked_no_name_evidence"
+_HOME_TABLE = "same_key_home_table"  # left out because the same key has a home table: not used, but still offered
 _AFTER_CONFIRMATION = "after_confirmation"
 _WHOLE_DECIMAL = re.compile(r"(decimal|numeric)\s*\(\s*\d+\s*(,\s*0+\s*)?\)")  # declared without decimal places
 
@@ -1196,7 +1197,7 @@ class _Joiner:
                             edge.accepted = False
                             edge.trust_level = REJECTED
                             edge.status_text = self.msg(f"MSG-JOIN-STATUS-{REJECTED}")
-                            edge.corroboration_flags.append("same_key_home_table")
+                            edge.corroboration_flags.append(_HOME_TABLE)
                             edge.evidence.append(Evidence(kind="home_table", ok=False, detail=f"same key, table {home.to_table} is its home"))
                             kept.append(edge)
                             dropped += 1
@@ -1575,12 +1576,14 @@ class _Joiner:
         """Two tables with the very same keys: equal numbers do not prove the same things. Only a declared foreign key makes the
         link live (in its own direction); else the admin gets ONE question, never both directions live."""
         ends = {(self.group_of(e), e.to_schema, e.to_table, e.to_cols): e for e in edges}
-        # a declared link first; else keep, as the one question, the direction whose column is named after its parent table
+        # a declared link first; else keep, as the one question, the direction that ends at a declared key, then the one whose
+        # column is named after its parent table
         def closeness(e: JoinEdge) -> float:
             score = name_score(e.from_cols[0], e.to_table, e.to_cols[0])  # smaller is closer
             return math.inf if score is None else score
 
-        for edge in sorted(edges, key=lambda e: ("declared_fk" not in e.sources, closeness(e), e.from_table, e.to_table)):
+        for edge in sorted(edges, key=lambda e: ("declared_fk" not in e.sources, e.parent_key_origin != "declared", closeness(e),
+                                                 e.from_table, e.to_table)):
             if edge.dropped or len(edge.from_cols) != 1:
                 continue
             stat = self.stats.get((edge.from_schema, edge.from_table, edge.from_cols[0]))
@@ -1702,11 +1705,11 @@ class _Joiner:
         }
 
     def further_links(self, edges: list[JoinEdge], ranks: dict[str, float]) -> list[dict[str, Any]]:
-        """The pairs that are not asked (no name or view evidence, and a failed test) but have the right type and a unique parent
-        key: never used, listed under "Show more" as ONE question per child column with its best parents as choices."""
+        """The pairs that are not asked (no name or view evidence and a failed test, or another table is the home of the key) but
+        have the right type and a unique parent key: never used, listed under "Show more" as ONE question per child column with its best parents as choices."""
         columns: dict[tuple, list[JoinEdge]] = {}
         for e in edges:
-            if _NOT_ASKED not in e.corroboration_flags or len(e.from_cols) != 1 or not e.unique_parent_key:
+            if not {_NOT_ASKED, _HOME_TABLE} & set(e.corroboration_flags) or len(e.from_cols) != 1 or not e.unique_parent_key:
                 continue
             if any(ev.kind == "type_match" and ev.ok for ev in e.evidence):
                 columns.setdefault(self.group_of(e), []).append(e)
@@ -1726,6 +1729,8 @@ class _Joiner:
 
     def why_not_asked(self, e: JoinEdge) -> list[str]:
         """The tests the pair failed, as codes."""
+        if _HOME_TABLE in e.corroboration_flags:
+            return ["home_table"]
         failed = []
         if (e.inclusion or 0) < self.min_share:
             failed.append("inclusion")

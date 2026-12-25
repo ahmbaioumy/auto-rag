@@ -130,9 +130,12 @@ class WholeColumnDecisionTests(unittest.TestCase):
         trap = next(e for e in evidence.edges if e.from_table == "orders" and e.from_cols == ("customer_id",) and e.to_table == "customer_addresses")
         self.assertFalse(trap.accepted)
         self.assertFalse(trap.accepted)
-        tiny = next(e for e in evidence.edges if e.from_table == "tiny_orders" and e.to_table == "tiny_customers")
+        tiny = next(e for e in evidence.edges if e.from_table == "tiny_orders" and e.from_cols == ("customer_id",)
+                    and e.to_table == "tiny_customers")
         self.assertFalse(tiny.accepted)
-        self.assertFalse(tiny.dropped)
+        # never used, never silent: it is offered to the admin with its reason (customers is the home of the key)
+        offered = [c for item in evidence.further for c in item["choices"] if c["rel_id"] == tiny.rel_id]
+        self.assertEqual([c["reasons"] for c in offered], [["home_table"]])
 
     def test_case_insensitive_equal_spellings_are_not_a_measured_unique_key(self) -> None:
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

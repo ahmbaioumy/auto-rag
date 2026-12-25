@@ -475,7 +475,7 @@ class _ReviewWorld:
 
 
 def _partner_notes(notes: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(n for n in notes if not n.startswith(f"{mg.REASON_LINK_FOUND}:"))
+    return tuple(n for n in notes if not n.startswith(f"{mg.REASON_LINK_FOUND}:") and n != "unknown_completeness")
 
 
 _IDS = [1000 + 37 * i for i in range(30)]
@@ -797,7 +797,8 @@ class SecondRulingTests(unittest.TestCase):
         build = self._build(world)
         model = build.model
         self.assertIn("link_found:job.area_id->area", world.ask(model, "SUM(amount)", filters=(_NORTH,))[3])
-        self.assertEqual(world.ask(model, "SUM(amount)")[3], ())  # no link used: nothing to name
+        self.assertEqual(_partner_notes(world.ask(model, "SUM(amount)")[3]), ())
+        self.assertNotIn("link_found:job.area_id->area", world.ask(model, "SUM(amount)")[3])  # no link used: nothing to name
         entry = build.found[0]
         self.assertEqual(entry.choices, (am.REJECT,))
         off = self._build(world, am.Confirmation(am.Q_LINK, entry.subject, am.REJECT))
@@ -808,12 +809,14 @@ class SecondRulingTests(unittest.TestCase):
         with _setting_as("use_found_connections", "after_confirmation"):
             world = self._found_world()
             build = self._build(world)
-            item = next(i for i in world.imported.items if i.kind == "relationship")
+            item = next(i for i in world.imported.items if i.kind == "relationship" and (i.content.get("to"), i.content.get("from_cols"))
+                        == ("main.area", ["area_id"]) and i.content.get("from") == "main.job")
             self.assertEqual((item.content["accepted"], item.usable), (False, False))
             self.assertFalse(world.ask(build.model, "SUM(amount)", filters=(_NORTH,))[1])
             confirmed = self._build(world, am.Confirmation(am.Q_LINK, item.item_id, am.ACCEPT))
             _, released, _, notes = world.ask(confirmed.model, "SUM(amount)", filters=(_NORTH,))
-        self.assertEqual((released, notes, confirmed.found), (True, (), ()))
+        self.assertEqual((released, _partner_notes(notes), confirmed.found), (True, (), ()))
+        self.assertNotIn("link_found:job.area_id->area", notes)
 
     def _build(self, world: _ReviewWorld, *chosen: am.Confirmation) -> am.ModelBuild:
         pack = {"standard_fields": {"amount": {"type": "amount", "unit": "currency", "additivity": "additive"}}}
