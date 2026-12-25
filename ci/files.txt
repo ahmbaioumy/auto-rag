@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-ask-2-1-3 (from app-ask eabd1c04e89c203ed5e832afab5ced6cc8715445)
+ALL
