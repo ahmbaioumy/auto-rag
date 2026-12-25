@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-words-foreign-red (from local/words-red-tests 9933b6e3a116eb871bbe6e00f02a2c519c98d4da)
+autorag/tests/test_words_foreign.py
