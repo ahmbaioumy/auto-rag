@@ -54,3 +54,10 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/tree
           PYTHONUTF8: "1"
         run: python scripts/web/speed_proof.py "${{ github.workspace }}/tree" "$env:RUNNER_TEMP/data/chinook.sqlite" "$env:RUNNER_TEMP/run"
+      - name: One table of a million invented rows
+        if: always()
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}/tree
+          PYTHONUTF8: "1"
+        run: python scripts/web/speed_million.py "${{ github.workspace }}/tree" "$env:RUNNER_TEMP/million.sqlite" "$env:RUNNER_TEMP/million"
