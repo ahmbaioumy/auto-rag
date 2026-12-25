@@ -46,6 +46,7 @@ _OPERATION_LOCKS_GUARD = threading.Lock()
 _OPERATION_DEPTH = threading.local()
 
 _MSG_NONE_USABLE = "MSG-KNW-46"
+_MSG_REF_04 = "MSG-REF-04"  # a refresh cancelled before its commit
 _MSG_LOCK_LOST = "MSG-KNW-47"
 _MSG_BAD_NAME = "MSG-KNW-48"
 _MSG_CHANGED_MEANWHILE = "MSG-SEC-13"  # nearest kit text: "could not confirm that your change was saved ... try again"
@@ -872,6 +873,7 @@ class KnowledgeStore:
             [list[km.KnowledgeItem], dict[str, str], Callable[[str], bytes | None]],
             tuple[dict[str, list[km.KnowledgeItem] | bytes], dict[str, str]],
         ] | None = None,
+        _before_commit: Callable[[], bool] | None = None,
         source_cursors: list[Any] | tuple[Any, ...] | None = None,
         run_id: str | None = None,
     ) -> PublishResult:
@@ -974,6 +976,8 @@ class KnowledgeStore:
                 manifest_sha = EngineDigest(hashlib.sha256(manifest_bytes).hexdigest())
                 if not self._verify_folder(final, manifest_sha).ok:
                     raise StoreRefusedError(_MSG_INTEGRITY, generation=gen_id)
+                if _before_commit is not None and not _before_commit():
+                    raise StoreRefusedError(_MSG_REF_04)
                 self._commit_meta(
                     gen_id,
                     manifest_sha,

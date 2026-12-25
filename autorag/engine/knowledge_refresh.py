@@ -1297,14 +1297,14 @@ class RefreshCoordinator:
         })
 
     def publish(self, captures: Sequence[rc.SourceCapture], run_id: str, *,
-                hidden_names: Collection[str] = ()) -> rc.PublicationResult:
+                hidden_names: Collection[str] = (), cancelled: Callable[[], bool] | None = None) -> rc.PublicationResult:
         """`hidden_names`: what the caller already knows must be hidden in THIS publication (a build's own scan): they are in
         the generation from the moment it is active, never only after a later republish."""
         with source_operation_lock(self.store):
-            return self._publish_locked(captures, run_id, hidden_names)
+            return self._publish_locked(captures, run_id, hidden_names, cancelled=cancelled)
 
-    def _publish_locked(self, captures: Sequence[rc.SourceCapture], run_id: str,
-                        also_hidden: Collection[str] = ()) -> rc.PublicationResult:
+    def _publish_locked(self, captures: Sequence[rc.SourceCapture], run_id: str, also_hidden: Collection[str] = (),
+                        *, cancelled: Callable[[], bool] | None = None) -> rc.PublicationResult:
         cfg = self._config_service.load()
         page_limit = int(cfg.get("refresh_capture.default_max_pages"))
         rec_limit = int(cfg.get("refresh_capture.default_max_records"))
@@ -1515,13 +1515,15 @@ class RefreshCoordinator:
             pub = self.store.publish(
                 {},
                 _merge=_merge_under_lock,
+                _before_commit=(lambda: not cancelled()) if cancelled is not None else None,
                 source_cursors=cursors,
                 run_id=run_id,
             )
         except (ks.StoreRefusedError, item_gate.GateRefused, OSError, ValueError) as exc:
             self.store.record_refresh_run(run_id, _RUN_FAILED)
             msg_id = exc.message_id if isinstance(exc, (ks.StoreRefusedError, item_gate.GateRefused)) and exc.message_id else _MSG_PRIVACY
-            return rc.PublicationResult(False, self.store.active_generation(), (), run_id, message_id=msg_id)
+            return rc.PublicationResult(False, self.store.active_generation(), (), run_id, message_id=msg_id,
+                                        failure_kind=getattr(exc, "failure_kind", None))
         self._audit_invalid_marks(invalid_marks)
         try:
             with self.store.reader_for(pub.gen_id) as reader:

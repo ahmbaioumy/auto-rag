@@ -40,6 +40,7 @@ from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
 from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
 from autorag.engine.config import ConfigService, EngineConfig, get_message
+from autorag.engine.app_update import create_update_service
 from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.path_allow import PathRejectedError, check_lexical_path, validate_path
@@ -76,6 +77,7 @@ class AppParts:
     gate: Any = None
     entrypoint: Any = None
     data_root: Path | None = None
+    update_service: Any = None
 
 
 ServerFactory = Callable[[AppParts], Server]
@@ -504,6 +506,8 @@ class WebServer:
             if hasattr(self, "app"):
                 self.app.state.admin_context.knowledge = parts.admin
                 self.app.state.status_provider.set_source(source)
+            if parts.update_service is not None:
+                parts.update_service.set_source(source)
 
         def source_unavailable() -> None:
             parts.answers.disconnect("UI-SOURCE-NOT-CONNECTED")
@@ -511,6 +515,8 @@ class WebServer:
             status.set_source(None)
             if hasattr(self, "app"):
                 self.app.state.admin_context.knowledge = None
+            if parts.update_service is not None:
+                parts.update_service.set_source(None)
 
         data_root = parts.data_root or parts.store.root.parent
         protected_roots = (
@@ -526,7 +532,7 @@ class WebServer:
         self._source_controller = source_controller
         self.app = web.create_app(parts.config_service, parts.auth, parts.auth.codec, parts.answers, status,
                                   bootstrap=parts.bootstrap if parts.first_run else None, admin=parts.admin,
-                                  sources=source_controller)
+                                   sources=source_controller, update_service=parts.update_service)
         # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
         self._listener = parts.egress.open_web_listener(parts.port)
 
@@ -534,6 +540,8 @@ class WebServer:
         self._web.serve(self.app, self._parts.port, self._parts.host, listener=self._listener)
 
     def shutdown(self) -> None:
+        if self._parts.update_service is not None:
+            self._parts.update_service.stop()
         self._listener.close()  # uvicorn stops on Ctrl+C and returns from serve()
         wait_seconds = float(self._parts.config_service.engine_setting("app_main", "build_shutdown_wait_seconds"))
         self._source_controller.stop_and_wait(wait_seconds)
@@ -803,11 +811,16 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                 _LOG.warning("first_run message_id=MSG-ACC-05")
             answers = Answers(engine, refusal, gate, entrypoint=entrypoint if source is not None else None,
                               max_records=int(svc.engine_setting(_APP, "release_records_max")))
+            update_service = create_update_service(store=store, source=source, pack=pack or None,
+                                                   config_service=svc, audit=audit)
             stack.callback(answers.close_engines)
             parts = AppParts(cfg, svc, egress, audit, auth, store, answers, bootstrap, first_run, host, port, source, admin,
-                             pack, gate, entrypoint, root)
+                             pack, gate, entrypoint, root, update_service)
             server = server_factory(parts)
             stack.callback(server.shutdown)
+            if update_service is not None:
+                stack.callback(update_service.stop)
+                update_service.start()
             step_done(step)
         except Exception as exc:
             _LOG.error("start_failed step=%s error_type=%s", step, type(exc).__name__)

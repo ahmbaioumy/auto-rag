@@ -5,6 +5,44 @@ web:
   max_admin_body_bytes: 131072
   csv_max_bytes: 65536
   csv_max_rows: 500
+refresh:
+  daily_time:
+    name: "Daily update time"
+    default: "02:00"
+    recommended: "02:00"
+    range: "00:00 through 23:59 (local time)"
+    topic: "Daily update"
+update:
+  history_limit:
+    name: "Update run history kept"
+    default: 50
+    recommended: 50
+    range: [1, 500]
+    topic: "Daily update"
+  poll_wait_seconds:
+    name: "Update schedule check interval"
+    default: 30
+    recommended: 30
+    range: [1, 300]
+    topic: "Daily update"
+  stop_join_seconds:
+    name: "Update shutdown wait"
+    default: 1
+    recommended: 1
+    range: [0, 10]
+    topic: "Daily update"
+  retry_max_tries_per_day:
+    name: "Update attempts per day"
+    default: 4
+    recommended: 4
+    range: [1, 10]
+    topic: "Daily update"
+  retry_base_wait_minutes:
+    name: "First retry wait"
+    default: 5
+    recommended: 5
+    range: [1, 120]
+    topic: "Daily update"
 sources_admin:
   connection_limit:
     type: int

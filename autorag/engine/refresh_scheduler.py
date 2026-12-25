@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import errno
+import json
+import logging
 import sqlite3
+import ssl
 import threading
+import uuid
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as wall_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -15,7 +20,9 @@ from autorag.engine import knowledge_refresh as kr
 from autorag.engine import knowledge_store as ks
 from autorag.engine import refresh_contract as rc
 from autorag.engine.config import ConfigService
-from autorag.engine.sql_connector import CredentialVaultError
+from autorag.engine.sql_connector import ConnectorSecurityError, CredentialVaultError
+
+_LOG = logging.getLogger(__name__)
 
 _SCHEDULER_DB_NAME = "scheduler_state.sqlite"
 _STATUS_OK = "ok"
@@ -49,6 +56,103 @@ class StartupCatchUpResult:
     states: dict[str, ScheduledSourceState]
 
 
+@dataclass(frozen=True)
+class RefreshRun:
+    started_at: str
+    ended_at: str
+    trigger: str
+    source_id: str
+    result: str
+    message_id: str | None
+    tables_read: tuple[str, ...]
+    tables_changed: tuple[str, ...]
+    failure_kind: str = ""
+    retryable: bool = False
+    changed_items: tuple[str, ...] = ()
+
+
+def next_daily_due(now: datetime, daily_time: str, local_timezone: Any = None) -> datetime:
+    """Next configured wall-clock run. Naive local conversion lets the OS apply the date's DST rule."""
+    if now.tzinfo is None:
+        raise ValueError(_MSG_REF_04)
+    clock = wall_time.fromisoformat(daily_time)
+    if local_timezone is None:
+        local_now = now.astimezone()
+        due = datetime.combine(local_now.date(), clock).astimezone()
+        if due <= local_now:
+            due = datetime.combine(local_now.date() + timedelta(days=1), clock).astimezone()
+        return due
+    local_now = now.astimezone(local_timezone)
+    due = datetime.combine(local_now.date(), clock, local_timezone)
+    if due <= local_now:
+        due = datetime.combine(local_now.date() + timedelta(days=1), clock, local_timezone)
+    return due
+
+
+def _snapshot_table_names(snapshot: Any) -> tuple[str, ...]:
+    if snapshot is None:
+        return ()
+    return tuple(sorted("{}.{}".format(table.schema_name, table.name) for table in snapshot.tables))
+
+
+def _changed_table_names(previous: Any, current: Any) -> tuple[str, ...]:
+    def signature(snapshot: Any) -> dict[str, tuple[Any, ...]]:
+        if snapshot is None:
+            return {}
+        result: dict[str, tuple[Any, ...]] = {}
+        for table in snapshot.tables:
+            name = "{}.{}".format(table.schema_name, table.name)
+            columns = tuple(sorted((column.name, column.type_name) for column in table.columns))
+            keys = tuple(sorted(tuple(sorted(key)) for key in (*table.unique_keys, *table.indexes)))
+            result[name] = (columns, tuple(table.primary_key), keys)
+        return result
+
+    before, after = signature(previous), signature(current)
+    return tuple(sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name)))
+
+
+def _changed_item_names(previous: Any, current: Any) -> tuple[str, ...]:
+    def tables(snapshot: Any) -> dict[str, Any]:
+        if snapshot is None:
+            return {}
+        return {"{}.{}".format(table.schema_name, table.name): table for table in snapshot.tables}
+
+    before, after = tables(previous), tables(current)
+    changed: list[str] = []
+    for name in before.keys() | after.keys():
+        if name not in before or name not in after:
+            changed.append(name)
+            continue
+        old_columns = {column.name: column.type_name for column in before[name].columns}
+        new_columns = {column.name: column.type_name for column in after[name].columns}
+        changed.extend("{}.{}".format(name, column) for column in old_columns.keys() | new_columns.keys()
+                       if old_columns.get(column) != new_columns.get(column))
+        old_keys = (tuple(before[name].primary_key), tuple(sorted(tuple(sorted(key)) for key in
+                    (*before[name].unique_keys, *before[name].indexes))))
+        new_keys = (tuple(after[name].primary_key), tuple(sorted(tuple(sorted(key)) for key in
+                    (*after[name].unique_keys, *after[name].indexes))))
+        if old_keys != new_keys:
+            changed.append(name)
+    return tuple(sorted(set(changed)))
+
+
+def _failure_kind(exc: BaseException) -> str:
+    classified = getattr(exc, "failure_kind", None)
+    if classified in ("database_unreachable", "credentials", "certificate", "structure_changed"):
+        return str(classified)
+    if isinstance(exc, InterruptedError):
+        return "stopped"
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return "disk_full"
+    if isinstance(exc, CredentialVaultError):
+        return "credentials"
+    if isinstance(exc, ssl.SSLError) or "certificate" in type(exc).__name__.casefold():
+        return "certificate"
+    if isinstance(exc, (ConnectionError, TimeoutError, sqlite3.Error)):
+        return "database_unreachable"
+    if isinstance(exc, ConnectorSecurityError):
+        return "unknown"
+    return "unknown"
 class RefreshScheduler:
     """Persists per-source schedules and runs coalesced catch-up on startup/wake."""
 
@@ -59,10 +163,12 @@ class RefreshScheduler:
         *,
         config_service: ConfigService | None = None,
         state_db_path: Path | str | None = None,
+        history_limit: int | None = None,
     ) -> None:
         self.store = store
         self.coordinator = coordinator
         self._config_service = config_service or ConfigService()
+        self._history_limit = int(history_limit) if history_limit is not None else int(self._config_service.engine_setting("update", "history_limit"))
         self.state_db_path = Path(state_db_path) if state_db_path is not None else (store.root / _SCHEDULER_DB_NAME)
         self.state_db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -83,7 +189,118 @@ class RefreshScheduler:
                 "missed_count INTEGER NOT NULL DEFAULT 0, "
                 "last_error_id TEXT)"
             )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS update_runs("
+                "run_sequence INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "started_at TEXT NOT NULL, ended_at TEXT NOT NULL, trigger TEXT NOT NULL, source_id TEXT NOT NULL, "
+                "result TEXT NOT NULL, message_id TEXT, tables_read TEXT NOT NULL, tables_changed TEXT NOT NULL, "
+                "failure_kind TEXT NOT NULL DEFAULT '', retryable INTEGER NOT NULL DEFAULT 0, changed_items TEXT NOT NULL DEFAULT '[]')"
+            )
             conn.execute("COMMIT")
+
+    @staticmethod
+    def run_record(started_at: str, ended_at: str, trigger: str, source_id: str, result: str,
+                   message_id: str | None, tables_read: tuple[str, ...], tables_changed: tuple[str, ...],
+                   failure_kind: str = "", retryable: bool = False,
+                   changed_items: tuple[str, ...] = ()) -> RefreshRun:
+        return RefreshRun(started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed,
+                          failure_kind, retryable, changed_items)
+
+    def record_run(self, *, started_at: str, ended_at: str, trigger: str, source_id: str, result: str,
+                   message_id: str | None, tables_read: tuple[str, ...], tables_changed: tuple[str, ...],
+                   failure_kind: str = "", retryable: bool = False, changed_items: tuple[str, ...] = ()) -> RefreshRun:
+        row = self.run_record(started_at, ended_at, trigger, source_id, result, message_id,
+                              tuple(dict.fromkeys(tables_read)), tuple(dict.fromkeys(tables_changed)),
+                              failure_kind, retryable, tuple(dict.fromkeys(changed_items)))
+        with self._lock, closing(self._conn()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT INTO update_runs(started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (row.started_at, row.ended_at, row.trigger, row.source_id, row.result, row.message_id,
+                          json.dumps(row.tables_read, ensure_ascii=False), json.dumps(row.tables_changed, ensure_ascii=False),
+                          row.failure_kind, int(row.retryable), json.dumps(row.changed_items, ensure_ascii=False)))
+            conn.execute("DELETE FROM update_runs WHERE run_sequence NOT IN "
+                         "(SELECT run_sequence FROM update_runs ORDER BY run_sequence DESC LIMIT ?)", (self._history_limit,))
+            conn.execute("COMMIT")
+        return row
+
+    def list_runs(self) -> tuple[RefreshRun, ...]:
+        with self._lock, closing(self._conn()) as conn:
+            rows = conn.execute("SELECT started_at, ended_at, trigger, source_id, result, message_id, tables_read, tables_changed, failure_kind, retryable, changed_items "
+                                "FROM update_runs ORDER BY run_sequence DESC LIMIT ?", (self._history_limit,)).fetchall()
+        return tuple(self.run_record(str(start), str(end), str(trigger), str(source), str(result),
+                                     str(message) if message is not None else None,
+                                     tuple(str(item) for item in json.loads(read)),
+                                     tuple(str(item) for item in json.loads(changed)), str(kind), bool(retryable),
+                                     tuple(str(item) for item in json.loads(details)))
+                     for start, end, trigger, source, result, message, read, changed, kind, retryable, details in rows)
+
+    def record_failure(self, source_id: str, *, trigger: str, daily_time: str, exc: BaseException) -> RefreshRun:
+        ended = datetime.now().astimezone()
+        kind = _failure_kind(exc)
+        message_id = str(getattr(exc, "message_id", None) or _MSG_REF_04)
+        if kind == "unknown":
+            _LOG.error("update_failed message_id=%s", message_id)
+        row = self.record_run(started_at=ended.isoformat(), ended_at=ended.isoformat(), trigger=trigger,
+                              source_id=source_id, result="failed", message_id=message_id, tables_read=(),
+                              tables_changed=(), failure_kind=kind, retryable=(kind == "database_unreachable"))
+        self.register_schedule(source_id, next_due_at=next_daily_due(ended, daily_time), status=_STATUS_STALE)
+        with self._lock, closing(self._conn()) as conn:
+            conn.execute("UPDATE scheduler_state SET last_run_at = ?, missed_count = ?, last_error_id = ? WHERE source_id = ?",
+                         (ended.astimezone(timezone.utc).isoformat(), 1, message_id, source_id))
+        return row
+
+    def run_refresh(self, source_id: str, runner: Callable[[str], rc.SourceCapture], *, trigger: str,
+                    daily_time: str, now: datetime | None = None, cancelled: Callable[[], bool] | None = None) -> RefreshRun:
+        """Capture and publish one source under the shared Build lock; a cancellation before publish keeps the active generation."""
+        from autorag.engine import knowledge_build as kb
+        from autorag.engine import knowledge_refresh as kr
+
+        started = now or datetime.now().astimezone()
+        previous = None
+        captured: list[rc.SourceCapture] = []
+        message_id: str | None = None
+        failure_kind = ""
+        published = False
+        try:
+            with kr.source_operation_lock(self.store):
+                previous = kb.read_structure(self.store, self.store.active_generation(), source_id)
+                if cancelled is not None and cancelled():
+                    raise InterruptedError()
+                capture = runner(source_id)
+                captured.append(capture)
+                if cancelled is not None and cancelled():
+                    raise InterruptedError()
+                run_id = "update-{}-{}".format(source_id, uuid.uuid4().hex)
+                report = self.coordinator.publish([capture], run_id, cancelled=cancelled)
+                published = bool(report.published)
+                message_id = report.message_id
+                failure_kind = str(getattr(report, "failure_kind", "") or "")
+                if not published:
+                    message_id = message_id or _MSG_REF_04
+        except Exception as exc:
+            message_id = str(getattr(exc, "message_id", None) or _MSG_REF_04)
+            failure_kind = _failure_kind(exc)
+
+        ended = datetime.now().astimezone()
+        table_names = _snapshot_table_names(captured[0].structure) if captured else ()
+        changed_tables = _changed_table_names(previous, captured[0].structure) if captured else ()
+        changed_items = _changed_item_names(previous, captured[0].structure) if captured else ()
+        if not published and not failure_kind:
+            failure_kind = "unknown"
+        if not published and failure_kind == "unknown":
+            _LOG.error("update_failed message_id=%s", message_id or _MSG_REF_04)
+        result = "ok" if published else "failed"
+        row = self.record_run(started_at=started.isoformat(), ended_at=ended.isoformat(), trigger=trigger,
+                              source_id=source_id, result=result, message_id=message_id,
+                              tables_read=table_names, tables_changed=changed_tables, failure_kind=failure_kind,
+                              retryable=(failure_kind == "database_unreachable"), changed_items=changed_items)
+        due = next_daily_due(ended, daily_time)
+        self.register_schedule(source_id, next_due_at=due, status=_STATUS_OK if published else _STATUS_STALE)
+        with self._lock, closing(self._conn()) as conn:
+            conn.execute("UPDATE scheduler_state SET last_run_at = ?, missed_count = ?, last_error_id = ? WHERE source_id = ?",
+                         (ended.astimezone(timezone.utc).isoformat(), 0 if published else 1, None if published else message_id, source_id))
+        return row
 
     @staticmethod
     def _row_to_state(row: tuple[object, ...]) -> ScheduledSourceState:

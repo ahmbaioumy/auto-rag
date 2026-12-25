@@ -75,6 +75,34 @@ connection_errors:
     default: ["certificate", "unknown ca", "hostname mismatch", "tls", "ssl"]
     topic: source_admin
 
+# Topic: Daily update. Names and ranges: autorag/ui/settings.proposal.yaml
+update:
+  history_limit:
+    default: 50
+    recommended: 50
+    range: [1, 500]
+    topic: daily_update
+  poll_wait_seconds:
+    default: 30
+    recommended: 30
+    range: [1, 300]
+    topic: daily_update
+  stop_join_seconds:
+    default: 1
+    recommended: 1
+    range: [0, 10]
+    topic: daily_update
+  retry_max_tries_per_day:
+    default: 4
+    recommended: 4
+    range: [1, 10]
+    topic: daily_update
+  retry_base_wait_minutes:
+    default: 5
+    recommended: 5
+    range: [1, 120]
+    topic: daily_update
+
 sources_admin:
   connection_limit:
     default: 1

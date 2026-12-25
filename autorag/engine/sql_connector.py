@@ -56,6 +56,9 @@ class CredentialVaultError(RuntimeError):
     """Raised when the OS credential vault is locked or unavailable (MSG-ACC-04)."""
 
 
+_FAILURE_KINDS = {"AUTHENTICATION_FAILED": "credentials", "CERTIFICATE_VERIFY_FAILED": "certificate"}
+
+
 def _connection_error_code(exc: Exception, config_service: ConfigService | None = None) -> str:
     """Return a safe category for the admin source test; never return a driver message."""
     cause = getattr(exc, "orig", None)
@@ -78,6 +81,7 @@ class ConnectionStatus:
     principal_checked: bool
     message: str
     error_code: str | None = None
+    failure_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -592,7 +596,9 @@ class ReadOnlySqlConnector:
         timeout_sec = float(cfg.get("sources.query_timeout_sec"))
         resolved = Path(db_path).resolve()
         if not resolved.is_file():
-            raise FileNotFoundError(svc.get_message("MSG-SQL-03", db_path=resolved))
+            missing = FileNotFoundError(svc.get_message("MSG-SQL-03", db_path=resolved))
+            missing.failure_kind = "database_unreachable"  # the daily update names this reason and tries again
+            raise missing
 
         ro_uri = f"{resolved.as_uri()}?mode=ro"
 
@@ -851,6 +857,7 @@ class ReadOnlySqlConnector:
                 principal_checked=False,
                 message=self._config_service.get_message("MSG-SQL-07", error_type=type(exc).__name__),
                 error_code=_connection_error_code(exc, self._config_service),
+                failure_kind=_FAILURE_KINDS.get(_connection_error_code(exc, self._config_service), "database_unreachable"),
             )
 
     def execute_query(

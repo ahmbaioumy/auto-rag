@@ -136,7 +136,9 @@ def prove_bindings(connector: ReadOnlySqlConnector, snapshot: discovery.Snapshot
     """`snapshot`: the scan the measuring runs on (with its statistics); its table digests are recorded in `measured_on`."""
     status = connector.test_connection()
     if not status.ok:
-        raise ConnectorSecurityError(status.message)
+        failure = ConnectorSecurityError(status.message)
+        failure.failure_kind = status.failure_kind or "unknown"
+        raise failure
     settings = _Settings.read(config_service)
     fields = {str(k): v if isinstance(v, Mapping) else {} for k, v in (pack.get("standard_fields") or {}).items()}
     _, usable = am.usable_columns(snapshot, classes, hidden_names)

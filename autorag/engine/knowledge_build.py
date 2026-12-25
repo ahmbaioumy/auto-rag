@@ -127,6 +127,38 @@ def _no_progress(_step: str, _done: int, _total: int) -> None:
     return None
 
 
+def scan_and_import(source: KnowledgeSource, config_service: ConfigService, config: EngineConfig,
+                    audit_store: AuditStore | None = None, progress: Progress | None = None) -> tuple[Any, Any, Any]:
+    """The shared Build/update scan, join proposal, and import sequence; source values stay inside the importer."""
+    tell = progress or _no_progress
+    scanning, joining, importing, publishing, _proving = STEPS
+
+    def reach(name: str) -> None:
+        tell(name, STEPS.index(name), len(STEPS))
+
+    reach(scanning)
+    catalog = source.connect(list(source.catalog_tables))
+    try:
+        status = catalog.test_connection()
+        if not status.ok:
+            failure = ConnectorSecurityError(status.message)
+            failure.failure_kind = status.failure_kind or "unknown"
+            raise failure
+        snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=config,
+                                  audit_store=audit_store, selected_tables=config.get("sources.selected_tables") or None,
+                                  write_output=False)
+    finally:
+        _close(catalog)
+    reach(joining)
+    evidence = je.propose_joins(snapshot, data_connector_factory=source.connect, config_service=config_service,
+                                config=config, audit_store=audit_store)
+    reach(importing)
+    imported = ki.import_knowledge(config=config, config_service=config_service, snapshot=snapshot,
+                                   snapshot_label=source.source_id, relationships=evidence)
+    reach(publishing)
+    return snapshot, evidence, imported
+
+
 def build_knowledge(
     source: KnowledgeSource,
     *,
@@ -137,6 +169,7 @@ def build_knowledge(
     pack: Mapping[str, Any] | None = None,
     progress: Progress | None = None,
 ) -> BuildResult:
+    """Serialize a Build against source refreshes, then run the existing build pipeline."""
     with kref.source_operation_lock(store):
         return _build_knowledge_locked(source, store=store, config_service=config_service, config=config,
                                        audit_store=audit_store, pack=pack, progress=progress)
@@ -160,29 +193,12 @@ def _build_knowledge_locked(
     step = STEPS[0]
     try:
         with source.network():
-            tell(step, 0, total)
-            catalog = source.connect(list(source.catalog_tables))
-            try:
-                status = catalog.test_connection()  # M1c connector check: a failed read-only probe builds nothing
-                if not status.ok:
-                    raise ConnectorSecurityError(status.message)
-                configured_tables = cfg.get("sources.selected_tables") or []
-                selected_tables = configured_tables or None  # the "none chosen" marker names no table, so nothing is read
-                snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=cfg,
-                                          audit_store=audit_store, selected_tables=selected_tables,
-                                          write_output=False)
-            finally:
-                _close(catalog)
-            step = STEPS[1]
-            tell(step, STEPS.index(step), total)
-            evidence = je.propose_joins(snapshot, data_connector_factory=source.connect, config_service=config_service, config=cfg,
-                                        audit_store=audit_store)
-            step = STEPS[2]
-            tell(step, STEPS.index(step), total)
-            imported = ki.import_knowledge(config=cfg, config_service=config_service, snapshot=snapshot,
-                                           snapshot_label=source.source_id, relationships=evidence)
-            step = STEPS[3]
-            tell(step, STEPS.index(step), total)
+            def reached(name: str, done: int, count: int) -> None:
+                nonlocal step
+                step = name  # a failure names the step it happened in
+                tell(name, done, count)
+
+            snapshot, evidence, imported = scan_and_import(source, config_service, cfg, audit_store, reached)
             # B4: the production refresh measures every validation rule again on its own scan before it publishes, so a valid
             # binding survives an ordinary refresh; measuring not possible = the bindings are withdrawn and wait for the admin
             coordinator = production_coordinator(store, config_service, source=source, pack=pack)
