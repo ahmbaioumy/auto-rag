@@ -11,6 +11,9 @@ from autorag.engine.app_model import AppModelService
 from autorag.engine.config import ConfigService
 
 
+_KEY_SLOT = ConfigService().engine_setting("app_model", "api_key_slot")
+
+
 class _Config:
     def __init__(self, values=None):
         self.values = values or {}
@@ -30,7 +33,7 @@ class _Config:
                 "llama_executable_relpath": "llama_cpp/llama-server.exe",
                 "test_prompt_id": "UI-ADMIN-MODEL-TEST-PROMPT", "monitor_poll_seconds": 0.01,
                 "tight_memory_ratio": 0.85,
-                "api_key_slot": ConfigService().engine_setting("app_model", "api_key_slot")}.get(key)
+                "api_key_slot": _KEY_SLOT}.get(key)
 
     def safety_floor(self, key):
         return "127.0.0.1"
@@ -126,6 +129,8 @@ class AppModelTests(unittest.TestCase):
         active = service.get_adapter()
         self.assertFalse(service.test_choice(source="local", model_file=Path("other.gguf")))
         self.assertIs(service.get_adapter(), active)
+        self.assertEqual(service.snapshot()["state"], "ready")
+        self.assertTrue(service.snapshot()["reason_id"])
 
     def test_company_key_is_saved_only_in_vault_and_model_state_hides_it(self):
         service = AppModelService(config_service=_Config({"model.company_api_enabled": True}),
@@ -147,24 +152,56 @@ class AppModelTests(unittest.TestCase):
         self.assertEqual(service.snapshot()["state"], "failed")
 
     def test_port_collision_retries_only_up_to_configured_limit(self):
-        cfg = _Config({"model.context_tokens": 512, "model.temperature": 0.1,
-                       "model.engine_type": "bundled_llama_cpp", "model.max_concurrent_requests": 1,
-                       "model.pending_queue_max": 1, "model.request_timeout_sec": 2,
-                       "model.malformed_output_retries": 1})
-        calls = []
+        from autorag.engine.model_adapter import LlamaServerProcess, ModelAdapterError
 
-        def candidate(**_kw):
-            calls.append(True)
-            if len(calls) == 1:
-                raise OSError("address already in use")
-            return _Server(), _Adapter()
+        class Server(LlamaServerProcess):
+            def __init__(self, failures):
+                self.port, self.host, self.port_attempts, self.base_url = 0, "127.0.0.1", 3, ""
+                self.config_service = ConfigService()
+                self.failures, self.ports = failures, []
 
-        service = AppModelService(config_service=cfg, egress_guard=mock.Mock(), audit_store=None,
-                                  vault=_Vault(), data_dir=Path("/app"), server_factory=_Server,
-                                  adapter_factory=_Adapter, local_candidate_factory=candidate)
-        self.addCleanup(service.stop)
-        self.assertTrue(service.test_choice(source="local", model_file=Path("model.gguf")))
-        self.assertEqual(len(calls), 2)
+            def _start_once(self):
+                self.ports.append(self.port)
+                if len(self.ports) <= self.failures:
+                    raise ModelAdapterError("couldn't bind HTTP server socket")
+                return "started"
+
+            def _start_error_text(self):
+                return ""
+
+            def stop(self):
+                return True
+
+        once = Server(1)
+        self.assertEqual(once.start(), "started")
+        self.assertEqual(len(once.ports), 2)
+        always = Server(99)
+        with self.assertRaises(ModelAdapterError):
+            always.start()
+        self.assertEqual(len(always.ports), 3)
+
+    def test_model_server_check_covers_only_its_own_files(self):
+        import hashlib
+        import json
+        import tempfile
+
+        from autorag.tools.manifest import ManifestVerificationError, verify_manifest
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "server.bin").write_bytes(b"abc")
+            assets = [{"asset_id": "s", "category": "llm_binary", "local_path": "server.bin", "size_bytes": 3,
+                       "sha256": hashlib.sha256(b"abc").hexdigest(), "code_licence": "MIT"},
+                      {"asset_id": "w", "category": "wheel", "local_path": "absent.whl", "size_bytes": 1,
+                       "sha256": "0" * 64, "code_licence": "MIT"}]
+            listing = root / "list.json"
+            listing.write_text(json.dumps({"assets": assets}), encoding="utf-8")
+            anchor = root / "anchor"
+            anchor.write_text(hashlib.sha256(listing.read_bytes()).hexdigest(), encoding="utf-8")
+            verify_manifest(listing, anchor, root, categories=frozenset({"llm_binary"}))
+            (root / "server.bin").write_bytes(b"abd")
+            with self.assertRaises(ManifestVerificationError):
+                verify_manifest(listing, anchor, root, categories=frozenset({"llm_binary"}))
 
     def test_memory_guard_uses_model_size_plus_reserve_before_start(self):
         cfg = _Config({"model.context_tokens": 512})
@@ -181,6 +218,9 @@ class AppModelTests(unittest.TestCase):
             with unittest.mock.patch.object(Path, "stat", autospec=True, side_effect=model_size):
                 self.assertFalse(service.test_choice(source="local", model_file=Path("model.gguf")))
         server.assert_not_called()
+        seen = service.snapshot()
+        self.assertEqual(seen["reason_id"], "UI-ADMIN-MODEL-MEMORY-LOW")
+        self.assertEqual(seen["reason_values"], {"required": 164, "available": 100})
 
     def test_process_crash_restarts_only_within_configured_limit(self):
         import threading
@@ -225,6 +265,48 @@ class AppModelTests(unittest.TestCase):
         self.assertEqual(service.snapshot()["state"], "failed")
         self.assertIsNone(service.get_adapter())
         service.stop()
+
+
+class LoadingServerTests(unittest.TestCase):
+    def test_health_503_means_still_loading_and_is_not_an_error(self):
+        import hashlib
+        import tempfile
+
+        import httpx
+
+        from autorag.engine import model_adapter as ma
+
+        answers = [503, 503, 200]
+
+        class Client:
+            def __init__(self, **_kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def get(self, _url):
+                return httpx.Response(answers.pop(0))
+
+        with tempfile.TemporaryDirectory() as folder:
+            exe, model = Path(folder) / "server.exe", Path(folder) / "model.gguf"
+            exe.write_bytes(b"exe")
+            model.write_bytes(b"model")
+            child = mock.Mock(stdout=None, _handle=0, **{"poll.return_value": None})
+            server = ma.LlamaServerProcess(
+                llama_exe=exe, expected_llama_sha256=hashlib.sha256(b"exe").hexdigest(), gguf_path=model,
+                expected_gguf_sha256=hashlib.sha256(b"model").hexdigest(), host="127.0.0.1", ctx_size=64, threads=1,
+                cors_origins="localhost", health_timeout_sec=5, health_poll_sec=0.01, shutdown_timeout_sec=1,
+                kill_wait_sec=1, log_path=Path(folder) / "server.log")
+            with mock.patch.object(ma.subprocess, "Popen", return_value=child), \
+                    mock.patch.object(ma, "assign_job_object", return_value=0), \
+                    mock.patch.object(ma.httpx, "Client", Client):
+                self.assertTrue(server.start().startswith("http://127.0.0.1:"))
+                self.assertEqual(answers, [])
+                server.stop()
 
 
 class BoundedModelLogTests(unittest.TestCase):

@@ -12,24 +12,24 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-import yaml
-
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigService
+from autorag.engine.config import ConfigService, _resolve_repo_path
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.model_adapter import LlamaServerProcess, LocalModelAdapter, ModelSlotConfig
 from autorag.tools.manifest import sha256_file, verify_manifest
 
 _LOG = logging.getLogger(__name__)
-# Reason ids (strings file) the admin page shows for a failed model test; onecore O6: ids, never texts, in the raises
-_NO_FILE = "UI-ADMIN-MODEL-NO-FILE"
-_START_FAILED = "UI-ADMIN-MODEL-START-FAILED"
-_COMPANY_ENDPOINT = "UI-ADMIN-MODEL-COMPANY-ENDPOINT"
-_COMPANY_KEY = "UI-ADMIN-MODEL-COMPANY-KEY"
-_SOURCE = "UI-ADMIN-MODEL-SOURCE"
+# ids of the screen texts (strings file)
+_NO_FILE = "UI-ADMIN-MODEL-NO-FILES"
+_BAD_SOURCE = "UI-ADMIN-MODEL-SOURCE"
 _CONTEXT_INVALID = "UI-ADMIN-MODEL-CONTEXT-INVALID"
 _COMPANY_DISABLED = "UI-ADMIN-MODEL-COMPANY-DISABLED"
+_COMPANY_ENDPOINT = "UI-ADMIN-MODEL-COMPANY-ENDPOINT"
+_COMPANY_KEY = "UI-ADMIN-MODEL-COMPANY-KEY"
 _TEST_FAILED = "UI-ADMIN-MODEL-TEST-FAILED"
+_START_FAILED = "UI-ADMIN-MODEL-START-FAILED"
+_MEMORY_LOW = "UI-ADMIN-MODEL-MEMORY-LOW"
+_CRASHED = "UI-ADMIN-MODEL-CRASHED"
 
 
 def available_memory_bytes() -> int:
@@ -45,7 +45,7 @@ def available_memory_bytes() -> int:
         status = _MEMORYSTATUSEX()
         status.dwLength = ctypes.sizeof(status)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise ctypes.WinError()
         return int(status.ullAvailPhys)
     pages = int(os.sysconf("SC_AVPHYS_PAGES"))
     page_size = int(os.sysconf("SC_PAGE_SIZE"))
@@ -85,7 +85,8 @@ class AppModelService:
         self._reason_values: dict[str, int] = {}
         self._restart_count = 0
         self._monitor_stop = threading.Event()
-        self._monitor: threading.Thread | None = None
+        self._monitor: threading.Thread | None = None  # the first start
+        self._watcher: threading.Thread | None = None  # one for the service's life
         self._choice: dict[str, Any] = {}
 
     def _setting(self, key: str) -> Any:
@@ -95,13 +96,11 @@ class AppModelService:
     def api_key_slot(self) -> str:
         return str(self._setting("api_key_slot"))
 
+    def company_allowed(self) -> bool:
+        return bool(self.config_service.load().get("model.company_api_enabled"))
+
     def _message(self, key: str, **values: Any) -> str:
-        try:
-            return str(self.config_service.get_message(key, **values))
-        except Exception:
-            catalog = Path(__file__).resolve().parents[1] / "ui" / "strings.proposal.yaml"
-            messages = yaml.safe_load(catalog.read_text(encoding="utf-8")) or {}
-            return str(messages.get(key, key)).format(**values)
+        return str(self.config_service.get_message(key, **values))
 
     def _fixed_test_prompt(self) -> str:
         return self._message("UI-ADMIN-MODEL-TEST-PROMPT")
@@ -117,16 +116,14 @@ class AppModelService:
         free = self.memory_probe()
         reserve = int(self._setting("memory_reserve_bytes"))
         if size + reserve > free:
-            error = MemoryError(self._message("UI-ADMIN-MODEL-MEMORY-LOW", required=size + reserve, available=free))
+            error = MemoryError(self._message(_MEMORY_LOW, required=size + reserve, available=free))
             error.required, error.available = size + reserve, free
             raise error
-        paths = self.config_service.engine_setting("paths", "staging_root")
-        root = (Path(__file__).resolve().parents[2] / str(paths["default"])).resolve()
-        g0 = self.config_service.engine_setting("paths", "manifest_path")
-        manifest_path = (Path(__file__).resolve().parents[2] / str(g0["default"])).resolve()
-        anchor_spec = self.config_service.engine_setting("paths", "manifest_anchor_path")
-        anchor_path = (Path(__file__).resolve().parents[2] / str(anchor_spec["default"])).resolve()
-        verify_manifest(manifest_path, anchor_path, root)
+        engine = self.config_service.engine_setting
+        root = _resolve_repo_path(engine("paths", "staging_root"))
+        manifest_path = _resolve_repo_path(engine("owner_sql_02", "offline_manifest_path"))
+        anchor_path = _resolve_repo_path(engine("owner_sql_02", "manifest_anchor_path"))
+        verify_manifest(manifest_path, anchor_path, root, categories=frozenset(self._setting("runtime_categories")))
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         exe_rel = str(self._setting("llama_executable_relpath"))
         asset = next(item for item in manifest["assets"] if str(item.get("local_path")) == exe_rel)
@@ -192,26 +189,18 @@ class AppModelService:
         with self._lock:
             self._state, self._reason_id = "starting", None
             self._reason_values = {}
-        old_key = self.vault.get(self.api_key_slot)
+        old_key = None
         candidate_process = None
         try:
             if source == "local":
-                if model_file is None:
+                if model_file is None or not Path(model_file).name:
                     raise ValueError(_NO_FILE)
-                attempts = int(self._setting("port_attempts"))
-                for attempt in range(attempts):
-                    try:
-                        candidate_process, candidate_adapter = self._local_candidate(Path(model_file))
-                        break
-                    except OSError as exc:
-                        if "address already in use" not in str(exc).casefold() or attempt + 1 >= attempts:
-                            raise
-                else:
-                    raise RuntimeError(_START_FAILED)
+                candidate_process, candidate_adapter = self._local_candidate(Path(model_file))
                 choice = {"source": source, "model_file": str(model_file)}
             elif source == "company":
                 if not endpoint:
                     raise ValueError(_COMPANY_ENDPOINT)
+                old_key = self.vault.get(self.api_key_slot)
                 secret = api_key if api_key is not None else old_key
                 if not secret:
                     raise ValueError(_COMPANY_KEY)
@@ -220,10 +209,10 @@ class AppModelService:
                 candidate_process, candidate_adapter = self._company_candidate(endpoint, secret)
                 choice = {"source": source, "endpoint": endpoint}
             else:
-                raise ValueError(_SOURCE)
+                raise ValueError(_BAD_SOURCE)
             self._test_adapter(candidate_adapter)
             if self._monitor_stop.is_set():
-                raise RuntimeError(_START_FAILED)  # the service stops: the test is not finished
+                raise RuntimeError  # the app is closing
             update = {"model": {"source": "company_model_api" if source == "company" else "local"}}
             if source == "local":
                 update["model"]["model_file"] = str(model_file)
@@ -260,12 +249,14 @@ class AppModelService:
                         self.vault.delete(self.api_key_slot)
                 except Exception as rollback_exc:
                     _LOG.error("model_key_rollback_failed error_type=%s", type(rollback_exc).__name__)
-            reason = ("UI-ADMIN-MODEL-MEMORY-LOW" if isinstance(exc, MemoryError) else
-                      "UI-ADMIN-MODEL-COMPANY-DISABLED" if isinstance(exc, PermissionError) else
+            reason = (_MEMORY_LOW if isinstance(exc, MemoryError) else
+                      _COMPANY_DISABLED if isinstance(exc, PermissionError) else
                       str(exc) if isinstance(exc, ValueError) and str(exc).startswith("UI-ADMIN-MODEL-") else
-                      getattr(exc, "message_id", None) or "UI-ADMIN-MODEL-START-FAILED")
+                      getattr(exc, "message_id", None) or _START_FAILED)
             with self._lock:
-                self._state, self._reason_id = "failed", str(reason)
+                # a refused new choice leaves a running previous model in use; the reason is still shown
+                self._state = "ready" if self._active_adapter is not None else "failed"
+                self._reason_id = str(reason)
                 if isinstance(exc, MemoryError):
                     self._reason_values = {"required": int(getattr(exc, "required", 0)),
                                            "available": int(getattr(exc, "available", 0))}
@@ -273,39 +264,35 @@ class AppModelService:
             return False
 
     def _start_monitor(self) -> None:
-        if self._active_process is None:
+        if self._active_process is None or (self._watcher is not None and self._watcher.is_alive()):
             return
-        self._monitor_stop.clear()
-        self._monitor = threading.Thread(target=self._monitor_process, daemon=True)
-        self._monitor.start()
+        self._watcher = threading.Thread(target=self._monitor_process, daemon=True)
+        self._watcher.start()
 
     def _monitor_process(self) -> None:
         while not self._monitor_stop.wait(float(self._setting("monitor_poll_seconds"))):
-            process = self._active_process
-            proc = getattr(process, "proc", None)
-            if proc is None or proc.poll() is None:
-                continue
             with self._lock:
-                if self._restart_count >= int(self._setting("restart_limit")):
-                    self._state, self._reason_id = "failed", "UI-ADMIN-MODEL-CRASHED"
-                    self._active_adapter = None
-                    process.stop()
-                    return
-                self._restart_count += 1
+                process = self._active_process
+                proc = getattr(process, "proc", None)
+                if proc is None or proc.poll() is None:
+                    continue
+                self._active_adapter = self._active_process = None
+                restart = self._restart_count < int(self._setting("restart_limit"))
+                if restart:
+                    self._restart_count += 1
+                self._state, self._reason_id = ("starting" if restart else "failed"), _CRASHED
                 choice = dict(self._choice)
-            if not self.test_choice(**choice, reset_restart_count=False):
-                process.stop()
+            process.stop()
+            if restart and not self.test_choice(**choice, reset_restart_count=False):
                 with self._lock:
-                    self._active_adapter = self._active_process = None
-                    self._state, self._reason_id = "failed", "UI-ADMIN-MODEL-CRASHED"
-            return
+                    self._state, self._reason_id = "failed", _CRASHED
 
     def start(self) -> None:
         try:
             cfg = self.config_service.load()
         except Exception as exc:
             with self._lock:
-                self._state, self._reason_id = "failed", "UI-ADMIN-MODEL-START-FAILED"
+                self._state, self._reason_id = "failed", _START_FAILED
             _LOG.warning("model_settings_unavailable error_type=%s", type(exc).__name__)
             return
         source = str(cfg.get("model.source"))
@@ -326,9 +313,9 @@ class AppModelService:
 
     def stop(self) -> None:
         self._monitor_stop.set()
-        monitor = self._monitor
-        if monitor is not None and monitor is not threading.current_thread():
-            monitor.join(timeout=float(self._setting("shutdown_timeout_sec")))
+        for thread in (self._monitor, self._watcher):
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=float(self._setting("shutdown_timeout_sec")))
         process = self._active_process
         if process is not None:
             process.stop()

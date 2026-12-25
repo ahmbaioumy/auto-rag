@@ -113,6 +113,16 @@ app_model:
     recommended: 1048576
     range: [4096, 16777216]
     topic: "model"
+  port_in_use_markers:
+    default: ["address already in use", "couldn't bind", "failed to bind"]
+    recommended: ["address already in use", "couldn't bind", "failed to bind"]
+    range: "words the model server writes when its port is taken"
+    topic: "model"
+  runtime_categories:
+    default: ["llm_binary", "llm_runtime_tree"]
+    recommended: ["llm_binary", "llm_runtime_tree"]
+    range: "parts of the pinned file list that belong to the model server"
+    topic: "model"
   log_file_name:
     default: "model-server.log"
     recommended: "model-server.log"

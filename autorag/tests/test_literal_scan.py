@@ -97,7 +97,6 @@ _ALLOWED_TECHNICAL_STRINGS: dict[str, str] = {
     "ms polling; measured gaps reported per run (bounded_detect_and_kill; not kernel-level prevention)": "Internal machine-readable residual risk suffix in egress_guard",
     "sources.sql_server_enabled is false": "Internal audit detail reason referencing schema key",
     "Bearer ": "HTTP Authorization header scheme prefix (RFC 6750)",
-    "address already in use": "text of the operating system and llama-server for a taken port, matched to retry (PM 25 Dec)",
     "User-Agent": "Standard HTTP header name",
     "Content-Type": "Standard HTTP header name",
 }
