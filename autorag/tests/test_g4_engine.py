@@ -330,7 +330,10 @@ class EndToEndTests(unittest.TestCase):
         world.engine._catalogue = dataclasses.replace(world.engine._catalogue,
                                                       pending_terms=(("payroll", "Payroll", ("src/secret",)),))
         hidden, unknown = world.ask("What is payroll?"), world.ask("What is zorble?")
-        self.assertEqual((hidden.message_id, hidden.message), (unknown.message_id, unknown.message))
+        # the list is ordered by likeness to the typed word: the SAME word without the waiting term must give the same reply
+        plain = World(self).ask("What is payroll?")
+        self.assertEqual((hidden.message_id, hidden.message), (plain.message_id, plain.message))
+        self.assertEqual(hidden.message_id, unknown.message_id)
         self.assertNotIn("Payroll", hidden.message)
         world.policy.change(rules=(*world.policy.state.rules, pg.Rule("analyst", "src/secret", pg.Effect.ALLOW)))
         self.assertEqual(world.ask("What is payroll?").message_id, "MSG-KNW-04")

@@ -44,6 +44,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 # ---- protocol tokens (identifiers of the tool interface, not user text) -------------------------------------------------------
 VALUE, NO_DATA, NOT_DEFINED, MASKED = "value", "no_data", "not_defined", "masked"
+_SEVERAL_MEMBERS = "MSG-SEM-97"  # the core's own reason for several members of one group
 _MEMBER_NOT_PLANNED = "MSG-SEM-96"  # the core's refusal of a plan that leaves out a named member (answer_engine)
 KIND_VALUE, KIND_DIFFERENCE = "value", "difference"
 DAY, WEEK, MONTH, YEAR, RANGE, ALL = "day", "week", "month", "year", "range", "all"
@@ -523,7 +524,7 @@ class Toolbox:
             if (dimension, member) not in self.s.members:
                 raise ToolError(WHY_UNKNOWN_MEMBER)  # only members this principal may see (row rule applied, hidden never listed)
             if dimension in out and out[dimension] != member:
-                raise ToolError(WHY_TWO_MEMBERS_ONE_DIMENSION)
+                raise ToolError(WHY_TWO_MEMBERS_ONE_DIMENSION, get_message(_SEVERAL_MEMBERS))
             out[dimension] = member
         return tuple(mg.Filter(d, v) for d, v in out.items())
 
@@ -678,7 +679,7 @@ class Toolbox:
             why = str(refused.message_id or WHY_CANNOT_PLAN)
             raise ToolError(why, refused.message or _message(MSG_TOOL, why=why)) from None
         except ValueError as error:  # the builder or the SQL guard: its words may carry names, none of them reach the model
-            logging.getLogger(__name__).warning("Loop plan failed for %s (%s)", spec.metric_id, type(error).__name__)
+            logging.getLogger(__name__).warning("%s: %s", spec.metric_id, type(error).__name__)
             raise ToolError(WHY_CANNOT_PLAN) from None
         self.s.core_notes.extend(out.answer_notes)
         if out.day_notice:
