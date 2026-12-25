@@ -177,6 +177,7 @@ class AskBack:
         while len(self._dialogs) > int(e._service.engine_setting("app_main", "release_records_max")):  # noqa: SLF001
             self._dialogs.popitem(last=False)
         audit: dict[str, object] = {}
+        e._tls.ask_members = None  # noqa: SLF001 - never the list read for an earlier question
         word = question.strip().casefold()
         if state.shown_buttons and word in (get_message(_NO).casefold(), get_message(_NONE).casefold()):
             state.declined.setdefault(state.asked.casefold(), set()).update(state.shown_buttons)
@@ -184,6 +185,10 @@ class AskBack:
             state.shown_buttons, state.change, state.in_row = (), (), 0
             return out, call, {"declined_suggestions": True}
         if state.change and word == get_message(_CHANGE).casefold():
+            state.change = tuple(o for o in state.change if self._dry(o.question, principal_id) is not None)  # rights as of now
+            if not state.change:
+                state.shown_buttons, state.in_row = (), 0
+                return self._list_reply(principal_id, state.asked), None, {"change_asked": True}
             out = self._change_reply(state)
             state.shown_buttons = tuple(o.question for o in state.change)
             state.change = ()

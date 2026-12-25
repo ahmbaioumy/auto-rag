@@ -159,12 +159,13 @@ class Answers:
         # B1, the ONE place for every reply: an answer is kept with its handoff; a refusal with its dependencies (resources) is
         # kept and checked at every display like an answer; a refusal that names something (its text is more than the fixed
         # catalogue text of its id) but has no known dependencies is shown once only, later "no longer available".
-        once = handoff is None and not out.resources and bool(_names_something(out) or getattr(out, "note_texts", ()))
+        named = bool(_names_something(out) or getattr(out, "choices", ()))  # a button names a figure too (askback3)
+        once = handoff is None and not out.resources and (named or bool(getattr(out, "note_texts", ())))
         # A refusal that is only the fixed catalogue text of its id reveals nothing, so it needs no rights to be shown. Without
         # this every denial would check the very right the user lacks and read "no longer available" instead of the denial.
         # notes are part of the released answer: they may name a group or a day, so an answer with notes needs the same rights
         notes = tuple(getattr(out, "note_texts", ()) or ())
-        needed = tuple(out.resources) if handoff is not None or notes or _names_something(out) else ()
+        needed = tuple(out.resources) if handoff is not None or notes or named else ()
         release_id = secrets.token_urlsafe(18)
         dropped: list[tuple[str, str]] = []
         with self._lock:

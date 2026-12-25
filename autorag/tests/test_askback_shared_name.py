@@ -7,6 +7,7 @@ from __future__ import annotations
 import html
 import unittest
 
+from autorag import app_main
 from autorag.engine import metric_builder as mb
 from autorag.engine import policy_gate as pg
 from autorag.tests import test_askback_pages as tp
@@ -21,8 +22,35 @@ _ASK = "What is total sales in December 2026?"
 _BOTH = ["What is Gross sales in December 2026?", "What is Net sales in December 2026?"]
 
 
+_PAY = mb.MetricSpec("PAY", "v", "SUM(talk)", None, ("staff pay",), "count", "Staff pay")
+
+
 def _chat(case: unittest.TestCase, extra: tuple = (*_PAIR, *_OTHER)) -> tp._Chat:
     return tp._Chat(case, tp._world(case, extra))
+
+
+class _App:
+    """The app's own answer service (its release records and checks) between the page and the engine."""
+
+    def __init__(self, world: object, user: str) -> None:
+        self.world, self.user = world, user
+        self.app = app_main.Answers(world.engine, None, world.gate)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.app, name)
+
+    def ask(self, principal_id: str, conversation_id: str, question: str) -> object:
+        return self.app.ask(self.user, conversation_id, question)
+
+    def can_release(self, principal_id: str, answer: object) -> bool:
+        return self.app.can_release(self.user, answer)
+
+
+def _released(case: unittest.TestCase, extra: tuple) -> tp._Chat:
+    chat = _chat(case, extra)
+    service = _App(chat.answers.world, "ann")
+    chat.answers.ask, chat.answers.can_release = service.ask, service.can_release
+    return chat
 
 
 def _deny(chat: tp._Chat) -> None:
@@ -84,14 +112,15 @@ class SharedName(unittest.TestCase):
 
 class ButtonRights(unittest.TestCase):
     def test_after_a_right_is_taken_away_the_reload_shows_no_such_button(self) -> None:
-        chat = _chat(self)
-        chat.ask(_ASK)
-        self.assertIn(_BOTH[1], _reload(chat))
+        chat = _released(self, (tp._SHOP[0], _PAY))  # the list that "Change" shows says nothing but "Which one did you mean?"
+        chat.ask("What is totl sales in December 2026?")
+        self.assertIn("staff pay", chat.ask("Change"))
+        self.assertIn("staff pay", _reload(chat))
         _deny(chat)
-        self.assertNotIn(_BOTH[1], _reload(chat))
+        self.assertNotIn("staff pay", _reload(chat))
 
     def test_change_checks_the_rights_again(self) -> None:
-        chat = _chat(self, (tp._SHOP[0], mb.MetricSpec("PAY", "v", "SUM(talk)", None, ("staff pay",), "count", "Staff pay")))
+        chat = _chat(self, (tp._SHOP[0], _PAY))
         chat.ask("What is totl sales in December 2026?")
         self.assertEqual([label for _, label in chat.buttons()], ["Change"])
         _deny(chat)
