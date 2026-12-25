@@ -185,7 +185,8 @@ class AskBack:
             state.shown_buttons, state.change, state.in_row = (), (), 0
             return out, call, {"declined_suggestions": True}
         if state.change and word == get_message(_CHANGE).casefold():
-            state.change = tuple(o for o in state.change if self._dry(o.question, principal_id) is not None)  # rights as of now
+            # rights as of now; no dry run here: between answers the engine does not hold the catalogue of the active data
+            state.change = tuple(o for o in state.change if e._gate.check(principal_id, o.resources).allowed)  # noqa: SLF001
             if not state.change:
                 state.shown_buttons, state.in_row = (), 0
                 return self._list_reply(principal_id, state.asked), None, {"change_asked": True}

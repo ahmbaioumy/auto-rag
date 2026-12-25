@@ -4,6 +4,7 @@ app loads a pack (the shared name is taken from both). `sales` is a third figure
 
 from __future__ import annotations
 
+import dataclasses
 import html
 import unittest
 
@@ -126,6 +127,15 @@ class ButtonRights(unittest.TestCase):
         _deny(chat)
         card = chat.ask("Change")
         self.assertNotIn("staff pay", card.casefold())
+
+
+    def test_change_still_lists_when_the_engine_holds_another_catalogue_between_answers(self) -> None:
+        chat = _chat(self, tp._SHOP)  # in the started app the catalogue of the active data is set only while an answer is made
+        chat.ask("What is totl sales in December 2026?")
+        engine = chat.answers.world.engine
+        engine._base_catalogue = dataclasses.replace(engine._base_catalogue, metrics=())  # noqa: SLF001
+        chat.ask("Change")
+        self.assertIn("units sold", " ".join(value for value, _ in chat.buttons()))
 
 
 class Reads(unittest.TestCase):
