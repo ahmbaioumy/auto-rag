@@ -292,7 +292,7 @@ class AppUpdateService:
             with kr.source_operation_lock(self.store):
                 kb.offer_new_columns(self.store, source_id, self.pack, self.config_service)
         except Exception as exc:  # noqa: BLE001
-            _LOG.error("new_columns_not_offered err=%s", type(exc).__name__)
+            _LOG.error("new_columns_not_listed err=%s", type(exc).__name__)
 
     def _new_column_count(self, generation: int | None) -> int:
         if generation is None or self.source is None:
