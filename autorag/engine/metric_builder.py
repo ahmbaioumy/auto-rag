@@ -39,6 +39,7 @@ class MetricSpec:
     shared_aliases: tuple[str, ...] = ()  # names other loaded metrics carry too (askback3): never routed, never answered
     definition: str = ""  # run-measures G2: the definition in words shown at the number (generated figures)
     rank: int = 0  # order in every list: the company's own figures first (0), generated counts after them, extremes last
+    built_by_app: bool = False  # run-measures: the Build made this figure itself (it never goes over an unconfirmed found link)
 
 
 @dataclass(frozen=True)

@@ -279,7 +279,7 @@ def generated_metrics(generated: Sequence[Any], pack_metrics: Sequence[mb.Metric
         words = [w for w in reversed(spellings.values()) if w.casefold() not in pack_words]
         specs.append(mb.MetricSpec(g.metric_id, "", g.formula, None, tuple(w for w in words if owners[w.casefold()] == 1), "",
                                    g.name, tuple(w for w in words if owners[w.casefold()] > 1), definition=g.definition,
-                                   rank=g.rank))
+                                   rank=g.rank, built_by_app=True))
     waiting = []
     for g in generated:
         if g.state != "waiting":

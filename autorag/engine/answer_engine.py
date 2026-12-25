@@ -482,6 +482,14 @@ def _admin_text(message_id: str, fields: Mapping[str, str]) -> str:
         return " ".join([message_id, *(f"{key}={value}" for key, value in fields.items())])
 
 
+def _model_for(spec: mb.MetricSpec, model: mg.Model) -> mg.Model:
+    """A figure the Build made itself and a link the search found itself are two guesses: the planner then treats that link as
+    one that waits for the administrator (refused with the true reason; confirmed = used). The company's figures are unchanged."""
+    if not spec.built_by_app or not any(link.found for link in model.links):
+        return model
+    return replace(model, links=tuple(replace(link, accepted=False) if link.found else link for link in model.links))
+
+
 class AnswerEngine:
     def __init__(self, *, gate: pg.PolicyGate, cache: pg.AnswerCache, entrypoint: rc.AnswerEntrypoint, store: KnowledgeStore,
                  connector: ReadOnlySqlConnector, egress: EgressGuard, audit: AuditStore, config: EngineConfig,
@@ -1955,7 +1963,7 @@ class AnswerEngine:
         call.group_members = tuple(group_members)
         for spec in sorted(specs, key=lambda m: route.metrics.index(m.metric_id)):
             built = mb.build(
-                spec, cat.model, declared=cat.parameters, overrides=route.parameters, period=period, filters=filters,
+                spec, _model_for(spec, cat.model), declared=cat.parameters, overrides=route.parameters, period=period, filters=filters,
                 group_by=call.group_by, group_members=tuple(group_members),
                 source_id=source, row_filter=lambda table: self._gate.row_filter(principal_id, f"{source}/{table.replace('.', '/')}"),
             )

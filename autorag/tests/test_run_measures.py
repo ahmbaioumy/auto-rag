@@ -10,6 +10,7 @@ expected number comes from handwritten SQL on the same file.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as _dt
 import re
@@ -23,6 +24,7 @@ from unittest.mock import patch
 
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_factory as af
+from autorag.engine import answer_model as am
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_refresh as kref
@@ -301,6 +303,29 @@ class TotalOverALink(unittest.TestCase):
         world, auth = _ready(self)
         gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin")
         out = world.engine(auth).answer("What is the total amount in orders for West?", "ann")
+        self.assertEqual(_number(self, out), world.sql(
+            "SELECT SUM(o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id WHERE c.region = 'West'"))
+
+
+class TotalOverAFoundLink(unittest.TestCase):
+    """core1 point 2: a figure the Build made, with a member over a link the database does not declare, waits for the link."""
+
+    def test_waits_until_the_link_is_confirmed_then_right(self) -> None:
+        world = _World(self)
+        with contextlib.closing(sqlite3.connect(world.db)) as conn:
+            conn.executescript("ALTER TABLE orders RENAME TO declared; CREATE TABLE orders AS SELECT * FROM declared; "
+                               "DROP TABLE declared; CREATE UNIQUE INDEX orders_key ON orders (id);")
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [SRC])
+        world.build()
+        gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin")
+        question = "What is the total amount in orders for West?"
+        out = world.engine(auth).answer(question, "ann")
+        self.assertEqual(out.message_id, mg.MSG_LINK_UNCONFIRMED, out)
+        found = [f for f in world.model().found if dict(f.evidence).get("from") == "main.orders(customer_id)"]
+        self.assertEqual(len(found), 1, world.model().found)
+        kb.save_confirmations(world.store, [am.Confirmation("link", found[0].subject, am.ACCEPT)])
+        out = world.engine(auth).answer(question, "ann")
         self.assertEqual(_number(self, out), world.sql(
             "SELECT SUM(o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id WHERE c.region = 'West'"))
 
