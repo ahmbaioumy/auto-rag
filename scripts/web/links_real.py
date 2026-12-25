@@ -11,6 +11,7 @@ import secrets
 import sqlite3
 import sys
 import tempfile
+import time
 import traceback
 import urllib.request
 from pathlib import Path
@@ -67,7 +68,7 @@ def make_wide(path: Path) -> None:
 
 
 def one_database(out: Path, tag: str, database: Path, question: str, statement: str,
-                 way: tuple[str, str] | None = None) -> None:
+                 way: tuple[str, str] | None = None, more: tuple[tuple[str, str], ...] = ()) -> None:
     from playwright.sync_api import sync_playwright
 
     from autorag import app_main
@@ -156,21 +157,28 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
                 rights.locator("button[type=submit]").click()
             clicks.append(("save rights", 1))
 
+            def ask(text: str, own: str) -> None:
+                page.fill("#question", text)
+                began = time.monotonic()
+                with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=240000):
+                    page.click("form[action='/ask'] button[type=submit]")
+                seconds = time.monotonic() - began
+                article = page.locator("#answer article").last
+                article.wait_for(timeout=30000)
+                said = article.inner_text()
+                right = not article.locator(".message-id code").count() and all(rs.shows(said, row[-1]) for row in sql(own))
+                check(right, f"{tag}: the answer is right: {text}", said)
+                LINES.append(f"{tag}: seconds {seconds:.1f} for: {text}")
+
             go(page, "/chat", "open chat")
-            page.fill("#question", question)
-            with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=240000):
-                page.click("form[action='/ask'] button[type=submit]")
+            ask(question, statement)
             clicks.append(("ask", 1))
-            article = page.locator("#answer article").last
-            article.wait_for(timeout=30000)
-            said = article.inner_text()
-            expected = sql(statement)
-            right = not article.locator(".message-id code").count() and all(rs.shows(said, row[-1]) for row in expected)
-            check(right, f"{tag}: the first answer is right: {question}", said)
             pictures(page, "3-answer")
             total = sum(n for _what, n in clicks)
             LINES.append(f"{tag}: clicks " + "; ".join(f"{what} {n}" for what, n in clicks) + f"; together {total}")
             check(total <= MOST_CLICKS, f"{tag}: at most {MOST_CLICKS} clicks", str(total))
+            for text, own in more:
+                ask(text, own)
             browser.close()
     finally:
         app.stop()
@@ -187,7 +195,10 @@ def main(out_dir: str) -> int:
     def chinook() -> None:
         urllib.request.urlretrieve(CHINOOK, data / "chinook.sqlite")  # noqa: S310 - a fixed https address of a public sample
         one_database(out, "chinook", data / "chinook.sqlite", "What is the number of invoices per billing country?",
-                     "SELECT BillingCountry, COUNT(*) FROM Invoice GROUP BY BillingCountry")
+                     "SELECT BillingCountry, COUNT(*) FROM Invoice GROUP BY BillingCountry",
+                     more=(("What is the number of tracks?", "SELECT COUNT(*) FROM Track"),
+                           ("What is the number of customers?", "SELECT COUNT(*) FROM Customer"),
+                           ("What is the number of invoices?", "SELECT COUNT(*) FROM Invoice")))
 
     def wide() -> None:
         one_database(out, "wide", data / "wide.sqlite", "What is the number of orders per land title?",
