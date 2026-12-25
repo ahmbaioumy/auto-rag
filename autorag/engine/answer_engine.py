@@ -931,9 +931,10 @@ class AnswerEngine:
         call.resources = mb.table_paths(tables, cat.source_id)
         return (cat.source_id,), call.resources
 
-    def _dependencies(self, spec: mb.MetricSpec, filters: Sequence[mg.Filter], kind: str) -> tuple[str, ...]:
+    def _dependencies(self, spec: mb.MetricSpec, filters: Sequence[mg.Filter], kind: str,
+                      group_by: Sequence[str] = ()) -> tuple[str, ...]:
         """The model tables one measure depends on (THE function, mb.dependencies); unknown = refused, no name."""
-        found = mb.dependencies(spec, self._catalogue.model, parameters=self._catalogue.parameters, filters=filters)
+        found = mb.dependencies(spec, self._catalogue.model, parameters=self._catalogue.parameters, filters=filters, group_by=group_by)
         if found is None:
             raise _Stop(Answer(kind, message_id=av.MSG_REFUSED))
         return found.tables
@@ -1832,7 +1833,7 @@ class AnswerEngine:
         # tables this user may read. Without them: the reply to an unknown measure (T7), no table, column or measure name.
         referenced: set[str] = set()
         for spec in specs:
-            tables = set(self._dependencies(spec, filters, route.kind))
+            tables = set(self._dependencies(spec, filters, route.kind, group_by=call.group_by))
             if tables and not self._gate.check(principal_id, self._table_paths(tables)).allowed:
                 raise _Stop(self._nothing_found(route.kind, question, principal_id))
             referenced |= tables

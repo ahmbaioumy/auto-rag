@@ -21,7 +21,7 @@ from autorag.engine import discovery
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
 from autorag.engine.config import ConfigService, EngineConfig, get_message
-from autorag.engine.join_evidence import JoinEdge, JoinEvidence, found_needs_confirmation
+from autorag.engine.join_evidence import REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation
 from autorag.engine.pack_validator import validate_pack
 
 CODE_PACK_INVALID = "PACK_INVALID"
@@ -373,6 +373,9 @@ def _edge_item(
     else:
         content["from_cols"] = list(edge.from_cols)
         content["to_cols"] = list(edge.to_cols)
+        # what the link search measured (no value of the data): the app builds its answers from the published items alone
+        content["edge"] = edge.model_dump(mode="json", exclude={"evidence", "status_text"})
+    content["ruled_out"] = edge.dropped or edge.trust_level == REJECTED
     ident = _relation_id(edge.rel_id, refs, hidden)
     inputs: list[tuple[str, bytes | str, str | None]] = []
     if snapshot is not None:

@@ -372,8 +372,8 @@ def build(spec: MetricSpec, model: mg.Model, *, declared: Mapping[str, object] |
 class Dependencies:
     """Everything one metric depends on (B2): the measure and dimension ids its checked formula and saved filter refer to, plus
     the question's filter and group-by dimensions (`names`), and every model table it may read (`tables`): the homes of those
-    names (a table's time column belongs to it) and every table on any connection path between them (links in both directions,
-    an ambiguous or unconfirmed way included)."""
+    names (a table's time column belongs to it) and every table on any connection path between them (accepted links in both
+    directions, an ambiguous way included). A link that waits for the admin adds no table: the homes of the names stay."""
     names: frozenset[str]
     tables: tuple[str, ...]
 
@@ -403,6 +403,8 @@ def dependencies(spec: MetricSpec, model: mg.Model, *, parameters: Mapping[str, 
         return Dependencies(frozenset(names), tuple(sorted(tables)))
     neighbours: dict[str, set[str]] = {}
     for link in model.links:
+        if not link.accepted:  # a link that waits for the admin is never joined over: nothing on its way is read
+            continue
         neighbours.setdefault(link.child_table, set()).add(link.parent_table)
         neighbours.setdefault(link.parent_table, set()).add(link.child_table)
     budget = int(step_limit if step_limit is not None else get_engine_setting("answer_model", "route_step_limit"))

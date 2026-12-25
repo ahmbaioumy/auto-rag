@@ -37,6 +37,7 @@ MSG_SEMI_ADDITIVE = "MSG-GRD-02"
 MSG_ROW_RATIO = "MSG-GRD-03"
 MSG_FAN_OUT = "MSG-GRD-04"
 MSG_LINK_UNCONFIRMED = "MSG-GRD-05"
+MSG_NO_LINK = "MSG-SEM-107"  # no way at all between the two tables: nothing an admin could confirm
 MSG_UNKNOWN_NAME = "MSG-GRD-06"
 MSG_CANNOT_PLAN = "MSG-GRD-07"
 MSG_BAD_PERIOD = "MSG-GRD-08"
@@ -58,6 +59,7 @@ REASON_ROW_RATIO = "row_ratio_average"
 REASON_ROW_RATIO_TOTAL = "row_ratio_aggregate"
 REASON_FAN_OUT = "fan_out"
 REASON_LINK = "link_not_confirmed"
+REASON_NO_LINK = "no_link"
 MEASURED_KEY_DUPLICATE_PREFIX = "__measured_key_duplicate_"
 WITHOUT_PARTNER_PREFIX = "__rows_without_partner_"
 UNMATCHED_PREFIX = "__unmatched_rows_"
@@ -525,10 +527,19 @@ class _World:
         none. For "ambiguous" the list holds the first link of each way found."""
         if start == goal:
             return "same", []
+        # no upward way at all, confirmed or not: nothing to search, so a search limit can not turn this into a waiting link
+        if self._walk(start, goal, self.up, accepted_only=False, forward=True) is None:
+            downward = self._walk(start, goal, self.down, accepted_only=False, forward=False)
+            return ("down" if downward is not None else "none"), []
         paths, complete = self._up_paths(start, goal)
+        # the confirmed way of this request: upward, or (no upward one) the downward way the fan-out refusal names
+        down = None if paths else self._walk(start, goal, self.down, accepted_only=True, forward=False)
+        live = paths or ([down] if down else [])
         unconfirmed, unconfirmed_complete = self._unconfirmed_up_paths(
-            start, goal, chance_ignored=bool(paths) and all(link.evidenced for path in paths for link in path)
+            start, goal, chance_ignored=bool(live) and all(link.evidenced for path in live for link in path)
         )
+        if down and not unconfirmed and unconfirmed_complete:
+            return "down", []
         if len(paths) > 1:
             return "ambiguous", list(dict.fromkeys([*(path[0] for path in paths), *(path[0] for path in unconfirmed)]))
         if paths and unconfirmed:
@@ -694,6 +705,8 @@ class _Scope:
             if purpose == "group":
                 raise _refuse(REASON_FINER, MSG_FINER_GRAIN, metric=self.metric, source_grain=label, requested_grain=name)
             raise _refuse(REASON_FAN_OUT, MSG_FAN_OUT, metric=self.metric, source_grain=label, other=table)
+        if how == "none":
+            raise _refuse(REASON_NO_LINK, MSG_NO_LINK, metric=self.metric, other=name, table_a=self.table, table_b=table)
         raise _refuse(REASON_LINK, MSG_LINK_UNCONFIRMED, metric=self.metric, other=name, table_a=self.table, table_b=table)
 
     def _without_partner(self, name: str, table: str, path: list[Link]) -> "_Refusal":

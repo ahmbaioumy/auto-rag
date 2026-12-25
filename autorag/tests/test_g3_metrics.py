@@ -12,6 +12,7 @@ import json
 import random
 import re
 import sqlite3
+import threading
 import subprocess
 import sys
 import tempfile
@@ -468,10 +469,11 @@ class TestGuardRules(_Base):
 
         spec = mb.MetricSpec("total", "base", "SUM(amount)", None, (), name="Total")
         engine = object.__new__(ae.AnswerEngine)
+        engine._tls = threading.local()
         engine._connector = _Connector()
         engine._catalogue = ae.Catalogue((spec,), model, {}, "pack", "1", "source")
         with self.assertRaises(ae._Stop) as refused:
-            engine._claims(((spec, mb.Built(decision, {"certificate_id": "cert"})),), None, {})
+            engine._claims([(spec, mb.Built(decision, {"certificate_id": "cert"}))], None, {}, ae._Call())
         self.assertEqual(refused.exception.answer.message_id, mg.MSG_LINK_UNCONFIRMED)
         self.assertIn("facts.customer_id -> customers.customer_id", refused.exception.answer.admin_record["missing_link"])
         conn.close()

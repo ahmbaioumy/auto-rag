@@ -308,7 +308,7 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
         if item.kind != _RELATION or content.get("from") not in names or content.get("to") not in names:
             continue  # a link over a hidden object is never named nor used
         child, parent = names[content["from"]][0], names[content["to"]][0]
-        edge = edges.get(str(content.get("rel_id") or content.get("hidden_edge")))
+        edge = edges.get(str(content.get("rel_id") or content.get("hidden_edge"))) or _published_edge(content)
         child_cols = tuple(content.get("from_cols") or (edge.from_cols if edge is not None else ()))
         parent_cols = tuple(content.get("to_cols") or (edge.to_cols if edge is not None else ()))
         hidden_declared_proof = bool(
@@ -359,9 +359,9 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             continue
         else:
             reason = R_NOT_PROVEN
-        admin_items.append(AdminRecord(Q_LINK, item.item_id, reason, _link_evidence(item, edges.get(str(content.get("rel_id"))))))
+        admin_items.append(AdminRecord(Q_LINK, item.item_id, reason, _link_evidence(item, edge)))
         # every open link reaches the planner, also as a step of a longer route: never joined over, never overlooked
-        rejected = edge is not None and (edge.dropped or edge.trust_level == REJECTED)
+        rejected = bool(content.get("ruled_out")) or (edge is not None and (edge.dropped or edge.trust_level == REJECTED))
         if content.get("cardinality") in _ONE_PARENT and child_cols and parent_cols and not rejected:
             open_links.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=False,
                                       evidenced=_evidenced(content, edge),
@@ -370,6 +370,12 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
     out.extend(link for link in open_links
                if (link.child_table, link.child_column, link.parent_table, link.parent_column) not in live)
     return out, joined
+
+
+def _published_edge(content: Mapping[str, Any]) -> JoinEdge | None:
+    """The link search's measurements as published with the item (None: published without them, or over a hidden column)."""
+    facts = content.get("edge")
+    return JoinEdge.model_validate({**facts, "status_text": ""}) if facts else None
 
 
 def _found(content: Mapping[str, Any]) -> bool:

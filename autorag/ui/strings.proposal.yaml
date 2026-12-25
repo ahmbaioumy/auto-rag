@@ -1,12 +1,13 @@
 # Proposed user-facing text keys for the joined runtime catalogue.
 # The web adapter uses these only when a key is absent from ConfigService.
 # Proposed user-facing texts (the app's own text file; the kit's strings file is not changed).
-# links-b b10: connections between tables. Numbers 101 to 106: free (MSG-SEM up to 93 are in use elsewhere).
+# links-b b10: connections between tables. Numbers 101 to 107: free (MSG-SEM up to 93 are in use elsewhere).
 MSG-SEM-101: "Not checked in time or not examined; please confirm or reject."
 MSG-SEM-102: "The key of {table_b} is no longer unique, so this cannot be calculated."
 MSG-SEM-103: "{n} rows have no partner, so this cannot be calculated."
 MSG-SEM-104: "{n} rows have no {parent}."
 MSG-SEM-105: "This answer uses a connection the app found by itself: {link}."
+MSG-SEM-107: "I cannot combine {metric} with {other} because there is no connection between {table_a} and {table_b} in this data."
 MSG-SEM-106: "Warning: the structure files were written to {folder}, outside the app's own data folder. They name every table and column, also hidden ones. Keep them where only administrators can read them."
 UI-APP-TITLE: "Knowledge Assistant"
 UI-USERNAME: "User name"

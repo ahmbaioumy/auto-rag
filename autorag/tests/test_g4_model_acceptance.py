@@ -183,6 +183,56 @@ class AcceptanceTests(unittest.TestCase):
         return next(i.item_id for i in self.items if i.kind == "relationship" and i.content.get("from") == f"main.{child}"
                     and i.content.get("to") == f"main.{parent}" and list(i.content.get("from_cols") or ()) == [column])
 
+    def test_the_app_builds_the_same_links_from_the_published_items_alone(self) -> None:
+        # the started app has no evidence object, only what was published: ruled-out pairs stay out, the guards stay on
+        published = am.build_answer_model(self.items, self.snapshot, am.classes_from_column_info(self.snapshot), _PACK, _BINDINGS,
+                                          config_service=_SVC, hidden_names=self.hidden)
+        self.assertEqual(published.model.links, self._build().model.links)
+
+    def test_a_breakdown_over_a_waiting_link_says_so(self) -> None:
+        out = self._engine(self._build()).answer("What is U_QTY by zone_name?", "ann")
+        self.assertEqual(out.message_id, mg.MSG_LINK_UNCONFIRMED, out)
+
+    # four different replies over a link: it waits for the administrator, there is none, no right, no data
+    def test_reply_for_a_link_that_waits_for_the_admin(self) -> None:
+        self.assertEqual(self._ask(self._build(), "U_QTY", "zone_name", "West").message_id, mg.MSG_LINK_UNCONFIRMED)
+
+    def test_reply_for_two_tables_without_any_way_between_them(self) -> None:
+        build = self._build()
+        links = tuple(link for link in build.model.links if "r" not in (link.child_table, link.parent_table))
+        apart = dataclasses.replace(build, model=dataclasses.replace(build.model, links=links))
+        out = self._ask(apart, "H_COUNT", "zone_name", "West")
+        self.assertEqual(out.message_id, mg.MSG_NO_LINK)
+        self.assertNotIn("confirmed", out.message)
+
+    def test_reply_without_a_right_on_a_table_is_the_reply_for_an_unknown_name(self) -> None:
+        denied = _Policy()
+        denied.state = dataclasses.replace(denied.state, rules=(*denied.state.rules, pg.Rule("analyst", "src/r", pg.Effect.DENY)))
+        cfg = _SVC.load()
+        self.gate = pg.PolicyGate(denied, sensitive=build_policy(cfg, _SVC),
+                                  mask_enabled=bool(cfg.get("privacy.mask_customer_data")))
+        build = self._build()
+        for metric in ("H_COUNT", "U_QTY"):  # a trusted link and a waiting one: neither names a table or a column
+            with self.subTest(metric=metric):
+                out = self._ask(build, metric, "zone_name", "West")
+                self.assertEqual(out.message_id, ae.MSG_NOTHING_FOUND, out)
+                self.assertNotRegex(out.message, r"(?i)zone|r_id")
+
+    def test_reply_when_there_is_really_no_data(self) -> None:
+        conn = sqlite3.connect(self.g2.main_path)
+        conn.execute('INSERT INTO r VALUES (99, ?)', ("Nowhere",))
+        conn.commit()
+        conn.close()
+
+        def remove() -> None:
+            conn = sqlite3.connect(self.g2.main_path)
+            conn.execute("DELETE FROM r WHERE r_id = 99")
+            conn.commit()
+            conn.close()
+
+        self.addCleanup(remove)
+        self.assertEqual(self._ask(self._build(), "H_AMOUNT", "zone_name", "Nowhere").message_id, ae.MSG_NO_DATA)
+
     def test_case1_two_tables_count_over_a_declared_trusted_key(self) -> None:
         expected = self._sql('SELECT COUNT(*) FROM "group" g JOIN r ON g.r_id = r.r_id WHERE r."zone name" = ?', "West")
         self.assertEqual(self._number(self._ask(self._build(), "H_COUNT", "zone_name", "West")), expected)
