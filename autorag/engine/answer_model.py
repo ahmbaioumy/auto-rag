@@ -91,6 +91,8 @@ class ModelBuild:
     bound: tuple[AdminRecord, ...] = ()  # evidence of each binding the data proved (rule id, rows checked, share, rivals)
     generated: tuple[gm.GeneratedSpec, ...] = ()  # run-measures: figures the Build made itself (READY answer, WAITING for the admin)
     proposals: tuple[gm.Proposal, ...] = ()  # run-measures: the admin page's list (generated_measures.list_proposals)
+    group_words: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # dimension id -> the admin's words
+    kept_paths: tuple[tuple[str, str], ...] = ()  # (plan table, column) the admin keeps hidden
 
 
 @dataclass(frozen=True)
@@ -244,7 +246,8 @@ def _contradicted(proof: ProofResult | None, current: Collection[str], chosen: M
 def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
                        pack: Mapping[str, Any], confirmations: Sequence[Confirmation] = (), *, config_service: ConfigService,
                        hidden_names: Collection[str] = (), evidence: JoinEvidence | None = None,
-                       rule_shares: Mapping[str, float] | None = None, proof: ProofResult | None = None) -> ModelBuild:
+                       rule_shares: Mapping[str, float] | None = None, proof: ProofResult | None = None,
+                       confirm_groups: bool = False) -> ModelBuild:
     """`classes`: (schema, table, column) -> tag; a missing column is "unchecked". `proof`: the measured binding proof of the same
     data (binding_proof.prove_bindings, rule 7c); `rule_shares` (rule id -> measured share) is the older, name-exact form of it.
     `evidence`: the join evidence of the same scan, only to show the admin why a link is unproven."""
@@ -254,6 +257,9 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     names, usable = usable_columns(snapshot, classes, hidden_names)
     if snapshot.dialect != "sqlite":  # there a "timestamp" is a row version, not a date: neither date nor number nor measure
         usable = {place: info for place, info in usable.items() if mg._base_type(info.type_name) not in settings.row_version_types}  # noqa: SLF001
+    offered = usable  # what the admin page lists, kept-hidden columns included
+    kept = gm.kept_hidden(confirmations)
+    usable = {place: info for place, info in usable.items() if place not in kept}  # enters nothing: no figure, group, link
     for (table, column), info in usable.items():
         if info.type_inference_mixed:
             shares = tuple((family, f"{share:.4f}") for family, share in sorted(info.type_inference_shares.items()))
@@ -261,7 +267,9 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     keys: dict[str, list[tuple[str, ...]]] = {}  # plan name -> proven keys (declared primary key first, then unique keys)
     for item in items:
         if item.kind == _GRAIN and item.usable and not item.admin_conflict and item.subject in names:
-            keys.setdefault(names[item.subject][0], []).append(tuple(item.content.get("keys") or ()))
+            plan, key = names[item.subject][0], tuple(item.content.get("keys") or ())
+            if not any((plan, column) in kept for column in key):
+                keys.setdefault(plan, []).append(key)
     links, joined = _links(items, names, usable, keys, chosen, evidence, admin_items)
     current = proof_current_tables(proof, snapshot, pack) if proof is not None else frozenset()
     entries = proof.bound if proof is not None else ()
@@ -275,9 +283,12 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     taken |= {_norm(str(k.get("id"))) for k in pack.get("kpis") or () if isinstance(k, Mapping)}
     keyed = joined | {(t, c) for t, sets in keys.items() for k in sets for c in k} | {(m.table, m.column) for m in measures}
     dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items)
+    if confirm_groups:  # K1: a group or filter column answers only after the admin chose "use" (counts need no confirmation)
+        confirmed = gm.used_columns(confirmations)
+        dimensions = tuple(d for d in dimensions if (d.table, d.column) in confirmed)
     # run-measures G1: the Build's own figures over the same usable columns, keys and links; a pack term wins on a clash
     picks = {s: c.column for (k, s), c in chosen.items() if k == Q_TIME}
-    made = gm.generate(names, usable, keys, links, confirmations, taken | _pack_words(pack), picks, config_service=config_service,
+    made = gm.generate(names, offered, keys, links, confirmations, taken | _pack_words(pack), picks, config_service=config_service,
                        hidden_names=hidden_names)
     clash = {m.id for m in measures} | {d.id for d in dimensions}
     measures = [*measures, *(m for m in made.measures if m.id not in clash)]
@@ -297,10 +308,13 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units)
     fingerprint = km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
     bound = tuple(p for p in entries if p.subject in proven and any(m.id == p.subject for m in measures))
-    kept = {m.id for m in measures}
-    generated = tuple(s for s in made.specs if s.state == gm.WAITING or gm._formula_names(s.formula) <= kept)  # noqa: SLF001
+    built = {m.id for m in measures}
+    generated = tuple(s for s in made.specs if s.state == gm.WAITING or gm._formula_names(s.formula) <= built)  # noqa: SLF001
+    said = {(c.table, c.column): tuple(w for w in (c.name, *c.words) if w) for c in confirmations
+            if c.kind == gm.Q_MEASURE and c.choice == gm.USE}
+    group_words = {d.id: said[(d.table, d.column)] for d in dimensions if said.get((d.table, d.column))}
     return ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
-                      generated, made.proposals)
+                      generated, made.proposals, group_words, tuple(sorted(kept)))
 
 
 def _pack_words(pack: Mapping[str, Any]) -> set[str]:
