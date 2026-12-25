@@ -1,6 +1,7 @@
 """Loopback-only login and chat web adapter for the existing AutoRAG services."""
 from __future__ import annotations
 
+import asyncio
 import collections
 import contextlib
 import hmac
@@ -25,6 +26,10 @@ import uvicorn
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from autorag.engine.ai_path import AiStopped
+from autorag.engine.ai_path import setting as ai_setting
+from autorag.engine.ai_reasons import THOUGHTS_NOT_CHECKED
+from autorag.engine.answer_loop import LEVELS as THINKING_LEVELS
 from autorag.engine.auth_session import AuthError
 from autorag.engine.config import ConfigError
 from autorag.engine.egress_guard import EgressBlockedError
@@ -350,6 +355,10 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "release_id": str(_answer_value(answer, "release_id", "") or ""),  # the key of its release record; never rendered
         "note_texts": [str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)],
         "day_notice": str(_answer_value(answer, "day_notice", "") or ""),
+        # ai-wire W3: the asking user's own history only (the turn is kept per user); never logged or audited
+        "thoughts": str(_answer_value(answer, "thoughts", "") or ""),
+        "thoughts_note": str(_answer_value(answer, "thoughts_note", "") or ""),
+        "ai_steps": int(_answer_value(answer, "ai_steps", 0) or 0),
     }
 
 
@@ -613,8 +622,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
         if request.cookies.get("session"):
             try:
-                identity(request)
+                leaving, _token = identity(request)
                 invalidate_session(request.cookies["session"])
+                stop_ai(leaving)  # ai-wire W4: signing out ends this user's AI work
             except AuthError:
                 pass
         result = RedirectResponse("/login", status_code=303)
@@ -622,6 +632,19 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         result.delete_cookie("csrf", path="/")
         result.delete_cookie("csrf_seed", path="/")
         return result
+
+    def stop_ai(principal_id: str, without_ai: bool = False) -> None:
+        cancel = getattr(answers, "cancel_ai", None)
+        if callable(cancel):
+            with contextlib.suppress(Exception):
+                cancel(principal_id, without_ai=without_ai)
+
+    def ai_leads() -> bool:
+        status_of = getattr(answers, "ai_status", None)
+        try:
+            return callable(status_of) and status_of() == ""
+        except Exception:
+            return False
 
     def csrf_field(request: Request) -> str:
         value = request.cookies.get("csrf", "")
@@ -715,15 +738,55 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         sidebar = ('<aside><a class="button-link" href="/chat">{}</a><h2>{}</h2><ul id="history-list">{}</ul>{}</aside>'.format(
             t("UI-NEW-CONVERSATION"), t("UI-HISTORY"), "".join(chats), logout_form))
         # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
-        composer = ('<div class="composer"><p id="working" class="working" role="status" hidden>{}</p><div id="notice"></div>'
+        working = t("UI-WORKING")
+        if ai_leads():  # ai-wire W4: at once "the AI is working", the page stays usable, and the calculated answer on request
+            working = ('{}<form class="without-ai" method="post" action="/ai/without" hx-post="/ai/without" hx-swap="none">{}'
+                       '<button type="submit" class="secondary">{}</button></form>').format(
+                           t("UI-AI-WORKING"), csrf, t("UI-AI-WITHOUT"))
+            question = question.replace('<div class="ask-row">', thinking_select() + '<div class="ask-row">', 1)
+        composer = ('<div class="composer"><div id="working" class="working" role="status" hidden>{}</div><div id="notice"></div>'
                     '<p id="send-failed" class="send-failed" role="alert" hidden>{}</p>{}</div>'.format(
-                        t("UI-WORKING"), t("UI-SEND-FAILED"), question))
+                        working, t("UI-SEND-FAILED"), question))
         # no database yet: said before any question, with the way to fix it
         notice = ('<section class="card">{}</section>'.format(_no_data_html(config_service, is_admin))
                   if not transcript and not getattr(answers, "connected", True) else "")
         return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + sidebar +
                 '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + notice + '<div id="answer">' + "".join(transcript) +
                 '</div>' + ('' if notice else '<p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>') + composer + '</section></div>' + script)
+
+    def thinking_select() -> str:
+        """W3: a user's own thinking level, only when the admin allows it (read fresh), never above the highest level."""
+        chooser = getattr(answers, "thinking_choice", None)
+        try:
+            may, level, highest = chooser() if callable(chooser) else (False, "", "")
+        except Exception:
+            return ""
+        if not may:
+            return ""
+        levels = [name for name in ("fast", "automatic", "deep")]
+        allowed = levels[: levels.index(highest) + 1] if highest in levels else [level]
+        options = "".join('<option value="{}"{}>{}</option>'.format(
+            name, " selected" if name == level else "", _escape(_text(config_service, "UI-AI-THINKING-" + name.upper())))
+            for name in allowed)
+        return '<label for="thinking">{}</label><select id="thinking" name="thinking">{}</select>'.format(
+            _escape(_text(config_service, "UI-AI-THINKING")), options)
+
+    @app.post("/ai/without")
+    async def without_ai(request: Request) -> Response:
+        """W4 "Answer without AI": stops this user's AI work; the waiting question is answered by the calculated path."""
+        data = await _request_form(request, config_service)
+        if data is None:
+            return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return Response(status_code=204, headers={"HX-Redirect": "/login"})
+        if not _post_is_same_origin(request, data, sessions):
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        stop_ai(principal, without_ai=True)
+        result = Response(status_code=204)
+        set_session_response(result, token)
+        return result
 
     @app.get("/chat")
     async def chat_page(request: Request) -> Response:
@@ -767,9 +830,20 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if conv is None:
             ident = history.create(principal)
             conv = history.owned(principal, ident)
+        options: dict[str, Any] = {}
+        if data.get("thinking"):  # W3: counted only when the admin allows it (checked again in the engine's policy)
+            options["thinking"] = data["thinking"]
         try:
-            raw_answer = await run_in_threadpool(answers.ask, principal, ident, question)
+            work = asyncio.ensure_future(run_in_threadpool(answers.ask, principal, ident, question, **options))
+            poll = float(ai_setting(config_service, "disconnect_check_seconds"))
+            while not work.done():  # W4: leaving the page ends this user's AI work
+                await asyncio.wait({work}, timeout=poll)
+                if not work.done() and await request.is_disconnected():
+                    stop_ai(principal)
+            raw_answer = work.result()
             answer = _released_answer(raw_answer, config_service)
+        except AiStopped:
+            return Response(status_code=204)  # the user left or signed out: nothing of this question is shown or kept
         except EgressBlockedError:
             return _safety_stop_response(config_service, request)
         except Exception as error:
@@ -960,12 +1034,30 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
         body = '<h2 class="card-title">{}</h2>{}{}{}'.format(t("UI-NOT-ANSWERED"), said, notes_html, id_html)
         kind = "refusal"
     else:
-        body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}'.format(
+        body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}{}'.format(
             t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()), _day_html(answer), notes_html,
-            '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config))
+            '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config),
+            _thoughts_html(answer, config))
         kind = "result"
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(
         _escape(question), kind, body))
+
+
+def _thoughts_html(answer: Any, config: Any) -> str:
+    """ai-wire W3: the AI's steps and its raw thoughts in a CLOSED fold-out marked "not checked"; when the hidden-name check took
+    the thoughts out, one sentence instead."""
+    steps = int(_answer_value(answer, "ai_steps", 0) or 0)
+    thoughts = str(_answer_value(answer, "thoughts", "") or "")
+    note = str(_answer_value(answer, "thoughts_note", "") or "")
+    parts = []
+    if steps:
+        parts.append('<p class="muted ai-steps">{}</p>'.format(_escape(_text(config, "UI-AI-STEPS", steps=steps))))
+    if thoughts:
+        parts.append('<details class="ai-thoughts"><summary>{}</summary><pre>{}</pre></details>'.format(
+            _escape(_text(config, THOUGHTS_NOT_CHECKED)), _escape(thoughts)))
+    elif note:
+        parts.append('<p class="muted ai-thoughts-left-out">{}</p>'.format(_escape(note)))
+    return "".join(parts)
 
 
 def _day_html(answer: Any) -> str:

@@ -168,7 +168,7 @@ class AiRunner:
 
     # ---- cancel ---------------------------------------------------------------------------------------------------------
 
-    def cancel(self, principal_id: str, why: str = WHY_WITHOUT) -> int:
+    def cancel(self, principal_id: str, why: str = "") -> int:
         """Stops every AI question of this user (leaving the page, sign-out, "Answer without AI"). Returns how many."""
         with self._turn:
             tokens = tuple(self._tokens.get(principal_id, ()))
@@ -219,6 +219,8 @@ class AiRunner:
                 self._wait_turn(ticket, token)
             except _TooLong:
                 return None, WHY_BUSY
+            except AiStopped:
+                return None, self._stopped_why(token)
             asked = self._take_pending(principal_id, conversation_id, question)
             original, choice = asked if asked is not None else (question, None)
             loop = self._loop_factory(engine, self._loop_model(_CancelProxy(adapter, token), _REASONING.get(level)),
@@ -230,10 +232,10 @@ class AiRunner:
                 raise
             except Exception:
                 if token.is_cancelled():
-                    raise AiStopped() from None
+                    return None, self._stopped_why(token)
                 return None, WHY_FAILED
             if token.is_cancelled():
-                raise AiStopped()
+                return None, self._stopped_why(token)
             if self._models is not None and self.ready_adapter() is not adapter:
                 return None, WHY_FAILED  # the model died or was replaced during the question: its reply is not trusted
             if result.clarification_choices:
@@ -252,6 +254,15 @@ class AiRunner:
                         self._tokens.pop(principal_id, None)
                 self._why_stopped.pop(id(token), None)
                 self._turn.notify_all()
+
+    def _stopped_why(self, token: CancelToken) -> str:
+        """"Answer without AI": the calculated path answers this same question (WHY_WITHOUT). Leaving the page or signing out:
+        `AiStopped`, nothing of the question is shown."""
+        with self._turn:
+            why = self._why_stopped.get(id(token))
+        if why == WHY_WITHOUT:
+            return WHY_WITHOUT
+        raise AiStopped()
 
     def _wait_turn(self, ticket: object, token: CancelToken) -> None:
         """In order, one at a time; at most `ai.wait_seconds` in the line (then the calculated path answers)."""
