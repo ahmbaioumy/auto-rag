@@ -371,7 +371,7 @@ def table_name_score(child_column: str, parent_table: str) -> int | None:
 
 def found_needs_confirmation(service: ConfigService) -> bool:
     """The admin's choice "Use found connections": only after my confirmation."""
-    return str(service.engine_setting("join_evidence", "use_found_connections")["default"]) == _AFTER_CONFIRMATION
+    return str(service.engine_setting("join_evidence", "use_found_connections")) == _AFTER_CONFIRMATION
 
 
 def name_fits_parent(child_column: str, parent_table: str, parent_key: str) -> bool:
@@ -1628,7 +1628,7 @@ class _Joiner:
         """An open pair that only equal numbers point to, where chance explains them: the parent key is a dense running number
         (more than `dense_key_min_share` of the numbers between its smallest and largest value are used) and the child values lie
         inside that range. Sparse numbers that all fit are never chance."""
-        limit = float(self.j("dense_key_min_share")["default"])
+        limit = float(self.j("dense_key_min_share"))
         for e in edges:
             if e.accepted or len(e.from_cols) != 1 or {"declared_fk", "view_sql"} & set(e.sources):
                 continue
@@ -1647,7 +1647,7 @@ class _Joiner:
         """One score per link for the ORDER of questions only, from published foreign key signals (Rostin et al. 2009; HoPF 2020):
         coverage of the parent key, difference of value lengths, child values outside the parent's range, table sizes, name
         similarity over table and column, one main key per table, no cycles. It changes no label, no live link, no number."""
-        weights = self.j("offer_rank_weights")["default"]
+        weights = self.j("offer_rank_weights")
         reaches: dict[tuple[str, str], set[tuple[str, str]]] = {}
         for e in edges:
             if e.accepted:
@@ -1708,7 +1708,7 @@ class _Joiner:
                 "links": [self.group_link(e) for e in members],  # the same shape as a question, so it can be confirmed
             })
         items.sort(key=lambda x: (-ranks[x["choices"][0]["rel_id"]], repr(x["child"])))
-        first = int(self.j("offered_questions_first")["default"])
+        first = int(self.j("offered_questions_first"))
         for i, item in enumerate(items):
             item["displayed"] = i < first
         return items

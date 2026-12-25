@@ -473,6 +473,10 @@ class _ReviewWorld:
         return (decision, *_run_answer(decision, self.g2.main_path))
 
 
+def _partner_notes(notes: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(n for n in notes if not n.startswith(f"{mg.REASON_LINK_FOUND}:"))
+
+
 _IDS = [1000 + 37 * i for i in range(30)]
 _LABELS = [(k, ("North", "South", "West")[i % 3]) for i, k in enumerate(_IDS)]
 _NORTH = mg.Filter("label", "North")
@@ -558,14 +562,14 @@ class ReviewFindingTests(unittest.TestCase):
         ], {"area": _LABELS, "job": jobs})
         world.link()
         model = world.model({"amount": ("job", "amount")})
-        self.assertEqual(world.ask(model, "SUM(amount)", filters=(_NORTH,))[3], ())
+        self.assertEqual(_partner_notes(world.ask(model, "SUM(amount)", filters=(_NORTH,))[3]), ())
         world.execute("INSERT INTO job VALUES (?, ?, ?)", [(901, 7, 90), (902, 8, 90)])  # new since the check
         _, released, _, notes = world.ask(model, "SUM(amount)", filters=(_NORTH,))
-        self.assertEqual((released, notes), (True, ("rows_without_partner:job.area_id->area:2",)))
+        self.assertEqual((released, _partner_notes(notes)), (True, ("rows_without_partner:job.area_id->area:2",)))
         world.link()  # the next check sees them; the admin accepts the link anyway
         model = world.model({"amount": ("job", "amount")}, accept=(("job", "area"),))
         _, released, _, notes = world.ask(model, "SUM(amount)", filters=(_NORTH,))
-        self.assertEqual((released, notes), (True, ("rows_without_partner:job.area_id->area:2",)))
+        self.assertEqual((released, _partner_notes(notes)), (True, ("rows_without_partner:job.area_id->area:2",)))
 
     def _skaters(self, declared: str) -> _ReviewWorld:
         world = _ReviewWorld(self, [
@@ -635,6 +639,243 @@ class ReviewFindingTests(unittest.TestCase):
         bare = dr.render_html(world.snapshot, je.JoinEvidence(blind_spots=evidence.blind_spots), version=1,
                               config_service=_SVC, config=world.cfg)
         self.assertEqual(page.count("zzmark"), bare.count("zzmark"))  # the structure list names them; no link does
+
+
+def _setting_as(key: str, value: Any) -> Any:
+    """The engine setting `join_evidence.<key>` answered with another value, for one test."""
+    real = type(_SVC).engine_setting
+
+    def read(service: Any, section: str, name: str) -> Any:
+        if (section, name) == ("join_evidence", key):
+            return value
+        return real(service, section, name)
+
+    return mock.patch.object(type(_SVC), "engine_setting", read)
+
+
+class SecondRulingTests(unittest.TestCase):
+    """The rulings on the b9 review, each through the production path on an invented database."""
+
+    def _serial(self) -> tuple[_ReviewWorld, int]:
+        rng = random.Random(11)
+        sales = [(i + 1, rng.choice(_IDS), rng.randint(1, 90)) for i in range(150)]
+        world = _ReviewWorld(self, [
+            "CREATE TABLE customer (customer_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE sale (sale_id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER)",
+            "CREATE TABLE cost (cost_id INTEGER PRIMARY KEY, customer_id INTEGER, cost_value INTEGER)",
+        ], {"customer": _LABELS, "sale": sales,
+            "cost": [(i + 1, rng.choice(_IDS), 500003 + 3 * i) for i in range(150)]})
+        world.link()
+        north = {k for k, label in _LABELS if label == "North"}
+        return world, sum(amount for _, customer, amount in sales if customer in north)
+
+    def test_running_numbers_do_not_block_a_named_way(self) -> None:
+        world, expected = self._serial()
+        second = world.edge("sale", "cost")
+        self.assertIsNotNone(second)
+        self.assertFalse(second.accepted)
+        self.assertIn(je.DENSE_OVERLAP, second.corroboration_flags)
+        model = world.model({"amount": ("sale", "amount")})
+        decision, released, rows, _ = world.ask(model, "SUM(amount)", filters=(_NORTH,))
+        self.assertTrue(released, decision.reason)
+        self.assertEqual(rows[0]["value"], expected)
+
+    def test_with_the_limit_at_one_the_running_number_blocks_again(self) -> None:
+        with _setting_as("dense_key_min_share", 1):
+            world, _ = self._serial()
+        model = world.model({"amount": ("sale", "amount")})
+        self.assertFalse(world.ask(model, "SUM(amount)", filters=(_NORTH,))[1])
+
+    def test_a_full_overlap_of_sparse_numbers_still_blocks(self) -> None:
+        sparse = _IDS
+        customers = [50000 + 53 * i for i in range(30)]
+        swapped = [customers[1], customers[0], *customers[2:]]
+        world = _ReviewWorld(self, [
+            "CREATE TABLE customer (customer_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE sale (sale_id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER)",
+            "CREATE TABLE zledger (q INTEGER PRIMARY KEY, customer_id INTEGER)",
+        ], {"customer": [(c, "North" if i == 0 else "South") for i, c in enumerate(customers)],
+            "sale": [(s, c, (100, 10)[i] if i < 2 else 0) for i, (s, c) in enumerate(zip(sparse, customers))],
+            "zledger": list(zip(sparse, swapped))})
+        world.link()
+        self.assertTrue(world.edge("sale", "customer").accepted)
+        model = world.model({"amount": ("sale", "amount")})
+        self.assertTrue(world.ask(model, "SUM(amount)")[1])
+        self.assertFalse(world.ask(model, "SUM(amount)", filters=(_NORTH,))[1])
+
+    def test_names_that_point_two_ways_are_refused_over_running_numbers_too(self) -> None:
+        rng = random.Random(12)
+        world = _ReviewWorld(self, [
+            "CREATE TABLE customer (customer_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE sale (sale_id INTEGER PRIMARY KEY, delivery_customer_id INTEGER, invoice_customer_id INTEGER, "
+            "amount INTEGER)",
+        ], {"customer": [(i + 1, ("North", "South")[i % 2]) for i in range(150)],
+            "sale": [(7001 + 11 * i, rng.randint(1, 150), rng.randint(1, 150), 1) for i in range(150)]})
+        world.link()
+        model = world.model({"amount": ("sale", "amount")})
+        self.assertTrue(world.ask(model, "SUM(amount)")[1])
+        decision, released, _, _ = world.ask(model, "SUM(amount)", filters=(_NORTH,))
+        self.assertFalse(released)
+        self.assertIn(decision.reason, {mg.REASON_LINK, mg.REASON_AMBIGUOUS})
+
+    def test_a_chance_link_is_never_live_and_blocks_beside_an_unnamed_way(self) -> None:
+        tables = (mg.Table("sale", ("sale_id",)), mg.Table("cost", ("cost_id",)), mg.Table("customer", ("customer_id",)))
+        measures = (mg.Measure("amount", "sale", "amount", "additive", column_type="INTEGER"),)
+        dimensions = (mg.Dimension("label", "customer", "label", "TEXT"),)
+        far = mg.Link("cost", "customer_id", "customer", "customer_id", True, evidenced=True)
+        chance = mg.Link("sale", "amount", "cost", "cost_id", False, chance=True)
+        request = mg.Request(metric="M", formula="SUM(amount)", filters=(_NORTH,))
+        alone = mg.plan_metric(mg.Model(tables, measures, dimensions, (chance, far)), request, dialect="sqlite")
+        self.assertEqual((alone.allowed, alone.reason), (False, mg.REASON_LINK))
+        unnamed = mg.Link("sale", "buyer", "customer", "customer_id", True)
+        beside = mg.plan_metric(mg.Model(tables, measures, dimensions, (unnamed, chance, far)), request, dialect="sqlite")
+        self.assertEqual((beside.allowed, beside.reason), (False, mg.REASON_LINK))
+
+    def test_the_same_values_without_a_declared_key_are_one_question(self) -> None:
+        world = _ReviewWorld(self, [
+            "CREATE TABLE skater (skater_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE skater_card (skater_id INTEGER, fee INTEGER)",
+        ], {"skater": _LABELS, "skater_card": [(k, (100, 10)[i] if i < 2 else 0) for i, k in enumerate(_IDS)]})
+        world.link()
+        both = [world.edge("skater", "skater_card"), world.edge("skater_card", "skater")]
+        self.assertEqual([e.accepted for e in both if e is not None and e.accepted], [])
+        asked = [g for g in world.evidence.question_groups if any("skater" in link["from_table"] for link in g["links"])]
+        self.assertEqual(len(asked), 1)
+
+    def test_a_named_pair_cut_by_the_candidate_limit_keeps_the_link_open(self) -> None:
+        rng = random.Random(13)
+        world = _ReviewWorld(self, [
+            "CREATE TABLE customer (customer_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE legacy_customer (customer_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE sale (sale_id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER)",
+        ], {"customer": _LABELS, "legacy_customer": [*_LABELS, (9, "North")],
+            "sale": [(i + 1, rng.choice(_IDS), 1) for i in range(150)]})
+        order, views = je._Joiner.pair_priority, je._Joiner.mark_views
+
+        def last(pair: Any) -> tuple:
+            return ((pair.child_table, pair.parent_table) == ("sale", "legacy_customer"), order(pair))
+
+        def capped(joiner: Any, pairs: dict) -> None:
+            views(joiner, pairs)
+            joiner.cap = len(pairs) - 1
+
+        with mock.patch.object(je._Joiner, "pair_priority", staticmethod(last)), mock.patch.object(je._Joiner, "mark_views", capped):
+            world.link()
+        self.assertFalse(world.edge("sale", "customer").accepted)
+        self.assertIsNotNone(world.edge("sale", "legacy_customer"))
+        left = [(s.table, s.count) for s in world.evidence.blind_spots if s.label == "not examined"]
+        self.assertEqual(left, [("sale", 1)])
+        model = world.model({"amount": ("sale", "amount")})
+        self.assertTrue(world.ask(model, "SUM(amount)")[1])
+        self.assertFalse(world.ask(model, "SUM(amount)", filters=(_NORTH,))[1])
+
+    def test_rows_with_an_empty_link_value_are_counted_apart(self) -> None:
+        rng = random.Random(14)
+        world = _ReviewWorld(self, [
+            "CREATE TABLE area (area_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE job (job_id INTEGER PRIMARY KEY, area_id INTEGER, amount INTEGER)",
+        ], {"area": _LABELS, "job": [(i + 1, rng.choice(_IDS), 1) for i in range(200)]})
+        world.link()
+        model = world.model({"amount": ("job", "amount")})
+        world.execute("INSERT INTO job VALUES (?, ?, ?)", [(901, None, 90)])
+        _, released, _, notes = world.ask(model, "SUM(amount)", filters=(_NORTH,))
+        self.assertEqual((released, _partner_notes(notes)), (True, ("rows_without_value:job.area_id->area:1",)))
+        self.assertEqual(world.ask(model, "SUM(amount)")[2][0]["value"], 290)
+
+    def _found_world(self) -> _ReviewWorld:
+        rng = random.Random(15)
+        world = _ReviewWorld(self, [
+            "CREATE TABLE area (area_id INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE job (job_id INTEGER PRIMARY KEY, area_id INTEGER, amount INTEGER)",
+        ], {"area": _LABELS, "job": [(i + 1, rng.choice(_IDS), 1) for i in range(200)]})
+        world.link()
+        return world
+
+    def test_a_found_link_is_named_listed_and_can_be_switched_off(self) -> None:
+        world = self._found_world()
+        build = self._build(world)
+        model = build.model
+        self.assertIn("link_found:job.area_id->area", world.ask(model, "SUM(amount)", filters=(_NORTH,))[3])
+        self.assertEqual(world.ask(model, "SUM(amount)")[3], ())  # no link used: nothing to name
+        entry = build.found[0]
+        self.assertEqual((entry.kind, entry.reason, entry.choices), (am.Q_LINK, am.R_FOUND, (am.REJECT,)))
+        off = self._build(world, am.Confirmation(am.Q_LINK, entry.subject, am.REJECT))
+        self.assertEqual(off.found, ())
+        self.assertFalse(world.ask(off.model, "SUM(amount)", filters=(_NORTH,))[1])
+
+    def test_found_links_wait_for_the_admin_when_the_setting_says_so(self) -> None:
+        with _setting_as("use_found_connections", "after_confirmation"):
+            world = self._found_world()
+            build = self._build(world)
+            item = next(i for i in world.imported.items if i.kind == "relationship")
+            self.assertEqual((item.content["accepted"], item.usable), (False, False))
+            self.assertFalse(world.ask(build.model, "SUM(amount)", filters=(_NORTH,))[1])
+            confirmed = self._build(world, am.Confirmation(am.Q_LINK, item.item_id, am.ACCEPT))
+            _, released, _, notes = world.ask(confirmed.model, "SUM(amount)", filters=(_NORTH,))
+        self.assertEqual((released, notes, confirmed.found), (True, (), ()))
+
+    def _build(self, world: _ReviewWorld, *chosen: am.Confirmation) -> am.ModelBuild:
+        pack = {"standard_fields": {"amount": {"type": "amount", "unit": "currency", "additivity": "additive"}}}
+        binding = am.Confirmation(am.Q_BINDING, "amount", table="job", column="amount", additivity="additive")
+        return am.build_answer_model(list(world.imported.items), world.snapshot, am.classes_from_column_info(world.snapshot), pack,
+                                     (binding, *chosen), config_service=_SVC, hidden_names=world.imported.hidden_names,
+                                     evidence=world.evidence)
+
+    def test_no_stored_knowledge_model_question_or_note_holds_a_hidden_name(self) -> None:
+        rng = random.Random(16)
+        codes = [str(410000000000 + 977 * i) for i in range(37)]
+        world = _ReviewWorld(self, [
+            "CREATE TABLE parcel (zzmark_code TEXT PRIMARY KEY, label TEXT)",
+            "CREATE TABLE scanrow (scanrow_id INTEGER PRIMARY KEY, zzmark_code TEXT REFERENCES parcel(zzmark_code), amount INTEGER)",
+        ], {"parcel": [(c, ("North", "South")[i % 2]) for i, c in enumerate(codes)],
+            "scanrow": [(i + 1, rng.choice(codes), 1) for i in range(83)]})
+        world.link()
+        pack = {"standard_fields": {"amount": {"type": "amount", "unit": "currency", "additivity": "additive"}}}
+        binding = am.Confirmation(am.Q_BINDING, "amount", table="scanrow", column="amount", additivity="additive")
+        build = am.build_answer_model(list(world.imported.items), world.snapshot, am.classes_from_column_info(world.snapshot), pack,
+                                      (binding,), config_service=_SVC, hidden_names=world.imported.hidden_names,
+                                      evidence=world.evidence)
+        _, _, _, notes = world.ask(build.model, "SUM(amount)", filters=(_NORTH,))
+        for name, text in {"items": repr([i.model_dump_json() for i in world.imported.items]),
+                           "questions": repr((build.admin_queue, build.found)), "notes": repr(notes),
+                           "dimensions": repr(build.model.dimensions)}.items():
+            with self.subTest(output=name):
+                self.assertNotIn("zzmark", text)
+
+
+class OfferedLinkTests(unittest.TestCase):
+    """R7: pairs that are not asked are still offered, ranked; the rank decides only the order."""
+
+    def _world(self) -> _ReviewWorld:
+        rng = random.Random(17)
+        return _ReviewWorld(self, [
+            "CREATE TABLE plant (ref INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE depot (ref INTEGER PRIMARY KEY, label TEXT)",
+            "CREATE TABLE move (move_id INTEGER PRIMARY KEY, src INTEGER, amount INTEGER)",
+        ], {"plant": [(i + 1, "A") for i in range(40)], "depot": [(i + 1, "B") for i in range(400)],
+            "move": [(70001 + 11 * i, rng.randint(1, 30), 900001 + 7 * i) for i in range(150)]})
+
+    def test_one_offered_question_per_column_with_the_best_parents_first(self) -> None:
+        world = self._world()
+        evidence = world.link()
+        items = [x for x in evidence.offered if x["child"] == {"schema": "main", "table": "move", "columns": ["src"]}]
+        self.assertEqual(len(items), 1)
+        self.assertEqual({c["to_table"] for c in items[0]["choices"]}, {"plant", "depot"})
+        self.assertEqual(items[0]["choices"][0]["to_table"], "plant")  # the values cover more of the small table
+        self.assertTrue(all(c["reasons"] for c in items[0]["choices"]))
+        self.assertFalse(any(e.accepted for e in evidence.edges if e.from_table == "move"))
+        with _setting_as("offered_questions_first", 0):
+            self.assertFalse(any(x["displayed"] for x in world.link().offered))
+
+    def test_the_weights_change_the_order_only(self) -> None:
+        world = self._world()
+        ranked = world.link()
+        with _setting_as("offer_rank_weights", dict.fromkeys(("coverage", "length", "outside", "size", "name", "main_key", "cycle"), 0)):
+            flat = world.link()
+        self.assertEqual([(e.rel_id, e.accepted, e.trust_level, e.dropped) for e in ranked.edges],
+                         [(e.rel_id, e.accepted, e.trust_level, e.dropped) for e in flat.edges])
+        self.assertEqual(sorted(c["rel_id"] for x in ranked.offered for c in x["choices"]),
+                         sorted(c["rel_id"] for x in flat.offered for c in x["choices"]))
 
 
 if __name__ == "__main__":
