@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-ai-2 (from app-ai f2d91176a2a3dc63e5f42855fb1d1975b3886b89)
+ALL
