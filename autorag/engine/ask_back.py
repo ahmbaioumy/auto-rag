@@ -73,6 +73,7 @@ class _Dialog:
     change: tuple[_Offer, ...] = ()  # what the "Change" button of a corrected answer shows
     in_row: int = 0  # questions back in a row
     declined: dict[str, set[str]] = dataclasses.field(default_factory=dict)
+    access: object = None  # who the user was (rights version and roles) when the lists above were made
 
 
 class _Vocabulary:
@@ -165,6 +166,15 @@ class AskBack:
             path = Path(__file__).resolve().parent.parent / "ui" / "settings.proposal.yaml"
             return int(ConfigService._read_yaml_dict(path, "settings")["web"]["max_question_chars"])  # noqa: SLF001
 
+    def _access(self, principal_id: str) -> object:
+        """The access identity an answer handoff carries (roles and rights version; every stored change of rights or row rules
+        moves the version). Not readable: a value equal to nothing, so it counts as changed."""
+        try:
+            now = self.engine._gate.check(principal_id, ())  # noqa: SLF001
+            return now.effective_role_scope, now.acl_version
+        except Exception:
+            return object()
+
     # ---- entry -------------------------------------------------------------------------------------------------------------
 
     def respond(self, question: str, principal_id: str, conversation_id: str,
@@ -179,6 +189,13 @@ class AskBack:
         audit: dict[str, object] = {}
         e._tls.ask_members = None  # noqa: SLF001 - never the list read for an earlier question
         word = question.strip().casefold()
+        access = self._access(principal_id)
+        stale, state.access = bool(state.shown_buttons or state.change) and state.access != access, access
+        if stale:  # the lists were made for other rights: gone. A clicked question runs as a new one.
+            state.shown_buttons, state.change, state.asked, state.in_row = (), (), "", 0
+            if word in (get_message(_CHANGE).casefold(), get_message(_NO).casefold(), get_message(_NONE).casefold()):
+                gone = ae_ids().Answer(ar.REFUSAL, message_id=pg.MSG_CHANGED)
+                return e._hidden_now_pass(e._worded(gone)), None, {"access_changed": True}  # noqa: SLF001
         if state.shown_buttons and word in (get_message(_NO).casefold(), get_message(_NONE).casefold()):
             state.declined.setdefault(state.asked.casefold(), set()).update(state.shown_buttons)
             out, call = self._list_reply(principal_id, state.asked), None

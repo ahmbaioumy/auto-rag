@@ -138,6 +138,61 @@ class ButtonRights(unittest.TestCase):
         self.assertIn("units sold", " ".join(value for value, _ in chat.buttons()))
 
 
+def _rows(chat: tp._Chat, *values: str) -> None:
+    """The user's rows are limited (or freed: no value) the way a stored rights change does it: the rights version moves."""
+    policy = chat.answers.world.policy
+    rules = (pg.RowRule("analyst", "src/obs", pg.Effect.ALLOW, (pg.Condition("team", values),)),) if values else ()
+    policy.change(row_rules=rules, acl_epoch=policy.state.acl_epoch + 1)
+
+
+class RowAccess(unittest.TestCase):
+    """askback4 (Sol recheck 3): a list offered before the rows of the user changed is dropped."""
+
+    _ASKED = "What is totl sales for Tier1 in December 2026?"
+
+    def _listed(self) -> tp._Chat:
+        chat = _released(self, (tp._SHOP[0], _PAY))
+        chat.ask(self._ASKED)
+        self.assertIn("for Tier1", chat.ask("Change"))
+        return chat
+
+    def _gone(self, card: str) -> None:
+        self.assertNotIn("staff pay", card.split('class="turn-answer', 1)[-1])
+        self.assertNotIn('name="question"', card)
+
+    def test_reload_and_history_show_no_button_also_after_the_rows_are_given_back(self) -> None:
+        chat = self._listed()
+        self.assertIn("staff pay", _reload(chat))
+        _rows(chat, "Tier2")
+        self.assertNotIn("staff pay", _reload(chat))
+        _rows(chat)  # given back: the rights version moved twice, the old list stays away like an old answer
+        self.assertNotIn("staff pay", _reload(chat))
+
+    def test_change_after_a_row_change_lists_nothing(self) -> None:
+        chat = _chat(self, (tp._SHOP[0], _PAY))
+        chat.ask(self._ASKED)
+        _rows(chat, "Tier2")
+        card = chat.ask("Change")
+        self.assertEqual(chat.buttons(), [], card)
+        self.assertEqual(chat.answers.out.message_id, "MSG-ACC-02")
+
+    def test_an_old_button_is_an_ordinary_new_question(self) -> None:
+        chat = _chat(self)
+        chat.ask(_ASK)
+        _rows(chat, "Tier2")
+        card = chat.ask(_BOTH[0])
+        self.assertNotIn("You confirmed", card)
+        self.assertEqual(chat.answers.out.text, "Total sales: 50")
+
+    def test_an_unchanged_access_keeps_the_buttons(self) -> None:
+        chat = self._listed()
+        self.assertIn("staff pay", _reload(chat))
+        self.assertIn("staff pay", _reload(chat))
+        other = _chat(self)
+        other.ask(_ASK)
+        self.assertIn("You confirmed", other.ask(_BOTH[0]))
+
+
 class Reads(unittest.TestCase):
     def test_a_forbidden_namesake_causes_no_extra_read(self) -> None:
         gross = mb.MetricSpec("A_GROSS", "v", "SUM(possible)", None, ("total sales",), "count", "Total sales")

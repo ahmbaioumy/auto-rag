@@ -89,6 +89,7 @@ class _Release:
     once: bool = False  # B1: a reply that names something but carries no dependencies: shown once, then no longer available
     notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
     choices: tuple[str, ...] = ()  # OWN-28: the questions of its buttons; no other button is shown under it
+    access: Any = None  # the user's roles and rights version before the answer: a list of buttons is shown under these only
 
 
 class _Unknown:
@@ -144,6 +145,7 @@ class Answers:
 
     def ask(self, principal_id: str, conversation_id: str, question: str) -> ae.Answer:
         state = self._state()  # read BEFORE the answer: a change saved while it is made never matches
+        access = self._access(principal_id)
         if self._engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=self._refusal)
         else:
@@ -171,7 +173,8 @@ class Answers:
         with self._lock:
             self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
                                                                   once, notes,
-                                                                  tuple(c.value for c in getattr(out, "choices", ())))
+                                                                  tuple(c.value for c in getattr(out, "choices", ())),
+                                                                  access)
             fixed = _fixed_form(out) if once else ""
             if fixed:
                 self._fixed[(principal_id, release_id)] = fixed
@@ -248,6 +251,14 @@ class Answers:
             hidden = _Unknown()
         return mask, hidden
 
+    def _access(self, principal_id: str) -> Any:
+        """The access identity an answer handoff carries (roles and rights version); `_Unknown` when it can not be read."""
+        try:
+            now = self._gate.check(principal_id, ())
+            return now.effective_role_scope, now.acl_version
+        except Exception:
+            return _Unknown()
+
     def _columns(self, generation: int, resources: Sequence[str]) -> str:
         """The classification key of the columns used: the G5 tags and the admin's accepted review tags of `generation`."""
         store = self._entry.store
@@ -265,6 +276,8 @@ class Answers:
 
     def _still_valid(self, principal_id: str, record: _Release) -> bool:
         if record.state != self._state():
+            return False
+        if record.choices and record.access != self._access(principal_id):  # rows too: a reply with buttons has no handoff
             return False
         if record.resources and (self._gate is None or not self._gate.check(principal_id, record.resources).allowed):
             return False
