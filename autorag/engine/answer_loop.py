@@ -430,7 +430,7 @@ class AnswerLoop:
         successful_results: dict[str, Any] = {}
         replayed: set[str] = set()
         thoughts: list[str] = []
-        repair_available = bounce_available = reminder_available = True
+        repair_available = bounce_available = reminder_available = ask_correction_available = True
         ask_available = clarification is None
         steps = 0
         # a forecast: a time ahead, no past time named, and a measure of the app: the true reason at once, no choice of periods
@@ -524,9 +524,10 @@ class AnswerLoop:
                 resolved = self._ask_resolved(box, args["about"], question, matched, fallback,
                                              bool(self._asked_periods(question, box)))
                 if resolved:
-                    if not bounce_available:
+                    if not ask_correction_available:
                         return self._table(box), steps, thoughts, None
-                    bounce_available = False
+                    ask_correction_available = False  # its own one-time correction: an earlier bounce does not take it away
+                    seen.discard(key)
                     transcript.append({"error": self._safe_text(_loop_text("LOOP-ASK-RESOLVED-CORRECTION").format(
                         about=args["about"], value=resolved), box)})
                     continue
@@ -775,7 +776,8 @@ class AnswerLoop:
         words = [word.strip() for word in _loop_text("LOOP-COURSE-WORDS").split(";")]
         if not language.phrase_spans(question, words):
             return blocks
-        asked = next((period for period, is_range in self._asked_periods(question, box) if is_range and period.days() > 2), None)
+        asked = next((period for period, is_range in self._asked_periods(question, box) if is_range and period.days() >= loop_setting_values.get(
+            self.e._service, "course_min_days")), None)  # noqa: SLF001
         cells = [cell for cell in (self._block_cell(block, box) for block in blocks) if cell is not None]
         if asked is None or len({(cell.measure_id, cell.filters) for cell in cells}) != 1:
             return blocks  # several measures or groups: the model's own choice stays
@@ -1143,7 +1145,7 @@ class AnswerLoop:
                 lines.append(_loop_text("LOOP-BLOCK-GROUPS-SHOWN-UNKNOWN"))
             else:
                 lines.append(_loop_text("LOOP-BLOCK-GROUPS-SHOWN").format(shown=len(shown_refs), total=total))
-        for result in table_results:
+        for result in (r for r in table_results if box.s.result_kinds[r] == "breakdown"):  # days are no "groups"
             total = box.s.result_group_totals.get(result)
             shown = len(box.s.result_groups.get(result, ()))
             if total is None:

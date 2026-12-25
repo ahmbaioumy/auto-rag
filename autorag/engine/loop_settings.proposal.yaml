@@ -33,6 +33,11 @@ gap_names_max:
   recommended: 10
   range: [1, 100]
   topic: AI model
+course_min_days:
+  default: 3
+  recommended: 3
+  range: [3, 31]
+  topic: AI model
 remarks_max:
   default: 2
   recommended: 2

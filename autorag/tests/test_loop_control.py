@@ -887,8 +887,9 @@ class RightsTests(unittest.TestCase):
         ranking_world = World(self)
         ranking = ranking_world.run(Scripted(step("breakdown", measure="ANSWERED", dimension="site", period="2026-12-01"),
                                              step("finish", blocks=[{"type": "ranking", "result": "r1", "which": "highest"}])))
-        self.assertNotIn("highest", ranking.answer.text.lower())
-        self.assertIn("Answered contacts", ranking.answer.text)
+        # loopspeed T0f: ranked among the groups with a value, the group without data is named (before: no ranking at all)
+        self.assertIn("The highest Answered contacts on 1 December 2026 was site East", ranking.answer.text)
+        self.assertIn("There is no data on 1 December 2026 for: site", ranking.answer.text)
         self.assertIn("East", ranking.answer.text)
         table_world = World(self)
         table = table_world.run(Scripted(step("breakdown", measure="ANSWERED", dimension="site", period="2026-12-01"),
@@ -1197,8 +1198,8 @@ class JoinTests(unittest.TestCase):
         box = self._box(world)
         joined = parse_one("SELECT SUM(o.answered) AS value FROM obs AS o JOIN dbo.link AS l ON o.row_id = l.row_id")
         built = mb.Built(mg.Decision(True, plan=joined), {}, ())
-        required = mb.Dependencies(("src/obs/answered",), ("obs",), ("obs",))
-        with mock.patch.object(mb, "dependencies", return_value=required), mock.patch.object(mb, "build", return_value=built):
+        required = mb.PlanResources(("src/obs/answered",), ("obs",), ("obs",))
+        with mock.patch.object(mb, "plan_resources", return_value=required), mock.patch.object(mb, "build", return_value=built):
             with self.assertRaises(lt.ToolError):
                 box._plan(box.cat.metrics[0], lt.Period(_TODAY, _TODAY + dt.timedelta(days=1), "day"), ())  # noqa: SLF001
 
@@ -1752,6 +1753,25 @@ class RealModelAuditTests(unittest.TestCase):
                          step("finish", blocks=[{"type": "ranking", "result": "r1", "which": "highest"}]))
         _, prose = audited(World(self), model, "On which day from 1 to 3 December 2026 did West answer the most contacts?", "ann")
         self.assertNotRegex(prose, r"\d")
+
+
+class SecondCorrectionTests(unittest.TestCase):
+    """loopspeed T0, from the run of 25 Dec."""
+
+    def test_a_resolved_ask_is_corrected_also_after_an_earlier_bounce(self) -> None:
+        answer = World(self).run(Scripted(step("finish", blocks=[{"type": "figure", "ref": "r1.1"}]), step("ask", about="measure"),
+                                          step("query", measure="QA", period="2026-12-01"),
+                                          step("finish", blocks=[{"type": "figure", "ref": "r1.1"}])),
+                                 question="What was the QA score on 1 December 2026?").answer
+        self.assertIn("QA score", answer.text)
+        self.assertIn("%", answer.text)
+
+    def test_a_table_of_days_says_nothing_about_groups(self) -> None:
+        answer = World(self).run(Scripted(
+            step("trend", measure="ANSWERED", period="2026-12-01..2026-12-02", unit="day"),
+            step("finish", blocks=[{"type": "table", "result": "r1"}])),
+            question="Show answered contacts per day from 1 to 2 December 2026.").answer
+        self.assertNotIn("groups", answer.text)
 
 
 class PeriodTests(unittest.TestCase):

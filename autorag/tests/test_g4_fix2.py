@@ -142,6 +142,7 @@ class FactoryPackTests(unittest.TestCase):
         conn.executemany("INSERT INTO obs VALUES (?, ?, ?, ?)", [("T1", "2026-12-02", 3, 4), ("T2", "2026-12-03", 2, 6)])
         conn.commit()
         conn.close()
+        self.service = ConfigService()
         config = self.service.load()
         self.audit = AuditStore(root / "audit.sqlite")
         self.egress = EgressGuard.from_config(config, config_service=self.service, audit_db_path=root / "egress.sqlite",

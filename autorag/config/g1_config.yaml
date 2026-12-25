@@ -74,6 +74,7 @@ answer_loop:
   clarification_choices_max: 4
   source_quote_max_chars: 300
   remarks_max: 2
+  course_min_days: 3
   gap_names_max: 10
 
 audit:
