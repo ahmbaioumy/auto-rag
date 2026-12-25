@@ -507,9 +507,6 @@ class AnswerEngine:
         live = tuple(str(n) for n in self._hidden_reader()) if self._hidden_reader is not None else ()
         return tuple(dict.fromkeys([*self._catalogue.hidden_names, *live]))
 
-    def _hidden_words(self) -> set[str]:
-        return {w.casefold() for name in self._hidden() for w in re.split(r"[\W_]+", str(name)) if w}
-
     def _hidden_now_pass(self, out: Answer) -> Answer:
         """B3, the ONE place for every refusal text: whatever step wrote it, its message, admin text and refused words are cleaned
         with the hidden names in force now before the answer leaves the engine."""
@@ -524,11 +521,19 @@ class AnswerEngine:
                        refused_words=tuple(self._clean(w) for w in out.refused_words))
 
     def _clean(self, text: str) -> str:
+        return self._cleaner()(text)
+
+    def _cleaner(self) -> Callable[[str], str]:
+        """`_clean` for many words at once: the hidden names are read ONCE (a read per member value made a question on a database
+        with thousands of members take minutes)."""
+        hidden = self._hidden()
+        words = {w.casefold() for name in hidden for w in re.split(r"[\W_]+", str(name)) if w}
+        return lambda text: self._clean_with(text, hidden, words)
+
+    def _clean_with(self, text: str, hidden: tuple[str, ...], words: set[str]) -> str:
         """A word or name typed by the user, for a refusal text or the audit log: contact values masked, and the whole text replaced
         by the hidden label when it holds a hidden name or any word of one (over-hiding is accepted)."""
         masked = self._sensitive.mask_text(text)
-        hidden = self._hidden()
-        words = self._hidden_words()
         if any(part.casefold() in words for part in re.split(r"[\W_]+", masked) if part) or (
                 hidden and pg.PolicyGate.redact_names(masked, hidden) != masked):
             return get_message(_HIDDEN_LABEL)

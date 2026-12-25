@@ -61,6 +61,8 @@ class Settings:
     amount_words: frozenset[str]
     no_measure_words: frozenset[str]
     status_words: frozenset[str]
+    address_words: frozenset[str]
+    region_words: frozenset[str]
     doubtful_words: frozenset[str]
     average_words: frozenset[str]
     money_words: frozenset[str]
@@ -78,7 +80,8 @@ class Settings:
         endings = tuple(tuple(str(e).casefold().split(":", 1)) for e in service.engine_setting(_SECTION, "plural_endings") or ()
                         if ":" in str(e))
         return cls(bool(service.engine_setting(_SECTION, "enabled")), words("rate_words"), words("stock_words"),
-                   words("amount_words"), words("no_measure_words"), words("status_words"), words("doubtful_words"),
+                   words("amount_words"), words("no_measure_words"), words("status_words"), words("address_words"),
+                   words("region_words"), words("doubtful_words"),
                    words("average_words"), words("money_words"), words("currency_words"), words("personal_words"),
                    words("table_prefixes"), endings,  # type: ignore[arg-type]
                    frozenset(str(t).lower() for t in service.engine_setting("answer_model", "time_types")))
@@ -226,7 +229,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                 time_choices.setdefault(plan, decision.time_column)
         time = time_picks.get(plan) or time_choices.get(plan) or (dated[0] if len(dated) == 1 else None)
         date_words = _date_words(config_service, plan, time, dated, usable)
-        status = next((c.name for c in info.columns if (plan, c.name) in usable and _has(c.name, settings.status_words)), None)
+        status = _status_column(plan, info, usable, settings)
         status_words = _text(config_service, "MEA-DEF-STATUS", status=status) if status else ""
         row_column = _row_column(plan, info, usable, keys)
         if row_column is not None:  # G2: number of rows, answers at once
@@ -346,6 +349,17 @@ def _row_column(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str,
     return None
 
 
+def _status_column(plan: str, info: discovery.TableInfo, usable: Mapping[tuple[str, str], discovery.ColumnInfo],
+                   settings: Settings) -> str | None:
+    """The first status-like column. In a table that holds an address, a column about "state" is a region, never a status."""
+    address = any(_has(c.name, settings.address_words) for c in info.columns)
+    for c in info.columns:
+        if (plan, c.name) in usable and _has(c.name, settings.status_words):
+            if not (address and _has(c.name, settings.region_words)):
+                return c.name
+    return None
+
+
 def _date_words(service: ConfigService, plan: str, time: str | None, dated: Sequence[str],
                 usable: Mapping[tuple[str, str], discovery.ColumnInfo]) -> str:
     """G5: the definition names the date column used; several without a choice = "all dates" (a period question is refused)."""
@@ -412,13 +426,20 @@ def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], 
     """(name, *other words) of a figure: the spoken column name, the form with the table, the raw spellings and the other table
     forms. A column name two tables share: the form with the table is the name; the short form is a word of several figures."""
     named = str(getattr(decision, "name", "") or "") if decision is not None else ""
-    short = _text(service, key, column=named or spoken(column))
+    said = _text(service, key, column=named or spoken(column))
     raw = [] if named else [_text(service, key, column=column)]
-    shorts = list(dict.fromkeys((short, *raw)))
+    short = _once(said)  # "total total" of a column called Total is said "total"
+    shorts = list(dict.fromkeys((short, said, *raw)))
     full = [_text(service, "MEA-IN-TABLE", name=s, table=form) for form in forms for s in shorts]
     others = tuple(getattr(decision, "words", ()) or ()) if decision is not None else ()
     ordered = (full[0], *shorts) if shared[spoken(column).casefold()] > 1 and not named else (short, *shorts, *full)
     return tuple(dict.fromkeys((*ordered, *full, *others)))
+
+
+def _once(name: str) -> str:
+    """The name without a first word said twice."""
+    first, _, rest = name.partition(" ")
+    return rest if rest and first.casefold() == rest.split(" ")[0].casefold() else name
 
 
 def _norm(text: str) -> str:

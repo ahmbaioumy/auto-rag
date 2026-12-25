@@ -953,6 +953,16 @@ generated_measures:
     recommended: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
     range: "words"
     topic: measures
+  address_words:
+    default: [city, country, postal, postcode, zip, address, street]
+    recommended: [city, country, postal, postcode, zip, address, street]
+    range: "words"
+    topic: measures
+  region_words:
+    default: [state]
+    recommended: [state]
+    range: "words"
+    topic: measures
   status_words:
     default: [status, state, stage]
     recommended: [status, state, stage]

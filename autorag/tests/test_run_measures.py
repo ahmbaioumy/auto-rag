@@ -527,6 +527,24 @@ class GeneratedFiguresComeAfterTheCompanysOwn(unittest.TestCase):
         self.assertNotIn("largest", listed.split(",")[0])
 
 
+class PlainNames(unittest.TestCase):
+    """Found by the first proof on a public database: "total total", and a region column called State read as a status."""
+
+    def test_a_column_called_total_and_an_address_state(self) -> None:
+        rows = [(i, ("A", "B")[i % 2], f"city{i % 7}", (i * 7) % 61 + 1) for i in range(1, 61)]
+        world, auth = _shaped(self, [("CREATE TABLE invoice (id INTEGER PRIMARY KEY, state TEXT NOT NULL, city TEXT NOT NULL, "
+                                      "total INTEGER NOT NULL)", "invoice", rows)])
+        gm.confirm_one(world.store, world.model(), "invoice.total", gm.SUM, by="admin")
+        engine = world.engine(auth)
+        expected = world.sql("SELECT SUM(total) FROM invoice")
+        for question in ("What is the total in invoice?", "What is the total total in invoice?"):
+            out = engine.answer(question, "ann")
+            self.assertEqual(_number(self, out), expected, question)
+            self.assertNotIn("whatever their", " ".join(out.note_texts))
+        names = {s.name for s in world.model().generated}
+        self.assertNotIn("total total", names)
+
+
 class ForbiddenTablesStayUnnamed(unittest.TestCase):
     """B1: a generated figure of a table the user may not see is in no text."""
 

@@ -379,7 +379,8 @@ class AskBack:
             found = tuple((dim, value) for dim, value in cat.members
                           if dim in tables and pg.lets_every_row(e._gate.row_filter(  # noqa: SLF001
                               principal_id, f"{cat.source_id}/{tables[dim].replace('.', '/')}")))
-        return tuple((dim, value) for dim, value in found if value.strip() and e._clean(value) == value)  # noqa: SLF001
+        clean = e._cleaner()  # noqa: SLF001
+        return tuple((dim, value) for dim, value in found if value.strip() and clean(value) == value)
 
     # ---- dry run: does the engine itself accept this question? --------------------------------------------------------------
 

@@ -203,6 +203,18 @@ generated_measures:
     recommended: ["ies:y", "ses:s", "xes:x", "ches:ch", "shes:sh", "s:"]
     range: words
     topic: "Measures"
+  address_words:
+    name: 'Words of an address column (then "state" is a region, not a status)'
+    default: [city, country, postal, postcode, zip, address, street]
+    recommended: [city, country, postal, postcode, zip, address, street]
+    range: words
+    topic: "Measures"
+  region_words:
+    name: 'Status words that are also a region in an address'
+    default: [state]
+    recommended: [state]
+    range: words
+    topic: "Measures"
   status_words:
     name: "Words of a status column"
     default: [status, state, stage]
