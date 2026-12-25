@@ -78,9 +78,8 @@ class OwnPeriodAndReason(unittest.TestCase):
         for question, word in (("How did we do on refunds in November 2026?", "refunds"),
                                ("How are we doing per team in December 2026?", "team")):
             chat, card = self._ask(question)
-            for value in self._offered(chat):
-                self.assertTrue(word in value or re.search(rf"'[^']*{word}[^']*' would not be applied", card),
-                                (question, value, card))
+            self.assertEqual(self._offered(chat), [], (question, card))  # PM 26 Dec: named back, then no number
+            self.assertIn(word, card, question)
         for question in ("How did we do without Tier1 in December 2026?", "How are we doing except Tier2?"):
             chat, card = self._ask(question)
             self.assertEqual(list(chat.out.choices), [], (question, card))

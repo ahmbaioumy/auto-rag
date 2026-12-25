@@ -57,10 +57,8 @@ class _Offer:
     """A question the engine accepts, with what it needs to be shown and checked."""
     question: str
     all_dates: bool
-    unknown: tuple[str, ...]
     resources: tuple[str, ...]
     period: Any = None
-    left: tuple[str, ...] = ()  # known words of the question the button does not carry
 
 
 @dataclass(frozen=True)
@@ -322,10 +320,6 @@ class AskBack:
 
     def _sentence(self, offers: Sequence[_Offer]) -> str:
         parts: list[str] = []
-        unknown = tuple(dict.fromkeys(word for o in offers for word in o.unknown))
-        shown = language.load().show_words([self.engine._clean(w) for w in unknown], lambda text: text)  # noqa: SLF001
-        if unknown:
-            parts.append(get_message(_UNKNOWN, words=shown))
         if len(offers) == 1:
             mean = get_message(_MEAN, question=offers[0].question)
             if offers[0].all_dates:
@@ -333,10 +327,6 @@ class AskBack:
             parts.append(mean)
         else:
             parts.append(get_message(_WHICH))
-        left = tuple(dict.fromkeys((*unknown, *(word for o in offers for word in o.left))))
-        if left:
-            shown = language.load().show_words([self.engine._clean(w) for w in left], lambda text: text)  # noqa: SLF001
-            parts.append(get_message(_NOT_APPLIED, words=shown))
         return " ".join(parts)
 
     def _asking(self, out: Any, offers: Sequence[_Offer], said: str = "") -> Any:
@@ -420,8 +410,8 @@ class AskBack:
 
     def _understand(self, question: str, principal_id: str, vocabulary: _Vocabulary, *, several_periods: bool = False,
                     why: bool = False) -> tuple[Any, ...] | None:
-        """(specs, periods, filters, group dimensions, unknown words) of a question, read with the user's visible names only;
-        None when dropping what is left would change the meaning."""
+        """(specs, periods, filters, group dimensions, words not used) of a question, read with the user's visible names only;
+        None when the question can not be read. A question with words not used gets no offer (`language.unused_words`)."""
         e, lang = self.engine, language.load()
         specs = vocabulary.specs
         route = ar.route(question, metrics=specs, parameters=e._catalogue.parameters, identifiers=(),  # noqa: SLF001
@@ -459,15 +449,9 @@ class AskBack:
             spans += phrases
         except ae._Stop:  # noqa: SLF001
             return None
-        words = (*lang.filler_words, *lang.document_words, *lang.latest_words, *lang.all_scope_words)
-        if why:
-            words = (*words, *lang.why_question_words)
-        rest = language.rest_of(language.blank(question, spans), words=words, signs=lang.filler_signs)
+        rest = language.unused_words(question, used=spans, also=lang.why_question_words if why else (),
+                                     documents=route.kind == ar.MIXED)
         if rest.numbers or rest.signs:
-            return None
-        never = {w.casefold() for w in (*self._set("ask_back_never_drop_words"), *lang.units, *lang.tens, *lang.scales,
-                                        *lang.ambiguous, *lang.magnitude_words)}  # a number in words is never left out
-        if not why and not several_periods and any(w.casefold() in never for w in rest.words):
             return None
         filters = tuple((dim, value) for dim, value in named.items())
         return chosen, periods, filters, group_by, rest.words
@@ -494,9 +478,10 @@ class AskBack:
 
     def _offer(self, principal_id: str, vocabulary: _Vocabulary, specs: Sequence[Any], period: Any,
                filters: Sequence[tuple[str, str]], group_by: Sequence[str] = (), unknown: Sequence[str] = ()) -> _Offer | None:
-        """The complete question for these parts, only when the engine accepts it exactly so."""
+        """The complete question for these parts, only when the engine accepts it exactly so and no word of the typed question is
+        left unused (`unknown`)."""
         aliases = [self._alias(s, vocabulary) for s in specs]
-        if not specs or any(a is None for a in aliases):
+        if unknown or not specs or any(a is None for a in aliases):
             return None
         ambiguous = {value.casefold() for dim, value in vocabulary.members
                      if sum(1 for d, v in vocabulary.members if v.casefold() == value.casefold()) > 1}
@@ -517,7 +502,7 @@ class AskBack:
         if (found or None) != (period or None) or {f.dimension for f in applied} != {d for d, _ in filters}:
             return None
         resources = tuple(dict.fromkeys(r for _, built in builds for r in built.resources))
-        return _Offer(question, period is None, tuple(unknown), resources, period)
+        return _Offer(question, period is None, resources, period)
 
     def _newest_month(self, principal_id: str, vocabulary: _Vocabulary, spec: Any) -> Any:
         """The last month this user has data for, or None."""
@@ -554,6 +539,8 @@ class AskBack:
                 if folded in vocabulary.known or len(folded) < shortest or any(ch.isdigit() for ch in folded + target):
                     continue
                 edit = _one_edit(folded, target)
+                if not edit and (folded.endswith(target) or folded.startswith(target)):
+                    continue  # "unpaid" is not a mistyped "paid": the typed word holds the name and says something else
                 score = difflib.SequenceMatcher(None, folded, target).ratio()
                 if not edit and score < threshold:
                     continue
@@ -645,11 +632,15 @@ class AskBack:
         offers: list[_Offer] = []
         fixes: list[_Fix] = []
         said: list[str] = []
+        unused: list[str] = []
 
         def offer(text: str, periods_apart: bool = False, why: bool = False) -> None:
             before = len(offers)
             collect(text, periods_apart, why)
-            said.extend(s for s in self._changed(text, vocabulary, offers[before:]) if s not in said)
+            changed = self._changed(text, vocabulary, offers[before:])
+            if changed:  # a period or value the buttons would not carry: said, and no number behind them
+                del offers[before:]
+                said.extend(s for s in changed if s not in said)
 
         def collect(text: str, periods_apart: bool, why: bool) -> None:
             shared = self._shared_offers(text, principal_id, vocabulary, why=why)
@@ -665,6 +656,7 @@ class AskBack:
             if periods_apart:  # the word that asks to compare is answered by the refusal itself, never "I don't know" it
                 compare = {w.casefold() for w in self._set("ask_back_compare_words")}
                 unknown = [w for w in unknown if w.casefold() not in compare]
+            unused.extend(w for w in unknown if w not in unused)
             for period in (periods if periods_apart else periods[:1] or [None]):
                 found = self._offer(principal_id, vocabulary, specs, period, filters, group_by, unknown)
                 if found is not None and found.question not in {o.question for o in offers}:
@@ -699,14 +691,21 @@ class AskBack:
             elif out.message_id == ae.MSG_UNKNOWN_WORD:
                 offer(question)
             if not offers and not fixes and self._vague(question):
-                offers, reason = self._vague_offers(question, principal_id, vocabulary, run)
+                offers, reason = self._vague_offers(question, principal_id, vocabulary, run,
+                                                    out.message_id == ae.MSG_UNKNOWN_WORD)
                 said = [reason] if reason else []
+        if unused and not offers and not said and out.message_id != ae.MSG_UNKNOWN_WORD:  # named back, with no number
+            said = [self._not_known(unused)]
         if len(offers) > most:  # too many equal readings: never pick some of them; the list of what can be asked instead
             return None, vocabulary, fixes, [], ""
         return (None, vocabulary, fixes, offers, " ".join(said)) if offers or said else None
 
+    def _not_known(self, words: Sequence[str]) -> str:
+        shown = language.load().show_words([self.engine._clean(w) for w in words], lambda text: text)  # noqa: SLF001
+        return get_message(_UNKNOWN, words=shown)
+
     def _vague_offers(self, question: str, principal_id: str, vocabulary: _Vocabulary,
-                      run: Callable[[str], tuple[Any, Any]]) -> tuple[list[_Offer], str]:
+                      run: Callable[[str], tuple[Any, Any]], out_names_words: bool) -> tuple[list[_Offer], str]:
         """Buttons for a general question, for the period it names (only the newest month when it names none) and with its
         filter and group; (offers, the sentence that says what happened to the period)."""
         e, ae, lang = self.engine, ae_ids(), language.load()
@@ -742,12 +741,13 @@ class AskBack:
         for start, end in self._period_phrases(rest_text):
             if not any(a <= start and end <= b for a, b in read):  # "may 2026": never read as the whole year
                 return [], get_message(_UNREAD_PERIOD, words=e._clean(question[start:end]))  # noqa: SLF001
-        rest = language.rest_of(language.blank(rest_text, [*read, *language.phrase_spans(rest_text, self._set("ask_back_vague_phrases"))]),
-                                words=(*lang.filler_words, *lang.document_words, *lang.all_scope_words,
-                                       *self._set("ask_back_vague_carrier_words")), signs=lang.filler_signs)
+        rest = language.unused_words(rest_text, used=read, names=self._set("ask_back_vague_phrases"),
+                                     also=self._set("ask_back_vague_carrier_words"))
         if rest.numbers or rest.signs:
             typed = " ".join((*rest.numbers, *rest.signs))
             return [], get_message(_UNREAD_PERIOD, words=e._clean(typed))  # noqa: SLF001
+        if rest.words:
+            return [], "" if out_names_words else self._not_known(rest.words)
         filters = tuple((dim, value) for dim, value in named.items())
         offers: list[_Offer] = []
         tried = False
@@ -760,7 +760,7 @@ class AskBack:
                 continue
             tried = True
             if period is None or run(found.question)[0].message_id is None:  # a named period: only figures that have data
-                offers.append(dataclasses.replace(found, left=tuple(rest.words)))
+                offers.append(found)
         if not offers:
             none = period is not None and tried
             return [], get_message(_NO_DATA_THERE, words=self._period_words(period).strip()) if none else ""
@@ -794,8 +794,7 @@ class AskBack:
         said = [get_message(_ASKED_FOR, words=e._clean(words)) for words in dict.fromkeys(missing)]  # noqa: SLF001
         dropped = [value for value in dict.fromkeys(v for _, v in vocabulary.members)
                    if re.search(rf"(?<![\w-]){re.escape(value)}(?![\w-])", blanked, re.IGNORECASE)
-                   and not all(value.casefold() in text for text in buttons)
-                   and not any(value.casefold() == w.casefold() for o in offers for w in o.unknown)]
+                   and not all(value.casefold() in text for text in buttons)]
         if dropped:
             shown = lang.show_words([e._clean(v) for v in dropped], lambda text: text)  # noqa: SLF001
             said.append(get_message(_NOT_APPLIED, words=shown))
@@ -851,8 +850,9 @@ class AskBack:
         if len(offers) < 2:
             return None
         state.asked, state.shown_buttons, state.in_row = asked, tuple(o.question for o in offers), state.in_row + 1
-        said = self._changed(question, _Vocabulary(self, question, principal_id), offers)
-        return self._asking(out, offers, " ".join(said))
+        if self._changed(question, _Vocabulary(self, question, principal_id), offers):
+            return None  # a period or value the buttons would not carry: no number behind them
+        return self._asking(out, offers)
 
     # ---- month without a year ------------------------------------------------------------------------------------------------
 

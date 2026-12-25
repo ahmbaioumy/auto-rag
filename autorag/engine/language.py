@@ -270,6 +270,22 @@ def rest_of(text: str, *, words: Collection[str], signs: Collection[str], explai
     return Leftovers(tuple(numbers), tuple(left), tuple(dict.fromkeys(marks)))
 
 
+def unused_words(question: str, *, used: Sequence[Span] = (), names: Collection[str] = (), also: Collection[str] = (),
+                 documents: bool = False) -> Leftovers:
+    """THE word rule: every word of a question is (1) used in the calculation (`used` positions, `names`), (2) harmless (the
+    language file's function words and politeness, the words for "newest" and "everything") or (3) left over. A left over word is
+    named back to the user and then NO number is given, neither directly nor behind a confirmation. Words about documents are
+    harmless only where a text is asked for too (`documents`). `also`: words the caller's own refusal or general question
+    already answers. Both the direct answer and the question back call this; so must any other way to a number."""
+    lang = load()
+    spans = list(used)
+    spans += phrase_spans(question, names, spans)
+    spans += phrase_spans(question, [w for w in lang.latest_words if " " in w], spans)  # "most recent", "so far"
+    harmless = (*lang.filler_words, *lang.latest_words, *lang.all_scope_words, *also,
+                *(lang.document_words if documents else ()))
+    return rest_of(blank(question, spans), words=harmless, signs=lang.filler_signs)
+
+
 def unexplained_words(question: str, *, phrases: Collection[str], words: Collection[str],
                       explained: Callable[[str], bool] = lambda token: False) -> list[str]:
     """Words of the question that nothing accounts for. Known phrases (metric names, glossary terms and their synonyms, listed
