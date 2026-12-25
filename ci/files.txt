@@ -1,0 +1,2 @@
+# Snapshot file list for ci/result-core1 (from result-target 7ad06eb726f5c601d3116125daf1ee1a7165e6d2)
+ALL
