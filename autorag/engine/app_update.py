@@ -285,12 +285,18 @@ class AppUpdateService:
                                            max_attempts_per_day=int(config_service.engine_setting("update", "retry_max_tries_per_day")),
                                            failure_handler=self._record_unhandled_failure)
 
+    def _pack_now(self) -> Any:
+        """The pack of the database in use now (None = none)."""
+        from autorag.engine import app_sources
+
+        return app_sources.assigned_pack(self.config_service.load(), self.config_service, self.pack) or None
+
     def _offer_new_columns(self, source_id: str) -> None:
         """The data is already updated; a failure here only means the new columns are offered at the next update (they stay
         unusable meanwhile)."""
         try:
             with kr.source_operation_lock(self.store):
-                kb.offer_new_columns(self.store, source_id, self.pack, self.config_service)
+                kb.offer_new_columns(self.store, source_id, self._pack_now(), self.config_service)
         except Exception as exc:  # noqa: BLE001
             _LOG.error("new_columns_not_listed err=%s", type(exc).__name__)
 
@@ -379,8 +385,9 @@ class AppUpdateService:
         the newest source, or nothing after a removal; the running update is cancelled and never waited for."""
         coordinator, runner = None, None
         if source is not None:
-            coordinator = kb.production_coordinator(self.store, self.config_service, source=source, pack=self.pack)
-            runner = build_source_runner(source, self.store, self.config_service, self.audit, self.pack, coordinator)
+            pack = self._pack_now()
+            coordinator = kb.production_coordinator(self.store, self.config_service, source=source, pack=pack)
+            runner = build_source_runner(source, self.store, self.config_service, self.audit, pack, coordinator)
         with self._pending_guard:
             self.source, self.runner, self._pending = source, runner, (source, coordinator)
             self.supervisor.cancel_current()

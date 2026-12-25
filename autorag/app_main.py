@@ -29,6 +29,8 @@ import yaml
 from autorag.engine import answer_engine as ae
 from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine import answer_factory as af
+from autorag.engine import answer_model as am
+from autorag.engine import generated_measures as gm
 from autorag.engine import app_sources as src
 from autorag.engine import discovery
 from autorag.engine import knowledge_build as kb
@@ -96,6 +98,7 @@ class _Release:
     notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
     choices: tuple[str, ...] = ()  # OWN-28: the questions of its buttons; no other button is shown under it
     access: Any = None  # the user's roles and rights version before the answer: a list of buttons is shown under these only
+    kept: Any = frozenset()  # the columns kept hidden before the answer was made: it can not have read or named those
 
 
 class _Unknown:
@@ -222,6 +225,10 @@ class Answers:
                     entrypoint: Any, refusal: str | None) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
+        try:
+            kept = self._kept(entrypoint)
+        except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
+            kept = frozenset()
         if engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
         else:
@@ -251,7 +258,7 @@ class Answers:
             self._released[(principal_id, release_id)] = _Release(_shown_texts(out), needed, handoff, state, columns,
                                                                   once, notes,
                                                                   tuple(c.value for c in getattr(out, "choices", ())),
-                                                                  access)
+                                                                  access, kept)
             fixed = _fixed_form(out) if once else ""
             if fixed:
                 self._fixed[(principal_id, release_id)] = fixed
@@ -336,6 +343,26 @@ class Answers:
         except Exception:
             return _Unknown()
 
+    @staticmethod
+    def _kept(entrypoint: Any) -> frozenset[tuple[str, ...]]:
+        """The columns the admin keeps hidden now, as (table parts..., column)."""
+        generation = entrypoint.store.active_generation() if entrypoint is not None else None
+        if generation is None:
+            return frozenset()
+        with entrypoint.store.reader_for(generation) as reader:
+            kept = gm.kept_hidden(kb.confirmations_from_items(reader.read_items()))
+        return frozenset((*table.split("."), column) for table, column in kept)
+
+    @classmethod
+    def _uses_hidden(cls, record: _Release, entrypoint: Any) -> bool:
+        """Whether a stored reply may hold a column the admin hid SINCE it was made. A reply with buttons or notes names members
+        or days and carries its tables only: a newly hidden column of such a table drops it too."""
+        hidden = cls._kept(entrypoint) - record.kept
+        used = [tuple(str(r).split("/")[1:]) for r in record.resources]
+        if any(path in hidden for path in used):
+            return True
+        return bool(record.choices or record.notes) and any(path == column[:-1] for path in used for column in hidden)
+
     def _columns(self, generation: int, resources: Sequence[str], entrypoint: Any = None) -> str:
         """The classification key of the columns used: the G5 tags and the admin's accepted review tags of `generation`."""
         store = (entrypoint or self._entry).store
@@ -359,6 +386,8 @@ class Answers:
         if record.choices and record.access != self._access(principal_id):  # rows too: a reply with buttons has no handoff
             return False
         if record.resources and (self._gate is None or not self._gate.check(principal_id, record.resources).allowed):
+            return False
+        if record.resources and entrypoint is not None and self._uses_hidden(record, entrypoint):
             return False
         if record.handoff is None:
             return True
@@ -411,9 +440,9 @@ class AdminKnowledge:
     never a value; hidden tables are left out."""
 
     def __init__(self, store: KnowledgeStore, source_id: str, config_service: ConfigService, gate: Any = None, *,
-                 model_provider: Callable[[int | None], Any] | None = None) -> None:
+                 model_provider: Callable[[int | None], Any] | None = None, pack: Mapping[str, Any] | None = None) -> None:
         self.store, self.source_id, self._svc, self._gate = store, source_id, config_service, gate
-        self._model_provider = model_provider
+        self._model_provider, self._pack = model_provider, pack or {}
 
     def resources(self) -> list[tuple[str, str]]:
         """(ACL path, label): the source itself, then every table of its structure in the active generation."""
@@ -426,6 +455,10 @@ class AdminKnowledge:
         tables = kb.allowed_tables(snapshot, kb.read_hidden_names(self.store, generation))
         return [(self.source_id, self.source_id)] + [(f"{self.source_id}/{t.replace('.', '/')}", t) for t in tables]
 
+    def may_see_any(self, principal_id: str, paths: Sequence[str]) -> bool:
+        """Whether the rights rules give this user at least one of the tables (`resources()`; the first path is the source)."""
+        return self._gate is not None and any(self._gate.check(principal_id, (path,)).allowed for path in paths[1:])
+
     def review(self, principal_id: str = "") -> dict[str, Any]:
         """The source review of the active generation for the "Confirm data" page: {"open", "fingerprint", "columns": [(column,
         current tag, proposed tag)], "bindings": [(pack field, table.column)], "undecided": [column name, or "" when this admin has
@@ -433,26 +466,125 @@ class AdminKnowledge:
         "bindings" (the button does not confirm it); such a column is listed under "undecided" and stays hidden."""
         generation = self.store.active_generation()
         if generation is None:
-            return {"open": False, "fingerprint": "", "columns": [], "bindings": [], "undecided": []}
+            return {"open": False, "fingerprint": "", "columns": [], "bindings": [], "undecided": [], "doubtful": []}
         review = src_review.read_reviews(self.store, generation).get(self.source_id) or {}
         with self.store.reader_for(generation) as reader:
             accepted = src_review.accepted(reader.read_items(), self.source_id)
         visible, places = src_review.on_page(review, kb.read_hidden_names(self.store, generation))
         tags = kref.read_column_tags(self.store, generation, self.source_id)
         waiting = set(review.get(src_review.NEW_KEY) or ()) - set(accepted.get("columns") or {})  # found by an update
+        doubtful = [(f, p) for f, p in places.items() if f in set(review.get(src_review.DOUBTFUL_KEY) or ())
+                    and (accepted.get("bindings") or {}).get(f) != p]
+        places = {f: p for f, p in places.items() if f not in set(review.get(src_review.DOUBTFUL_KEY) or ())}
         columns = [(path, kref.TAG_UNCHECKED if path in waiting else tags.get(path, kref.TAG_UNCHECKED), tag)
                    for path, tag in visible.items()]
         undecided = [path if self._may_see(principal_id, path) else ""
                      for path in sorted(review.get("columns") or {}) if path not in visible]
         fingerprint = str(review.get("fingerprint", ""))
         return {"open": bool(review) and accepted.get("fingerprint") != fingerprint, "fingerprint": fingerprint,
-                "columns": columns, "bindings": list(places.items()), "undecided": undecided}
+                "columns": columns, "bindings": list(places.items()), "undecided": undecided, "doubtful": doubtful}
 
     def _may_see(self, principal_id: str, path: str) -> bool:
         """The rights rules decide, as for any reading: path "schema.table/column" of this source. No gate = nobody may."""
         table, _, column = path.rpartition(kref.COLUMN_PATH_SEPARATOR)
         resource = "/".join((self.source_id, *table.split(".", 1), column))
         return self._gate is not None and self._gate.check(principal_id, (resource,)).allowed
+
+    def _fitting_pack(self, snapshot: Any) -> Mapping[str, Any]:
+        share = float(self._svc.engine_setting("generated_measures", "pack_min_fit"))
+        return self._pack if am.pack_fits(self._pack, snapshot, share) else {}
+
+    def columns(self, principal_id: str) -> dict[str, Any]:
+        """The "Columns" list of the Confirm data page: {"tables": [(table, [column entry])], "protected": [name or ""],
+        "pack_dropped": bool}. Names, types and words only, never a value; hidden names are in no entry."""
+        out: dict[str, Any] = {"tables": [], "protected": [], "pack_dropped": False}
+        generation = self.store.active_generation()
+        snapshot = kb.read_structure(self.store, generation, self.source_id) if generation is not None else None
+        if snapshot is None:
+            return out
+        pack = self._fitting_pack(snapshot)
+        out["pack_dropped"] = bool(self._pack) and not pack
+        hidden = kb.read_hidden_names(self.store, generation)
+        build = gm.current_build(self.store, self.source_id, config_service=self._svc, pack=pack, hidden_names=hidden)
+        with self.store.reader_for(generation) as reader:
+            decided = {c.subject: c for c in kb.confirmations_from_items(reader.read_items()) if c.kind == gm.Q_MEASURE}
+        visible = kb.allowed_tables(snapshot, hidden)
+        listed = {p.subject: p for p in gm.list_proposals(build)}
+        for table in snapshot.tables:
+            plan = am.physical_name(snapshot.dialect, table.schema_name, table.name)
+            if plan not in visible:  # allowed_tables names the tables as plans spell them, hidden ones out
+                continue
+            entries = []
+            for column in table.columns:
+                subject = f"{plan}.{column.name}"
+                proposal = listed.get(subject)
+                if src_review.redacted(column.name, hidden):
+                    continue
+                path = f"{table.schema_name}.{table.name}{kref.COLUMN_PATH_SEPARATOR}{column.name}"
+                if proposal is None or (proposal.kind == gm.P_FEW_VALUES and not self._may_see(principal_id, path)):
+                    out["protected"].append(f"{plan}.{column.name}" if self._may_see(principal_id, path) else "")
+                    continue
+                decision = decided.get(subject)
+                choice = decision.choice if decision is not None and decision.choice != gm.WITHDRAWN else ""
+                entries.append({"proposal": proposal, "type": str(column.type_name or ""),
+                                "words": tuple(decision.words) if decision is not None and choice else (),
+                                "time_column": decision.time_column if decision is not None and choice else "",
+                                "choice": choice})
+            if entries:
+                out["tables"].append((plan, entries))
+        return out
+
+    def _build(self) -> Any:
+        generation = self.store.active_generation()
+        snapshot = kb.read_structure(self.store, generation, self.source_id) if generation is not None else None
+        if snapshot is None:
+            raise ValueError(self.source_id)
+        return gm.current_build(self.store, self.source_id, config_service=self._svc, pack=self._fitting_pack(snapshot),
+                                hidden_names=kb.read_hidden_names(self.store, generation))
+
+    def choose(self, subject: str, choice: str, *, by: str, name: str, words: Sequence[str], time_column: str) -> str:
+        """One column's decision (also a change): "saved" or a message id (nothing stored)."""
+        try:
+            build = self._build()
+            found = next((p for p in gm.list_proposals(build) if p.subject == subject), None)
+            if found is not None and found.kind == gm.P_FEW_VALUES and choice != gm.HIDDEN:
+                self._accept_column(subject)  # hidden by the privacy rule for few values: the admin's "use" is that review
+                build = self._build()
+            if name.strip() == (found.name if found is not None else ""):
+                name = ""  # the Build's own name: nothing typed
+            gm.confirm_one(self.store, build, subject, choice, by=by, name=name, words=words, time_column=time_column,
+                           config_service=self._svc)
+        except StoreRefusedError as exc:
+            return exc.message_id
+        except ValueError:
+            return "UI-COLUMNS-REFUSED"
+        return "saved"
+
+    def _accept_column(self, subject: str) -> None:
+        generation = self.store.active_generation()
+        snapshot = kb.read_structure(self.store, generation, self.source_id)
+        plan, _, column = subject.rpartition(".")
+        path = next(src_review.path_of(t, c) for t in snapshot.tables for c in t.columns
+                    if c.name == column and am.physical_name(snapshot.dialect, t.schema_name, t.name) == plan)
+        with self.store.reader_for(generation) as reader:
+            accepted = src_review.accepted(reader.read_items(), self.source_id)
+        review = {**accepted, "source_id": self.source_id,
+                  "columns": {**(accepted.get("columns") or {}), path: kref.TAG_PUBLIC}}
+        kb.republish(self.store, generation, add_items=[src_review.review_item(review)])
+
+    def recommended(self, *, by: str) -> int | str:
+        """"Use the recommended choices": the number confirmed, or a message id."""
+        try:
+            return len(gm.confirm_all_clear(self.store, self._build(), by=by, config_service=self._svc))
+        except StoreRefusedError as exc:
+            return exc.message_id
+        except ValueError:
+            return "UI-COLUMNS-REFUSED"
+
+    def accept_binding(self, fingerprint: str, field: str) -> str:
+        """A doubtful pack binding, accepted on its own (with the rest of the proposal as far as it is clear)."""
+        return confirm_source_review(self._svc, store=self.store, source_id=self.source_id, expected_fingerprint=fingerprint,
+                                     also=(field,))
 
     def confirm(self, fingerprint: str) -> str:
         """THE same call as --confirm-review (`confirm_source_review`), on the app's own store: "confirmed" or a message id."""
@@ -468,12 +600,14 @@ def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore
     snapshot = kb.read_structure(store, generation, source.source_id)
     entrypoint = kref.AnswerOrchestrator(store, AuthAcl(auth, gate), config_service=config_service)
     connector = source.connect(list(src.answer_tables(config, snapshot, hidden_names)))
+    pack = src.assigned_pack(config_service.load(), config_service, pack)
     engine = af.build_engine(config_service=config_service, pack=pack, source_id=source.source_id, store=store,
+                             confirm_groups=bool(config_service.engine_setting("generated_measures", "confirm_groups")),
                              connector=connector, egress=egress, audit=audit, gate=gate, entrypoint=entrypoint,
                              hidden_names=hidden_names,
                              hidden_names_reader=lambda generation_id: (*kb.read_hidden_names(store, generation_id),
                                                                         *entrypoint.current_hidden_names()))
-    admin = AdminKnowledge(store, source.source_id, config_service, gate=gate, model_provider=engine._catalogue_for)
+    admin = AdminKnowledge(store, source.source_id, config_service, gate=gate, model_provider=engine._catalogue_for, pack=pack)
     return engine, entrypoint, admin
 
 
@@ -688,7 +822,7 @@ def _under(root: Path, value: Any) -> Path:
 
 def confirm_source_review(config_service: ConfigService | None = None, *, data_dir: Path | None = None,
                           expected_fingerprint: str | None = None, store: KnowledgeStore | None = None,
-                          source_id: str | None = None) -> str:
+                          source_id: str | None = None, also: Sequence[str] = ()) -> str:
     """THE documented admin call for WO-APP5 point 2: accept the build's proposal (one review per source) for the configured source
     of this app, in the app's own store. Takes effect without a build (new generation) and survives every rebuild.
     Returns "confirmed" or a message id: MSG-SEC-13 when the knowledge changed meanwhile (read again and repeat; nothing is lost),
@@ -705,7 +839,7 @@ def confirm_source_review(config_service: ConfigService | None = None, *, data_d
             return src_review.MSG_NO_REVIEW
         source_id = src.source_id_of(entry)
     try:  # sr.confirm republishes under the store's commit lock (expected generation checked there)
-        src_review.confirm(store, source_id, expected_fingerprint=expected_fingerprint)
+        src_review.confirm(store, source_id, expected_fingerprint=expected_fingerprint, also=also)
     except src_review.ReviewMissing:
         return src_review.MSG_NO_REVIEW
     except StoreRefusedError as exc:
@@ -776,7 +910,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                 refusal = "UI-SOURCE-NOT-CONNECTED"
             if source is not None and store.active_generation() is None:  # first start: build once; a failure keeps nothing half-made
                 try:
-                    kb.build_knowledge(source, store=store, config_service=svc, config=cfg, audit_store=audit, pack=pack or None)
+                    kb.build_knowledge(source, store=store, config_service=svc, config=cfg, audit_store=audit,
+                                       pack=src.assigned_pack(cfg, svc, pack) or None)
                 except kb.BuildFailed as exc:
                     _LOG.error("build_failed step=%s error_type=%s", exc.step, exc.error_type)
             step_done(step)

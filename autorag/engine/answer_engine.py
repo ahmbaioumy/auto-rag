@@ -155,6 +155,7 @@ class Catalogue:
     dimension_values: tuple[str, ...] = ()  # known member names, so an unapplied filter in a question is noticed
     glossary_terms: tuple[str, ...] = ()  # pack glossary terms and their English synonyms: words the question may use
     hidden_names: tuple[str, ...] = ()
+    kept_paths: tuple[str, ...] = ()  # ACL paths of the columns the administrator keeps hidden
     members: tuple[tuple[str, str], ...] = ()  # (dimension id, member value): a member named in the question is that filter
     # the members ONE principal may see (row rule applied, hidden columns never read); when set it replaces `members`, per answer,
     # so a member list is never shared between users with different rights (answer_factory.list_members)
@@ -1844,7 +1845,9 @@ class AnswerEngine:
         emptied or marked unusable are left out and counted (BL-G5-14); the count is audited, never their names."""
         left_out = [i for i in items if _unusable(i)]
         call.left_out = len(left_out)
-        usable = [i for i in items if not _unusable(i) and i.content.get("text") and i.content.get("resource")]
+        gone = set(self._catalogue.kept_paths)  # "Keep hidden": a saved text of such a column does not exist
+        usable = [i for i in items if not _unusable(i) and i.content.get("text") and i.content.get("resource")
+                  and str(i.content["resource"]) not in gone]
         allowed = set(self._gate.permitted(principal_id, [str(i.content["resource"]) for i in usable], surface=pg.Surface.INDEX))
         kept = [i for i in usable if i.content["resource"] in allowed]
         return [tr.Passage(i.item_id, str(i.content["resource"]), str(i.content["text"])) for i in kept], kept

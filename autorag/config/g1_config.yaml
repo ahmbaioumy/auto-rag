@@ -1027,6 +1027,21 @@ generated_measures:
     recommended: [status, state, stage]
     range: "words"
     topic: measures
+  confirm_groups:
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: measures
+  search_from:
+    default: 30
+    recommended: 30
+    range: [1, 100000]
+    topic: measures
+  pack_min_fit:
+    default: 0.5
+    recommended: 0.5
+    range: [0.0, 1.0]
+    topic: measures
   audit_rule_id:
     default: CORE-MEA-01
     recommended: CORE-MEA-01

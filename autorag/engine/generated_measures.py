@@ -39,6 +39,7 @@ READY, WAITING = "ready", "waiting"
 # proposal kinds (why a column is in the admin list)
 P_AMOUNT, P_RATE, P_STOCK, P_UNKNOWN, P_FEW_VALUES, P_KIND_CHANGED = "amount", "rate", "stock", "unknown", "few_values", "kind_changed"
 P_DOUBT, P_CURRENCY, P_PERSONAL, P_STORED_AVG, P_DATE = "per_unit_or_limit", "currency", "personal", "stored_average", "date"
+P_GROUP, P_KEY, P_OTHER = "group", "identifier", "other"  # columns without a figure: use (groups and filters) or keep hidden
 # order of a figure in every list: the company's own (pack or confirmed by the admin) first, the counts after them, extremes last
 RANK_OWN, RANK_COUNT, RANK_EXTREME = 0, 1, 2
 _MONEY_TYPES = frozenset({"money", "smallmoney"})
@@ -71,6 +72,7 @@ class Settings:
     table_prefixes: frozenset[str]
     plural_endings: tuple[tuple[str, str], ...]
     time_types: frozenset[str]
+    group_types: frozenset[str]
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -84,7 +86,8 @@ class Settings:
                    words("region_words"), words("doubtful_words"),
                    words("average_words"), words("money_words"), words("currency_words"), words("personal_words"),
                    words("table_prefixes"), endings,  # type: ignore[arg-type]
-                   frozenset(str(t).lower() for t in service.engine_setting("answer_model", "time_types")))
+                   frozenset(str(t).lower() for t in service.engine_setting("answer_model", "time_types")),
+                   frozenset(str(t).lower() for t in service.engine_setting("answer_model", "dimension_types")))
 
 
 @dataclass(frozen=True)
@@ -173,6 +176,11 @@ def _has(name: str, vocabulary: Collection[str]) -> bool:
     return bool(folded & set(vocabulary))
 
 
+def is_personal(column: str, settings: Any) -> bool:
+    """Whether a column's name says it holds something personal (the setting `personal_words`): never usable without the admin."""
+    return _has(column, settings.personal_words)
+
+
 def _ident(*parts: str) -> str:
     return _IDENT.sub("_", "_".join((_PREFIX, *parts))).strip("_").lower()
 
@@ -206,6 +214,8 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
     if not settings.enabled:
         return Generated((), (), (), {})
     chosen = {d.subject: d for d in decisions if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN)}
+    kept = kept_hidden(decisions)
+    listable, usable = usable, {p: i for p, i in usable.items() if p not in kept}  # a kept-hidden column enters nothing
     labels = {plan: info.name for plan, info in names.values()}
     keyed = {(t, c) for t, sets in keys.items() for k in sets for c in k}
     proven = [l for l in links if l.accepted]  # an open link proves nothing and takes no sum away
@@ -220,8 +230,8 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
     for plan, info in names.values():
         table = labels[plan]
         forms = table_forms(table, settings)
-        currency = next((c.name for c in info.columns
-                         if _has(c.name, settings.currency_words) and not _hidden(c.name, hidden_names)), None)
+        currency = next((c.name for c in info.columns if _has(c.name, settings.currency_words)
+                         and (plan, c.name) not in kept and not _hidden(c.name, hidden_names)), None)
         dated = tuple(c.name for c in info.columns if (plan, c.name) in usable and _is_date(usable[(plan, c.name)], settings))
         for c in info.columns:
             decision = chosen.get(f"{plan}.{c.name}")
@@ -251,7 +261,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
                                        column, RANK_COUNT))
         for c in info.columns:
             place = (plan, c.name)
-            column_info = usable.get(place)
+            column_info = listable.get(place)
             if column_info is None or place in keyed or place in linked or column_info.not_comparable:
                 continue
             if _has(c.name, settings.no_measure_words):
@@ -279,7 +289,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             proposals.append(_proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
                                        currency))
             for role, key in (("MIN", "MEA-NAME-MIN-DATE" if date else "MEA-NAME-MIN"), ("MAX", "MEA-NAME-MAX-DATE" if date else "MEA-NAME-MAX")):
-                shown = _shown(config_service, key, c.name, forms, shared, own)
+                shown = _shown(config_service, key, c.name, forms, shared, own, bare_words=confirmed == USE)
                 definition = _text(config_service, f"MEA-DEF-{role}", column=c.name, table=table) + extra
                 specs.append(GeneratedSpec(f"{base}_{role.lower()}", shown[0], f"{role}({base})", shown[1:], definition,
                                            READY if confirmed else WAITING, plan, c.name, RANK_EXTREME))
@@ -301,14 +311,55 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
         for c in info.columns:  # G8: hidden by the privacy rule "few values": a proposal, never used before the admin's review
             if ((plan, c.name) not in usable and c.sensitive and c.sensitive_reason == _FEW_VALUES_REASON
                     and not _hidden(c.name, hidden_names)):  # a hidden name is never named, not even in the admin list
+                decided = chosen.get(f"{plan}.{c.name}")
+                offer = (USE, HIDDEN) if _is_number(c) or _is_date(c, settings) else ()  # a text of few values stays hidden
                 proposals.append(Proposal(f"{plan}.{c.name}", plan, c.name, P_FEW_VALUES, "", DOUBTFUL,
-                                          _text(config_service, "MEA-WHY-FEW-VALUES"), (), c.name))
+                                          _text(config_service, "MEA-WHY-FEW-VALUES"), offer, spoken(c.name),
+                                          decision=decided.choice if decided is not None else ""))
+    listed = {p.subject for p in proposals}
+    for plan, info in names.values():  # K1: every other column the model may use is offered too: use it or keep it hidden
+        for c in info.columns:
+            subject, place = f"{plan}.{c.name}", (plan, c.name)
+            if subject in listed or place not in listable:
+                continue
+            proposals.append(_plain_proposal(config_service, settings, plan, labels[plan], listable[place], place in keyed or
+                                             place in linked, chosen.get(subject)))
     specs = _drop_taken(specs, taken)
     measures = _checked(measures, specs)
-    kept = {m.id for m in measures}
+    checked = {m.id for m in measures}
     specs = [replace(s, metric_id=_FIGURE + s.metric_id[len(_PREFIX):]) for s in specs
-             if s.state == WAITING or _formula_names(s.formula) <= kept]  # figure ids never equal a measure id
+             if s.state == WAITING or _formula_names(s.formula) <= checked]  # figure ids never equal a measure id
     return Generated(tuple(measures), tuple(specs), tuple(sorted(proposals, key=lambda p: p.subject)), time_choices)
+
+
+def kept_hidden(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
+    """(plan table, column) of every column the administrator keeps hidden. The one rule for "Keep hidden": whatever the kind of
+    values became meanwhile, the column stays hidden until the administrator says otherwise."""
+    return frozenset(tuple(d.subject.rsplit(".", 1)) for d in decisions  # type: ignore[misc]
+                     if getattr(d, "kind", "") == Q_MEASURE and d.choice == HIDDEN)
+
+
+def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
+    """(plan table, column) of every column the administrator confirmed for use."""
+    return frozenset(tuple(d.subject.rsplit(".", 1)) for d in decisions  # type: ignore[misc]
+                     if getattr(d, "kind", "") == Q_MEASURE and d.choice not in ("", WITHDRAWN, HIDDEN))
+
+
+def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table: str, info: discovery.ColumnInfo, is_key: bool,
+                    decision: Any) -> Proposal:
+    column = info.name
+    if is_personal(column, settings):
+        kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
+    elif is_key or _has(column, settings.no_measure_words):
+        kind, proposal, certainty, why = P_KEY, USE, CLEAR, "MEA-WHY-KEY"
+    elif mg._base_type(info.type_name or "") in settings.group_types:  # noqa: SLF001
+        kind, proposal, certainty, why = P_GROUP, USE, CLEAR, "MEA-WHY-GROUP"
+    else:
+        kind, proposal, certainty, why = P_OTHER, USE, CLEAR, "MEA-WHY-OTHER"
+    stored = decision.choice if decision is not None else ""
+    return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, column=column, table=table),
+                    (USE, HIDDEN), (decision.name if decision is not None and decision.name else spoken(column)), (), stored,
+                    getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "")
 
 
 def _hidden(name: str, hidden_names: Collection[str]) -> bool:
@@ -422,7 +473,7 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
 
 
 def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], shared: Counter[str],
-           decision: Any = None) -> tuple[str, ...]:
+           decision: Any = None, *, bare_words: bool = True) -> tuple[str, ...]:
     """(name, *other words) of a figure: the spoken column name, the form with the table, the raw spellings and the other table
     forms. A column name two tables share: the form with the table is the name; the short form is a word of several figures."""
     named = str(getattr(decision, "name", "") or "") if decision is not None else ""
@@ -433,7 +484,8 @@ def _shown(service: ConfigService, key: str, column: str, forms: Sequence[str], 
     shorts = list(dict.fromkeys((said, *raw) if bare else (short, *raw)))
     full = [_text(service, "MEA-IN-TABLE", name=s, table=form) for form in forms
             for s in ((short, *shorts) if bare else shorts)]
-    others = tuple(getattr(decision, "words", ()) or ()) if decision is not None else ()
+    typed = tuple(getattr(decision, "words", ()) or ()) if decision is not None else ()
+    others = (*(_text(service, key, column=w) for w in typed), *(typed if bare_words else ()))  # "total sales", "sales"
     ordered = (full[0], *shorts) if bare or (shared[spoken(column).casefold()] > 1 and not named) else (*shorts, *full)
     return tuple(dict.fromkeys((*ordered, *full, *others)))
 
