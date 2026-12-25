@@ -235,21 +235,30 @@ class Rule6AdditivityTests(unittest.TestCase):
         self.assertTrue(mg.plan_metric(_build([_PARENT, _CHILD], [_LINK], pack=pack, confirmations=[admin]).model, _SUM).allowed)
 
 
+def _pack_part(build) -> tuple[mg.Measure, ...]:
+    """The measures the pack bound; the Build's own figures (run-measures) stand beside them and are named in their own test."""
+    return tuple(m for m in build.model.measures if not m.generated)
+
+
 class Rule7BindingTests(unittest.TestCase):
+    def test_the_builds_own_figures_stand_beside_the_pack_ones(self) -> None:
+        bound = _build([_PARENT, _CHILD], [_LINK], pack=_PACK, shares={"R01": 1.0})
+        self.assertEqual(sorted(m.id for m in bound.model.measures if m.generated), ["gm_c_p_id_keys", "gm_c_rows", "gm_p_rows"])
+
     def test_automatic_only_with_name_type_and_a_holding_rule(self) -> None:
         bound = _build([_PARENT, _CHILD], [_LINK], pack=_PACK, shares={"R01": 1.0})
-        self.assertEqual([(m.id, m.table, m.column, m.column_type) for m in bound.model.measures], [("amount", "c", "amount", _NUM)])
+        self.assertEqual([(m.id, m.table, m.column, m.column_type) for m in _pack_part(bound)], [("amount", "c", "amount", _NUM)])
         low = _SVC.load().get("auto_build.rule_match_share") / 2
         for shares in (None, {"R01": low}):
             build = _build([_PARENT, _CHILD], [_LINK], pack=_PACK, shares=shares)
-            self.assertEqual(build.model.measures, ())
+            self.assertEqual(_pack_part(build), ())
             self.assertEqual(_queue(build, am.Q_BINDING)["amount"].choices, ("c.amount",))
 
     def test_two_candidate_columns_or_a_count_on_a_decimal_column_are_not_bound(self) -> None:
         other = _table("o", [_col("o_id", _INT), _col("amount", _NUM)], ["o_id"])
-        self.assertEqual(_build([_PARENT, _CHILD, other], [_LINK], pack=_PACK, shares={"R01": 1.0}).model.measures, ())
+        self.assertEqual(_pack_part(_build([_PARENT, _CHILD, other], [_LINK], pack=_PACK, shares={"R01": 1.0})), ())
         counted = {"standard_fields": {"amount": {"type": "count", "additivity": "additive"}}, "validation_rules": _PACK["validation_rules"]}
-        self.assertEqual(_build([_PARENT, _CHILD], [_LINK], pack=counted, shares={"R01": 1.0}).model.measures, ())
+        self.assertEqual(_pack_part(_build([_PARENT, _CHILD], [_LINK], pack=counted, shares={"R01": 1.0})), ())
 
     def test_a_hint_names_the_column_and_an_admin_choice_binds(self) -> None:
         child = _table("c", [_col("c_id", _INT), _col("p_id", _INT), _col("Total Value", _NUM)], pk=["c_id"])
