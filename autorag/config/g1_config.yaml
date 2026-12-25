@@ -512,12 +512,19 @@ answer:
   ask_back_typo_min_letters: 4
   # Plain name: "Letters a one-word name's mistyped word needs to be answered at once". Default 5, recommended 5, range 4-12.
   ask_back_typo_min_letters_single_word: 5
-  # Plain name: "Words that are never left out of a question". They change what is calculated or meant: a suggestion without them
-  # is never offered, and they are never corrected. Editable list.
-  ask_back_never_drop_words: ["top", "bottom", "highest", "lowest", "best", "worst", "most", "least", "average", "mean", "median",
-    "change", "growth", "increase", "decrease", "difference", "versus", "vs", "compare", "compared", "forecast", "predict", "trend",
-    "percent", "share", "ratio", "no", "not", "without", "only", "except", "or", "and", "than", "more", "less", "over", "under",
-    "before", "after", "since", "until", "other", "first", "last", "next", "previous"]
+  # Topic: answers. Plain name: "Words never read as a typing mistake". Default and recommended: this list. Range: any words.
+  # A word of this list is never changed into a similar name without asking. Editable list.
+  ask_back_never_correct_words: ["top", "bottom", "highest", "lowest", "best", "worst", "most", "least", "average", "mean",
+    "median", "change", "growth", "increase", "decrease", "difference", "versus", "vs", "compare", "compared", "forecast",
+    "predict", "trend", "percent", "share", "ratio", "no", "not", "without", "only", "except", "or", "and", "than", "more",
+    "less", "over", "under", "before", "after", "since", "until", "other", "first", "last", "next", "previous"]
+  # Topic: answers. Plain name: "Words for the data as a whole". Default and recommended: database, data, system. Range: nouns
+  # that mean the whole connected database. After one of the openings below (with or without the connection name) they change
+  # no number. Editable list.
+  whole_store_words: ["database", "data", "system"]
+  # Topic: answers. Plain name: "Openings before the words for the data as a whole". Default and recommended: in the, of the,
+  # from the. Range: short openings. Editable list.
+  whole_store_openings: ["in the", "of the", "from the"]
   # Plain name: "Openings of a general question". A question holding one of these gets choices of what can be asked. Editable list.
   # Plain name: "Words that only ask for a comparison". In a question about two periods they are not reported as unknown words.
   ask_back_compare_words: ["compare", "compared", "comparison", "versus", "vs"]

@@ -2082,15 +2082,26 @@ class AnswerEngine:
 
     def _rest(self, question: str, route: ar.Route, call: _Call) -> language.Leftovers:
         """What is left of the question after everything `_stated` recognised (`call.consumed`) and the permitted document ids the
-        route names were consumed by position. The known words are the language file's filler, document and latest words only: no
-        admin list and no exclusion word ("not", "except", "without" change the meaning) can make a word disappear."""
+        route names were consumed by position (`language.unused_words`: no admin list and no exclusion word can make a word
+        disappear)."""
         spans = list(call.consumed)
         spans += language.phrase_spans(question, route.identifiers, spans)
-        lang = language.load()
-        spans += language.phrase_spans(question, [w for w in lang.latest_words if " " in w], spans)  # "most recent", "so far"
-        return language.rest_of(language.blank(question, spans),
-                                words=(*lang.filler_words, *lang.document_words, *lang.latest_words, *lang.all_scope_words),
-                                signs=lang.filler_signs)
+        return language.unused_words(question, used=spans, names=self._store_phrases(), documents=route.kind == ar.MIXED)
+
+    def _store_phrases(self) -> tuple[str, ...]:
+        """Words that name the data store as a whole ("in the database", "from the <connection name> system"): they change no
+        number, as a whole phrase only. The connection name is the one the admin gave the database in use."""
+        openings = self._service.engine_setting("answer", "whole_store_openings")
+        nouns = tuple(self._service.engine_setting("answer", "whole_store_words"))
+        source = self._catalogue.source_id
+        names = {str(entry.get("name") or "").strip() for entry in (self._config.get("sources.sql_connections") or [])
+                 if source and source in (str(entry.get("id") or ""), str(entry.get("name") or ""))}
+        phrases = [f"{opening} {noun}" for opening in openings for noun in nouns]
+        for name in sorted(names - {""}):
+            phrases += [f"{opening} {name} {noun}" for opening in openings for noun in nouns]
+            if name.split()[-1].casefold() in {noun.casefold() for noun in nouns}:  # "Sales database"
+                phrases += [f"{opening} {name}" for opening in openings]
+        return tuple(phrases)
 
     def _refuse_unclear_combination(self, route: ar.Route, question: str, specs: Sequence[mb.MetricSpec],
                                     filters: tuple[mg.Filter, ...], call: _Call) -> None:
