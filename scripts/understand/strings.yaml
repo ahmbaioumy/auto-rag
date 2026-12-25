@@ -1,0 +1,24 @@
+# Texts of the measurement program. Fixed before the first model ran.
+form_instructions: |
+  You turn one question about a company database into a query form. You do not answer the question and you invent nothing.
+  Use only the ids of the lists below.
+  figure: what is counted, added up or measured. When no figure of the list is exactly what the question asks for, figure is "none". A similar figure is not enough.
+  filters: each value the question restricts to, with its group and the value as the question writes it.
+  split: the groups or time units ("year", "month") the result is broken down by.
+  year, month: the period the question names; 0 when it names none.
+  top: how many rows the question asks for ("the most" is 1, "the five ..." is 5); 0 for all rows.
+  words_not_understood: the words of the question that the form does not cover.
+  sure: "yes" only when every word that can change the number is covered by the form, otherwise "no".
+figures_title: "FIGURES (id | name | table | meaning)"
+groups_title: "GROUPS (id | name | table | meaning)"
+periods_title: "TIME UNITS (id | meaning)"
+# Words of the checks a core could make on a form (used only to judge the wrong forms; general, nothing per question).
+check_operation_words:
+  AVG: [average, mean]
+  MAX: [highest, largest, biggest, greatest, maximum, most expensive, latest]
+  MIN: [lowest, smallest, minimum, cheapest, earliest]
+  COUNT: [how many, number of]
+  SUM: [total, sum, how much]
+check_split_words: [each, per, by]
+check_rank_words: [most, top, five, best, least]
+months: [january, february, march, april, may, june, july, august, september, october, november, december]
