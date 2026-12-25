@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-next-c-1-2 (from app-next f56126d700a6a96239037a5c8df78a0eb3d54b7c)
+ALL
