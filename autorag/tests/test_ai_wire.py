@@ -522,6 +522,16 @@ class CoreParity(unittest.TestCase):
         self.assertIn("10", led.text)
         self.assertNotIn("14", led.text)  # East and West together
 
+    def test_several_members_of_one_group_are_refused_with_the_reason_never_added_outside_the_core(self) -> None:
+        """O2: not added up yet - the core refuses with its reason (MSG-SEM-97); the loop has no own sum to fall back on."""
+        wire = Wire(self, step("query", measure="ANSWERED", period="2026-12-01",
+                               filters=[{"dimension": "site", "member": "East"}, {"dimension": "site", "member": "West"}]),
+                    step("finish", text="{r1.1}"))
+        led = wire.ask("How many answered contacts for East and West on 2026-12-01?")
+        errors = [item.get("error", "") for item in wire.scripts[0].transcripts[1]]
+        self.assertTrue(any("MSG-SEM-97" in error or get_message("MSG-SEM-97") in error for error in errors), errors)
+        self.assertNotIn("14", led.text)
+
     def test_partial_data_notes_of_the_core_stand_at_the_ai_answer(self) -> None:
         month = _TODAY.isoformat()[:7]
         calculated, led, _ = self._both(f"How many answered contacts in {month}?",
