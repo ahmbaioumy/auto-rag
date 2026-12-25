@@ -44,8 +44,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 # ---- protocol tokens (identifiers of the tool interface, not user text) -------------------------------------------------------
 VALUE, NO_DATA, NOT_DEFINED, MASKED = "value", "no_data", "not_defined", "masked"
-_SEVERAL_MEMBERS = "MSG-SEM-97"  # the core's own reason for several members of one group
-_MEMBER_NOT_PLANNED = "MSG-SEM-96"  # the core's refusal of a plan that leaves out a named member (answer_engine)
 KIND_VALUE, KIND_DIFFERENCE = "value", "difference"
 DAY, WEEK, MONTH, YEAR, RANGE, ALL = "day", "week", "month", "year", "range", "all"
 SAME_PERIOD_BEFORE = "same_period_before"
@@ -524,7 +522,9 @@ class Toolbox:
             if (dimension, member) not in self.s.members:
                 raise ToolError(WHY_UNKNOWN_MEMBER)  # only members this principal may see (row rule applied, hidden never listed)
             if dimension in out and out[dimension] != member:
-                raise ToolError(WHY_TWO_MEMBERS_ONE_DIMENSION, get_message(_SEVERAL_MEMBERS))
+                from autorag.engine.answer_engine import MSG_SEVERAL_MEMBERS  # late: the core's own reason
+
+                raise ToolError(WHY_TWO_MEMBERS_ONE_DIMENSION, get_message(MSG_SEVERAL_MEMBERS))
             out[dimension] = member
         return tuple(mg.Filter(d, v) for d, v in out.items())
 
@@ -861,7 +861,9 @@ class Toolbox:
         try:
             total = self._value_cell(ref, spec, period, filters)
         except ToolError as error:  # the question names a member of this breakdown: the groups carry it, a total does not
-            if error.why != _MEMBER_NOT_PLANNED:
+            from autorag.engine.answer_engine import MSG_MEMBER_NOT_PLANNED  # late: answer_engine calls this module
+
+            if error.why != MSG_MEMBER_NOT_PLANNED:
                 raise
             total = None
         out, claims, period, state = self._figures(spec, period, filters, group_by=(dimension.id,))

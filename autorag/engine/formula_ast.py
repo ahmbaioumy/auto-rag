@@ -18,7 +18,7 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from autorag.engine.config import _G1_PATHS_CONFIG, ConfigError, ConfigService, EngineConfig, _resolve_repo_path, get_message
-from autorag.tools.config_loader import load_proof_config
+from autorag.tools.config_loader import load_proof_config, shared_proof_config
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 
 REASON_EMPTY = "EMPTY"
@@ -104,7 +104,7 @@ def _context() -> tuple[EngineConfig, frozenset[str], frozenset[str]]:
     pinned = _PINNED.get()
     if pinned is not None:
         return pinned
-    paths = load_proof_config(_G1_PATHS_CONFIG)["paths"]
+    paths = shared_proof_config(_G1_PATHS_CONFIG)["paths"]  # read only: a copy of the whole file per formula check was slow
     stamp = sha256_hex(
         "".join(hashlib.sha256(_resolve_repo_path(paths[k]).read_bytes()).hexdigest() for k in ("schema_path", "defaults_path"))
     )

@@ -585,7 +585,8 @@ class AnswerEngine:
 
         try:
             try:
-                out, call, extra = self._ask_back.respond(question, principal_id, conversation_id, run)
+                with fa.one_context():  # one question, many formula checks (ask back): the settings files are read once
+                    out, call, extra = self._ask_back.respond(question, principal_id, conversation_id, run)
             except Exception as error:
                 last = getattr(self._tls, "call", None) or _Call()
                 self._record_failure(principal_id, error, last)  # written down, then still raised
