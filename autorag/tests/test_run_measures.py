@@ -330,6 +330,17 @@ class TotalOverAFoundLink(unittest.TestCase):
             "SELECT SUM(o.amount) FROM orders o JOIN customers c ON c.id = o.customer_id WHERE c.region = 'West'"))
 
 
+class AnotherTargetOfADecidedColumn(unittest.TestCase):
+    def test_a_confirmed_column_is_no_longer_a_question_for_the_same_table(self) -> None:
+        def link(column: str, parent_column: str, accepted: bool, found: bool = False) -> mg.Link:
+            return mg.Link("lines", column, "tracks", parent_column, accepted=accepted, found=found)
+
+        sibling, other = link("track_id", "album_id", False), link("other_id", "album_id", False)
+        for found, expected in ((False, [other]), (True, [sibling, other])):
+            live = [link("track_id", "track_id", True, found)]
+            self.assertEqual(am._still_open([sibling, other, link("track_id", "track_id", False)], live), expected)  # noqa: SLF001
+
+
 class Types(unittest.TestCase):
     """G8: timestamp, datetimeoffset and SQLite's usual date names are dates (answer_model.time_types)."""
 

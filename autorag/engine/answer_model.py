@@ -410,10 +410,18 @@ def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, dis
             open_links.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=False,
                                       evidenced=_evidenced(content, edge),
                                       chance=edge is not None and DENSE_OVERLAP in edge.corroboration_flags))
-    live = {(link.child_table, link.child_column, link.parent_table, link.parent_column) for link in out}
-    out.extend(link for link in open_links
-               if (link.child_table, link.child_column, link.parent_table, link.parent_column) not in live)
+    out.extend(_still_open(open_links, out))
     return out, joined
+
+
+def _still_open(open_links: Sequence[mg.Link], live: Sequence[mg.Link]) -> list[mg.Link]:
+    """The open links that are still a question: not already in use, and not another target for a column whose link to that very
+    table is DECIDED (declared by the database or confirmed by the administrator). A link the search found by itself decides
+    nothing: its siblings stay open."""
+    used = {(k.child_table, k.child_column, k.parent_table, k.parent_column) for k in live}
+    decided = {(k.child_table, k.child_column, k.parent_table) for k in live if not k.found}
+    return [k for k in open_links if (k.child_table, k.child_column, k.parent_table, k.parent_column) not in used
+            and (k.child_table, k.child_column, k.parent_table) not in decided]
 
 
 def _hidden_link(item: km.KnowledgeItem, names: Mapping[str, tuple[str, discovery.TableInfo]],
