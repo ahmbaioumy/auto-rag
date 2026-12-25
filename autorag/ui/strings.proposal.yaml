@@ -180,6 +180,7 @@ UI-ADMIN-UPDATE-SOURCE-GENERIC: "Configured source"
 UI-ADMIN-UPDATE-DURATION: "{minutes} min"
 UI-ADMIN-UPDATE-LENGTH: "Duration"
 UI-ADMIN-UPDATE-NOTHING-CHANGED: "No change"
+UI-ADMIN-UPDATE-NOT-READ: "Nothing read"
 UI-ADMIN-UPDATE-DATETIME: "{day} {month} {year}, {hour}:{minute}"
 UI-ADMIN-UPDATE-POLL-ATTRIBUTE: 'hx-get="/admin/update/status" hx-trigger="every {seconds} seconds" hx-swap="outerHTML" hx-select="#update-panel"'
 UI-ADMIN-UPDATE-TABLES-SUMMARY: "Tables: {count}"

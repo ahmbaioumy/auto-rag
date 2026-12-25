@@ -60,9 +60,9 @@ def _rows(ctx: AdminContext, runs: tuple[Any, ...]) -> str:
         trigger_key = trigger_keys.get(run.trigger, "UI-ADMIN-UPDATE-TRIGGER-OTHER")
         rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
             _date_time(ctx, run.started_at), _duration(ctx, run.started_at, run.ended_at), _t(ctx, trigger_key),
-            _source(ctx, run.source_id), _t(ctx, result_key), _escape(run.message_id or ""), _folded_names(ctx, run.tables_read),
+            _source(ctx, run.source_id), _t(ctx, result_key), _escape(run.message_id or ""), _folded_names(ctx, run.tables_read, "UI-ADMIN-UPDATE-NOT-READ"),
             _folded_names(ctx, run.tables_changed,
-                          "UI-ADMIN-UPDATE-NOTHING-CHANGED" if run.result == "ok" else "UI-ADMIN-UPDATE-NO-TABLES")))
+                          "UI-ADMIN-UPDATE-NOTHING-CHANGED" if run.result == "ok" else "UI-ADMIN-UPDATE-NOT-READ")))
     headers = ("UI-ADMIN-UPDATE-START", "UI-ADMIN-UPDATE-LENGTH", "UI-ADMIN-UPDATE-TRIGGER", "UI-ADMIN-UPDATE-SOURCE",
                "UI-ADMIN-UPDATE-RESULT", "UI-ADMIN-UPDATE-MESSAGE-ID", "UI-ADMIN-UPDATE-TABLES-READ", "UI-ADMIN-UPDATE-TABLES-CHANGED")
     head = "".join("<th>{}</th>".format(_t(ctx, key)) for key in headers)

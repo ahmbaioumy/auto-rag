@@ -596,7 +596,9 @@ class ReadOnlySqlConnector:
         timeout_sec = float(cfg.get("sources.query_timeout_sec"))
         resolved = Path(db_path).resolve()
         if not resolved.is_file():
-            raise FileNotFoundError(svc.get_message("MSG-SQL-03", db_path=resolved))
+            missing = FileNotFoundError(svc.get_message("MSG-SQL-03", db_path=resolved))
+            missing.failure_kind = "database_unreachable"  # the daily update names this reason and tries again
+            raise missing
 
         ro_uri = f"{resolved.as_uri()}?mode=ro"
 

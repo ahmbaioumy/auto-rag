@@ -277,6 +277,22 @@ class ProductionUpdateIntegration(unittest.TestCase):
             self.assertIn(_as_decimal(totals["amount"]), _numbers(str(totals["answer_amount"])))
             self.assertIn(_as_decimal(totals["bonus"]), _numbers(str(totals["answer_bonus"])))
 
+    def test_a_missing_database_file_is_named_as_the_reason_and_the_next_try_succeeds(self) -> None:
+        app = _App(self)
+        app.build()
+        service = create_update_service(store=app.store, source=app.source, pack=app.pack,
+                                        config_service=app.svc, audit=app.audit)
+        self.addCleanup(service.stop)
+        gc.collect()
+        away = app.db.with_suffix(".away")
+        app.db.rename(away)
+        try:
+            self.assertFalse(service.supervisor.run_now("by_hand"))
+        finally:
+            away.rename(app.db)
+        self.assertEqual(service.scheduler.list_runs()[0].failure_kind, "database_unreachable")
+        self.assertTrue(service.supervisor.run_now("by_hand"))
+
     def test_the_app_holds_no_handle_on_the_source_file_between_reads(self) -> None:
         """Started app: first build, a question, an update, a question - then the file can be renamed at once."""
         with tempfile.TemporaryDirectory() as folder:
