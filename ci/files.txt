@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-words-fallback-red (from local/app-fallback-words c4a5129518facb151b0a4dd4ff8651f1f64fc447)
+autorag/tests/test_words_dbs.py
