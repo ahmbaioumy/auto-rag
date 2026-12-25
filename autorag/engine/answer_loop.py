@@ -137,7 +137,7 @@ class AdapterLoopModel:
             call_timeout_sec=None if deadline is None else max(0.0, deadline - time.monotonic()),
             retry_note=lambda why: _message(MSG_BAD_STEP, why=why), retry_limit=self.retry_limit, schema=schema,
             max_tokens=max_tokens, template_args=self._template_args,
-            trace=self._trace)
+            trace=self._trace, **({"cut_template_args": _TEMPLATE_ARGS[REASONING_LOW]} if self.thinks else {}))
         return result["parsed"]
 
 

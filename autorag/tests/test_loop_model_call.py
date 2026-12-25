@@ -208,6 +208,19 @@ class LengthTests(unittest.TestCase):
             ask(al.AdapterLoopModel(adapter))
         self.assertEqual(len(server.payloads), 2)
 
+    def test_the_repeat_of_a_cut_reply_thinks_less_but_still_thinks(self) -> None:
+        server = Server((_GOOD, "length"))
+        _, adapter = adapter_for(self, server)
+        ask(al.AdapterLoopModel(adapter))
+        self.assertNotIn("chat_template_kwargs", server.payloads[0])
+        self.assertEqual(server.payloads[1]["chat_template_kwargs"], {"reasoning_effort": al.REASONING_LOW})
+
+    def test_a_repeat_after_a_bad_but_complete_reply_keeps_the_admins_level(self) -> None:
+        server = Server("not json")
+        _, adapter = adapter_for(self, server)
+        ask(al.AdapterLoopModel(adapter))
+        self.assertNotIn("chat_template_kwargs", server.payloads[1])
+
     def test_after_two_bad_replies_a_refusal_and_no_further_call(self) -> None:
         server = Server(500, 500)
         result = run_loop(self, server)

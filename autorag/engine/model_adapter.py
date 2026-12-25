@@ -468,6 +468,7 @@ class LocalModelAdapter:
         max_tokens: int | None = None,
         template_args: Mapping[str, Any] | None = None,
         trace: list[dict[str, Any]] | None = None,
+        cut_template_args: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
 
@@ -478,6 +479,9 @@ class LocalModelAdapter:
         With `retry_note` a timeout is never repeated (it stops the request); only a malformed reply or a server error is
         repeated, and a malformed reply goes back to the model with `retry_note(why)`. `retry_limit` overrides the
         configured retry count for one caller when the orchestration protocol requires a fixed limit.
+
+        `cut_template_args` replaces `template_args` for the repeat after a reply that hit max_tokens (the same question with
+        the same room would be cut again, and the time for it is mostly gone).
 
         `trace` is for measuring runs on invented data only (it holds the unmasked raw reply); the product passes none.
         """
@@ -636,6 +640,8 @@ class LocalModelAdapter:
                                       raw=reply.get("content"), reasoning_chars=len(reply.get("reasoning_content") or ""))
                     content = body["choices"][0]["message"]["content"]
                     if retry_note is not None and body["choices"][0].get("finish_reason") == _CUT:
+                        if cut_template_args:
+                            payload["ch" + "at_template_kwargs"] = dict(cut_template_args)
                         raise ModelAdapterError(self.config_service.get_message("MSG-MOD-04", error=_CUT))
                     parsed_json = parse_json_schema_content(content, required_keys)
                     late_stop = self._stop_reason(deadline, cancel)
