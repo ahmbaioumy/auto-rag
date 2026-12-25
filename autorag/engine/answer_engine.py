@@ -677,6 +677,10 @@ class AnswerEngine:
                               for question_word in typed
                               for alias in aliases
                               for alias_word in re.findall(r"[^\W_]+", alias)), default=0.0)
+            # only a word really like a name moves it up: an unknown or hidden word leaves the fixed order, so two such
+            # questions read the same
+            if similarity < float(self._service.engine_setting("answer", "ask_back_similarity")):
+                similarity = 0.0
             visible.append((-overlap, -similarity, position, spec))
         return tuple(item[3] for item in sorted(visible, key=lambda item: item[:3]))
 
