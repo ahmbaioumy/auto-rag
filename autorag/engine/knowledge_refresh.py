@@ -23,6 +23,7 @@ from autorag.engine import item_gate
 from autorag.engine import knowledge_import as ki
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_store as ks
+from autorag.engine import value_store as vs
 from autorag.engine import refresh_contract as rc
 from autorag.engine import sensitive
 from autorag.engine.config import SETTINGS_LOCK, ConfigError, ConfigService, EngineConfig, get_engine_setting, get_message
@@ -120,6 +121,10 @@ def _structure_columns(
                 tag, why = TAG_PUBLIC, "checked"
             out[f"{t.schema_name}.{t.name}{COLUMN_PATH_SEPARATOR}{c.name}"] = {"tag": tag, "why": why}
     return out, incomplete
+
+
+ValuePreparer = Callable[[str, discovery.Snapshot, Mapping[tuple[str, str, str], str], Collection[str]], "dict[str, Any] | None"]
+_MSG_REF_04 = "MSG-REF-04"
 
 
 def read_column_tags(store: ks.KnowledgeStore, generation: int, source_id: str) -> dict[str, str]:
@@ -615,12 +620,15 @@ class RefreshCoordinator:
         hidden_names_loader: Callable[[EngineConfig, ks.Reader | None], Collection[str]] | None = None,
         mark_secrets: MarkSecrets | None = None,
         binding_prover: Callable[[str, discovery.Snapshot], bytes | None] | None = None,
+        value_preparer: ValuePreparer | None = None,
     ) -> None:
         """`binding_prover(source_id, scan)`: measures the binding proof again on a structure capture's scan (knowledge_build.
         refresh_prover), when the capture is built, so the proof travels inside the capture (B6). B4: no reasoning by digest;
         without a measured proof every bound entry of the refreshed source is withdrawn (the measure then waits for the admin)."""
         self.store = store
         self._binding_prover = binding_prover
+        # run-speed: (source id, structure, column classes, hidden names) -> that source's value store, or None (not this source)
+        self._value_preparer = value_preparer
         self._config_service = config_service or ConfigService()
         self._hidden_names_loader = hidden_names_loader
         self._mark_secrets = mark_secrets or MarkSecrets(store.root)
@@ -1475,9 +1483,20 @@ class RefreshCoordinator:
             }
             if structures:
                 payload[_STRUCTURE_SNAPSHOTS_NAME] = json.dumps(structures, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            values_file: dict[str, Any] = {}
+            raw_values = read_active_file(vs.VALUES_FILE)
+            if raw_values is not None:
+                try:
+                    values_file = {sid: doc for sid, doc in vs.decode(raw_values).items() if sid not in updated_ids}
+                except (ValueError, UnicodeDecodeError) as exc:
+                    _LOG.error("values_unreadable err=%s", type(exc).__name__)
+            values_file.update(self._prepare_values(captures, classification_rows, merged_items, payload, read_active_file,
+                                                    {*hide_now, *also_hidden}))
+            if values_file:
+                payload[vs.VALUES_FILE] = vs.encode(values_file)
             # Every other file of the active generation is carried (read here, under the commit lock): binding proof, source
             # reviews, hidden names, discovery snapshot and any later file survive a refresh. The two privacy files are checked.
-            owned = {_SNAPSHOTS_FILE_NAME, _SOURCE_CLASSIFICATIONS_NAME, _STRUCTURE_SNAPSHOTS_NAME}  # written (or emptied) above
+            owned = {_SNAPSHOTS_FILE_NAME, _SOURCE_CLASSIFICATIONS_NAME, _STRUCTURE_SNAPSHOTS_NAME, vs.VALUES_FILE}  # written (or emptied) above
             proof_source = ""
             waiting: dict[str, str] = {}
             for carried in self.store.active_file_names():
@@ -1551,6 +1570,43 @@ class RefreshCoordinator:
             # The generation is already published and unknown sources still refuse; only the admin note is missing.
             _LOG.error("classification_refusals_unrecorded err=%s", type(exc).__name__, extra={"run_id": run_id})
         return rc.PublicationResult(True, pub.gen_id, tuple(cursors), run_id)
+
+    def _prepare_values(self, captures: Sequence[rc.SourceCapture], classification_rows: Mapping[str, Any],
+                        items: Sequence[km.KnowledgeItem], payload: Mapping[str, Any],
+                        read_active_file: Callable[[str], bytes | None], hidden: Collection[str]) -> dict[str, Any]:
+        """run-speed: the value stores of the captured sources, made BEFORE this generation is switched on. A failure refuses
+        the publication: the old generation and its store stay active."""
+        out: dict[str, Any] = {}
+        if self._value_preparer is None:
+            return out
+        from autorag.engine import source_review as sr  # late import: the review module imports this one
+
+        names = {str(n) for n in hidden}
+        raw_names = read_active_file(_HIDDEN_NAMES_NAME)
+        if raw_names is not None:
+            names |= {str(n) for n in json.loads(raw_names.decode("utf-8"))}
+        for cap in captures:
+            row = classification_rows.get(cap.source_id)
+            if cap.structure is None or not isinstance(row, Mapping) or not isinstance(row.get("columns"), Mapping):
+                continue
+            usable = row.get("state") in ("clean", "has")
+            tags = {str(path): str(entry.get("tag")) for path, entry in row["columns"].items() if isinstance(entry, Mapping)}
+            accepted = sr.accepted(items, cap.source_id).get("columns") or {}
+            classes = {}
+            for table in cap.structure.tables:
+                for column in table.columns:
+                    path = sr.path_of(table, column)
+                    tag = tags.get(path, TAG_UNCHECKED) if usable else TAG_UNCHECKED
+                    tag = tag if tag in COLUMN_TAGS else TAG_UNCHECKED
+                    classes[(table.schema_name, table.name, column.name)] = accepted.get(path, tag) if tag == TAG_UNCHECKED else tag
+            try:
+                document = self._value_preparer(cap.source_id, cap.structure, classes, names)
+            except Exception as exc:
+                _LOG.error("values_not_prepared source=%s err=%s", cap.source_id, type(exc).__name__)
+                raise ks.StoreRefusedError(_MSG_REF_04) from exc
+            if document is not None:
+                out[cap.source_id] = document
+        return out
 
     def catch_up_missed_runs(
         self,

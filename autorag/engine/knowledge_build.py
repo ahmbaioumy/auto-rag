@@ -266,7 +266,21 @@ def production_coordinator(store: KnowledgeStore, config_service: ConfigService,
     pack, the prover that measures the binding proof again. Both arguments have no default, so no caller can forget them; None
     means "there is none", and a refresh then withdraws the bindings."""
     prover = refresh_prover(source, pack, store, config_service) if source is not None and pack is not None else None
-    return kref.RefreshCoordinator(store, config_service=config_service, binding_prover=prover)
+    preparer = value_preparer(source, config_service) if source is not None else None
+    return kref.RefreshCoordinator(store, config_service=config_service, binding_prover=prover, value_preparer=preparer)
+
+
+def value_preparer(source: KnowledgeSource, config_service: ConfigService) -> kref.ValuePreparer:
+    """run-speed: reads the word-search values of this source for the generation a publish is making; None for another source."""
+    def prepare(source_id: str, snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
+                hidden: Sequence[str] | frozenset[str]) -> dict[str, Any] | None:
+        if source_id != source.source_id:
+            return None
+        from autorag.engine import answer_factory as af  # late import: the answer side is not needed to import this module
+
+        return af.prepare_values(source.connect, snapshot, classes, hidden, config_service)
+
+    return prepare
 
 
 def refresh_prover(source: KnowledgeSource, pack: Mapping[str, Any], store: KnowledgeStore,

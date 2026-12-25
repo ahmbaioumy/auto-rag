@@ -1,7 +1,7 @@
 name: First real start
 on:
   push:
-    branches: ['ci/start-**', 'ci/join-**']
+    branches: ['ci/start-**', 'ci/join-**', 'ci/speed-**']
 permissions:
   contents: read
 jobs:

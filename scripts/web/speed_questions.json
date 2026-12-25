@@ -1,0 +1,54 @@
+[
+ [
+  "How many invoices?",
+  "SELECT COUNT(*) FROM Invoice"
+ ],
+ [
+  "How many tracks?",
+  "SELECT COUNT(*) FROM Track"
+ ],
+ [
+  "How many customers?",
+  "SELECT COUNT(*) FROM Customer"
+ ],
+ [
+  "What is the total quantity?",
+  "SELECT SUM(Quantity) FROM InvoiceLine"
+ ],
+ [
+  "What is the total total in invoice?",
+  "SELECT SUM(Total) FROM Invoice"
+ ],
+ [
+  "What is the average total?",
+  "SELECT AVG(Total) FROM Invoice"
+ ],
+ [
+  "What is the largest total?",
+  "SELECT MAX(Total) FROM Invoice"
+ ],
+ [
+  "What is the total quantity for Rock?",
+  "SELECT SUM(l.Quantity) FROM InvoiceLine l JOIN Track t ON t.TrackId=l.TrackId JOIN Genre g ON g.GenreId=t.GenreId WHERE g.Name='Rock'"
+ ],
+ [
+  "What is the total total in invoice per billing country?",
+  "SELECT BillingCountry, SUM(Total) FROM Invoice GROUP BY BillingCountry ORDER BY BillingCountry"
+ ],
+ [
+  "What is the total unit price in invoice line?",
+  "SELECT SUM(UnitPrice) FROM InvoiceLine"
+ ],
+ [
+  "What is the number of different customer id in invoice?",
+  "SELECT COUNT(DISTINCT CustomerId) FROM Invoice"
+ ],
+ [
+  "What is the total milliseconds?",
+  "SELECT SUM(Milliseconds) FROM Track"
+ ],
+ [
+  "What is the total total in invoice for Zorblax?",
+  "SELECT 1"
+ ]
+]
