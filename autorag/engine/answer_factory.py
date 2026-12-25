@@ -211,7 +211,8 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
                     members: Sequence[tuple[str, str]] | None = None, audit: AuditStore | None = None,
                     fingerprint: str | None = None, pending_fields: Collection[str] | Mapping[str, str] = (),
                     proof_checked_at: str = "", generated: Sequence[Any] = (),
-                    group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = ()) -> ae.Catalogue:
+                    group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
+                    waiting_groups: Sequence[tuple[str, str]] = ()) -> ae.Catalogue:
     """`members` (fixed, the same for every user) only for tests and tools; the app leaves it out and the members are read per
     principal on every answer. `pending_fields`: pack fields whose proposed binding waits for the admin (source review), with their
     proposed place ("table.column") when known: the words of an unbound measure that reads one of them are refused with MSG-KNW-04
@@ -248,6 +249,13 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
     metrics = (*metrics, *made)
     taken_words = {str(t).casefold() for spec in metrics for t in (spec.name, spec.metric_id, *spec.aliases, *spec.shared_aliases) if t}
     pending_list += [entry for entry in waiting if entry[0].casefold() not in taken_words and entry[0].casefold() not in bound_words]
+    from autorag.engine import generated_measures as gm  # the one spoken form of a column name
+
+    for table, column in waiting_groups:  # a group that waits says "not confirmed", to a user with rights on its column only
+        path = _SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."), column))
+        name = gm.spoken(column)
+        pending_list += [(word, name, (path,)) for word in dict.fromkeys((name, column))
+                         if word.casefold() not in taken_words and word.casefold() not in bound_words]
     pending_terms = tuple(pending_list)
     known = tuple(members) if members is not None else ()
     hidden = tuple(hidden_names)
@@ -315,7 +323,7 @@ class GenerationModels:
                  connector: ReadOnlySqlConnector, gate: pg.PolicyGate, audit: AuditStore | None, hidden_names: Sequence[str] = (),
                  members: Sequence[tuple[str, str]] | None = None, confirmations: Sequence[am.Confirmation] = (),
                  hidden_names_reader: Callable[[int], Collection[str]] | None = None, confirm_groups: bool = False) -> None:
-        """`confirm_groups`: a group or filter column answers only after the administrator confirmed it (the app).
+        """`confirm_groups`: EVERY group or filter column waits for the administrator (else only personal and doubtful ones).
         `hidden_names_reader(generation)`: the hidden names in force for an answer on that generation, read on EVERY answer
         (a name hidden after the start applies at once). Default: the hidden-names file of that generation. `hidden_names` are
         always added. A reader that fails gives the empty model (no number)."""
@@ -333,11 +341,12 @@ class GenerationModels:
     def _catalogue(self, model: mg.Model, fingerprint: str | None, pending: Collection[str] | Mapping[str, str] = (),
                    hidden: Sequence[str] | None = None, checked_at: str = "", generated: Sequence[Any] = (),
                    group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
-                   pack: Mapping[str, Any] | None = None) -> ae.Catalogue:
+                   pack: Mapping[str, Any] | None = None, waiting_groups: Sequence[tuple[str, str]] = ()) -> ae.Catalogue:
         return build_catalogue(config_service=self._service, pack=self._pack if pack is None else pack, model=model, source_id=self._source_id,
                                connector=self._connector, gate=self._gate, hidden_names=self._hidden if hidden is None else hidden,
                                members=self._members, audit=self._audit, fingerprint=fingerprint, pending_fields=pending,
-                               proof_checked_at=checked_at, generated=generated, group_words=group_words, kept_paths=kept_paths)
+                               proof_checked_at=checked_at, generated=generated, group_words=group_words, kept_paths=kept_paths,
+                               waiting_groups=waiting_groups)
 
     def hidden_now(self, generation: int) -> tuple[str, ...] | None:
         """The hidden names in force for `generation` (sorted, with the start list); None when they can not be read."""
@@ -399,7 +408,8 @@ class GenerationModels:
             measured = proof.measured_on if proof is not None and isinstance(proof.measured_on, Mapping) else {}
             catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_places(review, accepted), hidden=hidden,
                                         checked_at=str(measured.get("at", "") or ""), generated=build.generated,
-                                        group_words=build.group_words, kept_paths=build.kept_paths, pack=pack)
+                                        group_words=build.group_words, kept_paths=build.kept_paths,
+                                        waiting_groups=build.waiting_groups, pack=pack)
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
             self._memo[key] = catalogue

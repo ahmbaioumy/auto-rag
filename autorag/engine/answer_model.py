@@ -93,6 +93,7 @@ class ModelBuild:
     proposals: tuple[gm.Proposal, ...] = ()  # run-measures: the admin page's list (generated_measures.list_proposals)
     group_words: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # dimension id -> the admin's words
     kept_paths: tuple[tuple[str, str], ...] = ()  # (plan table, column) the admin keeps hidden
+    waiting_groups: tuple[tuple[str, str], ...] = ()  # (plan table, column) a group or filter column that waits for "use"
 
 
 @dataclass(frozen=True)
@@ -310,9 +311,12 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     taken |= {_norm(str(k.get("id"))) for k in pack.get("kpis") or () if isinstance(k, Mapping)}
     keyed = joined | {(t, c) for t, sets in keys.items() for k in sets for c in k} | {(m.table, m.column) for m in measures}
     dimensions = _dimensions(names, usable, keyed, taken, settings, admin_items)
-    if confirm_groups:  # K1: a group or filter column answers only after the admin chose "use" (counts need no confirmation)
-        confirmed = gm.used_columns(confirmations)
-        dimensions = tuple(d for d in dimensions if (d.table, d.column) in confirmed)
+    # A group or filter column answers at once (it makes no number); a personal or doubtful one waits for the admin's "use", and
+    # with `confirm_groups` every one does. "Keep hidden" removed its columns above, whatever this says.
+    confirmed, measure_settings = gm.used_columns(confirmations), gm.Settings.read(config_service)
+    waiting = tuple(d for d in dimensions if (d.table, d.column) not in confirmed
+                    and (confirm_groups or gm.is_personal(d.column, measure_settings)))
+    dimensions = tuple(d for d in dimensions if d not in waiting)
     # run-measures G1: the Build's own figures over the same usable columns, keys and links; a pack term wins on a clash
     picks = {s: c.column for (k, s), c in chosen.items() if k == Q_TIME}
     made = gm.generate(names, listable, keys, links, confirmations, taken | _pack_words(pack), picks, config_service=config_service,
@@ -341,7 +345,8 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
             if c.kind == gm.Q_MEASURE and c.choice == gm.USE}
     group_words = {d.id: said[(d.table, d.column)] for d in dimensions if said.get((d.table, d.column))}
     return ModelBuild(model, fingerprint, tuple(sorted(admin_items, key=lambda e: (e.kind, e.subject, e.reason))), bound,
-                      generated, made.proposals, group_words, tuple(sorted(kept)))
+                      generated, made.proposals, group_words, tuple(sorted(kept)),
+                      tuple(sorted((d.table, d.column) for d in waiting)))
 
 
 def _pack_words(pack: Mapping[str, Any]) -> set[str]:

@@ -969,8 +969,8 @@ generated_measures:
     range: "words"
     topic: measures
   confirm_groups:
-    default: true
-    recommended: true
+    default: false
+    recommended: false
     range: [true, false]
     topic: measures
   search_from:

@@ -94,6 +94,20 @@ class NothingBeforeTheAdmin(unittest.TestCase):
         self.assertIn("customers.region", done)
         self.assertIsNone(_engine(world, auth).answer(_PER_REGION, "ann").message_id)
 
+    def test_after_the_build_a_group_is_usable_at_once_and_a_personal_one_says_it_is_not_confirmed(self) -> None:
+        rows = [(i, ("North", "East", "West")[i % 3], ("light", "heavy")[i % 2], (i * 7) % 61 + 1) for i in range(1, 101)]
+        world, auth = rm._shaped(self, [("CREATE TABLE parcels (id INTEGER PRIMARY KEY, zone TEXT NOT NULL, "  # noqa: SLF001
+                                         "weight TEXT NOT NULL, amount INTEGER NOT NULL)", "parcels", rows)])
+        _choose(world, "parcels.amount", gm.SUM)
+        engine = world.engine(auth)  # as the app builds it: the default of the setting
+        by_zone = engine.answer("What is the total amount in parcels by zone?", "ann")
+        self.assertIsNone(by_zone.message_id, by_zone)
+        by_weight = engine.answer("What is the total amount in parcels by weight?", "ann")
+        self.assertEqual(by_weight.message_id, "MSG-KNW-04", by_weight)  # "not confirmed", never an unknown word
+        _choose(world, "parcels.weight", gm.USE)
+        out = world.engine(auth).answer("What is the total amount in parcels by weight?", "ann")
+        self.assertIsNone(out.message_id, out)
+
     def test_a_personal_column_is_never_part_of_the_one_click(self) -> None:
         rows = [(i, f"c{i % 7}", (i * 7) % 61 + 1) for i in range(1, 61)]
         world, _auth = rm._shaped(self, [("CREATE TABLE person (id INTEGER PRIMARY KEY, birth_place TEXT NOT NULL, "  # noqa: SLF001

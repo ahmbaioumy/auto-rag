@@ -176,6 +176,11 @@ def _has(name: str, vocabulary: Collection[str]) -> bool:
     return bool(folded & set(vocabulary))
 
 
+def is_personal(column: str, settings: Any) -> bool:
+    """Whether a column's name says it holds something personal (the setting `personal_words`): never usable without the admin."""
+    return _has(column, settings.personal_words)
+
+
 def _ident(*parts: str) -> str:
     return _IDENT.sub("_", "_".join((_PREFIX, *parts))).strip("_").lower()
 
@@ -343,7 +348,7 @@ def used_columns(decisions: Sequence[Any]) -> frozenset[tuple[str, str]]:
 def _plain_proposal(service: ConfigService, settings: Settings, plan: str, table: str, info: discovery.ColumnInfo, is_key: bool,
                     decision: Any) -> Proposal:
     column = info.name
-    if _has(column, settings.personal_words):
+    if is_personal(column, settings):
         kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSONAL"
     elif is_key or _has(column, settings.no_measure_words):
         kind, proposal, certainty, why = P_KEY, USE, CLEAR, "MEA-WHY-KEY"

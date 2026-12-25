@@ -134,9 +134,9 @@ generated_measures:
     range: [true, false]
     topic: "Measures"
   confirm_groups:
-    name: "Group and filter columns answer only after you confirm them"
-    default: true
-    recommended: true
+    name: "Every group and filter column waits until you confirm it"
+    default: false
+    recommended: false
     range: [true, false]
     topic: "Measures"
   search_from:
