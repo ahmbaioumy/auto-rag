@@ -198,6 +198,8 @@ class _Renderer:
     def hidden_reason(self, c: ColumnInfo) -> str | None:
         if c.unreadable:
             return "unreadable"
+        if c.sensitive and c.sensitive_reason == "binary_value":
+            return "file"
         if c.sensitive:
             return "unchecked" if c.sensitive_reason in self.r("unchecked_reasons") else "sensitive"
         return None
