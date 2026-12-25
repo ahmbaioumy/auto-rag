@@ -21,7 +21,7 @@ from autorag.engine import discovery
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
 from autorag.engine.config import ConfigService, EngineConfig, get_message
-from autorag.engine.join_evidence import REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation
+from autorag.engine.join_evidence import HIDDEN_LINK_ONLY, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation
 from autorag.engine.pack_validator import validate_pack
 
 CODE_PACK_INVALID = "PACK_INVALID"
@@ -370,6 +370,9 @@ def _edge_item(
         content.pop("rel_id")
         content["hidden_refs"] = refs
         content["hidden_edge"] = km.sha256_hex(f"hidden-edge:{edge.rel_id}")  # finds the measured edge; not its id
+        if HIDDEN_LINK_ONLY in edge.corroboration_flags:  # offered to the admin as a connection only; no name is written
+            content["link_only"] = True
+            content["parent_key_origin"] = edge.parent_key_origin
     else:
         content["from_cols"] = list(edge.from_cols)
         content["to_cols"] = list(edge.to_cols)
@@ -565,7 +568,7 @@ def import_knowledge(
         _snapshot_items(snapshot, snapshot_label, hidden=hidden, result=result)
     if relationships is not None:
         wait = found_needs_confirmation(service)
-        for edge in relationships.edges:
+        for edge in [*relationships.edges, *relationships.undecided()]:
             _edge_item(edge, snapshot=snapshot, label=snapshot_label, hidden=hidden, result=result, wait=wait)
     for pack in pack_dirs:
         _pack_items(Path(pack), config=config, service=service, dimensions=dims, hidden=hidden, result=result, measures_out=measures)
