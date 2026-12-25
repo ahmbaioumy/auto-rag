@@ -891,12 +891,16 @@ def _shell(config: Any, nav: bool = True, current: str = "") -> dict[str, Any]:
 _VALUE_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
 
 
-def _text_html(text: str, amounts: Any = ()) -> str:
-    """One value: large number. Several values: a table with aligned numbers. Anything else: the text as it is."""
+def _text_html(text: str, amounts: Any = (), measure: str = "") -> str:
+    """One value: large number. Several values: a table with aligned numbers. Anything else: the text as it is.
+    `measure`: the name of the one figure an answer is about; several lines that are not named like it are its breakdown: the name
+    is the table's heading and every number gets thousands separators."""
     found = [_VALUE_LINE.fullmatch(line) for line in text.split("\n")]
 
-    def shown(match: Any) -> str:  # only a value the engine calls an amount gets thousands separators
-        return _grouped(match[2]) if match[1] in amounts else match[2]
+    breakdown = bool(measure) and len(found) > 1 and all(found) and measure not in {m[1] for m in found}
+
+    def shown(match: Any) -> str:  # only an amount, or a figure's breakdown, gets thousands separators
+        return _grouped(match[2]) if breakdown or match[1] in amounts else match[2]
 
     if not all(found):
         return '<p class="answer-text">{}</p>'.format(_escape(text))
@@ -904,7 +908,14 @@ def _text_html(text: str, amounts: Any = ()) -> str:
         return ('<p class="answer-text answer-number"><span class="number-label">{}<span class="sr-only">: </span></span>'
                 '<span class="number-value">{}</span></p>').format(_escape(found[0][1]), _escape(shown(found[0])))
     rows = "".join('<tr><th scope="row">{}</th><td>{}</td></tr>'.format(_escape(m[1]), _escape(shown(m))) for m in found)
-    return '<div class="table-scroll" tabindex="0"><table class="answer-table"><tbody>{}</tbody></table></div>'.format(rows)
+    head = '<thead><tr><th></th><th scope="col">{}</th></tr></thead>'.format(_escape(measure)) if breakdown else ""
+    return '<div class="table-scroll" tabindex="0"><table class="answer-table">{}<tbody>{}</tbody></table></div>'.format(head, rows)
+
+
+def _one_measure(source: Any) -> str:
+    """The name of the figure when an answer is about exactly one, else ""."""
+    names = {str(item.get("measure", "")) for item in source if isinstance(item, dict)}
+    return names.pop() if len(names) == 1 else ""
 
 
 def _unique(values: Any) -> str:
@@ -959,7 +970,7 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
         kind = "refusal"
     else:
         body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}'.format(
-            t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or ()), _day_html(answer), notes_html,
+            t("UI-ANSWER"), _text_html(text, _answer_value(answer, "amounts", ()) or (), _one_measure(source)), _day_html(answer), notes_html,
             '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config))
         kind = "result"
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}</div></article>'.format(

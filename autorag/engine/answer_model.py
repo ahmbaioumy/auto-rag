@@ -141,6 +141,33 @@ def field_spellings(pack: Mapping[str, Any], field: str) -> set[str]:
     return spelled - {""}
 
 
+def pack_fits(pack: Mapping[str, Any], snapshot: discovery.Snapshot, share: float) -> bool:
+    """Whether the database names enough of the pack's fields: below `share` the pack is about something else and is not used."""
+    fields = pack.get("standard_fields") or {}
+    if not fields:
+        return True
+    names = {_norm(c.name) for t in snapshot.tables for c in t.columns}
+    named = sum(1 for field in fields if field_spellings(pack, str(field)) & names)
+    return named >= share * len(fields)
+
+
+def doubtful_bindings(pack: Mapping[str, Any], snapshot: discovery.Snapshot, bindings: Mapping[str, str]) -> set[str]:
+    """Fields whose proposed column ("table.column") lacks one of the three kinds of evidence: its NAME is a spelling of the
+    field, its TYPE fits, and its VALUES were checked, are of one kind and are not all the same. Never accepted in one click."""
+    columns = {f"{physical_name(snapshot.dialect, t.schema_name, t.name)}.{c.name}": c for t in snapshot.tables for c in t.columns}
+    out = set()
+    for field, place in bindings.items():
+        info = columns.get(place)
+        meta = (pack.get("standard_fields") or {}).get(field)
+        sure = (info is not None and _norm(info.name) in field_spellings(pack, field)
+                and _type_fits(meta if isinstance(meta, Mapping) else {}, info.type_name)
+                and info.checked and not info.type_inference_mixed
+                and (info.distinct_count is None or info.distinct_count > 1))
+        if not sure:
+            out.add(field)
+    return out
+
+
 def name_score(spelled: Collection[str], column: str) -> int:
     """How strongly a column name matches a field: `EXACT_NAME` for one of its spellings, else the number of shared words."""
     own = _norm(column)

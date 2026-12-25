@@ -51,6 +51,17 @@ def configured_entry(cfg: EngineConfig, svc: ConfigService | None = None) -> Map
     return limited[0] if limited else None
 
 
+def assigned_pack(cfg: EngineConfig, svc: ConfigService, pack: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """The pack for the database in use: a pack named in `knowledge.active_domain_pack` counts only for the database the admin
+    assigned it to (`domain_pack` of its connection), never for another one. No name in the settings = the pack as given."""
+    name = str(cfg.get("knowledge.active_domain_pack") or "")
+    if name:
+        entry = configured_entry(cfg, svc)
+        if entry is None or str(entry.get("domain_pack") or "") != name:
+            return {}
+    return pack or {}
+
+
 def source_id_of(entry: Mapping[str, Any]) -> str:
     return str(entry.get("id") or entry.get("name") or entry.get("database"))
 

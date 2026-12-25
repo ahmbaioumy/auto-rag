@@ -332,8 +332,9 @@ class GenerationModels:
 
     def _catalogue(self, model: mg.Model, fingerprint: str | None, pending: Collection[str] | Mapping[str, str] = (),
                    hidden: Sequence[str] | None = None, checked_at: str = "", generated: Sequence[Any] = (),
-                   group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = ()) -> ae.Catalogue:
-        return build_catalogue(config_service=self._service, pack=self._pack, model=model, source_id=self._source_id,
+                   group_words: Mapping[str, Sequence[str]] | None = None, kept_paths: Sequence[tuple[str, str]] = (),
+                   pack: Mapping[str, Any] | None = None) -> ae.Catalogue:
+        return build_catalogue(config_service=self._service, pack=self._pack if pack is None else pack, model=model, source_id=self._source_id,
                                connector=self._connector, gate=self._gate, hidden_names=self._hidden if hidden is None else hidden,
                                members=self._members, audit=self._audit, fingerprint=fingerprint, pending_fields=pending,
                                proof_checked_at=checked_at, generated=generated, group_words=group_words, kept_paths=kept_paths)
@@ -389,14 +390,16 @@ class GenerationModels:
             else:
                 classes = am.classes_from_column_info(snapshot)  # older generation without a G5 structure
             stored = (*sr.confirmations(accepted), *kb.confirmations_from_items(items))  # admin items win over passed-in ones
+            fits = am.pack_fits(self._pack, snapshot, float(self._service.engine_setting("generated_measures", "pack_min_fit")))
+            pack = self._pack if fits else {}
             proof = kb.read_proof(self._store, generation)
-            build = am.build_answer_model(items, snapshot, classes, self._pack, (*self._confirmations, *stored),
+            build = am.build_answer_model(items, snapshot, classes, pack, (*self._confirmations, *stored),
                                           config_service=self._service, hidden_names=hidden, proof=proof,
                                           confirm_groups=self._confirm_groups)
             measured = proof.measured_on if proof is not None and isinstance(proof.measured_on, Mapping) else {}
             catalogue = self._catalogue(build.model, build.fingerprint, sr.pending_places(review, accepted), hidden=hidden,
                                         checked_at=str(measured.get("at", "") or ""), generated=build.generated,
-                                        group_words=build.group_words, kept_paths=build.kept_paths)
+                                        group_words=build.group_words, kept_paths=build.kept_paths, pack=pack)
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
             self._memo[key] = catalogue
