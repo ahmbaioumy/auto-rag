@@ -7,8 +7,9 @@ The allow-list is closed: any node not named here is refused with a single-token
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 import sqlglot
 from sqlglot import exp
@@ -29,8 +30,8 @@ REASON_PARAMETER_REFERENCE = "PARAMETER_REFERENCE"
 _FORMULA_LABEL_KEY = "MSG-KNW-FORMULA-LABEL"
 _NODE_DISTINCT = "DISTINCT"
 _NODE_BRANCH = "BRANCH"
-_BRANCH_NODE = exp.Case
-_BRANCH_KEYWORD = _BRANCH_NODE.key.upper()
+BRANCH_NODE = exp.Case
+_BRANCH_KEYWORD = BRANCH_NODE.key.upper()
 REASON_QUALIFIED_NAME = "QUALIFIED_NAME"
 REASON_QUOTED_IDENTIFIER = "QUOTED_IDENTIFIER"
 REASON_COMPARISON_OUTSIDE_PREDICATE = "COMPARISON_OUTSIDE_PREDICATE"
@@ -195,8 +196,17 @@ def normalized_formula_text(tree: dict[str, Any] | None) -> str:
     return ""
 
 
+def _is_number(value: object) -> bool:
+    """Only a finite int or float (never bool or text) may be written into a formula."""
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 class _Walker:
-    def __init__(self, measures: frozenset[str], dimensions: frozenset[str], parameters: frozenset[str], allowed: frozenset[str]) -> None:
+    def __init__(
+        self, measures: frozenset[str], dimensions: frozenset[str], parameters: frozenset[str], allowed: frozenset[str],
+        values: Mapping[str, int | float] | None = None,
+    ) -> None:
+        self.values = dict(values or {})
         self.measures = measures
         self.dimensions = dimensions
         self.parameters = parameters
@@ -231,6 +241,9 @@ class _Walker:
                 raise _Refuse(REASON_DIMENSION_OUTSIDE_PREDICATE, name)
             self.refs.add(name)
             return {"t": "col", "n": name}
+        if name in self.parameters and _is_number(self.values.get(name)):
+            text = repr(self.values[name])
+            return {"t": "num", "v": text, "k": "dec" if any(mark in text for mark in _DECIMAL_MARKS) else "int"}
         if name in self.parameters:
             raise _Refuse(REASON_PARAMETER_REFERENCE, name)
         raise _Refuse(REASON_UNKNOWN_IDENTIFIER, name)
@@ -288,7 +301,7 @@ class _Walker:
             if kind not in exp.DataType.NUMERIC_TYPES:
                 raise _Refuse(REASON_CAST_NOT_NUMERIC, str(getattr(kind, "value", kind)))
             return {"t": "fn", "n": _CAST, "a": [self.expr(node.this, **kw)], "to": str(getattr(kind, "value", kind)), "ty": target.sql()}
-        if isinstance(node, _BRANCH_NODE):
+        if isinstance(node, BRANCH_NODE):
             return self.branch(node, **kw)
         if isinstance(node, exp.Func):
             raise _Refuse(REASON_FUNCTION_NOT_ALLOWED, node.sql_name())
@@ -377,6 +390,7 @@ def check_formula(
     where: str | None = None,
     config: EngineConfig | None = None,
     parameters: Iterable[str] = (),
+    parameter_values: Mapping[str, int | float] | None = None,
 ) -> FormulaCheck:
     cfg = config or _default_config()
     use_dialect = dialect or cfg.get(_FN_DIALECT)
@@ -384,7 +398,7 @@ def check_formula(
         raise ValueError(get_message("MSG-KNW-20"))
     allowed = resolve_allowed_functions(cfg, None, allowed_functions if allowed_functions is not None else None)
     version = sqlglot.__version__
-    walker = _Walker(frozenset(measures), frozenset(dimensions), frozenset(parameters), allowed)
+    walker = _Walker(frozenset(measures), frozenset(dimensions), frozenset(parameters), allowed, parameter_values)
     subject: str | None = None
     try:
         if not text or not text.strip():
