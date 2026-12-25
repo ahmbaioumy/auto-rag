@@ -359,6 +359,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "thoughts": str(_answer_value(answer, "thoughts", "") or ""),
         "thoughts_note": str(_answer_value(answer, "thoughts_note", "") or ""),
         "ai_steps": int(_answer_value(answer, "ai_steps", 0) or 0),
+        "ai_model": str(_answer_value(answer, "ai_model", "") or ""),
     }
 
 
@@ -1060,6 +1061,13 @@ def _thoughts_html(answer: Any, config: Any) -> str:
     return "".join(parts)
 
 
+def _answered_with(answer: Any, config: Any) -> str:
+    if not int(_answer_value(answer, "ai_steps", 0) or 0):
+        return _text(config, "UI-ANSWERED-WITHOUT-AI")
+    name = str(_answer_value(answer, "ai_model", "") or "")
+    return _text(config, "UI-ANSWERED-WITH-AI", model=name or _text(config, "UI-ADMIN-MODEL-COMPANY"))
+
+
 def _day_html(answer: Any) -> str:
     """The warning that a number is not today's figure: one sentence right at the number and again in "how I got this"."""
     sentence = str(_answer_value(answer, "day_notice", "") or "")
@@ -1092,6 +1100,7 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
     if inner and notes:  # "I read ... as ..." belongs to how the number was got (askback3)
         inner += "<ul>{}</ul>".format(notes)
     inner = _day_html(answer) + inner if inner else inner
+    inner += "<p>{}</p>".format(_escape(_answered_with(answer, config)))  # every answer says which path answered
     if inner:
         card += '<details><summary>{}</summary>{}</details>'.format(t("UI-WHY"), inner)
     return card

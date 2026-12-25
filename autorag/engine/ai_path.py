@@ -121,6 +121,7 @@ class AiOutcome:
     thoughts: str
     thoughts_left_out: bool
     level: str
+    model: str = ""  # the name of the model that led ("How I got this")
 
 
 class _CancelProxy:
@@ -173,6 +174,15 @@ class AiRunner:
         if not self.enabled():
             return WHY_OFF
         return "" if self.ready_adapter() is not None else WHY_NO_MODEL
+
+    def model_state(self) -> tuple[str, str]:
+        """(the model service's state id, the model's name); ("", "") when the service can not tell."""
+        reader = getattr(self._models, "state", None)
+        try:
+            state, name = reader() if callable(reader) else ("", "")
+        except Exception:
+            return "", ""
+        return str(state), str(name)
 
     # ---- cancel ---------------------------------------------------------------------------------------------------------
 
@@ -250,7 +260,7 @@ class AiRunner:
                 self._keep_pending(principal_id, conversation_id, original, result.clarification_choices)
             elif result.answer.message_id:
                 return None, WHY_NO_SAFE
-            return AiOutcome(result, result.thoughts, result.thoughts_left_out, level), ""
+            return AiOutcome(result, result.thoughts, result.thoughts_left_out, level, self.model_state()[1]), ""
         finally:
             with self._turn:
                 if ticket in self._line:

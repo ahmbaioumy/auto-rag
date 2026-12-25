@@ -222,6 +222,7 @@ class Answer:
     thoughts: str = field(default="", compare=False, repr=False)
     thoughts_note: str = ""
     ai_steps: int = 0  # how many steps the AI took ("How I got this"); 0 = the calculated path answered
+    ai_model: str = ""  # the model that led, by name ("How I got this"); "" = no AI, or a company server
 
 
 @dataclass(frozen=True)
@@ -611,7 +612,7 @@ class AnswerEngine:
         hidden = self._hidden()
         if thoughts and (km.find_restricted(thoughts, hidden) or self._gate.mask_output(thoughts, hidden_names=hidden) != thoughts):
             thoughts, left_out = "", True
-        return replace(out, thoughts=thoughts, ai_steps=int(result.steps),
+        return replace(out, thoughts=thoughts, ai_steps=int(result.steps), ai_model=led.model,
                        thoughts_note=get_message(ai_reasons.THOUGHTS_LEFT_OUT) if left_out else "")
 
     @staticmethod

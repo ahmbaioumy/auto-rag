@@ -687,6 +687,31 @@ class CoreParityMore(unittest.TestCase):
         self.assertIn("31", led.text, (led.text, led.scope, led.message_id))
 
 
+class SaidWhichPath(unittest.TestCase):
+    """PM 25 Dec: "How I got this" says with which model or without AI; the status page says the true state of the model."""
+
+    def test_how_i_got_this_names_the_model_or_says_without_ai(self) -> None:
+        from autorag.ui import server
+
+        config = ConfigService()
+        stored = lambda answer: server._released_answer(answer, config)  # noqa: E731, SLF001 - what a reload renders
+        led = stored({"text": "1", "ai_steps": 2, "ai_model": "small-model"})
+        for answer, sentence in ((led, "Answered with AI: small-model"), (stored({"text": "1"}), "Answered without AI")):
+            self.assertIn(sentence, server._answer_html("q", answer, config))  # noqa: SLF001
+
+    def test_the_status_page_says_the_true_model_state(self) -> None:
+        from autorag import app_main
+        from autorag.ui import server
+
+        config = ConfigService()
+        text = lambda key, **values: server._text(config, key, **values)  # noqa: E731, SLF001
+        for state, switched_on, words in (("", True, "No AI model chosen"), ("not_chosen", True, "No AI model chosen"),
+                                          ("starting", True, "starting"), ("failed", True, "failed"),
+                                          ("ready", True, "ready: small-model"), ("ready", False, "switched off")):
+            shown = app_main.AppStatus(None, None, text, lambda: (state, "small-model", switched_on))._model_text()  # noqa: SLF001
+            self.assertIn(words, shown, (state, switched_on))
+
+
 class CoreStockParity(unittest.TestCase):
     """onecore-ci: stock coverage and stock by date through a loop tool, on the data of the calculated path's own tests."""
 

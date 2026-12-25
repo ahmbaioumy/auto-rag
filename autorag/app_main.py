@@ -223,6 +223,13 @@ class Answers:
         except Exception:
             return ai_reasons.WHY_NO_MODEL
 
+    def model_state(self) -> tuple[str, str, bool]:
+        """(model state id, model name, the switch "AI answers questions"), for the status page."""
+        runner = self._ai
+        if runner is None:
+            return "", "", False
+        return (*runner.model_state(), bool(runner.enabled()))
+
     def thinking_choice(self) -> tuple[bool, str, str]:
         """(users may choose, admin level, highest level), read fresh (W3)."""
         runner = self._ai
@@ -520,8 +527,18 @@ def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore
 class AppStatus:
     """The status page: engine and answer service state, and per source the last reading time of the active generation."""
 
-    def __init__(self, store: KnowledgeStore, source: kb.KnowledgeSource | None, text: Callable[[str], str]) -> None:
+    def __init__(self, store: KnowledgeStore, source: kb.KnowledgeSource | None, text: Callable[..., str],
+                 model: Callable[[], tuple[str, str, bool]] | None = None) -> None:
         self._store, self._source, self._text = store, source, text
+        self._model = model
+
+    def _model_text(self) -> str:
+        """The true state of the model now (never a fixed "connected")."""
+        state, name, switched_on = self._model() if self._model is not None else ("", "", False)
+        # the model service's own state ids
+        key = {"ready": "UI-MODEL-AI-READY" if switched_on else "UI-MODEL-AI-OFF", "starting": "UI-MODEL-AI-STARTING",
+               "failed": "UI-MODEL-AI-FAILED"}.get(state, "UI-MODEL-AI-NOT-CHOSEN")
+        return self._text(key, model=name or self._text("UI-ADMIN-MODEL-COMPANY"))
 
     def set_source(self, source: kb.KnowledgeSource | None) -> None:
         self._source = source
@@ -539,7 +556,7 @@ class AppStatus:
             sources.append({"source": sid, "health": self._text("UI-ENGINE-READY") if sid in read_times else unknown,
                             "last_reading_time": read_times.get(sid, unknown)})
         return {"engine": self._text("UI-ENGINE-READY") if generation is not None else unknown,
-                "model": self._text("UI-MODEL-READY"), "sources": sources}
+                "model": self._model_text(), "sources": sources}
 
 
 class WebServer:
@@ -549,7 +566,9 @@ class WebServer:
         from autorag.ui import server as web  # late import: app_main itself needs no web framework
 
         self._web, self._parts = web, parts
-        status = AppStatus(parts.store, parts.source, lambda key: web._text(parts.config_service, key))  # noqa: SLF001
+        status = AppStatus(parts.store, parts.source,
+                           lambda key, **values: web._text(parts.config_service, key, **values),  # noqa: SLF001
+                           parts.answers.model_state)
         from autorag.ui.sources_pages import SourcesController
 
         def source_ready(source: kb.KnowledgeSource) -> None:

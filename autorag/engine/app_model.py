@@ -344,6 +344,12 @@ class AppModelService:
         with self._lock:
             return None if self._state == "failed" else self._active_adapter  # "failed": this module's own state id, a technical constant
 
+    def state(self) -> tuple[str, str]:
+        """(this module's state id, the chosen model file's name without ending; "" for a company server or no choice)."""
+        with self._lock:
+            chosen = str(self._choice.get("model_file", ""))
+            return self._state, Path(chosen).stem if chosen else ""
+
     def model_file_path(self, name: str) -> Path:
         clean_name = Path(name).name
         return self.data_dir / str(self._setting("model_folder")) / clean_name
