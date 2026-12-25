@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-sources-2-2 (from app-sources 0824305431078b8c613cb22ae9b8365bae29a2e7)
+ALL
