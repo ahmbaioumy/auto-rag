@@ -327,11 +327,18 @@ class _Renderer:
             return _el("p", self.t("MSG-REP-REL-nothing"))
         return self.listed([(e.trust_level, self.relationship_item(e)) for e in self.edges])
 
+    def question_reasons(self, e: JoinEdge) -> list[str]:
+        """What the owner is asked for: the label's own action, and (R24) that the search stopped early, both when both are true."""
+        reasons = [e.trust_level] if e.trust_level in {str(x) for x in self.r("question_labels")} else []
+        if _unfinished_route_search(e):
+            reasons.append("route_search_stopped")
+        return reasons or [e.trust_level]
+
     def question_item(self, e: JoinEdge) -> str:
         body = (
             _el("div", _el("strong", self.edge_line(e)) + " " + _el("span", self.t(f"MSG-REP-LABEL-{e.trust_level}"), "tag"))
             + _el("div", html_text(e.status_text))
-            + _el("div", self.t("MSG-REP-Q-action-route_search_stopped" if _unfinished_route_search(e) and e.trust_level not in {str(x) for x in self.r("question_labels")} else f"MSG-REP-Q-action-{e.trust_level}"), "muted")
+            + "".join(_el("div", self.t(f"MSG-REP-Q-action-{reason}"), "muted") for reason in self.question_reasons(e))
         )
         return _el("li", body, f"q q-{e.trust_level}")
 

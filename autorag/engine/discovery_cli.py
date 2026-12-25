@@ -74,7 +74,7 @@ def _say(out: TextIO, text: str) -> None:
 def _done(out: TextIO, svc: ConfigService, files: ReportFiles) -> int:
     if files.outside_protected_folder:  # the app's own text file: the kit has no such text
         texts = ConfigService(strings_path=str(svc.engine_setting("discovery_report", "app_strings_file")))
-        _say(out, texts.get_message("MSG-SEM-106", folder=files.json_path.parent))
+        _say(sys.stderr, texts.get_message("MSG-SEM-106", folder=files.json_path.parent))  # a warning: never in the result
     _say(
         out,
         svc.get_message(
