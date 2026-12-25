@@ -1978,7 +1978,7 @@ class AnswerEngine:
             failed, notes = mg.check_result(built.decision, raw)
             if failed is not None:
                 link = failed.link
-                child_table, parent_table = ("the source", "the parent table") if link.private else (link.child_table, link.parent_table)
+                child_table, parent_table = (get_message("MSG-SEM-108"), get_message("MSG-SEM-109")) if link.private else (link.child_table, link.parent_table)
                 missing = "" if link.private else f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
                 text = get_message(
                     mg.MSG_LINK_UNCONFIRMED, metric=spec.name or spec.metric_id, other=parent_table,

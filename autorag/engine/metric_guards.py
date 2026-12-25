@@ -1050,7 +1050,7 @@ def _result_checks(world: _World, request: Request, blocks: list[_Block], ast: A
                 .group_by(exp.column(link.parent_column, table=world.alias_of(link.parent_table)))
                 .having(exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1)))
             )
-            guard = exp.Case(ifs=[exp.If(this=exp.Exists(this=twice), true=exp.Literal.number(1))], default=exp.Literal.number(0))
+            guard = exp.If(this=exp.Exists(this=twice), true=exp.Literal.number(1), false=exp.Literal.number(0))
             checks.append(Check(MEASURED_KEY_DUPLICATE_PREFIX + suffix, CHECK_DUPLICATE, link))
             select = select.select(exp.alias_(guard, checks[-1].column))
         if link.coverage:

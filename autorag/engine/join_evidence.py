@@ -19,6 +19,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from enum import IntEnum, auto
 from typing import Any
 
 import sqlglot
@@ -41,6 +42,8 @@ _QUESTION_LABELS = (INFERRED, CORROBORATION, AMBIGUOUS)
 
 _IDENT_STRIP = '[]"`'
 _NOT_NULL = " ".join(("IS", "NOT", "NULL"))
+_DIGITS = "0123456789"  # the characters of a number written as text
+_DECLARED_EVIDENCE = "declared"
 _HIDDEN_BY_VALUES = ("digit_run", "too_few_values")  # hidden for how the values look, not for what the column is named
 _KEY_SUFFIXES = ("_id", "_key")
 _TOLERATED = "orphans_tolerated"
@@ -103,7 +106,7 @@ class JoinEvidence(BaseModel):
     edges: list[JoinEdge] = Field(default_factory=list)
     blind_spots: list[JoinBlindSpot] = Field(default_factory=list)
     question_groups: list[dict[str, Any]] = Field(default_factory=list)
-    question_group_limit: int = 100
+    question_group_limit: int | None = None
     further: list[dict[str, Any]] = Field(default_factory=list)  # "Show more": never used, one entry per child column
     dropped_candidates: int = 0
     queries_used: int = 0
@@ -223,8 +226,8 @@ def profile_sql(dialect: str, ref: str, columns: Sequence[tuple[str, bool] | tup
         if with_range:
             parts.append(f", MIN({q}) AS lo{i}, MAX({q}) AS hi{i}")
         if with_digits:
-            valid = f"{q} <> '' AND TRIM({q}, '0123456789') = ''" if dialect == "sqlite" else f"{q} <> '' AND {q} NOT LIKE '%[^0-9]%' AND TRY_CONVERT(BIGINT, {q}) IS NOT NULL"
-            parts.append(f", SUM(CASE WHEN {valid} THEN 1 ELSE 0 END) AS n{i}")
+            plain = exp.If(this=_plain_digits(dialect, q), true=exp.Literal.number(1), false=exp.Literal.number(0))
+            parts.append(f", {exp.Sum(this=plain).sql(dialect=dialect)} AS n{i}")
     return f"SELECT COUNT(*) AS n{''.join(parts)} FROM {ref}"
 
 
@@ -237,16 +240,23 @@ def _table_node(dialect: str, table: tuple[str, str], alias: str) -> exp.Express
     return exp.table_(name, db=None if dialect == "sqlite" and schema == "main" else schema, quoted=True, alias=alias)
 
 
+def _plain_digits(dialect: str, text_sql: str) -> exp.Expression:
+    """The condition "this text is a plain digit string", as the dialect can say it."""
+    value, empty = exp.var(text_sql), exp.Literal.string("")
+    filled = exp.NEQ(this=value, expression=empty)
+    if dialect == "sqlite":
+        rest = exp.Anonymous(this="TRIM", expressions=[value.copy(), exp.Literal.string(_DIGITS)])
+        return exp.and_(filled, exp.EQ(this=rest, expression=empty.copy()))
+    other = exp.Literal.string(f"%[^{_DIGITS[0]}-{_DIGITS[-1]}]%")
+    number = exp.Anonymous(this="TRY_CONVERT", expressions=[exp.var("BIGINT"), value.copy()])
+    return exp.and_(filled, exp.Not(this=exp.Like(this=value.copy(), expression=other)),
+                    exp.Not(this=exp.Is(this=number, expression=exp.Null())))
+
+
 def _digits_as_number(dialect: str, value: exp.Expression) -> tuple[exp.Expression, exp.Expression]:
     """(is a plain digit string, the number it stands for) for a text key compared with a number key."""
-    text_sql = value.sql(dialect=dialect)
-    valid = (
-        f"{text_sql} <> '' AND TRIM({text_sql}, '0123456789') = ''"
-        if dialect == "sqlite"
-        else f"{text_sql} <> '' AND {text_sql} NOT LIKE '%[^0-9]%' AND TRY_CONVERT(BIGINT, {text_sql}) IS NOT NULL"
-    )
     number = exp.Cast if dialect == "sqlite" else exp.TryCast
-    return exp.condition(valid, dialect=dialect), number(this=value.copy(), to=exp.DataType.build("BIGINT"))
+    return _plain_digits(dialect, value.sql(dialect=dialect)), number(this=value.copy(), to=exp.DataType.build("BIGINT"))
 
 
 def orphan_batch_sql(
@@ -330,7 +340,7 @@ def _norm(name: str) -> str:
 
 
 def _plural(name: str) -> str:
-    if name.endswith("y") and len(name) > 1 and name[-2] not in "aeiou":
+    if name.endswith("y") and len(name) > 1 and name[:-1][-1] not in "aeiou":
         return name[:-1] + "ies"
     if name.endswith(("s", "x", "z", "ch", "sh")):
         return name + "es"
@@ -339,9 +349,9 @@ def _plural(name: str) -> str:
 
 def _singular(name: str) -> str:
     if name.endswith("ies") and len(name) > 3:
-        return name[:-3] + "y"
+        return name.removesuffix("ies") + "y"
     if name.endswith("es") and len(name) > 2:
-        return name[:-2]
+        return name.removesuffix("es")
     if name.endswith("s") and not name.endswith("ss") and len(name) > 1:
         return name[:-1]
     return name
@@ -352,21 +362,35 @@ def _table_forms(name: str) -> set[str]:
     return {normalized, _plural(normalized), _singular(normalized)}
 
 
+class _Naming(IntEnum):
+    """How closely a column name points at a table: a rank of kinds of match (the lower the closer), not an amount."""
+    SAME_KEY = 0
+    KEY_WITH_ID = 1
+    TABLE = 2
+    TABLE_WITH_ID = auto()
+    OWN_TABLE_ID = auto()
+    OTHER = auto()
+    NONE = auto()
+
+
+_TABLE_NAMED = frozenset({_Naming.TABLE.value, _Naming.TABLE_WITH_ID.value, _Naming.OWN_TABLE_ID.value})
+
+
 def table_name_score(child_column: str, parent_table: str) -> int | None:
     child = _norm(child_column)
     table = _norm(parent_table)
     forms = _table_forms(table)
     if child == table:
-        return 2
+        return _Naming.TABLE.value
     if child in forms:
-        return 2
-    if child.endswith("_id") and child[:-3] in forms:
-        return 3
+        return _Naming.TABLE.value
+    if child.endswith("_id") and child.removesuffix("_id") in forms:
+        return _Naming.TABLE_WITH_ID.value
     if child == table + "_id":
-        return 4
+        return _Naming.OWN_TABLE_ID.value
     weak = any(child.endswith(suffix) and child[: -len(suffix)] in forms for suffix in ("_key", "_no", "_ref"))
     if weak or (child.startswith("link_to_") and child.removeprefix("link_to_") in forms):
-        return 5
+        return _Naming.OTHER.value
     return None
 
 
@@ -388,23 +412,23 @@ def name_score(child_column: str, parent_table: str, parent_key: str) -> int | N
     if child == key and child in {"id", "code"} and child != table:
         return None
     if key in {"id", "code"} and child in table_forms:
-        return 5
+        return _Naming.OTHER.value
     table_score = table_name_score(child_column, table)
     if table_score is not None:
         return table_score
     if child == key:
-        return 0
-    if child.endswith("_id") and child[:-3] == key:
-        return 1
+        return _Naming.SAME_KEY.value
+    if child.endswith("_id") and child.removesuffix("_id") == key:
+        return _Naming.KEY_WITH_ID.value
     if child == table:
-        return 2
+        return _Naming.TABLE.value
     if key not in {"id", "code"} and child.endswith("_" + key):
-        return 5
+        return _Naming.OTHER.value
     if any(child.endswith("_" + form + "_id") for form in table_forms):
-        return 5
+        return _Naming.OTHER.value
     table_tail = table.rsplit("_", 1)[-1]
     if table_tail and child.startswith(table_tail + "_") and child.endswith("_id"):
-        return 5
+        return _Naming.OTHER.value
     return None
 
 
@@ -720,7 +744,7 @@ class _Joiner:
                         continue
                 if ((cs, ct, cc) in counted_only or (ps, pt, pc) in counted_only) and name_score(cc, pt, pc) is None:
                     continue
-                if pk is None and (self_reference or table_name_score(cc, pt) not in {2, 3, 4}):
+                if pk is None and (self_reference or table_name_score(cc, pt) not in _TABLE_NAMED):
                     continue
                 if (cs, ct, cc, ps, pt, pc) in composite_pairs:
                     continue
@@ -952,7 +976,7 @@ class _Joiner:
             self.col_info(s_, t_, c_) is not None and self.col_info(s_, t_, c_).sensitive_reason == "name"  # type: ignore[union-attr]
             for s_, t_, c_ in ((p.child_schema, p.child_table, p.child_cols[0]), (p.parent_schema, p.parent_table, p.parent_cols[0]))
         ):
-            chance_p = 1.0
+            chance_p = float(1)
         if not multi and not counted_only and c_fam is not None and c_fam == k_fam and inclusion > self.reject_max and domain:
             if c_stat.distinct > domain:
                 chance_p = float(1)
@@ -1186,7 +1210,7 @@ class _Joiner:
             if len(plausible) > 1:
                 table_named = [
                     edge for edge in plausible
-                    if table_name_score(edge.from_cols[0], edge.to_table) in {2, 3, 4}
+                    if table_name_score(edge.from_cols[0], edge.to_table) in _TABLE_NAMED
                 ]
                 if len(table_named) == 1:
                     home = table_named[0]
@@ -1198,13 +1222,13 @@ class _Joiner:
                             edge.trust_level = REJECTED
                             edge.status_text = self.msg(f"MSG-JOIN-STATUS-{REJECTED}")
                             edge.corroboration_flags.append(_HOME_TABLE)
-                            edge.evidence.append(Evidence(kind="home_table", ok=False, detail=f"same key, table {home.to_table} is its home"))
+                            edge.evidence.append(Evidence(kind="home_table", ok=False, detail=self.msg("MSG-JOIN-HOME-TABLE", table=home.to_table)))
                             kept.append(edge)
                             dropped += 1
                         plausible = [home]
             strong_table_parents = [
                 edge for edge in plausible
-                if table_name_score(edge.from_cols[0], edge.to_table) in {2, 3, 4}
+                if table_name_score(edge.from_cols[0], edge.to_table) in _TABLE_NAMED
                 and edge.unique_parent_key and edge.orphan_rows == 0
                 and edge.child_distinct is not None and edge.child_distinct >= self.min_child_values
             ]
@@ -1228,7 +1252,7 @@ class _Joiner:
                     question.evidence.append(Evidence(kind="candidate_count", count=len(unnamed_candidates), ok=False))
             if len(plausible) > 1:
                 plausible.sort(key=lambda e: (
-                    0 if "declared_fk" in e.sources else next((ev.count if isinstance(ev.count, int) else 9 for ev in reversed(e.evidence) if ev.kind == "name_match"), 9),
+                    0 if "declared_fk" in e.sources else next((ev.count if isinstance(ev.count, int) else _Naming.NONE.value for ev in reversed(e.evidence) if ev.kind == "name_match"), _Naming.NONE.value),
                     -(e.inclusion or 0), e.to_schema, e.to_table, e.to_cols,
                 ))
                 for edge in plausible:
@@ -1238,7 +1262,7 @@ class _Joiner:
                 edge = plausible[0]
                 score = name_score(edge.from_cols[0], edge.to_table, edge.to_cols[0])
                 view_match = "view_sql" in edge.sources
-                strong_name = score in {2, 3, 4}
+                strong_name = score in _TABLE_NAMED
                 domain_ok = edge.key_domain is not None and edge.key_domain >= self.min_domain
                 chance_ok = edge.chance_p is not None and edge.chance_p <= self.alpha
                 parent_stat = self.stats.get((edge.to_schema, edge.to_table, edge.to_cols[0]))
@@ -1295,7 +1319,7 @@ class _Joiner:
             edge.accepted = False
             edge.dropped = True
             edge.corroboration_flags.append(_NOT_ASKED)
-            edge.evidence.append(Evidence(kind="not_asked", ok=False, detail="no name/view evidence and generic key or failed domain/chance/inclusion"))
+            edge.evidence.append(Evidence(kind="not_asked", ok=False, detail=self.msg("MSG-JOIN-NOT-ASKED")))
             kept.append(edge)
         return len(edges)
 
@@ -1342,7 +1366,7 @@ class _Joiner:
             status_text=self.msg(f"MSG-JOIN-STATUS-{INFERRED}"), sources=["declared_fk"],
             corroboration_flags=[reason], evidence=[
                 Evidence(kind="declared_fk", ok=False), Evidence(kind=reason, ok=False),
-                *([Evidence(kind="parent_key", ok=True, detail="declared")] if parent_key else []),
+                *([Evidence(kind="parent_key", ok=True, detail=_DECLARED_EVIDENCE)] if parent_key else []),
             ],
         )
 
@@ -1355,7 +1379,7 @@ class _Joiner:
         ), None)
         if measured is None or measured.inclusion is None or measured.checked_rows <= 0:
             return None
-        return measured.inclusion == 1.0 and measured.orphan_rows == 0
+        return measured.inclusion == float(1) and measured.orphan_rows == 0
 
     def record_name_evidence(self, edge: JoinEdge, score: int | None, view_match: bool) -> None:
         if any(ev.kind == "name_match" for ev in edge.evidence):
@@ -1773,7 +1797,7 @@ class _Joiner:
         for (schema, table, child_cols), members in ambiguous.items():
             members.sort(key=lambda e: (
                 0 if "declared_fk" in e.sources else 1,
-                next((ev.count if isinstance(ev.count, int) else 9 for ev in reversed(e.evidence) if ev.kind == "name_match"), 9),
+                next((ev.count if isinstance(ev.count, int) else _Naming.NONE.value for ev in reversed(e.evidence) if ev.kind == "name_match"), _Naming.NONE.value),
                 -ranks[e.rel_id], e.to_schema, e.to_table, e.to_cols,
             ))
             child_columns = [{
