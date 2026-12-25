@@ -199,6 +199,9 @@ class AskBack:
         if confirmed:
             out = self._day_warned(state.asked, question, principal_id, out)
             out = self._noted(out, "confirmed", (("question", e._clean(question)),), NOTE_CONFIRMED)  # noqa: SLF001
+        if out.choices or getattr(out, "ai_steps", 0):  # ai-wire W2: the AI led (or asked itself): ask back never asks as well
+            state.in_row = 0
+            return out, call, audit
         text_instead = None
         if out.message_id is None and self._maybe_mistyped(question, out):  # a document quote for a mistyped figure name
             text_instead, out = out, self._list_reply(principal_id, question)

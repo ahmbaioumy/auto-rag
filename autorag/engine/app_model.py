@@ -329,6 +329,12 @@ class AppModelService:
         with self._lock:
             return self._active_adapter
 
+    def answering_adapter(self) -> Any:
+        """ai-wire W1: the tested adapter that may answer questions now, None while none is tested or the last one failed (a
+        candidate being tested keeps the last tested one, as `get_adapter`). Never waits for a start."""
+        with self._lock:
+            return None if self._state == "failed" else self._active_adapter
+
     def model_file_path(self, name: str) -> Path:
         clean_name = Path(name).name
         return self.data_dir / str(self._setting("model_folder")) / clean_name

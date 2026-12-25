@@ -124,3 +124,64 @@ answer:
     recommended: 5
     range: [4, 12]
     topic: "Answers"
+# ai-wire (PM order, 25 Dec 2026): the connection of the AI loop. Read fresh at every question (autorag/engine/ai_path.py).
+# The admin's choice of an `ai.*` entry is kept in the options file next to the settings file (same file as branch app-settings).
+ai:
+  answers_questions:
+    name: "AI answers questions"
+    default: true
+    recommended: true
+    range: [true, false]
+    topic: "AI model"
+    help: "On: the AI leads when a tested model is ready. Without a ready model the app answers as before and says why."
+  thinking:
+    name: "Thinking before answering"
+    default: "automatic"
+    recommended: "automatic"
+    range: ["automatic", "fast", "deep"]
+    topic: "AI model"
+  highest_level:
+    name: "Highest thinking level users may choose"
+    default: "deep"
+    recommended: "deep"
+    range: ["fast", "automatic", "deep"]
+    topic: "AI model"
+  users_may_change:
+    name: "Users may choose thinking and answer length"
+    default: false
+    recommended: false
+    range: [true, false]
+    topic: "AI model"
+  show_thoughts:
+    name: "Show the AI's thoughts (folded, marked not checked)"
+    default: true
+    recommended: true
+    range: [true, false]
+    topic: "AI model"
+  queue_limit:
+    name: "Questions that may wait for the AI"
+    default: 3
+    recommended: 3
+    range: [0, 20]
+    topic: "AI model"
+    help: "One question at a time per model; more waiting questions are answered without AI."
+  wait_seconds:
+    name: "Longest wait for the AI"
+    default: 30
+    recommended: 30
+    range: [1, 600]
+    topic: "AI model"
+  disconnect_check_seconds:
+    name: "How often the app checks that the page is still open"
+    default: 1
+    recommended: 1
+    range: [0.2, 10]
+    topic: "AI model"
+    advanced: true
+  options_file_suffix:
+    name: "Name ending of the file with the admin's AI choices"
+    default: ".options.yaml"
+    recommended: ".options.yaml"
+    range: "fixed: the file the settings page writes"
+    topic: "AI model"
+    advanced: true

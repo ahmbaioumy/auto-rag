@@ -29,6 +29,7 @@ from typing import Any, Callable, Collection, Mapping, Sequence
 import sqlglot
 from sqlglot import expressions as exp
 
+from autorag.engine import ai_reasons
 from autorag.engine import answer_router as ar
 from autorag.engine import ask_back
 from autorag.engine import answer_verifier as av
@@ -99,6 +100,7 @@ _NOTE_IDS = {
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
     "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
+    **ai_reasons.NOTE_IDS,  # ai-wire W1: the AI was not used, and why (one line)
 }
 # outcomes of a probe over the rows of the certified plan (n9 point 6): kept strictly apart, only _NO_ROWS may say "no data"
 _ROWS, _NO_ROWS, _NOT_CHECKABLE, _FOUND, _UNCLEAR = "rows", "no_rows", "not_checkable", "found", "unclear"
@@ -209,6 +211,11 @@ class Answer:
     note_texts: tuple[str, ...] = ()  # the notes as finished sentences (`note_sentences`), for numbers and refusals
     day_notice: str = ""  # MSG_OLD_DAY as a finished sentence, shown at the number itself; "" = no such warning
     choices: tuple[ask_back.Choice, ...] = ()  # OWN-28: the buttons of a question back (label shown, value sent)
+    # ai-wire W3: for the ASKING user's page only (closed fold-out "not checked"); never in the audit record, the cache or a
+    # release text. `thoughts_note` = the one sentence when the hidden-name check left the thoughts out.
+    thoughts: str = field(default="", compare=False, repr=False)
+    thoughts_note: str = ""
+    ai_steps: int = 0  # how many steps the AI took ("How I got this"); 0 = the calculated path answered
 
 
 @dataclass(frozen=True)
@@ -530,14 +537,29 @@ class AnswerEngine:
 
     def answer(self, question: str, principal_id: str, *, period: tuple[_dt.date, _dt.date] | None = None,
                filters: tuple[mg.Filter, ...] = (), draft: Draft | None = None, default_period: bool = False,
-               conversation_id: str = "") -> Answer:
+               conversation_id: str = "", ai: Any = None, without_ai: bool = False, thinking: str | None = None) -> Answer:
         """`default_period`: the period was chosen by the app, not asked for; the answer says so. `conversation_id`: where the
-        questions back of this user are remembered (OWN-28)."""
+        questions back of this user are remembered (OWN-28). `ai` (ai-wire): the app's `ai_path.AiRunner`; when it has a ready
+        model and the switch is On the AI loop answers on THIS engine, else (and when the loop gives no safe answer) the
+        calculated path below answers with one note why. Either way the answer leaves through the same exits and one record.
+        `without_ai`: the user chose "Answer without AI". `thinking`: the user's own level (counts only when allowed)."""
 
         self._tls.call = None
 
         def run(asked: str) -> tuple[Answer, _Call]:
-            return self._once(asked, principal_id, period, filters, draft, default_period)
+            if ai is None:
+                return self._once(asked, principal_id, period, filters, draft, default_period)
+            why = ai_reasons.WHY_WITHOUT if without_ai else ""
+            if not why:
+                call = self._tls.call = _Call()
+                outcome, why = ai.try_answer(self, asked, principal_id, conversation_id, call, user_level=thinking)
+                if outcome is not None:
+                    shown = self._ai_exits(asked, outcome)
+                    if not shown.message_id or shown.choices:
+                        return shown, call
+                    why = ai_reasons.WHY_NO_SAFE
+            out, call = self._once(asked, principal_id, period, filters, draft, default_period)
+            return self._ai_not_used(out, why), call
 
         try:
             try:
@@ -548,10 +570,35 @@ class AnswerEngine:
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
-            self._record(principal_id, out, call or _Call(), extra)
+            led = {"ai_led": True} if out.ai_steps else {}  # ai-wire: which path answered; the thoughts are never recorded
+            self._record(principal_id, out, call or _Call(), {**extra, **led})
             return out
         finally:
             self._tls.catalogue = None
+
+    def _ai_exits(self, question: str, outcome: Any) -> Answer:
+        """ai-wire W2: the loop's answer through the exits of `_once` (latest guard, wording, hidden names now), its own question
+        back as ask-back buttons, and the thoughts checked once more against the hidden names in force now (W3)."""
+        result = outcome.result
+        out = result.answer
+        if result.clarification_choices:
+            out = replace(out, choices=tuple(ask_back.Choice(c, c) for c in result.clarification_choices))
+        out = self._hidden_now_pass(self._worded(self._latest_guard(question, out)))
+        thoughts, left_out = outcome.thoughts, outcome.thoughts_left_out
+        hidden = self._hidden()
+        if thoughts and (km.find_restricted(thoughts, hidden) or self._gate.mask_output(thoughts, hidden_names=hidden) != thoughts):
+            thoughts, left_out = "", True
+        return replace(out, thoughts=thoughts, ai_steps=int(result.steps),
+                       thoughts_note=get_message(ai_reasons.THOUGHTS_LEFT_OUT) if left_out else "")
+
+    @staticmethod
+    def _ai_not_used(out: Answer, why: str) -> Answer:
+        """ai-wire W1: one line saying the AI was not used and why (no line when the admin switched it off)."""
+        kind = ai_reasons.KIND_OF.get(why)
+        if kind is None:
+            return out
+        notes = (*out.answer_notes, AnswerNote(kind, (), why))
+        return replace(out, answer_notes=notes, note_texts=note_sentences(notes))
 
     def _database_gone(self) -> bool:
         """Step C2: asked only after a failure; a probe that itself fails leaves the failure as it is."""

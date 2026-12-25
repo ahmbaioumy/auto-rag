@@ -207,6 +207,7 @@ class LoopResult:
     cells: tuple[lt.Cell, ...] = ()
     clarification_about: str = ""
     clarification_choices: tuple[str, ...] = ()
+    thoughts_left_out: bool = False  # ai-wire W3: there were thoughts, the hidden-name check took them out (one sentence instead)
 
 
 class ClarificationStore:
@@ -344,23 +345,10 @@ class AnswerLoop:
             raise ValueError("conversation_id")
         engine = self.e
         call = ae._Call()  # noqa: SLF001 - the engine's own per-answer record for its audit row
-        result = LoopResult(ae.Answer(KIND))
-        clarification = None
-        if clarification_choice is not None:
-            about = self._clarifications.take(principal_id, conversation_id, question)
-            if about is not None:
-                clarification = about, clarification_choice
         try:
             try:
-                engine._egress.ensure_healthy()  # noqa: SLF001
-                try:
-                    result = self._on_generation(question, principal_id, thinking, clarification, call)
-                except ae._Stop as stop:  # noqa: SLF001
-                    result = LoopResult(stop.answer)
-                result = replace(result, answer=engine._hidden_now_pass(engine._worded(result.answer)))  # noqa: SLF001
-                if result.clarification_about:
-                    self._clarifications.put(principal_id, conversation_id, question, result.clarification_about,
-                                             self._clarification_ttl)
+                result = self.run(question, principal_id, conversation_id, thinking=thinking,
+                                  clarification_choice=clarification_choice, call=call)
             except Exception as error:
                 engine._record_failure(principal_id, error, call)  # noqa: SLF001
                 raise
@@ -368,6 +356,30 @@ class AnswerLoop:
             return result
         finally:
             engine._tls.catalogue = None  # noqa: SLF001
+
+    def run(self, question: str, principal_id: str, conversation_id: str, *, thinking: str | None = None,
+            clarification_choice: str | None = None, call: Any = None) -> LoopResult:
+        """ai-wire W2: one loop answer WITHOUT the audit record: the caller (`AnswerEngine.answer`) records it with `call`, after
+        the same exits as every other answer. `answer` above is this plus the record (measuring runs and the loop tests)."""
+        if not conversation_id.strip():
+            raise ValueError("conversation_id")
+        engine = self.e
+        call = call if call is not None else ae._Call()  # noqa: SLF001
+        clarification = None
+        if clarification_choice is not None:
+            about = self._clarifications.take(principal_id, conversation_id, question)
+            if about is not None:
+                clarification = about, clarification_choice
+        engine._egress.ensure_healthy()  # noqa: SLF001
+        try:
+            result = self._on_generation(question, principal_id, thinking, clarification, call)
+        except ae._Stop as stop:  # noqa: SLF001
+            result = LoopResult(stop.answer)
+        result = replace(result, answer=engine._hidden_now_pass(engine._worded(result.answer)))  # noqa: SLF001
+        if result.clarification_about:
+            self._clarifications.put(principal_id, conversation_id, question, result.clarification_about,
+                                     self._clarification_ttl)
+        return result
 
     def _on_generation(self, question: str, principal_id: str, thinking: str | None,
                        clarification: tuple[str, str] | None = None, call: ae._Call | None = None) -> LoopResult:
@@ -405,7 +417,9 @@ class AnswerLoop:
         with fa.one_context():
             out, steps, thoughts, pending = self._loop(question, box, clarification)
         out = self._release(out, handoff, session)
-        return LoopResult(out, thoughts=self._thoughts(thoughts, box), thinking_level=level, steps=steps,
+        shown = self._thoughts(thoughts, box)
+        left_out = not shown and self.thinking is not None and self.thinking.show_thoughts and any(t.strip() for t in thoughts)
+        return LoopResult(out, thoughts=shown, thinking_level=level, steps=steps, thoughts_left_out=left_out,
                           cells=tuple(session.cells.values()),
                           clarification_about=pending[0] if pending else "",
                           clarification_choices=pending[1] if pending else ())
@@ -1328,7 +1342,7 @@ class AnswerLoop:
                        labels=tuple(mask(label) for label in out.labels),
                        evidence=tuple(mask(item) for item in out.evidence),
                        refused_words=tuple(word for word in out.refused_words if not km.find_restricted(word, hidden)),
-                       resources=resources)
+                       resources=resources, handoff=handoff)  # ai-wire W2: the app's release record compares this identity
 
     def _thoughts(self, thoughts: Sequence[str], box: lt.Toolbox) -> str:
         """LOOP-SPEC 9: the model's own notes for the fold-out, or "" when hidden by the admin, absent, or holding a hidden name or
