@@ -1,0 +1,2 @@
+# Snapshot file list for ci/join-columns-1 (from app-columns f6406eea5e13584e3cd843f47ac65fb25856fe9f)
+ALL
