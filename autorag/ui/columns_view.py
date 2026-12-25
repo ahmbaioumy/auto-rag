@@ -46,18 +46,17 @@ def default_choice(proposal: Any, stored: str) -> str:
     return proposal.proposal if proposal.certainty == gm.CLEAR and proposal.proposal else gm.HIDDEN
 
 
-def columns_section(data: Mapping[str, Any], t: Callable[..., str], csrf: str, *, time_types: frozenset[str],
+def columns_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: str, *, time_types: frozenset[str],
                     group_types: frozenset[str], search_from: int, search: str = "") -> str:
-    """`t` = catalogue text (not escaped)."""
+    """`t` = catalogue text (not escaped). `form_guard`: the hidden anti-forgery field every form carries (admin_pages._hidden)."""
     say = lambda key, **values: escape(t(key, **values))  # noqa: E731
-    token = '<input type="hidden" name="csrf_token" value="{}">'.format(escape(csrf))
     heading = "<h2>{}</h2>".format(say("UI-COLUMNS-HEADING"))
     total = sum(len(entries) for _, entries in data["tables"])
     if not total:
         return heading + "<p>{}</p>".format(say("UI-COLUMNS-NOTHING"))
     out = [heading, "<p>{}</p>".format(say("UI-COLUMNS-HELP")),
            '<form method="post" action="/admin/data/recommended">{}<button type="submit">{}</button></form><p>{}</p>'.format(
-               token, say("UI-COLUMNS-ALL"), say("UI-COLUMNS-ALL-HELP"))]
+               form_guard, say("UI-COLUMNS-ALL"), say("UI-COLUMNS-ALL-HELP"))]
     if total >= search_from:
         out.append('<form method="get" action="/admin/data"><label for="column-search">{}</label><input id="column-search" '
                    'name="q" type="search" value="{}"><button type="submit">{}</button></form>'.format(
@@ -71,7 +70,7 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], csrf: str, *
             proposal = entry["proposal"]
             if wanted and not any(wanted in text.casefold() for text in (proposal.subject, proposal.name, *entry["words"])):
                 continue
-            cards.append(_card(number, entry, say, token, time_types, group_types))
+            cards.append(_card(number, entry, say, form_guard, time_types, group_types))
         if cards:
             out.append('<h3>{} {} <span class="muted">{}</span></h3>{}'.format(
                 say("UI-COLUMNS-TABLE"), escape(gm.spoken(table.split(".")[-1])),
@@ -83,7 +82,7 @@ def columns_section(data: Mapping[str, Any], t: Callable[..., str], csrf: str, *
     return "".join(out)
 
 
-def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], token: str, time_types: frozenset[str],
+def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], form_guard: str, time_types: frozenset[str],
           group_types: frozenset[str]) -> str:
     proposal, stored = entry["proposal"], entry["choice"]
     kind = value_kind(entry["type"], time_types, group_types)
@@ -109,7 +108,7 @@ def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], token:
             '<p class="muted">{8}</p>'
             '<label for="{0}-name">{9}</label><input id="{0}-name" name="name" type="text" value="{10}">'
             '{11}<p><button type="submit">{12}</button></p></form></article>').format(
-                ident, head, token, escape(proposal.subject), say("UI-COLUMNS-CHOICE"), options, say("UI-COLUMNS-WORDS"),
+                ident, head, form_guard, escape(proposal.subject), say("UI-COLUMNS-CHOICE"), options, say("UI-COLUMNS-WORDS"),
                 escape(", ".join(entry["words"])), say("UI-COLUMNS-WORDS-HELP"), say("UI-COLUMNS-NAME"),
                 escape(proposal.name), dates, say("UI-COLUMNS-SAVE"))
 

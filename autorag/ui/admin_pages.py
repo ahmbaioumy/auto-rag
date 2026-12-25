@@ -166,7 +166,7 @@ def _columns_body(ctx: AdminContext, request: Request, principal: str) -> str:
     if data["pack_dropped"]:
         notice += '<p class="notice">{}</p>'.format(_t(ctx, "UI-PACK-NOT-FITTING"))
     return notice + rights_notice(ctx) + columns_view.columns_section(
-        data, lambda key, **values: _text(service, key, **values), request.cookies.get("csrf", ""),
+        data, lambda key, **values: _text(service, key, **values), _hidden("csrf_token", request.cookies.get("csrf", "")),
         time_types=frozenset(str(x).lower() for x in service.engine_setting("answer_model", "time_types")),
         group_types=frozenset(str(x).lower() for x in service.engine_setting("answer_model", "dimension_types")),
         search_from=int(service.engine_setting("generated_measures", "search_from")), search=params.get("q", ""))
