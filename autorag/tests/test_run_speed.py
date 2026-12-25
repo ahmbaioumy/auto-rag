@@ -8,7 +8,10 @@ Real SQLite file, real build, real rights, real engine, no pack. Numbers come fr
 
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
+import statistics
+import time
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -16,6 +19,7 @@ from typing import Any
 from unittest.mock import patch
 
 from autorag.engine import answer_factory as af
+from autorag.engine import auth_store
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_refresh as kref
@@ -202,6 +206,112 @@ class AverageOfAConfirmedAmount(unittest.TestCase):
             self.assertFalse(any(" per " in s.name for s in world.model().generated if s.column == subject.split(".")[1]))
         with self.assertRaises(ValueError):
             gm.confirm_one(world.store, world.model(), "orders.avg_price", gm.SUM, by="admin")
+
+
+
+# ---- audit 102 -----------------------------------------------------------------------------------------------------------------
+
+_INVENTED = "Qvortal"
+_REPEATS = 20
+
+
+class NoHintFromANameTheUserMayNotKnow(unittest.TestCase):
+    """A name the user may not know is answered exactly as an invented one: same words, same queries, same time."""
+
+    def _ask(self, world: _World, engine: Any, user: str, name: str) -> tuple[Any, str, tuple[str, ...], float]:
+        world.seen.clear()
+        began = time.perf_counter()
+        out = engine.answer(f"What is the total amount in orders for {name}?", user)
+        took = time.perf_counter() - began
+        said = " ".join(str(x) for x in (out.message_id, out.message, out.text, out.suggestions if hasattr(out, "suggestions") else ""))
+        # A hidden name is shown as "(hidden field)", any other word as typed (the app's rule before this order, not changed
+        # here): both are written "<name>" so that everything else is compared.
+        return out, said.replace(name, "<name>").replace("(hidden field)", "<name>"), tuple(world.seen), took
+
+    def _same(self, world: _World, engine: Any, user: str, secret: str) -> None:
+        self._ask(world, engine, user, _INVENTED)  # the first question builds the catalogue
+        times: dict[str, list[float]] = {secret: [], _INVENTED: []}
+        seen: dict[str, tuple[str, int]] = {}
+        for _ in range(_REPEATS):
+            for name in (secret, _INVENTED):
+                out, said, queries, took = self._ask(world, engine, user, name)
+                self.assertFalse(out.text and out.message_id is None, f"{name} got a number: {out.text}")
+                times[name].append(took)
+                seen[name] = (said, len(queries))
+        self.assertEqual(seen[secret], seen[_INVENTED])
+        hidden, invented = statistics.median(times[secret]), statistics.median(times[_INVENTED])
+        print(f"medians {user} {secret!r}: {hidden:.3f} s, invented: {invented:.3f} s")
+        self.assertLess(abs(hidden - invented), 0.25 * max(hidden, invented) + 0.05)
+
+    def _world(self) -> tuple[_World, Any]:
+        world, auth = _ready(self)
+        gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin", audit=world.audit, config_service=world.svc)
+        return world, auth
+
+    def test_a_value_of_a_denied_column(self) -> None:
+        world, auth = self._world()
+        auth.grant_resource("viewer", [SRC])
+        auth.grant_resource("viewer", [f"{SRC}/customers/region"], deny_rule=True)
+        self._same(world, world.engine(auth), "bob", "West")
+
+    def test_a_value_outside_the_row_rule(self) -> None:
+        world, auth = self._world()
+        world.row_rules = (pg.RowRule("analyst", f"{SRC}/customers", pg.Effect.ALLOW,
+                                      (pg.Condition("region", ("West",)),)),)
+        self._same(world, world.engine(auth), "ann", "South")
+
+    def test_a_hidden_name_that_is_also_a_value(self) -> None:
+        world, auth = self._world()
+        with sqlite3.connect(world.db) as conn:  # added after the Build, so only the live look-up can meet it
+            conn.execute("UPDATE customers SET region = 'Quillfeather' WHERE id <= 3")
+        self._same(world, world.engine(auth, extra_hidden=("Quillfeather",)), "ann", "Quillfeather")
+
+
+class TheIndexFileItself(unittest.TestCase):
+    def test_hidden_denied_and_personal_values_are_not_in_the_file(self) -> None:
+        world = _World(self)
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [SRC])
+        auth.grant_resource("viewer", [SRC])
+        auth.grant_resource("viewer", [f"{SRC}/customers/region"], deny_rule=True)
+        with sqlite3.connect(world.db) as conn:
+            conn.execute("ALTER TABLE customers ADD COLUMN segment TEXT NOT NULL DEFAULT 'Retail'")
+            conn.execute("UPDATE customers SET segment = 'secret_note' WHERE id = 1")  # a hidden name as a value
+        world.source = dataclasses.replace(world.source, denied=lambda: auth_store.denied_resources(Path(auth.db_path)))
+        world.build()
+        raw = world.stored()
+        self.assertIn(b"Retail", raw)
+        for value in (_KEPT_OUT, "example.org", "West", "secret_note"):
+            values = [v for doc in vs.decode(raw).values() for c in doc["columns"].values() for v in c.get("values", ())]
+            self.assertFalse([v for v in values if value in v], value)
+        self.assertNotIn(b"West", raw)
+        found = world.members(world.engine(auth), "ann")  # a user who may read it still finds it, live
+        self.assertIn("Retail", found)
+
+
+class TheLastUpdateIsNamed(unittest.TestCase):
+    def _world(self) -> tuple[_World, Any]:
+        world, auth = _ready(self)
+        gm.confirm_one(world.store, world.model(), "orders.amount", gm.SUM, by="admin", audit=world.audit, config_service=world.svc)
+        return world, auth
+
+    def _says_when(self, out: Any) -> None:
+        self.assertEqual(out.message_id, "MSG-SEM-09", out)
+        self.assertRegex(out.message, r"Last update: \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d")
+        self.assertFalse(out.text and out.message_id is None)
+
+    def test_an_unknown_name_gets_the_time_of_the_last_update_and_no_similar_match(self) -> None:
+        world, auth = self._world()
+        for name in (_INVENTED, "Wesst"):
+            self._says_when(world.engine(auth).answer(f"What is the total amount in orders for {name}?", "ann"))
+
+    def test_past_the_look_up_limit_the_name_is_not_known(self) -> None:
+        world, auth = self._world()
+        with sqlite3.connect(world.db) as conn:
+            conn.execute("UPDATE customers SET region = 'Midwest' WHERE id <= 5")
+        real = vs.setting
+        with patch.object(vs, "setting", lambda service, key: 0 if key == "lookup_max_phrases" else real(service, key)):
+            self._says_when(world.engine(auth).answer("What is the total amount in orders for Midwest?", "ann"))
 
 
 if __name__ == "__main__":

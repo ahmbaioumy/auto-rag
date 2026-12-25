@@ -230,18 +230,23 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
         phrases = vs.phrases(question, known, max_words=vs.setting(service, "lookup_max_words"),
                              max_phrases=vs.setting(service, "lookup_max_phrases"))
         for dim, rows, values in prepared[:vs.setting(service, "lookup_max_columns")] if phrases else ():
-            raw = _lookup(connector, dim, phrases, rows)
+            # a hidden name is dropped HERE, so a question with one takes the same path as one with an invented word
+            raw = [row for row in _lookup(connector, dim, phrases, rows)
+                   if redact(str(row.get(_MEMBER_ALIAS))) == str(row.get(_MEMBER_ALIAS))]
             if raw:
                 found += [(dim.id, value) for value in _visible_members(dim.column, raw, release, redact) if value not in values]
     return tuple(found)
 
 
 def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
-                   hidden_names: Collection[str], config_service: ConfigService) -> dict[str, Any]:
+                   hidden_names: Collection[str], config_service: ConfigService, *, source_id: str = "",
+                   denied: Collection[str] = ()) -> dict[str, Any]:
     """run-speed: the value store of one source for the generation being made (value_store.document). Only text columns the
     answer model may use: public or restricted and no hidden name, so no hidden, secret or customer-data column is ever stored.
     Each value passes THE release and the hidden-name removal first. A column over the limit, or past the total limit, is
-    marked "over" and looked up live. No rights are applied here: the store belongs to no user."""
+    marked "over" and looked up live. No rights are applied here: the store belongs to no user. But a column some role is
+    DENIED (`denied`: resource ids) is never stored either: it is marked "over", so who may read it finds its values live."""
+    refused = tuple(tuple(part.casefold() for part in resource.split(_SEPARATOR)) for resource in denied)
     names, usable = am.usable_columns(snapshot, classes, tuple(hidden_names))
     types = am._Settings.read(config_service).dimension_types  # noqa: SLF001 - the model's own text types
     wanted = [(table, column) for (table, column), info in usable.items()
@@ -262,6 +267,10 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
             if not status.ok:
                 raise ConnectorSecurityError(status.message)
             for table, column in wanted:
+                path = tuple(part.casefold() for part in (*((source_id,) if source_id else ()), *table.split("."), column))
+                if any(path[:len(parts)] == parts for parts in refused):
+                    columns[vs.column_key(table, column)] = {"over": True}
+                    continue
                 count_query = _member_count_query(table, column, connector.dialect)
                 count_plan = mg.Decision(True, plan=mg._quote_reserved(count_query), columns=(_MEMBER_COUNT_ALIAS,))
                 count_rows = connector.execute_query(count_plan.sql(connector.dialect))
@@ -463,6 +472,17 @@ class GenerationModels:
                                proof_checked_at=checked_at, generated=generated, group_words=group_words, kept_paths=kept_paths,
                                waiting_groups=waiting_groups, stored_values=stored_values)
 
+    def _read_at(self, generation: int, reader: Any) -> str:
+        """When this source was last read for the generation (ISO); "" when the generation does not say."""
+        from autorag.engine import knowledge_build as kb  # late import, see __call__
+
+        try:
+            if not (self._store.gen_dir(generation) / kb.READ_TIMES_FILE).exists():
+                return ""
+            return str(json.loads(reader.read_file(kb.READ_TIMES_FILE).decode("utf-8")).get(self._source_id) or "")
+        except Exception:
+            return ""
+
     def _values(self, generation: int, reader: Any) -> Mapping[str, Any] | None:
         """This source's value store of the generation; none, or unreadable: every column is read live."""
         try:
@@ -513,6 +533,7 @@ class GenerationModels:
             items = reader.read_items()
             snapshot, structured = self._snapshot(generation, reader)
             stored_values = self._values(generation, reader)
+            read_at = self._read_at(generation, reader)
         if snapshot is None:
             catalogue = self.empty(hidden)
         else:
@@ -535,6 +556,7 @@ class GenerationModels:
                                         checked_at=str(measured.get("at", "") or ""), generated=build.generated,
                                         group_words=build.group_words, kept_paths=build.kept_paths,
                                         waiting_groups=build.waiting_groups, pack=pack, stored_values=stored_values)
+        catalogue = dataclasses.replace(catalogue, read_at=read_at)
         with self._lock:
             self._memo = {k: v for k, v in self._memo.items() if k[0] == generation}  # older generations are never asked again
             self._memo[key] = catalogue

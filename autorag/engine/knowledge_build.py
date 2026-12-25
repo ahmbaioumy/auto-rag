@@ -18,7 +18,7 @@ import time
 from datetime import datetime, timezone
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, ContextManager
+from typing import Any, Collection, ContextManager
 
 from autorag.engine import answer_model as am
 from autorag.engine import binding_proof as bp
@@ -102,6 +102,7 @@ class KnowledgeSource:
     connect: Callable[[Sequence[str]], ReadOnlySqlConnector]
     catalog_tables: tuple[str, ...] = ()
     network: Callable[[], ContextManager[Any]] = contextlib.nullcontext
+    denied: Callable[[], Collection[str]] = tuple  # resource ids some role is denied: their values are never stored
 
 
 @dataclasses.dataclass(frozen=True)
@@ -283,7 +284,8 @@ def value_preparer(source: KnowledgeSource, config_service: ConfigService) -> kr
             return None
         from autorag.engine import answer_factory as af  # late import: the answer side is not needed to import this module
 
-        return af.prepare_values(source.connect, snapshot, classes, hidden, config_service)
+        return af.prepare_values(source.connect, snapshot, classes, hidden, config_service, source_id=source_id,
+                                 denied=source.denied())
 
     return prepare
 

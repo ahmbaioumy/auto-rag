@@ -94,6 +94,14 @@ _ACTION_KINDS = {
 }
 
 
+def denied_resources(db_path: Path) -> tuple[str, ...]:
+    """The resource ids some role is denied, read only; none when there is no rights database yet. Any other failure raises."""
+    if not Path(db_path).is_file():
+        return ()
+    with closing(sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        return tuple(str(row[0]) for row in conn.execute("SELECT resource_id FROM role_grants WHERE effect = ?", (_EFFECT_DENY,)))
+
+
 def derive_key(secret: bytes, label: str) -> bytes:
     """Domain-separated 32-byte key derived from a vault secret (matches SessionTokenCodec.derive)."""
     return hmac.new(secret, b"derive\0" + label.encode("ascii"), hashlib.sha256).digest()

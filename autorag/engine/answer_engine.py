@@ -56,6 +56,7 @@ MSG_NOTHING_FOUND = "MSG-SEM-31"
 MSG_MEASURE_SUGGESTIONS = "MSG-SEM-30"
 MSG_TODAY_EMPTY = "MSG-SEM-29"  # no data today; the note beside it names the latest day
 MSG_UNKNOWN_WORD = "MSG-SEM-09"  # {words}
+MSG_LAST_UPDATE = "MSG-SEM-LAST-UPDATE"  # {time}
 MSG_SHARED_NAME = "MSG-SEM-94"  # {name}: two or more figures the user may see carry the name the question uses
 MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_NO_DATA = "MSG-SEM-15"
@@ -164,6 +165,7 @@ class Catalogue:
     member_reader: Callable[[str], tuple[tuple[str, str], ...]] | None = None
     dimension_words: tuple[str, ...] = ()  # pack terms and synonyms (English) that name a dimension: "by team" is a breakdown
     dimension_aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # dimension id -> pack terms/synonyms
+    read_at: str = ""  # when the source was last read for this generation (ISO); told with an unknown word
     admin_notices: tuple[str, ...] = ()  # admin messages about the measure list (no pack list, an unknown id); written to the audit row
     model_fingerprint: str = ""  # M1: sha256 of the answer model; part of the answer cache key
     # (word, measure name, ACL paths of every table of the proposed binding) of measures that wait for the admin's source review
@@ -564,6 +566,18 @@ class AnswerEngine:
                        note_texts=tuple(km.redact_hidden(n, hidden) for n in out.note_texts),
                        refused_words=tuple(map(self._cleaner(), out.refused_words)) if out.refused_words else ())
 
+    def _unknown_words_message(self, shown: str) -> str:
+        """The refusal that names unknown words, with the time of the last update (a name added since is found only when
+        typed exactly)."""
+        message = get_message(MSG_UNKNOWN_WORD, words=shown)
+        read_at = self._catalogue.read_at
+        if not read_at:
+            return message
+        moment = _dt.datetime.fromisoformat(read_at).astimezone()
+        date = f"{moment.day} {get_message('UI-MONTHS').split()[moment.month - 1]} {moment.year}"
+        when = get_message("UI-DATE-TIME", date=date, time=moment.strftime(get_message("UI-TIME")))
+        return f"{message} {get_message(MSG_LAST_UPDATE, time=when)}"
+
     def _clean(self, text: str) -> str:
         return self._cleaner()(text)
 
@@ -807,7 +821,7 @@ class AnswerEngine:
         if second_name:
             cleaned = self._clean(second_name)
             shown = language.load().show_words([cleaned], lambda text: text)
-            raise _Stop(Answer(first.kind, message_id=MSG_UNKNOWN_WORD, message=get_message(MSG_UNKNOWN_WORD, words=shown),
+            raise _Stop(Answer(first.kind, message_id=MSG_UNKNOWN_WORD, message=self._unknown_words_message(shown),
                                refused_words=(cleaned,)))
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
@@ -1994,7 +2008,7 @@ class AnswerEngine:
         if rest.words:  # a word nothing accounts for may be a filter or change the meaning: never answer as if it were not there
             cleaned = [self._clean(w) for w in rest.words]
             shown = language.load().show_words(cleaned, lambda text: text)
-            raise _Stop(Answer(route.kind, message_id=MSG_UNKNOWN_WORD, message=get_message(MSG_UNKNOWN_WORD, words=shown),
+            raise _Stop(Answer(route.kind, message_id=MSG_UNKNOWN_WORD, message=self._unknown_words_message(shown),
                                refused_words=tuple(cleaned)))
         if rest.signs:  # "%", "/", ":", "-", an invisible character ...: refused, never read past
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
