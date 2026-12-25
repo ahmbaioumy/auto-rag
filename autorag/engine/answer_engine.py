@@ -74,6 +74,8 @@ MSG_ROWS_AFTER_TODAY = "MSG-SEM-32"  # {today}
 MSG_NOT_CHECKABLE = "MSG-SEM-33"
 MSG_LATEST_UNCLEAR = "MSG-SEM-34"
 MSG_STOCK_MISSING = "MSG-SEM-35"  # {missing} {entities} {day}
+MSG_SEVERAL_MEMBERS = "MSG-SEM-97"  # onecore O2: several members of one dimension are not added up yet (true reason)
+MSG_MEMBER_NOT_PLANNED = "MSG-SEM-96"  # {member}: onecore O3, the question names a member the AI plan does not apply
 MSG_STOCK_BY_DATE = "MSG-SEM-46"  # a stock grouped by a date column: refused (n12 F3)
 MSG_STOCK_DAYS_DIFFER = "MSG-SEM-45"  # {first} {last}: stock sources whose own days differ are not added up (n12 F2)
 MSG_ASK_PREVIOUS_DAY = "MSG-SEM-36"  # {day}
@@ -349,6 +351,11 @@ class _Call:
     read_periods: list[tuple[int, int]] = field(default_factory=list)
     masked: list[tuple[str, str]] = field(default_factory=list)  # (measure label, released text) of values the release masked
     restricted_names: tuple[str, ...] = ()
+    # onecore O1: a call of the AI loop's tools: the plan comes from the tool (the question's words are not parsed again, but every
+    # guard that reads the question gets the user's ORIGINAL question); `latest_forced` = the tool asked for the newest day
+    loop: bool = False
+    latest_forced: bool = False
+    claims: list[av.ClaimRecord] = field(default_factory=list)  # the released figures of the core (for the loop's cells)
 
 
 Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
@@ -816,6 +823,41 @@ class AnswerEngine:
         if self._definition_request(question, route):
             route = self._definition_text_route(question, [p.passage_id for p in passages])
         builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
+        return self._core(route, question, principal_id, handoff, builds, period, span, filters, applied, default_period, call,
+                          passages, items, draft)
+
+    def figures(self, question: str, principal_id: str, handoff: rc.AnswerHandoff, *, metric_ids: Sequence[str],
+                period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter] = (), group_by: Sequence[str] = (),
+                latest: bool = False, members: Sequence[tuple[str, str]] | None = None) -> tuple[Answer, list[av.ClaimRecord]]:
+        """onecore O1: the ONLY way the AI loop gets figures. The model chose the plan (measures, period, members per dimension,
+        breakdown); `question` is the user's ORIGINAL question, so every guard that reads it (latest, "or", running total, a named
+        member the plan leaves out) sees what the user wrote, never only the model's words. Raises `_Stop` with the true reason;
+        returns the released answer (its notes and day notice belong to every number) and its claims (one per figure)."""
+        call = _Call(loop=True, latest_forced=latest, group_by=tuple(group_by))
+        route = ar.Route(ar.METRIC, metrics=tuple(dict.fromkeys(metric_ids)))
+        filters = tuple(filters)
+        call.members = tuple(members) if members is not None else tuple(self._catalogue.members)
+        self._measure_rights(route, question, principal_id, filters, call.group_by, call)
+        if len({f.dimension for f in filters}) != len(filters):  # O2: several members of one dimension are not added up here
+            raise _Stop(Answer(route.kind, message_id=MSG_SEVERAL_MEMBERS))
+        call.today_requested = period is not None and period[0] == self._today() and \
+            (period[1] - period[0]).days == 1 and language.load().asks_for_today(question)
+        span = (period[0].isoformat(), period[1].isoformat()) if period else None
+        applied = {f.dimension: f.value for f in filters}
+        builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
+        out = self._core(route, question, principal_id, handoff, builds, period, span, filters, applied, False, call, (), (), None)
+        return out, list(call.claims)
+
+    def _core(self, route: ar.Route, question: str, principal_id: str, handoff: rc.AnswerHandoff,
+              builds: list[tuple[mb.MetricSpec, mb.Built]], period: tuple[_dt.date, _dt.date] | None, span: tuple[str, str] | None,
+              filters: tuple[mg.Filter, ...], applied: Mapping[str, str], default_period: bool, call: _Call,
+              passages: Sequence[tr.Passage], items: Sequence[Any], draft: Draft | None) -> Answer:
+        """onecore O1: THE calculation core. From a complete plan (`builds` of the asked measures, period, filters, groups) to the
+        released figures, with ALL guards in their order: rights on every planned column, stale source, running total and latest
+        rule (on the user's ORIGINAL question), newest day and stock coverage, rows only up to today, stock by date, partial data,
+        row rules, today without rows, empty-input share, partial groups, empty versus 0, the number check, rights again, release.
+        The calculated path (`_answer`) and every figure tool of the AI loop (`figures`) come through here; nothing else reads
+        figures. The claims of the released answer are kept in `call.claims` for the loop's cells."""
         if builds:  # n9 point 8: every table and column the plans read (group labels too) before any extra query
             planned = tuple(dict.fromkeys(r for _, built in builds for r in built.resources))
             if not planned or not self._gate.check(principal_id, planned).allowed:
@@ -824,7 +866,7 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=stale))
         if builds and period is None and language.load().asks_for_running_total(question):  # "so far" is not the newest day
             raise _Stop(Answer(route.kind, message_id=MSG_NO_LATEST))
-        if builds and period is None and language.load().asks_for_latest(question):
+        if builds and period is None and (call.latest_forced or language.load().asks_for_latest(question)):
             groups = self._probe_groups(route, builds, principal_id, None, filters)
             newest = self._newest_day(groups)
             call.probe_notes.extend(newest.notes)
@@ -912,6 +954,7 @@ class AnswerEngine:
         if answer_notes:
             scope["answer_notes"] = tuple(answer_notes)
         claims = self._claims(builds, span, applied, call)
+        call.claims = list(claims)
         if builds and call.group_by and period is not None:
             answer_notes.extend(self._partial_groups(route, builds, principal_id, period, filters, call))
         answer_notes.extend(call.group_notes)
@@ -1901,6 +1944,39 @@ class AnswerEngine:
         # THE rest rule (top PM ruling M2+M4): after recognition every word and sign of the question must have been consumed (a
         # measure, a period, a group, a member, a parameter value, a document id, or a filler word or sign of language.en.yaml).
         # Anything left over is refused here, before any measure query and before any cache read or write.
+        if call.loop:  # onecore O1: the AI loop's tool gave the plan; only the guards that read the original question run below
+            self._loop_plan_guards(route, question, specs, filters, call)
+        else:
+            self._parsed_plan_guards(route, question, span, filters, applied, call, names, values, specs)
+        if any(str(f.value) not in values for f in filters):
+            # a filter on a value the catalogue does not list exactly (or a catalogue that lists none) can not be confirmed: refuse,
+            # never answer without it
+            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+        source = cat.source_id
+        # R3: rights on EVERY table each asked measure refers to (measures, saved filter, the question's filters, the tables on
+        # the connection paths between them), for all measures before any is planned: a planner refusal may then only name
+        # tables this user may read. Without them: the reply to an unknown measure (T7), no table, column or measure name.
+        return self._planned(route, question, principal_id, period, filters, call, specs)
+
+    def _loop_plan_guards(self, route: ar.Route, question: str, specs: Sequence[mb.MetricSpec], filters: tuple[mg.Filter, ...],
+                          call: _Call) -> None:
+        """onecore O1/O3 for a plan of the AI loop: "or" between names in the ORIGINAL question, and every member the original
+        question names must be in the plan (a filter or the breakdown): else no number, the model gets the reason to correct."""
+        self._refuse_unclear_combination(route, question, specs, filters, call)
+        planned = {str(f.value).casefold() for f in filters}
+        grouped = set(call.group_by)
+        named = language.phrase_spans(question, [member for _, member in call.members if member.strip()])
+        for start, end in named:
+            text = question[start:end].casefold()
+            owners = {dimension for dimension, member in call.members if member.strip().casefold() == text}
+            if text not in planned and not owners & grouped:
+                raise _Stop(Answer(route.kind, message_id=MSG_MEMBER_NOT_PLANNED,
+                                   message=get_message(MSG_MEMBER_NOT_PLANNED, member=self._clean(question[start:end]))))
+
+    def _parsed_plan_guards(self, route: ar.Route, question: str, span: tuple[str, str] | None, filters: tuple[mg.Filter, ...],
+                            applied: Mapping[str, str], call: _Call, names: Sequence[str], values: Sequence[str],
+                            specs: Sequence[mb.MetricSpec]) -> None:
+        """The word parser's guards: every word of the question accounted for, periods and filters it states applied."""
         rest = self._rest(question, route, call)
         if rest.numbers:
             # a number nothing accounts for ("last 30 days", "top 5", "01/12/2026", "at 9:00"): never a number for another scope
@@ -1933,14 +2009,11 @@ class AnswerEngine:
             today=self._today().isoformat(),
         ):
             raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
-        if any(str(f.value) not in values for f in filters):
-            # a filter on a value the catalogue does not list exactly (or a catalogue that lists none) can not be confirmed: refuse,
-            # never answer without it
-            raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+
+    def _planned(self, route: ar.Route, question: str, principal_id: str, period: tuple[_dt.date, _dt.date] | None,
+                 filters: tuple[mg.Filter, ...], call: _Call, specs: Sequence[mb.MetricSpec]) -> list[tuple[mb.MetricSpec, mb.Built]]:
+        cat = self._catalogue
         source = cat.source_id
-        # R3: rights on EVERY table each asked measure refers to (measures, saved filter, the question's filters, the tables on
-        # the connection paths between them), for all measures before any is planned: a planner refusal may then only name
-        # tables this user may read. Without them: the reply to an unknown measure (T7), no table, column or measure name.
         referenced: set[str] = set()
         for spec in specs:
             tables = set(self._dependencies(spec, filters, route.kind))

@@ -534,3 +534,6 @@ LOOP-PROGRESS-CHECK: "Checking the answer"
 LOOP-PROGRESS-CHOICE: "Waiting for your choice"
 LOOP-REPEAT-RESULT: "You already have this; use finish."
 LOOP-ASKED-SHOWN: "You asked about {asked}; these figures are for {shown}."
+# onecore (25 Dec 2026)
+MSG-SEM-96: "The question names {member}, but the calculation does not use it. Use it as a filter or a breakdown; no figure is given without it."
+MSG-SEM-97: "Several names of one group in one figure are not added up yet. Ask for each name, or for all of them by group."
