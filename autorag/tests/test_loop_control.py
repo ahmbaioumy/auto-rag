@@ -1742,6 +1742,18 @@ class AnswerShapeTests(unittest.TestCase):
             self.assertIn(part, text)
 
 
+class RealModelAuditTests(unittest.TestCase):
+    """loopspeed T0c: the measurement's digit audit flags only what code did not write."""
+
+    def test_code_written_sentences_of_a_filtered_course_are_not_flagged(self) -> None:
+        from autorag.tests.test_loop_real_model import audited
+        west = [{"dimension": "site", "member": "West"}]
+        model = Scripted(step("trend", measure="ANSWERED", period="2026-12-01..2026-12-03", unit="day", filters=west),
+                         step("finish", blocks=[{"type": "ranking", "result": "r1", "which": "highest"}]))
+        _, prose = audited(World(self), model, "On which day from 1 to 3 December 2026 did West answer the most contacts?", "ann")
+        self.assertNotRegex(prose, r"\d")
+
+
 class PeriodTests(unittest.TestCase):
     def p(self, raw: str) -> lt.Period:
         return lt.resolve_period(raw, _TODAY, 0)

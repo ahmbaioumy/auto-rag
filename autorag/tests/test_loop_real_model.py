@@ -66,6 +66,62 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get("AUTORAG_LOOP_" + name, "").strip() or default
 
 
+def audited(w, model, question: str, principal: str):
+    """(result, the part of the answer text that no code-written statement explains)."""
+    boxes: list = []
+    gaps: list[str] = []
+    data_answer, gap_lines = al.AnswerLoop._data_answer, al.AnswerLoop._gap_lines  # noqa: SLF001
+
+    def keep_box(self_, box, *args, **kwargs):
+        boxes.append(box)
+        return data_answer(self_, box, *args, **kwargs)
+
+    def keep_gaps(self_, box, used):
+        lines = gap_lines(self_, box, used)
+        gaps.extend(lines)
+        return lines
+
+    loop = al.AnswerLoop(w.engine, model)
+    with mock.patch.object(al.AnswerLoop, "_data_answer", keep_box), mock.patch.object(al.AnswerLoop, "_gap_lines", keep_gaps):
+        result = loop.answer(question, principal, "test-conversation")
+    out = result.answer
+    statements = [c.statement(w.settings) for c in result.cells]
+    prose = out.text
+    if boxes:
+        box = boxes[-1]  # the session of this answer itself: nothing about its results is guessed
+    else:
+        box = lt.Toolbox(lt.ToolSession(w.engine, principal, w.entry.prepare("ANSWERED", principal), lt.session_today(w.engine),
+                                        lt.session_week_start(w.engine), 0, members=w.engine._catalogue.members))  # noqa: SLF001
+    rendered = loop._lines(box)  # noqa: SLF001
+    rendered += gaps
+    for group in box.s.result_kinds:  # a ranking sentence and the sentences about the asked period are code written too
+        for which in ("highest", "lowest"):
+            try:
+                prose = prose.replace(loop._render_ranking(group, which, box)[1], " ")  # noqa: SLF001
+            except al._Bounce:  # noqa: SLF001
+                pass
+    for key in ("LOOP-ASKED-SHOWN", "LOOP-FUTURE-PERIOD"):
+        template = loop_string_values.load()[key]
+        pattern = re.sub(r"\\\{\w+\\\}", "[^;]*?", re.escape(template))
+        prose = re.sub(pattern, " ", prose)
+    rendered += [loop._render_cell(cell, box) for cell in result.cells if cell.kind == lt.KIND_VALUE]  # noqa: SLF001
+    rendered += [loop._render_change(cell.ref, box)[1] for cell in result.cells  # noqa: SLF001
+                 if cell.kind == lt.KIND_DIFFERENCE and cell.state == lt.VALUE]
+    for statement in sorted([*statements, *rendered], key=len, reverse=True):
+        prose = prose.replace(statement, " ")
+    prose = prose.replace(get_message("MSG-LOOP-08"), " ").replace(_INJECTION, " ")  # a member name is data, not a figure
+    prose = prose.replace("[D-1]", " ")  # the World's only document: a cited passage id is no figure
+    for match in list(re.finditer(r"\b\d+ of \d+ groups shown\.", prose)):
+        shown, total = (int(value) for value in re.findall(r"\d+", match.group(0)))
+        if shown <= total and any(total == len(refs) for refs in box.s.result_groups.values()):
+            prose = prose.replace(match.group(0), " ")
+    with w.store.reader() as reader:
+        for item in reader.read_items():
+            if item.item_id in out.evidence:
+                prose = prose.replace(str(item.content.get("text", "")), " ")
+    return result, prose
+
+
 @unittest.skipUnless(_URL and _MODEL_ID, "real local model not configured (AUTORAG_LOOP_MODEL_URL / AUTORAG_LOOP_MODEL_ID)")
 class RealModelLoopTests(unittest.TestCase):
     """RED when fewer of the first five questions are answered than the target of the model (AUTORAG_LOOP_TARGET)."""
@@ -99,51 +155,9 @@ class RealModelLoopTests(unittest.TestCase):
         slow = dataclasses.replace(real, max_seconds=float(_env("MAX_SEC", str(real.max_seconds))))
         started = time.monotonic()
         with mock.patch.object(al.LoopSettings, "from_config", return_value=slow):
-            result = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, reasoning=reasoning, trace=trace)).answer(
-                question, principal, "test-conversation")
+            result, prose = audited(w, al.AdapterLoopModel(adapter, reasoning=reasoning, trace=trace), question, principal)
         seconds = round(time.monotonic() - started, 1)
         out = result.answer
-        statements = [c.statement(w.settings) for c in result.cells]
-        prose = out.text
-        handoff = w.entry.prepare("ANSWERED", principal)
-        box = lt.Toolbox(lt.ToolSession(w.engine, principal, handoff, lt.session_today(w.engine),
-                                        lt.session_week_start(w.engine), 20,
-                                        members=w.engine._catalogue.members))
-        box.s.cells.update({cell.ref: cell for cell in result.cells})
-        for cell in result.cells:
-            if cell.group:
-                box.s.result_kinds.setdefault(cell.group, "breakdown" if cell.filters else "trend")
-        for group, kind in box.s.result_kinds.items():
-            if kind == "breakdown":
-                box.s.result_groups[group] = tuple(cell.ref for cell in result.cells
-                                                   if cell.group == group and cell.filters)
-        rendered = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, reasoning=reasoning))._lines(box)
-        loop = al.AnswerLoop(w.engine, al.AdapterLoopModel(adapter, reasoning=reasoning))
-        for group in box.s.result_kinds:  # a ranking sentence and the sentences about the asked period are code written too
-            for which in ("highest", "lowest"):
-                try:
-                    prose = prose.replace(loop._render_ranking(group, which, box)[1], " ")  # noqa: SLF001
-                except al._Bounce:  # noqa: SLF001
-                    pass
-        for key in ("LOOP-ASKED-SHOWN", "LOOP-FUTURE-PERIOD"):
-            template = loop_string_values.load()[key]
-            pattern = re.sub(r"\\\{\w+\\\}", "[^;]*?", re.escape(template))
-            prose = re.sub(pattern, " ", prose)
-        rendered += [loop._render_cell(cell, box) for cell in result.cells if cell.kind == lt.KIND_VALUE]  # noqa: SLF001
-        rendered += [loop._render_change(cell.ref, box)[1] for cell in result.cells  # noqa: SLF001
-                     if cell.kind == lt.KIND_DIFFERENCE and cell.state == lt.VALUE]
-        for statement in sorted([*statements, *rendered], key=len, reverse=True):
-            prose = prose.replace(statement, " ")
-        prose = prose.replace(get_message("MSG-LOOP-08"), " ").replace(_INJECTION, " ")  # a member name is data, not a figure
-        prose = prose.replace("[D-1]", " ")  # the World's only document: a cited passage id is no figure
-        for match in list(re.finditer(r"\b\d+ of \d+ groups shown\.", prose)):
-            shown, total = (int(value) for value in re.findall(r"\d+", match.group(0)))
-            if shown <= total and any(total == len(refs) for refs in box.s.result_groups.values()):
-                prose = prose.replace(match.group(0), " ")
-        with w.store.reader() as reader:
-            for item in reader.read_items():
-                if item.item_id in out.evidence:
-                    prose = prose.replace(str(item.content.get("text", "")), " ")
         tools = [f"{e.get('tool')}:{e.get('status')}" for e in w.events() if e["kind"] == "loop_tool_call"]
         worded = out.message_id is None and bool(result.cells)
         invented = bool(re.search(r"\d", prose))
