@@ -333,7 +333,7 @@ class AppModelService:
         """ai-wire W1: the tested adapter that may answer questions now, None while none is tested or the last one failed (a
         candidate being tested keeps the last tested one, as `get_adapter`). Never waits for a start."""
         with self._lock:
-            return None if self._state == "failed" else self._active_adapter
+            return None if self._state == "failed" else self._active_adapter  # "failed": this module's own state id, a technical constant
 
     def model_file_path(self, name: str) -> Path:
         clean_name = Path(name).name

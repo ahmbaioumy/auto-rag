@@ -219,7 +219,7 @@ class Thinking(unittest.TestCase):
         wire.service.write(thinking="deep")
         wire.steps = _answering()
         wire.ask()
-        self.assertEqual(wire.reasonings, [al.REASONING_OFF, None])
+        self.assertEqual(wire.reasonings, [al.REASONING_LOW, al.REASONING_HIGH])
 
     def test_a_user_choice_counts_only_when_allowed_and_never_above_the_highest(self) -> None:
         wire = Wire(self, *_answering(), thinking="automatic")
@@ -230,7 +230,21 @@ class Thinking(unittest.TestCase):
         wire.service.write(thinking="automatic", users_may_change=True, highest_level="deep")
         wire.steps = _answering()
         wire.ask(thinking="fast")
-        self.assertEqual(wire.reasonings, [al.REASONING_LOW, al.REASONING_LOW, al.REASONING_OFF])
+        self.assertEqual(wire.reasonings, [None, None, al.REASONING_LOW])
+
+    def test_no_level_and_no_offered_value_switches_thinking_off(self) -> None:
+        spec = ai_path._proposal()["ai"]
+        for level in al.LEVELS:
+            entry = spec[f"effort_{level}"]
+            for value in entry["range"]:
+                sent = None if value == "model_default" else value
+                self.assertNotEqual(sent, al.REASONING_OFF, (level, value))
+                self.assertNotIn(False, (al._TEMPLATE_ARGS.get(sent or "") or {}).values(), (level, value))
+            self.assertIn(entry["default"], entry["range"])
+        for level in al.LEVELS:
+            wire = Wire(self, *_answering(), thinking=level)
+            wire.ask()
+            self.assertNotIn(al.REASONING_OFF, wire.reasonings, level)
 
     def test_thoughts_hidden_by_the_admin(self) -> None:
         wire = Wire(self, *_answering(), show_thoughts=False)

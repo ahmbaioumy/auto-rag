@@ -34,9 +34,9 @@ from autorag.engine.model_adapter import CancelToken
 _SETTINGS_FILE = Path(__file__).resolve().parent.parent / "ui" / "settings.proposal.yaml"
 _SECTION = "ai"
 _OPTIONS_SUFFIX_KEY = "options_file_suffix"
-# W3: how a thinking level reaches the model (technical mapping of the level names to the model server's switches; named in the
-# report for the PM): Fast = thinking off, Automatic = short thinking, Deep = the server's full thinking.
-_REASONING = {"fast": al.REASONING_OFF, "automatic": al.REASONING_LOW, "deep": None}
+# W3 / OWN-26: the model always thinks. Which effort each level (Fast/Automatic/Deep) sends is a setting (`ai.effort_<level>`);
+# no offered value switches thinking off. This id means "send nothing: the model server's own default" (technical constant).
+_MODEL_DEFAULT = "model_default"
 
 
 class AiStopped(Exception):
@@ -88,6 +88,12 @@ def admin_choice(service: Any, key: str) -> Any:
         return default
     value = stored.get(f"{_SECTION}.{key}") if isinstance(stored, dict) else None
     return value if value is not None and _ok(_spec(key), value) else default
+
+
+def effort(service: Any, level: str) -> str | None:
+    """The thinking effort the model is asked for at this level, read fresh; None = the model server's default."""
+    value = str(admin_choice(service, f"effort_{level}"))
+    return None if value == _MODEL_DEFAULT else value
 
 
 @dataclass(frozen=True)
@@ -222,7 +228,7 @@ class AiRunner:
                 return None, self._stopped_why(token)
             asked = self._take_pending(principal_id, conversation_id, question)
             original, choice = asked if asked is not None else (question, None)
-            loop = self._loop_factory(engine, self._loop_model(_CancelProxy(adapter, token), _REASONING.get(level)),
+            loop = self._loop_factory(engine, self._loop_model(_CancelProxy(adapter, token), effort(self._service, level)),
                                       thinking=settings.policy)
             try:
                 result = loop.run(original, principal_id, conversation_id, thinking=user_level, clarification_choice=choice,

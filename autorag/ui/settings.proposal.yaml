@@ -140,6 +140,30 @@ ai:
     recommended: "automatic"
     range: ["automatic", "fast", "deep"]
     topic: "AI model"
+  effort_fast:
+    name: "Thinking effort at level Fast"
+    default: "low"
+    recommended: "low"
+    range: ["low", "medium", "high", "model_default"]
+    topic: "AI model"
+    advanced: true
+    help: "How hard the model is asked to think at this level. It always thinks; model_default leaves it to the model."
+  effort_automatic:
+    name: "Thinking effort at level Automatic"
+    default: "model_default"
+    recommended: "model_default"
+    range: ["low", "medium", "high", "model_default"]
+    topic: "AI model"
+    advanced: true
+    help: "How hard the model is asked to think at this level. It always thinks; model_default leaves it to the model."
+  effort_deep:
+    name: "Thinking effort at level Deep"
+    default: "high"
+    recommended: "high"
+    range: ["low", "medium", "high", "model_default"]
+    topic: "AI model"
+    advanced: true
+    help: "How hard the model is asked to think at this level. It always thinks; model_default leaves it to the model."
   highest_level:
     name: "Highest thinking level users may choose"
     default: "deep"

@@ -56,8 +56,10 @@ _LIMIT_STEPS, _LIMIT_TIME, _LIMIT_QUERIES = "answer.max_llm_calls_per_question",
 _LIMIT_THOUGHT = "answer.max_thought_chars"
 _LEN_STEP, _LEN_THINKING, _LEN_FINAL = "answer.max_tokens_per_step", "answer.max_tokens_per_thinking_step", \
     "answer.max_tokens_final_text"
-REASONING_OFF, REASONING_LOW = "off", "low"  # None = the server's default
-_TEMPLATE_ARGS = {REASONING_OFF: {"enable_thinking": False}, REASONING_LOW: {"reasoning_effort": REASONING_LOW}}
+REASONING_OFF, REASONING_LOW = "off", "low"  # None = the server's default; "off" is for measuring runs, the app never sends it
+REASONING_MEDIUM, REASONING_HIGH = "medium", "high"
+_TEMPLATE_ARGS = {REASONING_OFF: {"enable_thinking": False},
+                  **{e: {"reasoning_effort": e} for e in (REASONING_LOW, REASONING_MEDIUM, REASONING_HIGH)}}
 # LOOP-SPEC 2: the draft goes back ONCE; LOOP-SPEC 6: the cause reminder comes ONCE; S3: one repair try for a bad step
 
 # argument schema of every tool: name -> (required, optional), each argument with its JSON type
